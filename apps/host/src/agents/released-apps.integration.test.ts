@@ -1,18 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ModelSelectionSchema, type RunId, type ThreadId } from "@opensteer/core";
 import { HarnessRegistry } from "@opensteer/harness";
 import { CodexHarnessDriver } from "@opensteer/harness-codex";
+import { createHttpHostApiClient } from "@opensteer/client/host-api";
+import { apiVersionHeaders } from "@opensteer/deployment-authority";
 import { PersonalSettingsViewSchema } from "@opensteer/protocol";
 import { parseCaptureJsonl } from "@opensteer/shared/test-support/captureJsonl";
+import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startPersonalVertical } from "../runtime/personal-vertical.test-support.js";
 import type { VerticalStack } from "./vertical-stack.test-support.js";
 
-// A first message and its retry are one task and one Run, even when the first reply is lost.
+/*
+ * Apps that have not updated yet, on this Home. An API 80 app opens a task and then sends the first
+ * message, as `0.2.20` does. An API 81 app sends both at once: a first message and its retry are one
+ * task and one Run, even when the first reply is lost. The versions are written out: published apps
+ * don't change with this tree.
+ */
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 // It needs a database, which the integration runner provides.
 const integration = databaseUrl ? describe : describe.skip;
@@ -25,17 +33,17 @@ const fakeCodex = fileURLToPath(
 const selection = (effort: string) =>
   ModelSelectionSchema.parse({ modelId: "gpt-5.6-sol", options: { effort }, providerId: "openai" });
 
-integration("An API 81 app on this Home", () => {
+integration("A released app on this Home", () => {
   let stack: VerticalStack | undefined;
   afterEach(async () => {
     await stack?.close();
     stack = undefined;
   });
 
-  it(
-    "opens a task, talks in it, changes its model and starts fresh",
+  it.each([80, 81])(
+    "opens a task, talks in it, changes its model and starts fresh on API %i",
     { timeout: 120_000 },
-    async () => {
+    async (version) => {
       const captureFile = join(await mkdtemp(join(tmpdir(), "released-app-")), "capture.jsonl");
       const active = (stack = await startPersonalVertical({
         catalogTimeoutMs: 30_000,
@@ -60,8 +68,22 @@ integration("An API 81 app on this Home", () => {
         },
         runTimeoutMs: 60_000,
       }));
+      const { origin } = active.hostOrigin;
+      const signedIn = { cookie: active.sessionCookie, origin };
+      const app = createHttpHostApiClient({
+        baseUrl: active.hostOrigin,
+        fetch: (url, init) =>
+          fetch(url, {
+            ...init,
+            headers: { ...Object.fromEntries(new Headers(init?.headers)), ...signedIn },
+          }),
+        onAuthenticationRequired: () => {
+          throw new Error("Personal session expired");
+        },
+        personalVersion: version,
+      });
       // API 80 read the same settings object without the new field, ignoring unknown keys.
-      const settings = await active.api["resources.detail.get"]({ kind: "settings" });
+      const settings = await app["resources.detail.get"]({ kind: "settings" });
       if (!settings.ok || settings.data.data.kind !== "settings")
         throw new Error("Missing settings");
       const releasedSettings = PersonalSettingsViewSchema.unwrap().omit({ aiSetup: true });
@@ -74,22 +96,27 @@ integration("An API 81 app on this Home", () => {
       const dispatch = async <Type extends string>(
         command: { readonly type: Type } & Readonly<Record<string, unknown>>,
       ) => {
-        const answer = await active.api["commands.dispatch"](command as never);
+        const answer = await app["commands.dispatch"](command as never);
         if (!answer.ok) throw new Error(`${command.type}: ${JSON.stringify(answer.error)}`);
         return answer.data as Extract<typeof answer.data, { readonly type: Type }>;
       };
 
+      const execution = {
+        accessMode: "full-access",
+        harnessInstanceId: active.harnessInstanceId,
+        modelSelection: selection("low"),
+      };
       const create = {
-        type: "thread.start" as const,
         environmentId: active.environmentId,
-        content: [{ type: "text", text: "First question" }],
-        execution: {
-          accessMode: "full-access",
-          harnessInstanceId: active.harnessInstanceId,
-          modelSelection: selection("low"),
-        },
         idempotencyKey: randomUUID(),
         title: "First question",
+        ...(version === 80
+          ? { type: "thread.create" as const, generateTitle: true, ...execution }
+          : {
+              type: "thread.start" as const,
+              content: [{ type: "text", text: "First question" }],
+              execution,
+            }),
       };
       const opened = await dispatch(create);
       expect(opened.wasDuplicate).toBe(false);
@@ -98,9 +125,6 @@ integration("An API 81 app on this Home", () => {
         thread: { id: threadId },
         wasDuplicate: true,
       });
-      await ended(active, opened.run!.id);
-      const first = await sessionOf(active, threadId);
-
       const say = async (text: string) => {
         const sent = await dispatch({
           type: "thread.sendMessage" as const,
@@ -111,6 +135,8 @@ integration("An API 81 app on this Home", () => {
         await ended(active, sent.run!.id);
         return sessionOf(active, threadId);
       };
+      if ("run" in opened) await ended(active, opened.run!.id);
+      const first = await ("run" in opened ? sessionOf(active, threadId) : say("First question"));
       expect(await say("Second question")).toBe(first);
 
       const update = {
@@ -134,17 +160,51 @@ integration("An API 81 app on this Home", () => {
       ).filter(({ method }) => method === "turn/start");
       expect(turns.map(({ params }) => params?.effort).slice(-2)).toEqual(["high", "high"]);
 
-      const waiting = await active.api["attention.get"]({});
+      const waiting = await app["attention.get"]({});
       expect(waiting).toMatchObject({ ok: true, data: { needsYou: 0 } });
-      expect(await active.api["needsYou.get"]({ limit: 50 })).toMatchObject({
+      expect(await app["needsYou.get"]({ limit: 50 })).toMatchObject({
         ok: true,
         data: { count: 0, entries: [], window: { hasMore: false, nextBefore: null } },
       });
-      const shell = await active.api["personal.shell.get"]({});
+      const shell = await app["personal.shell.get"]({});
       expect(shell).toMatchObject({
         ok: true,
         data: { attention: [], attentionHasMore: false, counts: { needsYouCount: 0 } },
       });
+      if (version !== 80) return;
+
+      // What this tree's client no longer sends, as that app writes it.
+      const headers = {
+        ...apiVersionHeaders(version),
+        ...signedIn,
+        "content-type": "application/json",
+      };
+      const picture = join(active.agentHome.path, "red.png");
+      await mkdir(active.agentHome.path, { recursive: true });
+      await writeFile(
+        picture,
+        await sharp({ create: { width: 24, height: 16, channels: 3, background: "#ff0000" } })
+          .png()
+          .toBuffer(),
+      );
+      const images = await fetch(new URL("/v1/rpc/asset.urls", origin), {
+        body: JSON.stringify({ assets: [{ path: picture, variant: "preview" }], threadId }),
+        headers,
+        method: "POST",
+      });
+      const {
+        data: { assets },
+      } = (await images.json()) as { data: { assets: { status: string; url: string }[] } };
+      expect(assets).toMatchObject([
+        { status: "ok", mediaType: expect.stringMatching(/^image\//u) },
+      ]);
+      const shown = await fetch(new URL(assets[0]!.url, origin), { headers });
+      expect((await sharp(Buffer.from(await shown.arrayBuffer())).metadata()).width).toBe(24);
+      // A call retired since is one missing feature, not an app that can't connect.
+      const retired = await fetch(new URL("/v1/rpc/integrations.get?input=%7B%7D", origin), {
+        headers,
+      });
+      expect(await retired.json()).toMatchObject({ ok: false, error: { reason: "unsupported" } });
     },
   );
 });

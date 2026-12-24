@@ -9,7 +9,7 @@ import {
   HostDescriptorSchema,
   hostApiVersion,
   hostApiVersionHeader,
-  minimumHostApiVersion,
+  minimumServedApiVersion,
   verifyHostDiscoveryEnvelope,
 } from "@opensteer/deployment-authority";
 import { testRpcData } from "../server/test-host-api-request.js";
@@ -56,7 +56,7 @@ integration("Personal configuration conformance", () => {
     const descriptor = HostDescriptorSchema.parse(response.json());
     expect(verifyHostDiscoveryEnvelope(descriptor.authority)).toBeDefined();
     // The oldest version it serves, and the one it speaks.
-    expect(descriptor.apiVersion).toBe(minimumHostApiVersion);
+    expect(descriptor.apiVersion).toBe(minimumServedApiVersion);
     expect(descriptor.currentApiVersion).toBe(hostApiVersion);
     expect(descriptor.authority.document.deploymentShape).toEqual({ kind: "personal" });
     expect(descriptor.authority.document.deploymentId).toBe(host.runtime.deployment.id);

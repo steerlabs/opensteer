@@ -196,7 +196,7 @@ import {
   HostIdentityProofSchema,
   hostIdentityProofBytes,
   hostApiVersion,
-  minimumHostApiVersion,
+  minimumServedApiVersion,
   type HostBootstrapMethod,
   type HostCapability,
   type HostDiscoveryEnvelope,
@@ -1168,7 +1168,7 @@ export async function createHostServer(
     );
     return HostDescriptorSchema.parse({
       kind: "personal",
-      apiVersion: minimumHostApiVersion,
+      apiVersion: minimumServedApiVersion,
       currentApiVersion: hostApiVersion,
       authority: dependencies.discovery,
       bootstrapMethods: await advertisedBootstrapMethods(dependencies),
@@ -2927,6 +2927,8 @@ export async function createHostServer(
         await dependencies.attachments.discard(command.attachmentId, userId);
         return { type: command.type };
 
+      case "thread.create":
+        return threadService.create(userId, command);
       case "thread.start": {
         const started = await threadService.start({ kind: "person", userId }, command, session.id);
         const [message] = await withClientSendKeys([started.message], readSendKeys(session));

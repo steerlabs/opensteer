@@ -728,6 +728,20 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
       .optional(),
   }),
   ThreadStartSchema,
+  /** A task with no message yet, which released apps send their first message to. */
+  z.strictObject({
+    accessMode: ThreadAccessModeSchema.optional(),
+    environmentId: EnvironmentIdSchema,
+    folder: ThreadFolderSchema.optional(),
+    groupId: TaskGroupIdSchema.optional(),
+    harnessInstanceId: HarnessInstanceIdSchema,
+    idempotencyKey: idempotencyKeySchema,
+    modelSelection: ModelSelectionSchema,
+    parentThreadId: ThreadIdSchema.optional(),
+    generateTitle: z.literal(true).optional(),
+    title: ThreadTitleSchema,
+    type: z.literal("thread.create"),
+  }),
   z.strictObject({
     assignmentId: AssignmentIdSchema,
     idempotencyKey: idempotencyKeySchema,
@@ -1713,6 +1727,12 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     type: z.literal("thread.input.edit"),
   }),
   z.object({ input: ThreadInputViewSchema, type: z.literal("thread.input.steer") }),
+  z.object({
+    asOfSequence: SequenceSchema,
+    thread: ThreadViewSchema,
+    type: z.literal("thread.create"),
+    wasDuplicate: z.boolean(),
+  }),
   z.object({
     asOfSequence: SequenceSchema,
     thread: ThreadViewSchema,

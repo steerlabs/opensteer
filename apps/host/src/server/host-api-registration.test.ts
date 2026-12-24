@@ -1,5 +1,9 @@
 import Fastify from "fastify";
-import { apiVersionHeaders, hostApiVersion } from "@opensteer/deployment-authority";
+import {
+  apiVersionHeaders,
+  hostApiVersion,
+  minimumServedApiVersion,
+} from "@opensteer/deployment-authority";
 import {
   createId,
   everythingAgentGrant,
@@ -211,6 +215,56 @@ it.each([undefined, "computer-app-installation-invalid"])(
     }
   },
 );
+
+it("lets an older app change an agent, but not replace what it may use", async () => {
+  const authenticator = new HostAuthenticator({
+    identity: { requireSession: async () => session } as never,
+    publicUrl: new URL(canonical),
+  });
+  const app = Fastify();
+  const dispatch = vi.fn(async () => rpcSuccess({}));
+  registerHostApi(app, authenticator, {
+    "commands.dispatch": dispatch,
+  } as unknown as HostApiHandlers);
+  const send = async (version: number, command: Record<string, unknown>) =>
+    (
+      await app.inject({
+        method: "POST",
+        url: "/v1/rpc/commands.dispatch",
+        headers: { cookie: "canonical=x", origin: canonical, ...apiVersionHeaders(version) },
+        payload: { idempotencyKey: crypto.randomUUID(), ...command },
+      })
+    ).json<{ ok: boolean; error?: { reason?: string } }>();
+  const rename = {
+    type: "connection.update",
+    connectionId: `mcn_${crypto.randomUUID()}`,
+    expectedRevision: 1,
+    label: "Research",
+  };
+  const grant = { scope: "everything" };
+  const replaces = [
+    { ...rename, grant },
+    {
+      type: "plugins.connection.set",
+      pluginId: "plg_fixture",
+      connection: { grant, accessMode: "approval-required" },
+    },
+  ];
+  try {
+    expect(await send(minimumServedApiVersion, rename)).toMatchObject({ ok: true });
+    for (const command of replaces) {
+      dispatch.mockClear();
+      expect(await send(minimumServedApiVersion, command)).toMatchObject({
+        ok: false,
+        error: { reason: "unsupported" },
+      });
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(await send(hostApiVersion, command)).toMatchObject({ ok: true });
+    }
+  } finally {
+    await app.close();
+  }
+});
 
 it("accepts additive fields from a newer app without weakening credentials, approvals or known fields", async () => {
   const authenticator = new HostAuthenticator({

@@ -286,6 +286,18 @@ export const commandTable: CommandTable = {
     }),
     effect: "database",
   },
+  // Released apps only: an agent starts a task with its message.
+  "thread.create": {
+    family: "tasks",
+    scope: "task",
+    faces: [personView],
+    governsKinds: ["task"],
+    governs: (c) => ({
+      ...resource("task", c.parentThreadId ?? null),
+      ...(c.accessMode ? { mode: c.accessMode } : {}),
+    }),
+    effect: "database",
+  },
   "thread.rename": {
     family: "tasks",
     scope: "task",
