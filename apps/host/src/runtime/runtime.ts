@@ -855,6 +855,7 @@ export async function createHostRuntime(
     let pluginTabPages: Pick<PluginCatalogue, "pageState"> | undefined;
     /** The connected agents' sessions, once made: the tab service, made first, tells them of closes. */
     let agentWorkLate: AgentWorkService | undefined;
+    let agentToolsLate: OpensteerMcpService | undefined;
     /** Plugin servers on computers, once made: the hubs made first tell it of their streams. */
     let serverPart: ServerPart | undefined;
     const tabStore = new TabStore(database);
@@ -2803,6 +2804,7 @@ export async function createHostRuntime(
             .finalize(reaction.runId)
             .catch((error) => reportComputerUseTeardownError(reaction.runId, error));
           computerUse?.closeForRun(reaction.runId);
+          agentToolsLate?.endRun(reaction.runId);
           tabs?.changed();
           void devices
             .endComputerRun(reaction.runId)
@@ -4815,7 +4817,6 @@ export async function createHostRuntime(
       store: triggerStore,
       threads: store,
     });
-    let bridgeToolService: OpensteerMcpService | undefined;
     const messagingDemand = config.messagingDemand;
     const channels = new ChannelService({
       onError: (error) => app.log.error({ err: error }, "Channel ingress failed"),
@@ -4829,8 +4830,8 @@ export async function createHostRuntime(
       // A bridge calls the same task tools a connected agent does; they exist once the MCP
       // service is built below, before messaging starts.
       bridgeTools: () => {
-        if (!bridgeToolService) throw new Error("The task tools are not ready yet");
-        return bridgeToolService;
+        if (!agentToolsLate) throw new Error("The task tools are not ready yet");
+        return agentToolsLate;
       },
       onAccountEnded: () => void driveConnectionCleanups(),
       online: isRunnerConnected,
@@ -5389,7 +5390,7 @@ export async function createHostRuntime(
             .executeTakeFirst(),
         ),
     });
-    const agentTools = (bridgeToolService = new OpensteerMcpService({
+    const agentTools = (agentToolsLate = new OpensteerMcpService({
       savedLogins,
       pluginExecutions,
       requestHold,
