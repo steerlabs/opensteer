@@ -1,5 +1,9 @@
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { isPageCloseCommand, siteCookieReplacementBatch } from "@opensteer/browser-runtime-core";
+import {
+  isPageCloseCommand,
+  siteCookieReplacementBatch,
+  SiteStorage,
+} from "@opensteer/browser-runtime-core";
 import { browserCookiesFromCdp, type BrowserCookie } from "@opensteer/browser-profile/cookies";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { readsBrowserCommand } from "../browser-use/reads-browser-command.js";
@@ -756,6 +760,48 @@ export class HostedCdp {
       throw error;
     } finally {
       clearTimeout(timer);
+      this.close();
+    }
+  }
+
+  /** Lends what this browser's sites keep, through a page the person is not told of. */
+  async withStorage<T>(run: (storage: SiteStorage) => Promise<T>): Promise<T> {
+    let ours: string | undefined;
+    const storage = new SiteStorage({
+      openStoragePage: async () => {
+        const { targetId } = asTarget.parse(
+          await this.#wire("Target.createTarget", { hidden: true, url: "about:blank" }),
+        );
+        ours = targetId;
+        const { sessionId } = asSession.parse(
+          await this.#wire("Target.attachToTarget", { flatten: true, targetId }).catch(
+            async (error: unknown) => {
+              await this.#wire("Target.closeTarget", { targetId }).catch(() => {});
+              throw error;
+            },
+          ),
+        );
+        const listeners = new Map<string, (parameters: CdpParameters) => void>();
+        this.#events.set(sessionId, (method, parameters) => listeners.get(method)?.(parameters));
+        return {
+          send: (method, parameters) => this.#wire(method, parameters, sessionId),
+          on: (method, listener) => void listeners.set(method, listener),
+          close: () => {
+            this.#events.delete(sessionId);
+            return this.#wire("Target.closeTarget", { targetId });
+          },
+        };
+      },
+      openAddresses: async () => {
+        await this.#refresh();
+        return this.#inventory.filter(({ targetId }) => targetId !== ours).map(({ url }) => url);
+      },
+    });
+    try {
+      await this.#ready();
+      return await run(storage);
+    } finally {
+      await storage.close();
       this.close();
     }
   }

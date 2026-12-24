@@ -1858,6 +1858,8 @@ export const RunnerBrowserModuleSchema = z
      * for a live context. Absent on an older Runner, which is never sent the frame.
      */
     stateExport: z.literal(true).optional(),
+    /** The browser this Runner serves answers `state.storage`. Absent: it carries cookies only. */
+    siteStorage: z.literal(true).optional(),
     /**
      * The browser this Runner serves stages page-bound files through
      * `Opensteer.stageFile` and accepts file inputs and drag data inside each

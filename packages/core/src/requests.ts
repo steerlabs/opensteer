@@ -857,6 +857,9 @@ const sharedCommandResults = z.discriminatedUnion("type", [
         reason: z.string().min(1).max(64),
       }),
     ),
+    storage: z
+      .array(z.object({ site: BrowserSiteSchema, reason: z.string().min(1).max(64) }))
+      .default([]),
   }),
 ]);
 

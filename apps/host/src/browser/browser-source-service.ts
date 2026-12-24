@@ -38,6 +38,7 @@ import {
   type BrowserExtensionInstallType,
   type BrowserSignInDecision,
   type BrowserSignInOutcome,
+  type BrowserSignInCopyResult,
   type BrowserSignInProblem,
   type BrowserSignInRequestResponse,
   type BrowserSourceClientFrame,
@@ -68,7 +69,9 @@ import {
   type BrowserSourceChallenge,
   type PersonalHostAccessRouteEnvelope,
 } from "@opensteer/deployment-authority";
+import { siteOf } from "@opensteer/browser-runtime-core";
 import type { BrowserService, BrowserSignInTarget } from "./browser-service.js";
+import { storageSites } from "./site-storage-carry.js";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import {
   admitSignIn,
@@ -149,6 +152,19 @@ type Delivery =
   | BrowserSignInOutcome
   | { readonly status: "grant-removed" }
   | { readonly status: "request-closed" };
+type SignInBrowser = Pick<BrowserService, "applySiteCookies" | "signInTarget"> &
+  Partial<
+    Pick<
+      BrowserService,
+      | "hasProfile"
+      | "readProfileCookies"
+      | "applyProfileCookies"
+      | "visitedAddresses"
+      | "carryProfileStorage"
+      | "holdProfile"
+    >
+  >;
+type SignInCopy = Omit<BrowserSignInCopyResult, "type">;
 type DeliveryInput = {
   readonly actor: BrowserSignInActor;
   readonly invocationId: string;
@@ -191,8 +207,7 @@ export class BrowserSourceService {
   readonly #deploymentId: DeploymentId;
   readonly #store: BrowserSourceStore;
   readonly #requests: SignInRequests;
-  readonly #browser: Pick<BrowserService, "applySiteCookies" | "signInTarget"> &
-    Partial<Pick<BrowserService, "hasProfile" | "readProfileCookies" | "applyProfileCookies">>;
+  readonly #browser: SignInBrowser;
   /** Signs with the Host identity key the invitation's authority names. */
   readonly #sign: (bytes: Uint8Array) => string;
   readonly #canonicalOrigin: string;
@@ -225,8 +240,7 @@ export class BrowserSourceService {
     readonly deploymentId: DeploymentId;
     readonly store: BrowserSourceStore;
     readonly requests: SignInRequests;
-    readonly browser: Pick<BrowserService, "applySiteCookies" | "signInTarget"> &
-      Partial<Pick<BrowserService, "hasProfile" | "readProfileCookies" | "applyProfileCookies">>;
+    readonly browser: SignInBrowser;
     readonly sign: (bytes: Uint8Array) => string;
     readonly canonicalOrigin: string;
     /** A networked Home's app host suffix: the sites of its apps are refused as its own. */
@@ -666,10 +680,7 @@ export class BrowserSourceService {
      * after reading and before any write begins.
      */
     readonly readmit?: (() => Promise<void>) | undefined;
-  }): Promise<{
-    copied: number;
-    skipped: { site: string; reason: BrowserSignInProblem }[];
-  }> {
+  }): Promise<SignInCopy> {
     if (input.from === input.to)
       throw raisedBeforeEffect(
         new OpensteerError({ code: "bad_request", message: "Choose two different browsers." }),
@@ -696,6 +707,7 @@ export class BrowserSourceService {
       skippedSites.add(site);
       skipped.push({ site, reason });
     };
+    const visited: string[] = [];
     const entries: {
       readonly site: string;
       readonly cookies: readonly import("@opensteer/browser-profile/cookies").BrowserCookie[];
@@ -791,6 +803,16 @@ export class BrowserSourceService {
           if (await this.#refusesSite(entry.site)) skip(entry.site, "not-allowed");
           else entries.push(entry);
         }
+        const been = await this.#browser.visitedAddresses?.(
+          input.ownerId,
+          input.from as BrowserProfileId,
+        );
+        for (const address of been ?? []) {
+          const site = siteOf(address);
+          if (site === null) continue;
+          if (requested ? allowed.includes(site) : !(await this.#refusesSite(site)))
+            visited.push(address);
+        }
       }
       await assertSourceAndAccess();
     } catch (error) {
@@ -798,15 +820,48 @@ export class BrowserSourceService {
         ? raisedBeforeEffect(error)
         : error;
     }
-    if (entries.length === 0) return { copied: 0, skipped };
-    try {
-      const applied = await this.#browser.applyProfileCookies(input.ownerId, input.to, entries);
-      for (const item of applied.skipped) skip(item.site, item.reason);
-      return { copied: applied.copied, skipped };
-    } catch (error) {
-      if (error instanceof OperationOutcomeUnknown) this.#uncertainInvocations.add(invocationId);
-      throw error;
-    }
+    const write = async (): Promise<SignInCopy> => {
+      let copied = 0;
+      try {
+        if (entries.length > 0) {
+          const applied = await this.#browser.applyProfileCookies!(
+            input.ownerId,
+            input.to,
+            entries,
+          );
+          for (const item of applied.skipped) skip(item.site, item.reason);
+          copied = applied.copied;
+        }
+      } catch (error) {
+        if (error instanceof OperationOutcomeUnknown) this.#uncertainInvocations.add(invocationId);
+        throw error;
+      }
+      if (input.from.startsWith("bsr_") || !this.#browser.carryProfileStorage)
+        return { copied, skipped };
+      // Between two profiles of ours, what a site keeps beside cookies follows its cookies.
+      const sites = storageSites(entries, visited);
+      for (const { site, reason } of skipped) if (reason !== "no-state") sites.delete(site);
+      const outcomes = await this.#browser.carryProfileStorage(
+        input.ownerId,
+        input.from as BrowserProfileId,
+        input.to,
+        sites,
+        assertSourceAndAccess,
+      );
+      // A site the history alone knew counts once its storage is in.
+      const more = [...outcomes].filter(([s, o]) => o === "copied" && !sites.get(s)!.cookies);
+      return {
+        copied: copied + more.length,
+        skipped: skipped.filter(({ site }) => (outcomes.get(site) ?? "nothing") === "nothing"),
+        storage: [...outcomes].flatMap(([site, reason]) =>
+          reason === "copied" || reason === "nothing" ? [] : [{ site, reason }],
+        ),
+      };
+    };
+    if (entries.length + visited.length === 0) return { copied: 0, skipped };
+    return this.#browser.holdProfile
+      ? this.#browser.holdProfile(input.ownerId, input.to, write)
+      : write();
   }
 
   /**

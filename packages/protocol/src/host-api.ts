@@ -206,9 +206,9 @@ import { AssetUrlsInputSchema, AssetUrlsSchema } from "./assets.js";
 import { AttachmentContentSchema, AttachmentReferenceInputSchema } from "./attachments.js";
 import { IdentityConfigViewSchema, OwnerProfileViewSchema } from "./bootstrap.js";
 import {
+  BrowserSignInCopyResultSchema,
   BrowserSignInDecisionSchema,
   BrowserSignInOutcomeSchema,
-  BrowserSignInProblemSchema,
   BrowserSourceInspectionSchema,
   BrowserSourceNameSchema,
   BrowserSourcePairingSchema,
@@ -1982,16 +1982,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("browser.source.revoke") }),
   z.object({ type: z.literal("browser.site.remove") }),
   z.object({ type: z.literal("browser.session.sign-in"), outcome: BrowserSignInOutcomeSchema }),
-  z.object({
-    copied: z.number().int().nonnegative(),
-    skipped: z.array(
-      z.object({
-        reason: BrowserSignInProblemSchema,
-        site: BrowserSiteSchema,
-      }),
-    ),
-    type: z.literal("browser.sign-in.copy"),
-  }),
+  BrowserSignInCopyResultSchema,
   /** `outcome` is null after a decline. A pending Request stays pending on any problem. */
   z.object({
     type: z.literal("browser.sign-in.respond"),

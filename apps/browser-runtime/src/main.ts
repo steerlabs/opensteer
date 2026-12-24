@@ -269,6 +269,7 @@ async function startBrowserRelay(options: {
           ...capabilities,
           stateImport: true,
           stateExport: true,
+          siteStorage: true,
           fileStaging: true,
           cdpBoundary: 1,
           ...(options.headless ? { editing: 2 as const, clipboard: true } : {}),

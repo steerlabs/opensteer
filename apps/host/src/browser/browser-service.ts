@@ -21,6 +21,8 @@ import {
   isExtensionMutationCommand,
   isPageCloseCommand,
   type BrowserRuntime,
+  siteStorageStepTimeoutMs,
+  type SiteStoragePart,
 } from "@opensteer/browser-runtime-core";
 
 import type {
@@ -76,7 +78,7 @@ import type {
   TabOpenedBy,
   TabTarget,
 } from "@opensteer/core";
-import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
+import { KeyedMutationQueue, MutationQueue } from "@opensteer/shared/mutationQueue";
 import {
   keyedStreamHardCapBytes,
   KeyedStreamPublisher,
@@ -144,6 +146,13 @@ import type { AdministrationCommandIdentity } from "@opensteer/database";
 import { RunPlaceRecorder } from "../agents/run-place-recorder.js";
 import { cookiesBySite, type BrowserCookie } from "@opensteer/browser-profile/cookies";
 import { siteCookieReplacementBatch } from "@opensteer/browser-runtime-core";
+import {
+  carrySiteStorage,
+  notCarried,
+  type StorageEnd,
+  type StorageOutcome,
+  type StorageSite,
+} from "./site-storage-carry.js";
 import {
   maxBrowserSourceCookies,
   maxBrowserSourceSnapshotBytes,
@@ -844,6 +853,8 @@ export interface BrowserRuntimeTarget {
   readonly stateImport?: boolean;
   /** The Runtime answers `state.export`; one that predates it is never sent the frame. */
   readonly stateExport?: boolean;
+  /** The Runtime answers `state.storage`; one that predates it carries cookies only. */
+  readonly siteStorage?: boolean;
   /** The Runtime stages page-bound files; one that predates it cannot receive any. */
   readonly fileStaging?: boolean;
   /** The Runtime authorizes and fills saved logins (`login.*`, version 3). */
@@ -8208,6 +8219,57 @@ export class BrowserService {
     );
   }
 
+  /** The addresses this profile's tabs were at, as far as the Home remembers them. */
+  async visitedAddresses(ownerId: UserId, profileId: BrowserProfileId): Promise<string[]> {
+    const visited = await this.#history?.list({ ownerId, profileId }).catch((error: unknown) => {
+      // Only a person's own profile keeps one.
+      if (error instanceof OpensteerError && error.code === "not_found") return undefined;
+      throw error;
+    });
+    const origins = visited?.entries.map(({ url }) => URL.parse(url)?.origin);
+    return [...new Set(origins)].filter((origin) => origin !== undefined);
+  }
+
+  /** Keeps a sleeping profile awake from one step of a copy to the next. */
+  holdProfile<T>(ownerId: UserId, profileId: BrowserProfileId, run: () => Promise<T>): Promise<T> {
+    if (this.hosted?.ofProfile(profileId)) return run();
+    return this.#withProfileBroker(ownerId, profileId, run);
+  }
+
+  /** Never fails: the cookies are in, and each site says how far the rest came. */
+  carryProfileStorage(
+    ownerId: UserId,
+    from: BrowserProfileId,
+    to: BrowserProfileId,
+    sites: ReadonlyMap<string, StorageSite>,
+    assertAllowed: () => Promise<void>,
+  ): Promise<ReadonlyMap<string, StorageOutcome>> {
+    const outcomes = notCarried(sites);
+    return this.#serializeKey("site-storage", () =>
+      this.#withProfileStorage(ownerId, from, (source) =>
+        this.#withProfileStorage(ownerId, to, (target) =>
+          carrySiteStorage(source, target, sites, outcomes, assertAllowed),
+        ),
+      ).then(
+        () => outcomes,
+        () => outcomes,
+      ),
+    );
+  }
+
+  async #withProfileStorage(
+    ownerId: UserId,
+    profileId: BrowserProfileId,
+    run: (end: StorageEnd) => Promise<void>,
+  ): Promise<void> {
+    const hosted = this.hosted?.ofProfile(profileId);
+    if (hosted) await this.#withHostedCdp(hosted, (cdp) => cdp.withStorage(run));
+    else
+      await this.#withProfileBroker(ownerId, profileId, async (broker) => {
+        if (broker.siteStorage) await run(broker.siteStorage);
+      });
+  }
+
   async #withHostedCdp<T>(
     hosted: HostedBrowser,
     run: (cdp: HostedCdp) => Promise<T>,
@@ -9214,6 +9276,7 @@ export class BrowserService {
             signIn: target.signIn === true,
             stateImport: target.stateImport === true,
             stateExport: target.stateExport === true,
+            siteStorage: target.siteStorage === true,
             onState: (state) => {
               // Abort waits on the ready frame, so a held row lock must not outlive the attach deadline.
               const budget =
@@ -10392,7 +10455,13 @@ function profileTransferError(status: "runtime-outdated" | "session-closed"): Op
   );
 }
 
+type WithoutOperation<T> = T extends unknown ? Omit<T, "operationId"> : never;
+type StateFrame = WithoutOperation<
+  Extract<BrowserClientMessage, { type: "state.import" | "state.export" | "state.storage" }>
+>;
+
 interface PendingStateImport {
+  readonly answer: `${StateFrame["type"]}.result`;
   readonly kind: "import" | "export";
   readonly reject: (error: unknown) => void;
   readonly resolve: (value: unknown) => void;
@@ -10463,6 +10532,7 @@ interface HostedBrowserBrokerOptions {
   readonly signIn: boolean;
   readonly stateImport: boolean;
   readonly stateExport?: boolean;
+  readonly siteStorage?: boolean;
   readonly onState: (state: HostedBrowserSessionState) => Promise<BrowserSessionRecord>;
   readonly onTerminal: (info?: { readonly transportDisconnect: boolean }) => void | Promise<void>;
   readonly validateInitialReady?: (surfaces: readonly BrowserSurface[]) => void;
@@ -10723,7 +10793,7 @@ export class HostedBrowserBroker {
   /** The lane of the Host's own commands and every agent's (`#sendCommand`). */
   readonly #hostCommands = { tail: Promise.resolve() };
   #runtimeFrameTail = Promise.resolve();
-  #stateImportTail = Promise.resolve();
+  readonly #stateRequests = new MutationQueue();
   #streamReconcileTail = Promise.resolve();
   #runtimeReady = false;
   /** Its one channel closed; set at the close itself, before the broker finishes. */
@@ -10758,6 +10828,7 @@ export class HostedBrowserBroker {
   readonly signIn: boolean;
   readonly stateImport: boolean;
   readonly stateExport: boolean;
+  readonly siteStorage: StorageEnd | undefined;
 
   readonly #readSessionState: HostedBrowserBrokerOptions["readSessionState"];
   #sessionStateTimer: NodeJS.Timeout | undefined;
@@ -10858,6 +10929,22 @@ export class HostedBrowserBroker {
     this.signIn = options.signIn;
     this.stateImport = options.stateImport;
     this.stateExport = options.stateExport === true;
+    if (options.siteStorage)
+      this.siteStorage = {
+        read: async (origin, offset) => {
+          const { read } = await this.#requestStorage(origin, offset);
+          if (read) return read;
+          throw new OpensteerError({ code: "conflict", message: "The browser read nothing." });
+        },
+        write: async (origin, { offset, ...write }) => {
+          const { written } = await this.#requestStorage(origin, offset, write);
+          if (written) return written;
+          throw new OperationOutcomeUnknown(browserSignInOutcomeUnknownWords);
+        },
+        close: async () => {
+          await this.#requestStorage(null, 0).catch(() => {});
+        },
+      };
     this.#connectTimeoutMs = options.connectTimeoutMs;
     this.#onState = options.onState;
     this.#onTerminal = options.onTerminal;
@@ -11733,7 +11820,7 @@ export class HostedBrowserBroker {
     return this.#consumers.size;
   }
 
-  requestStateExport(options?: {
+  async requestStateExport(options?: {
     readonly afterSite?: string | undefined;
     readonly sites?: readonly string[] | undefined;
   }): Promise<{
@@ -11742,43 +11829,37 @@ export class HostedBrowserBroker {
     readonly skipped?:
       readonly { readonly site: string; readonly reason: "too-large" }[] | undefined;
   }> {
-    return this.#enqueueState("export", {
+    const { cookies, nextAfterSite, skipped } = await this.#enqueueState<
+      Extract<BrowserRuntimeServerMessage, { type: "state.export.result" }>
+    >("export", {
       type: "state.export",
       ...(options?.afterSite ? { afterSite: options.afterSite } : {}),
       ...(options?.sites?.length ? { sites: [...options.sites] } : {}),
     });
+    return { cookies: cookies ?? [], nextAfterSite, skipped };
   }
 
-  #enqueueState<T>(
-    kind: "import" | "export",
-    frame:
-      | { readonly type: "state.import"; readonly site: string; readonly cookies: BrowserCookie[] }
-      | {
-          readonly type: "state.export";
-          readonly afterSite?: string;
-          readonly sites?: string[];
-        },
-  ): Promise<T> {
-    const operation = this.#stateImportTail.then(
-      () => this.#stateOperation<T>(kind, frame),
-      () => this.#stateOperation<T>(kind, frame),
+  /** Only the last part can have an effect, and only its missing answer leaves it unknown. */
+  #requestStorage(
+    origin: string | null,
+    offset: number,
+    write?: Pick<SiteStoragePart, "part" | "size">,
+  ): Promise<Extract<BrowserRuntimeServerMessage, { type: "state.storage.result" }>> {
+    return this.#enqueueState(
+      write && offset + write.part.length >= write.size ? "import" : "export",
+      { type: "state.storage", origin, offset, ...(write ? { write } : {}) },
+      siteStorageStepTimeoutMs + 10_000,
     );
-    this.#stateImportTail = operation.then(
-      () => undefined,
-      () => undefined,
-    );
-    return operation;
+  }
+
+  #enqueueState<T>(kind: "import" | "export", frame: StateFrame, timeoutMs?: number): Promise<T> {
+    return this.#stateRequests.run(() => this.#stateOperation<T>(kind, frame, timeoutMs));
   }
 
   #stateOperation<T>(
     kind: "import" | "export",
-    frame:
-      | { readonly type: "state.import"; readonly site: string; readonly cookies: BrowserCookie[] }
-      | {
-          readonly type: "state.export";
-          readonly afterSite?: string;
-          readonly sites?: string[];
-        },
+    frame: StateFrame,
+    timeoutMs = browserStateImportHostTimeoutMs,
   ): Promise<T> {
     if (this.#settled || !this.#runtimeReady) {
       return Promise.reject(
@@ -11789,6 +11870,7 @@ export class HostedBrowserBroker {
     const timeoutAbort = new AbortController();
     return new Promise<T>((resolve, reject) => {
       const pending: PendingStateImport = {
+        answer: `${frame.type}.result`,
         kind,
         reject,
         resolve: resolve as (value: unknown) => void,
@@ -11810,7 +11892,7 @@ export class HostedBrowserBroker {
                   retryable: true,
                 }),
           );
-        }, browserStateImportHostTimeoutMs),
+        }, timeoutMs),
       };
       pending.timeout.unref();
       this.#pendingStateImports.set(operationId, pending);
@@ -12079,33 +12161,23 @@ export class HostedBrowserBroker {
       message.type === "login.result"
     )
       return false;
-    if (message.type === "state.import.result") {
+    if (
+      message.type === "state.import.result" ||
+      message.type === "state.export.result" ||
+      message.type === "state.storage.result"
+    ) {
       const pending = this.#pendingStateImports.get(message.operationId);
-      if (!pending || pending.kind !== "import") return false;
+      if (pending?.answer !== message.type) return false;
       clearTimeout(pending.timeout);
       this.#pendingStateImports.delete(message.operationId);
-      if (message.error)
+      if (!message.error) pending.resolve(message);
+      else
         pending.reject(
           // Persistence can fail after Chromium has already accepted the cookie write.
-          pending.submitted && !message.error.unsent
+          message.type === "state.import.result" && pending.submitted && !message.error.unsent
             ? new OperationOutcomeUnknown(browserSignInOutcomeUnknownWords)
             : agentProtocolError(message.error),
         );
-      else pending.resolve(undefined);
-      return false;
-    }
-    if (message.type === "state.export.result") {
-      const pending = this.#pendingStateImports.get(message.operationId);
-      if (!pending || pending.kind !== "export") return false;
-      clearTimeout(pending.timeout);
-      this.#pendingStateImports.delete(message.operationId);
-      if (message.error) pending.reject(agentProtocolError(message.error));
-      else
-        pending.resolve({
-          cookies: message.cookies ?? [],
-          ...(message.nextAfterSite ? { nextAfterSite: message.nextAfterSite } : {}),
-          ...(message.skipped ? { skipped: message.skipped } : {}),
-        });
       return false;
     }
     if (message.type === "browser.tab.icon") {

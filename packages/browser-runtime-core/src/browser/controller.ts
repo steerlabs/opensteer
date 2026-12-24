@@ -113,6 +113,7 @@ import { readPictureGeometry, resolvePicturePoint } from "./pointer.js";
 import { TabStream, type TabStreamDiagnostic, type TabStreamSink } from "../stream/tab-stream.js";
 import type { ScriptTarget } from "./script-targets.js";
 import { stageFileMethod, type SessionFiles } from "./session-files.js";
+import type { SiteStorage } from "./site-storage.js";
 import type {
   BrowserTargetActivity,
   BrowserTargetResize,
@@ -156,6 +157,7 @@ interface BrowserControllerOptions {
   ) => Promise<void>;
   /** Reads raw CDP cookies from the host browser without modifying or closing anything. */
   readCookies?: (deadline: AbortSignal) => Promise<readonly unknown[]>;
+  siteStorage?: SiteStorage | undefined;
   /** The saved-password sign-ins of the host this session runs inside. */
   signIns: HostSignIns;
   sink: BrowserControllerSink;
@@ -712,6 +714,8 @@ export class BrowserController {
   private readonly platform: NodeJS.Platform;
   private readonly replaceSiteCookies: BrowserControllerOptions["replaceSiteCookies"];
   private readonly readCookies: BrowserControllerOptions["readCookies"];
+  private readonly siteStorage: BrowserControllerOptions["siteStorage"];
+  private carriesStorage = false;
   private readonly signIns: HostSignIns;
   private readonly gestures = new Map<BrowserSurfaceId, PointerGesture>();
   private readonly keys = new Map<
@@ -811,6 +815,7 @@ export class BrowserController {
     this.platform = options.platform ?? process.platform;
     this.replaceSiteCookies = options.replaceSiteCookies;
     this.readCookies = options.readCookies;
+    this.siteStorage = options.siteStorage;
     this.signIns = options.signIns;
     this.maxPendingCommands = options.maxPendingCommands ?? 128;
     this.maxPendingMessageBytes = options.maxPendingMessageBytes ?? 2 * 1_024 * 1_024;
@@ -1190,6 +1195,7 @@ export class BrowserController {
       opening.abort(new BrowserRuntimeError("conflict", "The browser session closed."));
     this.openOperations.clear();
     this.#passkeys?.disconnect(this.claims.sessionId);
+    if (this.carriesStorage) void this.siteStorage?.close();
     this.closePromise ??= this.closeOnce();
     return this.closePromise;
   }
@@ -2342,6 +2348,10 @@ export class BrowserController {
       await this.exportSiteState(message);
       return;
     }
+    if (message.type === "state.storage") {
+      await this.carrySiteStorage(message);
+      return;
+    }
     if (
       message.type === "signin.probe" ||
       message.type === "login.authorize" ||
@@ -2979,6 +2989,31 @@ export class BrowserController {
       operationId: message.operationId,
       type: "state.export.result",
     });
+  }
+
+  private async carrySiteStorage({
+    offset,
+    operationId,
+    origin,
+    write,
+  }: Extract<BrowserClientMessage, { type: "state.storage" }>): Promise<void> {
+    const answer = { error: null, operationId, type: "state.storage.result" } as const;
+    try {
+      if (this.claims.access !== "read-write" || !this.siteStorage)
+        throw new BrowserRuntimeError("forbidden", "This browser does not carry site storage.");
+      this.carriesStorage = origin !== null;
+      if (origin === null) {
+        await this.siteStorage.close();
+        await this.send(answer);
+      } else if (write)
+        await this.send({
+          ...answer,
+          written: await this.siteStorage.write(origin, { ...write, offset }),
+        });
+      else await this.send({ ...answer, read: await this.siteStorage.read(origin, offset) });
+    } catch (caught) {
+      await this.send({ ...answer, error: normalizeControllerError(caught).toProtocolError() });
+    }
   }
 
   private recordPasskeyInput(message: BrowserClientMessage, surfaceId: BrowserSurfaceId): void {

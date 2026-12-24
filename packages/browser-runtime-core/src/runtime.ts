@@ -1264,6 +1264,7 @@ export class BrowserRuntime implements NativePresentationSource {
             },
           }
         : {}),
+      siteStorage: hostBrowser.siteStorage,
       signIns: host.signIns,
       sink,
     });

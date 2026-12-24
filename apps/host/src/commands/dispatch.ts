@@ -349,6 +349,8 @@ export async function dispatchCommand(
         });
         if (effect.status === "done") return effect.output;
         if (effect.status === "failed") throw effect.error;
+        // The copy did answer: the person reads of each site what is known.
+        if (effect.output) return effect.output;
         throw effect.error instanceof OperationOutcomeUnknown
           ? effect.error
           : new OperationOutcomeUnknown(

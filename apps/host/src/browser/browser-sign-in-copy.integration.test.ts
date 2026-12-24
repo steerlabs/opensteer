@@ -14,6 +14,7 @@ import {
   AgentConnectionStore,
   assertCommandAdmitted,
   assertHomeMayStartWork,
+  BrowserHistoryStore,
   BrowserSourceStore,
   RequestStore,
 } from "@opensteer/database";
@@ -59,6 +60,9 @@ function cookie(domain: string, name: string, value: string): BrowserCookie {
   };
 }
 
+type StorageFrame = Extract<BrowserClientMessage, { type: "state.storage" }>;
+/** What each address of a fake Mac profile keeps, as the text its page packs. */
+type FakeStorage = Map<string, string>;
 type ImportHookResult =
   | "reply"
   | "drop-and-close"
@@ -101,6 +105,11 @@ class FakeMacRuntimeSocket extends EventEmitter implements BrowserRuntimeConnect
   };
   readonly received: BrowserClientMessage[] = [];
   readonly #jar: BrowserCookie[];
+  /** Absent: the Mac app of an earlier release. */
+  storage: FakeStorage | undefined;
+  onStorage:
+    ((frame: StorageFrame) => "drop-and-close" | "open" | "says-nothing" | undefined) | undefined;
+  readonly #parts: string[] = [];
   readonly #onImport:
     | ((
         msg: Extract<BrowserClientMessage, { type: "state.import" }>,
@@ -192,6 +201,8 @@ class FakeMacRuntimeSocket extends EventEmitter implements BrowserRuntimeConnect
       const custom = this.#onExport?.(message, this.#jar);
       if (custom instanceof Promise) void custom.then(replyExport);
       else replyExport(custom);
+    } else if (message.type === "state.storage") {
+      queueMicrotask(() => this.#answerStorage(message));
     } else if (message.type === "state.import") {
       const applyAndReply = (
         mode:
@@ -260,6 +271,26 @@ class FakeMacRuntimeSocket extends EventEmitter implements BrowserRuntimeConnect
     }
   }
 
+  #answerStorage(frame: StorageFrame): void {
+    const { offset, operationId, origin, write } = frame;
+    if (!this.storage) throw new Error("An earlier Mac app was sent a frame it does not know.");
+    const answer = { error: null, operationId, type: "state.storage.result" } as const;
+    const mode = this.onStorage?.(frame);
+    if (mode === "drop-and-close") return this.close(1006, "lost mid-storage");
+    if (origin === null || mode === "says-nothing") return this.#reply(answer);
+    if (!write) {
+      const text = this.storage.get(origin) ?? "";
+      const part = text.slice(offset, offset + 4);
+      return this.#reply({ ...answer, read: { part, size: text.length, partial: false } });
+    }
+    if (offset === 0) this.#parts.length = 0;
+    this.#parts.push(write.part);
+    if (offset + write.part.length < write.size) return this.#reply({ ...answer, written: "more" });
+    if (mode === "open") return this.#reply({ ...answer, written: "open" });
+    this.storage.set(origin, this.#parts.join(""));
+    this.#reply({ ...answer, written: "written" });
+  }
+
   close(code = 1000, reason = ""): void {
     if (this.readyState === WebSocket.CLOSED) return;
     this.readyState = WebSocket.CLOSED;
@@ -275,6 +306,38 @@ class FakeMacRuntimeSocket extends EventEmitter implements BrowserRuntimeConnect
     this.emit("message", Buffer.from(JSON.stringify(message)), false);
   }
 }
+
+/** The person's own door, with the attempts it records in this database. */
+function personDoor(
+  database: Parameters<typeof commandAttempts>[0],
+  service: BrowserSourceService,
+) {
+  const registry = createCommandRegistry({
+    triggers: {} as never,
+    channels: {} as never,
+    browserSources: {
+      authority: {} as never,
+      canonicalOrigin: homeOrigin,
+      currentRoute: async () => null,
+      deploymentName: async () => "Test",
+      passwords: {} as never,
+      personal: true,
+      revalidateSession: async () => {},
+      service,
+      signInvitation: () => "",
+    },
+    handleCoreCommand: async () => {
+      throw new Error("unused");
+    },
+    secretDigestKey: Buffer.alloc(32),
+  });
+  return { registry, attempts: commandAttempts(database) } satisfies CommandDoor;
+}
+const personContext = (ownerId: import("@opensteer/core").UserId) =>
+  ({
+    session: { id: createId("authSession"), user: { id: ownerId } },
+    surface: "canonical",
+  }) as unknown as HostApiServerContext;
 
 describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
   async function setup(storeFixture: {
@@ -371,6 +434,8 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
       .execute();
 
     const macJars = new Map<string, BrowserCookie[]>();
+    const macStorage = new Map<string, FakeStorage>();
+    let storageHook: ((profileId: string) => FakeMacRuntimeSocket["onStorage"]) | undefined;
     const macSockets: { readonly profileId: string; readonly socket: FakeMacRuntimeSocket }[] = [];
     let macOnline = true;
     let importHook:
@@ -420,6 +485,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
             },
             stateImport: true,
             stateExport: true,
+            siteStorage: macStorage.size > 0,
             connect: (ticket) => {
               const claims = JSON.parse(ticket) as {
                 sessionId: string;
@@ -434,6 +500,8 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
                 (msg, s) => (importHook ? importHook(msg, s) : "reply"),
                 (msg, j) => exportHook?.(msg, j),
               );
+              socket.storage = macStorage.get(profileId);
+              socket.onStorage = storageHook?.(profileId);
               macSockets.push({ profileId, socket });
               return socket;
             },
@@ -594,7 +662,11 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
       macBId: macB.id,
       macDeviceId,
       macJars,
+      macStorage,
       macSockets,
+      setStorageHook: (hook: typeof storageHook) => {
+        storageHook = hook;
+      },
       setImportHook: (fn: typeof importHook) => {
         importHook = fn;
       },
@@ -655,6 +727,8 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
           { site: "https://127.0.0.1", reason: "not-allowed" },
           { site: "https://my-opensteer.test", reason: "not-allowed" },
         ],
+        // An earlier Mac app carries cookies only, is never sent the frame, and its site says so.
+        storage: [{ site: "https://github.com", reason: "may-ask-again" }],
       });
       expect("note" in result).toBe(false);
       expect(commandTable["browser.sign-in.copy"].after?.(result)).toBe(
@@ -699,13 +773,175 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
         to: f.macBId,
         idempotencyKey: `copy-mac-b-${randomUUID()}`,
       });
-      expect(toSleepingMac).toEqual({ copied: 2, skipped: [] });
+      expect(toSleepingMac).toMatchObject({ copied: 2, skipped: [] });
       expect(f.macJars.get(f.macBId)?.filter((c) => c.domain.includes("github.com"))).toEqual([
         expect.objectContaining({ name: "user_session", value: "from-mac-a" }),
         expect.objectContaining({ name: "dotcom_user", value: "alice" }),
       ]);
       const macBSocket = f.macSockets.find((s) => s.profileId === f.macBId)!.socket;
       expect(macBSocket.closed).toBe(true);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("carries what sites keep beside cookies in parts, and says of each site how far it came", async ({
+    storeFixture,
+  }) => {
+    const f = await setup(storeFixture);
+    try {
+      const names = ["first", "open", "third"];
+      const at = (name: string) => `https://app.${name}.example`;
+      f.macJars.set(
+        f.macAId,
+        names.map((name) => cookie(`app.${name}.example`, "sid", "secret-cookie")),
+      );
+      const kept = names.map((name) => [at(name), `secret-${name}`] as const);
+      const visited = "https://visited.example";
+      const source = new Map([...kept, [visited, "secret-visited"], [homeOrigin, "secret-home"]]);
+      f.macStorage.set(f.macAId, source);
+      const target: FakeStorage = new Map([[at("open"), "its own"]]);
+      f.macStorage.set(f.macBId, target);
+      const history = new BrowserHistoryStore(f.database);
+      for (const url of [`${visited}/a`, "https://empty.example/", `${homeOrigin}/x`])
+        await history.recordVisit({
+          ownerId: f.ownerId,
+          profileId: f.macAId,
+          title: "",
+          typed: false,
+          url,
+        });
+      const wakes = () => f.macSockets.filter(({ profileId }) => profileId === f.macBId).length;
+      const written: string[] = [];
+      let breaksAt: { readonly origin: string; readonly last: boolean } | undefined;
+      const storageHook: Parameters<typeof f.setStorageHook>[0] = (profileId) => (frame) => {
+        const { offset, origin, write } = frame;
+        if (profileId !== f.macBId || !write || origin === null) return undefined;
+        written.push(origin);
+        if (origin === at("open")) return "open";
+        const last = offset + write.part.length >= write.size;
+        return breaksAt?.origin === origin && breaksAt.last === last ? "drop-and-close" : undefined;
+      };
+      f.setStorageHook(storageHook);
+      const copy = () =>
+        f.sources.copySignIns({
+          ownerId: f.ownerId,
+          from: f.macAId,
+          to: f.macBId,
+          idempotencyKey: `storage-${randomUUID()}`,
+        });
+
+      // Three sites with cookies and one that only the history knew; the empty one is not counted.
+      const result = await copy();
+      expect(result).toEqual({
+        copied: 4,
+        skipped: [],
+        storage: [{ site: "https://open.example", reason: "open" }],
+      });
+      expect(Object.fromEntries(target)).toEqual({
+        [at("first")]: "secret-first",
+        [at("open")]: "its own",
+        [at("third")]: "secret-third",
+        [visited]: "secret-visited",
+      });
+      expect(JSON.stringify(result)).not.toContain("secret");
+      expect(written).not.toContain(homeOrigin);
+      // The sleeping target was woken once for the cookies and the storage.
+      expect(wakes()).toBe(1);
+
+      // The link breaks once every part is there: nobody knows, and the Home does not send it again.
+      written.length = 0;
+      breaksAt = { origin: at("first"), last: true };
+      const door = personDoor(f.database, f.sources);
+      const context = personContext(f.ownerId);
+      const command = {
+        type: "browser.sign-in.copy" as const,
+        from: f.macAId,
+        to: f.macBId,
+        idempotencyKey: `person-${randomUUID()}`,
+      };
+      // The person's own click reads of every site what is known, though the attempt is unknown.
+      expect(await dispatchCommand(personActor(context), command, door, context)).toEqual({
+        type: "browser.sign-in.copy",
+        copied: 3,
+        skipped: [],
+        storage: [
+          { site: "https://first.example", reason: "unknown" },
+          { site: "https://open.example", reason: "may-ask-again" },
+          { site: "https://third.example", reason: "may-ask-again" },
+          { site: visited, reason: "may-ask-again" },
+        ],
+      });
+      const attempt = await f.database
+        .selectFrom("commandAttempts")
+        .select("state")
+        .where("idempotencyKey", "=", command.idempotencyKey)
+        .executeTakeFirst();
+      expect(attempt?.state).toBe("unknown");
+      expect(new Set(written)).toEqual(new Set([at("first")]));
+      // The same key again sends nothing.
+      written.length = 0;
+      breaksAt = undefined;
+      const again = dispatchCommand(personActor(context), command, door, context);
+      await expect(again).rejects.toBeInstanceOf(OperationOutcomeUnknown);
+      expect(written).toEqual([]);
+
+      // The agent that asked lost its access after the first site: the rest is left alone.
+      let asked = 0;
+      const stopped = await f.sources.copySignIns({
+        ownerId: f.ownerId,
+        from: f.macAId,
+        to: f.macBId,
+        idempotencyKey: `stopped-${randomUUID()}`,
+        readmit: async () => {
+          if (++asked > 2) throw new Error("This agent was disconnected.");
+        },
+      });
+      expect(new Set(written)).toEqual(new Set([at("first")]));
+      expect(stopped).toMatchObject({ copied: 3, skipped: [] });
+      expect(stopped.storage?.map(({ reason }) => reason)).toEqual(
+        Array.from({ length: 2 }, () => "may-ask-again"),
+      );
+
+      // A runtime that answers the last part without a word of what it did.
+      f.setStorageHook(
+        (profileId) =>
+          ({ write }) =>
+            profileId === f.macBId && write ? "says-nothing" : undefined,
+      );
+      expect((await copy()).storage).toContainEqual({ site: visited, reason: "unknown" });
+
+      // It breaks before: the target was not touched.
+      f.setStorageHook(storageHook);
+      target.set(at("first"), "its own");
+      breaksAt = { origin: at("first"), last: false };
+      const early = await copy();
+      expect(early.storage?.[0]).toEqual({
+        site: "https://first.example",
+        reason: "may-ask-again",
+      });
+      expect(target.get(at("first"))).toBe("its own");
+
+      // A storage answer under a cookie request's number answers nothing.
+      f.setImportHook((message, socket) => {
+        if (message.site !== "https://first.example") return "reply";
+        const answer = { error: null, operationId: message.operationId, written: "written" };
+        const frame = JSON.stringify({ ...answer, type: "state.storage.result" });
+        queueMicrotask(() => socket.emit("message", Buffer.from(frame), false));
+        const refusal = { code: "bad_message", message: "No.", retryable: false } as const;
+        return { error: { ...refusal, unsent: true } };
+      });
+      expect((await copy()).skipped).toEqual([
+        { site: "https://first.example", reason: "unsupported" },
+      ]);
+
+      // Only a person's own profile has a history here; another one is copied all the same.
+      await f.database
+        .updateTable("browserProfiles")
+        .set({ purpose: "engine-sign-in" })
+        .where("id", "=", f.macAId)
+        .execute();
+      expect(await f.browser.visitedAddresses(f.ownerId, f.macAId)).toEqual([]);
     } finally {
       await f.cleanup();
     }
@@ -754,7 +990,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
         to: f.cloudProfileId,
         idempotencyKey: `copy-3k-ok-${randomUUID()}`,
       });
-      expect(repaired).toEqual({ copied: 30, skipped: [] });
+      expect(repaired).toMatchObject({ copied: 30, skipped: [] });
       expect(f.cloudJar).toHaveLength(3_000);
       expect(f.getCloudSetCalls()).toBeGreaterThanOrEqual(7);
 
@@ -783,14 +1019,14 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
         to: f.macBId,
         idempotencyKey: `copy-mac-ok-${randomUUID()}`,
       });
-      expect(macRepaired).toEqual({ copied: 30, skipped: [] });
+      expect(macRepaired).toMatchObject({ copied: 30, skipped: [] });
       expect(f.macJars.get(f.macBId)).toHaveLength(3_000);
     } finally {
       await f.cleanup();
     }
   });
 
-  it("refuses state.export frames sent by a browser viewer", async ({ storeFixture }) => {
+  it("refuses the state frames sent by a browser viewer", async ({ storeFixture }) => {
     const f = await setup(storeFixture);
     try {
       const openSession = await f.browser.start({
@@ -814,12 +1050,14 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
         },
       );
       try {
-        await expect(
-          attachment.handle(
-            Buffer.from(JSON.stringify({ operationId: randomUUID(), type: "state.export" })),
-            false,
-          ),
-        ).rejects.toMatchObject({ code: "forbidden" });
+        const storage = { type: "state.storage", origin: "https://github.com", offset: 0 };
+        for (const frame of [{ type: "state.export" }, storage])
+          await expect(
+            attachment.handle(
+              Buffer.from(JSON.stringify({ operationId: randomUUID(), ...frame })),
+              false,
+            ),
+          ).rejects.toMatchObject({ code: "forbidden" });
       } finally {
         attachment.close();
       }
@@ -1111,11 +1349,11 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
       for (let i = 0; i < 8; i++) await Promise.resolve();
       // Release Copy A so it finishes completely while Copy B is still mid-transfer on Mac B.
       releaseAlpha.resolve("reply");
-      expect(await copyA).toEqual({ copied: 1, skipped: [] });
+      expect(await copyA).toMatchObject({ copied: 1, skipped: [] });
       expect(stopSpy).not.toHaveBeenCalled();
       await betaSeen.promise;
       releaseBeta.resolve("reply");
-      expect(await copyB).toEqual({ copied: 1, skipped: [] });
+      expect(await copyB).toMatchObject({ copied: 1, skipped: [] });
       expect(stopSpy).toHaveBeenCalledTimes(1);
       expect(f.macSockets.filter((s) => s.profileId === f.macBId)).toHaveLength(1);
       expect(f.macJars.get(f.macBId)).toHaveLength(2);
@@ -1156,7 +1394,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
       );
       try {
         releaseImport.resolve("reply");
-        expect(await copyWithViewer).toEqual({ copied: 2, skipped: [] });
+        expect(await copyWithViewer).toMatchObject({ copied: 2, skipped: [] });
         expect(wokenSocket.closed).toBe(false);
       } finally {
         viewer.close();
@@ -1180,7 +1418,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
         sites: ["https://github.io", "https://github.com"],
         idempotencyKey: `bad-suffix-${randomUUID()}`,
       });
-      expect(withPublicSuffix).toEqual({
+      expect(withPublicSuffix).toMatchObject({
         copied: 1,
         skipped: [{ site: "https://github.io", reason: "unsupported" }],
       });
@@ -1210,7 +1448,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
         to: f.macBId,
         idempotencyKey: `partial-mac-${randomUUID()}`,
       });
-      expect(partialMac).toEqual({
+      expect(partialMac).toMatchObject({
         copied: 1,
         skipped: [{ site: "https://bad.example", reason: "unsupported" }],
       });
@@ -1252,7 +1490,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
         idempotencyKey: `chunked-export-${randomUUID()}`,
       });
       expect(exportCalls).toBe(3);
-      expect(chunked).toEqual({
+      expect(chunked).toMatchObject({
         copied: 3,
         skipped: [{ site: "https://huge.example", reason: "too-large" }],
       });
@@ -1272,35 +1510,8 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
     const f = await setup(storeFixture);
     let restartedSources: BrowserSourceService | undefined;
     try {
-      const makePersonDoor = (sources: BrowserSourceService) => {
-        const registry = createCommandRegistry({
-          triggers: {} as never,
-          channels: {} as never,
-          browserSources: {
-            authority: {} as never,
-            canonicalOrigin: homeOrigin,
-            currentRoute: async () => null,
-            deploymentName: async () => "Test",
-            passwords: {} as never,
-            personal: true,
-            revalidateSession: async () => {},
-            service: sources,
-            signInvitation: () => "",
-          },
-          handleCoreCommand: async () => {
-            throw new Error("unused");
-          },
-          secretDigestKey: Buffer.alloc(32),
-        });
-        return {
-          registry,
-          attempts: commandAttempts(f.database),
-        } satisfies CommandDoor;
-      };
-      const context = {
-        session: { id: createId("authSession"), user: { id: f.ownerId } },
-        surface: "canonical",
-      } as unknown as HostApiServerContext;
+      const makePersonDoor = (sources: BrowserSourceService) => personDoor(f.database, sources);
+      const context = personContext(f.ownerId);
       const door = makePersonDoor(f.sources);
 
       // 1a. Done replay does NOT re-run copySignIns or overwrite newer sign-ins on target.
@@ -1313,7 +1524,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
         idempotencyKey: doneKey,
       };
       const first = await dispatchCommand(personActor(context), cmd, door, context);
-      expect(first).toEqual({ type: "browser.sign-in.copy", copied: 1, skipped: [] });
+      expect(first).toMatchObject({ type: "browser.sign-in.copy", copied: 1, skipped: [] });
       expect(f.cloudJar).toEqual([
         expect.objectContaining({ domain: "github.com", value: "old-v1" }),
       ]);
@@ -1336,7 +1547,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
       f.cloudJar.push(cookie("github.com", "sid", "newer-v2"));
       f.macJars.set(f.macAId, [cookie("github.com", "sid", "stale-v0")]);
       const replayed = await dispatchCommand(personActor(context), cmd, door, context);
-      expect(replayed).toEqual({ type: "browser.sign-in.copy", copied: 1, skipped: [] });
+      expect(replayed).toMatchObject({ type: "browser.sign-in.copy", copied: 1, skipped: [] });
       expect(f.cloudJar).toEqual([
         expect.objectContaining({ domain: "github.com", value: "newer-v2" }),
       ]);
@@ -1417,7 +1628,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
         door,
         context,
       );
-      expect(retried).toEqual({ type: "browser.sign-in.copy", copied: 1, skipped: [] });
+      expect(retried).toMatchObject({ type: "browser.sign-in.copy", copied: 1, skipped: [] });
 
       // 1d. Person approving an agent proposal does not record a duplicate "person" attempt.
       const proposalKey = `command-request:${createId("request")}`;
@@ -1617,7 +1828,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
           sites: ["https://ok.example"],
           idempotencyKey: `chrome-ok-${randomUUID()}`,
         }),
-      ).toEqual({ copied: 1, skipped: [] });
+      ).toMatchObject({ copied: 1, skipped: [] });
       expect(f.cloudJar).toEqual([expect.objectContaining({ domain: "ok.example", value: "yes" })]);
       f.cloudJar.length = 0;
 
@@ -1930,7 +2141,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
       );
       await signedInStarted1.promise;
       releaseImport1.resolve("reply");
-      expect(await copyB).toEqual({ copied: 1, skipped: [] });
+      expect(await copyB).toMatchObject({ copied: 1, skipped: [] });
       expect(wokenSocketB.closed).toBe(false);
       signedInGate1.resolve(true);
       const attachedOk = await attachOk;
@@ -1980,7 +2191,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
       );
       await signedInStarted2.promise;
       releaseImport2.resolve("reply");
-      expect(await copyC).toEqual({ copied: 1, skipped: [] });
+      expect(await copyC).toMatchObject({ copied: 1, skipped: [] });
       expect(wokenSocketC.closed).toBe(false);
       signedInGate2.resolve(false);
       await expect(attachFail).rejects.toMatchObject({ code: "forbidden" });

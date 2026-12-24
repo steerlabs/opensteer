@@ -329,6 +329,58 @@ describe("the one way a command acts (G4)", () => {
     expect(act).not.toHaveBeenCalled();
   });
 
+  it("settles a sign-in copy as unknown when nobody knows of one site's storage, and says of each", async () => {
+    const { attempts, states } = recorded();
+    const type = "browser.sign-in.copy";
+    const effect = await runCommandEffect({
+      row: commandTable[type] as CommandRow,
+      attempt: { ...attempt, type },
+      attempts,
+      act: async () => ({
+        type,
+        copied: 3,
+        skipped: [{ site: "https://github.io", reason: "unsupported" }],
+        storage: [
+          { site: "https://lost.example", reason: "unknown" },
+          { site: "https://open.example", reason: "open" },
+          { site: "https://key.example", reason: "may-ask-again" },
+        ],
+      }),
+    });
+    expect([...states.values()]).toEqual(["unknown"]);
+    expect(effect).toMatchObject({
+      status: "unknown",
+      receipt: {
+        progress: {
+          kind: "unconfirmed",
+          message:
+            "3 sites copied. Look at these before you copy them again, nobody knows how far they came: https://lost.example. Already open, site storage left alone: https://open.example. May ask you to sign in again: https://key.example. Not copied: https://github.io.",
+        },
+      },
+    });
+  });
+
+  it("replays a sign-in copy's receipt from before it named what sites keep", async () => {
+    const type = "browser.sign-in.copy";
+    const result = { type, copied: 2, skipped: [] };
+    const act = vi.fn();
+    const replayed = await runCommandEffect({
+      row: commandTable[type] as CommandRow,
+      attempt: { ...attempt, type },
+      attempts: {
+        begin: async () => ({
+          kind: "prior",
+          state: "done",
+          outcome: { status: "done", result },
+        }),
+        settle: vi.fn(),
+      },
+      act,
+    });
+    expect(replayed).toMatchObject({ status: "done", output: result });
+    expect(act).not.toHaveBeenCalled();
+  });
+
   it("captures and replays browser.sign-in.copy receipts (K1) without re-running act or leaking extra fields", async () => {
     const { attempts } = recorded();
     const settle = vi.spyOn(attempts, "settle");
@@ -337,6 +389,7 @@ describe("the one way a command acts (G4)", () => {
       type,
       copied: 2,
       skipped: [{ site: "https://github.io", reason: "unsupported" as const }],
+      storage: [{ site: "https://open.example", reason: "open" as const }],
       leakedCookie: "secret-cookie-value",
     };
     const captured = await runCommandEffect({
@@ -349,6 +402,7 @@ describe("the one way a command acts (G4)", () => {
       type,
       copied: 2,
       skipped: [{ site: "https://github.io", reason: "unsupported" }],
+      storage: [{ site: "https://open.example", reason: "open" }],
     };
     const expectedReceipt = { status: "done", result: cleanResult } as const;
     expect(captured).toEqual({ status: "done", output, receipt: expectedReceipt });
