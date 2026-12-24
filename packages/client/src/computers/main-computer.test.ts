@@ -72,6 +72,20 @@ describe("Opensteer moving or paused", () => {
     });
   });
 
+  it("says how old a restored backup is, where the Home knows", () => {
+    const restored = { ...status("paused"), restoreId: "2c602f91-4a2f-4f8f-b0f1-bf10bb0606cd" };
+    expect(mainComputerHold(restored)).toMatchObject({
+      detail: expect.stringMatching(/^Resume starts queued tasks/u),
+    });
+    expect(
+      mainComputerHold({ ...restored, restoredFrom: "2026-12-24T12:52:45.000Z" }),
+    ).toMatchObject({
+      detail: expect.stringMatching(
+        /^This backup is from about .*24.*:52.*\. Anything newer is missing\. Resume starts/u,
+      ),
+    });
+  });
+
   it("asks to check the date and time when the account refused this computer's clock", () => {
     expect(mainComputerHold({ ...status("paused"), clockWrong: true })).toMatchObject({
       kind: "paused",

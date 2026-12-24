@@ -352,7 +352,6 @@ export async function completeDeploymentAdoption(
 /** A main computer row with nothing left of the computer, or the time, its database came from. */
 const clearedMainComputer = {
   leaseUntil: null,
-  leaseRenewedAt: null,
   pausedAt: null,
   leaseTakenAt: null,
   sealedTransferId: null,
@@ -382,6 +381,7 @@ async function resetAdoptedMainComputer(
 ): Promise<void> {
   const cleared = {
     ...clearedMainComputer,
+    leaseRenewedAt: null,
     pendingCompletionTransferId: completion?.transferId ?? null,
     pendingCompletionToken: completion?.completionToken ?? null,
     updatedAt: now,
@@ -597,7 +597,8 @@ export interface RestoreFence {
 /**
  * The first step of a fenced restore, on its own because `main_computer` is locked before all the
  * rest: the marks of a move or of being superseded are the snapshot's, or this machine's from a
- * start without its fence. The Account fences only a Home with no move open.
+ * start without its fence. The Account fences only a Home with no move open. The copy's last lease
+ * renewal stays: it is how old the backup is (`restoredFrom`).
  */
 export async function clearRestoredMainComputer(
   database: Kysely<DatabaseSchema>,

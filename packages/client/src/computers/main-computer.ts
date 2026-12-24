@@ -184,6 +184,14 @@ export interface MainComputerPausedView {
 /** Opensteer is moving or paused: what replaces the card and sits where tasks start. */
 export type MainComputerHoldView = MainComputerMoveView | MainComputerPausedView;
 
+const backupTime = (at: string) =>
+  new Date(at).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
 export function mainComputerHold(
   status: MainComputerStatus | null | undefined,
 ): MainComputerHoldView | null {
@@ -193,8 +201,7 @@ export function mainComputerHold(
       kind: "paused",
       restoreId: status.restoreId,
       title: "Restored from a backup",
-      detail:
-        "Resume starts queued tasks, future schedules and new messages. Review queued tasks first. Agents and devices must reconnect separately.",
+      detail: `${status.restoredFrom ? `This backup is from about ${backupTime(status.restoredFrom)}. Anything newer is missing. ` : ""}Resume starts queued tasks, future schedules and new messages. Review queued tasks first. Agents and devices must reconnect separately.`,
       held: "Opensteer is paused after a restore. Resume in Devices when you’re ready.",
     };
   if (status.state === "waiting-to-confirm")

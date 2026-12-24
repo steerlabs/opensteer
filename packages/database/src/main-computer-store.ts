@@ -76,6 +76,10 @@ export function mainComputerStatus(
   return {
     state,
     ...(row.restoreId ? { restoreId: row.restoreId } : {}),
+    // No renewal is recorded until the owner resumes it, so this is still the copy's own.
+    ...(row.restoreId && row.leaseRenewedAt
+      ? { restoredFrom: row.leaseRenewedAt.toISOString() }
+      : {}),
     ...(state === "waiting-to-confirm" && row.clockWrongAt !== null ? { clockWrong: true } : {}),
     ...(state === "waiting-to-confirm" && row.leaseTakenAt != null
       ? { startedElsewhere: true }

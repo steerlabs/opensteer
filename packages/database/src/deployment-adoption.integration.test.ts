@@ -856,12 +856,12 @@ describeStore("restoring a backup", (test) => {
       })
       .execute();
     // The snapshot was started once without its fence: its Account told it that it is superseded.
+    const backup = new Date("2026-12-24T19:52:45.000Z");
+    const superseded = { supersededEpoch: 2, supersededAt: now, leaseRenewedAt: backup };
     await f.database
       .insertInto("mainComputer")
-      .values({ singletonKey: "primary", change: null, supersededEpoch: 2, supersededAt: now })
-      .onConflict((one) =>
-        one.column("singletonKey").doUpdateSet({ supersededEpoch: 2, supersededAt: now }),
-      )
+      .values({ singletonKey: "primary", change: null, ...superseded })
+      .onConflict((one) => one.column("singletonKey").doUpdateSet(superseded))
       .execute();
     const held = async () => {
       const { epoch } = await f.database
@@ -885,6 +885,7 @@ describeStore("restoring a backup", (test) => {
       supersededEpoch: null,
       restoreStandalone: false,
     });
+    expect(mainComputerStatus(row)?.restoredFrom).toBe(backup.toISOString());
     for (const stale of [fence(2, "b"), fence(3, "d"), fence(4, "c")])
       await expect(restore(f, true, stale)).rejects.toThrow(/not the newest fence/u);
     expect(await held()).toEqual(fence(3, "c"));
