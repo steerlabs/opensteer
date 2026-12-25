@@ -57,3 +57,38 @@ export function runHoldsCompletion(alias = "runs"): RawBuilder<boolean> {
   const a = sql.raw(alias);
   return sql<boolean>`(${a}.status in (${activeStatuses}) and not (${a}.phase = 'background' and not ${a}.background_holds_completion))`;
 }
+
+/** The first words of the part of a recovery note that tells the person's answers. */
+export const answersHeading =
+  "The person settled these questions of yours. Their answers may not have reached you:";
+
+/**
+ * Whether a row of `requests` is a question that its agent asked with `ask_person`. Approvals of
+ * scripts, commands and operations, a device's needs and sign-ins share the kind, and an approval
+ * answers the one call it was asked for. None of them is told in a note or given back like a
+ * question, and neither is what nobody knows to be one. `titles`: of calls reported just now.
+ */
+export const askedByItsAgent = (titles: readonly string[] = []) => sql<boolean>`(
+  requests.kind = 'person.question' and requests.mode = 'durable'
+  and requests.presentation->>'kind' = 'form' and requests.command is null
+  and requests.settlement is null and requests.agent_operation is null
+  and requests.script_review is null and requests.call_id not like 'script:%'
+  and (requests.presentation->>'title' = any(${titles}) or exists (
+    select 1 from tool_calls asked where asked.run_id = requests.originating_run_id
+      and asked.tool->>'namespace' = 'opensteer' and asked.tool->>'name' = 'ask_person'
+      and asked.arguments->>'title' = requests.presentation->>'title')))`;
+
+/**
+ * Whether an agent started a turn of this Run with a note that tells the answer to this Request in
+ * full. The mark behind the answer says so. Such an answer is delivered, and nothing waits for it.
+ */
+export const toldWithNote = (
+  requestId: RawBuilder<unknown>,
+  runId: RawBuilder<unknown>,
+) => sql<boolean>`exists (
+  select 1 from thread_inputs note_input
+  join messages note on note.id = note_input.message_id
+  where note_input.run_id = ${runId} and note_input.state = 'delivered'
+    and note.author->>'cause' = 'run-recovery'
+    and starts_with(note.content->1->>'text', ${answersHeading})
+    and position('(Request ' || ${requestId} || ')' in note.content->1->>'text') > 0)`;

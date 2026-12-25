@@ -87,7 +87,7 @@ import {
 } from "./request-persistence.js";
 import { insertBrowserProfileOnLockedHome } from "./browser-session-store.js";
 import { runHasActiveGrant } from "./run-grants.js";
-import { askedByItsAgent, toldWithNote } from "./run-recovery.js";
+import { askedByItsAgent, toldWithNote } from "./work-predicates.js";
 import type { DatabaseSchema, RequestRow } from "./schema.js";
 import {
   jsonValue,

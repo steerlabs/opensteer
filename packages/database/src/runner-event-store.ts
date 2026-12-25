@@ -1,4 +1,4 @@
-import { runLiveAssignment } from "./work-predicates.js";
+import { askedByItsAgent, runLiveAssignment, toldWithNote } from "./work-predicates.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
 import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -39,11 +39,9 @@ import {
   transcriptPreview,
 } from "./transcript-store.js";
 import {
-  askedByItsAgent,
   completeRunReplacement,
   recoverLostRunTransaction,
   recoverPreStartBrokenSessionTransaction,
-  toldWithNote,
 } from "./run-recovery.js";
 import { moveTranscriptMessageToTail, syncTranscriptMessage } from "./message-visibility.js";
 import { clearThreadStartHold, confirmThreadUnconfirmedStop } from "./execution-recovery.js";

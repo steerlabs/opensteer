@@ -38,12 +38,12 @@ import { isDeepStrictEqual } from "node:util";
 import { cancelPending } from "./request-store.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
-import { toldWithNote } from "./run-recovery.js";
 import { runAnswers, runReply } from "./run-reply.js";
 import {
   outstandingDelegation,
   reachableDelegation,
   runHoldsCompletion,
+  toldWithNote,
 } from "./work-predicates.js";
 const assignmentResultPreviewMaxBytes = 8 * 1_024;
 const truncatedReplyNote = "\n\n[Reply truncated. The full reply is in the task.]";
