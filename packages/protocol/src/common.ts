@@ -31,24 +31,50 @@ export const ProtocolErrorSchema = z.strictObject({
 });
 export type ProtocolError = z.infer<typeof ProtocolErrorSchema>;
 
-/** All a client may record of a realtime frame it could not read: never its contents. */
+const CodeFramesSchema = z.array(z.string().min(1).max(512)).max(32);
+const ErrorNameSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/);
+
+/** Where in the code an error came from, never its words: they can carry what no log may keep. */
+export function errorOrigin(error: unknown): {
+  readonly errorFrames: string[];
+  readonly errorName: string;
+} {
+  const name = error instanceof Error ? error.name : "";
+  return {
+    errorFrames: codeFrames(error instanceof Error ? error.stack : null),
+    errorName: ErrorNameSchema.safeParse(name).success ? name : "Error",
+  };
+}
+
+/** A stack's lines only. */
+export function codeFrames(stack: string | null | undefined): string[] {
+  return (stack ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("at "))
+    .slice(0, 32)
+    .map((line) => line.slice(0, 512));
+}
+
+/** All a client may record of a realtime frame it dropped its connection over: never its contents. */
 export const RealtimeFrameDiagnosticSchema = z.strictObject({
   apiEpoch: z.number().int().positive(),
   bytes: z.number().int().nonnegative(),
-  category: z.enum(["frame", "json", "schema"]),
+  /** `apply`: the frame read well, and this app failed on it at `errorFrames`. */
+  category: z.enum(["frame", "json", "schema", "apply"]),
   envelopeType: z.string().min(1).max(120),
+  errorFrames: CodeFramesSchema.optional(),
+  errorName: ErrorNameSchema.optional(),
   event: z.enum(["host.realtime.frame-ignored", "host.realtime.frame-rejected"]),
   issuePaths: z.array(z.string().min(1).max(1_024)).max(8),
 });
 export type RealtimeFrameDiagnostic = z.infer<typeof RealtimeFrameDiagnosticSchema>;
 
-const CodeFramesSchema = z.array(z.string().min(1).max(512)).max(32);
-
 /** All a page may record of what took it down: where in the code, never the error's words. */
 export const RendererFailureDiagnosticSchema = z.strictObject({
   componentFrames: CodeFramesSchema,
   errorFrames: CodeFramesSchema,
-  errorName: z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/),
+  errorName: ErrorNameSchema,
 });
 export type RendererFailureDiagnostic = z.infer<typeof RendererFailureDiagnosticSchema>;
 

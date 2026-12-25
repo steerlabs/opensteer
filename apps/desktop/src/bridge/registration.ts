@@ -377,11 +377,16 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     const record = RealtimeFrameDiagnosticSchema.parse(envelope.input);
     if (!isRealtimeFrameMetadata(record))
       throw new Error("A realtime diagnostic may only name what the wire schemas declare.");
-    const { event: name, issuePaths, ...fields } = record;
+    const { errorFrames, event: name, issuePaths, ...fields } = record;
     const suppressed = admitRealtimeDiagnostic();
     if (suppressed === null) return;
     try {
-      options.log?.(name, { ...fields, issuePaths: issuePaths.join(";"), suppressed });
+      options.log?.(name, {
+        ...fields,
+        ...(errorFrames ? { errorFrames: errorFrames.join(";") } : {}),
+        issuePaths: issuePaths.join(";"),
+        suppressed,
+      });
     } catch {
       /* Diagnostics must not affect the channel they describe. */
     }

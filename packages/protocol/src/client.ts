@@ -46,7 +46,7 @@ import {
   computerUseMaxSessionApps,
   computerUseSessionAppKeyMaxLength,
 } from "./computer-use.js";
-import { TaskWorkViewSchema } from "./personal-sync.js";
+import { ScopedHostMessageSchema, TaskWorkViewSchema } from "./personal-sync.js";
 import { ShellCloseReasonSchema, ShellSessionSummarySchema } from "./shell.js";
 
 const clientMessageBase = {} as const;
@@ -494,7 +494,8 @@ let realtimeWireFields: ReadonlySet<string> | undefined;
 export function isRealtimeWireField(part: string): boolean {
   if (!realtimeWireFields) {
     const names = new Set<string>();
-    collectFieldNames(HostToClientMessageSchema, names, new Set());
+    for (const schema of [HostToClientMessageSchema, ScopedHostMessageSchema])
+      collectFieldNames(schema, names, new Set());
     realtimeWireFields = names;
   }
   return realtimeWireFields.has(part);
@@ -514,6 +515,7 @@ export function isRealtimeFrameMetadata(
   );
 }
 
-export const realtimeEnvelopeTypes: ReadonlySet<string> = new Set(
-  HostToClientMessageSchema.options.map((schema) => schema.shape.type.value),
-);
+export const realtimeEnvelopeTypes: ReadonlySet<string> = new Set([
+  ...HostToClientMessageSchema.options.map((schema) => schema.shape.type.value),
+  ...ScopedHostMessageSchema.options.map((schema) => schema.shape.type.value),
+]);

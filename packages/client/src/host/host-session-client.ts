@@ -43,9 +43,9 @@ import { ScopedThreadReader, TranscriptBodies, transcriptBodyKey } from "./scope
 import { nodeTranscriptCard, transcriptCard } from "./transcript-item-view.js";
 import { displayedItemIds } from "./thread-transcript-store.js";
 import {
-  scopedPersonalApiVersion,
   personalDetailFrameMaxBytes,
   personalShellSettledTasks,
+  readScopedHostMessage,
 } from "@opensteer/protocol/personal-sync";
 import { pluginCategoryResources, type PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PersonalShellStore } from "./personal-shell-store.js";
@@ -63,6 +63,7 @@ import { createIphoneSetupPort, type IphoneSetupPort } from "./iphone-setup.js";
 import { clearRunPageViews } from "./run-page-memory.js";
 import { clearRunPlacePictures } from "./run-place-picture.js";
 import { ReferenceStore } from "../references/store.js";
+import { rejectedFrame } from "./rejected-frame.js";
 import { sleepingFileComputer, TranscriptFileController } from "./transcript-files.js";
 import { AssetUrlStore, type AssetRoute } from "./asset-urls.js";
 import {
@@ -5968,7 +5969,7 @@ export class HttpHostClient {
       if (this.#realtimeLiveness) this.#lastRealtimeFrameAt = Date.now();
       const wireBytes = utf8ByteLength(data);
       if (wireBytes > personalDetailFrameMaxBytes) {
-        this.#frameRejected("frame", wireBytes);
+        this.#reportRealtimeFrame?.(rejectedFrame({ bytes: wireBytes }, "frame"));
         this.#socketFailed(
           new HostTransportError("unreachable", {
             reason: "unreadable-frame",
@@ -5979,10 +5980,9 @@ export class HttpHostClient {
         );
         return;
       }
-      let parsed = false;
+      let message: unknown;
       try {
-        const message: unknown = JSON.parse(data);
-        parsed = true;
+        message = JSON.parse(data);
         if (this.#stream.receive(message, wireBytes)) {
           if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();
           return;
@@ -5994,14 +5994,16 @@ export class HttpHostClient {
           typeof message.type === "string" &&
           scopedRealtimeTypes.has(message.type)
         )
-          throw new Error("Invalid personal scope frame.");
+          throw readScopedHostMessage(message).error;
         const notice = HostToClientMessageSchema.safeParse(message);
         if (notice.success) {
           if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();
           this.#applyNotice(notice.data);
         }
-      } catch {
-        this.#frameRejected(parsed ? "schema" : "json", wireBytes);
+      } catch (error) {
+        this.#reportRealtimeFrame?.(
+          rejectedFrame({ bytes: wireBytes, message }, message === undefined ? "json" : { error }),
+        );
         this.#socketFailed(
           new HostTransportError("unreachable", {
             reason: "unreadable-frame",
@@ -6045,17 +6047,6 @@ export class HttpHostClient {
     socket.addEventListener("error", () => {
       if (this.#socket !== socket) return;
       failed();
-    });
-  }
-
-  #frameRejected(category: RealtimeFrameDiagnostic["category"], bytes: number) {
-    this.#reportRealtimeFrame?.({
-      apiEpoch: scopedPersonalApiVersion,
-      bytes,
-      category,
-      envelopeType: "personal",
-      event: "host.realtime.frame-rejected",
-      issuePaths: [],
     });
   }
 

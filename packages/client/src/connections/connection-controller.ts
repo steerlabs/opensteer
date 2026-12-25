@@ -396,8 +396,6 @@ class SessionConnectionController implements ConnectionController {
       if (this.#lease === lease) return;
       this.#recovery++;
       this.#lease = lease;
-      if (this.#unreadable) this.#attempt = 0;
-      this.#unreadable = 0;
       this.#clearHold();
       this.#publish({
         phase: "ready",
@@ -498,12 +496,16 @@ class SessionConnectionController implements ConnectionController {
     };
   }
   #failed(failure: ClientFailure, explicit = false): void {
+    // Only a connection that lasted ends the slowing down. One that synced and failed at once, on a
+    // frame this app cannot read, would otherwise be made again every fraction of a second.
     if (
       this.#state.phase === "ready" &&
       this.#state.lastConnectedAt !== null &&
       Date.now() - this.#state.lastConnectedAt >= 10_000
-    )
+    ) {
       this.#attempt = 0;
+      this.#unreadable = 0;
+    }
     const accessLost =
       failure.code === "unauthorized" ||
       (!failure.retryable &&

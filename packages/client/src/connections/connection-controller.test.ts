@@ -156,6 +156,39 @@ describe("session recovery owner", () => {
     }
   });
 
+  it("slows down when every connection syncs and then receives a frame it cannot read", async () => {
+    vi.useFakeTimers();
+    const unreadable = classifyClientFailure(
+      new HostTransportError("unreachable", { reason: "unreadable-frame" }),
+    );
+    let readable = false;
+    const connect = vi.fn(async (): Promise<ConnectionLease> => {
+      const held = lease();
+      if (readable) return held;
+      return {
+        ...held,
+        closed: new Promise((resolve) => setTimeout(() => resolve(unreadable), 100)),
+      };
+    });
+    const connection = createConnectionController({
+      driver: { connect },
+      idleProbes: false,
+      random: () => 1,
+    });
+    try {
+      connection.start();
+      await vi.advanceTimersByTimeAsync(100_000);
+      // 300 ms, then twice as long each time: it was more than 200 connections, each a full sync.
+      expect(connect.mock.calls.length).toBeLessThan(12);
+      readable = true;
+      connection.retry();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(connection.getSnapshot().phase).toBe("ready");
+    } finally {
+      connection.dispose();
+    }
+  });
+
   it("uses the active lease's urgent deadline for a same-path probe", async () => {
     vi.useFakeTimers();
     const life = lifecycle();
