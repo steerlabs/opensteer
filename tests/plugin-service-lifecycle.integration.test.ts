@@ -158,15 +158,14 @@ test("starts at boot for a claimed scheduled run and stops once the engine has r
 test("reading what is installed from an engine that happens to run does not keep it", async (context) => {
   const service = await (await fixture(context)).open({ idleMs: 1_000 });
   await service.health({}, caller);
-  const looking = setInterval(() => void service.installedIfReady({}, caller), 100);
-  try {
-    await vi.waitFor(async () => expect(await service.stopIfIdle()).toBe(true), {
-      timeout: 15_000,
-      interval: 100,
-    });
-  } finally {
-    clearInterval(looking);
-  }
+  // Each look is just over when the engine is asked to stop, more often than it takes to be idle.
+  await vi.waitFor(
+    async () => {
+      await service.installedIfReady({}, caller);
+      expect(await service.stopIfIdle()).toBe(true);
+    },
+    { timeout: 15_000, interval: 100 },
+  );
 });
 
 test("a scheduled run waiting for the person keeps the engine, which acts on their answer", async (context) => {
