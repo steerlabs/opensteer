@@ -7,10 +7,17 @@ import { browserShards } from "./ci-sharding.mjs";
 
 /**
  * Lanes a pull request selects as a main push of the same diff does. Main still runs lint
- * (time-based quarantine expiry, published Stable API floor), the Mac and Android work it
- * selects more widely than a pull request, and once more its builds and the Windows lane.
+ * (time-based quarantine expiry, published Stable API floor) and the Mac and Android work it
+ * selects more widely than a pull request.
  */
-export const reusableLanes = ["build-types", "tests", "integration", "browser-journeys"];
+export const reusableLanes = [
+  "build-types",
+  "build",
+  "tests",
+  "integration",
+  "native-windows",
+  "browser-journeys",
+];
 const exactSha = /^[0-9a-f]{40}$/u;
 const planArtifact = /^plan-([0-9a-f]{40})$/u;
 
@@ -111,6 +118,8 @@ export function applyReuse(plan, reused, ran = plan) {
   shards["browser-journeys"] = browserShards(browser);
   const rest = {
     "build-types": JSON.stringify(plan.typecheck) !== JSON.stringify(ran.typecheck),
+    build: JSON.stringify(plan.build) !== JSON.stringify(ran.build),
+    "native-windows": !ran.lanes["native-windows"],
     tests: files.tests.length > 0,
     integration: files.integration.length > 0,
     "browser-journeys": shards["browser-journeys"] > 0,
@@ -130,6 +139,7 @@ export function applyReuse(plan, reused, ran = plan) {
     whole: { tests: false, integration: false },
     shards,
     typecheck: rest["build-types"] ? plan.typecheck : [],
+    build: rest.build ? plan.build : [],
     lanes: { ...plan.lanes, ...Object.fromEntries(lanes.map((lane) => [lane, false])) },
   };
 }
