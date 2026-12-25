@@ -2091,7 +2091,7 @@ export class BrowserController {
     if (message.type === "input.cancel") {
       this.clipboardParts.cancel(message.producerId);
       if (admittedSurface) {
-        await this.releaseSurface(admittedSurface, inputProducer(message));
+        await this.releaseSurface(admittedSurface, inputProducer(message), message.inputGeneration);
         if (producerLeft(message)) await this.leavePointer(admittedSurface, inputProducer(message));
       }
       return;
@@ -3239,7 +3239,12 @@ export class BrowserController {
     );
   }
 
-  private async releaseSurface(surfaceId: BrowserSurfaceId, owner?: string): Promise<void> {
+  /** `through`: the last generation let go of. A press of a later one is still to be released. */
+  private async releaseSurface(
+    surfaceId: BrowserSurfaceId,
+    owner?: string,
+    through?: number,
+  ): Promise<void> {
     const buttons = this.liveGesture(surfaceId)?.buttons.size ?? 0;
     const keysCount = this.keys.get(surfaceId)?.size ?? 0;
     if (this.releases.length >= 254) this.releases.splice(0, 2);
@@ -3268,13 +3273,22 @@ export class BrowserController {
       this.keyOwners.delete(surfaceId);
     }
     this.releases.push({ surfaceId, buttons, keys: keysCount, outcome: "completed" });
-    this.clearReservations(surfaceId, owner);
+    this.clearReservations(surfaceId, owner, through);
   }
 
-  private clearReservations(surfaceId: BrowserSurfaceId, owner?: string): void {
+  private clearReservations(
+    surfaceId: BrowserSurfaceId,
+    owner?: string,
+    through = Number.POSITIVE_INFINITY,
+  ): void {
     for (const key of this.cleanupReservations) {
       const values: unknown = JSON.parse(key);
-      if (Array.isArray(values) && values[0] === surfaceId && (!owner || values[1] === owner))
+      if (
+        Array.isArray(values) &&
+        values[0] === surfaceId &&
+        (!owner || values[1] === owner) &&
+        values[2] <= through
+      )
         this.cleanupReservations.delete(key);
     }
   }

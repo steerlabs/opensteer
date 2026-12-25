@@ -5128,9 +5128,8 @@ describe("BrowserController", () => {
       await move(first);
       await vi.advanceTimersByTimeAsync(250);
       const leaving = cancel(first, { releaseViewport: true });
-      const back = controller.handle({
+      const press = {
         type: "input.pointer",
-        action: "down",
         button: "left",
         surfaceId,
         viewportWidth: 1280,
@@ -5139,12 +5138,13 @@ describe("BrowserController", () => {
         y: 0.5,
         producerId: first,
         inputGeneration: ++inputGeneration,
-      });
-      await Promise.all([leaving, back]);
+      } as const;
+      await Promise.all([leaving, controller.handle({ ...press, action: "down" })]);
       expect(left()).toBe(4);
-      expect(commandsNamed("Input.dispatchMouseEvent", page).at(-1)?.parameters).toMatchObject({
-        type: "mousePressed",
-      });
+      const last = () => commandsNamed("Input.dispatchMouseEvent", page).at(-1)?.parameters;
+      expect(last()).toMatchObject({ type: "mousePressed" });
+      await controller.handle({ ...press, action: "up" });
+      expect(last()).toMatchObject({ type: "mouseReleased" });
     } finally {
       vi.useRealTimers();
       Object.assign(page, { ownPointerHovers: undefined });
