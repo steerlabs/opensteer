@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from "react";
 import type { MobileClientState } from "../client/mobile-client.js";
+import { useStackCovered } from "../navigation-ref.js";
 import { useMobileSelector } from "../ui/mobile-client-context.js";
 
 const selectOpenComputerWanted = (state: MobileClientState): boolean =>
@@ -12,7 +13,8 @@ const selectOpenComputerWanted = (state: MobileClientState): boolean =>
  */
 export function OpenComputerOverlay(props: { readonly load: () => ComponentType }): ReactNode {
   const wanted = useMobileSelector(selectOpenComputerWanted);
-  if (!wanted) return null;
+  const covered = useStackCovered();
+  if (!wanted || covered) return null;
   const Sheet = props.load();
   return <Sheet />;
 }

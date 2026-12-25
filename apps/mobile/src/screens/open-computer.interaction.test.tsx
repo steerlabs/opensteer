@@ -15,8 +15,10 @@ type Button = { onPress?: () => void; style?: string; text: string };
 
 const state = vi.hoisted(() => ({
   alert: vi.fn(),
+  covered: false,
 }));
 
+vi.mock("../navigation-ref.js", () => ({ useStackCovered: () => state.covered }));
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
   Alert: { alert: state.alert },
@@ -144,6 +146,7 @@ let container: HTMLDivElement | null = null;
 
 beforeEach(() => state.alert.mockReset());
 afterEach(() => {
+  state.covered = false;
   if (root) act(() => root!.unmount());
   root = null;
   container?.remove();
@@ -354,6 +357,22 @@ describe("a sign-out that fails before anything awaits", () => {
 });
 
 describe("the overlay", () => {
+  it("keeps the link pending until the native stack has dismissed its sheet", async () => {
+    const world = phone();
+    state.covered = true;
+    await render(world);
+    expect(sheet()).toBeNull();
+    state.covered = false;
+    await act(async () =>
+      root!.render(
+        <MobileClientProvider client={world.client as never}>
+          <OpenComputerOverlay load={() => OpenComputer} />
+        </MobileClientProvider>,
+      ),
+    );
+    expect(sheet()).not.toBeNull();
+  });
+
   it("draws nothing, and loads nothing, until a link needs the sheet", async () => {
     const world = phone();
     world.client.cancelOpenComputer();
