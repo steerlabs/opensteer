@@ -1,6 +1,11 @@
 import { hostedIdentity } from "./hosted-browser-home.js";
 import type { Tab, TabId } from "@opensteer/core";
-import type { TabCommand, TabCommandResult, TabViewer } from "@opensteer/protocol";
+import type {
+  TabCommand,
+  TabCommandResult,
+  TabSyncLocalInput,
+  TabViewer,
+} from "@opensteer/protocol";
 import type { TabStore } from "./tab-store.js";
 import type { TabsClient } from "./tabs-contract.js";
 
@@ -68,13 +73,14 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
     signal?: AbortSignal,
   ) {
     const tabs = command.type === "tab.syncLocal" ? command.tabs : [command];
+    const closes: Partial<TabSyncLocalInput> = command.type === "tab.syncLocal" ? command : {};
     const told = new Map(
       tabs.map(({ tabId, generation }) => [tabId, generation ?? port.store.generationOf(tabId)]),
     );
     const { type: _type, ...result } = await send(command, signal);
     port.store.applyLocalSync(
       { ...result, tabs: result.tabs as Tab[] },
-      command.type === "tab.syncLocal" ? command.closedTabIds : [],
+      [...(closes.closedTabIds ?? []), ...(closes.closedTabs ?? []).map(({ tabId }) => tabId)],
       told,
     );
     return result;
