@@ -248,12 +248,13 @@ export class DesktopPersonalRemoteAccessService {
 
   resumeDesiredConnect(): Promise<DesktopPersonalRemoteAccessStatus> {
     if (this.#shutdown) return Promise.resolve(this.#status);
-    const management = this.#connectInstance?.value.management;
-    if (!management) return this.initialize();
+    if (!this.#connectInstance?.value.management) return this.initialize();
     return this.#serialize(async () => {
       const runtime = await this.#runtime.current();
       if (!runtime) return this.#set(emptyStatus());
       const parsedRuntime = PersonalHostRuntimeRecordSchema.parse(runtime);
+      const { management } = this.#connectFor(parsedRuntime);
+      if (!management) throw new Error("Connect is unavailable in this build.");
       const result = await management.nudge();
       const hostStatus = await this.#host.status();
       if (result.state !== "disabled" && result.state !== "enabled") {

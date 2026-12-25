@@ -6,7 +6,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { createId, type HostInstanceId } from "@opensteer/core";
 import { hostKeyFingerprint } from "@opensteer/deployment-authority";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   classifyConnectorLine,
   CloudflaredConnectorSupervisor,
@@ -215,6 +215,83 @@ describe("CloudflaredConnectorSupervisor", () => {
     ).rejects.toThrow(/root identity no longer matches/u);
     expect(fixture.spawn.calls).toHaveLength(0);
     expect(fixture.supervisor.status.state).toBe("stopped");
+  });
+
+  it("is rejected at once, also when its token cannot be removed", async () => {
+    const fixture = await supervisorFixture();
+    await fixture.supervisor.start(
+      connectorConfiguration(fixture.connection, 1, tunnelToken("rejected")),
+    );
+    const launched = fixture.spawn.calls[0]!;
+    const remove = vi.spyOn(fixture.privateFiles, "removeFile");
+    remove.mockRejectedValueOnce(new Error("The token could not be removed."));
+    launched.child.stderr.write("ERR Unauthorized: Tunnel not found\n");
+    await expect.poll(() => launched.child.signals, { timeout: 1_000 }).toEqual(["SIGTERM"]);
+    await expect.poll(() => remove.mock.settledResults[0]?.type).toBe("rejected");
+    expect(fixture.supervisor.status.state).toBe("rejected");
+    await fixture.supervisor.stop();
+  });
+
+  describe("that another one took the place of", () => {
+    /** Two at once for one Deployment, as when the second starts before the first has ended. */
+    async function replacedConnector() {
+      const fixture = await supervisorFixture();
+      const configuration = connectorConfiguration(fixture.connection, 1, tunnelToken("both"));
+      await fixture.supervisor.start(configuration);
+      const next = new CloudflaredConnectorSupervisor({
+        allocateMetricsPort: async () => 20_521,
+        fetch: async () => new Response("ready"),
+        privateFiles: fixture.privateFiles,
+        resourcesDirectory: path.dirname(path.dirname(fixture.binaryPath)),
+        runtime: { current: async () => fixture.runtime.current },
+        spawn: fixture.spawn,
+      });
+      return {
+        ...fixture,
+        startNext: () => next.start(configuration),
+        stopNext: () => next.stop(),
+        token: tokenPath(fixture.spawn.calls[0]!),
+      };
+    }
+
+    it("leaves the token of the next one, which removes it when it ends", async () => {
+      const fixture = await replacedConnector();
+      await fixture.startNext();
+      await fixture.supervisor.stop();
+      expect(await readFile(fixture.token, "utf8")).toBe(tunnelToken("both"));
+      await fixture.stopNext();
+      await expect(lstat(fixture.token)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
+    it("has removed its own before the next one writes its token", async () => {
+      const fixture = await replacedConnector();
+      const files = fixture.privateFiles;
+      const [remove, write] = [files.removeFile.bind(files), files.writeFileAtomic.bind(files)];
+      const removing = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<void>();
+      const done: string[] = [];
+      vi.spyOn(files, "removeFile").mockImplementationOnce(async (file) => {
+        removing.resolve();
+        await held.promise;
+        const removed = await remove(file);
+        done.push("removed");
+        return removed;
+      });
+      vi.spyOn(files, "writeFileAtomic").mockImplementation(async (file, content) => {
+        if (file === fixture.token) done.push("writes token");
+        await write(file, content);
+        if (file.endsWith("connector.v1.json")) done.push("comes to its token");
+      });
+      const stopped = fixture.supervisor.stop();
+      await removing.promise;
+      const started = fixture.startNext();
+      await expect.poll(() => done, { timeout: 5_000 }).toContain("comes to its token");
+      held.resolve();
+      await Promise.all([stopped, started]);
+      expect(done).toEqual(["comes to its token", "removed", "writes token"]);
+      expect(await readFile(fixture.token, "utf8")).toBe(tunnelToken("both"));
+      await fixture.stopNext();
+    });
   });
 
   it("escalates a graceful stop that does not exit", async () => {
