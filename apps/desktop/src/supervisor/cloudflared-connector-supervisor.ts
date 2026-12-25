@@ -333,7 +333,7 @@ export class CloudflaredConnectorSupervisor {
     if (signal?.aborted) force();
     return this.#mutations
       .run(async () => {
-        if (this.#state === "stopped" && !this.#active) return;
+        if (this.#state === "stopped" && !this.#active && !this.#child) return;
         this.#setState("stopping");
         await this.#stopRunningConnector();
         await this.#log?.flush().catch(() => undefined);
@@ -350,6 +350,8 @@ export class CloudflaredConnectorSupervisor {
   }
 
   async #launch(configuration: ActiveConfiguration): Promise<void> {
+    // One that would not end before may still run: none starts beside it, or takes its place here.
+    await this.#stopRunningConnector();
     await this.#assertRuntimeIdentity(configuration.parsed);
     const paths = await preparePrivateDesktopDeploymentDirectories(
       this.#privateFiles,
@@ -585,8 +587,8 @@ export class CloudflaredConnectorSupervisor {
       if (this.#stopping || this.#child !== running || !this.#active || this.#state === "rejected")
         return;
       this.#cancelScheduledWork();
-      await this.#stopConnector(running);
-      if (this.#child === running) this.#child = undefined;
+      // Rejected also when it would not end: whoever stops or starts it next tries that again.
+      await this.#stopRunningConnector().catch(() => undefined);
       this.#setState("rejected", credentialRejectedError());
     });
   }

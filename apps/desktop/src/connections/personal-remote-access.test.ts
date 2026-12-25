@@ -475,7 +475,7 @@ describe("the connector of this Mac's Home", () => {
 
   it("is that of the Home this Mac has once the one before has stopped", async () => {
     const mac = await connectedMac();
-    mac.connectors.processes[0]!.ignoresTermination = true;
+    mac.connectors.processes[0]!.endsOn = "SIGKILL";
     mac.setAside();
     // One Home comes and is parked again while the connector before it is still stopping.
     const parked = expect(mac.homeReady(anotherHome(mac.home))).rejects.toThrow("changed");
@@ -489,9 +489,32 @@ describe("the connector of this Mac's Home", () => {
     expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
   });
 
+  it.each(["the Mac wakes", "the person tries again"])(
+    "comes up when %s, if the one before would not end at first",
+    async (occasion) => {
+      const mac = await connectedMac();
+      const before = mac.connectors.processes[0]!;
+      before.endsOn = null;
+      mac.setAside();
+      const failed = expect(mac.homeReady(anotherHome(mac.home))).rejects.toThrow("did not stop");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await failed;
+      expect(mac.connectors.processes).toEqual([before]);
+      expect(mac.service.status).toMatchObject({ phase: "error", retryable: true });
+
+      before.endsOn = "SIGKILL";
+      const again =
+        occasion === "the Mac wakes" ? mac.service.resumeDesiredConnect() : mac.service.repair();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await again;
+      expect(mac.connectors.running()).toEqual([mac.connectors.processes[1]]);
+      expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
+    },
+  );
+
   it("is not replaced once the app quits", async () => {
     const mac = await connectedMac();
-    mac.connectors.processes[0]!.ignoresTermination = true;
+    mac.connectors.processes[0]!.endsOn = "SIGKILL";
     const ready = expect(mac.homeReady(anotherHome(mac.home))).rejects.toThrow("is stopping");
     await vi.advanceTimersByTimeAsync(1_000);
     const quit = mac.service.shutdown();

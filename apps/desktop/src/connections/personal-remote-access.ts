@@ -10,6 +10,7 @@ import { DesktopPersonalAccountMutationCoordinator } from "../account/personal-a
 import type { DesktopPersonalHostRemoteAdapter } from "../supervisor/personal-host-remote-adapter.js";
 import type {
   PersonalHostConnectOrchestrator,
+  PersonalHostConnectStatus,
   PersonalHostConnectTeardownCoordinator,
 } from "../supervisor/personal-host-connect-orchestrator.js";
 import {
@@ -117,12 +118,8 @@ export class DesktopPersonalRemoteAccessService {
     }
 
     this.#set(fromHost(parsedRuntime, hostStatus, "provisioning", null, true));
-    let result = await components.management.reconcile();
-    if (result.state === "disabled" && (await this.#host.status()).mode === "connect")
-      // Whether Remote access is on is the Home's to say. This Mac holds no connector credential
-      // when Opensteer moved here with it on, or when its protected storage was reset: it asks for
-      // one, which the Home admits for the address it already has.
-      result = await components.management.enable();
+    const { management } = components;
+    const result = await this.#asTheHomeSays(management, await management.reconcile());
     if (result.state !== "disabled" && result.state !== "enabled")
       throw new Error(result.detail ?? "Opensteer Connect could not be reconciled.");
     return this.#set(
@@ -132,7 +129,7 @@ export class DesktopPersonalRemoteAccessService {
         undefined,
         null,
         false,
-        components.management.isHealthy,
+        management.isHealthy,
       ),
     );
   }
@@ -235,7 +232,7 @@ export class DesktopPersonalRemoteAccessService {
       const { management } = await this.#connectFor(runtime);
       if (!management) throw new Error("Connect is unavailable in this build.");
       this.#set(fromHost(runtime, await this.#host.status(), "provisioning", null, true));
-      const result = await management.repair(operationId);
+      const result = await this.#asTheHomeSays(management, await management.repair(operationId));
       const hostStatus = await this.#host.status();
       if (result.state !== "enabled" && result.state !== "disabled")
         throw new Error(result.detail ?? "Opensteer Connect could not be reconnected.");
@@ -252,7 +249,7 @@ export class DesktopPersonalRemoteAccessService {
       const parsedRuntime = PersonalHostRuntimeRecordSchema.parse(runtime);
       const { management } = await this.#connectFor(parsedRuntime);
       if (!management) throw new Error("Connect is unavailable in this build.");
-      const result = await management.nudge();
+      const result = await this.#asTheHomeSays(management, await management.nudge());
       const hostStatus = await this.#host.status();
       if (result.state !== "disabled" && result.state !== "enabled") {
         throw new Error(result.detail ?? "Opensteer Connect could not be reconnected.");
@@ -374,6 +371,20 @@ export class DesktopPersonalRemoteAccessService {
     const value = this.#connectFactory(runtime);
     this.#connectInstance = { runtime, value };
     return value;
+  }
+
+  /**
+   * Whether Remote access is on is the Home's to say. This Mac holds no connector credential when
+   * Opensteer moved here with it on, or when its protected storage was reset: it asks for one,
+   * which the Home admits for the address it already has.
+   */
+  async #asTheHomeSays(
+    management: PersonalHostConnectOrchestrator,
+    result: PersonalHostConnectStatus,
+  ): Promise<PersonalHostConnectStatus> {
+    return result.state === "disabled" && (await this.#host.status()).mode === "connect"
+      ? management.enable()
+      : result;
   }
 
   async #quiesceConnect(components: PersonalHostConnectComponents): Promise<void> {
