@@ -1376,6 +1376,13 @@ export async function rememberExecutionChoice(
         current,
         forced ? { ...choice, accessMode: current.accessMode } : choice,
       );
+      // Every new task names its model. The same choice again is no news; a rule change always is.
+      if (
+        !administration &&
+        choice.allowedModels === undefined &&
+        isDeepStrictEqual(existing.executionPreferences, merged)
+      )
+        return merged;
       await transaction
         .updateTable("personalSettings")
         .set({ executionPreferences: jsonValue(merged) })
