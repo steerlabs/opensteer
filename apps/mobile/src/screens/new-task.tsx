@@ -558,11 +558,7 @@ function NewTask(
       pinned={
         sent === null && hold?.held ? (
           <MainComputerHoldNotice
-            detail={
-              hold.kind === "moving"
-                ? `${hold.step} · ${mainComputerWords("move.heldDetail")}`
-                : hold.detail
-            }
+            detail={hold.kind === "moving" ? `${hold.step} · ${hold.held}` : hold.detail}
             title={hold.title}
           />
         ) : sent === null && snapshot.cloudStarting ? (
