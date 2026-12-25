@@ -10,14 +10,18 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  accountLine,
   continueAtMainComputer,
   followedAccounts,
+  knownAccounts,
   placeChoices,
   placeFollowingTasks,
+  sameLine,
   type FollowedAccount,
   type AccountOrigin,
   type FollowingAccount,
   type HarnessInstanceRecord,
+  type KnownAccount,
   type OpensteerStore,
 } from "@opensteer/database";
 import type { PersonalCommitReaction } from "@opensteer/database/personal-mutation";
@@ -175,7 +179,8 @@ export class FollowingWork {
   ): Promise<ReadonlyMap<HarnessInstanceId, FollowingAccount>> {
     const { accountsKnown, onAccountAdded, store } = this.#options;
     const computers = new Set([environmentId, ...followed.map((account) => account.environmentId)]);
-    const [there, catalogs] = await Promise.all([
+    const [known, there, catalogs] = await Promise.all([
+      knownAccounts(store.database),
       store.listHarnessInstances({ environmentIds: [environmentId], includeRemoved: true }),
       store.listHarnessCatalogs([...computers]),
     ]);
@@ -183,7 +188,7 @@ export class FollowingWork {
       catalogs
         .find(({ harnessInstanceId }) => harnessInstanceId === id)
         ?.catalog.connections.find(({ status }) => status === "connected");
-    const counterparts = counterpartAccounts({ environmentId, followed, signedInAs, there });
+    const counterparts = counterpartAccounts({ environmentId, followed, known, signedInAs, there });
     const accounts = new Map<HarnessInstanceId, FollowingAccount>();
     const origins = new Map<HarnessInstanceId, AccountOrigin>();
     const names = there.filter(({ removedAt }) => removedAt === null).map(({ name }) => name);
@@ -197,11 +202,18 @@ export class FollowingWork {
       };
       if (found !== null) {
         accounts.set(harnessInstanceId, { harnessInstanceId: found.id });
-        if (
-          moved &&
-          (found.cameFrom !== origin.cameFrom || found.wasSignedInAs !== origin.wasSignedInAs)
-        )
-          origins.set(found.id, origin);
+        if (!moved) continue;
+        // A line is only ever joined, never cut: at the end that leads nowhere yet.
+        const joined = accountLine(known, harnessInstanceId).some(({ id }) => id === found.id);
+        const before = found.cameFrom ?? null;
+        const cameFrom = before ?? (joined ? null : harnessInstanceId);
+        if (before !== cameFrom || found.wasSignedInAs !== origin.wasSignedInAs)
+          origins.set(found.id, { ...origin, cameFrom });
+        if (!joined && before && !former.cameFrom)
+          origins.set(harnessInstanceId, {
+            cameFrom: found.id,
+            wasSignedInAs: former.wasSignedInAs,
+          });
         continue;
       }
       const settings =
@@ -260,7 +272,7 @@ const isFirst = (account: Pick<FollowedAccount, "driverKind" | "name" | "stateKi
  * on a person's second account never runs on their first. What is certain is settled for all of
  * them before what is likely:
  *
- * 1. the one it took the place of before, or that took its place;
+ * 1. the one it took the place of before, or that took its place, also by way of others;
  * 2. the one the same person is signed in to on the same plan;
  * 3. for an engine's first account the first one there, unless somebody else is signed in to it.
  *
@@ -273,14 +285,20 @@ const isFirst = (account: Pick<FollowedAccount, "driverKind" | "name" | "stateKi
 export function counterpartAccounts<There extends AccountThere>(input: {
   readonly environmentId: EnvironmentId;
   readonly followed: readonly FollowedAccount[];
-  /** Every account there, removed ones too. */
+  /** Every account of every computer, removed ones too. */
+  readonly known: readonly KnownAccount[];
+  /** Those there, removed ones too. */
   readonly there: readonly There[];
   readonly signedInAs: SignedInAs;
 }): ReadonlyMap<HarnessInstanceId, There | null> {
-  const { signedInAs, there } = input;
-  const followed = input.followed.filter((former) => former.environmentId !== input.environmentId);
+  const { environmentId, known, signedInAs, there } = input;
+  const followed = input.followed.filter((former) => former.environmentId !== environmentId);
   const paired = (former: FollowedAccount, account: AccountThere) =>
-    account.cameFrom === former.harnessInstanceId || former.cameFrom === account.id;
+    sameLine(
+      known,
+      { environmentId: former.environmentId, id: former.harnessInstanceId },
+      { environmentId, id: account.id },
+    );
   const samePerson = (former: FollowedAccount, account: AccountThere) => {
     const [before, now] = [signedInAs(former.harnessInstanceId), signedInAs(account.id)];
     return (
@@ -297,7 +315,7 @@ export function counterpartAccounts<There extends AccountThere>(input: {
       former.stateKind !== account.stateKind ||
       !isDeepStrictEqual(former.config, account.config) ||
       // Two that Opensteer keeps can have the same name on one computer.
-      (account.stateKind === "isolated" && account.cameFrom !== null)
+      (account.stateKind === "isolated" && accountLine(known, account.id).length > 1)
     )
       return false;
     const [before, now] = [signedInAs(former.harnessInstanceId), signedInAs(account.id)];

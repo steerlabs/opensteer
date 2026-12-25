@@ -1,6 +1,7 @@
 import { createId, HarnessIdSchema, type HarnessInstanceId } from "@opensteer/core";
 import { expect, it } from "vitest";
-import { settingsHere, type KnownAccount } from "./agent-home-settings-store.js";
+import type { KnownAccount } from "./account-line.js";
+import { settingsHere } from "./agent-home-settings-store.js";
 
 const mac = createId("environment");
 const cloud = createId("environment");
@@ -76,6 +77,13 @@ it("keeps out whatever could be an account whose place is not known", () => {
   ];
   const accounts = [out, allowed, unknown, theirs, otherEngine];
   expect(kept([out], accounts)).toEqual([out.id, unknown.id]);
+  // Back home, the one that others came from has a place of its own: it can't be the one meant.
+  const madeThere = account(cloud);
+  const nowhere = account(mac);
+  expect(kept([madeThere], [allowed, theirs, madeThere, nowhere], mac)).toEqual([
+    madeThere.id,
+    nowhere.id,
+  ]);
   // The person removed the one that took its place: nothing else is meant.
   const removed = { ...account(cloud, "claude", out.id), removedAt: new Date() };
   expect(kept([out], [...accounts, removed])).toEqual([out.id, removed.id]);

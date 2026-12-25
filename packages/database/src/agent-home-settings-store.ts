@@ -16,7 +16,7 @@ import {
 import { sql, type Kysely } from "kysely";
 import { isDeepStrictEqual } from "node:util";
 import type { DatabaseSchema } from "./schema.js";
-import type { HarnessInstanceRecord } from "./harness-store.js";
+import { accountLine, knownAccounts, type KnownAccount } from "./account-line.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { assertPersonalOwner } from "./private-resource-owner.js";
 
@@ -112,11 +112,6 @@ export async function reportAgentHomeSettings(
   });
 }
 
-export type KnownAccount = Pick<
-  HarnessInstanceRecord,
-  "cameFrom" | "driverKind" | "environmentId" | "id" | "removedAt" | "sourceId"
->;
-
 /**
  * settings.json for the main computer now. The file moves along as it is, so an account it names
  * is the one that took its place there. One kept out of background work stays out: while its
@@ -134,16 +129,12 @@ export function settingsHere(
   const models = settings.backgroundModels;
   if (!models) return settings;
   const there = accounts.filter(({ environmentId }) => environmentId === computers.main);
-  /** The account itself, or those there that took its place, or whose place it took. */
+  /** The account itself, or those there on its line. */
   const here = (named: HarnessInstanceId): readonly KnownAccount[] => {
-    const same = new Set([named]);
-    for (const known of same)
-      for (const { cameFrom, id } of accounts) {
-        if (cameFrom === known) same.add(id);
-        if (id === known && cameFrom) same.add(cameFrom);
-      }
-    const found = there.filter(({ id }) => same.has(id));
-    return found.some(({ id }) => id === named) ? found.filter(({ id }) => id === named) : found;
+    const found = accountLine(accounts, named).filter(
+      ({ environmentId }) => environmentId === computers.main,
+    );
+    return found[0]?.id === named ? found.slice(0, 1) : found;
   };
   const choices = (list: typeof models.light) =>
     list?.map((choice) => {
@@ -158,8 +149,10 @@ export function settingsHere(
       known.length > 0 || !former || !computers.mains.has(former.environmentId)
         ? known
         : there.filter(
-            ({ cameFrom, driverKind, sourceId }) =>
-              cameFrom === null && driverKind === former.driverKind && sourceId === former.sourceId,
+            ({ driverKind, id, sourceId }) =>
+              driverKind === former.driverKind &&
+              sourceId === former.sourceId &&
+              accountLine(accounts, id).length === 1,
           );
     return [named, ...could.map(({ id }) => id)];
   });
@@ -199,11 +192,7 @@ export async function readAgentHomeSettings(
   const settings = AgentHomeSettingsSchema.parse(row.settings);
   const [accounts, mains] = settings.backgroundModels
     ? await Promise.all([
-        database
-          .selectFrom("harnessInstances")
-          .select(["cameFrom", "driverKind", "environmentId", "id", "removedAt", "sourceId"])
-          .orderBy("id")
-          .execute(),
+        knownAccounts(database),
         // Only the main computer ever reports the file.
         database.selectFrom("agentHomeSettings").select("environmentId").execute(),
       ])
