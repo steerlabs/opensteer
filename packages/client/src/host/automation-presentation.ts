@@ -51,8 +51,9 @@ export interface AutomationPlacement {
 
 /**
  * Where one automation belongs. Something needs its owner when Opensteer
- * paused it, or when a one-time automation's moment came and went without a
- * successful run — a successful one finishes it and it leaves the list.
+ * paused it, when its last run failed, or when a one-time automation's moment
+ * came and went without a successful run — a successful one finishes it and it
+ * leaves the list.
  * Opensteer's own memory passes sit apart unless they need attention.
  */
 export function placeAutomation(summary: PlaceableAutomation, now: number): AutomationPlacement {
@@ -73,6 +74,11 @@ export function placeAutomation(summary: PlaceableAutomation, now: number): Auto
       `Running as far as Opensteer knows — contact lost ${formatMoment(summary.latestOccurrence.contactLostAt, now, true)}.`,
     );
   }
+  // Its task hears once that it started failing; the list says so for as long as it fails.
+  if (shape !== "once" && summary.latestOccurrence?.status === "failed")
+    return attention(
+      `It failed the last time it ran${exitCodeSuffix(summary.latestOccurrence.exitCode)}.`,
+    );
   if (summary.systemRole) return { group: "system", problem: null };
   if (summary.watch?.observed === "halted") {
     return attention(
