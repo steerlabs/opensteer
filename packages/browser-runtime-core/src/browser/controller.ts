@@ -267,6 +267,11 @@ const screenshotParameters = z.object({
   optimizeForSpeed: z.boolean().optional(),
 });
 
+/** The producer's viewer is gone, or shows this page no longer; a blur or a lost pointer is neither. */
+function producerLeft(message: Extract<BrowserClientMessage, { type: "input.cancel" }>): boolean {
+  return message.ended === true || message.releaseViewport === true;
+}
+
 // A release sent to a departed document is over. Finish clearing ownership
 // and release the remaining buttons and keys. Real dispatch errors still fence.
 function ignoreDepartedInput(error: unknown): void {
@@ -1781,14 +1786,22 @@ export class BrowserController {
     this.canceledGenerations.set(producer, message.inputGeneration ?? 0);
     if (this.canceledGenerations.size > 256)
       this.canceledGenerations.delete(this.canceledGenerations.keys().next().value!);
-    return [...this.lanes].flatMap(([surfaceId, lane]) => {
+    // A viewer that only hovered holds no lane by now.
+    const hovered = producerLeft(message)
+      ? [...this.hoverOwners].flatMap(([id, { owner }]) => (owner === producer ? [id] : []))
+      : [];
+    return [...new Set([...this.lanes.keys(), ...hovered])].flatMap((surfaceId) => {
       if (message.surfaceId && message.surfaceId !== surfaceId) return [];
+      const lane = this.lanes.get(surfaceId);
       const concerned =
-        lane.contains((entry) => inputProducer(entry) === producer) ||
+        hovered.includes(surfaceId) ||
+        lane?.contains((entry) => inputProducer(entry) === producer) ||
         this.liveGesture(surfaceId)?.owner === producer ||
         this.keyOwners.get(surfaceId) === producer;
-      lane.cancel((entry) => inputProducer(entry) === producer);
-      return concerned ? [{ surfaceId, done: lane.enqueue(message, true) }] : [];
+      lane?.cancel((entry) => inputProducer(entry) === producer);
+      return concerned
+        ? [{ surfaceId, done: this.inputLane(surfaceId).enqueue(message, true) }]
+        : [];
     });
   }
 
@@ -2074,7 +2087,10 @@ export class BrowserController {
       this.editingCounters[message.type] = (this.editingCounters[message.type] ?? 0) + 1;
     if (message.type === "input.cancel") {
       this.clipboardParts.cancel(message.producerId);
-      if (admittedSurface) await this.releaseSurface(admittedSurface, inputProducer(message));
+      if (admittedSurface) {
+        await this.releaseSurface(admittedSurface, inputProducer(message));
+        if (producerLeft(message)) await this.leavePointer(admittedSurface, inputProducer(message));
+      }
       return;
     }
     if (message.type === "input.pointer" && message.action === "leave") {
@@ -3307,7 +3323,9 @@ export class BrowserController {
   private async leavePointer(surfaceId: BrowserSurfaceId, owner: string): Promise<void> {
     const hover = this.hoverOwners.get(surfaceId);
     if (!hover || hover.owner !== owner || this.liveGesture(surfaceId)) return;
-    if (this.ledger.binding(surfaceId))
+    const page = this.ledger.binding(surfaceId)?.page;
+    // The person at the page's own window moved over it since: the hover is theirs.
+    if (page && !page.ownPointerHovers?.())
       await hover.cdp
         .send("Input.dispatchMouseEvent", {
           type: "mouseMoved",

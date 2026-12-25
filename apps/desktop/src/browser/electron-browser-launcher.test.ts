@@ -3741,6 +3741,44 @@ describe("Electron geometry lifecycle", () => {
     }
   });
 
+  it("knows whether the pointer over a shown page is the window's own or one sent to it", async () => {
+    const { browser, page, native, view, host, drain } = await launch();
+    const contents = view.webContents;
+    const mouse = contents.on.mock.calls.find(([event]) => event === "before-mouse-event")![1];
+    const moves = (type: string) => mouse({ preventDefault: vi.fn() }, { type, x: 5, y: 5 });
+    const answer = Promise.withResolvers<unknown>();
+    try {
+      native.mount(
+        host as unknown as BaseWindow,
+        { x: 10, y: 20, width: 800, height: 600 },
+        vi.fn(),
+      );
+      await drain();
+      expect(page.ownPointerHovers!()).toBe(false);
+      moves("mouseMove");
+      expect(page.ownPointerHovers!()).toBe(true);
+      contents.debugger.sendCommand.mockImplementation((method) =>
+        method.startsWith("Input.") ? answer.promise : Promise.resolve({}),
+      );
+      const sent = (await page.cdp()).send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: 10,
+        y: 10,
+      });
+      await vi.waitFor(() => expect(native.inputOutstanding()).toBe(true));
+      moves("mouseMove");
+      expect(page.ownPointerHovers!()).toBe(false);
+      answer.resolve({});
+      await sent;
+      moves("mouseEnter");
+      expect(page.ownPointerHovers!()).toBe(true);
+      moves("mouseLeave");
+      expect(page.ownPointerHovers!()).toBe(false);
+    } finally {
+      await browser.close();
+    }
+  });
+
   async function launch(bindGeometry = true, provider = false) {
     const browser = await new ElectronBrowserLauncher({
       ...(provider
