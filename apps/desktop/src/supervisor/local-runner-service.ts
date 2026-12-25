@@ -2663,7 +2663,9 @@ export class LocalRunnerService {
     this.#emit();
     slot.stopPromise = (async () => {
       if (keep) slot.browser?.prepareRunnerRestart?.();
-      else await stopSlotBrowser(slot, this.#log);
+      // The two stops share the quit deadline. Start both now and join the
+      // browser shutdown chain below, including any stop requested on exit.
+      else void stopSlotBrowser(slot, this.#log);
       let gone = false;
       slot.finishingSignIn = false;
       try {
