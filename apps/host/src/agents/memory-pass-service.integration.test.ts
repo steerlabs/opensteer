@@ -988,6 +988,7 @@ describeStore("managed memory passes", (it) => {
     const limit = new AbortController();
     const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
     const armed: (() => void)[] = [];
+    let passed = 0;
     const queued: Trigger["id"][] = [];
     const onError = vi.fn();
     const loop = new TriggerScheduleLoop({
@@ -997,7 +998,7 @@ describeStore("managed memory passes", (it) => {
       store: f.triggers,
       // A real timer runs in the context it was set in; this one does too, when the test says so.
       clock: {
-        now: Date.now,
+        now: () => Date.now() + passed,
         schedule: (callback) => {
           const fire = AsyncResource.bind(callback);
           armed.push(fire);
@@ -1028,6 +1029,7 @@ describeStore("managed memory passes", (it) => {
         .set({ nextFireAt: new Date() })
         .where("id", "=", light.id)
         .execute();
+      passed = 7 * 24 * 60 * 60_000;
       armed.shift()!();
       await vi.waitFor(() => expect(armed).toHaveLength(1));
       expect(onError).not.toHaveBeenCalled();

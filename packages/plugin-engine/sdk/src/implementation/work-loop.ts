@@ -3,7 +3,7 @@
  * so, a loop looks again at its own short interval. Once all that is left lies in the future, or
  * nothing is, it sleeps until then or until a commit creates or advances some.
  */
-import { Clock, Deferred, Duration, Effect, Queue, Stream } from "effect";
+import { Clock, Deferred, type Duration, Effect, Queue, Stream } from "effect";
 import type { ReactiveStore } from "@opensteer/plugin-engine-reactivity";
 
 /**
@@ -51,14 +51,14 @@ const attempt = <A, E, R>(pass: Effect.Effect<A, E, R>, failure: string, waiting
 
 /**
  * Wait until `time`. Timers stand still while the computer sleeps, so the clock is looked at again
- * every `look`: work that came due meanwhile starts this soon after the computer wakes.
+ * every minute: work that came due meanwhile starts this soon after the computer wakes.
  */
-const until = (time: number, look: number) =>
+const until = (time: number) =>
   Effect.gen(function* () {
     while (true) {
       const left = time - (yield* Clock.currentTimeMillis);
       if (left <= 0) return;
-      yield* Effect.sleep(Math.min(left, look));
+      yield* Effect.sleep(Math.min(left, 60_000));
     }
   });
 
@@ -97,7 +97,7 @@ export const workLoop = <E, R>(
         Queue.peek(asked),
         Queue.peek(changed),
         // At once for work that is due already.
-        next === null ? Effect.never : until(next.getTime(), Duration.toMillis(options.every)),
+        next === null ? Effect.never : until(next.getTime()),
         Effect.sleep(recovery),
       ]);
     }

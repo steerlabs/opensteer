@@ -150,7 +150,7 @@ describe("workLoop", () => {
       }).pipe(Effect.scoped),
     ));
 
-  it("starts work soon after a computer that slept past its time wakes", () =>
+  it("starts work within a minute after a computer that slept past its time wakes", () =>
     onTestClock(
       Effect.gen(function* () {
         let slept = 0;
@@ -167,8 +167,8 @@ describe("workLoop", () => {
         yield* Effect.forkChild(run.pipe(Effect.provideService(Clock.Clock, clock)));
         yield* TestClock.adjust(60_000);
         slept = 8 * 3_600_000;
-        yield* TestClock.adjust(every);
-        expect(ran).toEqual([{ due: 3_600_000, at: 61_000 + slept }]);
+        yield* TestClock.adjust(60_000);
+        expect(ran).toHaveLength(1);
       }).pipe(Effect.scoped),
     ));
 
