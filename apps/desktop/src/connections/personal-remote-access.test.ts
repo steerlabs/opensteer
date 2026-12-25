@@ -1,3 +1,5 @@
+import { renameSync } from "node:fs";
+import path from "node:path";
 import { RemoteAccessHelperUnavailableError } from "../releases/cloudflared-release.js";
 import { remoteAccessFailureDetail } from "./remote-administration-executor.js";
 import { createId } from "@opensteer/core";
@@ -451,8 +453,7 @@ describe("the connector of this Mac's Home", () => {
 
   it("does not come back beside that of the Home that moved here again", async () => {
     const mac = await connectedMac();
-    // Opensteer moves away: its folder, with the credential, is set aside.
-    mac.stored.current = null;
+    mac.setAside();
     await mac.homeAway(10 * 60_000);
     await mac.homeReady(anotherHome(mac.home));
     await vi.advanceTimersByTimeAsync(5 * 60_000);
@@ -462,7 +463,7 @@ describe("the connector of this Mac's Home", () => {
 
   it("ends before that of another Home starts, also when the Mac wakes just then", async () => {
     const mac = await connectedMac();
-    mac.stored.current = null;
+    mac.setAside();
     const ready = mac.homeReady(anotherHome(mac.home));
     const woken = mac.service.resumeDesiredConnect();
     await Promise.all([ready, woken]);
@@ -470,6 +471,22 @@ describe("the connector of this Mac's Home", () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(mac.mostAtOnce()).toBe(1);
     expect(mac.connectors.running()).toEqual([mac.connectors.processes[1]]);
+  });
+
+  it("is that of the Home this Mac has once the one before has stopped", async () => {
+    const mac = await connectedMac();
+    mac.connectors.processes[0]!.ignoresTermination = true;
+    mac.setAside();
+    // One Home comes and is parked again while the connector before it is still stopping.
+    const parked = expect(mac.homeReady(anotherHome(mac.home))).rejects.toThrow("changed");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const current = anotherHome(mac.home);
+    const ready = mac.homeReady(current);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await Promise.all([parked, ready]);
+    expect(mac.made).toEqual([mac.home, current].map(({ discovery }) => discovery.hostInstanceId));
+    expect(mac.connectors.running()).toEqual([mac.connectors.processes[1]]);
+    expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
   });
 
   it("is not replaced once the app quits", async () => {
@@ -521,8 +538,11 @@ async function connectedMac() {
     publish: async ({ state }: PersonalHostConnectProjection) => void reports.push(state),
   };
   let most = 0;
+  /** The Homes a connector set was made for. */
+  const made: string[] = [];
   const service: DesktopPersonalRemoteAccessService = new DesktopPersonalRemoteAccessService({
-    connectFactory: (made) => {
+    connectFactory: (home) => {
+      made.push(home.discovery.hostInstanceId);
       let management: PersonalHostConnectOrchestrator | null = null;
       const supervisor = connectors.supervisor({
         onStatus: (status) => {
@@ -531,7 +551,7 @@ async function connectedMac() {
         },
         runtime,
       });
-      const { deploymentId } = made.discovery;
+      const { deploymentId } = home.discovery;
       const teardown = new PersonalHostConnectTeardownCoordinator({
         deploymentId,
         projection,
@@ -542,8 +562,8 @@ async function connectedMac() {
       });
       management = new PersonalHostConnectOrchestrator({
         controlPlane: {
-          provision: async () => connectorCredential(made),
-          rotate: async () => connectorCredential(made),
+          provision: async () => connectorCredential(home),
+          rotate: async () => connectorCredential(home),
         },
         deploymentId,
         onConnectorReachChange: (healthy) => service.noteConnectorReach(healthy),
@@ -583,10 +603,20 @@ async function connectedMac() {
       host.commitConnect();
       return service.initialize();
     },
+    made,
     mostAtOnce: () => most,
     reports,
     service,
-    stored,
+    /** Opensteer moved to another computer: its folder is renamed, the credential in it. */
+    setAside: () => {
+      const folder = path.join(
+        connectors.dataDirectory,
+        "deployments",
+        home.discovery.deploymentId,
+      );
+      renameSync(folder, `${folder}.moved`);
+      stored.current = null;
+    },
   };
 }
 

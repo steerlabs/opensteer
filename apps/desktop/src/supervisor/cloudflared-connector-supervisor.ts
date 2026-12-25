@@ -20,7 +20,10 @@ import {
 import { z } from "zod";
 import { preparePrivateDesktopDeploymentDirectories } from "../app/application-paths.js";
 import { packagedCloudflaredOrRefuse } from "../releases/cloudflared-release.js";
-import type { DesktopPrivateFilesystem } from "../secrets/desktop-private-files.js";
+import {
+  DesktopPrivateFilesystemError,
+  type DesktopPrivateFilesystem,
+} from "../secrets/desktop-private-files.js";
 import {
   PersonalHostRuntimeRecordSchema,
   type PersonalHostRuntimeSource,
@@ -383,7 +386,7 @@ export class CloudflaredConnectorSupervisor {
     try {
       metricsPort = validPort(await this.#allocateMetricsPort());
     } catch (error) {
-      await this.#privateFiles.removeFile(tokenFilePath);
+      await this.#removeToken(tokenFilePath);
       throw error;
     }
     const arguments_ = [
@@ -416,7 +419,7 @@ export class CloudflaredConnectorSupervisor {
       });
     } catch (error) {
       this.#attemptAbort = undefined;
-      await this.#privateFiles.removeFile(tokenFilePath);
+      await this.#removeToken(tokenFilePath);
       throw error;
     }
     const exit = childExit(child);
@@ -595,7 +598,7 @@ export class CloudflaredConnectorSupervisor {
       for (const collector of running.logCollectors) collector.end();
       this.#child = undefined;
       try {
-        await this.#privateFiles.removeFile(running.tokenFilePath);
+        await this.#removeToken(running.tokenFilePath);
       } catch (error) {
         this.#setState("fenced", error);
         return;
@@ -711,8 +714,21 @@ export class CloudflaredConnectorSupervisor {
       if (!stopped) throw new Error("cloudflared did not stop after forced termination.");
     } finally {
       for (const collector of running.logCollectors) collector.end();
-      await this.#privateFiles.removeFile(running.tokenFilePath);
+      await this.#removeToken(running.tokenFilePath);
       await this.#log?.flush().catch(() => undefined);
+    }
+  }
+
+  /**
+   * Nothing is left to remove when its folder is gone: a move to another computer sets aside all of
+   * this Mac's Opensteer, also while the connector still runs. Any other failure counts.
+   */
+  async #removeToken(tokenFilePath: string): Promise<void> {
+    try {
+      await this.#privateFiles.removeFile(tokenFilePath);
+    } catch (error) {
+      if (!(error instanceof DesktopPrivateFilesystemError && error.code === "not-found"))
+        throw error;
     }
   }
 

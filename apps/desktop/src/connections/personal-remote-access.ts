@@ -363,7 +363,12 @@ export class DesktopPersonalRemoteAccessService {
   async #connectFor(runtime: PersonalHostRuntimeRecord): Promise<PersonalHostConnectComponents> {
     const existing = this.#connectInstance;
     const kept = existing !== null && isSameHome(existing.runtime, runtime);
-    if (existing && !kept) await this.#quiesceConnect(existing.value);
+    if (existing && !kept) {
+      await this.#quiesceConnect(existing.value);
+      // That can take a while, and this Mac's Home may be another by now, or gone.
+      if (!isSameHome(await this.#requireRuntime(), runtime))
+        throw new Error("Opensteer on this Mac changed meanwhile. Try again.");
+    }
     if (this.#shutdown) throw new Error("Personal remote access is stopping.");
     if (kept) return existing.value;
     const value = this.#connectFactory(runtime);

@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { arch, platform, tmpdir } from "node:os";
 import path from "node:path";
 import { onTestFinished } from "vitest";
-import type { DesktopPrivateFilesystem } from "../secrets/desktop-private-files.js";
+import {
+  DesktopPrivateFilesystemError,
+  type DesktopPrivateFilesystem,
+} from "../secrets/desktop-private-files.js";
 import {
   CloudflaredConnectorSupervisor,
   type CloudflaredChildProcess,
@@ -29,7 +33,11 @@ export class TestConnectorProcess extends EventEmitter implements CloudflaredChi
   }
 }
 
-/** Real connector supervisors at their real intervals; only the processes and files are not. */
+/**
+ * Real connector supervisors at their real intervals; only the processes are not. Their files are
+ * written at once, so a fake clock needs no real time, and a missing folder is refused as the
+ * native helper refuses it.
+ */
 export async function testConnectors() {
   const resourcesDirectory = await mkdtemp(path.join(tmpdir(), "opensteer-test-connectors-"));
   onTestFinished(() => rm(resourcesDirectory, { force: true, recursive: true }));
@@ -51,6 +59,7 @@ export async function testConnectors() {
   const processes: TestConnectorProcess[] = [];
   const firstPort = 20_000;
   return {
+    dataDirectory: resourcesDirectory,
     processes,
     running: () => processes.filter(({ running }) => running),
     supervisor: (options: {
@@ -65,11 +74,17 @@ export async function testConnectors() {
           return new Response(null, { status: asked?.running && asked.ready ? 200 : 503 });
         },
         privateFiles: {
-          ensureDirectory: async () => undefined,
-          removeFile: async () => undefined,
+          ensureDirectory: async (directory) => void mkdirSync(directory, { recursive: true }),
+          removeFile: async (file) => {
+            if (!existsSync(path.dirname(file)))
+              throw new DesktopPrivateFilesystemError("not-found", "Path does not exist");
+            const existed = existsSync(file);
+            rmSync(file, { force: true });
+            return existed;
+          },
           root: resourcesDirectory,
-          writeFileAtomic: async () => undefined,
-        } as unknown as DesktopPrivateFilesystem,
+          writeFileAtomic: async (file, content) => writeFileSync(file, content),
+        } satisfies Partial<DesktopPrivateFilesystem> as DesktopPrivateFilesystem,
         resourcesDirectory,
         spawn: () => {
           const process = new TestConnectorProcess();
