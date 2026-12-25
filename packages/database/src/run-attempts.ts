@@ -26,13 +26,16 @@ export type RunAttemptOutcome = NonNullable<RunAttemptTable["outcome"]>;
  */
 
 /**
- * The account a Run starts on: until a computer has had it, whatever its task has chosen by then,
- * even if it was claimed and went back unsent. Reads `runs` and its `threads`.
+ * The account a Run starts on: until a computer has had it, the one picked with the message it waits
+ * with, or else whatever its task has chosen by then, even if it was claimed and went back unsent.
+ * Reads `runs` and its `threads`.
  */
 export const runAccount = sql<HarnessInstanceId>`case when runs.maintenance is null
   and (runs.report_context is null
     or not exists (select 1 from run_attempts where run_attempts.run_id = runs.id))
-  then threads.harness_instance_id else runs.harness_instance_id end`;
+  then coalesce((select seed.execution->>'harnessInstanceId' from thread_inputs seed
+    where seed.message_id = runs.seed_input_id and seed.state = 'pending'), threads.harness_instance_id)
+  else runs.harness_instance_id end`;
 
 /**
  * A Run that fails at once where another waits for somebody to sign in to its account. A call and a

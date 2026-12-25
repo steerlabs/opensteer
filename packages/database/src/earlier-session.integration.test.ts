@@ -123,7 +123,7 @@ describeStore("a task that comes back to an earlier AI", (it) => {
     await f.database.deleteFrom("harnessCatalogs").where("harnessInstanceId", "=", first).execute();
     expect(await turn(first, "seven")).toEqual({ session: one.session, told: ["six", "six!"] });
   });
-  it("keeps the account a waiting message names from being turned off", async ({
+  it("counts a waiting message for the account picked with it, not for the task's", async ({
     storeFixture: f,
   }) => {
     const { first, second, task } = await twoAccounts(f);
@@ -155,10 +155,17 @@ describeStore("a task that comes back to an earlier AI", (it) => {
         data: { status: "completed" },
       }),
     });
-    // It has its own Run now, which nobody took up yet.
+    // It has its own Run now, which nobody took up yet. The task itself is still on the first.
+    const waiting = (await f.store.listPendingCommands()).find(
+      (command) => command.threadId === threadId && command.type === "run.execute",
+    )!;
+    expect(waiting.runHarnessInstanceId).toBe(second);
     await expect(
       f.store.updateHarnessInstance({ id: second, enabled: false }),
     ).rejects.toMatchObject({ code: "conflict" });
+    await f.store.updateHarnessInstance({ id: first, enabled: false });
+    const { run: went } = await startPersonalQueuedRunFixture(f.store, waiting.runId!);
+    expect(went.harnessInstanceId).toBe(second);
   });
   it("never brings back what a clear left behind", async ({ storeFixture: f }) => {
     const { first, second, turn } = await twoAccounts(f);

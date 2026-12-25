@@ -1405,13 +1405,7 @@ export async function hasActiveRunForHarness(
     .innerJoin("threads", "threads.id", "runs.threadId")
     .select("runs.id")
     .where("runs.environmentId", "=", environmentId)
-    // The one it was written for, and the one its task has chosen since: it can start on either.
-    .where((eb) =>
-      eb.or([
-        eb("runs.harnessInstanceId", "=", harnessInstanceId),
-        eb(runAccount, "=", harnessInstanceId),
-      ]),
-    )
+    .where(runAccount, "=", harnessInstanceId)
     .where("runs.status", "in", nonTerminalRunStatuses)
     .limit(1)
     .executeTakeFirst();
