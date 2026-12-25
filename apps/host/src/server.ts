@@ -4297,6 +4297,7 @@ export async function createHostServer(
             throw error;
           }
         },
+        request.log,
       );
     },
   );
@@ -4433,6 +4434,7 @@ function attachBrowserSocket(
     readonly autofill: PersonFillVersion | undefined;
   },
   signedIn: () => Promise<boolean>,
+  log: FastifyInstance["log"],
 ): void {
   // A half-open viewer is terminated by liveness, which closes it like any other end: the keys
   // and buttons it held in the page are released (`HostedBrowserBroker`, every end of a control
@@ -4501,7 +4503,11 @@ function attachBrowserSocket(
     } finally {
       attachment.close();
     }
-  })().catch((error) => closeBrowserViewerSocket(socket, error));
+  })().catch((error) => {
+    if (!(error instanceof OpensteerError) && socket.readyState === socket.OPEN)
+      log.warn({ err: error, sessionId }, "A browser viewer could not be served");
+    closeBrowserViewerSocket(socket, error);
+  });
 }
 
 export function attachRunnerSocket(
@@ -5507,16 +5513,16 @@ function parseFrame(frame: RawData): unknown {
 
 function closeBrowserViewerSocket(socket: WebSocket, error: unknown): void {
   if (socket.readyState !== socket.OPEN) return;
-  const message = error instanceof Error ? error.message : "Protocol error";
-  // A viewer that arrived while the browser computer was restarting or the
-  // Host was temporarily unavailable did nothing wrong: ask it to try again
-  // rather than ending the watch permanently with a protocol violation.
-  const code =
+  // Only what the viewer itself did ends its watch for good. A Host that could not serve it for
+  // now (a browser computer restarting, a database that did not answer, a fault of its own) asks
+  // it to try again.
+  if (
     error instanceof OpensteerError &&
-    (error.retryable === true || error.code === "runner_offline" || error.code === "timeout")
-      ? browserViewerCloseCodes.tryAgain
-      : browserViewerCloseCodes.protocolViolation;
-  socket.close(code, message.slice(0, 123));
+    !error.retryable &&
+    !["internal", "runner_offline", "timeout"].includes(error.code)
+  )
+    socket.close(browserViewerCloseCodes.protocolViolation, error.message.slice(0, 123));
+  else socket.close(browserViewerCloseCodes.tryAgain, "Browser could not be reached for now");
 }
 
 function closeProtocolSocket(socket: WebSocket, error: unknown): void {

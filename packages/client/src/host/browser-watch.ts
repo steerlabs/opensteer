@@ -2,6 +2,7 @@ import type { BrowserViewerSurface } from "@opensteer/protocol/browser-tabs";
 import {
   type BrowserServerMessage,
   BrowserServerMessageSchema,
+  browserViewerCloseCodes,
   TargetedBrowserClientMessageSchema,
 } from "@opensteer/protocol";
 import { z } from "zod";
@@ -849,13 +850,21 @@ export class BrowserWatchStore {
         stage: "peer-close",
         code: event.code,
         reason:
-          event.code === 4003 ? "access-ended" : event.code === 4002 ? "protocol" : "transport",
+          event.code === browserViewerCloseCodes.accessEnded
+            ? "access-ended"
+            : event.code === browserViewerCloseCodes.protocolViolation
+              ? "protocol"
+              : "transport",
       });
       this.#disconnect(target);
       target.socket = null;
       target.connection = null;
       target.synchronized = false;
-      target.terminal = event.code === 4002 || event.code === 4003 || event.code === 1008;
+      // Every other close is reconnected: a login that ended or renewed (1008) opens the next
+      // socket with the credential this client holds now, and one it no longer has is refused there.
+      target.terminal =
+        event.code === browserViewerCloseCodes.protocolViolation ||
+        event.code === browserViewerCloseCodes.accessEnded;
       if (target.terminal) this.#revoke(target);
       this.#set(target, {
         ...(target.terminal ? empty : this.#kept(target)),

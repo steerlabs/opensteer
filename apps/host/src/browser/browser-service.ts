@@ -12952,18 +12952,33 @@ export class HostedBrowserBroker {
         (message.type === "passkey.cancel" && "requestId" in message)
       ) {
         if (!outlet.passkeys || outlet.mode !== "control")
-          return Promise.reject(new Error("Browser passkeys were not negotiated."));
+          return Promise.reject(
+            new OpensteerError({
+              code: "forbidden",
+              message: "Browser passkeys were not negotiated.",
+            }),
+          );
         return this.#passkeys?.viewer(outlet.clipboardToken, message) ?? Promise.resolve();
       }
       if (message.type === "passkey.result" || message.type === "passkey.cancel")
-        return Promise.reject(new Error("Viewer cannot answer a runtime ceremony."));
+        return Promise.reject(
+          new OpensteerError({
+            code: "forbidden",
+            message: "Viewer cannot answer a runtime ceremony.",
+          }),
+        );
       if (message.type === "autofill.fill" || message.type === "passwordSave.answer") {
         const needed = message.type === "passwordSave.answer" ? 2 : 1;
         if (
           outlet.mode !== "control" ||
           Math.min(this.#snapshot?.personFillVersion ?? 0, outlet.autofill) < needed
         )
-          return Promise.reject(new Error("Browser autofill was not negotiated."));
+          return Promise.reject(
+            new OpensteerError({
+              code: "forbidden",
+              message: "Browser autofill was not negotiated.",
+            }),
+          );
       }
       outlet.recordEditing(message.type);
       if (

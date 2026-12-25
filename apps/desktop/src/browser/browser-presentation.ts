@@ -18,6 +18,7 @@ import {
 } from "@opensteer/browser-runtime-core";
 import {
   browserTabPreviewLimits,
+  browserViewerCloseCodes,
   type BrowserSessionId,
   type BrowserSurfaceId,
 } from "@opensteer/protocol/browser";
@@ -1154,9 +1155,11 @@ export class DesktopBrowserPresentationManager {
       // A background watcher can outlive the selected socket. Losing the
       // selected transport is not a request to switch away from the page.
       if (!viewers.sockets.size || (selected && !viewers.surfaces.size)) viewers.observed = false;
-      // An explicit access revocation is final. Transport loss and the hidden
-      // viewer timeout leave the window's native hold and page intact.
-      if (admitted && (event.code === 4003 || event.code === 4001 || event.code === 1008)) {
+      // An explicit access revocation is final. Transport loss, the hidden viewer timeout and a
+      // login that ended or renewed (1008: the socket comes back with the current one, and a
+      // person who signed out ends this through `observeAccess`) leave the window's native hold
+      // and page intact.
+      if (admitted && (event.code === browserViewerCloseCodes.accessEnded || event.code === 4001)) {
         viewers.revoked = true;
         for (const presentation of this.#presentations.values())
           if (this.#activeViewers(presentation) === viewers) {

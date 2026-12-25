@@ -1223,7 +1223,7 @@ describe("retained browser targets", () => {
     vi.useRealTimers();
   });
 
-  it.each(["hidden", "network", "transport"] as const)(
+  it.each(["hidden", "network", "transport", "login-ended", "try-again"] as const)(
     "reconnects through %s, connecting meanwhile and never unavailable",
     (reason) => {
       store.retain(sessionId, surfaceId);
@@ -1236,9 +1236,9 @@ describe("retained browser targets", () => {
       });
       if (reason === "hidden") store.suspend(true);
       else if (reason === "network") store.reconnect();
-      else sockets[0]!.drop(1006);
+      else sockets[0]!.drop({ transport: 1006, "login-ended": 1008, "try-again": 1013 }[reason]);
       expect(store.get(sessionId, surfaceId).status).toBe("connecting");
-      if (reason === "transport") vi.advanceTimersByTime(100);
+      if (reason !== "hidden" && reason !== "network") vi.advanceTimersByTime(100);
       if (reason === "hidden") store.suspend(false);
       expect(sockets).toHaveLength(2);
       sockets[1]!.open();
@@ -1249,7 +1249,7 @@ describe("retained browser targets", () => {
     },
   );
 
-  it.each([1008, 4003, 4002, "clear"] as const)("ends the target on terminal %s", (reason) => {
+  it.each([4003, 4002, "clear"] as const)("ends the target on terminal %s", (reason) => {
     store.retain(sessionId, surfaceId);
     sockets[0]!.open();
     sockets[0]!.admit();
