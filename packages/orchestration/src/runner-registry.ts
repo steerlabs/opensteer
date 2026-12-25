@@ -176,6 +176,11 @@ export type RunnerCommandReceipt = Omit<RunnerCommandAccepted, keyof RunnerConne
  * the Runner's Runs are gone; a lost or superseded connection, or a stopping
  * Host, leaves them to their leases and to reattachment.
  */
+/** What an AI account's Runs wait for: its engine being prepared, or somebody signing in to it. */
+export type HarnessWait = Extract<
+  HarnessInstanceCatalog["status"],
+  "preparing" | "authentication-required"
+>;
 export type RunnerDisconnectReason = "lost" | "replaced" | "revoked" | "shutdown" | "superseded";
 export interface RunnerDisconnectScope {
   readonly reason: RunnerDisconnectReason;
@@ -362,7 +367,7 @@ export interface RunnerRegistryHooks {
   ): Promise<RunnerProxyTokenRenewAnswer>;
   /** The Runner's Runs are settled and new work may be dispatched to it. */
   onAttached?(identity: RunnerIdentity): Promise<void>;
-  /** A held Run slot or a preparing harness became available for dispatch. */
+  /** A held Run slot or an AI account that Runs waited for became available for dispatch. */
   onRunDispatchAvailable?(): void;
   onHarnessCatalogInvalidated?(
     identity: RunnerIdentity,
@@ -689,10 +694,11 @@ interface RunnerConnection {
     }
   >;
   /**
-   * AI accounts whose last answer was that they are still preparing. Their
-   * Runs wait undispatched until the Runner reports preparation settled.
+   * AI accounts that could take no Run at their last answer, and why. Their
+   * Runs wait undispatched until an answer says something else; one still
+   * preparing also until its Runner reports preparation settled.
    */
-  readonly preparingHarnesses: Set<HarnessInstanceId>;
+  readonly waitingHarnesses: Map<HarnessInstanceId, HarnessWait>;
   catalogRequestRevision: number;
   readonly catalogGenerations: Map<HarnessInstanceId, number>;
   lastSeenAt: number;
@@ -960,7 +966,7 @@ export class RunnerRegistry {
         sleep && confirmed?.bootId === identity.bootId
           ? catalogsAfterSleep(confirmed.catalogs, now - sleep.since)
           : new Map(),
-      preparingHarnesses: new Set(),
+      waitingHarnesses: new Map(),
       catalogGenerations: new Map(),
       catalogRequestRevision: 0,
       lastHeartbeatSentAt: undefined,
@@ -1633,10 +1639,12 @@ export class RunnerRegistry {
       );
     }
   }
-  isHarnessPreparing(environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId): boolean {
-    return (
-      this.#byEnvironment.get(environmentId)?.preparingHarnesses.has(harnessInstanceId) ?? false
-    );
+  /** Why Runs on this AI account wait, or undefined when nothing it last answered holds them. */
+  harnessWait(
+    environmentId: EnvironmentId,
+    harnessInstanceId: HarnessInstanceId,
+  ): HarnessWait | undefined {
+    return this.#byEnvironment.get(environmentId)?.waitingHarnesses.get(harnessInstanceId);
   }
   canRunHarness(environmentId: EnvironmentId, driverKind: HarnessId): boolean {
     const connection = this.#byEnvironment.get(environmentId);
@@ -2082,10 +2090,11 @@ export class RunnerRegistry {
       return catalogs.map((catalog) => {
         const cached = connection.catalogCache.get(catalog.harnessInstanceId);
         if (cached && cached.revision > revision) return cached.catalog;
-        if (catalog.status === "preparing")
-          connection.preparingHarnesses.add(catalog.harnessInstanceId);
-        else if (connection.preparingHarnesses.delete(catalog.harnessInstanceId))
-          this.#hooks.onRunDispatchAvailable?.();
+        const waited = connection.waitingHarnesses.get(catalog.harnessInstanceId);
+        if (catalog.status === "preparing" || catalog.status === "authentication-required")
+          connection.waitingHarnesses.set(catalog.harnessInstanceId, catalog.status);
+        else connection.waitingHarnesses.delete(catalog.harnessInstanceId);
+        if (waited && waited !== catalog.status) this.#hooks.onRunDispatchAvailable?.();
         const definitionFingerprint = definitionFingerprints.get(catalog.harnessInstanceId);
         if (!definitionFingerprint) {
           throw new Error("Runner returned a catalog for an unrequested AI account");
@@ -4042,9 +4051,12 @@ export class RunnerRegistry {
         );
         connection.catalogCache.delete(message.harnessInstanceId);
         // Preparation settled, so work waiting on it may be dispatched; the
-        // inspection that follows says what the account is now.
-        if (connection.preparingHarnesses.delete(message.harnessInstanceId))
+        // inspection that follows says what the account is now. Whether somebody
+        // signed in only that inspection knows.
+        if (connection.waitingHarnesses.get(message.harnessInstanceId) === "preparing") {
+          connection.waitingHarnesses.delete(message.harnessInstanceId);
           this.#hooks.onRunDispatchAvailable?.();
+        }
         // Existing callers still own their request, but a recapture prompted by
         // this signal must observe the state after preparation completed.
         for (const [fingerprint, entry] of connection.inFlightCatalogs) {

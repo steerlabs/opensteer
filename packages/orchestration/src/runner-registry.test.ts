@@ -3755,9 +3755,7 @@ describe("Runner connection registry", () => {
         const harness = definition(createId("harnessInstance"));
         const dispatchAvailable = vi.fn();
         const connection = await attached(undefined, false, () =>
-          dispatchAvailable(
-            connection.registry.isHarnessPreparing(connection.environmentId, harness.id),
-          ),
+          dispatchAvailable(connection.registry.harnessWait(connection.environmentId, harness.id)),
         );
         const { answer, catalogs, environmentId, peer, registry } = connection;
         const signal = AbortSignal.timeout(2_000);
@@ -3766,7 +3764,7 @@ describe("Runner connection registry", () => {
           await vi.waitFor(() => expect(catalogs()).toHaveLength(1));
           await answer(0, "preparing");
           await initial;
-          expect(registry.isHarnessPreparing(environmentId, harness.id)).toBe(true);
+          expect(registry.harnessWait(environmentId, harness.id)).toBe("preparing");
           expect(dispatchAvailable).not.toHaveBeenCalled();
 
           if (source === "invalidation") {
@@ -3785,12 +3783,48 @@ describe("Runner connection registry", () => {
             await answer(1);
             await fresh;
           }
-          expect(dispatchAvailable).toHaveBeenCalledExactlyOnceWith(false);
+          expect(dispatchAvailable).toHaveBeenCalledExactlyOnceWith(undefined);
         } finally {
           await registry.close();
         }
       },
     );
+    it("holds a signed-out account's Runs until an answer says somebody signed in", async () => {
+      const harness = definition(createId("harnessInstance"));
+      const dispatchAvailable = vi.fn();
+      const { answer, catalogs, environmentId, peer, registry } = await attached(
+        undefined,
+        false,
+        dispatchAvailable,
+      );
+      const signal = AbortSignal.timeout(2_000);
+      const look = async (status: "authentication-required" | "ready") => {
+        const asked = catalogs().length;
+        const answered = registry.inspectHarnesses(environmentId, [harness], signal, {
+          fresh: true,
+        });
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(asked + 1));
+        await answer(asked, status);
+        await answered;
+      };
+      try {
+        await look("authentication-required");
+        // Something changed there, which is not yet a sign-in; nor is looking again.
+        await registry.handle(peer, {
+          ...fenceOf(peer),
+          harnessInstanceId: harness.id,
+          type: "runner.harness-catalog-invalidated",
+        });
+        await look("authentication-required");
+        expect(registry.harnessWait(environmentId, harness.id)).toBe("authentication-required");
+        expect(dispatchAvailable).not.toHaveBeenCalled();
+        await look("ready");
+        expect(registry.harnessWait(environmentId, harness.id)).toBeUndefined();
+        expect(dispatchAvailable).toHaveBeenCalledOnce();
+      } finally {
+        await registry.close();
+      }
+    });
     it("starts an independent recapture when native preparation invalidates an older answer", async () => {
       let registry!: RunnerRegistry;
       let environmentId!: ReturnType<typeof createId<"environment">>;

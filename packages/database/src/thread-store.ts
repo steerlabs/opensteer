@@ -2010,6 +2010,9 @@ export async function updateThreadExecutionSelection(
         })
         .executeTakeFirstOrThrow();
       await publishThreadSummary(transaction, thread.id);
+      // A Run that waits for the account the task leaves can start on this one.
+      if (input.harnessInstanceId !== thread.harnessInstanceId)
+        await wakeExecutionCommands(transaction);
       if (thread.usageLimitResetAt || row.usageLimitResetAt)
         mutation.react({ type: "usageLimitRecoveryChanged" });
       return {

@@ -17,7 +17,7 @@ import {
   accountGettingReady,
   environmentWakesForTask,
   wakingWords,
-  threadAccountPreparing,
+  threadAccountStatus,
 } from "./thread-placement.js";
 
 /**
@@ -144,7 +144,8 @@ export type ThreadStartWaitKind =
   | "agents-stopped"
   | "files-arriving"
   | "tasks-off"
-  | "account-preparing";
+  | "account-preparing"
+  | "account-signed-out";
 
 /**
  * Why a task's next Run waits, for the web and the phone alike. What holds it now comes before
@@ -206,9 +207,18 @@ export function threadStartWait(
       kind: "tasks-off",
       label: `Waiting: tasks are turned off on ${environment.name}. Turn them on for it in Devices.`,
     };
-  return threadAccountPreparing(input.environments, input.thread)
-    ? { kind: "account-preparing", label: accountGettingReady(input.thread.harnessLabel) }
-    : null;
+  const { harnessLabel } = input.thread;
+  switch (threadAccountStatus(input.environments, input.thread)) {
+    case "preparing":
+      return { kind: "account-preparing", label: accountGettingReady(harnessLabel) };
+    case "authentication-required":
+      return {
+        kind: "account-signed-out",
+        label: `Waiting: sign in to ${harnessLabel}. This starts by itself after that.`,
+      };
+    default:
+      return null;
+  }
 }
 
 /** The words of `threadStartWait`, which the transcript shows in place of "Starting". */
