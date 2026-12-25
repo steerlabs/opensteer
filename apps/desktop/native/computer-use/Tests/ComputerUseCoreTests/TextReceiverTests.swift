@@ -217,6 +217,20 @@ final class TextReceiverTests: XCTestCase {
     XCTAssertEqual(fake.keys, [])
   }
 
+  /// A background Safari names no focus until it is prepared for keys.
+  func testAFieldWhoseAppNamesItsFocusOnlyOncePreparedIsTyped() async throws {
+    let fake = app(focus: nil)
+    fake.focusFollows = false
+    var guards = 0
+    fake.prepared = { app in
+      guards += 1
+      if guards == 2 { app.focus = "Search" }
+    }
+    let typed = try await type("Umma", into: "Search", of: fake).get()
+    XCTAssertEqual(typed, #"Typed 4 characters into "Search""#)
+    XCTAssertEqual(fake.keys.count, 4)
+  }
+
   func testTypingStopsAtTheKeyThatFindsTheFocusGone() async {
     let fake = app(focus: "Message")
     fake.afterKey = { app, _ in if app.keys.count == 3 { app.focus = "Message" } }

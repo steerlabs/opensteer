@@ -997,11 +997,11 @@ public enum ActionRunner {
       // another field, which is where keys would go: that refuses here, and
       // `typeByKeyboard` checks again before every key.
       let application = AXUIElementCreateApplication(binding.processIdentifier)
-      guard let focused = calls.focusedElement(application), CFEqual(focused, element) else {
+      if let focused = calls.focusedElement(application), !CFEqual(focused, element) {
         throw unreceived
       }
       _ = try await typeByKeyboard(
-        text, into: element, named: true, exact: true, saved: savedField != nil,
+        text, into: element, field: element, exact: true, saved: savedField != nil,
         destination: EventTarget(
           processIdentifier: binding.processIdentifier,
           windowID: keyboardWindow(binding, focused: calls.window(element))),
@@ -1128,25 +1128,14 @@ public enum ActionRunner {
     var receiver = untargetedFocus.flatMap { inWindow($0) ? $0 : nil }
     var appFocused = receiver
     if let element = named?.element {
+      appFocused = calls.focusedElement(applicationElement).flatMap { inWindow($0) ? $0 : nil }
       if let focusedTarget, writable(focusedTarget) {
         receiver = focusedTarget
-        appFocused = calls.focusedElement(applicationElement).flatMap { inWindow($0) ? $0 : nil }
-      } else {
-        let landing = TextReceiver(
-          calls: calls, application: applicationElement, element: element, named: true,
-          inWindow: inWindow)
-        let isThere = { (focused: AXUIElement?) in
-          focused.map { inWindow($0) && TextReceiver.isField($0, element, calls: calls) } == true
-        }
-        let focused = await landing.focus(within: TextReceiver.arrival, until: isThere)
-        guard isThere(focused), let focused else {
-          throw landing.lost(to: focused, .init(total: text.count, saved: false))
-        }
-        let live = calls.attributes(focused)
+      } else if let appFocused, TextReceiver.isField(appFocused, element, calls: calls) {
+        let live = calls.attributes(appFocused)
         if ActionDescription.readable([live]).isEmpty { throw unreadableFocus }
         if ActionDescription.isSecure(live) { throw unreceived }
-        receiver = focused
-        appFocused = focused
+        receiver = appFocused
       }
     }
 
@@ -1182,10 +1171,11 @@ public enum ActionRunner {
     }
     try requireEventDelivery(binding)
     let held = try await typeByKeyboard(
-      text, into: receiver, named: target != nil,
+      text, into: receiver, field: named?.element,
       destination: EventTarget(
         processIdentifier: binding.processIdentifier,
-        windowID: keyboardWindow(binding, focused: receiver.flatMap(calls.window) ?? clickedWindow)),
+        windowID: keyboardWindow(
+          binding, focused: (receiver ?? named?.element).flatMap(calls.window) ?? clickedWindow)),
       binding: binding, context, restarted: restarted, inWindow: inWindow)
     return ActionDescription.typedByKeys(
       count: text.count, into: held.element.map(calls.attributes), movedOn: held.movedOn)
@@ -1200,7 +1190,7 @@ public enum ActionRunner {
   static func typeByKeyboard(
     _ text: String,
     into element: AXUIElement?,
-    named: Bool,
+    field: AXUIElement?,
     exact: Bool = false,
     saved: Bool = false,
     destination: EventTarget,
@@ -1222,7 +1212,7 @@ public enum ActionRunner {
     let application = AXUIElementCreateApplication(binding.processIdentifier)
     AXUIElementSetMessagingTimeout(application, axMessagingTimeout)
     var receiver = TextReceiver(
-      calls: context.accessibility, application: application, element: element, named: named,
+      calls: context.accessibility, application: application, element: element, field: field,
       inWindow: inWindow)
     // Long text would hold the person's screen: updates are held only while
     // the app is prepared, and the keys go out with the screen live.

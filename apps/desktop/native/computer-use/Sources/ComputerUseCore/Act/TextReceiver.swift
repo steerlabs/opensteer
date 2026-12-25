@@ -20,21 +20,22 @@ struct TextReceiver {
   let application: AXUIElement
   /// Whether an element is in the window the act is bound to.
   let inWindow: (AXUIElement) -> Bool
-  /// The act named a field: the text goes there alone, also after a Tab or Return in it.
-  let named: Bool
-  /// Nil while the app has named no focus at all, which only text without a target may start from.
+  /// The field the act named: the text goes there alone, also after a Tab or Return in it.
+  let field: AXUIElement?
+  /// What the keys go to. Nil until the app names its focus. For text without a target it may
+  /// never do so; for a named field no key goes out before.
   private(set) var element: AXUIElement?
   /// A Tab or Return in the text led on to another element.
   private(set) var movedOn = false
 
   init(
-    calls: AccessibilityCalls, application: AXUIElement, element: AXUIElement?, named: Bool,
-    inWindow: @escaping (AXUIElement) -> Bool
+    calls: AccessibilityCalls, application: AXUIElement, element: AXUIElement?,
+    field: AXUIElement?, inWindow: @escaping (AXUIElement) -> Bool
   ) {
     self.calls = calls
     self.application = application
     self.element = element
-    self.named = named
+    self.field = field
     self.inWindow = inWindow
   }
 
@@ -90,7 +91,17 @@ struct TextReceiver {
   /// Immediately before a key. `progress` says what was sent so far.
   mutating func hold(_ progress: Progress) async throws {
     guard let element else {
-      if let now = calls.focusedElement(application) { try adopt(now, progress) }
+      guard let field else {
+        if let now = calls.focusedElement(application) { try adopt(now, progress) }
+        return
+      }
+      // Asked only now that the app is prepared for keys: a background Safari takes the focus into
+      // the field and names no focus at all before that.
+      let now = await focus(within: Self.arrival) { now in
+        now.map { Self.isField($0, field, calls: calls) } == true
+      }
+      guard let now, Self.isField(now, field, calls: calls) else { throw lost(to: now, progress) }
+      try adopt(now, progress)
       return
     }
     // One read that gets no answer, from an app busy with the last key, is not a moved focus.
@@ -106,7 +117,7 @@ struct TextReceiver {
     let now = await focus(within: Self.departure) { now in
       now.map { !CFEqual($0, element) } == true
     }
-    guard !named, let now, !CFEqual(now, element) else { return }
+    guard field == nil, let now, !CFEqual(now, element) else { return }
     try adopt(now, progress)
     movedOn = true
   }
@@ -122,9 +133,10 @@ struct TextReceiver {
   func lost(to now: AXUIElement?, _ progress: Progress) -> HelperError {
     let place = now.flatMap { ActionDescription.object(calls.attributes($0)) }
     guard progress.sent > 0 else {
-      let missing = named ? "That field did not take keyboard focus" : "The keyboard focus moved"
+      let missing =
+        field != nil ? "That field did not take keyboard focus" : "The keyboard focus moved"
       return HelperError(
-        named ? .unsupported : .staleObservation,
+        field != nil ? .unsupported : .staleObservation,
         "\(missing); \(place.map { "it is in \($0)" } ?? "this app does not say where it is"). "
           + "Nothing was typed. Click the field and look before typing.")
     }
