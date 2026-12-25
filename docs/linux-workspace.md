@@ -208,6 +208,17 @@ packages and your home directory stay on the disk. If the program needs
 a window, use a local client that supports a remote server, as T3 Code does.
 You can still select your Mac for work that needs its desktop.
 
+### Free space on Ubuntu
+
+If Ubuntu is nearly full, open **Settings → General → Diagnostics** while the computer
+is awake. It shows how much room remains and up to three of the largest
+folders in your Linux home directory. Their names stay out of problem reports.
+In a terminal, use `df -h /` and `du -xh -d1 ~` to check for yourself.
+
+Even if a scheduled task stopped for lack of space, send a message asking an
+agent to show what you can clear. Ubuntu keeps a little space for your message.
+Stop large writes first. Choose what to remove, then check the space again.
+
 ### Open a terminal, an editor or a dev server from your own devices
 
 Ask an agent on your Cloud Computer to open a terminal or VS Code for you. It

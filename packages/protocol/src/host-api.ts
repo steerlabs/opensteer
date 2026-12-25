@@ -286,6 +286,7 @@ import {
   ModelServerViewSchema,
   maxExtraHarnessModels,
   maxMcpServers,
+  WorkspaceDiskSchema,
   maxModelServers,
 } from "./runner.js";
 import {
@@ -2831,6 +2832,7 @@ const workspaceHostApi = defineRpc({
     z.object({
       problems: z.array(ProblemViewSchema).max(problemsLimit),
       reporting: ProblemReportingSchema,
+      workspaceDisk: WorkspaceDiskSchema.optional(),
       /** Exactly the bytes this Home sends, or would send; null where there is nowhere to send. */
       body: z.string().max(65_536).nullable(),
     }),

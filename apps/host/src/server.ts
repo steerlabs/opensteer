@@ -2136,13 +2136,25 @@ export async function createHostServer(
       );
     },
     "problems.get": async (_input, context) => {
-      requireRpcSession(context);
+      const ownerId = requireRpcSession(context).user.id;
       if (!dependencies.problems)
         throw new OpensteerError({
           code: "not_found",
           message: "This Opensteer has no problem report",
         });
-      return rpcSuccess(hostApi["problems.get"].success.parse(await dependencies.problems.view()));
+      // These folder names are only for the enrolled workspace's owner. They
+      // never enter HomeProblems, which also supplies the operator and agents.
+      const workspace = await dependencies.managedWorkspace?.identify(
+        dependencies.store.database,
+        ownerId,
+      );
+      const disk = workspace && dependencies.runners.workspaceDisk(workspace.environmentId);
+      return rpcSuccess(
+        hostApi["problems.get"].success.parse({
+          ...(await dependencies.problems.view()),
+          ...(disk ? { workspaceDisk: disk } : {}),
+        }),
+      );
     },
     "mainComputer.change.preview": async (_input, context) => {
       const ownerId = requireRpcSession(context).user.id;

@@ -42,6 +42,7 @@ import {
 import { selectEnvironment } from "@opensteer/shared/userEnvironment";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { randomUUID } from "node:crypto";
+import { prepareWorkspaceDisk } from "../workers/workspace-disk.js";
 import { RunMeasurements } from "../workers/run-measurements.js";
 import { LocalGroups } from "../workers/run-memory.js";
 import {
@@ -5284,6 +5285,10 @@ export class RunnerRuntime {
       // a person waits for, which never stands in this line. A warm engine has nothing to start.
       if (!asked && !this.#warm.has(context.threadId))
         active.engineUp = await this.#engineStarts.turn(signal);
+      const diskNotice =
+        this.#workers && process.env.PCC_PRIVATE_DIR
+          ? await prepareWorkspaceDisk(process.env.PCC_PRIVATE_DIR, asked)
+          : undefined;
       const baseEnvironment = await step("Preparing engine environment", () =>
         this.#harnessEnvironment(context.harness.driverKind),
       );
@@ -5825,6 +5830,7 @@ export class RunnerRuntime {
               "This run’s process group stops when the run ends. Other processes, including containers and system services, can keep running and writing to the shared home until the worker is released and may be gone next time.",
               "Programs you start here yourself that use the computer’s own sign-in files directly (for example, running another agent CLI) share the person’s sign-in with the computer.",
             ].join("\n"),
+          diskNotice,
           // Codex reads only in this mode, and elsewhere each command waits for the person.
           this.#workers &&
             context.accessMode !== "approval-required" &&

@@ -91,25 +91,43 @@ export function ProblemsGroup() {
   const [showing, setShowing] = useState(false);
   const view = read.data;
   if (!view) return read.error ? <SettingsError message={read.error} /> : null;
-  const { problems, reporting, body } = view;
+  const { problems, reporting, body, workspaceDisk } = view;
+  const count = problems.length + (workspaceDisk ? 1 : 0);
   return (
     <SettingsDisclosure
       id="settings-general-problems"
       title="Diagnostics"
       icon="activity"
       status={
-        problems.length === 0 ? (
+        count === 0 ? (
           <>
             <span aria-hidden className="status-dot status-dot--ok" />
             No problems
           </>
         ) : (
-          `${problems.length} ${problems.length === 1 ? "problem" : "problems"}`
+          `${count} ${count === 1 ? "problem" : "problems"}`
         )
       }
-      attention={problems.length > 0 || !!read.error}
+      attention={count > 0 || !!read.error}
     >
       <SettingsError message={read.error} />
+      {workspaceDisk && (
+        <SettingsRow
+          title="Your Ubuntu disk is almost full."
+          detail={
+            <>
+              {Math.floor(workspaceDisk.freeBytes / 1024 ** 2).toLocaleString()} MiB free. Ask an
+              agent to show what you can clear.
+              {workspaceDisk.folders.map(({ name, bytes }, index) => (
+                <span key={index}>
+                  <br />
+                  <bdi>~/{name}</bdi> · {Math.ceil(bytes / 1024 ** 2).toLocaleString()} MiB
+                </span>
+              ))}
+            </>
+          }
+        />
+      )}
       {problems.map((problem) => (
         <SettingsRow
           detail={problemDetail(problem)}
