@@ -238,7 +238,12 @@ export interface AcpPromptOutcomeFailure {
 
 export type AcpPromptOutcomeCheck = (
   result: AcpPromptResult,
-  context: { readonly assistantText: string },
+  context: {
+    /** What `holdAssistant` still holds back. */
+    readonly assistantText: string;
+    /** The message the turn ended on, as it was shown. */
+    readonly reply: string;
+  },
 ) => Promise<AcpPromptOutcomeFailure | undefined> | AcpPromptOutcomeFailure | undefined;
 
 export interface AcpNativeHooks {
