@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# The container images a Cloud Computer's Home runs, and its installer, for one release.
-#   build OUT     from this checkout: OUT/images/NAME.tar, OUT/home/{home.json,opensteer-home.sh}
-#   promote OUT   for a Stable: OUT/home as its insider (INSIDER_TAG) has it, if it has one
-#   publish DIR   pushes the images the published release TAG names, from the archives a run built
 set -euo pipefail
+usage="Usage: home-images.sh build|promote|publish /abs/directory
+The container images a Cloud Computer's Home runs, and its installer, for one release.
+  build OUT     from this checkout: OUT/images/NAME.tar, OUT/home/{home.json,opensteer-home.sh}
+  promote OUT   for a Stable: OUT/home as its insider (INSIDER_TAG) has it, if it has one
+  publish DIR   pushes the images the published release TAG names, from the archives a run built"
+case ${1:-} in -h | --help) printf '%s\n' "$usage"; exit 0 ;; esac
 repo=steerlabs/opensteer
 registry=ghcr.io/steerlabs
 names=(host gateway channel-runtime)
@@ -120,8 +122,8 @@ publish() {
 
 case ${1:-} in
   build | promote | publish)
-    [[ $# == 2 && $2 == /* ]] || fail "Usage: home-images.sh $1 /abs/directory"
+    [[ $# == 2 && $2 == /* ]] || fail "$usage"
     "$1" "$2"
     ;;
-  *) fail 'Usage: home-images.sh build|promote|publish /abs/directory' ;;
+  *) fail "$usage" ;;
 esac
