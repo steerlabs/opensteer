@@ -16,7 +16,7 @@ describe("Personal lifecycle log retention journey", () => {
       disk.append("stderr", line),
     );
     try {
-      for (let index = 0; index < 1800; index++)
+      for (let index = 0; index < 4000; index++)
         lines.append(`line ${index} ${"x".repeat(1900)}\n`);
       lines.append(`token=${secret.slice(0, 12)}`);
       lines.append(`${secret.slice(12)}\n`);
@@ -29,6 +29,8 @@ describe("Personal lifecycle log retention journey", () => {
       for (const suffix of ["", ".1", ".lifecycle", ".lifecycle.1"]) {
         const bytes = await readFile(filePath + suffix);
         expect(bytes.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+        // The older file is a full one, though it took the place of another.
+        if (suffix.endsWith(".1")) expect(bytes.length).toBeGreaterThan(2 * 1024 * 1024 - 2048);
         expect(bytes.toString()).not.toContain(secret);
         if (process.platform !== "win32")
           expect((await stat(filePath + suffix)).mode & 0o777).toBe(0o600);

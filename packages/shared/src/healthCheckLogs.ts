@@ -35,9 +35,13 @@ export class HealthCheckLogController extends LogController {
       if (error || reply.statusCode >= 400)
         reply.log.warn({ req: request, res: reply, err: error }, "health check failed");
     } else if (!error && reply.statusCode >= 400) {
-      // The desktop app's longer log keeps no other line of a request, so this one names it.
-      const { elapsedTime: responseTime } = reply;
-      reply.log.info({ req: request, res: reply, responseTime }, "request completed");
+      // The desktop app's longer log keeps no other line of a request, so this one names its route:
+      // the pattern, never the address, which can carry somebody's ticket.
+      const { method, routeOptions } = request;
+      reply.log.info(
+        { method, route: routeOptions.url, res: reply, responseTime: reply.elapsedTime },
+        "request completed",
+      );
     } else super.requestCompleted(...args);
   }
 }

@@ -17,6 +17,7 @@ it("logs a health check only when it fails, and every other request as before", 
   });
   app.get("/ready", async (_request, reply) => reply.code(ready ? 200 : 503).send({ ok: ready }));
   app.get("/tasks", async () => []);
+  app.get("/pages/:ticket", async (_request, reply) => reply.code(403).send({}));
   const logged = async (url: string, options: { host?: string; method?: "GET" | "HEAD" } = {}) => {
     lines.length = 0;
     const { host = "home.example", method = "GET" } = options;
@@ -27,14 +28,25 @@ it("logs a health check only when it fails, and every other request as before", 
   expect(await logged("/healthz")).toEqual([]);
   expect(await logged("/ready?from=gateway")).toEqual([]);
   expect(await logged("/tasks")).toEqual(["incoming request", "request completed"]);
-  // A refused one names its route in the last line, the only one a longer log keeps of it.
-  expect(await logged("/missing")).toContain("request completed");
-  expect(lines.at(-1)).toMatchObject({
+  // A refused one names its route in the last line, the only one a longer log keeps of it, and
+  // nothing of what the address carried.
+  expect(await logged("/pages/secret?ticket=secret")).toEqual([
+    "incoming request",
+    "request completed",
+  ]);
+  const { req, ...refused } = lines[1]!;
+  expect(req).toBeUndefined();
+  expect(refused).toMatchObject({
     level: 30,
-    req: { url: "/missing" },
-    res: { statusCode: 404 },
+    method: "GET",
+    route: "/pages/:ticket",
+    res: { statusCode: 403 },
     responseTime: expect.any(Number),
   });
+  expect(JSON.stringify(refused)).not.toContain("secret");
+  expect(await logged("/missing")).toContain("request completed");
+  expect(lines.at(-1)).toMatchObject({ method: "GET", res: { statusCode: 404 } });
+  expect(await logged("/pages/secret", { host: "app.example" })).toEqual([]);
   expect(await logged("/healthz", { method: "HEAD" })).toEqual([]);
   expect(await logged("/tasks", { host: "app.example" })).toEqual([]);
 
