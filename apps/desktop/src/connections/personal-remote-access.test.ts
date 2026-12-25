@@ -1,4 +1,4 @@
-import { renameSync } from "node:fs";
+import { renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import { RemoteAccessHelperUnavailableError } from "../releases/cloudflared-release.js";
 import { remoteAccessFailureDetail } from "./remote-administration-executor.js";
@@ -477,6 +477,18 @@ describe("the connector of this Mac's Home", () => {
     expect(new Set(mac.reporters)).toEqual(new Set([1]));
   });
 
+  it("starts anew for a Home that restarted if its own was rejected and not cleaned up", async () => {
+    const mac = await connectedMac();
+    // Its token cannot be removed without the folder it is in.
+    rmSync(mac.connectFolder, { recursive: true });
+    mac.connectors.processes[0]!.stderr.write("ERR Unauthorized: Tunnel not found\n");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await mac.homeReady({ ...mac.home, observedAt: new Date().toISOString() });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mac.connectors.running()).toEqual([mac.connectors.processes[1]]);
+    expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
+  });
+
   it("starts at once for a Home that restarted if its own would not end meanwhile", async () => {
     const mac = await connectedMac();
     const [before] = mac.connectors.processes;
@@ -511,9 +523,7 @@ describe("the connector of this Mac's Home", () => {
     mac.setAside();
     mac.reporters.splice(0);
     const ready = mac.homeReady(anotherHome(mac.home));
-    // A wake from before the change still means the connector that was replaced.
-    const woken = mac.service.resumeDesiredConnect().catch(() => undefined);
-    await Promise.all([ready, woken]);
+    await Promise.all([ready, mac.service.resumeDesiredConnect()]);
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     await mac.service.resumeDesiredConnect();
     await mac.service.repair();
@@ -527,6 +537,20 @@ describe("the connector of this Mac's Home", () => {
     expect(mac.connectors.running()).toHaveLength(0);
     expect(new Set(mac.reporters)).toEqual(new Set([1]));
   });
+
+  it.each(["off", "private"] as const)(
+    "is not what a wake speaks to once a Home that is %s took over",
+    async (mode) => {
+      const mac = await connectedMac();
+      const other = anotherHome(mac.home, createId("deployment"));
+      const ready = mac.homeReady(other, mode);
+      // It comes to its turn when the one before has long ended.
+      const turns = [mac.service.initialize(), mac.service.initialize()];
+      const woken = mac.service.resumeDesiredConnect();
+      await Promise.all([ready, ...turns, woken]);
+      expect(mac.service.status).toMatchObject({ mode, phase: mode === "off" ? "off" : "ready" });
+    },
+  );
 
   it("ends with the app, also one that was replaced and has not ended yet", async () => {
     const mac = await connectedMac();
@@ -545,12 +569,20 @@ describe("the connector of this Mac's Home", () => {
   });
 });
 
-/** Opensteer moved back to this Mac: the same Deployment, made here as another Host. */
-function anotherHome(home: PersonalHostRuntimeRecord): PersonalHostRuntimeRecord {
+/** Opensteer moved back to this Mac: the same Deployment unless another is named, as another Host. */
+function anotherHome(
+  home: PersonalHostRuntimeRecord,
+  deploymentId = home.discovery.deploymentId,
+): PersonalHostRuntimeRecord {
   const canonicalOrigin = "http://127.0.0.1:4320";
   return testPersonalHostRuntime({
     ...home,
-    discovery: { ...home.discovery, canonicalOrigin, hostInstanceId: createId("hostInstance") },
+    discovery: {
+      ...home.discovery,
+      canonicalOrigin,
+      deploymentId,
+      hostInstanceId: createId("hostInstance"),
+    },
     localOrigin: canonicalOrigin,
   });
 }
@@ -564,12 +596,14 @@ async function connectedMac() {
   let host = new StatefulRemoteHost(home, []);
   host.commitConnect();
   const runtime = { current: async () => structuredClone(current) };
-  let stored: DesktopConnectCredentialState | null = null;
+  const stored = new Map<string, DesktopConnectCredentialState>();
   const store = {
-    clear: async () => void (stored = null),
-    load: async () => structuredClone(stored),
-    save: async (_deploymentId: unknown, state: DesktopConnectCredentialState) =>
-      structuredClone((stored = state)),
+    clear: async (id: string) => void stored.delete(id),
+    load: async (id: string) => structuredClone(stored.get(id) ?? null),
+    save: async (id: string, state: DesktopConnectCredentialState) => {
+      stored.set(id, state);
+      return structuredClone(state);
+    },
   };
   const logged: string[] = [];
   const reports: string[] = [];
@@ -631,7 +665,10 @@ async function connectedMac() {
   });
   await service.initialize();
   expect(connectors.running()).toHaveLength(1);
+  const { deploymentId } = home.discovery;
+  const folder = path.join(connectors.dataDirectory, "deployments", deploymentId);
   return {
+    connectFolder: path.join(folder, "runtime", "connect"),
     connectors,
     home,
     homeAway: async (milliseconds: number) => {
@@ -639,10 +676,14 @@ async function connectedMac() {
       await vi.advanceTimersByTimeAsync(milliseconds);
     },
     /** The app brings Remote access up each time this Mac's Home becomes ready. */
-    homeReady: (next: PersonalHostRuntimeRecord, mode: "connect" | "off" = "connect") => {
+    homeReady: (
+      next: PersonalHostRuntimeRecord,
+      mode: "connect" | "off" | "private" = "connect",
+    ) => {
       current = next;
       host = new StatefulRemoteHost(next, []);
       if (mode === "connect") host.commitConnect();
+      if (mode === "private") void host.configureConnectPrivate("https://home.tailnet.test");
       return service.initialize();
     },
     logged,
@@ -651,10 +692,8 @@ async function connectedMac() {
     service,
     /** Opensteer moved to another computer: its folder is renamed, the credential in it. */
     setAside: () => {
-      const { deploymentId } = home.discovery;
-      const folder = path.join(connectors.dataDirectory, "deployments", deploymentId);
       renameSync(folder, `${folder}.moved`);
-      stored = null;
+      stored.delete(deploymentId);
     },
   };
 }

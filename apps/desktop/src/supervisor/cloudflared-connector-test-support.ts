@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { arch, platform, tmpdir } from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { onTestFinished } from "vitest";
 import {
   DesktopPrivateFilesystemError,
@@ -22,7 +23,7 @@ export class TestConnectorProcess extends EventEmitter implements CloudflaredChi
   endsOn: "SIGTERM" | "SIGKILL" | null = "SIGTERM";
   ready = true;
   running = true;
-  readonly stderr = null;
+  readonly stderr = new PassThrough();
   readonly stdout = null;
 
   kill(signal: NodeJS.Signals = "SIGTERM"): boolean {
