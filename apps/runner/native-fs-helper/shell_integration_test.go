@@ -577,6 +577,56 @@ func TestCommandsLetTransfersReachEveryFile(t *testing.T) {
 	}
 }
 
+// A release folder is often reached through links: "current" names one version, and another link
+// leads on from there. A copy has to end at the file every other program finds under that path.
+func TestTransfersFollowLinksAsTheSystemDoes(t *testing.T) {
+	requireOpenSSH(t, "scp")
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, folder := range []string{"v1/bin", "v1/docs", "docs"} {
+		if err := os.MkdirAll(filepath.Join(base, folder), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(base, folder, "report"), []byte(folder), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{"current": "v1/bin", "beside": "current/../docs", "saved": base + "/current/../docs"} {
+		if err := os.Symlink(target, filepath.Join(base, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copied := func(policy shellPolicy, remote string) string {
+		fixture := newShellSSHFixture(t, policy)
+		download := filepath.Join(t.TempDir(), "report")
+		scp := exec.Command("scp", "-F", fixture.config, "test:"+filepath.ToSlash(filepath.Join(base, remote)), download)
+		scp.Env = fixture.environment()
+		if output, err := scp.CombinedOutput(); err != nil {
+			t.Fatalf("copy of %s failed: %v\n%s", remote, err, output)
+		}
+		content, err := os.ReadFile(download)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(content)
+	}
+	shares := func(folder string) []shellSharePolicy {
+		return []shellSharePolicy{{Path: filepath.ToSlash(filepath.Join(base, folder)), Mode: "read-write"}}
+	}
+	for name, got := range map[string]string{
+		"a saved link, folders only":     copied(shellPolicy{Reach: "deployment", Shares: shares("saved")}, "saved/report"),
+		"a saved link, commands too":     copied(shellPolicy{Reach: "deployment", Commands: true, Shares: shares("saved")}, "saved/report"),
+		"a link inside a saved folder":   copied(shellPolicy{Reach: "deployment", Shares: shares(".")}, "beside/report"),
+		"a link anywhere, commands only": copied(shellPolicy{Reach: "deployment", Commands: true}, "beside/report"),
+	} {
+		if got != "v1/docs" {
+			t.Errorf("%s: got the report of %s", name, got)
+		}
+	}
+}
+
 // The filesystem root is synthetic like every other ancestor: it names the top
 // component of each share and of home, and nothing else the real root holds.
 func TestOpenSSHSFTPRootListsOnlyShareBranches(t *testing.T) {
