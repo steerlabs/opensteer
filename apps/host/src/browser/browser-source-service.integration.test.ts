@@ -3871,7 +3871,12 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     ready.connection.onSend = (message, callback) => {
       if (message.type === "cdp.command") {
         blockedSent.resolve();
-        releaseBlockedSend = () => callback();
+        // Sent after all, and answered as any command is: its asker does not wait out its limit.
+        releaseBlockedSend = () => {
+          releaseBlockedSend = undefined;
+          delete ready.connection.onSend;
+          ready.connection.send(JSON.stringify(message), { binary: false }, callback);
+        };
         return true;
       }
       return false;
@@ -3926,7 +3931,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       releaseBlockedSend?.();
       cdpClient.close();
     }
-  }, 60_000); // 18 s on GitHub's machines when all is well
+  });
 
   it("C (Sol 8): unknown sign-in outcome durably settles the Request as unconfirmed so cards clear and restarts never replay", async () => {
     const ready = await scene();
