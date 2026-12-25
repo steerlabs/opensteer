@@ -1799,9 +1799,18 @@ export class HttpHostClient {
 
   loadEarlierTranscript(
     threadId: string,
-    options?: { readonly throughItemId?: string | undefined },
+    options?: { readonly throughItemId?: string | undefined; readonly chat?: boolean },
   ): Promise<boolean> {
-    return this.#reader(threadId)?.loadEarlier(options) ?? Promise.resolve(false);
+    return (
+      this.#reader(threadId)?.loadEarlier({
+        ...options,
+        chat: options?.chat === true && this.#snapshot.chatTasksAvailable === true,
+      }) ?? Promise.resolve(false)
+    );
+  }
+
+  showWholeTranscript(threadId: string): void {
+    this.#reader(threadId)?.showWhole();
   }
 
   loadDeferredWork(threadId: string, workAnchorId: string): Promise<boolean> {
@@ -1972,6 +1981,7 @@ export class HttpHostClient {
             taskList: row.taskList ?? null,
             context: row.context ?? null,
             nextExecution: row.nextExecution ?? null,
+            personWaiting: row.personWaiting,
             ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
             ...(row.retry === undefined ? {} : { retry: row.retry }),
           },
@@ -2458,6 +2468,7 @@ export class HttpHostClient {
               ...(row.pinned === undefined ? {} : { pinned: row.pinned }),
               ...(row.orderKey === undefined ? {} : { orderKey: row.orderKey }),
               ...(row.groupId === undefined ? {} : { groupId: row.groupId }),
+              ...(row.chat === undefined ? {} : { chat: row.chat }),
               status: row.status,
               work: row.work ?? idleTaskWork,
               doneAt: row.doneAt,
@@ -2470,6 +2481,7 @@ export class HttpHostClient {
                 : { latestDirectMessageAt: row.latestDirectMessageAt }),
               inputQueuePaused: row.inputQueuePaused ?? held.inputQueuePaused,
               runQueued: row.runQueued,
+              personWaiting: row.personWaiting,
               runStartHoldReason: row.runStartHoldReason ?? null,
               failureCode: row.failureCode ?? null,
               failureProviderCode: row.failureProviderCode ?? null,
@@ -5023,13 +5035,12 @@ export class HttpHostClient {
           ...task,
           thread: this.#reconcilePageThread(
             // The queued-account reason and active retry ride beside the Thread on the page, as on the shell row.
-            entry.runQueued === undefined && entry.retry === undefined
-              ? thread
-              : {
-                  ...thread,
-                  ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
-                  ...(entry.retry === undefined ? {} : { retry: entry.retry }),
-                },
+            {
+              ...thread,
+              ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
+              ...(entry.personWaiting === undefined ? {} : { personWaiting: entry.personWaiting }),
+              ...(entry.retry === undefined ? {} : { retry: entry.retry }),
+            },
             page.asOfSequence,
             undefined,
             page.asOfSequence,
@@ -6541,6 +6552,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       threadRenameAvailable: available.has("thread-titles-v1"),
       workFollowsMainComputerAvailable: available.has("work-follows-main-computer-v1"),
       taskMarksAvailable: available.has("task-marks-v1"),
+      chatTasksAvailable: available.has("chat-tasks-v1"),
       messageExecutionAvailable: available.has("message-execution-v1"),
       integrationAppFinishAvailable: available.has("integration-app-finish-v1"),
       integrationAppReturnPortAvailable: available.has("integration-app-return-port-v1"),
@@ -6621,6 +6633,7 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     can: null,
     threadRenameAvailable: false,
     taskMarksAvailable: false,
+    chatTasksAvailable: false,
     messageExecutionAvailable: false,
 
     quietTasksAvailable: false,
@@ -6749,6 +6762,7 @@ function compactThread(
     environmentId: row.environmentId,
     harnessInstanceId: row.harnessInstanceId,
     runQueued: row.runQueued,
+    ...(row.personWaiting === undefined ? {} : { personWaiting: row.personWaiting }),
     runStartHoldReason: row.runStartHoldReason ?? null,
     failureCode: row.failureCode ?? null,
     failureProviderCode: row.failureProviderCode ?? null,
@@ -6766,6 +6780,7 @@ function compactThread(
     ...(row.pinned === undefined ? {} : { pinned: row.pinned }),
     ...(row.orderKey === undefined ? {} : { orderKey: row.orderKey }),
     ...(row.groupId === undefined ? {} : { groupId: row.groupId }),
+    ...(row.chat === undefined ? {} : { chat: row.chat }),
     ...(row.folder ? { folder: row.folder } : {}),
   };
 }
@@ -6827,6 +6842,7 @@ function toThreadSummary(
     ...(thread.pinned === undefined ? {} : { pinned: thread.pinned }),
     ...(thread.orderKey === undefined ? {} : { orderKey: thread.orderKey }),
     ...(thread.groupId === undefined ? {} : { groupId: thread.groupId }),
+    ...(thread.chat === undefined ? {} : { chat: thread.chat }),
     ...(thread.folder ? { folder: thread.folder } : {}),
     unread: false,
     updatedAt: thread.updatedAt,

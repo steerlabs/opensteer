@@ -60,6 +60,8 @@ export interface TaskScope {
   readonly hostClient: HostClient;
   /** The conversation these cards stand in. */
   readonly threadId: string;
+  /** A chat shows its work log here. */
+  readonly log?: boolean;
   /** Opens a task's own Thread over this one, so back returns here. */
   readonly onViewWork: (threadId: string) => void;
   /** Opens a subagent's own read-only view over this one. */

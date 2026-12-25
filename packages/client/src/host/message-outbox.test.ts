@@ -9,6 +9,7 @@ import {
   createMessageOutbox,
   projectMessageOutbox,
   sameTranscript,
+  type MessageOutbox,
   type OutboxAcknowledgement,
   type StoredMessage,
 } from "./message-outbox.js";
@@ -16,7 +17,11 @@ import { controlledClientSession } from "../test-support/client-connection.js";
 import { HostClientRequestError } from "./client.js";
 import { HostTransportError } from "../connections/host-transport-error.js";
 import type { OutboxCommand } from "./pending-send.js";
-import { clientLoginId, clientScopeKey } from "../connections/connection-controller.js";
+import {
+  clientLoginId,
+  clientScopeKey,
+  type ClientScope,
+} from "../connections/connection-controller.js";
 
 const threadId = createId("thread");
 const quotedId = createId("message");
@@ -44,9 +49,13 @@ function storage() {
       if (refuse) throw new Error("disk unavailable");
       records.delete(key);
     },
+    async keys() {
+      return [...records.keys()];
+    },
   });
   return {
     port,
+    records,
     refuse(value: boolean) {
       refuse = value;
     },
@@ -143,6 +152,201 @@ describe("app lifetime message delivery", () => {
     expect(accepted.size).toBe(1);
     expect(outbox.getSnapshot().messages).toEqual([]);
     outbox.dispose();
+  });
+  describe("what waited before the Opensteer moved", () => {
+    const moved = (scope: ClientScope): ClientScope => ({
+      ...scope,
+      authorityKey: "the key after the move",
+      loginId: clientLoginId("sign-in after the move"),
+    });
+    /** One message that was tried once and never answered, as the pause of a move leaves it. */
+    async function waiting() {
+      vi.useFakeTimers();
+      const session = controlledClientSession(),
+        store = storage();
+      const home = session.connection.getSnapshot().scope!;
+      const sent: string[] = [];
+      let answers = false;
+      const open = () =>
+        createMessageOutbox({
+          session,
+          storage: store.port,
+          drafts: { restore: async () => "restored" as const },
+          dispatch: async (cmd) => {
+            if (!answers) throw new HostTransportError("timed-out");
+            sent.push(cmd.idempotencyKey);
+            return { messageId: "message", threadId: "thr_acknowledged" };
+          },
+        });
+      const outbox = open();
+      await outbox.enqueue(command("in the pause"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(outbox.getSnapshot().messages[0]).toMatchObject({ phase: "waiting", attempted: true });
+      answers = true;
+      let epoch = 1;
+      const go = async (scope: ClientScope) => {
+        session.change({ scope, epoch: ++epoch });
+        await vi.advanceTimersByTimeAsync(120_000);
+      };
+      const put = (place: ClientScope, id: string, thread: typeof threadId, order: number) =>
+        store.port.put(place, {
+          localId: id,
+          command: { ...command(id), threadId: thread },
+          createdAt: new Date().toISOString(),
+          order,
+          attempted: false,
+          phase: "waiting",
+        });
+      return { go, home, open, outbox, put, sent, session, store };
+    }
+    const rows = (outbox: MessageOutbox) =>
+      outbox.getSnapshot().messages.map((row) => [row.localId, row.phase, row.rejection?.code]);
+
+    it("is shown unconfirmed and goes out once, when the person says so", async () => {
+      const { go, home, outbox, sent, store } = await waiting();
+      await go(moved(home));
+      expect(rows(outbox)).toEqual([["in the pause", "rejected", "unconfirmed"]]);
+      expect(sent).toEqual([]);
+      expect(store.records.size).toBe(1);
+      await outbox.retry("in the pause");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual(["in the pause"]);
+      expect(rows(outbox)).toEqual([]);
+      expect(store.records.size).toBe(0);
+      outbox.dispose();
+    });
+    it("goes away by itself when its task shows that it arrived", async () => {
+      const { go, home, outbox, sent, store } = await waiting();
+      await go(moved(home));
+      outbox.observe([{ id: "message", clientSendKey: "in the pause" }]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(rows(outbox)).toEqual([]);
+      expect(sent).toEqual([]);
+      expect(store.records.size).toBe(0);
+      outbox.dispose();
+    });
+    it("stays unseen until the moved Opensteer has confirmed who is signed in", async () => {
+      const { go, home, outbox, sent, session, store } = await waiting();
+      session.change({ phase: "recovering" });
+      await go(moved(home));
+      expect(rows(outbox)).toEqual([]);
+      expect(outbox.getSnapshot().loading).toBe(false);
+      expect(store.records.size).toBe(1);
+      session.change({ phase: "ready", readyRevision: 2 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(rows(outbox)).toEqual([["in the pause", "rejected", "unconfirmed"]]);
+      expect(sent).toEqual([]);
+      outbox.dispose();
+    });
+    it("stays unseen by another person, in another Opensteer and after a mere new sign-in", async () => {
+      const { go, home, outbox, sent } = await waiting();
+      await go({ ...home, loginId: clientLoginId("next sign-in") });
+      expect(rows(outbox)).toEqual([]);
+      await go({ ...moved(home), viewerId: "someone else" });
+      expect(rows(outbox)).toEqual([]);
+      await go({ ...moved(home), deploymentId: "another Opensteer" });
+      expect(rows(outbox)).toEqual([]);
+      await go(moved(home));
+      expect(rows(outbox)).toEqual([["in the pause", "rejected", "unconfirmed"]]);
+      expect(sent).toEqual([]);
+      outbox.dispose();
+    });
+    it("stands once when the Opensteer moves back, and not at all once it was removed", async () => {
+      const { go, home, open, outbox, sent, store } = await waiting();
+      await go(moved(home));
+      await go(home);
+      expect(rows(outbox)).toEqual([["in the pause", "rejected", "unconfirmed"]]);
+      await go(moved(home));
+      expect(rows(outbox)).toEqual([["in the pause", "rejected", "unconfirmed"]]);
+      await outbox.removeLocalCopy("in the pause");
+      await go(home);
+      expect(rows(outbox)).toEqual([]);
+      outbox.dispose();
+      const restarted = open();
+      await go(moved(home));
+      expect(rows(restarted)).toEqual([]);
+      expect(sent).toEqual([]);
+      expect([...store.records.values()].flatMap((raw) => JSON.parse(raw).entries)).toEqual([]);
+      restarted.dispose();
+    });
+    it("comes back once when the app stops between the two writes", async () => {
+      const { go, home, outbox, sent, store } = await waiting();
+      const [[name, before]] = [...store.records] as [[string, string]];
+      await go(moved(home));
+      store.records.set(name, before);
+      await go({ ...home, viewerId: "someone else" });
+      await go(moved(home));
+      expect(rows(outbox)).toEqual([["in the pause", "rejected", "unconfirmed"]]);
+      expect(store.records.has(name)).toBe(false);
+      expect(sent).toEqual([]);
+      outbox.dispose();
+    });
+    it("brings back however many wait, and what has no room as soon as there is some", async () => {
+      const { go, home, outbox, put, sent, store } = await waiting();
+      const others = Array.from({ length: 4 }, () => createId("thread"));
+      // One task takes 20 at most, so what an even earlier key left for it does not fit at once.
+      const earlier = { ...home, authorityKey: "an even earlier key" };
+      for (let n = 2; n <= 20; n++) await put(home, `same ${n}`, threadId, n);
+      for (const n of [21, 22]) await put(earlier, `same ${n}`, threadId, n);
+      for (const [n, thread] of others.entries()) await put(home, `other ${n}`, thread, 30 + n);
+      await go(moved(home));
+      expect(rows(outbox)).toHaveLength(24);
+      expect(rows(outbox).every(([, phase]) => phase === "rejected")).toBe(true);
+      const shown = () => rows(outbox).map(([id]) => id);
+      expect(shown()).not.toContain("same 21");
+      expect((await store.port.load(earlier)).map((row) => row.localId)).toEqual([
+        "same 21",
+        "same 22",
+      ]);
+      await outbox.removeLocalCopy("in the pause");
+      await outbox.removeLocalCopy("same 2");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(shown()).toEqual(expect.arrayContaining(["same 21", "same 22"]));
+      expect(await store.port.load(earlier)).toEqual([]);
+      expect(sent).toEqual([]);
+      outbox.dispose();
+    });
+    it("does not show again in one window what another has settled", async () => {
+      const { go, home, open, outbox, put, sent, store } = await waiting();
+      for (let n = 2; n <= 20; n++) await put(home, `same ${n}`, threadId, n);
+      await put({ ...home, authorityKey: "an even earlier key" }, "same 21", threadId, 21);
+      const other = open();
+      await go(moved(home));
+      for (const window of [outbox, other]) expect(rows(window)).toHaveLength(20);
+      await other.removeLocalCopy("same 2");
+      expect(rows(other).map(([id]) => id)).toContain("same 21");
+      other.observe([{ id: "message", clientSendKey: "same 21" }]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      for (const window of [outbox, other]) {
+        expect(rows(window)).toHaveLength(19);
+        expect(rows(window).map(([id]) => id)).not.toContain("same 21");
+      }
+      expect([...store.records.values()].join()).not.toContain("same 21");
+      expect(sent).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+      outbox.dispose();
+      other.dispose();
+    });
+    it("keeps a refusal's own words, and a record no one can read holds nothing up", async () => {
+      const { go, home, outbox, sent, store } = await waiting();
+      const [[name, raw]] = [...store.records] as [[string, string]];
+      const record = JSON.parse(raw);
+      Object.assign(record.entries[0], {
+        phase: "rejected",
+        rejection: { code: "rejected", reason: "message-too-long" },
+      });
+      store.records.set(name, JSON.stringify(record));
+      store.records.set("message-outbox-v1-broken", "{ interrupted write");
+      await go(moved(home));
+      expect(outbox.getSnapshot().messages).toMatchObject([
+        { phase: "rejected", rejection: { code: "rejected", reason: "message-too-long" } },
+      ]);
+      await outbox.enqueue({ ...command("next"), threadId: createId("thread") });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual(["next"]);
+      expect(store.records.get("message-outbox-v1-broken")).toBe("{ interrupted write");
+      outbox.dispose();
+    });
   });
   it("keeps a whole new task offline, starts each on its own, and replays a lost answer", async () => {
     vi.useFakeTimers();

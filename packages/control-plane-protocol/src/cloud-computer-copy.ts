@@ -35,7 +35,7 @@ export const cloudComputerCopy = {
     "Set up and start my Ubuntu computer after checkout. Allow my Opensteer agents to run tasks and commands and read and change files there.",
   "cloud.personal.access":
     "You can install software as an administrator. SSH and workers are off by default. Scheduled work can wake this computer. Running time can incur charges.",
-  "cloud.personal.clock": "New memory schedules use {zone}.",
+  "cloud.personal.clock": "This computer’s clock starts in {zone}.",
   "cloud.personal.ai": "Set up AI",
   "cloud.personal.open": "Open Opensteer",
   "cloud.personal.devices": "Manage devices",

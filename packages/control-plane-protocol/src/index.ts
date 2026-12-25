@@ -1096,8 +1096,9 @@ export const ControlPlaneErrorResponseSchema = z.object({
 
 /**
  * Complete scope vocabulary accepted by the Account authorization server.
- * Desktop requests the smaller everyday scope set and asks for
- * `account:delete` only during the explicit fresh-auth deletion flow.
+ * The apps request the smaller everyday scope set, also when they need a fresh
+ * sign-in. An account is deleted on the web; only earlier desktop apps ask for
+ * `account:delete`.
  */
 export const controlPlaneOAuthScopes = opensteerAccountDeleteOAuthScopes;
 

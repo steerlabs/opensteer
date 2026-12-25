@@ -378,7 +378,7 @@ export function useWorkspaceShortcuts({
           break;
         case "task": {
           const list = taskList(hostClient.getSnapshot());
-          const order = list.open.map((row) => row.threadId);
+          const order = [...list.chats, ...list.open].map((row) => row.threadId);
           const open = taskAt(pathname);
           const at = open ? order.indexOf(open) : -1;
           const next = order[at + (key.key.toLowerCase() === "arrowup" ? -1 : 1)];

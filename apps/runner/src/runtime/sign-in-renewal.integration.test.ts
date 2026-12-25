@@ -33,6 +33,7 @@ const agentSkills = {
     "opensteer:skills": "/skills/skills",
     "opensteer:memory": "/skills/memory",
     "opensteer:home-setup": "/skills/home-setup",
+    "opensteer:manager": "/skills/manager",
     "opensteer:plugins": "/skills/plugins",
     "opensteer:browser": "/skills/browser",
     "opensteer:computer-use": "/skills/computer-use",

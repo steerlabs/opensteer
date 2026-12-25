@@ -20,6 +20,7 @@ export const AutomaticModelsViewSchema = z.object({
   file: AgentHomeSettingsFileViewSchema,
   excludedAccounts: z.array(HarnessInstanceIdSchema),
   naming: InUseViewSchema,
+  /** Retired: what ran memory passes. Always null now; released apps expect both. */
   light: InUseViewSchema,
   deep: InUseViewSchema,
 });

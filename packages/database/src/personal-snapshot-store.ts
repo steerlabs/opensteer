@@ -34,6 +34,7 @@ import {
   readInitialTaskWindows,
   taskPageThreadSelections,
   taskPageThreadsFromRows,
+  threadPersonWaiting,
   threadProviderRetry,
   threadRunQueued,
 } from "./personal-task-store.js";
@@ -61,6 +62,7 @@ export function taskView(
     pinned: task.pinned,
     orderKey: task.orderKey,
     groupId: task.groupId,
+    chat: task.chat,
     ...(task.folder ? { folder: task.folder } : {}),
     revision: task.revision,
     status: task.status,
@@ -85,6 +87,7 @@ export function taskView(
     environmentId: task.environmentId,
     harnessInstanceId: task.harnessInstanceId,
     runQueued: task.runQueued,
+    personWaiting: task.personWaiting,
     ...(task.runStartHoldReason ? { runStartHoldReason: task.runStartHoldReason } : {}),
     retry: task.retry ?? null,
   };
@@ -182,6 +185,7 @@ export async function detailThreadValue(
     .selectAll("threads")
     .select(taskPageThreadSelections())
     .select(threadRunQueued.as("runQueued"))
+    .select(threadPersonWaiting.as("personWaiting"))
     .select(threadProviderRetry.as("retry"))
     .select((eb) =>
       eb

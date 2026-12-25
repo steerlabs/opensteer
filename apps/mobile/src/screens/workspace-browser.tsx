@@ -849,6 +849,13 @@ function Focused(
     },
     [navigation],
   );
+  // A manager is set up on Home, never beside a page: one taken back here is in its draft there.
+  const onManager = useCallback(
+    (manager: boolean) => {
+      if (manager) enterTopLevel(navigation, { name: "Home", params: { deploymentId, manager } });
+    },
+    [deploymentId, navigation],
+  );
 
   // A new tab asked for from this page's bar answers over the page.
   const here = useBrowserHere(hostClient, deploymentId);
@@ -1195,6 +1202,7 @@ function Focused(
               <NewTaskCompanion
                 deploymentId={deploymentId}
                 hostClient={hostClient}
+                onManager={onManager}
                 onStarted={onStarted}
               />
             ),
@@ -2059,7 +2067,10 @@ const companionPillGap = { above: space[8], below: space[4] } as const;
 
 /** A new task beside the page. It has no route of its own, so it holds the group it starts in. */
 function NewTaskCompanion(
-  props: Pick<ComponentProps<typeof NewTaskPane>, "deploymentId" | "hostClient" | "onStarted">,
+  props: Pick<
+    ComponentProps<typeof NewTaskPane>,
+    "deploymentId" | "hostClient" | "onManager" | "onStarted"
+  >,
 ): ReactNode {
   const [groupId, setGroupId] = useState<string | null>(null);
   return (

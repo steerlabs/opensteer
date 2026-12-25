@@ -418,7 +418,6 @@ import { ShellHub } from "../shell/shell-hub.js";
 import { AutomationFailureService } from "../triggers/automation-failure-service.js";
 import { FiringInterruptLoop } from "../triggers/firing-interrupt-loop.js";
 import { TriggerControlTokenService } from "../triggers/trigger-control-service.js";
-import { MemoryPassService } from "../agents/memory-pass-service.js";
 import { TriggerScheduleLoop, TriggerService } from "../triggers/trigger-service.js";
 import {
   WatchCapabilityTokenService,
@@ -747,7 +746,6 @@ export async function createHostRuntime(
   let finishLoop: DeadlineDrain | undefined;
   let connectionMaintenance: DeadlineDrain | undefined;
   let assignmentReturns: DeadlineDrain | undefined;
-  let memoryProvisioning: MemoryPassService | undefined;
   let followingWork: FollowingWork | undefined;
   /** Starts an interface update's task, once tasks can be created. */
   let wakeTriggerSchedules: (() => void) | undefined;
@@ -1096,9 +1094,7 @@ export async function createHostRuntime(
       onFirstUse: (userId) => realtime.publishConnectionsChanged(userId),
       ...(directory ? { directory } : {}),
     });
-    const triggerStore = new TriggerStore(database, {
-      computerSleeps: config.managedHome !== undefined,
-    });
+    const triggerStore = new TriggerStore(database);
     const exposurePolicy = hostExposurePolicy(config.exposure, config.managedHome !== undefined);
     // The desktop's own claim on a loopback Host; an operator's setup link on a networked Home.
     const localSetupToken = config.identity.localOwnerClaimToken;
@@ -2662,7 +2658,6 @@ export async function createHostRuntime(
     });
     browserTabsChanged = (tabIds) => browser.shadowTabsChanged(tabIds);
     react = (reaction) => {
-      memoryProvisioning?.observe(reaction);
       followingWork?.observe(reaction);
       const runs = shadowRunsTouched(reaction);
       if (runs !== undefined) browser.shadowRunsChanged(runs);
@@ -2686,6 +2681,8 @@ export async function createHostRuntime(
               }).catch((error: unknown) => reportUsageLimitInspectionError(environmentId, error));
             await commandRequestsForTools?.actions.observeAccounts(harnessInstanceId);
           })().catch(reportMutationFailure);
+          // What waits for this sign-in asks for it once it is on record.
+          if (status === "authentication-required") wakeExecutionCoordinator();
           break;
         }
         case "usageLimitRecoveryChanged":
@@ -2833,6 +2830,7 @@ export async function createHostRuntime(
           void shellHub?.endRunSessions(reaction.runId, "run-ended").catch(reportMutationFailure);
           if (reaction.outcome === "completed")
             void idleCompactionService?.arm(reaction.threadId).catch(reportMutationFailure);
+          void store.requests.withdrawEndedWaits().catch(reportMutationFailure);
           notifyIntegrationContinuations();
           break;
         case "nodeProgressPlacement":
@@ -3558,11 +3556,12 @@ export async function createHostRuntime(
             void settleHomeAuthForCompletedRun(event.runId).catch(reportMutationFailure);
           }
           if (event.type === "run.failed") {
-            void openHomeAuthAskForFailedRun(
-              event.runId,
-              event.data.code,
-              event.data.message,
-            ).catch(reportMutationFailure);
+            const { code, message } = event.data;
+            const authReason = classifyHomeAuthFailure(code, message);
+            if (authReason)
+              void openHomeAuthAsk(event.runId, authReason, { detail: message }).catch(
+                reportMutationFailure,
+              );
           }
           return committed.throughOrdinal;
         },
@@ -4317,7 +4316,6 @@ export async function createHostRuntime(
               if (!backgroundRevalidationStarted) {
                 catalogConvergence?.wake();
               }
-              memoryProvisioning?.wake();
               followingWork?.wake();
               wakeDefaults();
             }
@@ -4421,17 +4419,22 @@ export async function createHostRuntime(
     });
     // Permissions asked for before this Home last stopped are still being waited for.
     deviceAskReconciler.watch();
-    const openHomeAuthAskForFailedRun = async (
+    const openHomeAuthAsk = async (
       runId: RunId,
-      code: string,
-      message: string,
-    ): Promise<void> => {
-      const authReason = classifyHomeAuthFailure(code, message);
-      if (!authReason) return;
-      // The account the Run ran on, which its task may have moved off since.
+      authReason: "signed-out",
+      about: {
+        /** What it waits for. Else the account the Run ran on, which its task may have moved off. */
+        readonly account?: HarnessInstanceId;
+        readonly detail?: string;
+      },
+    ): Promise<boolean> => {
       const run = await database
         .selectFrom("runs")
-        .innerJoin("harnessInstances", "harnessInstances.id", "runs.harnessInstanceId")
+        .innerJoin("harnessInstances", (join) =>
+          about.account
+            ? join.on("harnessInstances.id", "=", about.account)
+            : join.onRef("harnessInstances.id", "=", "runs.harnessInstanceId"),
+        )
         .select([
           "runs.id",
           "runs.threadId",
@@ -4443,7 +4446,7 @@ export async function createHostRuntime(
         ])
         .where("runs.id", "=", runId)
         .executeTakeFirst();
-      if (!run) return;
+      if (!run) return false;
       const allHarnesses = await store.listAgentHarnessInstancesForUser(run.requestedBy, {
         environmentId: run.environmentId,
         limit: 1_000,
@@ -4467,7 +4470,7 @@ export async function createHostRuntime(
           });
         }
       }
-      await store.requests.createHomeAuthRequest({
+      const asked = await store.requests.createHomeAuthRequest({
         callId: `home-auth:${runId}`,
         originatingThreadId: run.threadId,
         requestedBy: run.requestedBy,
@@ -4476,13 +4479,15 @@ export async function createHostRuntime(
         harnessLabel: run.harnessName || run.driverKind,
         authReason,
         sourceRunId: runId,
-        detail: message.slice(0, 600),
+        ...(about.account ? { waits: true } : {}),
+        ...(about.detail ? { detail: about.detail.slice(0, 600) } : {}),
         ...(fallbackHarnesses.length > 0 ? { fallbackHarnesses } : {}),
       });
-      if (authReason === "signed-out") {
+      if (authReason === "signed-out" && !about.account) {
         // Let local status catch up. A repeated ready cannot erase a refusal.
         catalogConvergence?.owe(run.harnessInstanceId);
       }
+      return asked !== null;
     };
     async function settleAccountRequests(
       harnessInstanceId: import("@opensteer/core").HarnessInstanceId,
@@ -4765,6 +4770,14 @@ export async function createHostRuntime(
       onRunAdmitted: (threadId) => {
         void naming?.request(threadId);
       },
+      askToSignIn: async (runId, account) => {
+        try {
+          return await openHomeAuthAsk(runId, "signed-out", { account });
+        } catch (error) {
+          reportMutationFailure(error);
+          throw error;
+        }
+      },
       onConnectedRunDispatch: (runId, bindingGeneration, capabilities) => {
         if (dispatchedRunCapabilities.get(runId)?.bindingGeneration !== bindingGeneration)
           dispatchedRunCapabilities.set(runId, { bindingGeneration, capabilities });
@@ -4964,19 +4977,6 @@ export async function createHostRuntime(
       onError: (error) =>
         app.log.warn({ err: error }, "Placing work on the new main computer failed"),
     });
-    const memoryPasses = new MemoryPassService({
-      store,
-      runners,
-      readAgentInstructions: async (signal) =>
-        files.instructions((await personalExecution()).options.agentHome.computerId, signal),
-
-      onChanged: () => realtime.publishTriggersChanged(),
-      onError: (error) =>
-        app.log.warn(
-          { code: error instanceof OpensteerError ? error.code : "internal" },
-          "Memory pass provisioning failed",
-        ),
-    });
     const productHandlers = new ProductToolHandlers({
       deploymentId: deployment.id,
       execution,
@@ -4988,7 +4988,6 @@ export async function createHostRuntime(
         onError: (error) => app.log.warn({ err: error }, "Task question notice failed"),
       })),
       threads: threadService,
-      memoryPasses,
       realtime,
       computerUse,
       tabs,
@@ -6074,9 +6073,6 @@ export async function createHostRuntime(
           publish: publishHostAuthority,
         })
       : undefined;
-    memoryProvisioning = memoryPasses;
-    memoryPasses.wake();
-    await memoryPasses.idle();
     // Before the owner's Resume nothing may wake it: it starts what it places.
     void afterRestore(async () => {
       followingWork = movedWork;
@@ -6577,7 +6573,6 @@ export async function createHostRuntime(
         await step("task result returns", () => assignmentReturns?.close());
         await step("work following the main computer", () => movedWork.close());
         await step("interface updates", () => ui.close());
-        await step("memory passes", () => memoryPasses.close());
         await step("default browser profile", () => browserProfileSeeder?.close());
         await step("plugin updates", () => pluginUpdates?.close());
         await step("Request deadlines", () => deadlines?.close());

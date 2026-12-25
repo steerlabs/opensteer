@@ -39,7 +39,7 @@ it("leaves settings.json as it is for somebody who never moved", () => {
   const accounts = [own, removed, other, device];
   for (const named of accounts) expect(kept([named], accounts, mac, [mac])).toEqual([named.id]);
   const settings = {
-    backgroundModels: { light: [{ engine: HarnessIdSchema.parse("claude"), account: own.id }] },
+    backgroundModels: { naming: [{ engine: HarnessIdSchema.parse("claude"), account: own.id }] },
     taskTitleInstructions: "Short",
   };
   expect(settingsHere(settings, accounts, { main: mac, mains: new Set([mac]) })).toEqual(settings);
@@ -52,7 +52,7 @@ it("means the account that took the named one's place, however often the person 
   const accounts = [third, second, first];
   const engine = HarnessIdSchema.parse("claude");
   const settings = {
-    backgroundModels: { deep: [{ engine }, { engine, account: first.id }] },
+    backgroundModels: { naming: [{ engine }, { engine, account: first.id }] },
   };
   for (const [main, there] of [
     [cloud, second],
@@ -60,7 +60,7 @@ it("means the account that took the named one's place, however often the person 
     [mac, first],
   ] as const) {
     expect(settingsHere(settings, accounts, { main, mains: new Set([mac, cloud, linux]) })).toEqual(
-      { backgroundModels: { deep: [{ engine }, { engine, account: there.id }] } },
+      { backgroundModels: { naming: [{ engine }, { engine, account: there.id }] } },
     );
     expect(kept([first], accounts, main)).toEqual([...new Set([first.id, there.id])]);
   }
