@@ -49,7 +49,11 @@ export interface PersonalHostConnectorSupervisor {
 }
 
 export interface PersonalHostConnectResourceRevoker {
-  revokeConnectResource(operationId: ConnectOperationId): Promise<void>;
+  /** Refuses when this Mac's Home is no longer the one whose resource is meant. */
+  revokeConnectResource(
+    operationId: ConnectOperationId,
+    authority: PersonalHostRuntimeRecord,
+  ): Promise<void>;
 }
 
 type ConnectStore = Pick<DesktopConnectCredentialStore, "clear" | "load" | "save">;
@@ -117,6 +121,7 @@ export class PersonalHostConnectTeardownCoordinator {
       // Its tunnel ends with the revocation, so a process that would not end must not prevent that.
       // The supervisor keeps it in mind, and starts no other before it has ended.
       await this.#supervisor.stop().catch(() => undefined);
+      await this.#assertCurrentAuthority(authority);
       if (state) {
         this.#assertStoredAuthority(state, authority);
         state = await this.#store.load(this.#deploymentId, authority);
@@ -143,7 +148,7 @@ export class PersonalHostConnectTeardownCoordinator {
       // Revoking wins over any interrupted provision/rotate intent. The new
       // revoke operation is durable before the first authority-reducing side
       // effect, so a crash can only replay this same operation.
-      await this.#revocation.revokeConnectResource(revokeOperationId);
+      await this.#revocation.revokeConnectResource(revokeOperationId, authority);
       await this.#publish(authority);
       await this.#store.clear(this.#deploymentId);
       return true;

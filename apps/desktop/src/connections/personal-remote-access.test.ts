@@ -8,6 +8,7 @@ import {
   PersonalHostAccessRouteEnvelopeSchema,
   type ConnectCredentialResponse,
   type PersonalHostAccessRouteEnvelope,
+  type RevokeConnectRequest,
 } from "@opensteer/control-plane-protocol";
 import { hostKeyFingerprint } from "@opensteer/deployment-authority";
 import {
@@ -26,6 +27,7 @@ import {
   DesktopPersonalRemoteAccessService,
   type PersonalHostConnectComponents,
 } from "./personal-remote-access.js";
+import { DesktopPersonalHostRemoteAdapter } from "../supervisor/personal-host-remote-adapter.js";
 import {
   type PersonalHostConnectProjection,
   type PersonalHostRuntimeRecord,
@@ -332,9 +334,14 @@ describe("DesktopPersonalRemoteAccessService", () => {
     const fixture = remoteAccessFixture();
     const calls: string[] = [];
     await fixture.host.configureConnectPrivate("https://home.tailnet.test");
-    const service = initializationService(fixture, {
+    const connectFactory = vi.fn(() => ({
       management: { reconcile: async () => void calls.push("management") } as never,
       teardown: teardownSpy(calls),
+    }));
+    const service = new DesktopPersonalRemoteAccessService({
+      connectFactory,
+      host: fixture.host,
+      runtime: { current: async () => fixture.runtime },
     });
 
     await expect(service.initialize()).resolves.toMatchObject({
@@ -342,6 +349,8 @@ describe("DesktopPersonalRemoteAccessService", () => {
       routeOrigin: "https://home.tailnet.test",
     });
     expect(calls).toEqual(["teardown:if-present"]);
+    await service.initialize();
+    expect(connectFactory).toHaveBeenCalledTimes(1);
   });
 
   it("brings up the route of an Opensteer that arrived with Remote access on", async () => {
@@ -515,20 +524,21 @@ describe("the connector of this Mac's Home", () => {
   it.each([
     ["turns Remote access off", "that of the Home before"],
     ["turns Remote access off", "its own"],
-    ["signs out", "that of the Home before"],
-    ["signs out", "its own"],
+    ["unlinks this Mac", "that of the Home before"],
+    ["unlinks this Mac", "its own"],
   ])("stays off once the person %s, although %s would not end", async (action, whose) => {
     const mac = await connectedMac();
     const stuck = mac.connectors.processes[0]!;
     stuck.endsOn = null;
+    const home = whose === "its own" ? mac.home : anotherHome(mac.home);
     if (whose !== "its own") {
       mac.setAside();
-      const failed = expect(mac.homeReady(anotherHome(mac.home))).rejects.toThrow("did not stop");
+      const failed = expect(mac.homeReady(home)).rejects.toThrow("did not stop");
       await vi.advanceTimersByTimeAsync(30_000);
       await failed;
     }
     const off =
-      action === "signs out"
+      action === "unlinks this Mac"
         ? mac.service
             .disableConnectForUnlink()
             .then(() =>
@@ -540,7 +550,7 @@ describe("the connector of this Mac's Home", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     await off;
     expect(mac.service.status).toMatchObject({ mode: "off", phase: "off" });
-    expect(mac.revoked).toHaveLength(1);
+    expect(mac.revoked).toEqual([home.discovery.hostInstanceId]);
     expect(mac.connectors.running()).toEqual([stuck]);
     expect(mac.logged).toEqual(
       whose === "its own" ? ["desktop.personal.remote-access.stop-failed"] : [],
@@ -555,6 +565,64 @@ describe("the connector of this Mac's Home", () => {
     await expect(woken).resolves.toMatchObject({ mode: "off", phase: "off" });
     expect(mac.connectors.processes).toEqual([stuck]);
     expect(mac.connectors.running()).toHaveLength(0);
+  });
+
+  it.each([
+    ["the connector ended late", "SIGKILL", 5_000],
+    ["the connector would not end", null, 5_000],
+    ["the revocation waited for that connector", null, 25_000],
+  ] as const)("stays on for a Home that came while %s", async (_when, endsOn, after) => {
+    const mac = await connectedMac();
+    mac.connectors.processes[0]!.endsOn = endsOn;
+    const off = mac.service
+      .configure({ mode: "off", privateOrigin: null })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(after);
+    mac.setAside();
+    mac.becomes(anotherHome(mac.home));
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(mac.revoked).toEqual([]);
+    expect(await mac.homeStatus()).toMatchObject({ mode: "connect" });
+    expect(mac.stored.current).toBeNull();
+    expect(String(await off)).toContain("changed");
+  });
+
+  it("is not revoked at another Home than the one that was meant", async () => {
+    const meant = personalRuntime();
+    const sent: unknown[] = [];
+    const adapter = new DesktopPersonalHostRemoteAdapter({
+      host: { revokeConnectResource: async (...request: unknown[]) => sent.push(request) } as never,
+      runtime: { current: async () => anotherHome(meant) },
+    });
+    const operationId = ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`);
+    await expect(adapter.revokeConnectResource(operationId, meant)).rejects.toThrow("changed");
+    expect(sent).toEqual([]);
+  });
+
+  it("leaves nothing stale at a private Home, although that of the Home before would not end", async () => {
+    const mac = await connectedMac();
+    const before = mac.connectors.processes[0]!;
+    before.endsOn = null;
+    mac.setAside();
+    const home = anotherHome(mac.home);
+    mac.stored.current = {
+      authority: home,
+      credential: null,
+      desiredState: "enabled",
+      pendingOperation: {
+        kind: "provision",
+        operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+      },
+      schemaVersion: 2,
+    };
+    const ready = mac.homeReady(home, "private").catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(await ready).toMatchObject({ mode: "private", phase: "ready" });
+    expect(mac.stored.current).toBeNull();
+    expect(mac.revoked).toEqual([home.discovery.hostInstanceId]);
+    expect(mac.connectors.processes).toEqual([before]);
   });
 
   it("is not replaced once the app quits", async () => {
@@ -606,7 +674,7 @@ async function connectedMac() {
     publish: async ({ state }: PersonalHostConnectProjection) => void reports.push(state),
   };
   const logged: string[] = [];
-  /** What the Account was asked to end. */
+  /** The Homes that were asked to end their tunnel. */
   const revoked: string[] = [];
   let most = 0;
   /** The Homes a connector set was made for. */
@@ -626,7 +694,13 @@ async function connectedMac() {
       const teardown = new PersonalHostConnectTeardownCoordinator({
         deploymentId,
         projection,
-        revocation: { revokeConnectResource: async (id) => void revoked.push(id) },
+        revocation: new DesktopPersonalHostRemoteAdapter({
+          host: {
+            revokeConnectResource: async (_home: unknown, request: RevokeConnectRequest) =>
+              revoked.push(request.hostInstanceId),
+          } as never,
+          runtime,
+        }),
         runtime,
         store,
         supervisor,
@@ -661,7 +735,14 @@ async function connectedMac() {
   });
   await service.initialize();
   expect(connectors.running()).toHaveLength(1);
+  const becomes = (next: PersonalHostRuntimeRecord, mode?: "private") => {
+    current = next;
+    host = new StatefulRemoteHost(next, []);
+    if (mode) void host.configureConnectPrivate("https://home.tailnet.test");
+    else host.commitConnect();
+  };
   return {
+    becomes,
     connectors,
     home,
     homeAway: async (milliseconds: number) => {
@@ -669,12 +750,11 @@ async function connectedMac() {
       await vi.advanceTimersByTimeAsync(milliseconds);
     },
     /** The app brings Remote access up each time this Mac's Home becomes ready. */
-    homeReady: (next: PersonalHostRuntimeRecord) => {
-      current = next;
-      host = new StatefulRemoteHost(next, []);
-      host.commitConnect();
+    homeReady: (next: PersonalHostRuntimeRecord, mode?: "private") => {
+      becomes(next, mode);
       return service.initialize();
     },
+    homeStatus: () => host.status(),
     logged,
     made,
     mostAtOnce: () => most,
@@ -691,6 +771,7 @@ async function connectedMac() {
       renameSync(folder, `${folder}.moved`);
       stored.current = null;
     },
+    stored,
   };
 }
 
