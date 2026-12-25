@@ -5240,7 +5240,8 @@ export class HttpHostClient {
         current.id === thread.id ? thread : current,
       ),
     });
-    if (this.#snapshot.doneTasks[mainDoneTasks]) await this.loadDoneTasks();
+    // The task is Done as of the Home's answer: whoever waits on this need not wait for the list.
+    if (this.#snapshot.doneTasks[mainDoneTasks]) void this.loadDoneTasks().catch(() => undefined);
   }
 
   async placeTask(threadId: string, placement: TaskPlacement): Promise<void> {

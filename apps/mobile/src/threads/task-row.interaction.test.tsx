@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   heldThread,
+  HttpHostClient,
   markColorPaint,
   taskAfter,
   taskList,
@@ -12,7 +13,7 @@ import {
   taskUnderWay,
   type TaskRow,
 } from "@opensteer/client/host";
-import { MockHostClient } from "@opensteer/client/mock";
+import { MockHostClient, MockPersonalHost } from "@opensteer/client/mock";
 import { harnessUsageLimitFailureCode, iconNames } from "@opensteer/core";
 import { color } from "../theme.js";
 
@@ -593,31 +594,56 @@ it("offers all 130 searchable icons with accessible selected states and a distin
   expect(choose).toHaveBeenLastCalledWith("plane");
 });
 
-it("hears the task after the one marked Done once the Host agrees, and nothing on Reopen", async () => {
-  const client = new MockHostClient({ latencyMs: 0 });
-  await client.load();
-  const list = taskList(client.getSnapshot());
-  const doneAt = (threadId: string) => heldThread(client.getSnapshot(), threadId)?.doneAt;
-  const row = list.open.find(
-    (item) => item.canBeDone && !taskUnderWay(heldThread(client.getSnapshot(), item.threadId)!),
-  )!;
-  const advance = vi.fn();
-  setTaskDone(client, row.threadId, true, advance);
-  expect(advance).not.toHaveBeenCalled();
-  await vi.waitFor(() => expect(advance).toHaveBeenCalled(), {
-    timeout: 2_000,
-    interval: 10,
+it("hears the task after the one marked Done once the Host agrees, whatever its Done list does, and nothing on Reopen", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  await mock.load();
+  const host = new MockPersonalHost(mock);
+  const listRead = Promise.withResolvers<void>();
+  let holding = false;
+  let sent = 0;
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    capabilities: ["quiet-tasks-v1"],
+    webSocketFactory: host.connect,
+    fetch: async (input, init) => {
+      if (holding && String(input).includes("/tasks.page")) await listRead.promise;
+      if (String(init?.body).includes('"thread.done.set"')) sent++;
+      return host.fetch(input, init);
+    },
   });
-  expect(advance).toHaveBeenCalledExactlyOnceWith(taskAfter(list, row.threadId));
-  expect(doneAt(row.threadId)).not.toBeNull();
+  try {
+    await client.load();
+    await client.loadDoneTasks();
+    holding = true;
+    const list = taskList(client.getSnapshot());
+    const doneAt = (threadId: string) => heldThread(client.getSnapshot(), threadId)?.doneAt;
+    const row = list.open.find(
+      (item) => item.canBeDone && !taskUnderWay(heldThread(client.getSnapshot(), item.threadId)!),
+    )!;
+    const advance = vi.fn();
+    setTaskDone(client, row.threadId, true, advance);
+    // A second tap while the first is under way.
+    setTaskDone(client, row.threadId, true, advance);
+    expect(advance).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(advance, "Done waited for the Done list").toHaveBeenCalled(), {
+      timeout: 2_000,
+      interval: 10,
+    });
+    expect(advance).toHaveBeenCalledExactlyOnceWith(taskAfter(list, row.threadId));
+    expect(doneAt(row.threadId)).not.toBeNull();
+    expect(sent).toBe(1);
 
-  setTaskDone(client, row.threadId, false, advance);
-  await vi.waitFor(() => expect(doneAt(row.threadId), "the task never reopened").toBeNull(), {
-    timeout: 2_000,
-    interval: 10,
-  });
-  expect(advance).toHaveBeenCalledOnce();
-  client.dispose();
+    setTaskDone(client, row.threadId, false, advance);
+    await vi.waitFor(() => expect(doneAt(row.threadId), "the task never reopened").toBeNull(), {
+      timeout: 2_000,
+      interval: 10,
+    });
+    expect(advance).toHaveBeenCalledOnce();
+  } finally {
+    listRead.resolve();
+    client.dispose();
+    host.dispose();
+  }
 });
 
 it("adds a phone interface's items after the row's own Done or Reopen, and holds a menu for them alone", async () => {

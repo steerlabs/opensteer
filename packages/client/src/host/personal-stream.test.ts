@@ -4478,6 +4478,7 @@ describe("task lists from the shell and its pages", () => {
         host,
         id: tasks[0]!.id,
         listed,
+        older,
         page,
         push,
         reads,
@@ -4511,6 +4512,104 @@ describe("task lists from the shell and its pages", () => {
           await vi.advanceTimersByTimeAsync(60_000);
           expect(home.reads, "a refused read was asked for again").toHaveLength(0);
           expect(home.listed()).toEqual({ open: [0, 0, 0, 0, 0], done: [1, 1, 1, 1, 1] });
+        } finally {
+          home.client.dispose();
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it.each(["the answer", "the push"] as const)(
+      "is over with the Home's answer, and lists the task once, when %s comes first",
+      async (first) => {
+        const home = await slowDone();
+        vi.useFakeTimers();
+        try {
+          const over = vi.fn();
+          void home.client.setTaskDone(home.id, true).then(over);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(home.listed().open[0], "the task left before the Home agreed").toBe(1);
+          if (first === "the push") home.push(0, time);
+          expect(over, "Done was over before the Home agreed").not.toHaveBeenCalled();
+          home.confirm(0, time, "2");
+          await vi.advanceTimersByTimeAsync(0);
+          expect(over, "Done waited for the Done list").toHaveBeenCalledOnce();
+          if (first === "the answer") home.push(0, time);
+          for (let read = 0; read < 3; read++) {
+            expect(home.listed()).toEqual({ open: [0, 1, 1, 1, 1], done: [1, 0, 0, 0, 0] });
+            home.reads.splice(0).forEach((answer) => answer(home.page()));
+            await vi.advanceTimersByTimeAsync(2_000);
+          }
+          expect(home.reads).toHaveLength(0);
+        } finally {
+          home.client.dispose();
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("is over though the list cannot be read just now, and reads it again by itself", async () => {
+      const home = await slowDone();
+      vi.useFakeTimers();
+      try {
+        const over = vi.fn();
+        void home.client.setTaskDone(home.id, true).then(over);
+        await vi.advanceTimersByTimeAsync(0);
+        home.confirm(0, time, "2");
+        await vi.advanceTimersByTimeAsync(0);
+        home.push(0, time);
+        const elsewhere = { id: createId("thread"), askedAt: time, doneAt: time };
+        // The push had this read start over once; the one after it fails.
+        home.reads.shift()!(home.page());
+        await vi.advanceTimersByTimeAsync(0);
+        home.reads.shift()!(refusal(true));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(over).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(home.reads).toHaveLength(1);
+        home.older.unshift(elsewhere);
+        home.reads.shift()!(home.page());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(home.listed().done).toEqual([1, 0, 0, 0, 0]);
+        const done = home.client.getSnapshot().doneTasks[mainDoneTasks]!.entries;
+        expect(done.map(({ thread }) => thread.id)).toContain(elsewhere.id);
+      } finally {
+        home.client.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(["reopened at once", "reopened by an agent's report"] as const)(
+      "leaves the task open, not in Done, when it is %s before the list answers",
+      async (how) => {
+        const home = await slowDone();
+        vi.useFakeTimers();
+        const open = { open: [1, 1, 1, 1, 1], done: [0, 0, 0, 0, 0] };
+        try {
+          const over = vi.fn();
+          void home.client.setTaskDone(home.id, true).then(over);
+          await vi.advanceTimersByTimeAsync(0);
+          home.confirm(0, time, "2");
+          await vi.advanceTimersByTimeAsync(0);
+          expect(over).toHaveBeenCalledOnce();
+          // The Home read the list for this answer before the task was reopened.
+          const stale = home.page();
+          home.push(0, time);
+          if (how === "reopened at once") {
+            void home.client.setTaskDone(home.id, false).then(over);
+            await vi.advanceTimersByTimeAsync(0);
+            home.confirm(0, null, "3");
+            await vi.advanceTimersByTimeAsync(0);
+            expect(over).toHaveBeenCalledTimes(2);
+          }
+          home.push(0, null);
+          expect(home.listed()).toEqual(open);
+          home.reads.shift()!(stale);
+          for (let read = 0; read < 3; read++) {
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(home.listed()).toEqual(open);
+            home.reads.splice(0).forEach((answer) => answer(home.page()));
+          }
         } finally {
           home.client.dispose();
           vi.useRealTimers();
