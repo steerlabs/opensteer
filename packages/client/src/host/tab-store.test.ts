@@ -532,10 +532,66 @@ describe("TabStore", () => {
     store.applyLocalSync(
       { layout: layout(7, "first", "again"), tabs: [], closeTabIds: [again.tabId] },
       [],
-      [{ tabId: again.tabId, generation: 1 }],
+      new Map([[again.tabId, 1]]),
     );
     expect(store.strip.ordered).toEqual(["first", "again"]);
     expect(store.pendingLocalCloseCount).toBe(0);
+  });
+
+  it.each(["tab.registerLocal", "tab.syncLocal"] as const)(
+    "shows a tab opened again elsewhere while %s of its old page was refused, without that page's title",
+    async (type) => {
+      const store = new TabStore();
+      const was = tab("again", "Before");
+      const again = tab("again", "Again", { generation: 3 });
+      store.seed({ tabs: [was], layout: layout(5, "again"), complete: true });
+      store.patchLocalTab(was.tabId, { title: "Old page" });
+      const client = createTabsClient({
+        store,
+        dispatch: async () => {
+          store.replaceCurrent({ tabs: [again], layout: layout(7, "again"), complete: true });
+          return { type, layout: layout(7, "again"), tabs: [], closeTabIds: [was.tabId] };
+        },
+      });
+      // The generation is the one held as it is sent, whether or not the page names it.
+      const entry = { tabId: was.tabId, profileId: null, url: was.url!, title: was.title };
+      const runnerId = createId("runner");
+      if (type === "tab.registerLocal") await client.registerLocalTab({ runnerId, ...entry });
+      else await client.syncLocalTabs({ runnerId, tabs: [entry] });
+      expect(store.strip.ordered).toEqual(["again"]);
+      expect(store.get(again.tabId)?.title).toBe("Again");
+      expect(store.pendingLocalCloseCount).toBe(0);
+    },
+  );
+
+  it("keeps a tab closed here again, though its first page is only now refused", () => {
+    const store = new TabStore();
+    const again = tab("again", "Again", { generation: 3 });
+    store.seed({ tabs: [again], layout: layout(7, "again"), complete: true });
+    store.markLocalClosed(again.tabId);
+    store.applyLocalSync(
+      { layout: layout(7, "again"), tabs: [], closeTabIds: [again.tabId] },
+      [],
+      new Map([[again.tabId, 1]]),
+    );
+    expect(store.strip.ordered).toEqual([]);
+    expect(store.pendingLocalCloseCount).toBe(1);
+  });
+
+  it("keeps a pin closed here hidden, though the end of its page counts its generation up", () => {
+    const store = new TabStore();
+    const pin = tab("pin", "Pin", { generation: 1 });
+    const listed = (generation: number) => ({
+      tabs: [{ ...pin, generation }],
+      layout: layout(5, "pin"),
+      complete: true,
+    });
+    store.seed(listed(1));
+    // Closing it ends its page first, which the Home can hear and tell of before the close.
+    store.markLocalClosed(pin.tabId);
+    store.replaceCurrent(listed(2));
+    expect(store.strip.ordered).toEqual([]);
+    expect(store.pendingLocalCloseCount).toBe(1);
   });
 
   it("keeps a closed reopened tab hidden against a stale list even before the Home listed it", () => {
@@ -1273,6 +1329,23 @@ describe("a device's own copy of the tabs", () => {
     store.updateDeviceTabs((d) =>
       d.answered(told, { layout: layout(5, "a", "new"), closeTabIds: [] }),
     );
+    expect(store.strip.ordered).toEqual(["a"]);
+  });
+
+  it("keeps a pin closed here closed when the Home let go of its page, until it is opened again", () => {
+    const store = makeStore();
+    store.seed(list(4, page("a")));
+    store.updateDeviceTabs((d) => d.close(page("a")));
+    const ended = vi.fn();
+    store.deviceTabs!.subscribe(ended);
+    store.replaceCurrent(list(4, page("a", { generation: 2 })));
+    expect(store.strip.ordered).toEqual([]);
+    // It is still to be told, as of the generation the tab has now, and nothing ended by itself.
+    expect(store.deviceTabs!.saved()!.records).toEqual([
+      { closed: true, tab: { tabId: "a", generation: 2 } },
+    ]);
+    expect(ended.mock.calls.flat(2)).toEqual([]);
+    store.replaceCurrent(list(6, page("a", { generation: 4 })));
     expect(store.strip.ordered).toEqual(["a"]);
   });
 

@@ -62,6 +62,23 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
       pendingOpens.delete(superseded);
     }
   }
+  /** Tells the Home of tabs opened here. It answers for one registered as for many synced. */
+  async function report(
+    command: Extract<TabsCommand, { type: "tab.registerLocal" | "tab.syncLocal" }>,
+    signal?: AbortSignal,
+  ) {
+    const tabs = command.type === "tab.syncLocal" ? command.tabs : [command];
+    const told = new Map(
+      tabs.map(({ tabId, generation }) => [tabId, generation ?? port.store.generationOf(tabId)]),
+    );
+    const { type: _type, ...result } = await send(command, signal);
+    port.store.applyLocalSync(
+      { ...result, tabs: result.tabs as Tab[] },
+      command.type === "tab.syncLocal" ? command.closedTabIds : [],
+      told,
+    );
+    return result;
+  }
   return {
     openTab(target, options) {
       return open({
@@ -122,23 +139,8 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
       port.store.applyCommand({ layout, closed: result.closed });
       return result;
     },
-    async registerLocalTab(input) {
-      const { type: _type, ...result } = await send({ type: "tab.registerLocal", ...input });
-      port.store.applyLocalSync({ ...result, tabs: result.tabs as Tab[] });
-      return result;
-    },
-    async syncLocalTabs(input, options) {
-      const { type: _type, ...result } = await send(
-        { type: "tab.syncLocal", ...input },
-        options?.signal,
-      );
-      port.store.applyLocalSync(
-        { ...result, tabs: result.tabs as Tab[] },
-        input.closedTabIds,
-        input.tabs,
-      );
-      return result;
-    },
+    registerLocalTab: (input) => report({ type: "tab.registerLocal", ...input }),
+    syncLocalTabs: (input, options) => report({ type: "tab.syncLocal", ...input }, options?.signal),
     upsertLocalTab(tab, options) {
       port.store.upsertLocalTab(tab, options);
     },

@@ -8,7 +8,14 @@ import {
   type SavedTabs,
   type TabRecord,
 } from "@opensteer/client/host";
-import { createId, DeviceIdSchema, RunnerIdSchema, type TabId } from "@opensteer/core";
+import {
+  createId,
+  DeviceIdSchema,
+  pinnedTabIds,
+  RunnerIdSchema,
+  tabReopenedSince,
+  type TabId,
+} from "@opensteer/core";
 import type { TabCommand, TabCommandResult, TabSyncLocalInput } from "@opensteer/protocol/tabs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PhoneBrowserManager } from "../phone-browser/manager.js";
@@ -303,7 +310,7 @@ class Order {
   #closeHere(tabId: TabId, generation: number) {
     const row = this.#home.rows.get(tabId);
     // Opened again elsewhere, and not heard of here yet: that one was not closed.
-    if (row && !row.closed && row.generation > generation) {
+    if (row && !row.closed && tabReopenedSince(row.generation, generation)) {
       if (!this.#home.generations) this.#unsure.add(tabId);
     } else this.#end(tabId);
     this.#shown.delete(tabId);
@@ -328,7 +335,8 @@ class Order {
     // A close still to be told ends this one too: on an older Home, or where a restored one counts
     // the same generations again.
     const told = (record: TabRecord) =>
-      record.closed && (!this.#home.generations || record.tab.generation >= generation);
+      record.closed &&
+      (!this.#home.generations || !tabReopenedSince(generation, record.tab.generation));
     if (this.#known().some((record) => record.tab.tabId === tabId && told(record)))
       this.#unsure.add(tabId);
     // Opened after what was closed here, even where a restored Home counts it no higher.
@@ -351,7 +359,7 @@ class Order {
         const kept = tab.profile ? profiles.has(tab.profile.profileId) : !closedGuests.has(tabId);
         if (!row && kept) this.#live.add(tabId);
       } else if (row && !row.closed) {
-        if (row.generation <= tab.generation) this.#live.delete(tabId);
+        if (!tabReopenedSince(row.generation, tab.generation)) this.#live.delete(tabId);
         else if (!generations) this.#unsure.add(tabId);
       }
     }
@@ -412,9 +420,9 @@ class Order {
       const tab = ordered.includes(tabId) && this.#store.get(tabId);
       const row = this.#home.rows.get(tabId);
       // Opened again elsewhere: it is there, if only its new row has not arrived yet.
-      const again = row && !row.closed && row.generation > generation;
+      const again = row && !row.closed && tabReopenedSince(row.generation, generation);
       if (again || this.#unsure.has(tabId)) this.#closed.delete(tabId);
-      else if (tab && (tab.generation ?? 1) <= generation)
+      else if (tab && !tabReopenedSince(tab.generation ?? 1, generation))
         return `${tabId} was closed and shows again`;
       else if (tab) this.#closed.delete(tabId);
     }
@@ -661,6 +669,23 @@ class Order {
         return `${action} ${tabId}`;
       },
     ],
+    letGo: [
+      5,
+      () => {
+        const { layout, rows } = this.#home;
+        const awake = pinnedTabIds(layout).filter((each) => rows.get(each)!.state !== "asleep");
+        const tabId = this.#some(awake);
+        if (!tabId || this.#browser.pages.get(tabId)?.deviceOwned) return;
+        this.#home.letGo(tabId);
+        this.#browser.endManaged(tabId);
+        // A second page ended in it since it was closed here, so it is in use again: either is right.
+        const { generation } = rows.get(tabId)!;
+        for (const { closed, tab } of this.#known())
+          if (closed && tab.tabId === tabId && tabReopenedSince(generation, tab.generation))
+            this.#unsure.add(tabId);
+        return `${tabId}, whose page ended elsewhere`;
+      },
+    ],
     agent: [
       5,
       async () => {
@@ -680,6 +705,7 @@ class Order {
         this.#usedAgain(tabId);
         const [url, title] = [this.#url("agent"), clean(this.#title())];
         this.#home.move(tabId, url, title);
+        this.#home.wake(tabId);
         this.#browser.runForAgent(row, url, title);
         const { generation = 1 } = row;
         // Of a page that came before the list with its tab's generation, the Home's row tells.
