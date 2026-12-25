@@ -1155,10 +1155,10 @@ export class DesktopBrowserPresentationManager {
       // A background watcher can outlive the selected socket. Losing the
       // selected transport is not a request to switch away from the page.
       if (!viewers.sockets.size || (selected && !viewers.surfaces.size)) viewers.observed = false;
-      // An explicit access revocation is final. Transport loss, the hidden viewer timeout and a
-      // login that ended or renewed (1008: the socket comes back with the current one, and a
-      // person who signed out ends this through `observeAccess`) leave the window's native hold
-      // and page intact.
+      // The end of access is final, and the Home says it at once: a sign-out, a revoked login, a
+      // removed device. Transport loss, the hidden viewer timeout and a credential that ran out
+      // (1008: the socket comes back with the next one) leave the window's native hold and page
+      // intact.
       if (admitted && (event.code === browserViewerCloseCodes.accessEnded || event.code === 4001)) {
         viewers.revoked = true;
         for (const presentation of this.#presentations.values())

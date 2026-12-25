@@ -645,7 +645,7 @@ integration("Host browser broker vertical", () => {
       { headers: sessionHeaders },
     );
     const revokedCloseCode = (await revokedSocket).code;
-    expect(revokedCloseCode).toBe(1008);
+    expect(revokedCloseCode).toBe(4003);
 
     const artifact = process.env.OPENSTEER_BROWSER_WATCH_ARTIFACT_PATH;
     if (artifact) {

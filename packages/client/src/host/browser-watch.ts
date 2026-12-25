@@ -860,8 +860,8 @@ export class BrowserWatchStore {
       target.socket = null;
       target.connection = null;
       target.synchronized = false;
-      // Every other close is reconnected: a login that ended or renewed (1008) opens the next
-      // socket with the credential this client holds now, and one it no longer has is refused there.
+      // Every other close is reconnected: a credential that ran out (1008) opens the next socket
+      // with the one this client holds now. A login that is over ends with `accessEnded`.
       target.terminal =
         event.code === browserViewerCloseCodes.protocolViolation ||
         event.code === browserViewerCloseCodes.accessEnded;

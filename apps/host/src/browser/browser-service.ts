@@ -8790,12 +8790,13 @@ export class BrowserService {
   }
 
   /**
-   * A login that ended or expired. Its viewers reconnect with whatever
-   * credential the client holds now, which is refused if there is none.
+   * A login that is over: signed out, revoked, or its device removed. Its viewers end at once and
+   * for good, with the input they take. A credential that merely ran out never comes here: its
+   * socket ends by its own deadline, and comes back with the next one.
    */
   closeAuthSession(sessionId: AuthSessionId): void {
     for (const peer of this.#authConsumers.get(sessionId) ?? []) {
-      peer.close(browserViewerCloseCodes.loginEnded, "Browser login ended");
+      peer.close(browserViewerCloseCodes.accessEnded, "Browser login ended");
     }
     this.#authConsumers.delete(sessionId);
   }

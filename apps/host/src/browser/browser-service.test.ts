@@ -4725,8 +4725,15 @@ describe("BrowserService", () => {
 
     // Access that stops answering ends the viewer within one check and its
     // deadline, rather than leaving it streaming unchecked.
+    // The end of a login is final for its own viewers, and only for them.
+    const signingOut = consumerOptions();
+    const leaving = new RecordingPeer("ui-signing-out");
+    await service.attach(ownerId, started.session.id, leaving, signingOut);
     const viewer = new RecordingPeer("ui-stalled");
     await service.attach(ownerId, started.session.id, viewer, consumerOptions());
+    service.closeAuthSession(signingOut.authSessionId);
+    expect(leaving.closed?.code).toBe(4003);
+    expect(viewer.closed).toBeNull();
     repository.hangSessionReads = true;
     await waitFor(() => viewer.closed !== null, 12_000);
     expect(viewer.closed?.code).toBe(1013);

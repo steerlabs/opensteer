@@ -4451,7 +4451,11 @@ function attachBrowserSocket(
     },
   );
   socket.once("close", cancelExpiration);
-  const peer = browserConsumerPeer(socket, `browser-consumer:${randomUUID()}`);
+  // An end the Home decides (a sign-out, a closed tab) stops this viewer's input at once: what it
+  // sent before it heard of the end is dropped, not handled while the socket finishes closing.
+  const peer = browserConsumerPeer(socket, `browser-consumer:${randomUUID()}`, () =>
+    disconnected(),
+  );
   const inbox = new BoundedAsyncInbox<{ readonly frame: Buffer; readonly isBinary: boolean }>({
     flow: {
       highWaterBytes: maxWebSocketFrameBytes,
@@ -5483,9 +5487,16 @@ function sendJsonFrame(socket: WebSocket, message: unknown): Promise<void> {
   });
 }
 
-function browserConsumerPeer(socket: WebSocket, id: string): BrowserConsumerPeer {
+function browserConsumerPeer(
+  socket: WebSocket,
+  id: string,
+  ended: () => void,
+): BrowserConsumerPeer {
   return {
-    close: (code, reason) => socket.close(code, reason.slice(0, 123)),
+    close: (code, reason) => {
+      socket.close(code, reason.slice(0, 123));
+      ended();
+    },
     id,
     isOpen: () => socket.readyState === socket.OPEN,
     send: (data, binary) =>

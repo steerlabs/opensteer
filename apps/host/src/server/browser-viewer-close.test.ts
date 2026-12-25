@@ -73,3 +73,32 @@ it.each([
     viewer.terminate();
   }
 });
+
+it("drops what a viewer sent before it heard that its access ended", async () => {
+  const attachment = { handle: vi.fn(async () => undefined), close: vi.fn() };
+  const attached = Promise.withResolvers<{ close(code: number, reason: string): void }>();
+  attach.mockImplementationOnce(async (_owner, _session, peer) => {
+    attached.resolve(peer);
+    return attachment;
+  });
+  const { port } = app.server.address() as AddressInfo;
+  const viewer = new WebSocket(
+    `ws://127.0.0.1:${port}/v1/browser-sessions/${createBrowserSessionId()}/connect`,
+    { headers: { [hostApiVersionHeader]: String(hostApiVersion) } },
+  );
+  try {
+    await once(viewer, "open");
+    const peer = await attached.promise;
+    viewer.send("before");
+    await vi.waitFor(() => expect(attachment.handle).toHaveBeenCalledOnce());
+    const closed = once(viewer, "close");
+    viewer.send("on its way");
+    peer.close(browserViewerCloseCodes.accessEnded, "Browser login ended");
+    // Its held keys and buttons are let go with it, before the socket has finished closing.
+    expect(attachment.close).toHaveBeenCalled();
+    expect((await closed)[0]).toBe(browserViewerCloseCodes.accessEnded);
+    expect(attachment.handle).toHaveBeenCalledOnce();
+  } finally {
+    viewer.terminate();
+  }
+});
