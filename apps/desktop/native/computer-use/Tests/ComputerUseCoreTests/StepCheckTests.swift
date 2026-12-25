@@ -313,6 +313,60 @@ final class StepCheckTests: XCTestCase {
     XCTAssertEqual(typed, #"Typed 8 characters into "Title""#)
   }
 
+  /// The named search field says it took the focus, takes no text itself, and the message box keeps
+  /// the focus. The text belongs in neither: it must never reach the message box.
+  @WorkActor
+  func testTextForANamedFieldNeverGoesIntoTheFieldThatKeptTheFocus() async {
+    for text in ["Umma", "Umma\n"] {
+      let app = observed()
+      let record = Record()
+      let messageBox = AXUIElementCreateSystemWide()
+      var calls = focusFakes(record, focused: messageBox) { element in
+        CFEqual(element, messageBox)
+          ? ElementAttributes(
+            role: "AXTextArea", title: "Message",
+            frame: CGRect(x: 10, y: 200, width: 200, height: 24))
+          : ElementAttributes(
+            role: "AXTextField", title: "Search",
+            frame: CGRect(x: 10, y: 10, width: 200, height: 24))
+      }
+      calls.isSettable = { element, attribute in
+        attribute == kAXFocusedAttribute || CFEqual(element, messageBox)
+      }
+      do {
+        let typed = try await ActionRunner.type(
+          text: text, target: .index(0), binding: binding,
+          context(app, calls, cancellation: SessionCancellation()))
+        XCTFail("Expected nothing to be typed, but it \(typed).")
+      } catch {
+        XCTAssertEqual(error as? HelperError, ActionRunner.unreceived)
+      }
+      XCTAssertEqual(record.writes, [kAXFocusedAttribute])
+    }
+  }
+
+  /// A combo box or search field can hand the focus to the editor inside it, which takes the text.
+  @WorkActor
+  func testTextForANamedFieldGoesIntoTheEditorInsideIt() async throws {
+    let app = observed()
+    let record = Record()
+    let editor = AXUIElementCreateSystemWide()
+    var calls = focusFakes(record, focused: editor) { element in
+      ElementAttributes(
+        role: CFEqual(element, editor) ? "AXTextField" : "AXComboBox", title: "City",
+        frame: CFEqual(element, editor)
+          ? CGRect(x: 12, y: 12, width: 170, height: 20)
+          : CGRect(x: 10, y: 10, width: 200, height: 24))
+    }
+    calls.isSettable = { element, attribute in
+      attribute == kAXFocusedAttribute || CFEqual(element, editor)
+    }
+    _ = try await ActionRunner.type(
+      text: "Oslo", target: .index(0), binding: binding,
+      context(app, calls, cancellation: SessionCancellation()))
+    XCTAssertEqual(record.writes, [kAXFocusedAttribute, kAXSelectedTextAttribute])
+  }
+
   /// A field observed as plain text that now reports itself secure.
   @WorkActor
   func testAValueSetIntoAFieldThatIsNowSecureIsCounted() async throws {

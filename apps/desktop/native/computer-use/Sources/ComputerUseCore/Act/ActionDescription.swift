@@ -70,9 +70,17 @@ public enum ActionDescription {
     return finish("Chose \(titles.joined(separator: " › "))")
   }
 
-  public static func keystroke(_ combo: KeyCombo) -> String {
-    finish("Pressed \(keys(combo))")
+  /// `field` had the focus as the key went out. Where that is a field a person writes in, it is
+  /// named: a key that types or sends says whose message it went into.
+  public static func keystroke(_ combo: KeyCombo, in field: ElementAttributes? = nil) -> String {
+    let writes = combo.modifiers.isDisjoint(with: [.cmd, .ctrl]) ? field : nil
+    let into = writes.flatMap { writingRoles.contains($0.role) ? object($0) : nil }
+    return finish("Pressed \(keys(combo))\(into.map { " in \($0)" } ?? "")")
   }
+
+  static let writingRoles: Set<String> = [
+    "AXTextField", "AXTextArea", "AXSecureTextField", "AXSearchField", "AXComboBox",
+  ]
 
   /// `field` is the element as observed and `current` what it reports now;
   /// the value is counted by the same rule as typed text.

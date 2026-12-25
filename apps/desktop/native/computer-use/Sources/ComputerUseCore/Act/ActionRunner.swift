@@ -1103,21 +1103,6 @@ public enum ActionRunner {
       else { return nil }
       return element
     }
-    if case .point = target, let clickedWindow, let clickedPoint {
-      // A point names the field at that point, not whichever field happened
-      // to have focus beforehand. A non-key child window may accept the click
-      // without moving AX focus; sending text to the old field would silently
-      // edit the wrong part of the app.
-      guard let appFocused,
-        calls.window(appFocused) == clickedWindow,
-        calls.attributes(appFocused).frame?.contains(clickedPoint) == true
-      else {
-        throw HelperError(
-          .unsupported,
-          "That point did not take keyboard focus; target the field by index."
-        )
-      }
-    }
     // Chromium accepts an AXSelectedText write from a background app and then
     // drops it, so its text goes in as keystrokes to the primed key window.
     let chromium = ChromiumDetection.isChromiumLike(
@@ -1129,6 +1114,34 @@ public enum ActionRunner {
         calls.isSettable($0, kAXSelectedTextAttribute)
       }
     let route = typeRoute(text: text, selectedTextSettable: receiver != nil)
+    // A named field is the only one the text may go into. Written straight into that element it
+    // cannot land elsewhere; any other way it goes where the app's focus is, and an app can take a
+    // focus or a click without moving it. Then the text would go into the field that had the focus
+    // before: another person's message box, not the search field that was named.
+    let intoNamed =
+      route == .accessibility
+      && focusedTarget.map { named in receiver.map { CFEqual($0, named) } == true } == true
+    if target != nil, !intoNamed {
+      let landed = appFocused.map { focused in
+        if let focusedTarget {
+          if CFEqual(focused, focusedTarget) { return true }
+          // The editor inside a named combo box or search field.
+          guard let inner = calls.attributes(focused).frame else { return false }
+          return calls.attributes(focusedTarget).frame?
+            .contains(CGPoint(x: inner.midX, y: inner.midY)) == true
+        }
+        guard let clickedWindow, let clickedPoint else { return false }
+        return calls.window(focused) == clickedWindow
+          && calls.attributes(focused).frame?.contains(clickedPoint) == true
+      }
+      guard landed == true else {
+        guard case .point = target else { throw unreceived }
+        throw HelperError(
+          .unsupported,
+          "That point did not take keyboard focus; target the field by index."
+        )
+      }
+    }
     let focused = focusedTarget ?? appFocused
     // A point names no field; the element that has the focus does. Both the
     // element this action focused and the one the app now reports as focused
@@ -1420,6 +1433,7 @@ public enum ActionRunner {
     }
     try requireEventDelivery(binding)
     let focused = calls.focusedElement(applicationElement)
+    let field = focused.map(calls.attributes)
     let window = keyboardWindow(binding, focused: focused.flatMap(calls.window))
     try await context.checkStep(binding, restarted: restarted, showing: .pulse)
     try await guarded(
@@ -1439,7 +1453,7 @@ public enum ActionRunner {
           try gate()
         })
     }
-    return ActionDescription.keystroke(combo)
+    return ActionDescription.keystroke(combo, in: field)
   }
 
   static func setValue(

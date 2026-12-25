@@ -198,6 +198,20 @@ final class ActionDescriptionTests: XCTestCase {
     XCTAssertEqual(try pressed("pgdn"), "Pressed Page Down")
   }
 
+  /// A Return that sends says whose message it sent; a shortcut or a list has no such field.
+  func testAKeyNamesTheFieldItWasTypedIn() throws {
+    let message = ElementAttributes(role: "AXTextArea", title: "Message to Alex", value: "secret")
+    func pressed(_ keys: String, in field: ElementAttributes) throws -> String {
+      ActionDescription.keystroke(try KeyComboParser.parse(keys), in: field)
+    }
+    XCTAssertEqual(try pressed("return", in: message), #"Pressed Return in "Message to Alex""#)
+    XCTAssertEqual(try pressed("o", in: message), #"Pressed O in "Message to Alex""#)
+    XCTAssertEqual(try pressed("cmd+s", in: message), "Pressed ⌘S")
+    XCTAssertEqual(
+      try pressed("return", in: ElementAttributes(role: "AXTable", title: "Songs")),
+      "Pressed Return")
+  }
+
   func testValuesScrollsAndWaits() {
     XCTAssertEqual(
       ActionDescription.setValue(value: "Q4", field: element("AXTextField", title: "Title")),
