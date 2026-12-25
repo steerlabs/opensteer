@@ -52,6 +52,7 @@ import {
   clearRestoredMainComputer,
   holdAfterRestore,
   installRestoreFence,
+  reclaimKeptHome,
   type RestoreFence,
   settleRestoredWork,
   withDatabaseTransaction,
@@ -128,14 +129,18 @@ function openDatabase(config: HostConfig) {
 
 /**
  * Run only against an isolated restored database, before starting its Host. A Cloud Computer's
- * comes with the fence its Account gave this machine alone.
+ * comes with the fence its Account gave this machine alone. With `reclaim` it is the copy a Mac
+ * kept of a Home that moved away, which completes that transfer at the Account once it starts.
  */
 export async function prepareRestoredDeployment(
   config: HostConfig,
   fence?: RestoreFence,
+  reclaim?: DeploymentAdoptOptions["completion"],
 ): Promise<void> {
   if (Boolean(config.managedHome) !== Boolean(fence))
     throw new Error("A Cloud Computer's restore needs its Account's fence, and only that one.");
+  if (reclaim && (fence || !config.deploymentIdentity))
+    throw new Error("Only a Mac's own copy of a Home that moved away can be reclaimed.");
   const database = openDatabase(config);
   let authority: DeploymentAuthorityLease | undefined;
   try {
@@ -144,14 +149,18 @@ export async function prepareRestoredDeployment(
       throw new Error("Expected a restored Home database.");
     await migrateToLatest(database, homeMigrations);
     const now = new Date();
-    if (fence) await clearRestoredMainComputer(database, now);
+    if (fence || reclaim) await clearRestoredMainComputer(database, now);
     await settleRestoredWork(database, now);
     await withDatabaseTransaction(database, settleRestoredPluginWork);
     await withDatabaseTransaction(database, (tx) =>
       holdAfterRestore(
         tx,
         now,
-        fence && ((held) => installRestoreFence(held, fence, now)),
+        fence
+          ? (held) => installRestoreFence(held, fence, now)
+          : reclaim &&
+              ((held) =>
+                reclaimKeptHome(held, config.deploymentIdentity!.hostInstanceId, reclaim, now)),
         config.managedHome?.personalLinux === true,
       ),
     );

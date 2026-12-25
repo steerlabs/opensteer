@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { createId } from "@opensteer/core";
+import { createId, HostInstanceIdSchema } from "@opensteer/core";
 import type {
   AccountDeploymentAbandonResponse,
+  AccountDeploymentReclaimRequest,
+  AccountDeploymentReclaimResponse,
   AccountTransferClaimRequest,
   AccountTransferCopyRequest,
   AccountTransferView,
@@ -62,8 +64,8 @@ export const MoveRecordSchema = z.strictObject({
   /** The account this move is for: nothing here acts on it while another one is signed in. */
   account: MoveAccountSchema,
   /**
-   * `restore` only in a record an app that restored from a backup wrote. The Account has cancelled
-   * every such transfer, so that move stops on the Account's word.
+   * `restore`: this Mac takes Opensteer back from the Home it `kept`. One without `kept` is from an
+   * app that restored from a backup; the Account has cancelled every such transfer.
    */
   kind: z.enum(["change", "restore"]),
   deploymentId: z.string().min(1).max(200),
@@ -87,6 +89,8 @@ export const MoveRecordSchema = z.strictObject({
   refusedDownloads: z.number().int().min(0).max(100),
   /** The epoch the claim moves from; the adopted Home takes the next one. Set once claimed. */
   fromEpoch: z.number().int().min(1).optional(),
+  /** The Home set aside here when it moved away, by its Host instance: adopted from a copy of it. */
+  kept: z.string().min(1).max(200).optional(),
   /**
    * A Home this move made (the Host instance it was made with) that is to be set aside before
    * anything else happens, written down before it is. With step `fetching`, the download it was
@@ -136,6 +140,10 @@ export interface MoveAccountPort {
   /** Cancels the transfer at the Account, as its owner. */
   cancel(transferId: string): Promise<void>;
   abandon(deploymentId: string): Promise<AccountDeploymentAbandonResponse>;
+  reclaim(
+    deploymentId: string,
+    body: AccountDeploymentReclaimRequest,
+  ): Promise<AccountDeploymentReclaimResponse>;
 }
 
 /** The record and the attempt's own folder, private to this user. */
@@ -180,6 +188,8 @@ export interface MoveAdoptInput {
   readonly promoteRunnerId: string | null;
   /** The epoch the claim moves from. */
   readonly fromEpoch: number;
+  /** Adopt a copy of this Home kept here instead of an archive. */
+  readonly kept: string | undefined;
 }
 
 /** The adopted Home on this Mac. */
@@ -217,7 +227,11 @@ export interface MoveHomePort {
    * aside, never deleted, and puts back whatever adopting set aside. Never touches any other Home,
    * and starts nothing: `resume` does, once the record allows it. Repeatable after a crash.
    */
-  park(hostInstanceId: string): Promise<void>;
+  park(hostInstanceId: string, kept?: boolean): Promise<void>;
+  /** The Home of `deploymentId` kept aside here since it moved away, and when that was. */
+  kept(
+    deploymentId: string,
+  ): Promise<{ readonly hostInstanceId: string; readonly movedAt: string } | null>;
 }
 
 /** This Mac as a device of the Opensteer moving here. */
@@ -255,8 +269,8 @@ export interface MoveView {
 export type MoveNotice =
   | { readonly kind: "moved-away"; readonly computerName: string | null }
   | { readonly kind: "move-stopped" }
-  | { readonly kind: "start-new-later"; readonly until: string }
-  | { readonly kind: "start-new-failed" };
+  | { readonly kind: "start-new-later" | "go-on-later"; readonly until: string }
+  | { readonly kind: "start-new-failed" | "go-on-failed" };
 
 /** Why the Account turned a step down, read from its error. */
 export function classifyAccountFailure(
@@ -380,7 +394,12 @@ export class MainComputerMove {
   #afterSignIn: {
     readonly deploymentId: string;
     readonly account: MoveAccount;
+    readonly fromKept: boolean;
   } | null = null;
+  /** When the Home kept here moved away, read while its main computer can't be reached. */
+  #kept: { readonly deploymentId: string; readonly movedAt: string } | null = null;
+  /** Kept for this run: a claim whose answer was lost is made again as the same claimer. */
+  readonly #reclaimKey = randomBytes(32).toString("base64url");
   /** The account's list as last read, and the account it was read for. */
   #listed: { readonly account: MoveAccount; readonly listed: ListedOpensteer | null } | null = null;
   #running: Promise<void> | null = null;
@@ -450,6 +469,8 @@ export class MainComputerMove {
    * asleep or off for about an hour hasn't either, so it is offered then too.
    */
   startNewOffer(): {
+    /** This Mac still has the Home as it moved away then, and can go on from it. */
+    readonly keptFrom?: string;
     readonly deploymentId: string;
     readonly computerName: string;
     readonly computerKind: "mac" | "cloud-computer";
@@ -459,6 +480,7 @@ export class MainComputerMove {
     if (!listed?.leaseExpired || !listed.mainComputer || listed.transfer?.kind === "change")
       return null;
     return {
+      ...(this.#kept?.deploymentId === listed.deploymentId ? { keptFrom: this.#kept.movedAt } : {}),
       deploymentId: listed.deploymentId,
       computerName: listed.mainComputer.name,
       computerKind: listed.mainComputer.kind,
@@ -515,6 +537,14 @@ export class MainComputerMove {
       this.#notice = { kind: "moved-away", computerName };
       this.#emit();
     }
+    if (listed?.leaseExpired && this.#kept?.deploymentId !== listed.deploymentId)
+      void this.#ports.home.kept(listed.deploymentId).then(
+        (kept) => {
+          this.#kept = kept && { deploymentId: listed.deploymentId, movedAt: kept.movedAt };
+          if (kept) this.#emit();
+        },
+        (error: unknown) => this.#ports.log?.("desktop.main-computer-move.kept-unread", error),
+      );
     void this.nudge();
   }
 
@@ -583,11 +613,12 @@ export class MainComputerMove {
 
   /**
    * The Account wanted a recent sign-in for Start new, and one has begun: once the same account
-   * is signed in again, Start new goes again by itself, and what came of it is said.
+   * is signed in again, Start new goes again by itself, and what came of it is said. The same for
+   * going on from what this Mac kept (`fromKept`), which never turns into a Start new.
    */
-  afterSignIn(deploymentId: string): void {
+  afterSignIn(deploymentId: string, fromKept = false): void {
     const account = this.#ports.account.identity();
-    this.#afterSignIn = account ? { deploymentId, account } : null;
+    this.#afterSignIn = account ? { deploymentId, account, fromKept } : null;
   }
 
   /** A sign-in just finished: a step or a Start new that wanted a recent one goes again now. */
@@ -596,7 +627,7 @@ export class MainComputerMove {
     if (waiting) {
       this.#afterSignIn = null;
       if (sameAccount(this.#ports.account.identity(), waiting.account))
-        void this.#startNewAgain(waiting.deploymentId);
+        void this.#chooseAgain(waiting.deploymentId, waiting.fromKept);
     }
     if (this.#problem !== "sign-in") return;
     this.#problem = null;
@@ -640,16 +671,55 @@ export class MainComputerMove {
     return this.#ports.account.abandon(deploymentId);
   }
 
-  async #startNewAgain(deploymentId: string): Promise<void> {
+  /**
+   * The account's main computer is gone, and Opensteer goes on here from the Home this Mac kept when
+   * it moved away. From the Account's answer on it is a move like any other.
+   */
+  async reclaim(deploymentId: string): Promise<AccountDeploymentReclaimResponse> {
+    const account = this.#ports.account.identity();
+    const generation = this.#generation;
+    const kept = await this.#ports.home.kept(deploymentId);
+    await this.#load();
+    if (!account || !kept || this.#record)
+      throw new Error("This Mac has no Opensteer of its own to go on from.");
+    const answer = await this.#ports.account.reclaim(deploymentId, {
+      claimantKey: this.#reclaimKey,
+      hostInstanceId: HostInstanceIdSchema.parse(kept.hostInstanceId),
+    });
+    if (answer.status === "claimed") {
+      const { transferId, fromEpoch, completionToken } = answer;
+      await this.#ports.files.writeSecret(transferId, "completion-token", completionToken);
+      await this.#begin(
+        {
+          kind: "restore",
+          deploymentId,
+          transferId,
+          promoteRunnerId: null,
+          step: "adopting",
+          fromEpoch,
+          claimantKey: this.#reclaimKey,
+          kept: kept.hostInstanceId,
+        },
+        account,
+        generation,
+      );
+      void this.nudge();
+    }
+    return answer;
+  }
+
+  async #chooseAgain(deploymentId: string, fromKept: boolean): Promise<void> {
+    const kind = fromKept ? "go-on" : "start-new";
     try {
-      const answer = await this.startNew(deploymentId);
+      const answer = await (fromKept ? this.reclaim(deploymentId) : this.startNew(deploymentId));
       if (answer.status === "abandoned") return this.#ports.startedNew?.(deploymentId);
-      this.#say({ kind: "start-new-later", until: answer.leaseEndsAt });
+      if (answer.status === "lease-active")
+        this.#say({ kind: `${kind}-later`, until: answer.leaseEndsAt });
     } catch (error) {
       this.#ports.log?.("desktop.main-computer-move.choice-failed", error);
       // A sign-in that didn't finish says so on its own screen; anything else is said here.
       if (classifyAccountFailure(error) === "sign-in") return;
-      this.#say({ kind: "start-new-failed" });
+      this.#say({ kind: `${kind}-failed` });
     }
   }
 
@@ -748,7 +818,12 @@ export class MainComputerMove {
       readonly deploymentId: string;
       readonly transferId: string;
       readonly promoteRunnerId: string | null;
-      readonly step: "copying" | "fetching";
+      readonly step: "copying" | "fetching" | "adopting";
+      /** With step `adopting`, already claimed: this Mac goes on from the Home it kept. */
+      readonly kind?: "restore";
+      readonly claimantKey?: string;
+      readonly fromEpoch?: number;
+      readonly kept?: string;
     },
     account: MoveAccount,
     generation: number,
@@ -758,8 +833,8 @@ export class MainComputerMove {
       schemaVersion: 2,
       account: { issuer: account.issuer, subject: account.subject },
       kind: "change",
-      ...input,
       claimantKey: randomBytes(32).toString("base64url"),
+      ...input,
       hostInstanceId: createId("hostInstance"),
       archiveBytes: null,
       refusedDownloads: 0,
@@ -1021,6 +1096,7 @@ export class MainComputerMove {
           completionTokenPath: files.path(record.transferId, "completion-token"),
           promoteRunnerId: record.promoteRunnerId,
           fromEpoch: record.fromEpoch!,
+          kept: record.kept,
         }),
       );
     } catch (error) {
@@ -1142,7 +1218,9 @@ export class MainComputerMove {
       if (record.setAside === undefined)
         record = await this.#write({ ...record, setAside: record.hostInstanceId });
       const hostInstanceId = record.setAside!;
-      await this.#onHome(record, () => this.#ports.home.park(hostInstanceId));
+      await this.#onHome(record, () =>
+        this.#ports.home.park(hostInstanceId, record.kept !== undefined),
+      );
     }
     await this.#ports.files.removeAttempt(record.transferId);
     await this.#ports.home.forgetArrived();

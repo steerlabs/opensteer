@@ -1957,6 +1957,42 @@ describe("the main computer's entry screens", () => {
     await mac.close();
   });
 
+  it("offers to go on from what this computer kept, and says what comes back and what is lost", async () => {
+    const cloud = cloudRow("offline");
+    const keptFrom = "2026-12-20T15:04:00.000Z";
+    const leaseEndsAt = "2026-12-26T10:10:00.000Z";
+    const mac = await app(
+      snapshot({
+        account: ada as never,
+        deployments: [cloud],
+        mainComputer: standing({
+          startNew: {
+            deploymentId: cloud.id,
+            computerName: "k7q2",
+            computerKind: "cloud-computer",
+            lastSeenAt: "2026-12-26T09:10:00.000Z",
+            keptFrom,
+          },
+        }),
+      }),
+    );
+    await act(async () => mac.button("Still not working?").click());
+    expect(mac.text()).toContain("This computer still has your Opensteer as it was on December 20");
+    await act(async () => mac.button("Go on from there…").click());
+    expect(mac.text()).toContain("Your files are the ones on this computer now.");
+    expect(mac.text()).toContain("What happened on your Cloud Computer since then is lost.");
+    expect(mac.text()).toContain("Nothing runs until you press Resume.");
+    expect(mac.text()).not.toContain("is deleted from your account");
+    mac.bridge.startNewHere.mockResolvedValueOnce({ outcome: "lease-active", leaseEndsAt });
+    await act(async () => mac.button("Go on here").click());
+    await vi.waitFor(() => expect(mac.text()).toContain("an hour after its last answer"));
+    expect(mac.bridge.startNewHere).toHaveBeenCalledExactlyOnceWith({
+      deploymentId: cloud.id,
+      fromKept: true,
+    });
+    await mac.close();
+  });
+
   it("says a Cloud Computer and its subscription stay when a new Opensteer starts here", async () => {
     const cloud = cloudRow("offline");
     const mac = await app(

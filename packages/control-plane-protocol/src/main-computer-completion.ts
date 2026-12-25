@@ -119,6 +119,36 @@ export type AccountTransferClaimRequest = z.infer<typeof AccountTransferClaimReq
 export const TransferCompletionTokenSchema = z.string().regex(/^otc_[A-Za-z0-9_-]{43}$/u);
 
 /**
+ * A Mac this Opensteer moved away from takes it back from the copy it kept, asked from an app with
+ * a recent sign-in, once the main computer has not renewed its lease in time. A `restore` transfer
+ * like any other from here on: the Host started from that copy completes it, as a new instance.
+ * The main computer's next renewal cancels it.
+ */
+export const accountDeploymentReclaimPath = (deploymentId: string) =>
+  `/v1/account/deployments/${encodeURIComponent(deploymentId)}/reclaim`;
+export const AccountDeploymentReclaimRequestSchema = z.strictObject({
+  claimantKey: TransferClaimantKeySchema,
+  /** The Host instance the copy was, one this Opensteer moved away from. */
+  hostInstanceId: HostInstanceIdSchema,
+});
+export type AccountDeploymentReclaimRequest = z.infer<typeof AccountDeploymentReclaimRequestSchema>;
+export const AccountDeploymentReclaimResponseSchema = z.discriminatedUnion("status", [
+  z.strictObject({
+    status: z.literal("claimed"),
+    transferId: TransferIdSchema,
+    fromEpoch: z.number().int().min(1),
+    completionToken: TransferCompletionTokenSchema,
+  }),
+  z.strictObject({
+    status: z.literal("lease-active"),
+    leaseEndsAt: z.iso.datetime({ offset: true }),
+  }),
+]);
+export type AccountDeploymentReclaimResponse = z.infer<
+  typeof AccountDeploymentReclaimResponseSchema
+>;
+
+/**
  * What a claim hands the target: where the source serves the archive, what opens it, and the one
  * token that completes the transfer.
  */

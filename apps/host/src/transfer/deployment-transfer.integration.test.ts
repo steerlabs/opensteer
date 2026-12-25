@@ -21,7 +21,12 @@ import { pipeline } from "node:stream/promises";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { sql, type Kysely } from "kysely";
 import { expect, it, vi } from "vitest";
-import { createId, type DeploymentId, type EnvironmentId } from "@opensteer/core";
+import {
+  createId,
+  type DeploymentId,
+  type EnvironmentId,
+  type HostInstanceId,
+} from "@opensteer/core";
 import type { HostConfig } from "@opensteer/config";
 import {
   HostTransferCopyRequestSchema,
@@ -1815,6 +1820,74 @@ it(
       expect(await readMainComputer(fixture.database)).toBeUndefined();
       expect(await prepare()).toBe(0);
       expect((await readMainComputer(fixture.database))?.restoreId).toBeTruthy();
+    } finally {
+      await source.close();
+    }
+  },
+  wholeLoopMs,
+);
+
+it(
+  "readies the copy a Mac kept of a Home that moved away: the next instance, waiting for the Account and the owner",
+  async () => {
+    const fixture = await createStoreFixture();
+    await fixture.createRunFixture("kept-home");
+    const source = await computer("kept", fixture.databaseUrl, "/unused");
+    try {
+      const { database } = fixture;
+      const before = await database.selectFrom("deployments").selectAll().executeTakeFirstOrThrow();
+      // As the move left it: sealed, and told that another computer took over.
+      const left = {
+        sealedTransferId: "dtr_away",
+        sealedAt: new Date(),
+        supersededAt: new Date(),
+        supersededEpoch: before.epoch + 1,
+      };
+      await database
+        .insertInto("mainComputer")
+        .values({ singletonKey: "primary", change: null, ...left })
+        .onConflict((conflict) => conflict.column("singletonKey").doUpdateSet(left))
+        .execute();
+      const token = join(source.config.dataDirectory, "../completion.token");
+      const completionToken = `otc_${"k".repeat(43)}`;
+      await writeFile(token, `${completionToken}\n`, { mode: 0o600 });
+      const hostInstanceId = createId("hostInstance") as HostInstanceId;
+      const config = {
+        ...source.config,
+        deploymentIdentity: { deploymentId: before.id, hostInstanceId },
+      } as HostConfig;
+      const reclaim = (fromEpoch: number) =>
+        prepareRestoredDeployment(config, undefined, {
+          transferId: "dtr_back",
+          completionToken,
+          fromEpoch,
+        });
+      // Not a copy of a Home that moved away: the Account is still where this one was.
+      await expect(reclaim(before.epoch)).rejects.toThrow("not a copy");
+      await reclaim(before.epoch + 1);
+      await expect(
+        database.selectFrom("deployments").selectAll().executeTakeFirstOrThrow(),
+      ).resolves.toMatchObject({
+        id: before.id,
+        activeHostInstanceId: hostInstanceId,
+        epoch: before.epoch + 2,
+        canonicalOrigin: before.canonicalOrigin,
+      });
+      const main = await readMainComputer(database);
+      expect(main).toMatchObject({
+        pendingCompletionTransferId: "dtr_back",
+        pendingCompletionToken: completionToken,
+        sealedAt: null,
+        supersededEpoch: null,
+      });
+      expect(main?.restoreId).toBeTruthy();
+      await expect(
+        database
+          .selectFrom("deploymentPredecessors")
+          .select(["hostInstanceId", "epoch"])
+          .orderBy("epoch", "desc")
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({ hostInstanceId: before.activeHostInstanceId, epoch: before.epoch });
     } finally {
       await source.close();
     }

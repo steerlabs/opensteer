@@ -913,6 +913,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
    * never deleted (`PersonalHomeShelf`). Repeating it for the same attempt starts the adoption
    * over on an empty Home. The new Home is made with `input.hostInstanceId`, and with this Mac's
    * device Runner (its id, environment and identity) when that Runner becomes the main one.
+   * With `input.kept` there is no archive: it is made from a copy of that Home, kept here since it
+   * moved away, and waits for the person's Resume like any restored one.
    */
   adopt(input: PersonalAdoption): Promise<void> {
     const shelf = this.#shelf;
@@ -929,9 +931,19 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       try {
         if (this.#children.size || this.#browser) await this.#stopChildren();
         const release = await this.#release();
-        await shelf.clearForAdoption(input.deploymentId, input.hostInstanceId);
+        const { kept } = input;
+        if (kept)
+          await shelf.copyKept(
+            { deploymentId: input.deploymentId, hostInstanceId: kept },
+            input.hostInstanceId,
+          );
+        else await shelf.clearForAdoption(input.deploymentId, input.hostInstanceId);
         this.#configuredManifestLookup = undefined;
-        let manifest = await this.#createAdoptedManifest(release, input);
+        let manifest = kept
+          ? await this.#loadOrCreateManifest(release)
+          : await this.#createAdoptedManifest(release, input);
+        if (manifest.release.postgresMajor !== release.identity.postgresMajor)
+          throw new Error("The Opensteer kept on this Mac needs an older version of the app.");
         this.#setStatus({
           components: componentsWithVersions(release),
           deploymentId: manifest.deploymentId,
@@ -966,7 +978,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           await rm(keyOut, { force: true });
           try {
             const result = await this.#processes.run(
-              adoptSpec(
+              (kept ? reclaimSpec : adoptSpec)(
                 hostSpec(
                   release,
                   manifest,
@@ -997,11 +1009,13 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
                   result.stderr || `exit ${result.code ?? result.signal}`,
                 )}`,
               );
-            const key = (await readFile(keyOut, "utf8")).trim();
-            if (!key) throw new Error("The adopted archive did not provide a credential key.");
-            if (!this.#credentials.adoptCredentialKey)
-              throw new Error("This Mac can't keep the moved Host credential key.");
-            await this.#credentials.adoptCredentialKey(manifest, paths, key);
+            if (!kept) {
+              const key = (await readFile(keyOut, "utf8")).trim();
+              if (!key) throw new Error("The adopted archive did not provide a credential key.");
+              if (!this.#credentials.adoptCredentialKey)
+                throw new Error("This Mac can't keep the moved Host credential key.");
+              await this.#credentials.adoptCredentialKey(manifest, paths, key);
+            }
           } finally {
             await rm(keyOut, { force: true }).catch(() => undefined);
           }
@@ -1072,7 +1086,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
    * Stops the Home adopted as `hostInstanceId` and keeps it aside, never deleted, when the move
    * ended without it, and puts back whatever adopting set aside. Any other Home is left as it is.
    */
-  parkAdopted(hostInstanceId: string): Promise<void> {
+  parkAdopted(hostInstanceId: string, kept = false): Promise<void> {
     const shelf = this.#shelf;
     if (!shelf) return Promise.reject(new Error("Moving Opensteer isn't available."));
     const observedStartupIntentEpoch = this.#startupIntentEpoch;
@@ -1088,7 +1102,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         this.#desiredRunning = false;
         await this.#stopChildren();
       }
-      await shelf.parkAdopted(hostInstanceId);
+      await shelf.parkAdopted(hostInstanceId, { agentHomeStays: kept });
       this.#configuredManifestLookup = undefined;
       // Any other Home that runs here (one put back earlier, before a crash) runs on.
       if (adopted || this.#children.size === 0)
@@ -4380,6 +4394,8 @@ export interface PersonalAdoption {
   readonly completionTokenPath: string;
   /** The epoch the claim moves from; the adopted Home takes the next one. */
   readonly fromEpoch: number;
+  /** A Home kept here since it moved away, by its Host instance: adopted instead of an archive. */
+  readonly kept?: string | undefined;
   /** This Mac's device Runner of that Opensteer, which becomes its main one (a Change here). */
   readonly runner: {
     readonly runnerId: string;
@@ -4449,6 +4465,29 @@ function adoptSpec(
       "--credential-key-out",
       credentialKeyOut,
       ...(input.runner ? ["--promote-runner", input.runner.runnerId] : []),
+    ],
+    executable: release.entrypoints.node,
+  };
+}
+
+/** Readies the copy of a Home kept here as a restored one, which completes `input`'s transfer. */
+function reclaimSpec(
+  host: PersonalProcessSpec,
+  release: VerifiedPersonalRuntimeRelease,
+  input: PersonalAdoption,
+): PersonalProcessSpec {
+  const { secretInput: _secretInput, ...spec } = host;
+  return {
+    ...spec,
+    arguments: [
+      path.join(release.directory, "services", "deployment-transfer.mjs"),
+      "restored",
+      "--transfer-id",
+      input.transferId,
+      "--completion-token-file",
+      input.completionTokenPath,
+      "--from-epoch",
+      String(input.fromEpoch),
     ],
     executable: release.entrypoints.node,
   };

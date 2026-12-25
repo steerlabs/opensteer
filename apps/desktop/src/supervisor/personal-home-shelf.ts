@@ -1,4 +1,5 @@
-import { lstat, mkdir, readdir, readFile, rename, rm, rmdir } from "node:fs/promises";
+import { constants } from "node:fs";
+import { cp, lstat, mkdir, readdir, readFile, rename, rm, rmdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { agentHomePlace } from "@opensteer/deployment-archive";
 import {
@@ -115,8 +116,65 @@ export class PersonalHomeShelf {
     );
   }
 
+  /** The Home of `deploymentId` that moved away from here last and is still kept aside, and when. */
+  async kept(deploymentId: string): Promise<(ShelvedHome & { readonly movedAt: string }) | null> {
+    const label = `${manifestName}.moved-`;
+    let newest: (ShelvedHome & { readonly movedAt: string }) | null = null;
+    for (const name of await readdir(this.#dataDirectory).catch(() => [] as string[])) {
+      if (!name.startsWith(label)) continue;
+      const file = path.join(this.#dataDirectory, name);
+      const home = await readFile(file, "utf8")
+        .then(homeOf)
+        .catch(() => null);
+      if (home?.deploymentId !== deploymentId) continue;
+      if (!(await exists(`${this.#root(deploymentId)}.moved-${home.hostInstanceId}`))) continue;
+      // Its record was renamed as it moved away, and is never written again.
+      const movedAt = (await stat(file)).ctime.toISOString();
+      if (!newest || movedAt > newest.movedAt) newest = { ...home, movedAt };
+    }
+    return newest;
+  }
+
+  /**
+   * Makes the Home that goes on as `hostInstanceId` from a copy of `home`, which `setAsideMoved`
+   * kept and which stays as it is. Agent home never left this Mac and stays in its place. On the
+   * same disk the copy is a clone: it takes no time and no room.
+   */
+  async copyKept(home: ShelvedHome, hostInstanceId: string): Promise<void> {
+    await this.clearForAdoption(home.deploymentId, hostInstanceId, { agentHomeStays: true });
+    const root = this.#root(home.deploymentId);
+    const label = `.moved-${home.hostInstanceId}`;
+    const copying = `${root}.copying-${hostInstanceId}`;
+    await rm(copying, { force: true, recursive: true });
+    await cp(`${root}${label}`, copying, {
+      filter: async (source) => {
+        const entry = await lstat(source);
+        return !entry.isSocket() && !entry.isFIFO();
+      },
+      mode: constants.COPYFILE_FICLONE,
+      preserveTimestamps: true,
+      recursive: true,
+      verbatimSymlinks: true,
+    });
+    // The copy is another Host instance, which its first program writes down.
+    const { hostDataDirectory } = desktopDeploymentPaths(this.#dataDirectory, home.deploymentId);
+    await rm(path.join(copying, path.relative(root, hostDataDirectory), "host-instance.json"), {
+      force: true,
+    });
+    await rename(copying, root);
+    const record = JSON.parse(await readFile(`${this.manifestPath}${label}`, "utf8")) as object;
+    await replacePrivateFileAtomically(
+      this.manifestPath,
+      JSON.stringify({ ...record, hostInstanceId }),
+    );
+  }
+
   /** Clears the way for the Home made with `hostInstanceId`, for `deploymentId`. */
-  async clearForAdoption(deploymentId: string, hostInstanceId: string): Promise<void> {
+  async clearForAdoption(
+    deploymentId: string,
+    hostInstanceId: string,
+    { agentHomeStays = false } = {},
+  ): Promise<void> {
     const label = `.before-${hostInstanceId}`;
     // Known first: with its disk away nothing here is touched.
     const agentHome = await agentHomePlace(this.agentHome);
@@ -129,13 +187,14 @@ export class PersonalHomeShelf {
       await rm(this.manifestPath, { force: true });
       await syncDirectory(this.#dataDirectory);
       // Each try's Agent home is kept under its own name: an earlier try's is never in the way.
-      await emptied(agentHome, await unused(`${agentHome}.unfinished-${hostInstanceId}`));
+      if (!agentHomeStays)
+        await emptied(agentHome, await unused(`${agentHome}.unfinished-${hostInstanceId}`));
       return;
     }
     if (current) await moveAside(this.manifestPath, `${this.manifestPath}${label}`);
     const root = this.#root(deploymentId);
     await moveAside(root, `${root}${label}`);
-    await emptied(agentHome, `${agentHome}${label}`);
+    if (!agentHomeStays) await emptied(agentHome, `${agentHome}${label}`);
   }
 
   /**
@@ -149,8 +208,10 @@ export class PersonalHomeShelf {
    *    `*.unfinished-<id>`; then its record is. From here on, nothing of it is touched again.
    * 3. What adoption set aside comes back, every folder first and the record last, each only
    *    into an empty place: the record put back never names a folder that isn't its own.
+   *
+   * With `agentHomeStays` it was made from what this Mac kept (`copyKept`), around the Agent home here.
    */
-  async parkAdopted(hostInstanceId: string): Promise<void> {
+  async parkAdopted(hostInstanceId: string, { agentHomeStays = false } = {}): Promise<void> {
     const label = `.before-${hostInstanceId}`;
     const parked = `.unfinished-${hostInstanceId}`;
     const parking = `${this.manifestPath}.parking-${hostInstanceId}`;
@@ -162,7 +223,7 @@ export class PersonalHomeShelf {
       const root = this.#root(adopted.deploymentId);
       await moveAside(root, `${root}${parked}`);
       // Each try's Agent home is kept under its own name: an earlier try's is never in the way.
-      await emptied(agentHome, await unused(`${agentHome}${parked}`));
+      if (!agentHomeStays) await emptied(agentHome, await unused(`${agentHome}${parked}`));
       await putBack(parking, `${this.manifestPath}${parked}`);
     }
     const deployments = path.join(this.#dataDirectory, "deployments");

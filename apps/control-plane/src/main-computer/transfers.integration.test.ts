@@ -10,6 +10,7 @@ import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { ControlPlaneStore } from "../database/store.js";
 import { flipSettleMilliseconds, MainComputerLeaseStore } from "./lease.js";
 import {
+  endLease,
   bearer,
   completionRequest,
   insertAccount,
@@ -306,6 +307,66 @@ integration("moving an Opensteer to another computer", () => {
         completionRequest(claim, target, { signer: generateKeyPairSync("ed25519").privateKey }),
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("lets a Mac take Opensteer back from the copy it kept, only once the main computer is silent", async () => {
+    const { owner, host, transferId } = await readyChange();
+    const moved = await transfers.claimForMac(owner, transferId, {
+      claimantKey: claimant(),
+      archive: "source",
+      deviceId: device.deviceId,
+    });
+    const main = testHost(host.deploymentId);
+    const { deploymentCredential } = await transfers.complete(
+      transferId,
+      completionRequest(moved, main),
+    );
+    const renew = () => lease.renew(bearer(deploymentCredential), leaseRequest(main, 2));
+    const ask = { claimantKey: claimant(), hostInstanceId: host.hostInstanceId };
+    const reclaim = async (from = ask, account = owner) => {
+      const answer = await transfers.reclaim(account, host.deploymentId, from);
+      if (answer.status !== "claimed") throw new Error(answer.status);
+      return { ...moved, ...answer };
+    };
+
+    await expect(renew()).resolves.toMatchObject({ status: "current" });
+    await expect(reclaim()).rejects.toThrow("lease-active");
+    await endLease(database, host.deploymentId);
+    // Only what was once this Opensteer's main computer, and only its owner.
+    await expect(
+      reclaim({ ...ask, hostInstanceId: testHost().hostInstanceId }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(reclaim({ ...ask, hostInstanceId: main.hostInstanceId })).rejects.toMatchObject({
+      code: "not_found",
+    });
+    await expect(reclaim(ask, await insertAccount(database))).rejects.toMatchObject({
+      code: "not_found",
+    });
+
+    // Asked again after a lost answer: the same transfer, a new token.
+    const lost = await reclaim();
+    const early = await reclaim();
+    expect(early.transferId).toBe(lost.transferId);
+    expect(early.completionToken).not.toBe(lost.completionToken);
+    // The main computer answers after all, so nothing takes over from it.
+    await expect(renew()).resolves.toMatchObject({ status: "current", transfer: null });
+    const back = testHost(host.deploymentId);
+    await expect(
+      transfers.complete(early.transferId, completionRequest(early, back)),
+    ).rejects.toMatchObject({ reason: "main-computer-transfer-not-ready" });
+
+    await endLease(database, host.deploymentId);
+    const claimed = await reclaim();
+    expect(claimed).toMatchObject({ fromEpoch: 2 });
+    const { deploymentCredential: own, epoch } = await transfers.complete(
+      claimed.transferId,
+      completionRequest(claimed, back),
+    );
+    expect(epoch).toBe(3);
+    await expect(renew()).resolves.toEqual({ status: "superseded", epoch: 3 });
+    await expect(lease.renew(bearer(own), leaseRequest(back, 3))).resolves.toMatchObject({
+      status: "current",
+    });
   });
 
   it("revokes the former Mac's Connect tunnel at the flip, and the new Mac provisions its own", async () => {
