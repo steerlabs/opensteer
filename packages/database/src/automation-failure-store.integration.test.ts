@@ -32,6 +32,11 @@ import { OpensteerStore } from "./store.js";
 import { TriggerStore } from "./trigger-store.js";
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 const integration = databaseUrl ? describe : describe.skip;
+/**
+ * Half a day from now. These tests fire what is due in the next two minutes, so at a fixed hour the
+ * daily automations beside it would fire as well, once a day.
+ */
+const farHour = `0 ${(new Date().getUTCHours() + 12) % 24} * * *`;
 const modelSelection = ModelSelectionSchema.parse({
   modelId: "gpt-5.6-sol",
   options: {
@@ -179,7 +184,7 @@ integration.sequential("automation failure notices", () => {
         source: {
           kind: "schedule",
           schedule: {
-            expression: "0 9 * * *",
+            expression: farHour,
             kind: "cron",
             timezone: "UTC",
           },
@@ -564,7 +569,7 @@ integration.sequential("automation failure notices", () => {
       source: {
         kind: "schedule",
         schedule: {
-          expression: "0 9 * * *",
+          expression: farHour,
           kind: "cron",
           timezone: "UTC",
         },
@@ -956,7 +961,7 @@ integration.sequential("automation failure notices", () => {
       },
       source: {
         kind: "schedule",
-        schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
+        schedule: { expression: farHour, kind: "cron", timezone: "UTC" },
       },
     });
     const conn1Run = await start(
@@ -1020,7 +1025,7 @@ integration.sequential("automation failure notices", () => {
       },
       source: {
         kind: "schedule",
-        schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
+        schedule: { expression: farHour, kind: "cron", timezone: "UTC" },
       },
     });
     const conn2Run = await start(
@@ -1104,7 +1109,7 @@ integration.sequential("automation failure notices", () => {
       },
       source: {
         kind: "schedule",
-        schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
+        schedule: { expression: farHour, kind: "cron", timezone: "UTC" },
       },
     });
     const first = await start(
