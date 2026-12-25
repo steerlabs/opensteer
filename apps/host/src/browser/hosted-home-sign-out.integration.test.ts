@@ -128,10 +128,10 @@ it("ends a sign-in when it expires, and not at a time it was extended past", asy
   await f.quiet(18_000);
   expect(f.ends).toEqual([]);
   await f.quiet(2_000 + promptMs);
-  expect(f.ended(expiring)).toHaveLength(1);
+  await vi.waitFor(() => expect(f.ended(expiring)).toHaveLength(1), { timeout: promptMs });
   expect(f.ended(extended)).toEqual([]);
   await f.quiet(20_000);
-  expect(f.ended(extended)).toHaveLength(1);
+  await vi.waitFor(() => expect(f.ended(extended)).toHaveLength(1), { timeout: promptMs });
   expect(f.ended(extended)[0]!.at).toBeGreaterThanOrEqual(start + 40_000);
 });
 

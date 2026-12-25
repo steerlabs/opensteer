@@ -389,7 +389,7 @@ export class DeviceExits {
   }
   /** What `jobs` looks for, each as a query that finds a row while there is some. */
   owed() {
-    return [this.live.changing(), this.#unsettled(), this.#orphaned()];
+    return [this.live.changing(), this.#unsettled(), this.#orphaned(this.db)];
   }
   /** Devices the browser service is still to be told of. */
   #unsettled() {
@@ -399,8 +399,8 @@ export class DeviceExits {
       .select(["browser", "deviceId"]);
   }
   /** Devices of a browser that is gone. */
-  #orphaned() {
-    return this.db
+  #orphaned(db: Database) {
+    return db
       .selectFrom("cloudBrowserExitDevices as d")
       .innerJoin("cloudComputerBrowsers as b", "b.browser", "d.browser")
       .where("d.state", "in", ["enabled", "pending"])
@@ -412,15 +412,24 @@ export class DeviceExits {
     // A local change may briefly lock a device row. Pick that one up on
     // the next scan rather than delaying unrelated stops. What is over a
     // batch waits for the next scan too.
-    await this.db
-      .updateTable("cloudBrowserExitDevices")
-      .set({ state: "removing", up: false })
-      .where(
-        "registration",
-        "in",
-        this.#orphaned().limit(orphanBatch).forNoKeyUpdate("d").skipLocked(),
-      )
-      .execute();
+    await this.db.transaction().execute(async (tx) => {
+      const orphans = await this.#orphaned(tx)
+        .orderBy("d.registration")
+        .limit(orphanBatch)
+        .forNoKeyUpdate("d")
+        .skipLocked()
+        .execute();
+      if (orphans.length)
+        await tx
+          .updateTable("cloudBrowserExitDevices")
+          .set({ state: "removing", up: false })
+          .where(
+            "registration",
+            "in",
+            orphans.map(({ registration }) => registration),
+          )
+          .execute();
+    });
     const jobs = await this.#unsettled()
       .orderBy(sql`random()`)
       .limit(16)
