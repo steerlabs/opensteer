@@ -10,6 +10,7 @@ import {
   type HostIntegrationsComputerUse,
 } from "@opensteer/protocol";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -68,16 +69,29 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("a finished Run's noti
   const startRun = () =>
     dispatchCallerRun(host, caller, { key: "finished", title: "Finished Run" });
 
-  /** Ends the Run, and answers every kind announced until its browser sessions are detached. */
+  /** Ends the Run, and answers the kinds announced by the detach of its browser sessions alone. */
   async function announcedByEnd(run: CallerRun) {
-    const detaching = vi.spyOn(host.runtime.browser, "detachAgentSessionsForBinding");
-    const bump = vi.spyOn(ResourceRevisions.prototype, "bump");
+    const { browser } = host.runtime;
+    const { bump } = ResourceRevisions.prototype;
+    const detach = browser.detachAgentSessionsForBinding.bind(browser);
+    const inDetach = new AsyncLocalStorage<true>();
+    const announced: PersonalResourceKind[] = [];
+    const detaching = vi
+      .spyOn(browser, "detachAgentSessionsForBinding")
+      .mockImplementation((bindingId) => inDetach.run(true, () => detach(bindingId)));
+    vi.spyOn(ResourceRevisions.prototype, "bump").mockImplementation(function (
+      this: ResourceRevisions,
+      ...kinds
+    ) {
+      if (inDetach.getStore()) announced.push(...kinds);
+      bump.apply(this, kinds);
+    });
     await run.complete();
     await vi.waitFor(() => expect(detaching).toHaveBeenCalledExactlyOnceWith(`run:${run.runId}`), {
       timeout: 10_000,
     });
     await detaching.mock.results[0]!.value;
-    return bump.mock.calls.flat();
+    return announced;
   }
 
   /** Another device of the owner, showing nothing but the tabs. */
@@ -337,9 +351,8 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("a finished Run's noti
       },
       tab.tabId,
     );
-    expect(await markGoesAway(run, tab.tabId)).toEqual(
-      expect.arrayContaining([...browserKinds, "tab"]),
-    );
+    // A held tab's release is a notice of its own, so "tab" comes twice here.
+    expect(new Set(await markGoesAway(run, tab.tabId))).toEqual(new Set([...browserKinds, "tab"]));
   }, 60_000);
 
   it.each(["window", "phone"] as const)(
@@ -347,9 +360,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("a finished Run's noti
     async (kind) => {
       const run = await startRun();
       const tabId = await operated(kind, run);
-      const announced = await markGoesAway(run, tabId);
-      expect(announced).toContain("tab");
-      for (const browserKind of browserKinds) expect(announced).not.toContain(browserKind);
+      expect(await markGoesAway(run, tabId)).toEqual(["tab"]);
     },
     60_000,
   );
