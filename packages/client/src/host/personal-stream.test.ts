@@ -693,6 +693,73 @@ test("omits deferred-work and throughItemId wire fields when the Host lacks tran
   reader.dispose();
 });
 
+test("pages read for a chat leave gaps, which the whole transcript and a jump read again without", async () => {
+  const f = fixture();
+  f.syncShell();
+  f.syncDetail();
+  const cut = f.detail.transcript.getSnapshot();
+  const start = cut.snapshot!.nextBefore;
+  expect(start).not.toBeNull();
+  const older = (id: string, position: string) => ({
+    ...item,
+    id,
+    messageId: createId("message"),
+    position,
+    isTurnStart: true,
+  });
+  const said = older("said", "-9");
+  const own = older("own", "-4");
+  const page = (items: readonly unknown[], hasMore: boolean) => ({
+    ok: true,
+    data: {
+      kind: "page",
+      threadId,
+      nodeId: null,
+      revision: "1",
+      hasMore,
+      nextBefore: hasMore ? { ...start!, beforeId: "said", beforePosition: "-9" } : null,
+      nextAfter: null,
+      items,
+    },
+  });
+  const read = vi.fn(async (input: { readonly view?: string }) =>
+    input.view === "chat" ? page([said], true) : page([said, own], false),
+  );
+  const reader = new ScopedThreadReader(
+    f.detail,
+    { "thread.items.page": read } as unknown as import("@opensteer/protocol").HostApiClient,
+    new TranscriptBodies(),
+  );
+  const held = () => f.detail.transcript.getSnapshot().ids;
+  await reader.loadEarlier({ chat: true });
+  expect(read.mock.lastCall![0]).toMatchObject({ view: "chat", before: start });
+  expect(held()).toContain("said");
+
+  // The whole transcript goes back to where the gaps begin, and reads on from there.
+  reader.showWhole();
+  expect(held()).toEqual(cut.ids);
+  expect(f.detail.transcript.getSnapshot().snapshot!.nextBefore).toEqual(start);
+  reader.showWhole();
+  expect(held()).toEqual(cut.ids);
+
+  // So does a page still on its way: it brings no gaps back when it lands.
+  let land = (_page: ReturnType<typeof page>): void => undefined;
+  read.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)));
+  const late = reader.loadEarlier({ chat: true });
+  reader.showWhole();
+  land(page([said], true));
+  await expect(late).resolves.toBe(false);
+  expect(held()).toEqual(cut.ids);
+
+  // A jump finds what the chat passed over.
+  await reader.loadEarlier({ chat: true });
+  await expect(reader.loadEarlier({ throughItemId: own.messageId })).resolves.toBe(true);
+  expect(read.mock.lastCall![0]).toMatchObject({ before: start });
+  expect(read.mock.lastCall![0].view).toBeUndefined();
+  expect(held()).toEqual(expect.arrayContaining(["said", "own"]));
+  reader.dispose();
+});
+
 test("a page read across a new history epoch cuts the scope again and reads on from the new cut", async () => {
   const f = fixture();
   f.syncShell();
@@ -2863,8 +2930,13 @@ test("a whole Run arrives as values: no resubscribe after attach and no connecti
       lease: null,
     };
     const strip = <T extends object>(value: T) => JSON.parse(JSON.stringify(value)) as T;
-    // The Run starts.
-    let next = row("running");
+    /** Whether the person waits for the Run under way, in the list and in the open task. */
+    const personWaiting = () => [
+      client.getSnapshot().activeTasks[0]?.thread.personWaiting,
+      client.getSnapshot().threads.find(({ id }) => id === threadId)?.personWaiting,
+    ];
+    // The Run starts, on its own.
+    let next = row("running", { personWaiting: false });
     host.commit([upsert("task", threadId, next)], {
       threadId,
       changes: [
@@ -2902,8 +2974,15 @@ test("a whole Run arrives as values: no resubscribe after attach and no connecti
         upsert("item", "tool-1", strip(tool("done"))),
       ],
     });
-    // The Run takes the queued message and finishes.
-    next = row("idle", { latestRunCompletedAt: time });
+    // The Run takes the queued message, and finishes.
+    expect(personWaiting()).toEqual([false, false]);
+    next = row("running", { personWaiting: true });
+    host.commit([upsert("task", threadId, next)], {
+      threadId,
+      changes: [upsert("thread", threadId, detailThread(next))],
+    });
+    expect(personWaiting()).toEqual([true, true]);
+    next = row("idle", { latestRunCompletedAt: time, personWaiting: false });
     host.commit([upsert("task", threadId, next)], {
       threadId,
       changes: [

@@ -97,7 +97,6 @@ import { connectionCredentialPrefix } from "./connections/connection-authenticat
 import {
   AgentCallerResolver,
   callerLineage,
-  callerReader,
   type AgentCaller,
   type RunCaller,
 } from "./agent-caller.js";
@@ -1810,9 +1809,9 @@ export class OpensteerMcpService {
       write && lineage && selected === undefined ? lineage.agentConnectionId : undefined;
     return Promise.all(
       [...new Set(ids)].map(async (id) => {
-        // A task its caller may not read (a memory pass's lineage, one without personal context)
-        // is refused here as a task that does not exist is, in the same words.
-        const thread = await this.options.store.readTask(callerReader(caller), id, caller.userId, {
+        // A task its caller may not read is refused here as a task that does not exist is, in the
+        // same words.
+        const thread = await this.options.store.readTask(id, caller.userId, {
           ...(selected === undefined ? {} : { lineageConnectionId: selected }),
           ...(writableBy === undefined ? {} : { writableBy }),
         });

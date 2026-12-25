@@ -15,6 +15,7 @@ import {
   type PendingStartCommand,
   type SentExecution,
   type StoredMessage,
+  startsManager,
 } from "@opensteer/client/host";
 import type { ClientScope } from "@opensteer/client/connections";
 import {
@@ -29,6 +30,7 @@ import {
   composerDraftKey,
   composerDrafts,
   homeDraftId,
+  managerDraftId,
   type createComposerDraftStore,
 } from "../components/composer-drafts.js";
 
@@ -116,7 +118,9 @@ export function restoreComposerDraft(
   const quotedMessageId = start ? undefined : command.quotedMessageId;
   const key = composerDraftKey(
     { deploymentId: scope.deploymentId, userId: scope.viewerId },
-    start ? { kind: "task", draftId: homeDraftId } : { kind: "thread", threadId: command.threadId },
+    start
+      ? { kind: "task", draftId: command.chat ? managerDraftId : homeDraftId }
+      : { kind: "thread", threadId: command.threadId },
   );
   const held = drafts.read(key);
   if (held?.recoveredSendKeys?.includes(entry.localId)) return "restored";
@@ -199,20 +203,23 @@ export interface TaskStartChoice {
   readonly accessMode: ThreadAccessMode;
   readonly folder?: string | null | undefined;
   readonly groupId?: string | null | undefined;
+  /** It is a personal manager, which is a chat in a folder of its own. */
+  readonly manager?: boolean;
 }
 
 /** A new task and its first message as the one command the Home takes them in. */
 export function startTaskCommand(
   submission: PendingSubmission,
-  { accessMode, folder, groupId, selection }: TaskStartChoice,
+  { accessMode, folder, groupId, manager, selection }: TaskStartChoice,
 ): PendingStartCommand {
   const { environmentId, harnessInstanceId, modelSelection } = selection;
+  const content = submissionContent(submission);
   return {
-    content: submissionContent(submission),
     environmentId,
     execution: { accessMode, harnessInstanceId, modelSelection },
-    ...(folder ? { folder } : {}),
-    ...(groupId ? { groupId } : {}),
+    ...(manager
+      ? startsManager(content)
+      : { content, ...(folder ? { folder } : {}), ...(groupId ? { groupId } : {}) }),
     idempotencyKey: submission.idempotencyKey,
     type: "thread.start",
   };

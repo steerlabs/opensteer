@@ -1,4 +1,3 @@
-import { personTaskReader } from "./task-reader.js";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
 import { commitPersonalMutation, installPersonalMutationHooks } from "./personal-mutation.js";
 
@@ -193,9 +192,7 @@ integration.sequential("automation failure notices", () => {
       return occurrence;
     }
     async function listed(fixture: Fixture) {
-      return (
-        await triggers.listForOwner({ reader: personTaskReader, ownerId: fixture.userId })
-      ).map(({ id }) => id);
+      return (await triggers.listForOwner({ ownerId: fixture.userId })).map(({ id }) => id);
     }
     function fireManual(fixture: Fixture, triggerId: TriggerId) {
       return triggers.enqueueManual({
@@ -205,7 +202,7 @@ integration.sequential("automation failure notices", () => {
       });
     }
     async function detail(triggerId: TriggerId, userId: UserId) {
-      const value = await triggers.getForOwner(triggerId, userId, 25, personTaskReader);
+      const value = await triggers.getForOwner(triggerId, userId, 25);
       if (!value) throw new Error("Expected Trigger detail");
       return value;
     }
@@ -462,7 +459,6 @@ integration.sequential("automation failure notices", () => {
     const created = await createOneShotTrigger(fixture, "one-shot-retried");
     await complete(fixture, await fireOneShot(created.trigger.id), "failed", "retried-first");
     const [failed] = await triggers.listForOwner({
-      reader: personTaskReader,
       ownerId: fixture.userId,
     });
     expect(failed).toMatchObject({
@@ -529,7 +525,6 @@ integration.sequential("automation failure notices", () => {
       "summary",
     );
     const summaries = await triggers.listForOwner({
-      reader: personTaskReader,
       ownerId: fixture.userId,
     });
     const byId = Object.fromEntries(summaries.map((summary) => [summary.id, summary]));
@@ -1214,7 +1209,6 @@ integration.sequential("automation failure notices", () => {
     });
     const summaries = await triggers.listForOwner({
       ownerId: fixture.userId,
-      reader: personTaskReader,
     });
     const racingSummary = summaries.find((item) => item.id === racingTrigger.trigger.id)!;
     expect(racingSummary.latestOccurrence?.status).toBe("running");
@@ -1304,7 +1298,6 @@ integration.sequential("automation failure notices", () => {
     expect(afterFail.occurrences[0]?.status).toBe("failed");
     const listAfterFail = await triggers.listForOwner({
       ownerId: fixture.userId,
-      reader: personTaskReader,
     });
     expect(
       listAfterFail.find((item) => item.id === created.trigger.id)?.latestOccurrence?.status,
@@ -1329,7 +1322,6 @@ integration.sequential("automation failure notices", () => {
     expect(afterCancel.occurrences.find((o) => o.id === second.id)?.sent).toBe(false);
     const listAfterCancel = await triggers.listForOwner({
       ownerId: fixture.userId,
-      reader: personTaskReader,
     });
     expect(
       listAfterCancel.find((item) => item.id === created.trigger.id)?.latestOccurrence?.status,

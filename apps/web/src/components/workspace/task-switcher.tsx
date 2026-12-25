@@ -14,7 +14,7 @@ import { useHostSelector } from "@opensteer/client/react";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
 import { useSidebarPutAway } from "../sidebar-chrome.js";
-import { TaskMark, TaskState, WorkingRing, taskStateWords } from "./task-mark.js";
+import { ContactAvatar, TaskMark, TaskState, WorkingRing, taskStateWords } from "./task-mark.js";
 import { useWorkspace } from "./workspace-context.js";
 
 /**
@@ -124,6 +124,7 @@ function TaskSwitcher({
     <div aria-label="Switch task" className="task-switcher" role="group">
       <div className="task-switcher__list">
         {/* In the list's own order: a task asking the person shows its dot, not a new place. */}
+        {section("Chats", list.chats)}
         {section("Pinned", listItemRows(list.pinned))}
         {section("Tasks", listItemRows(list.items))}
       </div>
@@ -161,7 +162,8 @@ function TaskSwitcherRow({
     [row.threadId],
   );
   const mark = useHostSelector(hostClient, selectMark);
-  const state = row.usageLimit ? "waiting" : row.tone;
+  const { tone } = row;
+  const state = row.usageLimit ? "waiting" : tone;
   return (
     <button
       aria-current={current ? "true" : undefined}
@@ -172,24 +174,30 @@ function TaskSwitcherRow({
       type="button"
     >
       <span aria-hidden className="task-switcher__mark">
-        <TaskMark mark={mark} size={16} />
-        {row.tone === "working" ? <WorkingRing mark={mark} /> : null}
+        {row.chat ? (
+          <ContactAvatar mark={mark} name={row.title} size={16} />
+        ) : (
+          <TaskMark mark={mark} size={16} />
+        )}
+        {tone === "working" ? <WorkingRing mark={mark} /> : null}
       </span>
       <span className="picker__label">{row.title}</span>
-      {row.tone === "working" ? null : <TaskState state={state} unread={row.unread} />}
+      {tone === "working" ? null : <TaskState state={state} unread={row.unread} />}
     </button>
   );
 }
 
 /** The person's own task list, worked out again only when what it is drawn from changed. */
-function personTasks(): (snapshot: HostSnapshot) => Pick<TaskList, "pinned" | "items"> {
+export function personTasks(): (
+  snapshot: HostSnapshot,
+) => Pick<TaskList, "chats" | "pinned" | "items"> {
   let source: HostSnapshot | null = null;
-  let list: Pick<TaskList, "pinned" | "items"> = { pinned: [], items: [] };
+  let list: Pick<TaskList, "chats" | "pinned" | "items"> = { chats: [], pinned: [], items: [] };
   return (snapshot) => {
     if (source === null || !sameTaskListSource(source, snapshot)) {
       source = snapshot;
-      const { pinned, items } = taskList(snapshot);
-      list = { pinned, items };
+      const { chats, pinned, items } = taskList(snapshot);
+      list = { chats, pinned, items };
     }
     return list;
   };

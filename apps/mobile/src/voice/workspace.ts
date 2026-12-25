@@ -11,7 +11,7 @@ import {
   newTaskDraftKey,
   type ThreadDraftStore,
 } from "../client/thread-drafts.js";
-import { homeDraftId } from "../home/home-draft.js";
+import { newTaskDraftId } from "../home/home-draft.js";
 import { openReferenceDestination } from "../markdown/open-reference.js";
 import { enterSide, navigationRef } from "../navigation-ref.js";
 import { presentedFrom } from "../navigation-presentations.js";
@@ -161,7 +161,7 @@ export function workspaceView(input: MobileWorkspace | null): ScreenView {
     drawer || modal >= 0
       ? null
       : screen === "home"
-        ? newTaskDraftKey(homeDraftId)
+        ? newTaskDraftKey(newTaskDraftId(params(root).manager === true))
         : screen === "task" || beside
           ? threadId
           : null;

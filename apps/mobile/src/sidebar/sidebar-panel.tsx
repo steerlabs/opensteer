@@ -12,11 +12,13 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { arrival, lift, stretch } from "./sidebar-motion.js";
+import { StayInView, StayingContext, useStayInView } from "./stay-in-view.js";
 import { move } from "../ui/motion.js";
 import { sidebarLines, usePhoneInterface, useSurfaceTree } from "../layout/phone-interface.js";
 import { useDoneRead, useUnsentReplies } from "../threads/task-list-reads.js";
 import { TreeActionsHost, type PhoneTreeScope } from "./phone-actions.js";
 import {
+  excludedTasks,
   PhoneTreeView,
   SidebarBlocksContext,
   standardSidebar,
@@ -28,6 +30,10 @@ import { PlaceholderRows } from "../ui/placeholder.js";
 import {
   doneTaskList,
   listedRowThreadId,
+  managerOfferWords,
+  managerWords,
+  offersManager,
+  taskMark,
   quietlyMoved,
   quietSeenScope,
   taskList,
@@ -40,7 +46,12 @@ import {
   type TaskList,
   type TaskRow,
 } from "@opensteer/client/host";
-import { useAgentSignIns, useConnectedAgentsNow, useHostSelector } from "@opensteer/client/react";
+import {
+  useAgentSignIns,
+  useConnectedAgentsNow,
+  useHostSelector,
+  useManagerOffer,
+} from "@opensteer/client/react";
 import {
   memo,
   useCallback,
@@ -68,6 +79,7 @@ import {
   type TextInstance,
   type ViewInstance,
   type ViewStyle,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { ActingDot } from "../browser/acting-dot.js";
@@ -95,7 +107,9 @@ import {
   touchTarget,
 } from "../theme.js";
 import { useHostUserId, useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
+import { placeHeight, placeStyles } from "../ui/place-row.js";
 import {
+  ContactLine,
   plainTaskTextInset,
   setTaskDone,
   TaskRowView,
@@ -117,6 +131,8 @@ import { physicalPadding, physicalSide } from "../ui/physical-edges.js";
 import { useRetainedScroll, type ScrollMemory } from "../ui/retained-scroll.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 import { Symbol, type SymbolName } from "../ui/symbol.js";
+
+const noChats: readonly TaskRow[] = [];
 
 const clientKeys = new WeakMap<HostClient, number>();
 let clients = 0;
@@ -161,6 +177,8 @@ export interface SidebarActions {
     title: string,
   ) => void;
   readonly onSearch: () => void;
+  /** Home's composer, setting up a personal manager. */
+  readonly onSetUpManager: (deploymentId: string) => void;
   /** Settings: the Home's own, or the phone's while it cannot name a Home yet. */
   readonly onSettings: () => void;
   /** Every tab this person may see. */
@@ -179,6 +197,8 @@ interface SidebarModel {
   readonly groupsAvailable: boolean;
   /** The Home takes a whole group into Pinned. */
   readonly groupsPinnable: boolean;
+  /** There is a manager to offer, where this phone suggests one: see `offersManager`. */
+  readonly offersManager: boolean;
   readonly quietScope: string | null;
   readonly selectedRowId: string | null;
 }
@@ -223,6 +243,7 @@ function useSidebarModel(
       current.openThreadId === openThreadId &&
       sameMobileTaskList(current.snapshot, snapshot) &&
       current.snapshot.user === snapshot.user &&
+      current.snapshot.chatTasksAvailable === snapshot.chatTasksAvailable &&
       tasksArrangeable(current.snapshot) === tasksArrangeable(snapshot)
     ) {
       return current.model;
@@ -239,6 +260,7 @@ function useSidebarModel(
       done: doneTaskList(snapshot),
       list,
       loaded: snapshot.tasks !== null,
+      offersManager: offersManager(snapshot, list),
       quietScope: quietSeenScope(snapshot),
       selectedRowId,
     };
@@ -353,8 +375,8 @@ const compactWidth = 340;
 /** The glass capsule at the foot. */
 const capsuleHeight = 48;
 
-/** A place to go's row: a large label with room to breathe, or a step down where it is narrow. */
-const placeHeight = { compact: 48, regular: 56 } as const;
+/** How many chats stay in view, where a third of the window has room for them. */
+const stayingChats = 3;
 
 /** How far the floating controls stand from the side they float at. */
 const controlGutter = space[16];
@@ -431,6 +453,11 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   const hostClient = useMobileSelector(selectHost);
   const live = useShowsLive(hostClient?.connection ?? null);
   const model = useSidebarModel(hostClient, selectedThreadId, props.shelves);
+  const managerOffer = useManagerOffer(
+    hostClient,
+    model?.offersManager === true,
+    model?.list.chats ?? null,
+  );
   const rail = props.rail === true && !docked;
   const rtl = I18nManager.isRTL;
   const duoBarInset = useDuoBottomBarInset();
@@ -444,6 +471,10 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   const listRight = sideRight + (rail && barOnRight ? 0 : listGutter);
   const rowWidth = Math.max(0, props.width - listLeft - listRight);
   const compact = props.width < compactWidth;
+  // Close stands level with the head's row, New task.
+  const headHeight = compact ? placeHeight.compact : placeHeight.regular;
+  const { height: windowHeight } = useWindowDimensions();
+  const stayRoom = Math.max(1, Math.min(stayingChats, Math.floor(windowHeight / 3 / headHeight)));
   const still = useSharedValue(1);
   const progress = props.progress ?? still;
   // Stagger the first four open-task rows (orders 4..7); rows from index 4 share one arrival
@@ -481,16 +512,32 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   const scrolling = useListScrolling();
   // The list fades under the drawer's head only once something has gone up there.
   const [scrolled, setScrolled] = useState(false);
-  const { onScrollEndDrag: rememberDrag, onMomentumScrollEnd: rememberFling } = retained;
+  const {
+    onContentSizeChange: restore,
+    onScrollEndDrag: rememberDrag,
+    onMomentumScrollEnd: rememberFling,
+  } = retained;
   // Where the list is scrolled to, for bringing a new group into view.
   const offset = useRef(0);
+  const top = sidebarTop(band, clearance.top);
+  const ground = useRef<ViewInstance>(null);
+  const staying = useStayInView(ground, offset, top);
+  const { away, settle } = staying;
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       scrolling.onScroll();
       offset.current = event.nativeEvent.contentOffset.y;
       setScrolled(event.nativeEvent.contentOffset.y > 2);
+      settle();
     },
-    [scrolling],
+    [scrolling, settle],
+  );
+  const onContentSizeChange = useCallback(
+    (width: number, height: number) => {
+      restore(width, height);
+      settle();
+    },
+    [restore, settle],
   );
   const onScrollEndDrag = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -593,7 +640,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   // The Thread in front has its draft in front of the reader already.
   const active = visible || docked;
   const list = model?.list ?? null;
-  const shown = useMemo(() => (list === null ? [] : list.open), [list]);
+  const shown = useMemo(() => (list === null ? [] : [...list.chats, ...list.open]), [list]);
   const arrange = useCallback(() => {
     if (deploymentId !== null) actions.onArrangeTasks(deploymentId);
   }, [actions, deploymentId]);
@@ -639,13 +686,20 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     model === null || seen === null || model.quietScope === null
       ? 0
       : quietlyMoved(model.done, seen[model.quietScope] ?? null, Date.now()).length;
-  const top = sidebarTop(band, clearance.top);
   // Beside the vertical bar the capsule stands where the tab dock stood, level with its foot.
   const bottom = rail
     ? Math.max(deriveComposerBottomInset(insets.bottom, duoBarInset), clearance.bottom)
     : sidebarBottom(insets.bottom, clearance.bottom, Platform.OS === "ios");
   const footRoom = rail ? space[16] : capsuleHeight + space[24];
-  edges.current = { top, bottom: bottom + footRoom };
+  const listTop = top + (away ?? 0);
+  edges.current = { top: listTop, bottom: bottom + footRoom };
+  // The chats at the list's head, once it has scrolled past them: those a tree of its own leaves here.
+  const standing = useMemo(() => {
+    if (away === null || list === null) return noChats;
+    const elsewhere = new Set(tree === null ? [] : excludedTasks(tree));
+    return list.chats.filter((row) => !elsewhere.has(row.threadId)).slice(0, stayRoom);
+  }, [away, list, stayRoom, tree]);
+  const standingIds = useMemo(() => standing.map((row) => row.threadId), [standing]);
   const taskRows = useWorkspaceSidebar({
     hostClient: visible ? hostClient : null,
     docked,
@@ -653,7 +707,8 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     scope,
     openTask,
     scroll: retained.ref,
-    top,
+    standing: standingIds,
+    top: listTop,
     bottom: bottom + footRoom,
   });
   // In iPhone Duo's top band the head stands beside the status cluster, so it takes the band's
@@ -673,9 +728,13 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       : 0;
   const headEndExtra = Math.max(0, (rtl ? headLeft : headRight) - (rtl ? sideLeft : sideRight));
   const closeClearance = headEndExtra + controlGutter - listGutter + touchTarget + space[8];
+  // Clear of Close and any top-band status cluster standing level with the head's row.
+  const headRoom = {
+    paddingEnd: docked || rail ? 0 : closeClearance,
+    paddingStart: headStartExtra,
+  };
+  const headWidth = Math.max(0, rowWidth - headRoom.paddingEnd - headRoom.paddingStart);
   const fadeTint = docked ? color.background : drawerFadeTint;
-  // Close stands level with the head's row, New task.
-  const headHeight = compact ? placeHeight.compact : placeHeight.regular;
 
   const close = docked ? null : (
     <GlassSurface interactive shape="capsule" style={styles.disc}>
@@ -741,7 +800,8 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     (
       task: TaskRow,
       shelf: TaskShelf,
-      nested: boolean,
+      /** Undefined where the row measures its own. */
+      width: number | undefined,
       menu?: readonly TaskMenuItem[],
       branch?: TaskBranch,
     ): ReactNode => {
@@ -750,6 +810,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       return (
         <TaskRowView
           ask={task.tone === "asking" ? task.line : null}
+          compact={compact}
           drafted={task.threadId !== selectedRowId && replies.has(task.threadId)}
           hostClient={hostClient}
           live={rowLive}
@@ -761,14 +822,14 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           plain
           row={task}
           branch={branch}
-          rowWidth={nested ? undefined : rowWidth}
+          rowWidth={width}
           selected={task.threadId === selectedRowId}
           shelf={shelf}
           time={shelf === "done" ? doneTime(task, now) : taskTime(task, now)}
         />
       );
     },
-    [hostClient, moveTask, openTask, origins, replies, rowLive, rowWidth, selectedRowId, warmTask],
+    [compact, hostClient, moveTask, openTask, origins, replies, rowLive, selectedRowId, warmTask],
   );
   const waitingModel = model !== null && !model.loaded;
   const doneRows = model?.done?.rows;
@@ -830,6 +891,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
               omitted ? (row) => !omitted.has(row.threadId) : undefined,
             )
           : { pinned: [], rest: [] };
+        const width = nested ? undefined : rowWidth;
         const heading = (title: string) => (
           <Arrive order={3} progress={progress}>
             <View style={styles.headRow}>
@@ -857,9 +919,12 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             layout={move}
             style={rowArrives[Math.min(at, rowArrives.length - 1)]}
           >
-            {taskRow(task, "open", nested, menuFor(task), branch)}
+            {taskRow(task, "open", width, menuFor(task), branch)}
           </Animated.View>
         );
+        const chats = (loaded?.list.chats ?? [])
+          .filter((row) => !omitted?.has(row.threadId))
+          .map((row, index) => listedRow(row, index));
         // A group is drawn alike in Pinned and below it.
         const listed = (entry: TaskEntry, at: number) =>
           entry.kind === "task" ? (
@@ -878,7 +943,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                 {...entry.header}
                 plain
                 pinnable={groupsPinnable}
-                rowWidth={nested ? undefined : rowWidth}
+                rowWidth={width}
                 onArrange={arranges ? arrange : undefined}
                 live={rowLive}
                 toggle={toggle}
@@ -901,6 +966,19 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             ) : null}
             {loaded === null ? null : (
               <>
+                {/* A chat goes on for good, so it stands on its own above the work. */}
+                <StayInView>{chats.slice(0, stayRoom)}</StayInView>
+                {chats.slice(stayRoom)}
+                {managerOffer ? (
+                  <Arrive order={3} progress={progress}>
+                    <ManagerOffer
+                      compact={compact}
+                      offer={managerOffer}
+                      // What this phone still holds of it is there too, to see and take back.
+                      onPress={() => actions.onSetUpManager(loaded.deploymentId)}
+                    />
+                  </Arrive>
+                ) : null}
                 {pinned.length === 0 ? null : (
                   <>
                     {heading("Pinned")}
@@ -986,8 +1064,8 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             {taskRow(
               title === undefined ? task : { ...task, title },
               open === undefined ? "done" : "open",
-              nested,
-              moveGroup && open && !task.done
+              nested ? undefined : rowWidth,
+              moveGroup && open && !task.done && !task.chat
                 ? [...(menu ?? []), taskGroupItem(task, moveGroup)]
                 : menu,
             )}
@@ -1007,6 +1085,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       loadEarlier,
       loaded,
       loadingEarlier,
+      managerOffer,
       menuFor,
       collapsed,
       arrange,
@@ -1020,6 +1099,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       props.viewedThreadId,
       rowLive,
       rowWidth,
+      stayRoom,
       moveGroup,
       movedCount,
       progress,
@@ -1040,7 +1120,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     >
       <ScrollView
         contentContainerStyle={styles.content}
-        onContentSizeChange={retained.onContentSizeChange}
+        onContentSizeChange={onContentSizeChange}
         onLayout={retained.onLayout}
         onMomentumScrollEnd={onMomentumScrollEnd}
         onScroll={onScroll}
@@ -1071,6 +1151,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           accessible={false}
           disabled={docked}
           onPress={actions.close}
+          ref={ground}
           style={[
             styles.ground,
             physicalPadding(listLeft, listRight, rtl),
@@ -1086,15 +1167,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             Opensteer
           </Text>
           {deploymentId === null ? null : (
-            <Arrive
-              order={0}
-              progress={progress}
-              // Clear of Close and any top-band status cluster standing level with it.
-              style={[
-                headStartExtra > 0 && { paddingStart: headStartExtra },
-                !docked && !rail && { paddingEnd: closeClearance },
-              ]}
-            >
+            <Arrive order={0} progress={progress} style={headRoom}>
               <DestinationRow
                 accessibilityHint="Opens a new task"
                 compact={compact}
@@ -1106,19 +1179,21 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             </Arrive>
           )}
           <SidebarBlocksContext value={blocks}>
-            <WorkspaceRows value={taskRows}>
-              {tree === null || scope === null ? (
-                <PhoneTreeView nodes={standardSidebar} />
-              ) : (
-                // Another Home or plugin draws a tree of its own, from nothing of this one's.
-                <TreeActionsHost
-                  key={`${clientKey(scope.hostClient)}:${scope.pluginId}`}
-                  scope={scope}
-                >
-                  <PhoneTreeView nodes={tree} />
-                </TreeActionsHost>
-              )}
-            </WorkspaceRows>
+            <StayingContext value={staying}>
+              <WorkspaceRows value={taskRows}>
+                {tree === null || scope === null ? (
+                  <PhoneTreeView nodes={standardSidebar} />
+                ) : (
+                  // Another Home or plugin draws a tree of its own, from nothing of this one's.
+                  <TreeActionsHost
+                    key={`${clientKey(scope.hostClient)}:${scope.pluginId}`}
+                    scope={scope}
+                  >
+                    <PhoneTreeView nodes={tree} />
+                  </TreeActionsHost>
+                )}
+              </WorkspaceRows>
+            </StayingContext>
           </SidebarBlocksContext>
           {hostClient ? (
             <VoiceRows
@@ -1136,7 +1211,31 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         </Pressable>
       </ScrollView>
       {sheet}
-      {scrolled ? <EdgeFade edge="top" height={top} tint={fadeTint} /> : null}
+      {loaded !== null && standing.length > 0 ? (
+        <Arrive order={0} progress={progress} style={styles.standing}>
+          {/* Opaque, since the tasks go under it. A tap beside a row closes, as on the list's ground. */}
+          <Pressable
+            accessible={false}
+            disabled={docked}
+            onPress={actions.close}
+            style={[
+              physicalPadding(listLeft, listRight, rtl),
+              { backgroundColor: color.background, paddingTop: top },
+            ]}
+          >
+            {standing.map((row, index) => (
+              <View key={row.threadId} style={index === 0 && headRoom}>
+                {taskRow(row, "open", index === 0 ? headWidth : rowWidth)}
+              </View>
+            ))}
+          </Pressable>
+          <View pointerEvents="none" style={styles.standingEdge}>
+            <EdgeFade edge="top" height={space[16]} />
+          </View>
+        </Arrive>
+      ) : scrolled ? (
+        <EdgeFade edge="top" height={top} tint={fadeTint} />
+      ) : null}
       <EdgeFade edge="bottom" height={bottom + footRoom + space[8]} tint={fadeTint} />
 
       {rail ? (
@@ -1508,23 +1607,55 @@ function DestinationRow(props: {
       accessibilityState={{ selected: props.current }}
       onPress={props.onPress}
       style={({ pressed }) => [
-        styles.place,
+        placeStyles.row,
         { minHeight: props.compact ? placeHeight.compact : placeHeight.regular },
         pressed && styles.pressed,
       ]}
     >
-      <View style={styles.placeMark}>
+      <View style={placeStyles.mark}>
         <Symbol name={props.icon} size={props.compact ? 22 : 24} tint={ink} />
       </View>
       <AppText
         maxFontSizeMultiplier={heroFontScaleLimit}
         numberOfLines={2}
         role="place"
-        style={[styles.placeLabel, props.compact && styles.placeLabelCompact, { color: ink }]}
+        style={[placeStyles.label, props.compact && placeStyles.labelCompact, { color: ink }]}
       >
         {props.label}
       </AppText>
-      {props.trailing ? <View style={styles.placeTrail}>{props.trailing}</View> : null}
+      {props.trailing ? <View style={placeStyles.trail}>{props.trailing}</View> : null}
+    </Pressable>
+  );
+}
+
+/** The person texts nobody yet: where to say hi to a manager of their own, and to the one being sent. */
+function ManagerOffer(props: {
+  readonly compact: boolean;
+  readonly offer: NonNullable<ReturnType<typeof useManagerOffer>>;
+  readonly onPress: () => void;
+}): ReactNode {
+  return (
+    <Pressable
+      accessibilityHint="Opens this chat"
+      accessibilityLabel={`${managerWords.name}, ${managerOfferWords[props.offer]}`}
+      accessibilityRole="button"
+      onPress={props.onPress}
+      style={({ pressed }) => [
+        placeStyles.row,
+        { minHeight: props.compact ? placeHeight.compact : placeHeight.regular },
+        pressed && styles.pressed,
+      ]}
+    >
+      <ContactLine
+        compact={props.compact}
+        mark={taskMark({ icon: null })}
+        name={managerWords.name}
+        place
+      >
+        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="secondary" tone="muted">
+          {managerOfferWords[props.offer]}
+        </AppText>
+      </ContactLine>
     </Pressable>
   );
 }
@@ -1645,20 +1776,6 @@ const styles = StyleSheet.create({
     padding: 2,
     position: "absolute",
   },
-  place: {
-    alignItems: "center",
-    borderRadius: radius.md,
-    cursor: "pointer",
-    flexDirection: "row",
-    gap: space[14],
-    paddingEnd: space[12],
-    paddingStart: plainTaskTextInset,
-    paddingVertical: space[6],
-  },
-  placeLabel: { flexShrink: 1, minWidth: 0 },
-  placeLabelCompact: { fontSize: 20, lineHeight: 25 },
-  placeMark: { alignItems: "flex-start", width: 28 },
-  placeTrail: { alignItems: "center", flexDirection: "row", gap: space[8] },
   places: { minWidth: 0 },
   pressed: { ...material.quiet },
   railFoot: { alignItems: "center", position: "absolute" },
@@ -1684,4 +1801,6 @@ const styles = StyleSheet.create({
   retry: { justifyContent: "center", minHeight: touchTarget },
   scheduled: { marginTop: 0, paddingStart: plainTaskTextInset },
   scroll: { flex: 1 },
+  standing: { end: 0, position: "absolute", start: 0, top: 0 },
+  standingEdge: { height: space[16] },
 });

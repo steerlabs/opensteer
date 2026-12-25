@@ -247,12 +247,13 @@ a.rule-row:hover,
     --surface-raised: #ada8a3;
     --surface-elevated: #98938e;
   }
-  /* Settings and setup share a palette, including their child dialogs and popovers. The workspace
-     underneath a Settings window keeps its own ground. */
+  /* Settings and setup share a palette, including their child dialogs and popovers, and what the
+     app itself asks over them. The workspace underneath a Settings window keeps its own ground. */
   .dialog--large:has(.settings-layout),
   .settings--alone,
   .setup-frame,
   body:has(.setup-frame, .settings--alone) .dialog,
+  body:has(.dialog--large .settings-layout) > .dialog-layer > .dialog:not(.dialog--large),
   body:has(.dialog--large .settings-layout, .settings--alone, .setup-frame) > .popover {
     color-scheme: light;
     --bg: #f8f7f5;
@@ -285,6 +286,7 @@ a.rule-row:hover,
     --fill-sheet: var(--bg);
     --ember: #8a442d;
     --ember-bright: #75331d;
+    --ember-dim: color-mix(in srgb, var(--ember) 65%, var(--muted));
     --ember-wash: color-mix(in srgb, var(--ember) 10%, transparent);
     --fill-accent: var(--ember);
     --fill-accent-hover: var(--ember-bright);

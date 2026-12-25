@@ -43,6 +43,7 @@ export function sameStableHostSnapshot(previous: HostSnapshot, next: HostSnapsho
       previous.threadRenameAvailable === next.threadRenameAvailable &&
       previous.workFollowsMainComputerAvailable === next.workFollowsMainComputerAvailable &&
       previous.taskMarksAvailable === next.taskMarksAvailable &&
+      previous.chatTasksAvailable === next.chatTasksAvailable &&
       previous.messageExecutionAvailable === next.messageExecutionAvailable &&
       previous.harnessUpdateAvailable === next.harnessUpdateAvailable &&
       sameThreadsIgnoringActivityTime(previous.threads, next.threads))

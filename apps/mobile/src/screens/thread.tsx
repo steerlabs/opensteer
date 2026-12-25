@@ -1,7 +1,7 @@
 import type { HostClient } from "@opensteer/client/host";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useHeaderHeight } from "@react-navigation/elements";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { ThreadPane, type ThreadHeaderState } from "../thread/thread-pane.js";
 import { Screen } from "../ui/screen.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
@@ -41,7 +41,8 @@ export function ThreadScreen(props: ThreadScreenProps): ReactNode {
   );
 }
 
-function AttachedThread(props: {
+// The screen draws again for each change of its title, which the pane reported and need not hear of.
+const AttachedThread = memo(function AttachedThread(props: {
   readonly hostClient: HostClient;
   readonly messageId: string | undefined;
   readonly onHeader: (header: ThreadHeaderState) => void;
@@ -71,4 +72,4 @@ function AttachedThread(props: {
       />
     </Screen>
   );
-}
+});

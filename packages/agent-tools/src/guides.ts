@@ -11,7 +11,7 @@ const replyGuide =
   "Replies support Markdown. Use the link returned by Opensteer for an Opensteer item.";
 
 const memoryGuide =
-  "Agent home is the person's folder on the Home computer. All engines share its `AGENTS.md` (standing instructions and memory summary) and `memory/` (notes). `memory/open.md` lists what needs the person's attention.";
+  "Agent home is the person's folder on the Home computer. All engines share its `AGENTS.md` (standing instructions and memory summary) and `memory/` (notes).";
 
 const browserGuide =
   'Browser Harness runs JavaScript piped to `"$OPENSTEER_BROWSER_HARNESS"` in the shell. `opensteer:browser` documents the API.';
@@ -19,9 +19,14 @@ const browserGuide =
 const voiceGuide =
   "You are on a live voice call. Speak briefly without Markdown, links or IDs. The view area of `opensteer_state` shows the person's screen.";
 
+const chatGuide =
+  "This task is a chat with the person. When they wrote or answered you in the turn, or it brings what you handed out for them, they read your final reply: say it there, and not with `send_to_person` as well. In any other turn they see only what you send with `send_to_person`. You are not shown what your scripts sent them: when they answer something you don't see, read it with `opensteer_task_read`.";
+
 /** Include only facts the engine cannot infer from its tools or the current message. */
 export function platformGuideSectionsForRun(input: {
   readonly purpose: TaskPurpose;
+  /** The person talks with this task as with someone they text (`Thread.chat`). */
+  readonly chat?: boolean;
   /** A later run on the same conversation has no audio. */
   readonly voiceCall?: boolean;
   readonly capabilities: RunToolCapabilities;
@@ -52,6 +57,7 @@ export function platformGuideSectionsForRun(input: {
     authorityGuide,
     personal && memoryGuide,
     voiceCall ? voiceGuide : replyGuide,
+    input.chat && chatGuide,
     capabilities.pages && browserGuide,
     capabilities.tabs &&
       tools.includes("tab_list") &&

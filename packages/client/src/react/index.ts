@@ -46,6 +46,7 @@ export * from "./use-tool-output.js";
 
 export * from "./use-browser-tabs.js";
 export * from "./use-browser-choice.js";
+export * from "./use-suggests-manager.js";
 export * from "./use-hosted-browser.js";
 export * from "./use-tab-return.js";
 export * from "./use-viewer-grace.js";
@@ -96,4 +97,5 @@ export * from "./use-task-execution.js";
 export * from "./use-new-task-choice.js";
 export * from "./use-task-search.js";
 export * from "./use-task-history.js";
+export * from "./use-thread-history.js";
 export * from "./use-model-name.js";

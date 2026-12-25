@@ -6341,6 +6341,35 @@ describe("mobile offline attachment", () => {
     expect(dispatch).toHaveBeenCalledOnce();
   });
 
+  it("lets go of a start's files where the draft it was written in keeps them", async () => {
+    const { client, deploymentId, forgetMessageFiles, selection } = await fixture();
+    await client.waitForInitialShell();
+    const host = selection().hostClient!;
+    const outbox = hostMessageOutbox(host)!;
+    const { viewerId: userId } = host.connection.getSnapshot().scope!;
+    for (const chat of [false, true]) {
+      const id = `start-${chat}`;
+      await outbox.enqueue(
+        {
+          type: "thread.start",
+          environmentId: createId("environment"),
+          content: [{ type: "text", text: "Hello" }],
+          ...(chat ? { chat } : {}),
+          idempotencyKey: id,
+        },
+        { localAttachmentUris: [`file:///${id}.draft`] },
+      );
+      await outbox.discard(id);
+    }
+    expect(forgetMessageFiles.mock.calls).toEqual([
+      [{ deploymentId, draftId: "home", kind: "new-task", userId }, ["file:///start-false.draft"]],
+      [
+        { deploymentId, draftId: "manager", kind: "new-task", userId },
+        ["file:///start-true.draft"],
+      ],
+    ]);
+  });
+
   it.each(["connection", "sidebar", "open"] as const)(
     "rebuilds after access lost on %s retry",
     async (retry) => {
