@@ -692,6 +692,21 @@ describe("WaitingInputs", () => {
     expect(editor.save).toHaveBeenCalledWith([{ text: "New words, then mine", type: "text" }], 1);
   });
 
+  it("marks a clipped waiting message without offering to expand a missing transcript", async () => {
+    const editor = fakeEditor("Review the launch date");
+    const client = { editWaitingMessage: vi.fn(async () => editor) } as unknown as HostClient;
+    const inputs = inputsOf([item("mine", "R", { canEdit: true })]).map((input) => ({
+      ...input,
+      entry: { ...input.entry, previewTruncated: true },
+    }));
+    const container = mount(render(client, inputs));
+    expect(buttons(container)).not.toContain("Show more");
+    expect(container.textContent).toContain("R…");
+    expect(client.editWaitingMessage).not.toHaveBeenCalled();
+    await clickWords(container, "mine");
+    expect(field(container)?.value).toBe("Review the launch date");
+  });
+
   it("never sends the locked preview as a new message when the message is taken before its body is read", async () => {
     // The lease is taken but the full body never arrives: the field still shows the clipped preview.
     const client = new MockHostClient({ latencyMs: 0 });

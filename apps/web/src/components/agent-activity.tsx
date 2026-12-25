@@ -2463,6 +2463,8 @@ function OwnMessage({
     reveal !== null,
   );
   const message = useTranscriptMessage(client, threadId, previewMessage, open);
+  // A waiting preview has no transcript body to expand until its turn.
+  const clippedQueue = queued && !previewMessage.itemId && previewMessage.previewTruncated;
   const outbox = client ? hostMessageOutbox(client) : null;
   const computer = useClientConnectionName(client?.connection ?? null);
   const away = useMainComputerAway(client?.connection ?? null);
@@ -2607,11 +2609,11 @@ function OwnMessage({
             <div className="msg--user">
               <MessageFold
                 lines={messageFoldLines(message, viewerUserId)}
-                more={previewMessage.previewTruncated === true}
+                more={!clippedQueue && previewMessage.previewTruncated === true}
                 onOpenChange={setOpen}
                 open={open}
               >
-                <PersonWords text={message.body} />
+                <PersonWords text={clippedQueue ? `${message.body}…` : message.body} />
               </MessageFold>
             </div>
           </div>
