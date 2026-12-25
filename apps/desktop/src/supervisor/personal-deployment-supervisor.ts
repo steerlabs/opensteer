@@ -1760,7 +1760,11 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       this.#log("desktop.startup.step.finished", { step, elapsedMs: performance.now() - started });
       return result;
     } catch (error) {
-      this.#log("desktop.startup.step.failed", { step, elapsedMs: performance.now() - started });
+      this.#log("desktop.startup.step.failed", {
+        step,
+        elapsedMs: performance.now() - started,
+        error: technicalDetail(error),
+      });
       throw error;
     }
   }
@@ -2292,6 +2296,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           },
           { signal, timeoutMs: this.#startupTimeoutMs },
         );
+      } catch (error) {
+        if (!(error instanceof PersonalProcessTimeoutError)) throw error;
+        throw new Error(tookTooLong("postgresql"), { cause: error });
       } finally {
         // Removal must not mask an initdb failure; the staged file is
         // owner-only inside the deployment's private directory and the next

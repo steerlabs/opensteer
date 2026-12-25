@@ -1696,6 +1696,25 @@ describe("PersonalDeploymentSupervisor", () => {
     });
   });
 
+  it("tells creating the database that ran out of time in words, and the log the command", async () => {
+    const fixture = supervisorFixture(null);
+    vi.spyOn(fixture.processes, "run").mockRejectedValueOnce(
+      new PersonalProcessTimeoutError(300_000),
+    );
+
+    await expect(fixture.supervisor.start()).rejects.toThrow(
+      "Your private database didn't start in time.",
+    );
+    expect(fixture.supervisor.status.issue?.detail).not.toContain("deadline");
+    expect(fixture.logs).toContainEqual(
+      expect.objectContaining({
+        error: expect.stringContaining("exceeded its 300000ms deadline"),
+        event: "desktop.startup.step.failed",
+        step: "database",
+      }),
+    );
+  });
+
   it("scrubs a configured proxy password from what a service said", async () => {
     vi.stubEnv("HTTPS_PROXY", "http://alice:p@ss/word@proxy.invalid:8080");
     try {
