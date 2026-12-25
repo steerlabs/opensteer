@@ -441,7 +441,7 @@ export const AgentTranscript = memo(function AgentTranscript({
   /** A request waiting on the reader is on screen, so "Waiting for you" is not said again. */
   requestShown?: boolean;
   revealMessage?: { readonly id: string } | null;
-  /** Why the Thread's queued work has not started, from `threadStartHold`. */
+  /** Why the Thread's queued work has not started, from `threadStartWait`. */
   startHold?: string | null;
   /** The Thread this transcript is, so only other agents need attribution. */
   threadId?: string | null;
