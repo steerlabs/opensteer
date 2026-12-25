@@ -224,7 +224,7 @@ import {
   type HomeSetupState,
   type HomeSuggestion,
 } from "../host/home-suggestions.js";
-import type { PersonShowMessage } from "@opensteer/protocol";
+import type { WorkspaceResult, WorkspaceTarget } from "@opensteer/protocol";
 import { RunPlaceStore } from "../host/run-place.js";
 import { compareTaskOrder } from "../host/task-entries.js";
 import { sharedDisplayStreams } from "../integrations/phone-display-stream.js";
@@ -4473,19 +4473,18 @@ export class MockHostClient implements HostClient {
   subscribePluginEngine(listener: (engine: PluginEngineStateView) => void): () => void {
     return this.#state.enginePlugins.subscribeEngine(listener);
   }
-  readonly #personShowListeners = new Set<(message: PersonShowMessage) => void>();
-  subscribePersonShow(listener: (message: PersonShowMessage) => void): () => void {
-    this.#personShowListeners.add(listener);
-    return () => this.#personShowListeners.delete(listener);
+  #answer: Parameters<NonNullable<HostClient["bindScreen"]>>[0] | null = null;
+  bindScreen(answer: Parameters<NonNullable<HostClient["bindScreen"]>>[0]) {
+    this.#answer = answer;
+    return () => {
+      if (this.#answer === answer) this.#answer = null;
+    };
   }
-  /** A transient Host delivery for local demos, with the same lifecycle filter. */
-  receivePersonShow(message: PersonShowMessage): void {
-    if (
-      this.getSnapshot().session !== "authenticated" ||
-      this.#lifecycle?.getSnapshot().visibility === "background"
-    )
-      return;
-    for (const listener of this.#personShowListeners) listener(message);
+  /** What an agent gets from this window: what is on it, or where `target` took it. */
+  async askScreen(target?: WorkspaceTarget): Promise<WorkspaceResult> {
+    if (!this.#answer || this.getSnapshot().session !== "authenticated")
+      return { status: "unavailable" };
+    return this.#answer(target ? { target } : {}, new AbortController().signal);
   }
   readonly automaticModelsAvailable: () => boolean;
   readonly getAccess = getAccess.bind(this);
@@ -6292,7 +6291,7 @@ export class MockHostClient implements HostClient {
     this.references.dispose();
     this.transcriptFiles.dispose();
     this.assetUrls.dispose();
-    this.#personShowListeners.clear();
+    this.#answer = null;
     this.browserHistory.dispose();
     this.#computerViews.clear();
     this.#worldSubscription();

@@ -23,7 +23,6 @@ const call = vi.hoisted(() => ({
   call: () => null,
   dispose: () => undefined,
   getSnapshot: () => undefined as unknown,
-  refreshContext: () => undefined,
   subscribe: (listener: () => void) => {
     voiceListeners.add(listener);
     return () => voiceListeners.delete(listener);

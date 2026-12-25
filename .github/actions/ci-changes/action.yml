@@ -5,6 +5,14 @@ outputs:
     value: ${{ steps.detect.outputs.tests-shards }}
   integration-shards:
     value: ${{ steps.detect.outputs.integration-shards }}
+  browser-shards:
+    value: ${{ steps.detect.outputs.browser-shards }}
+  browser-chromium:
+    value: ${{ steps.detect.outputs.browser-chromium }}
+  browser-extension:
+    value: ${{ steps.detect.outputs.browser-extension }}
+  browser-web:
+    value: ${{ steps.detect.outputs.browser-web }}
   native-mac-tasks:
     value: ${{ steps.detect.outputs.native-mac-tasks }}
   typecheck-filters:

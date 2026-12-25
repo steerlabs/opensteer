@@ -32,6 +32,10 @@ jobs:
     outputs:
       tests-shards: ${{ steps.changes.outputs.tests-shards }}
       integration-shards: ${{ steps.changes.outputs.integration-shards }}
+      browser-shards: ${{ steps.changes.outputs.browser-shards }}
+      browser-chromium: ${{ steps.changes.outputs.browser-chromium }}
+      browser-extension: ${{ steps.changes.outputs.browser-extension }}
+      browser-web: ${{ steps.changes.outputs.browser-web }}
       native-mac-tasks: ${{ steps.changes.outputs.native-mac-tasks }}
       typecheck-filters: ${{ steps.changes.outputs.typecheck-filters }}
       build-filters: ${{ steps.changes.outputs.build-filters }}
@@ -582,8 +586,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-android-${{ runner.os }}-${{ runner.arch }}-temurin-21-${{ hashFiles('apps/agent-phone/**/*.gradle*', 'apps/agent-phone/**/gradle-wrapper.properties', 'apps/agent-phone/**/gradle.properties', 'apps/agent-phone/**/*.versions.toml', 'apps/agent-phone/**/gradle.lockfile', 'apps/agent-phone/**/verification-metadata.xml', 'pnpm-lock.yaml', 'apps/mobile/modules/**/android/*.gradle') }}
-          # Unrelated workspace lockfile edits can reuse downloaded plugins for this toolchain.
+          key: gradle-android-${{ runner.os }}-${{ runner.arch }}-temurin-21-${{ hashFiles('apps/agent-phone/**/*.gradle*', 'apps/agent-phone/**/gradle-wrapper.properties', 'apps/agent-phone/**/gradle.properties', 'apps/agent-phone/**/*.versions.toml', 'apps/agent-phone/**/gradle.lockfile', 'apps/agent-phone/**/verification-metadata.xml', 'apps/mobile/package.json', 'apps/mobile/modules/**/android/*.gradle') }}
+          # Not named by the lockfile: an entry is 2.7 GB of the 10 GB a repository has, and one for
+          # each of its edits pushed the others out. An older entry lacks only what changed.
           restore-keys: gradle-android-${{ runner.os }}-${{ runner.arch }}-temurin-21-
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
         with:
@@ -664,7 +669,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(needs.changes.outputs.browser-shards) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -679,6 +684,7 @@ jobs:
         shell: bash
       - uses: ./.github/actions/ci-browser
       - name: Test real Chromium suites
+        if: needs.changes.outputs.browser-chromium != 'false'
         shell: bash
         env:
           CI_LANE: browser
@@ -691,7 +697,7 @@ jobs:
           pnpm exec vitest list --config vitest.browser.config.ts --filesOnly --json "$CI_DISCOVERY_PATH"
           pnpm test:browser --shard=${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=junit --reporter=json --reporter=./scripts/ci-inventory-reporter.ts --outputFile.junit="$RUNNER_TEMP/evidence/browser-${{ matrix.shard }}.xml" --outputFile.json="$RUNNER_TEMP/evidence/browser-${{ matrix.shard }}.results.json" 2>&1 | tee "$RUNNER_TEMP/evidence/browser-${{ matrix.shard }}.log"
       - name: Test the browser extension
-        if: matrix.shard == 1
+        if: matrix.shard == 1 && needs.changes.outputs.browser-extension != 'false'
         shell: bash
         run: |
           set -o pipefail
@@ -700,6 +706,7 @@ jobs:
             pnpm --filter @opensteer/browser-extension test:integration
           } 2>&1 | tee "$RUNNER_TEMP/evidence/browser-extension.log"
       - name: Test web journeys
+        if: needs.changes.outputs.browser-web != 'false'
         shell: bash
         run: |
           set -o pipefail

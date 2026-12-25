@@ -748,6 +748,7 @@ export const StartPage = memo(function StartPage({
               )}
               <input
                 {...omnibox.inputProps}
+                data-untouched={omnibox.dirty ? undefined : ""}
                 aria-label="Search websites, apps and devices"
                 className="start-page__input"
                 enterKeyHint="go"

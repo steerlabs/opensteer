@@ -10,9 +10,15 @@ import {
   realBrowserTests,
   windowsTestInclude,
 } from "./ci-test-files.mjs";
-import { importClosure, importEdges, importers, reverseEdges } from "./ci-imports.mjs";
+import {
+  importClosure,
+  importEdges,
+  importers,
+  reverseEdges,
+  workspaceEdges,
+} from "./ci-imports.mjs";
 import { applyReuse, findReuse } from "./ci-reuse.mjs";
-import { unknownDuration } from "./ci-sharding.mjs";
+import { browserParts, browserShards, unknownDuration } from "./ci-sharding.mjs";
 import { matchesGlob, basename, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 export const lanes = [
@@ -129,6 +135,8 @@ const loose = (p) =>
   );
 const code = (p) => /\.[cm]?[jt]sx?$/.test(p);
 const isTest = (p) => /\.test\.[cm]?[jt]sx?$/.test(p);
+// Started by hand in a virtual machine: the web app's drives the whole desktop app.
+const isSmoke = (p) => /-smoke\.[cm]?[jt]s$/.test(p);
 // A lane's runner: a change to these, or to what they import, reruns the lane's whole suite.
 const harness = {
   tests: ["vitest.config.ts"],
@@ -140,6 +148,10 @@ const integrationArtifactPackages = {
   "tests/personal-actions.integration.test.ts": "@opensteer/web",
   "apps/host/src/browser/browser-source-journey.integration.test.ts":
     "@opensteer/browser-extension",
+};
+// What an app's browser tests run although no import of the app names it.
+const appExtraInputs = {
+  "@opensteer/browser-extension": ["apps/desktop/chrome-native-host"],
 };
 // This standalone Gradle project intentionally has no Node workspace manifest; the
 // Kotlin modules beside it and the shared fixtures its tests read select it too.
@@ -413,6 +425,8 @@ export function shardCount(lane, selected, universe) {
   const limit = shardLimits[lane];
   return Math.max(1, Math.min(limit, Math.ceil((limit * weight(selected)) / weight(universe))));
 }
+/** What reading a whole repository's imports found: one scan for each `repo`, whatever it decides. */
+const scans = new WeakMap();
 const emptyRepo = { tracked: [], read: () => undefined, readBase: () => undefined };
 /**
  * `event` is "pull_request", "push" (main, against the previous head) or "full"
@@ -439,7 +453,12 @@ export function decide(
     });
   }
   const packages = [...combined.values()];
-  const ownerOf = (file) => packages.filter((p) => file.startsWith(p.dir + "/"));
+  const owned = new Map();
+  const ownerOf = (file) => {
+    let owners = owned.get(file);
+    if (!owners) owned.set(file, (owners = packages.filter((p) => file.startsWith(p.dir + "/"))));
+    return owners;
+  };
   const affected = new Set();
   // Packages whose own files changed, including test-only edits that select no dependents.
   const touched = new Set();
@@ -457,15 +476,17 @@ export function decide(
   )
     direct.add(helpTest);
   const whole = { tests: full, integration: full, "browser-journeys": full };
+  // Workspaces a lockfile edit reaches.
+  const relocked = new Set();
   let everything = full;
   let typecheckAll = full;
   let typecheckTests = false;
   let agentPhone = false;
   let electronContractLockfile = false;
   if (full) reasons.push("full run");
-  let scan;
   const index = () => {
-    if (scan) return scan;
+    const scanned = scans.get(repo);
+    if (scanned) return scanned;
     const edges = importEdges(repo.tracked, repo.read);
     const reverse = reverseEdges(edges.files);
     const universe = laneUniverse(repo.tracked);
@@ -481,10 +502,15 @@ export function decide(
         { roots, files: importClosure(roots, edges.files) },
       ]),
     );
-    scan = { edges, reverse, universe, tests, text, runners };
+    const tracked = new Set(repo.tracked);
+    const across = workspaceEdges(edges, tracked, graph, repo.read);
+    const importedBy = reverseEdges(across.files);
+    const scan = { edges, across, importedBy, reverse, universe, tests, text, runners, tracked };
+    scans.set(repo, scan);
     return scan;
   };
   const mentions = (body, file) =>
+    body.includes(file) &&
     new RegExp(`(?<![\\w./-])${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w/-])`).test(body);
   for (const file of files) {
     if (docs(file) || guidance(file)) continue;
@@ -503,6 +529,7 @@ export function decide(
         if (owner) {
           affected.add(owner.name);
           touched.add(owner.name);
+          relocked.add(owner.name);
         }
       }
       if (!lock || dirs.includes(".") || dirs.some((d) => !packages.some((p) => p.dir === d))) {
@@ -575,6 +602,32 @@ export function decide(
         grew = true;
       }
   }
+  // A pull request selects by what its change reaches file by file, where nothing it touches can
+  // reach every workspace. Main selects by package, and runs what this left out.
+  const byFile = narrow && !typecheckAll && repo.tracked.length > 0;
+  let reachedFiles;
+  /**
+   * Every source the change reaches by import, across workspaces too. A changed file that is no
+   * source (an asset, a manifest), or is gone, stands for its whole workspace. So does an import
+   * that names no source, and for all that workspace depends on.
+   */
+  const reached = () => {
+    if (reachedFiles) return reachedFiles;
+    const { across, importedBy, tracked } = index();
+    const changed = new Set();
+    const entire = new Set(relocked);
+    for (const file of files) {
+      if (code(file) && tracked.has(file)) changed.add(file);
+      else for (const owner of ownerOf(file)) entire.add(owner.name);
+    }
+    for (const file of across.files.keys())
+      if (
+        ownerOf(file).some((owner) => entire.has(owner.name)) ||
+        across.whole.get(file)?.some((name) => affected.has(name))
+      )
+        changed.add(file);
+    return (reachedFiles = importClosure(changed, importedBy));
+  };
   const reaches = (lane) => packages.some((p) => p.coverage.includes(lane) && affected.has(p.name));
   const selection = { tests: [], integration: [] };
   let rootBrowser = false;
@@ -652,6 +705,25 @@ export function decide(
         electronContractInputs.some((input) => under(file, input)) ||
         electronContractClosure?.has(file) === true,
     );
+  /** Whether the change reaches an app: a source of it that ships or runs here. Yes for one not found. */
+  const reachesApp = (name) =>
+    !byFile ||
+    !packages.some((p) => p.name === name) ||
+    files.some((file) => (appExtraInputs[name] ?? []).some((input) => under(file, input))) ||
+    repo.tracked.some(
+      (file) =>
+        reached().has(file) &&
+        !isTest(file) &&
+        !isSmoke(file) &&
+        ownerOf(file).some((owner) => owner.name === name),
+    );
+  const browserLane = whole["browser-journeys"] || reaches("browser-journeys") || rootBrowser;
+  const browser = {
+    chromium: browserLane,
+    extension:
+      browserLane && (whole["browser-journeys"] || reachesApp("@opensteer/browser-extension")),
+    web: browserLane && (whole["browser-journeys"] || reachesApp("@opensteer/web")),
+  };
   const macTasks = nativeMacTasks(files, { full, narrow });
   const unit = selection.tests.length > 0;
   const integration = selection.integration.length > 0;
@@ -698,7 +770,9 @@ export function decide(
     shards: {
       tests: shardCount("tests", selection.tests, universe.tests),
       integration: shardCount("integration", selection.integration, universe.integration),
+      "browser-journeys": browserShards(browser),
     },
+    browser,
     typecheck,
     // Nothing downstream consumes these builds; main proves them for what it changed.
     build,
@@ -711,7 +785,7 @@ export function decide(
       "native-mac": macTasks.length > 0,
       "native-windows": nativeWindowsSelected(files, { full, narrow }),
       android: Object.values(androidTasks).some(Boolean),
-      "browser-journeys": whole["browser-journeys"] || reaches("browser-journeys") || rootBrowser,
+      "browser-journeys": browserLane,
       "electron-contract": electronContract,
     },
   };
@@ -732,7 +806,8 @@ export function androidTaskOutputs(plan) {
 const idle = () => ({
   files: { tests: [], integration: [] },
   whole: { tests: false, integration: false },
-  shards: { tests: 0, integration: 0 },
+  shards: { tests: 0, integration: 0, "browser-journeys": 0 },
+  browser: { chromium: false, extension: false, web: false },
   typecheck: [],
   build: [],
 });
@@ -801,12 +876,24 @@ export function detect({
       nativeMac: allNativeMacTasks,
       ...idle(),
       whole: { tests: true, integration: true },
-      shards: { ...shardLimits },
+      shards: { ...shardLimits, "browser-journeys": 4 },
+      browser: { chromium: true, extension: true, web: true },
       typecheck: "all",
       build: "all",
       lanes: Object.fromEntries(lanes.map((k) => [k, true])),
     };
   }
+}
+/** In one line, what a pull request leaves out although its packages own it, and why. */
+export function leftOut({ browser, lanes }) {
+  if (!lanes["browser-journeys"]) return undefined;
+  const parts = [
+    !browser.web && "the web app's journeys",
+    !browser.extension && "the browser extension's test",
+  ].filter(Boolean);
+  return parts.length
+    ? `Left out here and run on main: ${parts.join(" and ")}. No changed file is part of them.`
+    : undefined;
 }
 /**
  * The commit of the newest earlier scheduled or manual main run that passed. A
@@ -865,7 +952,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       console.warn(`Running every selected lane: ${error.message}`);
       return undefined;
     });
-    if (reused) plan = applyReuse(plan, reused);
+    // The pull request may have left out what its change cannot reach: main runs that itself.
+    if (reused) plan = applyReuse(plan, reused, detect({ event: "pull_request" }));
   }
   writeFileSync(process.env.CI_PLAN_PATH ?? "ci-plan.json", JSON.stringify(plan, null, 2) + "\n");
   const filters = (scope, suffix = "") =>
@@ -875,6 +963,10 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     "integration-shards": JSON.stringify(
       Array.from({ length: plan.shards.integration }, (_, i) => i + 1),
     ),
+    "browser-shards": JSON.stringify(
+      Array.from({ length: plan.shards["browser-journeys"] }, (_, i) => i + 1),
+    ),
+    ...Object.fromEntries(browserParts.map((part) => [`browser-${part}`, plan.browser[part]])),
     "native-mac-tasks": JSON.stringify(nativeMacMatrix(plan.nativeMac)),
     "typecheck-filters": filters(plan.typecheck),
     // An app's build may read its workspace dependencies' builds.
@@ -886,4 +978,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     process.stdout.write(line);
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, line);
   }
+  const left = process.env.EVENT_NAME === "pull_request" ? leftOut(plan) : undefined;
+  if (left && process.env.GITHUB_STEP_SUMMARY)
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${left}\n`);
 }

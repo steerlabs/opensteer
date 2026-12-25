@@ -1,6 +1,7 @@
 import {
   DeviceIdSchema,
   givenResources,
+  TabIdSchema,
   ThreadIdSchema,
   requestOperationCallsMaxLength,
   type AgentGrant,
@@ -40,6 +41,8 @@ const descriptions = {
     "Stop the current turn of a task run by the person's agent and hold its queue. Only the person can resume it.",
   opensteer_task_wait:
     "Wait for a task run by the person's agent to settle or ask a question; a child taskId from discover gets its delegated result. A timeout leaves work running. If hasMore, wait again after the last message.",
+  show_to_person:
+    "Put a tabId or taskId on the person's screen, over whatever is there. Use it when they ask to see something. changed and already-visible mean it is there, in view unless foreground is false. Give them the link if one is returned.",
   ask_person:
     "Ask one question. Omit options for a typed answer or offer at least two choices. Set custom to allow a typed alternative. Answers give information only. Never ask for secrets or use an answer as approval.",
 } satisfies Partial<Record<AgentToolName, string>>;
@@ -69,6 +72,7 @@ export const connectionDirectTools: ReadonlySet<string> = new Set([
   "plugin_execute",
   "plugin_resume",
   "ask_person",
+  "show_to_person",
   "saved_login_request",
   "card_request",
 ]);
@@ -160,6 +164,14 @@ export function connectionToolInput(tool: AgentTool, grant: AgentGrant): z.ZodOb
       break;
     case "ask_person":
       input = tool.input.safeExtend({ questions: z.array(SingleAnswerQuestionSchema).length(1) });
+      break;
+    case "show_to_person":
+      input = tool.input.omit({ reason: true }).extend({
+        target: z.union([
+          z.strictObject({ tabId: TabIdSchema }),
+          z.strictObject({ taskId: ThreadIdSchema }),
+        ]),
+      });
       break;
     case "saved_login_request":
     case "card_request":

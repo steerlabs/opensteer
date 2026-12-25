@@ -9,20 +9,12 @@ import {
 } from "react";
 import { useLocation, useNavigate, type Location } from "react-router";
 import { AgentConnectionIdSchema, RequestIdSchema, RunnerIdSchema } from "@opensteer/core";
-import { handlePersonShow, personShowFromCall, type HostClient } from "@opensteer/client/host";
+import type { HostClient } from "@opensteer/client/host";
 import { VoiceContext, useVoiceOn } from "@opensteer/client/react";
 import type { FileOpenInput } from "@opensteer/client/references";
-import {
-  isVoiceThread,
-  type VoiceController,
-  type WorkspaceNavigation,
-  type WorkspaceView,
-} from "@opensteer/client/voice";
-import {
-  WorkspaceNameSchema,
-  workspaceItemLimit,
-  type PersonShowMessage,
-} from "@opensteer/protocol";
+import { AppScreen, type ScreenNavigation, type ScreenView } from "@opensteer/client/screen";
+import { isVoiceThread } from "@opensteer/client/voice";
+import { WorkspaceNameSchema, workspaceItemLimit } from "@opensteer/protocol";
 import {
   composerDraftKeyFor,
   composerDrafts,
@@ -30,6 +22,7 @@ import {
   homeDraftId,
 } from "../composer-drafts.js";
 import { useDictation } from "../dictation.js";
+import { pageVisible } from "../../page-visibility.js";
 import { FileViewer } from "../references/file-viewer.js";
 import { useOpenPersonalDestination } from "../references/reference-scope.js";
 import { settingsSections } from "../settings/copy.js";
@@ -121,24 +114,45 @@ function composer() {
   );
 }
 
+/** Inputs that are pressed or dragged: what they hold is no one's words. */
+const pressedInputs = new Set(
+  "button checkbox color file image radio range reset submit".split(" "),
+);
+
+/**
+ * What the person is writing in, if anything. An address they have not touched is the page's own,
+ * and the sidebar's search is over once it has led somewhere.
+ */
+function writing() {
+  const field = document.activeElement;
+  if (!(field instanceof HTMLElement)) return null;
+  if (field.matches("[data-untouched], #app-sidebar *")) return null;
+  const words =
+    field instanceof HTMLTextAreaElement ||
+    (field instanceof HTMLInputElement && !pressedInputs.has(field.type))
+      ? field.value
+      : field.matches('[contenteditable]:not([contenteditable="false"])')
+        ? field.textContent
+        : "";
+  if (!words.trim()) return null;
+  return field.matches("[data-composer-input]") ? "message" : "field";
+}
+
 function canGoBack() {
   const state: unknown = window.history.state;
   return typeof state === "object" && state && "idx" in state && Number(state.idx) > 0;
 }
 
-/** Local observations cost nothing while the microphone is off. The controller coalesces changes. */
-function ObserveWorkspace({
-  voice,
-  locationKey,
-}: {
-  voice: VoiceController | null;
-  locationKey: string;
-}) {
+/**
+ * A call's agent is told where the person is as they move, so what they can see is watched while
+ * the microphone is on. Off, nothing is: an agent's own look reads the window as it stands.
+ */
+function ObserveScreen({ screen, locationKey }: { screen: AppScreen | null; locationKey: string }) {
   const live = useVoiceOn();
   const { sidebar } = useWorkspace();
   useEffect(() => {
-    if (!live || !voice) return;
-    const refresh = () => voice.refreshContext();
+    if (!live || !screen) return;
+    const refresh = () => screen.refresh();
     // A page can take the focus as it appears, before the shell commits the new route.
     const refocus = () => queueMicrotask(refresh);
     document.addEventListener("visibilitychange", refresh);
@@ -183,16 +197,20 @@ function ObserveWorkspace({
       document.removeEventListener("scrollend", refresh, true);
       window.removeEventListener("resize", refresh);
     };
-  }, [voice, live, locationKey, sidebar]);
+  }, [screen, live, locationKey, sidebar]);
   return null;
 }
 
 /**
- * A call belongs to the window. Its view and actions share the workspace's own navigation
- * and reference destinations. Only safe local choices are offered here. Writes and approvals
- * stay with the regular product commands and the person.
+ * This window as agents see and use it, and the voice call it can hold. Its view and actions share
+ * the workspace's own navigation and reference destinations. Only safe local choices are offered
+ * here. Writes and approvals stay with the regular product commands and the person.
+ *
+ * What an agent shows opens beside whatever is there: a tab leaves the task, a task leaves the
+ * tab, and the keyboard stays where the person has it. A dialog or a file over the workspace holds
+ * it off, as does writing that it would take away or interrupt, and the agent is told.
  */
-export function WorkspaceVoice({
+export function WorkspaceScreen({
   hostClient,
   children,
 }: {
@@ -209,26 +227,27 @@ export function WorkspaceVoice({
   const openReference = useOpenPersonalDestination(setFile);
   const page = useRef<PageView | null>(null);
   const deployment = hostClient.getSnapshot().deploymentId;
-  const foreground = () =>
-    document.visibilityState === "visible" &&
-    !!deployment &&
-    hostClient.getSnapshot().deploymentId === deployment;
+  const attached = () => !!deployment && hostClient.getSnapshot().deploymentId === deployment;
   const blocked = () =>
     isSetupPath(location.pathname) ||
     !!document.querySelector('[aria-modal="true"]:not([aria-labelledby="settings-title"])');
 
+  /** The tab is all there is to see; otherwise the conversation stands beside it. */
+  function tabAlone() {
+    return work && (!dock.open || !!document.querySelector(".thread--sheet-closed"));
+  }
   function placeInFront() {
-    return (
-      work &&
-      (!dock.open ||
-        !!document.activeElement?.closest(".workspace__middle") ||
-        !!document.querySelector(".thread--sheet-closed"))
-    );
+    return tabAlone() || (work && !!document.activeElement?.closest(".workspace__middle"));
+  }
+  function covered(threadId: string | null): ScreenView["covered"] {
+    if (work && document.querySelector(".thread--sheet-open")) return "tab";
+    const drawn = threadId && document.querySelector(`[data-task-id="${CSS.escape(threadId)}"]`);
+    return tabAlone() || !drawn ? "task" : undefined;
   }
 
   function localActions() {
     const actions = new Map<string, () => void>();
-    if (!foreground()) return actions;
+    if (!attached()) return actions;
     if (file) {
       actions.set("back", () => setFile(null));
       return actions;
@@ -299,8 +318,8 @@ export function WorkspaceVoice({
     return actions;
   }
 
-  function currentView(): WorkspaceView {
-    if (!foreground()) return { foreground: false, threadId: null, tabId: null };
+  function currentView(): ScreenView {
+    if (!attached()) return { foreground: false, threadId: null, tabId: null };
     const snapshot = hostClient.getSnapshot();
     const owner = workOwnerAt(location.pathname);
     const threadId =
@@ -313,7 +332,9 @@ export function WorkspaceVoice({
     const base = {
       threadId,
       tabId,
-      foreground: true,
+      hidden: !pageVisible(),
+      covered: covered(threadId),
+      ...(writing() === "field" ? { draft: true } : {}),
       actions,
       viewKey: settings?.key ?? location.key,
     };
@@ -376,12 +397,19 @@ export function WorkspaceVoice({
       ...base,
       ...view,
       visibleIds: visibleIds(view.screen, "sidebar"),
-      ...(draftKey ? { draft: !!draft && holdsContent(draft) } : {}),
+      ...(draftKey && !base.draft ? { draft: !!draft && holdsContent(draft) } : {}),
     };
   }
 
-  function move(target: WorkspaceNavigation): boolean {
-    if (!foreground()) return false;
+  function move(target: ScreenNavigation): boolean {
+    // An address, an answer or a setting would go with what holds it. A message is kept, but not
+    // the keyboard with it, so while one is typed only a tab opens, beside it. In a call the
+    // person says where to go instead.
+    const written = writing();
+    if (!attached() || written === "field") return false;
+    const talking = voice !== null && voice.getSnapshot().phase !== "idle";
+    const beside = !phone && target.kind === "reference" && target.destination.kind === "tab";
+    if (written === "message" && !talking && !beside) return false;
     if (target.kind === "action") {
       const action = localActions().get(target.action);
       if (!action) return false;
@@ -401,74 +429,61 @@ export function WorkspaceVoice({
     }
     const { destination } = target;
     if (destination.kind !== "tab" && destination.kind !== "attachment") dock.show();
-    const open = () => openReference(destination);
     if (destination.kind === "task")
-      cursor.show({ kind: "thread", threadId: destination.threadId }, true, open);
-    else if (destination.kind === "tab") cursor.show({ kind: "place", destination }, true, open);
-    else open();
+      cursor.show({ kind: "thread", threadId: destination.threadId }, () =>
+        openReference(destination),
+      );
+    else if (destination.kind === "tab")
+      cursor.show({ kind: "place", destination }, () =>
+        nav.showPlace(destination, { byAgent: true }),
+      );
+    else openReference(destination);
     return true;
   }
-  const voice = useVoiceRuntime(hostClient, dictation, currentView, move);
+  const latest = useRef({ currentView, navigate: move });
+  useLayoutEffect(() => {
+    latest.current = { currentView, navigate: move };
+  });
+  const [screen, setScreen] = useState<AppScreen | null>(null);
+  useEffect(() => {
+    const opened = new AppScreen(
+      {
+        currentView: () => latest.current.currentView(),
+        navigate: (target) => latest.current.navigate(target),
+      },
+      hostClient,
+    );
+    setScreen(opened);
+    return () => {
+      opened.dispose();
+      setScreen(null);
+    };
+  }, [hostClient]);
+  const voice = useVoiceRuntime(hostClient, dictation, screen);
   const register = useCallback(
     (visible: PageView) => {
       page.current = visible;
-      // Child layout effects run before the shell commits the new route to the controller.
+      // Child layout effects run before the shell commits the new route.
       queueMicrotask(() => {
-        if (page.current === visible) voice?.refreshContext();
+        if (page.current === visible) screen?.refresh();
       });
       return () => {
         if (page.current !== visible) return;
         page.current = null;
         queueMicrotask(() => {
-          if (!page.current) voice?.refreshContext();
+          if (!page.current) screen?.refresh();
         });
       };
     },
-    [voice],
+    [screen],
   );
   useLayoutEffect(() => {
-    voice?.refreshContext();
-  }, [voice, location.key, settings?.key, dock.open, file]);
-  const personShowPort = useRef<(message: PersonShowMessage) => void>(() => undefined);
-  personShowPort.current = (message) => {
-    const match = /^\/tasks\/([^/]+)/.exec(location.pathname);
-    // The composer is where the person asked; any other field is work in progress.
-    const field = document.activeElement?.closest(
-      'input, textarea, [contenteditable]:not([contenteditable="false"]), iframe',
-    );
-    const editing = field && !field.hasAttribute("data-composer-input");
-    // A Run's own conversation shows only to a focused window, on screen or under
-    // a place; a voice call's agent shows to the person talking to it, even while
-    // a page holds focus.
-    const focused = document.hasFocus();
-    const snapshot = hostClient.getSnapshot();
-    const call = voice?.call() ?? null;
-    const shown = handlePersonShow(
-      snapshot,
-      message,
-      {
-        foreground: document.visibilityState === "visible",
-        call,
-        threadId: focused && !editing && match ? decodeURIComponent(match[1]!) : null,
-      },
-      (target) =>
-        cursor.show(target, personShowFromCall(message, call), () => {
-          // A shown place opens in the workspace, closing Settings if it is open over it.
-          if (target.kind === "place") nav.showPlace(target.destination, { byPerson: true });
-          else if (target.kind === "thread") nav.openConversation(nav.threadPath(target.threadId));
-          else nav.openConversation("/");
-        }),
-    );
-    if (shown) voice?.showed(message);
-  };
-  useEffect(
-    () => hostClient.subscribePersonShow((message) => personShowPort.current(message)),
-    [hostClient],
-  );
+    screen?.refresh();
+  }, [screen, location.key, settings?.key, dock.open, file]);
 
   return (
     <VoiceContext value={voice}>
-      <ObserveWorkspace voice={voice} locationKey={settings?.key ?? location.key} />
+      <ObserveScreen screen={screen} locationKey={settings?.key ?? location.key} />
       {cursor.layer}
       <PageViewContext value={register}>{children}</PageViewContext>
       {file ? (

@@ -1,3 +1,4 @@
+import { directOutput } from "./tabs.js";
 import {
   commandRequestOutcomeSchema,
   AgentOperationIdSchema,
@@ -297,10 +298,17 @@ export const PersonMessageOutputSchema = z.object({
   link: AgentLinkSchema.optional(),
 });
 export const PersonShowOutputSchema = z.object({
-  status: z.enum([...WorkspaceStatusSchema.options, "no-device-connected", "already-requested"]),
+  ...directOutput,
+  status: z.enum([
+    ...directOutput.status.unwrap().options,
+    ...WorkspaceStatusSchema.options,
+    "no-screen-open",
+    "already-requested",
+  ]),
+  screenId: z.string().optional(),
+  foreground: z.boolean().optional(),
   view: WorkspaceSnapshotSchema.optional(),
-  connectedDevices: z.number().int().nonnegative().optional(),
-  next: z.string().optional(),
+  link: z.string().optional(),
 });
 const [humanAuthor, agentAuthor, triggerAuthor, watchAuthor, platformAuthor, connectionAuthor] =
   MessageAuthorViewSchema.options;

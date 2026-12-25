@@ -1,45 +1,26 @@
 /** Stage a standalone npm package. Workspace dependencies are included in its JS and declarations. */
 import { build } from "esbuild";
 import ts from "typescript-5";
-import { generateFrameworkReference } from "./reference.mjs";
-import { frameworkProtocol } from "../src/contracts/protocol-version.ts";
+import { writeFrameworkReference } from "./reference.mjs";
+import {
+  entries,
+  loaded,
+  manifest,
+  out,
+  packages,
+  root,
+  serverEntries,
+  snapshot,
+  writeRuntime,
+} from "./runtime.mjs";
 import { readFile, writeFile, mkdir, rm, readdir, realpath } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("../", import.meta.url));
-const packages = resolve(root, "..");
-const out = join(root, "dist");
 // TypeScript reports source file names with POSIX separators on every platform.
 const packagesPrefix = packages.split("\\").join("/") + "/";
-const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-const entries = Object.fromEntries(
-  Object.entries(manifest.exports)
-    .filter(([key]) => !key.endsWith(".json"))
-    .map(([key, source]) => [key === "." ? "index" : key.slice(2), join(root, source)]),
-);
 await rm(out, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
-
-/**
- * The output files `names` load, directly or through a chunk. esbuild emits a chunk for every
- * dynamic import it finds, even when tree shaking removed the only code that loads it: Effect's
- * HTTP API modules load their Scalar and Swagger pages that way, 5 MB no entry here reaches.
- */
-const loaded = (metafile, names, directory) => {
-  const outputs = new Map(
-    Object.entries(metafile.outputs).map(([file, output]) => [resolve(file), output]),
-  );
-  const kept = new Set();
-  const visit = (file) => {
-    const output = outputs.get(file);
-    if (output === undefined || kept.has(file)) return;
-    kept.add(file);
-    for (const imported of output.imports) if (!imported.external) visit(resolve(imported.path));
-  };
-  for (const name of names) visit(join(directory, `${name}.js`));
-  return { kept, emitted: [...outputs.keys()] };
-};
 
 // Keep a single shared Effect instance across entry points. Optional protocols
 // remain external so importing the root never requires their peer packages.
@@ -100,10 +81,7 @@ if (diagnostics.length > 0) {
   );
 }
 
-await writeFile(
-  join(out, "framework-reference.json"),
-  JSON.stringify(await generateFrameworkReference()),
-);
+await writeFrameworkReference();
 
 // Internal package declarations travel with apps; consumers never need private
 // workspace packages. Relative .js specifiers work with NodeNext and bundlers.
@@ -137,58 +115,7 @@ async function declarations(directory) {
 }
 await declarations(join(out, "types"));
 
-// Worker hosts retain these ready-to-link modules with each app version. They
-// include runtime dependencies and do not execute npm package scripts.
-const snapshotDirectory = join(out, ".framework");
-const moduleName = (file) =>
-  `node_modules/apps/${relative(snapshotDirectory, file.path).split("\\").join("/")}`;
-const snapshot = async (names, external, sourcemap = false) => {
-  const result = await build({
-    entryPoints: Object.fromEntries(names.map((name) => [name, entries[name]])),
-    outdir: snapshotDirectory,
-    bundle: true,
-    splitting: true,
-    format: "esm",
-    platform: "browser",
-    target: "es2022",
-    minify: true,
-    write: false,
-    external,
-    metafile: true,
-    ...(sourcemap ? { sourcemap: "external", sourcesContent: false } : {}),
-  });
-  const { kept } = loaded(result.metafile, names, snapshotDirectory);
-  return result.outputFiles.filter((file) => kept.has(file.path.replace(/\.map$/, "")));
-};
-const serverEntries = [
-  "index",
-  "host",
-  "storage/facet",
-  "contracts",
-  "mcp",
-  "graphql",
-  "openapi",
-  "skills",
-  "skills/effect",
-  "operations/approval",
-];
-const server = Object.fromEntries(
-  (await snapshot(serverEntries, [])).map((file) => [moduleName(file), file.text]),
-);
-await writeFile(
-  join(out, "runtime.json"),
-  JSON.stringify({
-    protocol: frameworkProtocol,
-    version: manifest.version,
-    server,
-    browser: Object.fromEntries(
-      (await snapshot(["index", "client", "effect", "react"], ["react", "react/*"])).map((file) => [
-        moduleName(file),
-        file.text,
-      ]),
-    ),
-  }),
-);
+const server = await writeRuntime();
 
 // E2E coverage of app Workers maps these modules to their sources (see
 // e2e/coverage.ts), through `runtime.json.map`, which the package does not

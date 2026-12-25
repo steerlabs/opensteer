@@ -4,30 +4,32 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
 import { placeList } from "@opensteer/client/host";
-import { PersonShowMessageSchema, workspaceItemLimit } from "@opensteer/protocol";
-import { createId } from "@opensteer/core";
-import { VoiceController, type VoiceControllerInput } from "@opensteer/client/voice";
+import { workspaceItemLimit, type WorkspaceTarget } from "@opensteer/protocol";
+import { createId, ThreadIdSchema } from "@opensteer/core";
+import { AppScreen, type ScreenPort } from "@opensteer/client/screen";
 import { VoiceProvider } from "./context.js";
 import { useWorkspaceItems, WorkspaceRoute } from "./workspace-items.js";
 
 const state = vi.hoisted(() => ({
-  input: null as VoiceControllerInput | null,
+  input: null as ScreenPort | null,
   host: null as MockHostClient | null,
   appState: "active",
+  keyboard: false,
+  draft: null as { text: string } | null,
   route: undefined as { key: string; name: string; params?: object } | undefined,
   routes: [] as { key: string; name: string; params?: object }[],
   dispatch: vi.fn(),
   unsubscribeNavigation: vi.fn(),
   removeAppState: vi.fn(),
 }));
-vi.mock("@opensteer/client/voice", async (load) => {
-  const actual = await load<typeof import("@opensteer/client/voice")>();
+vi.mock("@opensteer/client/screen", async (load) => {
+  const actual = await load<typeof import("@opensteer/client/screen")>();
   return {
     ...actual,
-    VoiceController: class extends actual.VoiceController {
-      constructor(input: VoiceControllerInput) {
-        super(input);
-        state.input = input;
+    AppScreen: class extends actual.AppScreen {
+      constructor(...input: ConstructorParameters<typeof actual.AppScreen>) {
+        super(...input);
+        state.input = input[0];
       }
     },
   };
@@ -51,6 +53,7 @@ vi.mock("../navigation-ref.js", () => ({
     isReady: () => true,
     getCurrentRoute: () => state.route,
     getRootState: () => ({ routes: state.routes, index: state.routes.length - 1 }),
+    getState: () => ({ routes: state.routes, index: state.routes.length - 1 }),
     dispatch: state.dispatch,
     addListener: () => state.unsubscribeNavigation,
   },
@@ -59,7 +62,7 @@ const mobile = {
   getSnapshot: () => ({
     selection: { deploymentId: state.host?.getSnapshot().deploymentId, hostClient: state.host },
   }),
-  drafts: { readDraft: () => null },
+  drafts: { readDraft: () => state.draft },
 };
 const dictation = { getSnapshot: () => ({ owner: null }) };
 vi.mock("../ui/mobile-client-context.js", () => ({
@@ -67,6 +70,7 @@ vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => mobile,
 }));
 vi.mock("../dictation/context.js", () => ({ useDictation: () => dictation }));
+vi.mock("../ui/keyboard.js", () => ({ softKeyboardUp: () => state.keyboard }));
 vi.mock("../platform/voice.js", () => ({ voiceMediaPort: null }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => crypto.randomUUID() }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -80,6 +84,8 @@ afterEach(async () => {
   state.route = undefined;
   state.routes = [];
   state.appState = "active";
+  state.keyboard = false;
+  state.draft = null;
   vi.clearAllMocks();
   document.body.replaceChildren();
 });
@@ -94,6 +100,16 @@ async function mount() {
     name: "Thread",
     params: { deploymentId: snapshot.deploymentId, threadId: source.id },
   };
+  state.routes = [
+    { key: "home", name: "Home", params: { deploymentId: snapshot.deploymentId } },
+    state.route,
+  ];
+  // As the stack does: the pushed screen is the one in front.
+  state.dispatch.mockImplementation(({ type, payload }) => {
+    if (type !== "PUSH") return;
+    state.route = { key: `${payload.name}-${state.routes.length}`, ...payload };
+    state.routes = [...state.routes, state.route!];
+  });
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -104,13 +120,17 @@ async function mount() {
       </VoiceProvider>,
     ),
   );
-  const message = PersonShowMessageSchema.parse({
-    type: "host.show",
-    runId: createId("run"),
-    threadId: source.id,
-    target: { taskId: target.id },
-  });
-  return { host: state.host, snapshot, source, target, message };
+  const { host } = state;
+  /** What an agent gets from this phone. */
+  const ask = async (target?: WorkspaceTarget) => {
+    let reply!: ReturnType<typeof host.askScreen>;
+    await act(async () => {
+      reply = host.askScreen(target);
+      await reply;
+    });
+    return reply;
+  };
+  return { host, snapshot, source, target, ask };
 }
 
 it("uses the foreground stack, rechecking the host and visibility at dispatch", async () => {
@@ -162,7 +182,7 @@ it("keeps a native list's last visible rows across pane changes and retires it o
   await draw(true);
   const first = report;
   const ids = Array.from({ length: workspaceItemLimit + 1 }, () => createId("message"));
-  const refresh = vi.spyOn(VoiceController.prototype, "refreshContext");
+  const refresh = vi.spyOn(AppScreen.prototype, "refresh");
   first(ids);
   first(ids.slice(0, workspaceItemLimit));
   expect(read()).toEqual(ids.slice(0, workspaceItemLimit));
@@ -179,158 +199,111 @@ it("keeps a native list's last visible rows across pane changes and retires it o
   refresh.mockRestore();
 });
 
-it("routes an authorized unloaded Thread through the existing Thread screen", async () => {
+const pageTab = (f: Awaited<ReturnType<typeof mount>>) =>
+  placeList(f.snapshot).find((place) => place.kind === "page")!.destination.tabId;
+const pushed = (name: string, params: object) => ({ type: "PUSH", payload: { name, params } });
+
+it("shows an agent's tab over whatever is there, by its tabId alone, and Back returns to it", async () => {
   const f = await mount();
-  const threadId = createId("thread");
-  await act(async () => f.host.receivePersonShow({ ...f.message, target: { taskId: threadId } }));
-  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
-    type: "PUSH",
-    payload: {
-      name: "Thread",
-      params: { deploymentId: f.snapshot.deploymentId, threadId },
-    },
-  });
+  const { deploymentId } = f.snapshot;
+  const tabId = pageTab(f);
+  // Another task than any the agent has a hand in, a list, and Settings: it is all the same.
+  for (const name of ["Thread", "Tabs", "Settings"]) {
+    const under = { key: name, name, params: { deploymentId, threadId: f.target.id } };
+    state.dispatch.mockClear();
+    state.route = under;
+    state.routes = [state.routes[0]!, under];
+    expect(await f.ask({ tabId })).toMatchObject({ status: "changed", view: { tabId } });
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(
+      pushed("WorkspaceBrowser", { deploymentId, tabId }),
+    );
+    expect(state.routes.at(-2)).toBe(under);
+  }
+  expect(await f.ask({ tabId })).toMatchObject({ status: "already-visible" });
 });
 
-async function showPage(f: Awaited<ReturnType<typeof mount>>, close = false) {
-  state.route = {
-    key: "Thread",
-    name: "Thread",
-    params: { deploymentId: f.snapshot.deploymentId, threadId: f.target.id },
-  };
-  const { tabId } = placeList(f.snapshot).find((place) => place.kind === "page")!.destination;
-  if (close) await act(async () => void (await f.host.closeTabs([tabId])));
-  await act(async () =>
-    f.host.receivePersonShow(
-      PersonShowMessageSchema.parse({
-        ...f.message,
-        threadId: f.target.id,
-        target: { tabId },
-      }),
-    ),
-  );
-  return tabId;
-}
-
-it("opens the exact requested tab from the active Thread, by its tabId alone", async () => {
+it("leaves the person at the message they are typing, and tells the agent", async () => {
   const f = await mount();
-  const tabId = await showPage(f);
-  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
-    type: "PUSH",
-    payload: { name: "WorkspaceBrowser", params: { deploymentId: f.snapshot.deploymentId, tabId } },
+  const tabId = pageTab(f);
+  state.keyboard = true;
+  state.draft = { text: "half a thought" };
+  expect(await f.ask({ tabId })).toMatchObject({
+    status: "unavailable",
+    view: { taskId: f.source.id, draft: true },
   });
+  expect(state.dispatch).not.toHaveBeenCalled();
+  state.keyboard = false;
+  expect(await f.ask({ tabId })).toMatchObject({ status: "changed" });
+});
+
+it("opens a task, one no list here holds too", async () => {
+  const f = await mount();
+  const threadId = ThreadIdSchema.parse(createId("thread"));
+  expect(await f.ask({ taskId: threadId })).toMatchObject({
+    status: "changed",
+    view: { taskId: threadId },
+  });
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(
+    pushed("Thread", { deploymentId: f.snapshot.deploymentId, threadId }),
+  );
+});
+
+it("does not take a list about a task for the task", async () => {
+  const f = await mount();
+  const { deploymentId } = f.snapshot;
+  const taskId = ThreadIdSchema.parse(f.target.id);
+  const schedules = { key: "s", name: "Schedules", params: { deploymentId, threadId: taskId } };
+  state.route = schedules;
+  state.routes = [...state.routes, schedules];
+  expect(await f.ask({ taskId })).toMatchObject({ status: "changed", view: { screen: "task" } });
+  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith(
+    pushed("Thread", { deploymentId, threadId: taskId }),
+  );
 });
 
 it("shows nothing for a tab the complete list no longer has, and never a sibling", async () => {
   const f = await mount();
-  const tabId = await showPage(f, true);
+  const tabId = pageTab(f);
+  await act(async () => void (await f.host.closeTabs([tabId])));
   expect(f.host.getSnapshot().tabs.get(tabId)).toBeUndefined();
   expect(f.host.getSnapshot().tabs.complete).toBe(true);
+  expect(await f.ask({ tabId })).toMatchObject({ status: "unavailable" });
   expect(state.dispatch).not.toHaveBeenCalled();
 });
 
-it("ignores inactive apps, covered routes and different Threads or Deployments, without replaying Show", async () => {
+it("says so when it cannot show: not in front, a sheet or a search in the way, another Home, gone", async () => {
   const f = await mount();
-  const home = state.route!;
-  const deliverIgnored = async () => {
-    await act(async () => f.host.receivePersonShow(f.message));
+  const tabId = pageTab(f);
+  const [home, task] = state.routes as [(typeof state.routes)[0], (typeof state.routes)[0]];
+  const declined = async () => {
+    expect((await f.ask({ tabId })).status).toBe("unavailable");
     expect(state.dispatch).not.toHaveBeenCalled();
   };
   for (const appState of ["background", "inactive"]) {
     state.appState = appState;
-    await deliverIgnored();
+    await declined();
   }
   state.appState = "active";
-  for (const name of ["WorkspaceBrowser", "Settings", "Tabs"]) {
-    state.route = { ...home, name };
-    await deliverIgnored();
-  }
-  state.route = {
-    ...home,
-    name: "Thread",
-    params: { deploymentId: f.snapshot.deploymentId, threadId: f.target.id },
+  const over = (route: (typeof state.routes)[0]) => {
+    state.route = route;
+    state.routes = [home, task, route];
   };
-  await deliverIgnored();
-  state.route = { ...home, params: { deploymentId: "another-deployment" } };
-  await deliverIgnored();
-  state.route = undefined;
-  await deliverIgnored();
-  state.route = home;
-  await act(async () => undefined);
-  expect(state.dispatch).not.toHaveBeenCalled();
-  await act(async () => f.host.receivePersonShow(f.message));
-  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
-    type: "PUSH",
-    payload: {
-      name: "Thread",
-      params: { deploymentId: f.snapshot.deploymentId, threadId: f.target.id },
-    },
-  });
+  const { deploymentId } = f.snapshot;
+  for (const name of ["RequestSheet", "BrowserSearch"]) {
+    over({ key: name, name, params: { deploymentId } });
+    await declined();
+  }
+  state.routes = [{ ...home, params: { deploymentId: "another-deployment" } }, task];
+  await declined();
+  state.routes = [home, task];
+  state.route = task;
+  expect((await f.ask({ tabId })).status).toBe("changed");
   await act(async () => root!.unmount());
   root = null;
   expect(state.unsubscribeNavigation).toHaveBeenCalledOnce();
   expect(state.removeAppState).toHaveBeenCalledOnce();
   state.dispatch.mockClear();
-  await act(async () => f.host.receivePersonShow(f.message));
-  expect(state.dispatch).not.toHaveBeenCalled();
-});
-
-it("keeps following its Run from places opened over its conversation, and no other", async () => {
-  const f = await mount();
-  const home = state.route!;
-  const place = { ...home, name: "WorkspaceBrowser" };
-  state.route = place;
-  state.routes = [
-    {
-      ...home,
-      name: "Thread",
-      params: { deploymentId: f.snapshot.deploymentId, threadId: f.target.id },
-    },
-    place,
-  ];
-  await act(async () => f.host.receivePersonShow(f.message));
-  expect(state.dispatch).not.toHaveBeenCalled();
-  state.routes = [home, place, { ...place, key: "next" }];
-  await act(async () => f.host.receivePersonShow(f.message));
-  expect(state.dispatch).toHaveBeenCalledOnce();
-});
-
-it("opens what the voice call's agent shows from any screen, and ignores a call it replaced", async () => {
-  const f = await mount();
-  const call = {
-    threadId: createId("thread"),
-    runId: createId("run"),
-  };
-  let current: typeof call | null = call;
-  vi.spyOn(VoiceController.prototype, "call").mockImplementation(() => current);
-  const showed = vi.spyOn(VoiceController.prototype, "showed");
-  const message = PersonShowMessageSchema.parse({ ...f.message, ...call });
-  // Settings names no conversation, and the call's own Thread is never on screen.
-  state.route = { key: "settings", name: "Settings" };
-  await act(async () => f.host.receivePersonShow(message));
-  expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
-    type: "PUSH",
-    payload: {
-      name: "Thread",
-      params: { deploymentId: f.snapshot.deploymentId, threadId: f.target.id },
-    },
-  });
-  expect(showed).toHaveBeenCalledOnce();
-  for (const name of ["Chat", "WorkspaceBrowser", "Thread", "Settings"]) {
-    state.dispatch.mockClear();
-    state.route = { key: name, name };
-    await act(async () => f.host.receivePersonShow(message));
-    expect(state.dispatch).toHaveBeenCalledOnce();
-  }
-  expect(showed).toHaveBeenCalledTimes(5);
-  state.dispatch.mockClear();
-  state.appState = "background";
-  await act(async () => f.host.receivePersonShow(message));
-  state.appState = "active";
-  current = { ...call, runId: createId("run") };
-  await act(async () => f.host.receivePersonShow(message));
-  expect(state.dispatch).not.toHaveBeenCalled();
-  expect(showed).toHaveBeenCalledTimes(5);
+  await declined();
 });
 
 vi.mock("../ui/ai-sharing.js", () => import("../../test-support/ai-sharing.js"));

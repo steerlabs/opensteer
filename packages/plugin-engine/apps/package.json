@@ -29,8 +29,10 @@
     "./skills/effect": "./src/implementation/skill-files.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json",
-    "build": "node scripts/build.mjs"
+    "typecheck": "tsc --noEmit -p tsconfig.json && node scripts/build.mjs --check",
+    "build": "node scripts/build.mjs",
+    "build:reference": "node scripts/reference.mjs",
+    "build:runtime": "node scripts/runtime.mjs"
   },
   "dependencies": {
     "@cfworker/json-schema": "4.1.1",

@@ -125,7 +125,8 @@ export function connectionInstructionsFor(
       : []),
     ...(names.has("opensteer_command")
       ? [
-          'To show the person a plugin page you published, run opensteer_command with tab.open and target { kind: "plugin", pluginId }.',
+          'To open a plugin page you published, run opensteer_command with tab.open and target { kind: "plugin", pluginId }.' +
+            (names.has("show_to_person") ? " show_to_person puts its tabId on screen." : ""),
         ]
       : []),
   ].join("\n");

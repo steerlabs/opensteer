@@ -21,12 +21,16 @@ export interface RealtimeLiveness {
 export interface ClientLifecycleSnapshot {
   readonly network: ClientNetworkState;
   readonly visibility: ClientVisibility;
+  /** The person is in this window, not one beside it. Absent where an app has the whole screen. */
+  readonly focused?: boolean;
 }
 
 export interface ClientLifecycle {
   getSnapshot(): ClientLifecycleSnapshot;
   onBackground(listener: () => void): () => void;
   onForeground(listener: () => void): () => void;
+  /** `focused` may have changed. */
+  onFocusChange?(listener: () => void): () => void;
   /**
    * The app is still in the foreground and may end with no background first, as under the iOS app
    * switcher, where a person swipes it away. Only for saving: most often the app simply goes on.

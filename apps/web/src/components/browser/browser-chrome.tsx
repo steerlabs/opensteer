@@ -354,8 +354,10 @@ const BrowserAddress = memo(function BrowserAddress({
   useEffect(() => {
     if (disabled || !tabId || lastFocusedTab.current === tabId) return;
     lastFocusedTab.current = tabId;
+    // One an agent showed takes no keyboard from whatever the person is doing.
+    if (workspace?.nav.shownByAgent(tabId)) return;
     if (url === "about:blank" || focusOnMount) inputRef.current?.focus();
-  }, [disabled, focusOnMount, tabId, url]);
+  }, [disabled, focusOnMount, tabId, url, workspace]);
   return (
     <form
       ref={anchor}
@@ -382,6 +384,7 @@ const BrowserAddress = memo(function BrowserAddress({
       <span className="browser-address__field">
         <input
           {...controller.inputProps}
+          data-untouched={controller.dirty ? undefined : ""}
           aria-label="Search or enter address"
           className={parts ? "is-dressed" : undefined}
           disabled={disabled}
