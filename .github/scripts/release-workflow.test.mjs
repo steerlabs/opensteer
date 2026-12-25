@@ -298,6 +298,7 @@ test("read-only preflight, secret-free discovery and only stable publication app
       ...(name === "preflight" ? { actions: "read" } : {}),
       // Account and Windows signing federate the run's identity; neither holds a secret.
       ...(["account", "build-windows"].includes(name) ? { "id-token": "write" } : {}),
+      ...(name === "home-publish" ? { packages: "write" } : {}),
     });
     assert.equal(
       job.environment,
@@ -1931,19 +1932,23 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
 });
 test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", () => {
   const draft = workflow.jobs.draft;
-  assert.deepEqual(draft.needs, ["preflight", "build", "build-windows"]);
-  const enabled = (windows, build, buildWindows) =>
+  assert.deepEqual(draft.needs, ["preflight", "build", "build-windows", "home-images"]);
+  const enabled = (windows, build, buildWindows, homeImages = "success") =>
     Boolean(
       runInNewContext(unwrap(draft.if), {
         needs: {
           preflight: { outputs: { windows } },
           build: { result: build },
           "build-windows": { result: buildWindows },
+          "home-images": { result: homeImages },
         },
         cancelled: () => false,
       }),
     );
   assert.equal(enabled("true", "success", "success"), true);
+  // The Home's images never hold the apps back.
+  for (const result of ["failure", "skipped", "cancelled"])
+    assert.equal(enabled("true", "success", "success", result), true, result);
   for (const result of ["failure", "skipped", "cancelled"])
     assert.equal(enabled("true", "success", result), false, result);
   assert.equal(enabled("false", "success", "skipped"), true);
@@ -1958,7 +1963,7 @@ test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", (
       'pnpm desktop:public-release draft --dir "$RUNNER_TEMP/prepared" --repo steerlabs/opensteer',
   );
   const merge = steps.findIndex((step) => step.name === "Merge the Mac and Windows release bytes");
-  assert.equal(merge, drafted - 1);
+  assert.equal(merge, drafted - 3);
   const windowsDownload = steps[merge - 1];
   const macDownload = steps[merge - 2];
   assert.deepEqual(macDownload.with, {
@@ -1992,6 +1997,77 @@ test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", (
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+test("the Home's images are built without a right, named in the draft, and pushed only after publication", () => {
+  const { "home-images": build, draft, "home-publish": push } = workflow.jobs;
+  const enabled = (job, context) =>
+    Boolean(runInNewContext(unwrap(job.if), { cancelled: () => false, ...context }));
+  const discovered = (outputs, preview = "") => ({
+    needs: { preflight: { outputs: { preview } }, discover: { outputs } },
+  });
+  assert.equal(enabled(build, discovered({ skip: "false", reuse: "false" })), true);
+  for (const context of [
+    discovered({ skip: "true", reuse: "false" }),
+    discovered({ skip: "false", reuse: "true" }),
+    discovered({ skip: "false", reuse: "false" }, "true"),
+  ])
+    assert.equal(enabled(build, context), false);
+  assert.ok(build["timeout-minutes"] <= 25);
+  // The build holds no token: only a Stable reads its insider's public release with one.
+  for (const step of build.steps)
+    assert.equal(
+      JSON.stringify(step).includes("github.token"),
+      step.env?.INSIDER_TAG !== undefined,
+    );
+  assert.doesNotMatch(JSON.stringify(build), /docker login|skopeo login|publish/u);
+
+  const pushing = (published, home) =>
+    enabled(push, {
+      needs: { "publish-insider": { result: published }, draft: { outputs: { home } } },
+    });
+  assert.equal(pushing("success", "true"), true);
+  for (const result of ["failure", "skipped", "cancelled"])
+    assert.equal(pushing(result, "true"), false, result);
+  assert.equal(pushing("success", ""), false);
+  // Nobody waits for the push.
+  for (const job of Object.values(workflow.jobs))
+    assert.ok(![job.needs ?? []].flat().includes("home-publish"));
+
+  const name = draft.steps.find((step) => step.id === "home");
+  const download = draft.steps[draft.steps.indexOf(name) - 1];
+  assert.equal(download["continue-on-error"], true);
+  for (const step of [download, name])
+    assert.equal(step.if, "needs.home-images.outputs.built == 'true'");
+  for (const works of [true, false]) {
+    const dir = mkdtempSync(path.join(tmpdir(), "opensteer-home-step-"));
+    try {
+      mkdirSync(path.join(dir, "bin"));
+      mkdirSync(path.join(dir, "prepared"));
+      writeFileSync(path.join(dir, "prepared", "release.json"), "apps");
+      writeFileSync(path.join(dir, "output"), "");
+      writeFileSync(
+        path.join(dir, "bin", "pnpm"),
+        works
+          ? `#!/bin/sh\nmkdir "${dir}/prepared-home" && echo home > "${dir}/prepared-home/release.json"\n`
+          : "#!/bin/sh\nexit 1\n",
+        { mode: 0o755 },
+      );
+      execFileSync("bash", ["-eo", "pipefail", "-c", name.run], {
+        env: {
+          PATH: `${path.join(dir, "bin")}:${process.env.PATH}`,
+          RUNNER_TEMP: dir,
+          GITHUB_OUTPUT: path.join(dir, "output"),
+        },
+      });
+      assert.equal(
+        readFileSync(path.join(dir, "prepared", "release.json"), "utf8").trim(),
+        works ? "home" : "apps",
+      );
+      assert.equal(readFileSync(path.join(dir, "output"), "utf8"), works ? "added=true\n" : "");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 test("preview dispatch is draft-only, skips account and publication, uses its own concurrency group, and never reuses drafts", () => {

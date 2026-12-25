@@ -6,6 +6,13 @@ rebuilds a selected Insider from the same source and uses the `publish` environm
 for approval. The [desktop](../apps/desktop/README.md) and [mobile](../apps/mobile/README.md)
 guides cover local builds and App Store preparation.
 
+Each Insider also builds the three images a Cloud Computer's Home runs. `release.json` names
+them by version and digest under `home`, beside the Home installer `opensteer-home.sh`. They are pushed to
+`ghcr.io/steerlabs/opensteer-home-*` once the release is out, and read back without a login. A Stable
+takes the images of its Insider. A failed image build or push never holds the apps back. That
+release is then not offered to Cloud Computers. The Runner image is left out: it holds
+Claude Code, which is not ours to pass on.
+
 ## Keeping devices in sync
 
 Desktop and phone updates can arrive in either order. Every release, including

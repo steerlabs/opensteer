@@ -843,13 +843,66 @@ jobs:
         env:
           ACCOUNT_EXTENSION_CONFIG: ${{ secrets.ACCOUNT_EXTENSION_CONFIG }}
         run: bash .github/scripts/deploy-account.sh --release "$SHA"
+  # What a Cloud Computer's Home runs, built beside the apps and holding none of them back: without
+  # it a release goes out all the same, and is not offered to Cloud Computers. It pushes nothing.
+  home-images:
+    needs: [preflight, discover]
+    if: needs.discover.outputs.skip == 'false' && needs.discover.outputs.reuse == 'false' && needs.preflight.outputs.preview != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      SHA: ${{ needs.preflight.outputs.sha }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+    outputs:
+      built: ${{ steps.part.outputs.built }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: package.json
+      # Images and installer record their release identity, which requires the derived version stamp.
+      - run: node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.SHA, process.env.VERSION)'
+      - name: Build the images and the installer
+        if: needs.preflight.outputs.channel == 'beta'
+        run: bash .github/scripts/home-images.sh build "$RUNNER_TEMP/home-images"
+      # A Stable has its insider's version number, so it takes the very images of that insider.
+      - name: Take the images of the insider this Stable was
+        if: needs.preflight.outputs.channel == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INSIDER_TAG: ${{ inputs.insider_tag }}
+        run: bash .github/scripts/home-images.sh promote "$RUNNER_TEMP/home-images"
+      - if: needs.preflight.outputs.channel == 'beta'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: home-images
+          path: ${{ runner.temp }}/home-images/images/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - id: home
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: home-part
+          path: ${{ runner.temp }}/home-images/home/
+          if-no-files-found: ignore
+      - id: part
+        run: if [[ -f "$RUNNER_TEMP/home-images/home/home.json" ]]; then echo built=true >> "$GITHUB_OUTPUT"; fi
   draft:
-    needs: [preflight, build, build-windows]
+    needs: [preflight, build, build-windows, home-images]
     # Every release preflight says ships Windows needs its Windows part; a Mac-only one never has one.
     if: ${{ !cancelled() && needs.build.result == 'success' && ((needs.preflight.outputs.windows == 'true' && needs['build-windows'].result == 'success') || (needs.preflight.outputs.windows != 'true' && needs['build-windows'].result == 'skipped')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      home: ${{ steps.home.outputs.added }}
     steps:
       # Drafting tooling comes from verified main, like publishing: an older source's
       # stricter manifest schema must not refuse fields newer checks record. The tag still
@@ -880,6 +933,25 @@ jobs:
           mv "$RUNNER_TEMP/prepared" "$RUNNER_TEMP/prepared-mac"
           pnpm desktop:public-release merge --mac-dir "$RUNNER_TEMP/prepared-mac" \
             --windows-dir "$RUNNER_TEMP/prepared-windows" --out "$RUNNER_TEMP/prepared"
+      - if: needs.home-images.outputs.built == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: home-part
+          path: ${{ runner.temp }}/home-part
+      # The apps go out as they are when this fails.
+      - name: Name the Home's images in the release
+        id: home
+        if: needs.home-images.outputs.built == 'true'
+        run: |
+          if pnpm desktop:public-release add-home --dir "$RUNNER_TEMP/prepared" \
+            --home-dir "$RUNNER_TEMP/home-part" --out "$RUNNER_TEMP/prepared-home"; then
+            mv "$RUNNER_TEMP/prepared" "$RUNNER_TEMP/prepared-apps"
+            mv "$RUNNER_TEMP/prepared-home" "$RUNNER_TEMP/prepared"
+            echo added=true >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::This release goes out without its Home images."
+          fi
       - if: needs.preflight.outputs.preview != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -943,3 +1015,27 @@ jobs:
           TAG: ${{ needs.preflight.outputs.tag }}
           SOURCE_SHA: ${{ needs.preflight.outputs.sha }}
         run: pnpm desktop:public-release publish --repo steerlabs/opensteer --tag "$TAG" --source-sha "$SOURCE_SHA"
+  # The only job that may write packages, and only after people have the release that names them.
+  # The packages take the public repository's visibility from the token that first pushes them.
+  home-publish:
+    needs: [preflight, home-images, draft, publish-insider]
+    if: ${{ !cancelled() && needs['publish-insider'].result == 'success' && needs.draft.outputs.home == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.preflight.outputs.tooling_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: home-images
+          path: ${{ runner.temp }}/home-images
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          SHA: ${{ needs.preflight.outputs.sha }}
+        run: bash .github/scripts/home-images.sh publish "$RUNNER_TEMP/home-images"
