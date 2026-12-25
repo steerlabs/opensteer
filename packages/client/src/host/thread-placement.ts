@@ -435,7 +435,7 @@ function placementOption(
         asleep && catalog?.status === "authentication-required"
           ? "Asleep. Wake this computer to sign in"
           : catalog?.status === "authentication-required"
-            ? [catalog.detail, addressBefore(harness, null)].filter(Boolean).join(" · ")
+            ? [catalog.detail, addressBefore(harness)].filter(Boolean).join(" · ")
             : (catalog?.detail ?? "Checking models on this work location"),
       models: [],
       modelSelection: unavailableSelection,
