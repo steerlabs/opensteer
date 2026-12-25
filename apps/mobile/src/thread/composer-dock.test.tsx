@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   focused: true,
+  focusedField: null as object | null,
   /** The keyboard's height as the controller reports it, below zero while it is up. */
   keyboard: { value: 0 },
   handler: null as KeyboardHandler | null,
@@ -52,7 +53,7 @@ vi.mock("../shell/tab-dock-room.js", () => ({ useTabDockReserve: () => ({}) }));
 vi.mock("../ui/field-tap-away.js", () => ({
   FieldTapAway: (props: { children?: ReactNode }) => props.children,
 }));
-vi.mock("../ui/native-field-focus.js", () => ({ focusedNativeField: () => null }));
+vi.mock("../ui/native-field-focus.js", () => ({ focusedNativeField: () => state.focusedField }));
 vi.mock("./composer-camera.js", () => ({
   ComposerCameraLayer: (props: { children?: ReactNode }) => props.children,
 }));
@@ -62,7 +63,7 @@ const { ComposerDockLayout, DockScrollView } = await import("./composer-dock.js"
 let root: Root;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  Object.assign(state, { focused: true, handler: null, freeze: null });
+  Object.assign(state, { focused: true, focusedField: null, handler: null, freeze: null });
   state.keyboard.value = 0;
   root = createRoot(document.createElement("div"));
 });
@@ -108,5 +109,27 @@ it("still comes down with its own keyboard as a sheet opens, then holds still fo
   keyboard(0);
   expect(still()).toBe(true);
   show(true);
+  expect(still()).toBe(false);
+});
+
+it("unfreezes when returning with its own field focused, or when a new keyboard starts here", () => {
+  show(true);
+  show(false);
+  keyboard(300);
+  expect(still()).toBe(true);
+  // Returning while this screen's own editor holds focus must not leave the scroll view frozen.
+  state.focusedField = {};
+  show(true);
+  expect(still()).toBe(false);
+
+  // If the sheet gives focus back while its keyboard is still closing, opening this screen's own
+  // keyboard unfreezes at onStart without waiting for height 0.
+  state.focusedField = null;
+  keyboard(0);
+  show(false);
+  keyboard(300);
+  show(true);
+  expect(still()).toBe(true);
+  state.handler?.onStart?.({ duration: 250, height: 300, progress: 1, target: 1 });
   expect(still()).toBe(false);
 });

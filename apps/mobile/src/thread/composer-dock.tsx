@@ -226,7 +226,7 @@ function useDockLayout(follow: boolean, settle: number, tabDock: boolean): DockL
   const progress = useSharedValue(0);
   const raised = useSharedValue(false);
   const active = useSharedValue(focused);
-  const away = useSharedValue(false);
+  const away = useSharedValue(!focused);
   const { height: keyboardHeight, progress: keyboardProgress } = useKeyboardContext().reanimated;
   const frame = (event: NativeEvent) => {
     "worklet";
@@ -241,7 +241,10 @@ function useDockLayout(follow: boolean, settle: number, tabDock: boolean): DockL
     {
       onStart(event) {
         "worklet";
-        if (active.value) raised.value = event.height > 0;
+        if (active.value) {
+          raised.value = event.height > 0;
+          if (event.height > 0) away.value = false;
+        }
       },
       onInteractive: move,
       onMove: move,
@@ -272,7 +275,7 @@ function useDockLayout(follow: boolean, settle: number, tabDock: boolean): DockL
         if (height.value === 0) away.value = true;
         return;
       }
-      if (keyboardHeight.value === 0) away.value = false;
+      if (restore || keyboardHeight.value === 0) away.value = false;
       height.value = restore ? keyboardHeight.value : 0;
       progress.value = restore ? keyboardProgress.value : 0;
       raised.value = height.value !== 0;
