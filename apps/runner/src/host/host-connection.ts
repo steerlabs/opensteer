@@ -3,6 +3,7 @@ import { AppServerError } from "../apps/app-server-manager.js";
 import { harnessMinimumVersion } from "@opensteer/core";
 import { meetsMinimumVersion } from "@opensteer/harness";
 import { constants } from "node:fs";
+import net, { type Socket } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 import { ChangedReports } from "./changed-reports.js";
 import { open } from "node:fs/promises";
@@ -166,6 +167,7 @@ const handshakeTimeoutMs = 15_000;
 /** How long after a wake a connection that does not come up is tried anew instead of waited for. */
 const wokenMs = 10_000;
 const wokenAttemptMs = 2_000;
+const knockMs = 200;
 /**
  * How long a stopping Runner stays connected for the Home to record that the
  * stop was planned. Work stops meanwhile; the Home answers in milliseconds, and
@@ -511,6 +513,8 @@ export class ReconnectingHostConnection {
   /** Until it ends the computer sleeps, or is about to, and nothing connects. */
   #asleep: AbortController | undefined;
   #wokenUntil = 0;
+  /** Ends the knocking for the Home when the computer sleeps again. */
+  #knocking: AbortController | undefined;
   #wakeActiveConnection: (() => void) | undefined;
   #capabilityRecheckTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -830,6 +834,7 @@ export class ReconnectingHostConnection {
   async sleep(): Promise<void> {
     if (this.#asleep) return;
     this.#asleep = new AbortController();
+    this.#knocking?.abort();
     const socket = this.#socket;
     if (!socket || socket.readyState === WebSocket.CLOSED) return;
     const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
@@ -979,6 +984,14 @@ export class ReconnectingHostConnection {
 
   /** Connects and serves once; `session.servedMs` says how long it served after authenticating. */
   async #connectOnce(signal: AbortSignal, session: { servedMs?: number }): Promise<void> {
+    const woken = this.#wokenUntil - performance.now();
+    if (woken > 0) {
+      const knocking = new AbortController();
+      this.#knocking = knocking;
+      const ends = [signal, knocking.signal, AbortSignal.timeout(Math.ceil(woken))];
+      await wayOut(this.#hostTransport.origin, AbortSignal.any(ends));
+      if (knocking.signal.aborted || signal.aborted) return;
+    }
     const socket = this.#hostTransport.webSocket(hostInternalRoutePaths.runners, {
       handshakeTimeout: handshakeTimeoutMs,
       maxPayload: maximumFrameBytes,
@@ -4109,6 +4122,32 @@ async function waitForOpen(socket: WebSocket, signal: AbortSignal): Promise<void
     signal.addEventListener("abort", aborted, { once: true });
     if (signal.aborted) aborted();
   });
+}
+
+/**
+ * Waits until the Home can be reached after a wake, or `until` ends. A cloud lets nothing out for
+ * the first seconds after a computer wakes. What was sent then is lost and repeated only a second or
+ * more later, so this knocks anew every fifth of a second: the first to come through ends it.
+ */
+async function wayOut(origin: URL, until: AbortSignal): Promise<void> {
+  if (until.aborted) return;
+  const knocks: Socket[] = [];
+  let timer: NodeJS.Timeout | undefined;
+  await new Promise<void>((resolve) => {
+    const knock = () => {
+      const socket = net.connect({
+        host: origin.hostname.replace(/^\[|\]$/gu, ""),
+        port: Number(origin.port) || (origin.protocol === "https:" ? 443 : 80),
+      });
+      socket.once("connect", () => resolve()).on("error", () => undefined);
+      knocks.push(socket);
+    };
+    until.addEventListener("abort", () => resolve(), { once: true });
+    timer = setInterval(knock, knockMs);
+    knock();
+  });
+  clearInterval(timer);
+  for (const socket of knocks) socket.destroy();
 }
 
 export async function waitForRunnerReconnect(

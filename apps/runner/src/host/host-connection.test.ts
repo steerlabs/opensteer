@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import { parseRunnerConfig, type RunnerConfig } from "@opensteer/config";
 import {
   createId,
@@ -3322,6 +3322,50 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       await runner.connection.sleep();
     } finally {
       // A shutdown ends a Runner that is asleep.
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
+  it("knocks after a wake until the way out is open, and connects at once then", async () => {
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(host.url, () => true);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    const real = net.connect;
+    const knocks = vi.spyOn(net, "connect");
+    try {
+      await host.until(() => host.attaches.length === 1, "first attach");
+      await runner.connection.sleep();
+      const wake = performance.now();
+      // Until then nothing comes back, not even a refusal.
+      const silent = () => Object.assign(new net.Socket(), { connecting: true });
+      knocks.mockImplementation(((...input: Parameters<typeof real>) =>
+        performance.now() - wake < 700 ? silent() : real(...input)) as typeof real);
+      runner.connection.wakeFromSleep();
+      await host.until(() => host.attaches.length === 2, "attach after the wake");
+      const took = performance.now() - wake;
+      expect(took).toBeGreaterThan(700);
+      expect(took).toBeLessThan(1_200);
+      expect(knocks.mock.calls.length).toBeGreaterThan(3);
+      expect(runner.errors).toEqual([]);
+      // Asleep again before it came through, it stays away.
+      await runner.connection.sleep();
+      knocks.mockImplementation(silent);
+      runner.connection.wakeFromSleep();
+      await vi.waitFor(() => expect(knocks.mock.lastCall).toBeDefined());
+      knocks.mockClear();
+      await vi.waitFor(() => expect(knocks).toHaveBeenCalled(), { timeout: 700 });
+      await runner.connection.sleep();
+      knocks.mockClear();
+      await expect(
+        vi.waitFor(() => expect(knocks).toHaveBeenCalled(), { timeout: 700 }),
+      ).rejects.toThrow();
+      expect(host.hellos).toHaveLength(2);
+    } finally {
+      knocks.mockRestore();
       abort.abort();
       await running;
       await runner.runtime.close();
