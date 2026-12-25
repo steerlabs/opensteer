@@ -31,6 +31,14 @@ struct AccessibilityCalls {
     }
     return AXValueReader.copyString(element, kAXValueAttribute)?.utf16.count
   }
+  /// Asks an app what is at an element's place. The answer is not used: being asked makes a
+  /// Chromium app tell what has changed, and changes nothing in it.
+  var ask: (_ application: AXUIElement, _ about: AXUIElement) -> Void = { application, element in
+    guard let frame = AXValueReader.copyFrame(element) else { return }
+    var hit: AXUIElement?
+    _ = AXUIElementCopyElementAtPosition(
+      application, Float(frame.midX), Float(frame.midY), &hit)
+  }
   /// The element one is inside, by the app's own tree.
   var parent: (AXUIElement) -> AXUIElement? = {
     AXValueReader.copyElement($0, kAXParentAttribute)

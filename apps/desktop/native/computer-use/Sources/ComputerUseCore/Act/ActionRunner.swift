@@ -1171,7 +1171,8 @@ public enum ActionRunner {
     }
     try requireEventDelivery(binding)
     let held = try await typeByKeyboard(
-      text, into: receiver, field: named?.element,
+      // With no field named, what such an app told before it was asked is not believed either.
+      text, into: chromium && target == nil ? nil : receiver, field: named?.element,
       destination: EventTarget(
         processIdentifier: binding.processIdentifier,
         windowID: keyboardWindow(
@@ -1211,9 +1212,11 @@ public enum ActionRunner {
     let pacing = typingPacing(for: context.app.identity.bundleId)
     let application = AXUIElementCreateApplication(binding.processIdentifier)
     AXUIElementSetMessagingTimeout(application, axMessagingTimeout)
+    let tellsLate = ChromiumDetection.isChromiumLike(
+      bundlePath: context.app.path, bundleId: context.app.identity.bundleId)
     var receiver = TextReceiver(
       calls: context.accessibility, application: application, element: element, field: field,
-      inWindow: inWindow)
+      tellsLate: tellsLate, inWindow: inWindow)
     // Long text would hold the person's screen: updates are held only while
     // the app is prepared, and the keys go out with the screen live.
     return try await guarded(
@@ -1223,16 +1226,12 @@ public enum ActionRunner {
       try proceed()
       let gate = context.keyboardGate(binding, restarted: restarted)
       var progress = TextReceiver.Progress(total: text.count, saved: saved)
-      let confirms =
-        exact
-        || ChromiumDetection.isChromiumLike(
-          bundlePath: context.app.path, bundleId: context.app.identity.bundleId)
+      let confirms = exact || tellsLate
       for (index, part) in parts.enumerated() {
         if index > 0, exact || index % keysBetweenChecks == 0 {
           try await context.deliveryStep(binding, restarted: restarted, showing: .pulse)
         }
-        // The person may have made another window key while the step check waited.
-        if index == 0 || exact { try requirePersonWindow(binding) }
+        if exact { try requirePersonWindow(binding) }
         if exact, let element {
           try context.validateElement(element, binding, restarted: restarted)
         }
@@ -1241,10 +1240,12 @@ public enum ActionRunner {
         let leaves = {
           if case .press(let press) = part { "\t\r".contains(press.characters) } else { false }
         }()
-        // Last before the key: nothing between this and the post waits on the app.
+        // Last before the key: nothing between this and the post waits.
         try await receiver.hold(
           progress,
           confirming: confirms && (exact || parts.count <= 500 || index % 4 == 0 || leaves))
+        // The person may have made another window key while the app was asked.
+        if index == 0 { try requirePersonWindow(binding) }
         context.monitor.noteHelperInput(processIdentifier: binding.processIdentifier)
         let send: @Sendable () throws -> Void = {
           try proceed()
@@ -1429,12 +1430,12 @@ public enum ActionRunner {
       restarted: restarted, precondition: inFront
     ) { destination, proceed in
       try context.checkStep(binding, restarted: restarted)
+      // What has the focus as the key goes out, not before the app was prepared for it.
+      let now = await TextReceiver.focused(
+        in: applicationElement, tellsLate: chromium, calls: calls)
+      held = receiptReceiver(now, preparedWindow: destination.windowID, calls: calls)
       try requirePersonWindow(binding)
       context.monitor.noteHelperInput(processIdentifier: binding.processIdentifier)
-      // What has the focus as the key goes out, not before the app was prepared for it.
-      held = receiptReceiver(
-        calls.focusedElement(applicationElement), preparedWindow: destination.windowID, calls: calls
-      )
       let gate = context.keyboardGate(binding, restarted: restarted)
       try await context.input.press(
         code, combo.flags, VirtualKeys.characters(for: combo),

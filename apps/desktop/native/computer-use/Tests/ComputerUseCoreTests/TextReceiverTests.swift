@@ -32,10 +32,20 @@ final class TextReceiverTests: XCTestCase {
     var questions = 0
     var carets: [String: Int] = [:]
     func tell() {
+      guard !covered else { return }
       questions += 1
       guard questions % 4 == 0 else { return }
       untold.forEach { $0() }
       untold = []
+    }
+    /// Another window covers this one: `real` has the focus, and `focus` is what was told last.
+    var covered = false
+    var real: String?
+    func asked() {
+      guard covered else { return }
+      untold.forEach { $0() }
+      untold = []
+      focus = real
     }
     var prepared: (App) -> Void = { _ in }
     var afterKey: (App, String) -> Void = { _, _ in }
@@ -91,6 +101,7 @@ final class TextReceiverTests: XCTestCase {
       fake.tell()
       return fake.name(ref).flatMap { fake.carets[$0] }
     }
+    calls.ask = { _, _ in fake.asked() }
     calls.window = { _ in 1 }
     calls.attributes = { ref in
       fake.name(ref).flatMap { fake.elements[$0]?.attributes }
@@ -105,6 +116,11 @@ final class TextReceiverTests: XCTestCase {
     }
     calls.setAttribute = { ref, attribute, _ in
       let name = fake.name(ref) ?? "?"
+      fake.asked()
+      if fake.covered, attribute == kAXFocusedAttribute {
+        fake.real = name
+        return .success
+      }
       if attribute != kAXFocusedAttribute {
         fake.writes.append(name)
       } else if fake.focusFollows {
@@ -319,6 +335,50 @@ final class TextReceiverTests: XCTestCase {
         app.carets[into, default: 0] += 1
         app.focus = focus
       }
+    }
+    refused(
+      await type("Umma, call me", into: "Search", of: fake), .staleObservation,
+      says: "The first 3 of 13", #"moved to "Message""#)
+    XCTAssertEqual(fake.keys, ["Search:U", "Search:m", "Search:m"])
+  }
+
+  private func coveredApp() -> App {
+    let fake = app(focus: "Message")
+    fake.bundleId = "com.google.Chrome"
+    fake.covered = true
+    fake.real = "Message"
+    fake.carets = ["Search": 0, "Message": 0]
+    fake.afterKey = { app, key in
+      let into = app.real!
+      app.keys[app.keys.count - 1] = "\(into):\(key)"
+      app.untold.append { app.carets[into, default: 0] += 1 }
+    }
+    return fake
+  }
+
+  /// A covered Electron window went on naming the message box while the search field had the focus,
+  /// so a field that would have been typed into was refused.
+  func testACoveredChromiumWindowIsAskedWhereItsFocusIs() async throws {
+    let fake = coveredApp()
+    let typed = try await type("Umma", into: "Search", of: fake).get()
+    XCTAssertEqual(typed, #"Typed 4 characters into "Search""#)
+    XCTAssertEqual(fake.keys, ["Search:U", "Search:m", "Search:m", "Search:a"])
+    // Text and keys without a field go by what it says when asked, too.
+    let free = coveredApp()
+    free.real = "Search"
+    _ = try await type("hi", into: nil, of: free).get()
+    let pressed = await act(on: free) {
+      try await ActionRunner.key(keys: "return", binding: $0, $1)
+    }
+    XCTAssertEqual(try pressed.get(), #"Pressed Return in "Search""#)
+  }
+
+  func testACoveredChromiumWindowWhoseFocusMovesGetsNoFurtherKey() async {
+    let fake = coveredApp()
+    let took = fake.afterKey
+    fake.afterKey = { app, key in
+      took(app, key)
+      if app.keys.count == 3 { app.real = "Message" }
     }
     refused(
       await type("Umma, call me", into: "Search", of: fake), .staleObservation,

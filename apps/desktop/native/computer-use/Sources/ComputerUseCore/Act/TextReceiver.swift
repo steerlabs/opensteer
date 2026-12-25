@@ -12,12 +12,17 @@ import Foundation
 /// late where its focus went, together with what its last keys did, so there, and for a password,
 /// a key has to show in the field before the next one goes out. In Electron that is one character
 /// in the wrong field at most, and three to six without it.
+///
+/// A Chromium window that another one covers tells nothing new at all until somebody asks it
+/// something: it went on naming the field that had the focus before. So it is asked each time.
 @WorkActor
 struct TextReceiver {
   /// How long an app gets to show where a click, a Tab or a Return left its focus.
   static let arrival: TimeInterval = 0.25
   static let departure: TimeInterval = 0.06
   static let poll: TimeInterval = 0.01
+  /// How long an app that was asked gets to tell what has changed.
+  static let telling: TimeInterval = 0.05
   /// How long the last keys get to show in the field.
   static let showing: TimeInterval = 0.15
 
@@ -27,6 +32,8 @@ struct TextReceiver {
   let inWindow: (AXUIElement) -> Bool
   /// The field the act named: the text goes there alone, also after a Tab or Return in it.
   let field: AXUIElement?
+  /// A Chromium app, which tells late what changed, and only when asked while it is covered.
+  let tellsLate: Bool
   /// What the keys go to. Nil until the app names its focus. For text without a target it may
   /// never do so; for a named field no key goes out before.
   private(set) var element: AXUIElement?
@@ -39,12 +46,13 @@ struct TextReceiver {
 
   init(
     calls: AccessibilityCalls, application: AXUIElement, element: AXUIElement?,
-    field: AXUIElement?, inWindow: @escaping (AXUIElement) -> Bool
+    field: AXUIElement?, tellsLate: Bool, inWindow: @escaping (AXUIElement) -> Bool
   ) {
     self.calls = calls
     self.application = application
     self.element = element
     self.field = field
+    self.tellsLate = tellsLate
     self.inWindow = inWindow
   }
 
@@ -56,8 +64,38 @@ struct TextReceiver {
     while true {
       let now = calls.focusedElement(application)
       if wanted(now) || Date() >= end || Task.isCancelled { return now }
+      askAgain()
       try? await Task.sleep(nanoseconds: UInt64(Self.poll * 1_000_000_000))
     }
+  }
+
+  private func askAgain() {
+    guard tellsLate, let about = element ?? field ?? calls.focusedElement(application) else {
+      return
+    }
+    calls.ask(application, about)
+  }
+
+  /// Before the first key: what the app says now may be from before the act.
+  private func settle() async {
+    guard tellsLate else { return }
+    // The same request once more, which cannot take the focus anywhere the first one did not.
+    if let field, calls.isSettable(field, kAXFocusedAttribute) {
+      _ = calls.setAttribute(field, kAXFocusedAttribute, kCFBooleanTrue)
+    }
+    askAgain()
+    try? await Task.sleep(nanoseconds: UInt64(Self.telling * 1_000_000_000))
+  }
+
+  /// What has the keyboard focus right before a single key.
+  static func focused(
+    in application: AXUIElement, tellsLate: Bool, calls: AccessibilityCalls
+  ) async -> AXUIElement? {
+    let look = TextReceiver(
+      calls: calls, application: application, element: nil, field: nil, tellsLate: tellsLate,
+      inWindow: { _ in true })
+    await look.settle()
+    return calls.focusedElement(application)
   }
 
   /// Whether `focused` is the field `field` names: that element, the editor inside it, or the
@@ -100,6 +138,7 @@ struct TextReceiver {
   /// Immediately before a key. `progress` says what was sent so far. With `confirming`, the keys
   /// before it have to show in the field first.
   mutating func hold(_ progress: Progress, confirming: Bool = false) async throws {
+    if progress.sent == 0 { await settle() }
     if confirming { await arrive() }
     defer { if confirming { expected = element.flatMap(calls.caret) } }
     guard let element else {
@@ -132,6 +171,7 @@ struct TextReceiver {
         unseen += 1
         return
       }
+      askAgain()
       try? await Task.sleep(nanoseconds: 2_000_000)
     }
     unseen = 0
