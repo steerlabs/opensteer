@@ -503,6 +503,7 @@ export function createPersonalReads(
             failure: task.failurePreview,
             lastReply: task.lastReplyPreview,
             runQueued: task.runQueued,
+            personWaiting: task.personWaiting,
             work: task.work,
             retry: task.retry ?? null,
           });

@@ -54,7 +54,7 @@ export function useTaskNewsIn<Icon extends string>(
         tone: news.tone,
         stays: news.tone === "failed",
         action: {
-          label: feedbackActions.openTask,
+          label: news.chat ? feedbackActions.open : feedbackActions.openTask,
           run: () => {
             forget();
             opens.current(notification);

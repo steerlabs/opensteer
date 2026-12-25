@@ -70,6 +70,7 @@ function SearchResults({ query }: { query: string }) {
     query,
     {
       quietTasks: snapshot.quietTasksAvailable === true && snapshot.quietTaskDays !== null,
+      manager: snapshot.chatTasksAvailable === true,
       suggestions: snapshot.searchSuggestionsAvailable === true,
       privacy: telemetry?.available === true,
       point: pointSettings?.available === true,

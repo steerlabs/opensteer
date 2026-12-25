@@ -247,6 +247,7 @@ const toneIcons: Readonly<Record<PopUpTone, IconName>> = {
   asking: "help-circle",
   done: "check",
   failed: "alert-circle",
+  said: "message",
 };
 
 function PopUpCard({

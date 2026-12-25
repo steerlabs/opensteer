@@ -39,6 +39,8 @@ export interface PersonalProcessSpec {
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
   readonly executable: string;
+  /** A graceful stop sends the executable alone a SIGINT, not its whole group a SIGTERM. */
+  readonly gracefulInterrupt?: boolean;
   /** Kept separate so diagnostics and launch-event serialization cannot include it. */
   readonly secretEnvironment?: Readonly<Record<string, string>>;
   /**
@@ -197,7 +199,12 @@ export class NodePersonalProcessPort implements PersonalProcessPort {
     if (output) output.references += 1;
     const child = spawnChild(
       this.#supervisorExecutable,
-      ["--", path.resolve(spec.executable), ...spec.arguments],
+      [
+        ...(spec.gracefulInterrupt ? ["--graceful-interrupt"] : []),
+        "--",
+        path.resolve(spec.executable),
+        ...spec.arguments,
+      ],
       {
         cwd: spec.cwd,
         env: {
@@ -673,6 +680,9 @@ export function processSensitiveValues(spec: PersonalProcessSpec): readonly stri
   ];
 }
 
+/** How much a log holds, and its `.1` the same again: together more than an hour of a busy Home. */
+const logFileBytes = 2 * 1_024 * 1_024;
+
 /**
  * A disk copy of a child's output. Logging never decides whether a child runs:
  * a log that cannot be opened, written or rotated reports why once and stays
@@ -704,7 +714,7 @@ export class RotatingPersonalLog {
     const entry = Buffer.from(`${new Date().toISOString()} ${stream} ${line}\n`, "utf8");
     if (entry.byteLength > 256 * 1_024) return;
     try {
-      if (this.#bytes + entry.byteLength > 256 * 1_024) {
+      if (this.#bytes + entry.byteLength > logFileBytes) {
         const descriptor = this.#descriptor;
         this.#descriptor = undefined;
         closeSync(descriptor);

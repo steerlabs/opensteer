@@ -1822,7 +1822,6 @@ describeStore("a selected connection reads only its own lineage", (it) => {
     const scopedAssignmentA = await storeFixture.store.getAssignmentForOwner({
       assignmentId: childA.assignment.id,
       ownerId: f.userId,
-      reader: { kind: "person" },
       connectionAuthority: authorityA,
     });
     expect(scopedAssignmentA?.pendingRequests).toBe(0);
@@ -1835,10 +1834,12 @@ describeStore("a selected connection reads only its own lineage", (it) => {
     // settledWait.
     // A Run's wait ends when the person writes to that Run, so it reads their last message as it
     // begins and with each look at the work: 2 more in settledWait.
+    // A task whose own row says that it cannot be compacted is read without asking further: 2, 2
+    // and 15 fewer.
     expect(counts).toEqual({
-      subagentRead: 24,
-      delegationStatus: 72,
-      settledWait: 237,
+      subagentRead: 22,
+      delegationStatus: 70,
+      settledWait: 222,
     });
   });
 });

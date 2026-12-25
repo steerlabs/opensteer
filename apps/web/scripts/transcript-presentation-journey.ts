@@ -816,7 +816,7 @@ try {
       return observed;
     });
 
-    await check("Expand and Find are in the docked title menu", async () => {
+    await check("the docked title menu is about the task, with Find and Expand", async () => {
       const header = page.locator(".workspace--work .conv-header");
       const menu = page.locator(".popover--conversation-menu");
       await header.locator(".conv-header__menu").click();
@@ -827,10 +827,10 @@ try {
         .allTextContents();
       expectThat(
         { rows },
-        rows[0] === "Expand" && rows[1] === "Find in conversation",
-        "the conversation actions do not lead with Expand and Find",
+        rows[0] === "Mark Done" && rows.includes("Find…") && rows.at(-1) === "Expand",
+        "the docked title menu does not lead with Mark Done and end with Expand",
       );
-      await menu.getByRole("button", { name: /Find in conversation/u }).click();
+      await menu.getByRole("button", { name: /^Find/u }).click();
       const opened = await page.locator(".thread-find input").count();
       expectThat({ opened }, opened === 1, "the menu's Find does not open Find");
       await page.keyboard.press("Escape");

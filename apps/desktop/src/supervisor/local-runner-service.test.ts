@@ -21,6 +21,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import {
   chmod,
+  cp,
   lstat,
   mkdir,
   mkdtemp,
@@ -1450,7 +1451,13 @@ describe("LocalRunnerService", () => {
     await mkdir(movedRunner, { recursive: true });
     writeTestIdentity(movedRunner, true);
     const former = readTestIdentity(movedRunner)!;
-    const running = fixture(config, targets);
+    // It was a device of it once before, was the main computer again, and still holds that session.
+    let holdsSession = true;
+    const running = fixture(config, targets, undefined, undefined, {
+      clearDeploymentSession: async () => {
+        holdsSession = false;
+      },
+    });
     try {
       await running.service.continueAsDevice({
         deploymentId: target.deploymentId,
@@ -1470,6 +1477,11 @@ describe("LocalRunnerService", () => {
       expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
         state: "active",
         runnerId: former.runnerId,
+        sessionState: "ready",
+      });
+      // The new Home refuses the first requests, sent before this Mac has a session there.
+      await running.service.sessionLost(target.deploymentId, async () => holdsSession);
+      expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
         sessionState: "ready",
       });
       // Copied, never moved: the copy set aside keeps it too. Asking again changes nothing.
@@ -1547,10 +1559,29 @@ describe("LocalRunnerService", () => {
       expect([...(await running.service.joinedDeploymentIds())]).toEqual([]);
       expect(readTestIdentity(`${child.dataDirectory}.main-${runnerId}`)?.runnerId).toBe(runnerId);
       // Nothing finds that identity again and calls this Mac a device of its own Opensteer.
-      await running.service.accountSignOutPreview();
-      expect(
-        (await readMemberships(path.join(directory, "runner", "desktop-runner.json"))).runners,
-      ).toEqual({});
+      const memberships = async () => {
+        await running.service.accountSignOutPreview();
+        return (await readMemberships(path.join(directory, "runner", "desktop-runner.json")))
+          .runners;
+      };
+      expect(await memberships()).toEqual({});
+
+      // Nor after it moved away and came back a second time.
+      const moved = path.join(directory, "moved");
+      await cp(`${child.dataDirectory}.main-${runnerId}`, moved, { recursive: true });
+      await running.service.continueAsDevice({
+        deploymentId: target.deploymentId,
+        identityDirectory: moved,
+        runnerName: "Studio Mac",
+      });
+      await eventually(() => running.children.length === 2);
+      const again = childAt(running.children, 1);
+      connect(again);
+      const endingAgain = running.service.becameMain(target.deploymentId, runnerId);
+      await eventually(() => hasStopMessage(again));
+      again.emit("exit", 0);
+      await endingAgain;
+      expect(await memberships()).toEqual({});
     } finally {
       const stopped = running.service.shutdown();
       running.children.forEach((child) => child.kill());

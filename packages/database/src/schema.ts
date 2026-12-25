@@ -752,6 +752,10 @@ interface HarnessInstanceTable {
   sourceId: string;
   /** Models the person says this account runs that its engine does not list. */
   extraModels: Generated<readonly HarnessModelDescriptor[]>;
+  /** The account of a former main computer it took the place of. */
+  cameFrom: HarnessInstanceId | null;
+  /** Who was signed in to that one, for the person alone. */
+  wasSignedInAs: string | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   removedAt: NullableTimestamp;
@@ -861,6 +865,8 @@ export interface ThreadTable {
   followsMainComputer: Generated<boolean>;
   /** The person's group it is in (`task_groups`). Kept while it is Pinned or Done. */
   groupId: Generated<TaskGroupId | null>;
+  /** The person talks with it as with someone they text; see `Thread.chat`. */
+  chat: Generated<boolean>;
   environmentId: EnvironmentId;
   /**
    * The task's choice: the account, model and access mode its next Run starts on. Choosing
@@ -1057,7 +1063,7 @@ export interface RunTable {
   backgroundHoldsCompletion: Generated<boolean>;
   /** Background inactivity deadline (`runBackgroundMaxMs` since last durable progress while in `background`); null during foreground turns. */
   backgroundDeadlineAt: Generated<Date | null>;
-  /** The reply its channel was sent when a turn ended in the background. */
+  /** The reply its channel or its chat heard when a turn ended in the background. */
   turnReplyMessageId: Generated<MessageId | null>;
   status: "queued" | "starting" | "running" | "waiting" | "completed" | "failed" | "interrupted";
   interruptedCause: Generated<RunInterruptedCause | null>;
@@ -1308,7 +1314,6 @@ interface RequestContinuationTable {
 }
 
 interface TriggerTable {
-  systemRole: Generated<"memory-light" | "memory-nightly" | null>;
   id: TriggerId;
 
   anchorThreadId: ThreadId;
@@ -1333,7 +1338,6 @@ interface TriggerTable {
   encryptedSecrets: Generated<Buffer | null>;
   secretNames: Generated<string[] | null>;
   secretsKeyVersion: Generated<number | null>;
-  waitingReason: Generated<string | null>;
   webhookRouteKey: string | null;
   /** The connected agent whose lineage created it; occurrences and Watches derive from it. */
   originConnectionId: Generated<string | null>;
@@ -2810,6 +2814,8 @@ export type PendingCommandRow = CommandRow & {
   readonly runHarnessInstanceId: HarnessInstanceId | null;
   /** A person sent the message its Run answers. */
   readonly runPersonWaited: boolean | null;
+  /** Its Run fails at once where another waits for somebody to sign in to its AI account. */
+  readonly runCannotWait?: boolean;
 };
 
 export interface PersonalSettingsTable {

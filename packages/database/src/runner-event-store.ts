@@ -1,4 +1,9 @@
-import { runLiveAssignment } from "./work-predicates.js";
+import {
+  askedByItsAgent,
+  bringsAnswer,
+  runLiveAssignment,
+  toldWithNote,
+} from "./work-predicates.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
 import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -53,6 +58,7 @@ import {
   runTerminationUnprovenCode,
 } from "@opensteer/core";
 import { storableJson } from "./storable-json.js";
+import { isRecord } from "@opensteer/shared/isRecord";
 export { storableText } from "./storable-json.js";
 import { isConstraintViolation } from "./connection.js";
 import { type RunRow, type DatabaseSchema } from "./schema.js";
@@ -65,6 +71,7 @@ import {
 import {
   type EnvironmentId,
   type RunnerId,
+  type RunId,
   type ThreadId,
   OpensteerError,
   MessageAuthorSchema,
@@ -91,6 +98,7 @@ import { requestInsert } from "./request-store.js";
 import { enqueueChannelConversationStatus, enqueueChannelReply } from "./channel-deliveries.js";
 import { executionBindingHolds, refuseExecutionBinding } from "./execution-authority.js";
 import { runAnswers, undeliveredRunAnswers } from "./run-reply.js";
+import { tellTurnReply } from "./person-message-store.js";
 import {
   revokeRunGrants,
   runHasActiveGrant,
@@ -152,12 +160,23 @@ function assertRunnerEventTransition(
 }
 type StatementThread = Awaited<ReturnType<typeof lockStatementThread>>;
 
-/** lockThreadRow, also reading what a Runner message needs from the locked task. */
+/** lockThreadRow, reading only what recording a report uses of the locked task: most use nothing. */
 async function lockStatementThread(tx: Transaction<DatabaseSchema>, threadId: ThreadId) {
   return tx
     .selectFrom("threads")
-    .selectAll("threads")
     .select((eb) => [
+      "threads.nextMessageSequence",
+      // What a started Run's waiting messages are handed over with (`InputDeliveryThread`).
+      "threads.id",
+      "threads.environmentId",
+      "threads.inputQueuePaused",
+      "threads.status",
+      "threads.purpose",
+      "threads.originConnectionId",
+      "threads.harnessInstanceId",
+      "threads.accessMode",
+      "threads.modelSelection",
+      "threads.chat",
       eb
         .selectFrom("principals")
         .select("displayName")
@@ -705,7 +724,6 @@ async function applyEventProjection(
         }
         // What the person wrote while the engine was starting is the started
         // turn's to take now.
-        const { assistantName: _assistantName, ...threadRow } = thread;
         const handed = await deliverConversationInputsInTransaction(
           transaction,
           event.runId,
@@ -717,7 +735,7 @@ async function applyEventProjection(
               startedAt: run.startedAt ?? now,
               status: "running",
             },
-            thread: threadRow,
+            thread,
           },
         );
         const deferredRevoked = activateDeferredRestart
@@ -836,7 +854,7 @@ async function applyEventProjection(
       }
       break;
     case "run.phase":
-      await projectRunPhase(transaction, mutation, event, links, run);
+      await projectRunPhase(transaction, mutation, event, links, run, thread);
       break;
     case "node.started":
       if (event.data.parentNodeId)
@@ -1044,11 +1062,12 @@ async function applyEventProjection(
 
 /**
  * A turn ended with background work still running, or another turn began in
- * the same Run. A channel hears each turn's reply when that turn ends, once,
- * rather than only when the Run does. Entering `background` — or receiving a
- * coalesced `background` activity checkpoint while already in `background` —
- * sets a fresh inactivity deadline (`runBackgroundMaxMs` from now); returning
- * to an active foreground turn (`turn`) clears it.
+ * the same Run. A channel, and the person who waits in a chat, hear each turn's
+ * reply when that turn ends, once, rather than only when the Run does. Entering
+ * `background` — or receiving a coalesced `background` activity checkpoint while
+ * already in `background` — sets a fresh inactivity deadline
+ * (`runBackgroundMaxMs` from now); returning to an active foreground turn
+ * (`turn`) clears it.
  */
 async function projectRunPhase(
   transaction: Transaction<DatabaseSchema>,
@@ -1064,11 +1083,14 @@ async function projectRunPhase(
     RunRow,
     | "assignmentId"
     | "backgroundHoldsCompletion"
+    | "personWaited"
     | "phase"
     | "replyTarget"
+    | "requestedBy"
     | "threadId"
     | "turnReplyMessageId"
   >,
+  thread: Pick<StatementThread, "chat">,
 ): Promise<void> {
   const background = event.data.phase === "background";
   const phaseChanged = event.data.phase !== run.phase;
@@ -1078,8 +1100,9 @@ async function projectRunPhase(
   const completionChanged = holdsCompletion !== run.backgroundHoldsCompletion;
   const now = executionDate(transaction);
   const replyTarget = run.replyTarget ? ReplyTargetSchema.parse(run.replyTarget) : null;
+  const inChat = replyTarget === null && thread.chat;
   const answers =
-    background && replyTarget?.kind === "channel"
+    background && (inChat || replyTarget?.kind === "channel")
       ? await runAnswers(transaction, {
           id: event.runId,
           threadId: run.threadId,
@@ -1140,6 +1163,20 @@ async function projectRunPhase(
       });
     }
   }
+  // What a chat's own Run said while nobody waited is passed over: a message that joins it is not
+  // answered with that.
+  if (pendingReplies.length > 0 && inChat && run.personWaited)
+    await tellTurnReply(
+      transaction,
+      mutation,
+      pendingReplies.map(({ id }) => id),
+      {
+        threadId: run.threadId,
+        runId: event.runId,
+        addressedToUserId: run.requestedBy,
+        at: now,
+      },
+    );
   if (wakingAssignment)
     await deliverConversationInputsInTransaction(transaction, event.runId, true);
   if (completionChanged) mutation.ownWorkChanged(run.threadId);
@@ -1164,6 +1201,8 @@ interface RunnerEventInput {
 
 interface EventsInOneCommit extends ReportsInOneCommit {
   readonly events: readonly PendingAgentEvent[];
+  /** Lost answers of all these reports are released once, before the first one locks the task. */
+  answersReleased?: true;
   thread?: StatementThread;
   /** The attempt they were all made under, locked and found current. */
   currentAttemptId?: RunnerStatementAttempt["id"];
@@ -1232,6 +1271,74 @@ async function lockReportedRows(
       .forNoKeyUpdate()
       .execute();
   together.rowsLocked = true;
+}
+
+/** How a tool's output calls a Request pending: as JSON, or as JSON in the text of a result. */
+const pendingInOutput = String.raw`status\\*"\s*:\s*\\*"pending`;
+
+/**
+ * An engine reports a call as failed that was to bring an answer, although the answer had left this
+ * Home: the line between them broke. The answer is not delivered then. The next call that asks the
+ * same gets it, or it comes as a message once the Run is over.
+ */
+async function releaseLostAnswers(
+  tx: Transaction<DatabaseSchema>,
+  runId: RunId,
+  events: readonly PendingAgentEvent[],
+) {
+  const failed = events.flatMap((event) =>
+    event.type === "tool.completed" && event.data.isError ? [event.data.callId] : [],
+  );
+  if (failed.length === 0) return;
+  // A call that began and failed while its computer could not report has no row yet.
+  const begun = (name: string, argument: string) =>
+    events.flatMap((event) => {
+      if (event.type !== "tool.started" || !isRecord(event.data.arguments)) return [];
+      const { callId, tool, arguments: given } = event.data;
+      const value = given[argument];
+      return tool.namespace === "opensteer" && tool.name === name && typeof value === "string"
+        ? [{ failed: failed.includes(callId), value }]
+        : [];
+    });
+  const asked = begun("ask_person", "title");
+  const values = (calls: typeof asked) =>
+    calls.flatMap((call) => (call.failed ? [call.value] : []));
+  const titles = values(asked);
+  const reads = values(begun("opensteer_request_read", "requestId"));
+  const lost = await tx
+    .selectFrom("requestContinuations")
+    .innerJoin("requests", "requests.id", "requestContinuations.requestId")
+    .select("requestContinuations.requestId")
+    .where("requests.originatingRunId", "=", runId)
+    .where(askedByItsAgent(asked.map(({ value }) => value)))
+    .where("requestContinuations.status", "=", "delivered")
+    .where(
+      sql<boolean>`(requests.presentation->>'title' = any(${titles})
+        or exists (select 1 from unnest(${reads}::text[]) read(given)
+          where position(requests.id in read.given) > 0)
+        or exists (select 1 from tool_calls lost where lost.run_id = ${runId}
+          and lost.call_id = any(${failed}) and ${bringsAnswer()}))`,
+    )
+    .where(({ not }) =>
+      not(toldWithNote(sql.ref("requests.id"), sql.ref("requests.originatingRunId"))),
+    )
+    // Asked twice in the same words, and one of them came through. One that came back before the
+    // person had answered names the Request, too, and calls it pending.
+    .where(
+      sql<boolean>`not exists (select 1 from tool_calls heard where heard.run_id = ${runId}
+        and heard.status = 'completed' and not heard.is_error
+        and position(requests.id in heard.output::text) > 0
+        and heard.output::text !~ ${pendingInOutput})`,
+    )
+    .orderBy("requestContinuations.requestId")
+    .forNoKeyUpdate("requestContinuations")
+    .execute();
+  for (const { requestId } of lost)
+    await tx
+      .updateTable("requestContinuations")
+      .set({ status: "waiting", attemptedAt: null, updatedAt: new Date() })
+      .where("requestId", "=", requestId)
+      .execute();
 }
 
 /**
@@ -1422,6 +1529,10 @@ export async function commitRunnerEvent(
           (!lostExecution && !context.threadAdmitted)
         )
           refuseExecutionBinding();
+        // Before the task is locked, for all that is recorded with this report.
+        if (!together?.answersReleased)
+          await releaseLostAnswers(tx, run.id, together?.events ?? [event]);
+        if (together) together.answersReleased = true;
         const thread = together?.thread ?? (await lockStatementThread(tx, event.threadId));
         if (lostExecution) {
           assertRunnerEventTransition(run, event);

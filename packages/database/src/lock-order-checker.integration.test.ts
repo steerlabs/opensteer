@@ -2,10 +2,12 @@ import { readFileSync } from "node:fs";
 import { Kysely, PostgresDialect, sql } from "kysely";
 import { Migrator } from "kysely/migration";
 import { Client, Pool } from "pg";
+import { createId } from "@opensteer/core";
 import { checkoutSession, createDatabase, withDatabaseTransaction } from "./connection.js";
 import * as checker from "./lock-order-checker.test-support.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as lockOrder from "./lock-order.js";
+import { endAttempt } from "./run-attempts.js";
 const integration = process.env.OPENSTEER_TEST_DATABASE_URL ? describe : describe.skip;
 integration("PostgreSQL global lock order checker", () => {
   const client = new Client({
@@ -538,6 +540,133 @@ integration("PostgreSQL global lock order checker", () => {
     );
     // A test arranging its rows is not product code.
     await client.query("update threads set name=upper(id)");
+  });
+  describe("a write to run_attempts", () => {
+    const unlocked = /run_attempts written without the client_sync_state lock/u;
+    const end = "update run_attempts set status = 'superseded' where id = 'a'";
+    const seen = `update run_attempts as attempt set contact_lost_at = null,
+      terminal_evidence_at = coalesce(attempt.ended_at, now()) where id = 'a'`;
+    const share = "select id from client_sync_state where id = 'a' for share";
+    const lock = "select id from client_sync_state where id = 'a' for no key update";
+    const back = "rollback to savepoint s";
+    /** Product code sends these over one connection, and the last writes one attempt. */
+    const product = async (...statements: string[]) => {
+      try {
+        let rows: number | null = null;
+        for (const text of statements)
+          rows = (await checker.issuedByProduct(() => client.query(text))).rowCount;
+        expect(rows).toBe(1);
+      } finally {
+        if (client.getTransactionStatus() !== "I") await client.query("rollback");
+      }
+    };
+
+    beforeAll(async () => {
+      await client.query(`create temporary table run_attempts (id text primary key, status text,
+        ended_at timestamptz, terminal_evidence_at timestamptz, contact_lost_at timestamptz)`);
+      await client.query("insert into run_attempts values ('a', 'current')");
+    });
+
+    it.each<[string, string[]]>([
+      ["nothing", []],
+      ["the row shared", [share]],
+      ["a lock given up with its savepoint", ["savepoint s", lock, "rollback to s"]],
+      [
+        "a lock given up with an outer savepoint",
+        ["savepoint s", "savepoint i", lock, "release i", back],
+      ],
+      ["a lock given up by going back again", ["savepoint s", back, lock, back]],
+      ["a lock that is only shared again", [share, "savepoint s", lock, back]],
+    ])("is refused holding %s", async (_held, before) => {
+      await expect(product("begin", ...before, end)).rejects.toThrow(unlocked);
+    });
+
+    it.each<[string, string[]]>([
+      ["the sync row", [lock]],
+      ["a change of it", ["update client_sync_state set name = 'A' where id = 'a'"]],
+      ["it from a savepoint released", ["savepoint s", lock, "release savepoint s"]],
+      ["it from before a savepoint given up", [lock, "savepoint s", back]],
+    ])("is accepted holding %s", async (_held, before) => {
+      await product("begin", ...before, end);
+    });
+
+    it.each([
+      ["an insert", "insert into run_attempts (id) values ('b')"],
+      [
+        "an upsert",
+        "insert into run_attempts values ('a') on conflict (id) do update set status = null",
+      ],
+      ["a delete", "delete from run_attempts where id = 'a'"],
+      ["an end beside what was seen of it", end.replace("set", "set contact_lost_at = now(),")],
+      ["a write inside a WITH", `with ended as (${end} returning id) select id from ended`],
+    ])("is recognized in %s", async (_form, text) => {
+      await expect(product(text)).rejects.toThrow(unlocked);
+    });
+
+    it("may say without the lock what was seen of its end", async () => {
+      await product(seen);
+    });
+
+    it("is recognized in product code itself, and a test's own is not", async () => {
+      const database = createDatabase({
+        connectionString: process.env.OPENSTEER_TEST_DATABASE_URL!,
+        maxConnections: 1,
+      });
+      const id = createId("runAttempt");
+      try {
+        await sql`create temporary table run_attempts (id text primary key, ended_at timestamptz,
+          outcome text)`.execute(database);
+        await sql`insert into run_attempts values (${id})`.execute(database);
+        await expect(
+          withDatabaseTransaction(database, (tx) => endAttempt(tx, id, "failed")),
+        ).rejects.toThrow(unlocked);
+        const ended = database.updateTable("runAttempts").set({ outcome: "failed" });
+        expect((await ended.executeTakeFirst()).numUpdatedRows).toBe(1n);
+      } finally {
+        await database.destroy();
+      }
+    });
+  });
+  it("orders locks by what a transaction still holds after going back to a savepoint", async () => {
+    const lock = (table: string) => `select id from ${table} where id='a' for no key update`;
+    await client.query("begin");
+    try {
+      await client.query("savepoint s");
+      await client.query(lock("commands"));
+      await client.query("rollback to savepoint s");
+      await client.query(lock("threads"));
+      await client.query("savepoint s");
+      await client.query(lock("commands"));
+      await client.query("release savepoint s");
+      await expect(client.query(lock("client_sync_state"))).rejects.toThrow(
+        /lock order.*client_sync_state/isu,
+      );
+      // The newer of the two went; the older one still knows a transaction that holds nothing.
+      await client.query("rollback to savepoint s");
+      await client.query(lock("client_sync_state"));
+    } finally {
+      await client.query("rollback");
+    }
+  });
+  it("keeps a session's advisory lock as it is when going back to a savepoint", async () => {
+    const advisory = (act: string) =>
+      `select pg_advisory_${act}(hashtextextended('opensteer-connect:dep_checker', 0))`;
+    const sync = "select id from client_sync_state where id='a' for no key update";
+    try {
+      await client.query("begin");
+      await client.query("savepoint s");
+      await client.query(advisory("lock"));
+      await client.query("rollback to savepoint s");
+      await expect(client.query(sync)).rejects.toThrow(/lock order.*client_sync_state/isu);
+      await client.query("rollback to savepoint s");
+      await client.query("savepoint held");
+      await client.query(advisory("unlock"));
+      await client.query("rollback to savepoint held");
+      await client.query(sync);
+    } finally {
+      await client.query("rollback");
+      await client.query("select pg_advisory_unlock_all()");
+    }
   });
   it("rolls back a lone statement when checker setup fails after BEGIN", async () => {
     // Shadow the catalog for this session so the checker's first read after BEGIN fails.

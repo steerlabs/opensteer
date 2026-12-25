@@ -19,7 +19,7 @@ import type {
   HostApiCommandInput,
 } from "@opensteer/protocol";
 import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
-import { accountDisplayName, nextAccountName } from "./account-name.js";
+import { accountDisplayName, addressBefore, nextAccountName } from "./account-name.js";
 import type { EnvironmentSummary, HarnessSummary } from "./client.js";
 import { describeConnectionUsage, observedAccountConnection } from "./connection-usage.js";
 import { mutationIdempotencyKey } from "./host-session-client.js";
@@ -820,6 +820,8 @@ function aiEngineStatus(
 }
 
 export interface AiEngineAccountRow {
+  /** Whose account it was before a move, until somebody is signed in. In `line` too. */
+  readonly before: string | null;
   readonly connection: HarnessObservedConnection | null;
   readonly line: string | null;
   readonly name: string;
@@ -886,9 +888,12 @@ export function aiEngineAccountRow({
   // The Sign in button says all there is to say about an account that has one.
   const signInOffered =
     needsSignIn(profile, catalog) && catalog !== undefined && catalog.setupMethods.length > 0;
+  const before = connection ? null : addressBefore(profile);
+  const line = [ready ? accountLine : signInOffered ? null : status.detail, before];
   return {
+    before,
     connection,
-    line: ready ? accountLine : signInOffered ? null : status.detail,
+    line: line.filter(Boolean).join(" · ") || null,
     name,
     server,
     status: ready ? null : status,

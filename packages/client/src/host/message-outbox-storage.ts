@@ -3,7 +3,11 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { z } from "zod";
 import { hostApi } from "@opensteer/protocol";
-import { clientScopeKey, type ClientScope } from "../connections/connection-controller.js";
+import {
+  clientScopeKey,
+  type ClientLoginId,
+  type ClientScope,
+} from "../connections/connection-controller.js";
 import { isOutboxCommand, outboxLane, type OutboxCommand } from "./pending-send.js";
 import {
   compareOutboxOrder,
@@ -59,10 +63,42 @@ const recordSchema = z.object({
     .optional(),
 });
 
+const placeSchema = z.tuple([
+  z.string(),
+  z.string(),
+  z.string(),
+  z.string(),
+  z.string().nullable(),
+]);
+/** The place a record says it was written for: the reverse of `clientScopeKey`. */
+function recordPlace(raw: string): ClientScope {
+  const { scope } = z.object({ scope: z.string() }).parse(JSON.parse(raw));
+  const [authorityKey, deploymentId, viewerId, loginId, accountLoginId] = placeSchema.parse(
+    JSON.parse(scope),
+  );
+  return {
+    authorityKey,
+    deploymentId,
+    viewerId,
+    loginId: loginId as ClientLoginId,
+    ...(accountLoginId === null ? {} : { accountLoginId }),
+  };
+}
+/**
+ * Whether two places of one Opensteer have different keys, so that it moved in between. An address
+ * says nothing about the key behind it, so an address and a key prove no move.
+ */
+function moved(before: ClientScope, now: ClientScope): boolean {
+  const named = ({ authorityKey }: ClientScope) => authorityKey.startsWith("[");
+  return before.authorityKey !== now.authorityKey && named(before) === named(now);
+}
+
 export interface MessageRecordStorage {
   read(key: string): Promise<string | null>;
   write(key: string, value: string): Promise<void>;
   remove(key: string): Promise<void>;
+  /** The names of everything kept here, to find what waited before the Opensteer moved. */
+  keys?(): Promise<readonly string[]>;
   exclusive?<T>(key: string, work: () => Promise<T>): Promise<T>;
   /** A supplied draft revision needs to commit with the outbox record. */
   mutate?(
@@ -136,8 +172,9 @@ export function createMessageOutboxStorage(
   /** Where a private copy saved under this address is now, on a device that moves its files. */
   currentCopy: (saved: string) => string = (saved) => saved,
 ): MessageOutboxStorage {
+  const keyPrefix = "message-outbox-v1-";
   const key = (scope: ClientScope) =>
-    `message-outbox-v1-${messageStorageFingerprint(clientScopeKey(scope)!)}`;
+    `${keyPrefix}${messageStorageFingerprint(clientScopeKey(scope)!)}`;
   const maxBytes = 10 * 1024 * 1024;
   const exceeds = (value: string, limit: number) =>
     new TextEncoder().encode(value).byteLength > limit;
@@ -294,9 +331,33 @@ export function createMessageOutboxStorage(
     );
     return saved;
   };
+  const beforeMove = async (scope: ClientScope) => {
+    const found: { readonly place: ClientScope; readonly entry: StoredMessage }[] = [];
+    for (const name of await records.keys!()) {
+      if (!name.startsWith(keyPrefix) || name === key(scope)) continue;
+      try {
+        const raw = await records.read(name);
+        if (raw === null) continue;
+        const place = recordPlace(raw);
+        if (
+          key(place) !== name ||
+          place.deploymentId !== scope.deploymentId ||
+          place.viewerId !== scope.viewerId ||
+          // Without a move only the sign-in differs, and a message is private to its sign-in.
+          !moved(place, scope)
+        )
+          continue;
+        for (const entry of parse(place, raw).entries) found.push({ place, entry });
+      } catch {
+        // A record no one can read keeps nothing else from coming back.
+      }
+    }
+    return found;
+  };
   return {
     load,
     put,
+    ...(records.keys ? { beforeMove } : {}),
     forgetHandoff: (scope, id) =>
       update(scope, (record) => {
         if (!record.handoffs?.includes(id)) return false;

@@ -116,6 +116,7 @@ export function transcriptCard(
         ...(item.returnForAssignmentId
           ? { returnForAssignmentId: item.returnForAssignmentId }
           : {}),
+        ...(item.personWaited === undefined ? {} : { personWaiting: item.personWaited }),
         ...(item.endedAt ? { endedAt: item.endedAt } : {}),
         ...(interruptedCause ? { interruptedCause } : {}),
         ...(item.stopConfirmedAt ? { stopConfirmedAt: item.stopConfirmedAt } : {}),

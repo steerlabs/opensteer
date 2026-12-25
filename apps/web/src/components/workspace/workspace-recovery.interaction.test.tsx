@@ -308,18 +308,16 @@ describe("the review's findings", () => {
     }, 1);
     // The docked head holds no controls of its own; the computer's bar puts the
     // conversation away and brings it back from the same spot.
-    expect(document.querySelector(".conv-header__actions")).toBeNull();
+    expect(document.querySelector(".conv-header__actions button")).toBeNull();
     const toggle = element<HTMLButtonElement>(".place .chat-toggle__main");
     await click(toggle);
     await leaseBecomes(() => viewfinderKey, 0);
-    // Put away, the same neutral button brings it back, with the task switcher beside it.
+    // Put away, the same neutral button brings it back. The sidebar beside it lists the tasks.
     expect(element(".place .chat-toggle__main")).toBe(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(element(".place .chat-toggle__switch")).toBeTruthy();
     await click(toggle);
     await leaseBecomes(() => viewfinderKey, 1);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(document.querySelector(".place .chat-toggle__switch")).toBeNull();
   });
 
   it("7 · the phone browser's menu offers Fit when the page is another size", async () => {
@@ -575,17 +573,30 @@ describe("stopping a task and finishing it: one Stop", () => {
     });
   });
 
-  it("stops a task directly from its header menu without a confirmation prompt", async () => {
-    const own = await startOwnTask("Review a short proposal");
+  it("says how full the conversation is in its header menu alone, and compacts from there", async () => {
+    const own = await startOwnTask("Summarize the launch notes");
+    act(() => client.noteWork(own, { context: { usedTokens: 54_000, windowTokens: 200_000 } }));
+    expect(element(".composer").textContent).not.toContain("27%");
     await openMenu();
-    const stopRow = menuRow("Stop task");
-    expect(stopRow).not.toBeNull();
-    await click(stopRow!);
-    expect(document.querySelector(".conversation-menu__confirm")).toBeNull();
-    await until("Menu Stop never paused the task's input", () =>
-      expect(thread(own).inputQueuePaused).toBe(true),
+    const compact = menuRow("Compact")!;
+    expect(compact.textContent).toBe("CompactConversation 27% full");
+    await click(compact);
+    expect(document.querySelector(".conversation-menu")).toBeNull();
+    await until("Compact never reached the task", () =>
+      expect(document.body.textContent).toContain("/compact"),
     );
-    expect(document.querySelector(".pop-up--failed")).toBeNull();
+  });
+
+  it("offers only what is about the task itself, most used first", async () => {
+    const own = await startOwnTask("Review a short proposal");
+    act(() => client.noteWork(own, { context: { usedTokens: 54_000, windowTokens: 200_000 } }));
+    await openMenu();
+    // The bar has a Find of its own here, and the square in the message box stops the work.
+    expect(
+      [...document.querySelectorAll(".conversation-menu .picker__label")].map(
+        (label) => label.textContent,
+      ),
+    ).toEqual(["Mark Done", "Rename…", "Compact"]);
   });
 
   it("a task stopped from its composer's square moves to Done, never resuming its paused input", async () => {

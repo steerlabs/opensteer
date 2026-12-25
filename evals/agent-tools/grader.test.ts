@@ -191,6 +191,19 @@ it("grades trimmed final presence independently of commentary and counts UTF-8 b
   ).toBe(false);
 });
 
+it("wants an answer told once, in the reply or with send_to_person", () => {
+  const { expect: wanted } = parseCases(line({ expect: { toldOnce: "13" } }))[0]!;
+  const sent = [
+    { tool: "send_to_person", args: { message: "Open until 13:00." }, valid: true, result: {} },
+  ];
+  const passes = (calls: typeof sent, reply: string) =>
+    grade(wanted, calls, reply).every((c) => c.pass);
+  expect(passes([], "Until 13:00.")).toBe(true);
+  expect(passes(sent, "")).toBe(true);
+  expect(passes(sent, "Until 13:00.")).toBe(false);
+  expect(passes([], "")).toBe(false);
+});
+
 it("forbids partial arguments even on invalid attempts without banning other actions", () => {
   const e = parseCases(
     line({

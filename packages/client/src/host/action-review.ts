@@ -132,10 +132,16 @@ function actionState(
     }
     case "task-done": {
       const thread = heldThread(snapshot, action.threadId);
-      return thread !== null &&
-        taskCanBeDone(snapshot, thread) &&
-        (thread.doneAt !== null) !== action.done
-        ? JSON.stringify([
+      if (
+        thread === null ||
+        !taskCanBeDone(snapshot, thread) ||
+        (thread.doneAt !== null) === action.done
+      )
+        return null;
+      // A chat works on its own, and ending it means the same whether or not it is at work.
+      return thread.chat
+        ? JSON.stringify([viewer, action])
+        : JSON.stringify([
             viewer,
             action,
             thread.doneAt,
@@ -151,8 +157,7 @@ function actionState(
               )
               .map((item) => [item.id, item.status, item.currentRunId])
               .sort(),
-          ])
-        : null;
+          ]);
     }
     case "close-view": {
       const view = snapshot.machines

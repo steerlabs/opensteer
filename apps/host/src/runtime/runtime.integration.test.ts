@@ -1305,11 +1305,14 @@ integration("Host vertical slice", () => {
       const candidate = await testResourceData(origin, "harness-catalog", {
         headers: authorization(accessToken),
       });
-      // Only the seeded Claude account is ever inspected: the Codex driver is
-      // unavailable, so its account has no catalog to wait for.
+      // The Codex account may have one too: the Host asks for it as well when it lists the
+      // accounts of a Runner that just connected only after this one was added.
       return candidate.environments.some(
-        (environment: { harnessCatalogs: unknown[]; id: string }) =>
-          environment.id === environmentId && environment.harnessCatalogs.length === 1,
+        (environment: { harnessCatalogs: { harnessInstanceId: string }[]; id: string }) =>
+          environment.id === environmentId &&
+          environment.harnessCatalogs.some(
+            ({ harnessInstanceId }) => harnessInstanceId === claudeHarness.id,
+          ),
       );
     });
     const bootstrap = await testResourceData(origin, "harness-catalog", {

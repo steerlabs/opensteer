@@ -11,7 +11,7 @@ import {
   type ThreadId,
   type TurnReplyEntry,
 } from "@opensteer/core";
-import type { Transaction } from "kysely";
+import { sql, type Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 
 export interface RunReplyMessage {
@@ -41,6 +41,13 @@ function assistantEntry(message: StretchMessage): Extract<TurnReplyEntry, { kind
   };
 }
 
+/**
+ * A message is the Run's own words: not one it sent the person beside them (`send_to_person`), but
+ * still one the person was told as a message because its turn ended before the Run did.
+ */
+export const runOwnWords = sql<boolean>`(messages.addressed_to_user_id is null or messages.id =
+  (select turn_reply_message_id from runs where runs.id = messages.run_id))`;
+
 async function readRunTerminalReply(
   transaction: Transaction<DatabaseSchema>,
   run: { readonly id: RunId; readonly threadId: ThreadId },
@@ -54,7 +61,7 @@ async function readRunTerminalReply(
       .where("threadId", "=", run.threadId)
       .where("runId", "=", run.id)
       .where("kind", "=", "assistant")
-      .where("addressedToUserId", "is", null)
+      .where(runOwnWords)
       .executeTakeFirst();
     if (!message) return null;
     const content = ContentPartSchema.array().parse(message.content);
@@ -72,7 +79,7 @@ async function readRunTerminalReply(
       .where("threadId", "=", run.threadId)
       .where("runId", "=", run.id)
       .where("kind", "=", "assistant")
-      .where("addressedToUserId", "is", null)
+      .where(runOwnWords)
       .$if(before !== null, (query) => query.where("sequence", "<", before ?? "0"))
       .orderBy("sequence", "desc")
       .limit(1)

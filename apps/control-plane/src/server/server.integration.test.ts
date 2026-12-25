@@ -1,4 +1,6 @@
 import { createHmac } from "node:crypto";
+import { once } from "node:events";
+import { connect } from "node:net";
 import {
   ConnectOperationIdSchema,
   ControlPlaneErrorResponseSchema,
@@ -332,6 +334,38 @@ integration("Opensteer Account host", () => {
     expect(invalidPost.statusCode).toBe(400);
     expect(invalidPost.headers["content-type"]).toContain("text/html");
     expect(invalidPost.body).toContain("This sign-in page expired");
+  });
+
+  it("answers what is already on its way when it stops, and has the connection closed", async () => {
+    const leaving = await createControlPlaneServer({
+      auth,
+      authenticator: new ControlPlaneAuthenticator(auth, database, publicOrigin),
+      connectLifecycle,
+      portalOrigin: new URL(`https://${testDomain}`),
+      portalSessions,
+      publicOrigin,
+      store,
+    });
+    const { hostname, port } = new URL(await leaving.listen({ host: "127.0.0.1", port: 0 }));
+    const router = connect({ host: hostname, port: Number(port) });
+    let answers = "";
+    router.setEncoding("utf8").on("data", (text: string) => (answers += text));
+    const request = `GET /healthz HTTP/1.1\r\nhost: ${publicOrigin.host}\r\n`;
+    router.write(`${request}\r\n`);
+    await vi.waitFor(() => expect(answers).toContain('{"ok":true}'));
+    expect(answers).not.toMatch(/connection: close/iu);
+
+    // The router sends the next one on the connection it kept, just as the release stops this one.
+    answers = "";
+    router.write(request);
+    await new Promise((next) => setImmediate(next));
+    const stopped = leaving.close();
+    router.write("\r\n");
+    await once(router, "close");
+    await stopped;
+    expect(answers).toMatch(/^HTTP\/1\.1 200 /u);
+    expect(answers).toMatch(/connection: close/iu);
+    expect(answers).toContain('{"ok":true}');
   });
 
   it("answers a browser with a page and an API client with JSON when a request fails", async () => {

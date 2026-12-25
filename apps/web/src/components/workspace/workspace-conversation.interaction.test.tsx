@@ -373,10 +373,15 @@ function delegating(source: { getSnapshot(): TranscriptFixtureSnapshot }): strin
   return assignment.parentThreadId;
 }
 
+const titleMenuRow = (label: string) =>
+  [...document.querySelectorAll<HTMLElement>(".conversation-menu .picker__row")].find(
+    (row) => row.querySelector(".picker__label")?.textContent === label,
+  );
+
 describe("task titles", () => {
   async function headerRename() {
     await click(element(".conv-header__menu"));
-    await click(element('[aria-label="Rename task"]'));
+    await click(titleMenuRow("Rename…")!);
   }
   async function key(field: Element, key: string, isComposing = false) {
     await act(async () =>
@@ -566,7 +571,7 @@ describe("task titles", () => {
       return `/tasks/${source.getSnapshot().threads.find((thread) => thread.purpose === "task")!.id}`;
     });
     await click(element(".conv-header__menu"));
-    expect(document.querySelector('[aria-label="Rename task"]')).toBeNull();
+    expect(titleMenuRow("Rename…")).toBeUndefined();
     await act(async () =>
       element(".side-task[data-thread-id]").dispatchEvent(
         new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
@@ -747,7 +752,7 @@ describe("a conversation's page above it at phone width", () => {
       element('.conv-header [aria-label="Find in conversation"]').closest("[data-yielded]"),
     ).not.toBeNull();
     await click(element(".conv-header__menu"));
-    expect(document.body.textContent).toContain("Find in conversation");
+    expect(titleMenuRow("Find…")).toBeDefined();
     await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
 
     // The row opens the page where it fits, and the page still shows the full tab.

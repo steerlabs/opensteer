@@ -193,6 +193,8 @@ export function firstMessageBlocker(input: {
 }
 
 interface FirstMessageInvitation {
+  /** Whoever the message goes to, when it starts a chat: the invitation then stands centred. */
+  readonly mark?: ReactNode;
   readonly title: string;
   readonly context: ReactNode;
 }
@@ -998,7 +1000,8 @@ function FirstMessageStage(props: {
       },
     ],
   }));
-  const { centered, hero, invitation } = props;
+  const { hero, invitation } = props;
+  const centered = props.centered || invitation?.mark != null;
   return (
     <View style={styles.stage}>
       {props.pinned}
@@ -1029,6 +1032,7 @@ function FirstMessageStage(props: {
         >
           {invitation ? (
             <>
+              {invitation.mark}
               <DisplayTitle size={hero} style={centered ? styles.centeredText : undefined}>
                 {invitation.title}
               </DisplayTitle>

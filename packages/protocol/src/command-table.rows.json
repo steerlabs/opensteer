@@ -125,6 +125,29 @@
       }
     },
     {
+      "type": "thread.chat.set",
+      "family": "tasks",
+      "governs": "task ← `threadId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "preference",
+          "answers": {
+            "a": "now",
+            "b": "now",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "`commands.setThreadChat` takes no authority; a top-level task only (`thread-store.ts`); it quiets what the task does on its own, less than `thread.done.set` may",
+      "effect": {
+        "where": "database",
+        "why": "server.ts:1900 → command-service.ts:104: one store write",
+        "ongoing": false
+      }
+    },
+    {
       "type": "thread.sendMessage",
       "family": "tasks",
       "governs": "task ← `threadId`",
@@ -4543,6 +4566,7 @@
     "iphone.screen.attach screen.access": "same class for raising and lowering access",
     "iphone.screen.detach driverRunnerId": "same class; omitted: detaches all attached screen drivers for the device",
     "thread.icon.set icon": "same class",
+    "thread.chat.set chat": "same class; true also drops the unread mark of Runs nobody wrote in and finishes later ones quietly, false brings both back (personal-attention-store.ts quietChatRun); `thread.done.set`, free to the same callers, silences a task for good",
     "thread.sendMessage content.[].auto": "same class; omitted: as the content says (schema only)",
     "thread.sendMessage content.[].documentId": "same class; omitted: as the content says (schema only)",
     "thread.sendMessage content.[].sizeBytes": "same class; omitted: as the content says (schema only)",
@@ -4787,6 +4811,7 @@
     "thread.start folder": "same class; omitted: runs in Agent home; absolute paths outside Agent home require the person or full-access (thread-service.ts start)",
     "thread.start parentThreadId": "same class; omitted: a new top-level task (thread-service.ts start)",
     "thread.start groupId": "same class; omitted: the task is in no group (thread-service.ts start)",
+    "thread.start chat": "same class; omitted: an ordinary task (thread-service.ts start)",
     "thread.create accessMode": "person only; omitted: the parent's mode or the default (thread-service.ts create)",
     "thread.create modelSelection.nativeModelId": "same class; omitted: the engine's default model (schema only)",
     "thread.create parentThreadId": "same class; omitted: a new top-level task (thread-service.ts create)",

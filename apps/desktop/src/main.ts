@@ -21,9 +21,11 @@ import {
 import { PresenceWindow, shutPresenceWindowOn } from "./app/presence-window.js";
 import {
   AccountDeploymentAbandonResponseSchema,
+  AccountDeploymentReclaimResponseSchema,
   AccountTransferViewSchema,
   TransferClaimSchema,
   accountDeploymentAbandonPath,
+  accountDeploymentReclaimPath,
   accountTransferClaimPath,
   accountTransferCopyPath,
   AccountTransferCopyResponseSchema,
@@ -267,6 +269,7 @@ import {
 } from "./connections/remote-administration-executor.js";
 import { ConnectOperationIdSchema } from "@opensteer/control-plane-protocol";
 import { DesktopPersonalRemoteAccessService } from "./connections/personal-remote-access.js";
+import { SilentHomeWatch } from "./connections/silent-home-watch.js";
 import { TailscaleShare, tailscaleCommand } from "./connections/tailscale.js";
 import { DesktopConnectCredentialStore } from "./secrets/connect-credential-store.js";
 import { waitForProtectedStorage } from "./secrets/protected-storage-wait.js";
@@ -2031,6 +2034,10 @@ async function runDesktop(
         AccountDeploymentAbandonResponseSchema.parse(
           await accountPost(accountDeploymentAbandonPath(deploymentId)),
         ),
+      reclaim: async (deploymentId, body) =>
+        AccountDeploymentReclaimResponseSchema.parse(
+          await accountPost(accountDeploymentReclaimPath(deploymentId), body),
+        ),
     },
     files: new NativeMoveFiles({
       dataDirectory: loaded.config.dataDirectory,
@@ -2038,7 +2045,7 @@ async function runDesktop(
     }),
     home: {
       receive: (offer, arrivedPath, signal) => personal.receiveArriving(offer, arrivedPath, signal),
-      forgetArrived: () => personal.forgetArriving(),
+      forgetArrived: (archiveId) => personal.forgetArriving(archiveId),
       adopt: async (input) => {
         const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
         const environmentId = input.promoteRunnerId
@@ -2081,7 +2088,8 @@ async function runDesktop(
         await personal.start();
       },
       hostState: (hostInstanceId) => personal.hostState(hostInstanceId),
-      park: (hostInstanceId) => personal.parkAdopted(hostInstanceId),
+      park: (hostInstanceId, kept) => personal.parkAdopted(hostInstanceId, kept),
+      kept: async (deploymentId) => (await personalShelf?.kept(deploymentId)) ?? null,
       resume: async () => {
         // Back to a device of that Opensteer, and whatever Home this Mac kept before is back.
         await localRunner.reconcile().catch(() => undefined);
@@ -2094,7 +2102,8 @@ async function runDesktop(
       runnerFor: async (deploymentId) =>
         localRunner.runnerIdFor(DeploymentIdSchema.parse(deploymentId)),
     },
-    opened: () => {
+    opened: (deploymentId) => {
+      access.movedHere(deploymentId);
       void accountDirectoryRefresh.request("app-focus").catch(() => undefined);
       void settleDeviceBecameMain().catch((error: unknown) =>
         reportNonFatal("desktop.main-computer-move.device-settle-failed", error),
@@ -2171,13 +2180,17 @@ async function runDesktop(
     })().catch((error: unknown) => reportNonFatal("desktop.main-computer.retire-failed", error));
   };
   /** A Start new the Account wanted a recent sign-in for goes again, by itself, after one. */
-  const withRecentSignIn = async <T>(deploymentId: string, operation: () => Promise<T>) => {
+  const withRecentSignIn = async <T>(
+    deploymentId: string,
+    operation: () => Promise<T>,
+    fromKept?: boolean,
+  ) => {
     try {
       return await operation();
     } catch (error) {
       if (classifyAccountFailure(error) !== "sign-in") throw error;
       await nativeAuth.beginAccountReauthorization();
-      mainComputerMove.afterSignIn(deploymentId);
+      mainComputerMove.afterSignIn(deploymentId, fromKept);
       return null;
     }
   };
@@ -2207,7 +2220,7 @@ async function runDesktop(
           ? {
               kind: notice.kind,
               computerName: notice.kind === "moved-away" ? notice.computerName : null,
-              until: notice.kind === "start-new-later" ? notice.until : null,
+              until: "until" in notice ? notice.until : null,
             }
           : null;
       },
@@ -2716,9 +2729,14 @@ async function runDesktop(
     presencePrompt: homePresencePrompt,
     presenceWindow,
     mainComputerMoves: {
-      startNewHere: async (deploymentId) => {
-        const answer = await withRecentSignIn(deploymentId, () =>
-          mainComputerMove.startNew(deploymentId),
+      startNewHere: async (deploymentId, fromKept) => {
+        const answer = await withRecentSignIn(
+          deploymentId,
+          async () =>
+            fromKept
+              ? await mainComputerMove.reclaim(deploymentId)
+              : await mainComputerMove.startNew(deploymentId),
+          fromKept,
         );
         if (answer?.status === "lease-active")
           return { outcome: "lease-active", leaseEndsAt: answer.leaseEndsAt };
@@ -3212,6 +3230,7 @@ async function runDesktop(
     browserTabs: agentBrowserGate.agentTabs,
     runs: localRunner.localActivity().length,
     browserExitCarrying: browserExit?.carrying === true,
+    movingHere: mainComputerMove.holdsUpdate,
   });
   const menuBarService = new DesktopMenuBarService({
     hostedHome,
@@ -3525,6 +3544,17 @@ async function runDesktop(
       desktopNotifications.setWindowOpen(false);
     }
   });
+  const silentHome = new SilentHomeWatch({
+    account: () => {
+      const identity = nativeAuth.accountIdentity();
+      return identity ? JSON.stringify([identity.issuer, identity.subject]) : null;
+    },
+    kept: async (deploymentId) => Boolean(await personalShelf?.kept(deploymentId)),
+    look: () => access.checkDeployments(),
+  });
+  const detachSilentHome = hostTransport.observeRealtimeSockets((event) =>
+    silentHome.observe(event),
+  );
   const detachNotificationAccess = access.subscribe(() => desktopNotifications.sync());
   const detachNotificationPersonal = personal.subscribe(() => desktopNotifications.sync());
   desktopNotifications.sync();
@@ -3825,6 +3855,8 @@ async function runDesktop(
       detachUsbDevices();
       if (activeMainProcess === mainProcess) activeMainProcess = null;
       detachNotificationRealtime();
+      detachSilentHome();
+      silentHome.dispose();
       detachNotificationAccess();
       detachNotificationPersonal();
       desktopNotifications.dispose();

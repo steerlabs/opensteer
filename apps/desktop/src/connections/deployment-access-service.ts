@@ -444,7 +444,7 @@ export class DeploymentAccessService {
           this.#local?.name !== status.name
         ) {
           this.#local = { deploymentId: status.deploymentId, name: status.name };
-        }
+        } else if (status.deploymentId === null && this.#local) void this.#forgetHomeThatLeft();
         if (this.#shouldStagePersonalReady(status)) {
           if (this.#operation?.kind === "create-personal" && status.deploymentId !== null) {
             this.#pendingAttachmentDeploymentId = status.deploymentId;
@@ -1683,6 +1683,18 @@ export class DeploymentAccessService {
     return this.#catalog.deployments.find(({ id }) => id === selectedId) ?? null;
   }
 
+  /**
+   * A move onto this computer went through: the window opens the place it brought, whatever became
+   * of its connection on the way there. Another place the person chose meanwhile stays.
+   */
+  movedHere(deploymentId: string): void {
+    if (this.#disposed || this.#selecting || this.#attachment?.attached) return;
+    if (deploymentId !== this.#catalog.selectedDeploymentId) return;
+    this.#pendingAttachmentDeploymentId = deploymentId;
+    this.#interactiveAttachment = false;
+    void this.#reloadCatalog(false);
+  }
+
   #attachSelectedReturningDeployment(): void {
     const selected = this.#selectedDeployment();
     if (!selected?.lastUsedAt) return;
@@ -1987,6 +1999,19 @@ export class DeploymentAccessService {
     const snapshot = this.snapshot();
     for (const listener of this.#listeners) listener(snapshot);
     void this.#mainComputer?.nudge();
+  }
+
+  /**
+   * Opensteer moved away from this computer, which is no longer its main computer from here on. Only
+   * its record on disk says so: a supervisor that names no Home may not have found it out yet.
+   */
+  async #forgetHomeThatLeft(): Promise<void> {
+    const left = this.#local;
+    const home = await this.#ports.mainComputer?.localHome().catch(() => left);
+    if (home !== null || this.#disposed || this.#local !== left || this.#personal?.deploymentId)
+      return;
+    this.#local = null;
+    this.#publish();
   }
 
   async #loadMainComputer(): Promise<void> {

@@ -5,8 +5,11 @@ import {
   homeSetupStarter,
   HostClientRequestError,
   initializeMessageOutbox,
+  managerFirstMessage,
+  managerWords,
   pageStarters,
   readHomeSuggestions,
+  taskList,
   unwrapRpcResult,
   type MessageEntry,
 } from "@opensteer/client/host";
@@ -14,6 +17,7 @@ import { createConnectionController } from "@opensteer/client/connections";
 import { DictationController } from "@opensteer/client/dictation";
 import {
   BrowserPageContentPartSchema,
+  createId,
   ExecutionSelectionSchema,
   UserIdSchema,
   type BrowserPageContentPart,
@@ -30,7 +34,7 @@ import {
   newTaskDraftKey,
   type ThreadDraftStore,
 } from "../client/thread-drafts.js";
-import { homeDraftId } from "../home/home-draft.js";
+import { homeDraftId, managerDraftId } from "../home/home-draft.js";
 import type { FirstMessageComposer } from "../thread/first-message.js";
 import type { MessageDeliveryControls } from "../thread/message-delivery.js";
 import type { HomeRoot } from "./new-task.js";
@@ -44,7 +48,11 @@ interface MenuOption {
 
 const harness = vi.hoisted(() => {
   const navigate = vi.fn();
+  /** Told that the pane is in front again. */
+  const focus: { back: (() => void) | null } = { back: null };
   return {
+    focus,
+    forgetDraftFiles: vi.fn(),
     onEditorFocus: vi.fn(),
     actionLines: [] as unknown[],
     autoPage: null as BrowserPageContentPart | null,
@@ -57,7 +65,13 @@ const harness = vi.hoisted(() => {
     drafts: null as ThreadDraftStore | null,
     hostClient: null as MockHostClient | null,
     navigate,
-    navigation: { addListener: () => () => undefined, navigate },
+    navigation: {
+      addListener: (event: string, listener: () => void) => {
+        if (event === "focus") focus.back = listener;
+        return () => undefined;
+      },
+      navigate,
+    },
   };
 });
 
@@ -130,6 +144,7 @@ vi.mock("../thread/composer-menu.js", () => ({
   },
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
 vi.mock("../ui/primitives.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ui/primitives.js")>()),
   Field: ({
@@ -234,6 +249,7 @@ vi.mock("../thread/surface-chips.js", async () => ({
 vi.mock("../thread/draft-attachments.js", () => ({
   attachmentKey: (item: { readonly id: string }) => item.id,
   draftAttachmentPart: () => null,
+  forgetDraftFiles: harness.forgetDraftFiles,
   sameDraftAttachmentKeys: () => true,
   useDraftAttachments: () => ({ items: [], release: () => undefined, settled: true }),
 }));
@@ -288,12 +304,14 @@ afterEach(() => {
   offlineClient = null;
   harness.actionLines = [];
   harness.onEditorFocus.mockClear();
+  harness.forgetDraftFiles.mockClear();
   harness.autoPage = null;
   harness.composerProps = null;
   harness.menus.clear();
   harness.presents.clear();
   harness.drafts = null;
   harness.hostClient = null;
+  harness.focus.back = null;
   harness.navigate.mockReset();
   document.body.replaceChildren();
   vi.restoreAllMocks();
@@ -305,10 +323,11 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
     ...(suggestions === undefined ? {} : { suggestions }),
   });
   client = host;
+  const files = new MemoryPrivateFilesystem();
   const drafts = createThreadDraftStore({
     filePath: "/private/drafts.json",
     now: () => new Date("2026-11-11T10:00:00Z"),
-    privateFiles: new MemoryPrivateFilesystem(),
+    privateFiles: files,
   });
   await Promise.all([host.load(), drafts.load()]);
   attachOutbox(host, drafts);
@@ -331,6 +350,8 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
       readonly onFolder?: (folder: string | null) => void;
       readonly onStarted?: (threadId: string) => boolean;
       readonly onGroup?: (groupId: string | null) => void;
+      readonly manager?: boolean;
+      readonly onManager?: (manager: boolean) => void;
     } = {},
   ) =>
     act(async () => {
@@ -360,6 +381,8 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
           groupId={place.groupId ?? null}
           onFolder={place.onFolder}
           onGroup={place.onGroup ?? (() => undefined)}
+          manager={place.manager}
+          onManager={place.onManager}
           autoFocus={false}
           avoidKeyboard={false}
           deploymentId={deploymentId}
@@ -371,7 +394,7 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
       );
     });
 
-  return { container, deploymentId, drafts, host, render, snapshot, view };
+  return { container, deploymentId, drafts, files, host, render, snapshot, view };
 }
 
 function attachOutbox(host: MockHostClient, drafts: ThreadDraftStore) {
@@ -394,11 +417,17 @@ function attachOutbox(host: MockHostClient, drafts: ThreadDraftStore) {
 }
 
 /** Types into the composer and waits for the draft to be saved, as Send does. */
-async function write(drafts: ThreadDraftStore, deploymentId: string, userId: string, text: string) {
+async function write(
+  drafts: ThreadDraftStore,
+  deploymentId: string,
+  userId: string,
+  text: string,
+  draftId = homeDraftId,
+) {
   await act(async () => harness.composerProps!.onChangeText(text));
   await vi.waitFor(async () =>
     expect(
-      (await drafts.readSavedDraft(deploymentId, userId, newTaskDraftKey(homeDraftId)))?.text,
+      (await drafts.readSavedDraft(deploymentId, userId, newTaskDraftKey(draftId)))?.text,
     ).toBe(text),
   );
 }
@@ -571,6 +600,337 @@ describe("where a new task goes", () => {
     await act(async () => made[1]!("group_legal"));
     expect(onGroup).not.toHaveBeenCalled();
     expect(sheet()).toBeNull();
+  });
+});
+
+describe("setting up a personal manager", () => {
+  const start = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>(`[aria-label="${managerWords.sayHi}"]`);
+  const chat = { chat: true, folder: "manager", title: "Personal manager" };
+
+  it("says what it is and starts it with nothing written, as a chat on the main computer", async () => {
+    const { container, host, render, snapshot } = await loadHome();
+    const sales = await host.createTaskGroup("Sales");
+    const started = watchStarts(host);
+    const onManager = vi.fn();
+    const onGroup = vi.fn();
+    await render(homeRoot(), null, {
+      folder: "notes",
+      groupId: sales,
+      manager: true,
+      onGroup,
+      onManager,
+    });
+    expect(container.textContent).toContain("Personal manager");
+    expect(container.textContent).not.toContain("What do you want to get done?");
+    expect(document.querySelector('[data-testid="task-place"]')).toBeNull();
+    expect(starterLabels(container)).toEqual([]);
+    await act(async () => start(container)!.click());
+    await vi.waitFor(() => expect(started).toHaveBeenCalledOnce());
+    // It stays the manager's while its chat fades in over it, and is a new task once back in front.
+    await vi.waitFor(() => expect(harness.focus.back).not.toBeNull());
+    expect(harness.composerProps?.started).toBe(true);
+    expect(onManager).not.toHaveBeenCalled();
+    act(() => harness.focus.back!());
+    const [command] = started.mock.calls[0]!;
+    const main = snapshot.environments.find(({ kind }) => kind === "main")!;
+    expect(command).toMatchObject({
+      ...chat,
+      content: [
+        {
+          type: "text",
+          text: managerWords.hello,
+        },
+      ],
+      environmentId: main.id,
+    });
+    expect(command).not.toHaveProperty("groupId");
+    expect(onManager).toHaveBeenCalledExactlyOnceWith(false);
+    expect(onGroup).not.toHaveBeenCalled();
+  });
+
+  it("sends what is written instead, and a refused start comes back as its setup", async () => {
+    const { container, deploymentId, drafts, host, render, snapshot } = await loadHome();
+    const started = watchStarts(host, async () => {
+      throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
+    });
+    const onManager = vi.fn();
+    const onFolder = vi.fn();
+    await render(undefined, null, { manager: true, onFolder, onManager });
+    expect(start(container)).not.toBeNull();
+    await write(drafts, deploymentId, snapshot.user!.id, "Run my hiring", managerDraftId);
+    expect(start(container)).toBeNull();
+    await act(async () => harness.composerProps!.onSend(null, "Run my hiring"));
+    // It says what the words start, and is shown as it is sent.
+    const said = managerFirstMessage("Run my hiring");
+    const content = [{ type: "text", text: said }];
+    expect(said).toMatch(/^Run my hiring\n\n/u);
+    const kept = () => container.querySelector<HTMLElement>("[data-start]");
+    await vi.waitFor(() => expect(kept()?.textContent).toBe(`rejected ${said}`));
+    expect(started).toHaveBeenCalledWith(expect.objectContaining({ ...chat, content }));
+    onManager.mockClear();
+    await act(async () => harness.delivery!.act(kept()!.dataset.start!, "edit"));
+    await vi.waitFor(() => expect(harness.composerProps?.text).toBe(said));
+    expect(onManager).toHaveBeenCalledExactlyOnceWith(true);
+    expect(onFolder).not.toHaveBeenCalled();
+    // Taken back and sent again, it says it once.
+    started.mockClear();
+    await act(async () => harness.composerProps!.onSend(null, said));
+    await vi.waitFor(() =>
+      expect(started).toHaveBeenCalledWith(expect.objectContaining({ ...chat, content })),
+    );
+  });
+
+  it("keeps a half-written task to itself, its computer and AI with it", async () => {
+    const { container, deploymentId, drafts, host, render, snapshot } = await loadHome();
+    const userId = snapshot.user!.id;
+    const other = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
+    const started = watchStarts(host);
+    const task = () => drafts.readDraft(deploymentId, userId, newTaskDraftKey(homeDraftId));
+    await render();
+    await act(async () =>
+      runOnMenu()
+        .find((row) => row.id === other.id)!
+        .onPress(),
+    );
+    await write(drafts, deploymentId, userId, "Plan the offsite");
+    const half = task();
+    expect(half?.pick?.selection?.environmentId).toBe(other.id);
+    await render(undefined, null, { manager: true });
+    expect(harness.composerProps?.text).toBe("");
+    await act(async () => start(container)!.click());
+    await vi.waitFor(() => expect(started).toHaveBeenCalledOnce());
+    expect(started.mock.calls[0]![0].content).toEqual([{ type: "text", text: managerWords.hello }]);
+    expect(task()).toEqual(half);
+    await render();
+    expect(harness.composerProps?.text).toBe("Plan the offsite");
+    expect(harness.composerProps?.execution.environmentId).toBe(other.id);
+  });
+
+  it("keeps a half-written manager through a new task and a restart", async () => {
+    const { container, deploymentId, drafts, files, host, render, snapshot } = await loadHome();
+    const userId = snapshot.user!.id;
+    const started = watchStarts(host);
+    await render(undefined, null, { manager: true });
+    await write(drafts, deploymentId, userId, "Run my hiring", managerDraftId);
+    await render();
+    expect(harness.composerProps?.text).toBe("");
+    await write(drafts, deploymentId, userId, "Call the bank");
+    await act(async () => harness.composerProps!.onSend(null, "Call the bank"));
+    await vi.waitFor(() => expect(started).toHaveBeenCalledOnce());
+    expect(started.mock.calls[0]![0]).toMatchObject({
+      content: [{ type: "text", text: "Call the bank" }],
+    });
+    expect(started.mock.calls[0]![0]).not.toHaveProperty("chat");
+    const relaunched = createThreadDraftStore({
+      filePath: "/private/drafts.json",
+      now: () => new Date("2026-11-11T11:00:00Z"),
+      privateFiles: files,
+    });
+    await relaunched.load();
+    act(() => root!.unmount());
+    root = createRoot(container);
+    harness.drafts = relaunched;
+    await act(async () =>
+      root!.render(
+        <NewTaskPane
+          autoFocus={false}
+          avoidKeyboard={false}
+          deploymentId={deploymentId}
+          groupId={null}
+          hostClient={host}
+          manager
+          onGroup={() => undefined}
+          onStarted={() => true}
+        />,
+      ),
+    );
+    expect(harness.composerProps?.text).toBe("Run my hiring");
+    expect(start(container)).toBeNull();
+  });
+
+  it("brings a refused task back to the new task when it is taken back from here", async () => {
+    const { container, deploymentId, drafts, host, render, snapshot } = await loadHome();
+    const userId = snapshot.user!.id;
+    watchStarts(host, async () => {
+      throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
+    });
+    await render();
+    await write(drafts, deploymentId, userId, "Call the bank");
+    await act(async () => harness.composerProps!.onSend(null, "Call the bank"));
+    const kept = () => container.querySelector<HTMLElement>("[data-start]");
+    await vi.waitFor(() => expect(kept()?.textContent).toBe("rejected Call the bank"));
+    const onManager = vi.fn();
+    const onFolder = vi.fn();
+    await render(undefined, null, { manager: true, onFolder, onManager });
+    await write(drafts, deploymentId, userId, "Run my hiring", managerDraftId);
+    await act(async () => harness.delivery!.act(kept()!.dataset.start!, "edit"));
+    await vi.waitFor(() => expect(onManager).toHaveBeenCalledExactlyOnceWith(false));
+    expect(onFolder).toHaveBeenCalledExactlyOnceWith(null);
+    expect(harness.composerProps?.text).toBe("Run my hiring");
+    await render();
+    expect(harness.composerProps?.text).toBe("Call the bank");
+  });
+
+  it("leaves the hello in the manager's field while its AI is chosen", async () => {
+    const { container, deploymentId, drafts, host, render, snapshot } = await loadHome();
+    const userId = snapshot.user!.id;
+    const started = watchStarts(host);
+    const key = newTaskDraftKey(managerDraftId);
+    await render(undefined, null, { manager: true });
+    const { environmentId, selection } = harness.composerProps!.execution;
+    // The account it was to run on has gone, so which AI is still to be chosen.
+    const gone = { selection: { ...selection!, harnessInstanceId: createId("harnessInstance") } };
+    await act(async () =>
+      drafts.writePick(
+        deploymentId,
+        userId,
+        key,
+        gone,
+        drafts.readDraft(deploymentId, userId, key)?.pick,
+      ),
+    );
+    expect(harness.composerProps?.blocker?.choose).toBe(true);
+    await act(async () => start(container)!.click());
+    expect(harness.navigate).toHaveBeenCalledExactlyOnceWith("NewThread", {
+      deploymentId,
+      environmentId,
+      manager: true,
+    });
+    expect(started).not.toHaveBeenCalled();
+    // The picker writes the choice to the draft it was opened for.
+    await act(async () =>
+      drafts.writePick(deploymentId, userId, key, { selection: selection! }, gone),
+    );
+    expect(harness.composerProps).toMatchObject({ blocker: null, text: managerWords.hello });
+    expect(drafts.readDraft(deploymentId, userId, newTaskDraftKey(homeDraftId))).toBeNull();
+  });
+
+  /** Makes a task of the Home's someone the person texts, as another device can. */
+  const text = async (host: MockHostClient) => {
+    const { id: threadId } = host.getSnapshot().threads.find((thread) => !thread.doneAt)!;
+    await act(async () =>
+      host.dispatch({
+        type: "thread.chat.set",
+        threadId,
+        chat: true,
+        idempotencyKey: `chat:${threadId}`,
+      }),
+    );
+    return threadId;
+  };
+
+  it.each([
+    ["what was written", "Run my hiring", "Dinner?\n\nRun my hiring"],
+    ["nothing of a hello nobody sent", managerWords.hello, "Dinner?"],
+  ])("goes on in a chat that began somewhere else, with %s", async (_case, words, brought) => {
+    const { deploymentId, drafts, host, render, snapshot } = await loadHome();
+    const userId = snapshot.user!.id;
+    const started = watchStarts(host);
+    const onManager = vi.fn();
+    const onStarted = vi.fn(() => true);
+    const { id } = snapshot.threads.find((thread) => !thread.doneAt)!;
+    await drafts.writeDraft(deploymentId, userId, id, "Dinner?");
+    await render(undefined, null, { manager: true, onManager, onStarted });
+    await write(drafts, deploymentId, userId, words, managerDraftId);
+    expect(onStarted).not.toHaveBeenCalled();
+    expect(await text(host)).toBe(id);
+    expect(onStarted).toHaveBeenCalledExactlyOnceWith(id);
+    expect(onManager).toHaveBeenCalledExactlyOnceWith(false);
+    await vi.waitFor(() =>
+      expect(drafts.readDraft(deploymentId, userId, newTaskDraftKey(managerDraftId))).toBeNull(),
+    );
+    expect(drafts.readDraft(deploymentId, userId, id)?.text).toBe(brought);
+    expect(started).not.toHaveBeenCalled();
+  });
+
+  it("brings along the files and places too, which this phone then keeps no copy of", async () => {
+    const { deploymentId, drafts, host, render, snapshot } = await loadHome();
+    const userId = snapshot.user!.id;
+    const key = newTaskDraftKey(managerDraftId);
+    const plan = {
+      attachmentId: createId("attachment"),
+      localUri: "file:///private/plan.draft",
+      mediaType: "text/plain",
+      name: "plan.txt",
+      sizeBytes: 4,
+      status: "ready" as const,
+    };
+    const phone = {
+      display: "main",
+      machineId: createId("device"),
+      name: "Phone",
+      type: "phone" as const,
+    };
+    await drafts.writeDraftAttachments(deploymentId, userId, key, [plan]);
+    await drafts.writeDraftPlaces(deploymentId, userId, key, [phone]);
+    await render(undefined, null, { manager: true, onManager: vi.fn() });
+    const id = await text(host);
+    await vi.waitFor(() => expect(harness.forgetDraftFiles).toHaveBeenCalledOnce());
+    expect(harness.forgetDraftFiles).toHaveBeenCalledWith(
+      { deploymentId, draftId: managerDraftId, kind: "new-task", userId },
+      [plan.localUri],
+    );
+    expect(drafts.readDraft(deploymentId, userId, id)).toMatchObject({
+      attachments: [{ ...plan, localUri: null }],
+      places: [phone],
+      text: "",
+    });
+    expect(drafts.readDraft(deploymentId, userId, key)).toBeNull();
+  });
+
+  it("stays while the first message waits for the Home, and starts no other with the next", async () => {
+    const { container, deploymentId, drafts, host, render, snapshot } = await loadHome();
+    const userId = snapshot.user!.id;
+    const make = host.dispatch.bind(host);
+    let away = true;
+    const started = watchStarts(host, async () => {
+      if (away) throw new TypeError("The connection was lost.");
+      return (await make(started.mock.calls.at(-1)![0])) as never;
+    });
+    const onManager = vi.fn();
+    const onStarted = vi.fn(() => true);
+    await render(undefined, null, { manager: true, onManager, onStarted });
+    await act(async () => start(container)!.click());
+    const kept = () => container.querySelector<HTMLElement>("[data-start]");
+    await vi.waitFor(() => expect(kept()?.textContent).toContain(managerWords.hello));
+    // It is there to take back, with nothing else to start.
+    await vi.waitFor(() => expect(harness.composerProps?.started).toBe(false));
+    expect(onManager).not.toHaveBeenCalled();
+    expect(start(container)).toBeNull();
+    await write(drafts, deploymentId, userId, "And my hiring", managerDraftId);
+    expect(harness.composerProps?.blocker).toEqual({
+      choose: false,
+      reason: managerWords.onItsWay,
+    });
+    away = false;
+    act(() => host.goOffline());
+    await act(async () => host.load());
+    await vi.waitFor(() => expect(onManager).toHaveBeenCalledExactlyOnceWith(false));
+    const [chat] = taskList(host.getSnapshot()).chats;
+    expect(onStarted).toHaveBeenCalledExactlyOnceWith(chat!.threadId);
+    await vi.waitFor(() =>
+      expect(drafts.readDraft(deploymentId, userId, chat!.threadId)?.text).toBe("And my hiring"),
+    );
+    expect(drafts.readDraft(deploymentId, userId, newTaskDraftKey(managerDraftId))).toBeNull();
+  });
+
+  it("aims at the main computer whatever computer a new task last ran on", async () => {
+    const { host, render, snapshot } = await loadHome();
+    const main = snapshot.environments.find(({ kind }) => kind === "main")!;
+    const other = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
+    expect(other.id).not.toBe(main.id);
+    const started = watchStarts(host);
+    await render();
+    await act(async () =>
+      runOnMenu()
+        .find((row) => row.id === other.id)!
+        .onPress(),
+    );
+    expect(harness.composerProps?.execution.environmentId).toBe(other.id);
+    await render(undefined, null, { manager: true });
+    await vi.waitFor(() => expect(harness.composerProps?.execution.environmentId).toBe(main.id));
+    expect(started).not.toHaveBeenCalled();
   });
 });
 

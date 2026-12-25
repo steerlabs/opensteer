@@ -696,11 +696,13 @@ describe("Claude harness T3 parity overhaul", () => {
     const refusing = (refusals: number) => {
       const received: SDKUserMessage[] = [];
       let processes = 0;
+      let connection = "connected";
       const sdk: ClaudeAgentSdk = {
         twoPhaseMcpRegistration: true,
         query: ({ options, prompt }) => {
           const id = providerSessionIdOf(options);
           const refused = processes++ < refusals;
+          connection = refused ? "failed" : "connected";
           return generatedHandle(
             async function* () {
               for await (const message of prompt as AsyncIterable<SDKUserMessage>) {
@@ -719,6 +721,7 @@ describe("Claude harness T3 parity overhaul", () => {
             },
             {
               initializationResult: async () => ({}),
+              mcpServerStatus: async () => [{ name: "opensteer", status: connection }],
               setMcpServers: async (servers) => ({
                 added: Object.keys(servers),
                 errors: refused ? { opensteer: "HTTP 503" } : {},
@@ -728,7 +731,14 @@ describe("Claude harness T3 parity overhaul", () => {
           );
         },
       };
-      return { sdk, received, processes: () => processes };
+      return {
+        sdk,
+        received,
+        processes: () => processes,
+        lose: (status: string) => {
+          connection = status;
+        },
+      };
     };
     const notices = (observer: ReturnType<typeof observe>) =>
       observer.events.flatMap((event) =>
@@ -750,6 +760,33 @@ describe("Claude harness T3 parity overhaul", () => {
       expect(JSON.stringify(claude.received)).not.toContain("could not be reached");
       expect(notices(observer)).toEqual([]);
     });
+
+    it.each(["failed", "pending"])(
+      "starts afresh for the next message when a waiting Claude lost them (%s)",
+      async (status) => {
+        const claude = refusing(0);
+        const { adapter, context, session } = await openHarness(claude.sdk);
+        const observer = observe(session.events);
+        const next = async (words: string) => {
+          expect(await session.releaseForReuse?.()).toBe(true);
+          session.rebind?.(context);
+          await runTurn(session, words);
+        };
+        await runTurn(session, "First");
+        await next("Second");
+        expect(claude.processes()).toBe(1);
+        claude.lose(status);
+        await next("Third");
+        expect(claude.processes()).toBe(2);
+        await next("Fourth");
+        expect(claude.processes()).toBe(2);
+        await session.stop();
+        await observer.done;
+        await adapter.close();
+        expect(claude.received).toHaveLength(4);
+        expect(notices(observer)).toEqual([]);
+      },
+    );
 
     it("tells the person and the agent once they stay away, and the next message starts afresh", async () => {
       const claude = refusing(2);

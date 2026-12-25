@@ -342,6 +342,7 @@ export class PersonalResources {
           rows.map((harness) => ({
             ...harnessView(harness),
             ...(harness.reportedSignedOut ? { reportedSignedOut: true } : {}),
+            ...(harness.wasSignedInAs ? { wasSignedInAs: harness.wasSignedInAs } : {}),
             automaticEligible: automaticallyEligible(harness, excluded),
           })),
           (harnesses) => ({ kind: "harness", harnesses }),

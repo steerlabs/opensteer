@@ -1,5 +1,5 @@
 import type { EnvironmentSummary, HarnessSummary, ThreadSummary } from "./client.js";
-import { accountDisplayName } from "./account-name.js";
+import { accountDisplayName, addressBefore } from "./account-name.js";
 import { observedAccountConnection } from "./connection-usage.js";
 import {
   automaticallyRunnable,
@@ -200,14 +200,20 @@ export function threadAccountPreparing(
   environments: readonly EnvironmentSummary[],
   thread: Pick<ThreadSummary, "environmentId" | "harnessInstanceId">,
 ): boolean {
+  return threadAccountStatus(environments, thread) === "preparing";
+}
+
+/** What a connected computer last said of the account a Thread runs on. */
+export function threadAccountStatus(
+  environments: readonly EnvironmentSummary[],
+  thread: Pick<ThreadSummary, "environmentId" | "harnessInstanceId">,
+): EnvironmentSummary["harnessCatalogs"][number]["status"] | undefined {
   const environment = environments.find(({ id }) => id === thread.environmentId);
-  return (
-    environment?.connected === true &&
-    environment.harnessCatalogs.some(
-      (catalog) =>
-        catalog.harnessInstanceId === thread.harnessInstanceId && catalog.status === "preparing",
-    )
-  );
+  return environment?.connected
+    ? environment.harnessCatalogs.find(
+        ({ harnessInstanceId }) => harnessInstanceId === thread.harnessInstanceId,
+      )?.status
+    : undefined;
 }
 
 /** Whether an existing Thread can move here without abandoning its native conversation. */
@@ -273,7 +279,7 @@ export function wakingWords({
   startsAnew,
 }: Pick<EnvironmentSummary, "name" | "startsAnew">): string {
   return startsAnew
-    ? `There was no room to wake ${name}, so it starts anew. Your files are there, programs that were open are not.`
+    ? `${name} starts anew this time. Your files are there, programs that were open are not.`
     : `Waking ${name}.`;
 }
 
@@ -428,7 +434,9 @@ function placementOption(
       detail:
         asleep && catalog?.status === "authentication-required"
           ? "Asleep. Wake this computer to sign in"
-          : (catalog?.detail ?? "Checking models on this work location"),
+          : catalog?.status === "authentication-required"
+            ? [catalog.detail, addressBefore(harness)].filter(Boolean).join(" · ")
+            : (catalog?.detail ?? "Checking models on this work location"),
       models: [],
       modelSelection: unavailableSelection,
       observedConnections: catalog?.connections ?? [],

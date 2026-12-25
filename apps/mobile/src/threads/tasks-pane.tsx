@@ -216,6 +216,7 @@ export function TasksPane(props: {
       null,
       searching ? shown : undefined,
     );
+    append("Chats", list.chats.filter(shown), "open");
     // Pinned and the rest are alike: tasks and groups in the person's order.
     for (const [title, entries] of [
       ["Pinned", pinned],
