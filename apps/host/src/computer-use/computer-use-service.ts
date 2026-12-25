@@ -1253,8 +1253,10 @@ export class ComputerUseService {
         });
       });
     } catch (error) {
-      // The act never left, or its frame was refused before it: the seat goes back to what it was.
+      // The act never left, or its frame was refused before it: the seat goes back to what it was,
+      // and an app this call was the first to name was never asked for.
       seatRollback?.();
+      if (addedApp && target.kind === "app") this.#releaseApp(session, target.app);
       session.inFlight -= 1;
       if (!session.dispatched && session.inFlight === 0) await this.#forget(session);
       throw error;
@@ -1375,15 +1377,7 @@ export class ComputerUseService {
     const key = sessionKey(session.runId, session.authority.bindingGeneration, session.deviceId);
     const words = scopeWords(target);
     const releaseApp = () => {
-      if (!addedApp || target.kind !== "app") return;
-      const appKey = computerAppIdentityKey(target.app);
-      this.#publishPlaceActivity(session, appKey, true);
-      session.placeTabs.delete(appKey);
-      session.actedAt.delete(appKey);
-      session.windows.delete(appKey);
-      session.acquiredWindows.delete(appKey);
-      session.apps = session.apps.filter((app) => computerAppIdentityKey(app) !== appKey);
-      if (session.confirmed) this.#onSessionsChanged();
+      if (addedApp && target.kind === "app") this.#releaseApp(session, target.app);
     };
     if (outcome.kind === "error") {
       if (outcome.abandoned) {
@@ -1402,13 +1396,8 @@ export class ComputerUseService {
           !mayHaveEffect,
         );
       }
-      // These the computer refuses before it takes the app for this session.
-      if (
-        outcome.code === "busy" ||
-        outcome.code === "app-not-found" ||
-        outcome.code === "app-not-allowed"
-      )
-        releaseApp();
+      // Both are said before the computer takes the app for this session; any other may come later.
+      if (outcome.code === "busy" || outcome.code === "app-not-found") releaseApp();
       this.#forgetAfter(session, outcome.code);
       throw new ComputerUseError(
         outcome.code,
@@ -1588,6 +1577,18 @@ export class ComputerUseService {
     }
     session.apps.push(app);
     return true;
+  }
+
+  /** Takes back an app the computer never took for this session. */
+  #releaseApp(session: Session, app: CanonicalDesktopAppIdentity): void {
+    const appKey = computerAppIdentityKey(app);
+    this.#publishPlaceActivity(session, appKey, true);
+    session.placeTabs.delete(appKey);
+    session.actedAt.delete(appKey);
+    session.windows.delete(appKey);
+    session.acquiredWindows.delete(appKey);
+    session.apps = session.apps.filter((held) => computerAppIdentityKey(held) !== appKey);
+    if (session.confirmed) this.#onSessionsChanged();
   }
 
   /**

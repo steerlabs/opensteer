@@ -209,6 +209,8 @@ function harness(
     readonly resolveActor?: ComputerUseServiceOptions["resolveActor"];
     readonly onPlaceActivity?: ComputerUseServiceOptions["onPlaceActivity"];
     readonly onPresenceChanged?: ComputerUseServiceOptions["onPresenceChanged"];
+    /** Runs before each frame leaves; a throw is the Host refusing to send it. */
+    readonly beforeSend?: () => void;
     readonly findPlaceTab?: ComputerUseServiceOptions["findPlaceTab"];
   } = {},
 ): Harness {
@@ -247,6 +249,7 @@ function harness(
       attached: () => true,
       machinesFor: () => machines,
       sendComputerUse: async (input) => {
+        options.beforeSend?.();
         sent.push(input);
         input.submitted?.();
         const gate = pending.shift();
@@ -889,7 +892,7 @@ describe("ComputerUseService", () => {
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(2);
 
     // Refused before the computer took the app: the card gives it back.
-    for (const [index, code] of (["busy", "app-not-found", "app-not-allowed"] as const).entries()) {
+    for (const [index, code] of (["busy", "app-not-found"] as const).entries()) {
       test.outcomes.push({ code, kind: "error", message: "Not this app.", retryable: false });
       await expect(observe(service, { ...callable, app: calendar }, context)).rejects.toMatchObject(
         { code },
@@ -899,28 +902,53 @@ describe("ComputerUseService", () => {
     }
   });
 
-  // Failure mode: an app stays in the session when its first call fails, and the call that works
-  // no longer finds it new, so nobody is told of an app the agent goes on using.
-  it("tells of an app whose first call failed", async () => {
-    const told: (readonly unknown[] | undefined)[] = [];
-    const failing = harness({
-      onPresenceChanged: () => told.push(failing.service.sessionsForRunner(runnerId)[0]?.apps),
+  // Failure mode: the card shows an app the computer was never even asked for.
+  it("gives an app back whose first frame never left", async () => {
+    let refused = false;
+    const { onSessionsChanged, service } = harness({
+      beforeSend: () => {
+        if (refused) throw new ComputerUseError("unsupported", "Access ended.");
+      },
     });
-    await observe(failing.service, callable, context);
-    const target = { ...callable, app: calendar };
-    const lease = await failing.service.prepare(target, context);
-    failing.outcomes.push({
-      code: "failed",
-      kind: "error",
-      message: "The window list failed.",
-      retryable: true,
+    await observe(service, callable, context);
+    onSessionsChanged.mockClear();
+    refused = true;
+    await expect(observe(service, { ...callable, app: calendar }, context)).rejects.toMatchObject({
+      code: "unsupported",
     });
-    const sent = await failing.service.sendWindowOperation(lease, target, "windows", {});
-    await expect(sent.settle()).rejects.toMatchObject({ code: "failed" });
-    failing.service.release(lease);
-    expect(failing.service.sessionsForRunner(runnerId)[0]?.apps).toEqual([notes, calendar]);
-    expect(told.at(-1)).toEqual([notes, calendar]);
+    expect(service.sessionsForRunner(runnerId)[0]).toMatchObject({
+      apps: [notes],
+      actingAppKeys: [expect.any(String)],
+    });
+    expect(onSessionsChanged).toHaveBeenCalledTimes(1);
   });
+
+  // Failure mode: an app stays in the session when its first call fails, and the call that works
+  // no longer finds it new, so nobody is told of an app the agent goes on using. "Not allowed" may
+  // be said after the computer took the app, which another task then finds busy.
+  it.each(["failed", "app-not-allowed"] as const)(
+    "tells of an app whose first call failed: %s",
+    async (code) => {
+      const told: (readonly unknown[] | undefined)[] = [];
+      const failing = harness({
+        onPresenceChanged: () => told.push(failing.service.sessionsForRunner(runnerId)[0]?.apps),
+      });
+      await observe(failing.service, callable, context);
+      const target = { ...callable, app: calendar };
+      const lease = await failing.service.prepare(target, context);
+      failing.outcomes.push({
+        code,
+        kind: "error",
+        message: "The window list failed.",
+        retryable: true,
+      });
+      const sent = await failing.service.sendWindowOperation(lease, target, "windows", {});
+      await expect(sent.settle()).rejects.toMatchObject({ code });
+      failing.service.release(lease);
+      expect(failing.service.sessionsForRunner(runnerId)[0]?.apps).toEqual([notes, calendar]);
+      expect(told.at(-1)).toEqual([notes, calendar]);
+    },
+  );
 
   // Failure mode: the first bind's presence fires before the tab row exists and is dropped, and
   // every later call reads the database to find the tab.
