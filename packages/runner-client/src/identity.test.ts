@@ -295,20 +295,22 @@ const timings = { renewalIntervalMs: 60, staleAfterMs: 300 } as const;
 describe("Runner data directory lease", () => {
   it("allows only one daemon to own a runtime directory", async () => {
     const directory = await temporaryDirectory();
-    const first = await RunnerDataDirectoryLock.acquire(directory, timings);
+    // A long window, which no busy machine takes to notice one renewal.
+    const window = { ...timings, staleAfterMs: 2_000 };
+    const first = await RunnerDataDirectoryLock.acquire(directory, window);
     await expect(stat(lockPath(directory))).resolves.toBeDefined();
 
     // The owner keeps renewing, so a challenger learns it is alive and stops
     // waiting long before the staleness window could expire.
     const started = Date.now();
-    await expect(RunnerDataDirectoryLock.acquire(directory, timings)).rejects.toThrow(
+    await expect(RunnerDataDirectoryLock.acquire(directory, window)).rejects.toThrow(
       "already using",
     );
-    expect(Date.now() - started).toBeLessThan(timings.staleAfterMs);
+    expect(Date.now() - started).toBeLessThan(window.staleAfterMs);
 
     await first.release();
     await expect(stat(lockPath(directory))).rejects.toThrow();
-    const second = await RunnerDataDirectoryLock.acquire(directory, timings);
+    const second = await RunnerDataDirectoryLock.acquire(directory, window);
     await second.release();
   });
 

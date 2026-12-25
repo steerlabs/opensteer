@@ -143,6 +143,7 @@ const testAgentSkills = {
     "opensteer:manager": "/runner/agent-skills/skills/manager",
     "opensteer:plugins": "/runner/agent-skills/skills/plugins",
     "opensteer:browser": "/runner/agent-skills/skills/browser",
+    "opensteer:code": "/runner/agent-skills/skills/code",
     "opensteer:computer-use": "/runner/agent-skills/skills/computer-use",
     "opensteer:computers": "/runner/agent-skills/skills/computers",
     "opensteer:devices": "/runner/agent-skills/skills/devices",
@@ -1867,6 +1868,71 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  it("has several reports of every Run of a large team on the way at once", async () => {
+    const driverKind = HarnessIdSchema.parse("large-team-reports-test");
+    const registry = new HarnessRegistry();
+    const sessions: HeldHarnessSession[] = [];
+    const start = async () => {
+      const session = new HeldHarnessSession();
+      sessions.push(session);
+      return session;
+    };
+    registry.registerDriver({
+      ...catalogDriver(driverKind),
+      create: async ({ instanceId }) => ({
+        capabilities: fakeHarnessCapabilities,
+        accessModes: fakeHarnessAccessModes,
+        sources: fakeHarnessSources,
+        close: async () => undefined,
+        instanceId,
+        resumeSession: start,
+        startSession: start,
+      }),
+    });
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({ environmentId, registry });
+    const first = executeCommand(environmentId, driverKind);
+    const team = 200;
+    const each = 5;
+    // The Host reads everything and has committed nothing yet.
+    const said = new Map<string, number>();
+    const sink: RunnerMessageSink = {
+      send: async (message) => {
+        if (message.type === "runner.event" && message.event.type === "assistant.message")
+          said.set(message.event.runId, (said.get(message.event.runId) ?? 0) + 1);
+      },
+    };
+    try {
+      await reconcile(registry, first);
+      for (let index = 0; index < team; index += 1) {
+        const next = index === 0 ? first : executeCommand(environmentId, driverKind);
+        const { harness, harnessInstanceId } = first.context;
+        await expect(
+          runtime.handleCommand(
+            { ...next, context: { ...next.context, harness, harnessInstanceId } },
+            sink,
+          ),
+        ).resolves.toEqual({ status: "accepted" });
+      }
+      await waitUntil(() => sessions.length === team);
+      for (let index = 0; index < each; index += 1)
+        for (const session of sessions)
+          session.publish({
+            type: "assistant.message",
+            data: {
+              content: [{ type: "text", text: `Step ${index}` }],
+              messageId: createId("message"),
+            },
+          });
+      await waitUntil(
+        () => [...said.values()].reduce((sum, count) => sum + count, 0) === team * each,
+      );
+      expect([...said.values()]).toEqual(Array.from({ length: team }, () => each));
+    } finally {
+      await runtime.close();
+    }
+  });
+
   it("refuses to sign an AI engine out or remove it while a Run is executing on it", async () => {
     const driverKind = HarnessIdSchema.parse("profile-busy-test");
     const registry = new HarnessRegistry();
@@ -2765,8 +2831,13 @@ describe("RunnerRuntime", () => {
       messages.flatMap((message) =>
         message.type === "runner.harness-installation" ? [message.installation] : [],
       );
-    vi.spyOn(registry, "driverInstallation").mockImplementation(async () => ({
-      descriptor: { latestVersion: "2.0.0", scope: "all", update: "available", version: "1.0.0" },
+    const available = {
+      descriptor: {
+        latestVersion: "2.0.0",
+        scope: "all" as const,
+        update: "available" as const,
+        version: "1.0.0",
+      },
       plan: {
         // Holds the update open until the test lets it fail, changing nothing.
         args: [
@@ -2780,7 +2851,16 @@ describe("RunnerRuntime", () => {
         serializationKey: "npm",
         targetVersion: "2.0.0",
       },
-    }));
+    };
+    let midway: AbortSignal | undefined;
+    vi.spyOn(registry, "driverInstallation").mockImplementation(async (_kind, signal, mode) => {
+      if (mode === "cached") {
+        // Asked for during the update, and slower than it.
+        midway = signal;
+        await once(signal!, "abort");
+      }
+      return available;
+    });
     const runtime = configuredRuntime({
       environmentId,
       registry,
@@ -2809,8 +2889,10 @@ describe("RunnerRuntime", () => {
       await writeFile(finish, "");
       await vi.waitFor(
         () => expect(reports().at(-1)).toMatchObject({ automaticUpdates: true, update: "failed" }),
-        { timeout: 5_000 },
+        { timeout: 4_000 },
       );
+      // Its answer, "available", would have replaced the failure.
+      expect(midway?.aborted).toBe(true);
     } finally {
       await runtime.close();
       await rm(directory, { recursive: true, force: true });

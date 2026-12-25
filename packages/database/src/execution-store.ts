@@ -6,9 +6,10 @@ import { freshContextBoundary, sinceClear } from "./fresh-context.js";
 import { runContextLineage } from "./run-personal-context.js";
 import { personalSettings } from "./personal-settings-store.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
-import "./connection.js";
+import { withDatabaseTransaction } from "./connection.js";
 import { issueRunGrant, type RevokedRunGrant } from "./run-grants.js";
 import { pendingReplacementAttempt } from "./run-attempts.js";
+import { tellAnswersInNote } from "./run-recovery.js";
 import { sqlPayloadFlag } from "./steer-delivery.js";
 import { earlierBootProvenContained } from "./execution-recovery.js";
 import { type CommandRow, type ProviderSessionTable, type DatabaseSchema } from "./schema.js";
@@ -411,6 +412,7 @@ export async function loadRunDispatchContext(
         .executeTakeFirst()
     : undefined;
   const anew = session?.providerSessionReference === null;
+  if (recovery) await withDatabaseTransaction(database, (tx) => tellAnswersInNote(tx, runRow.id));
   const includeContext = !restart || (recovery && (runRow.startedAt === null || anew));
   const reports =
     includeContext && runRow.reportContext.messageIds.length

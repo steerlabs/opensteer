@@ -40,6 +40,7 @@ import { failureSummary, finalizeRunTransaction } from "./run-finalization.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
 import { runAnswers, runReply } from "./run-reply.js";
 import {
+  answerOwed,
   assignmentOwesWork,
   assignmentsAbove,
   outstandingDelegation,
@@ -403,7 +404,7 @@ export async function threadHasPendingWork(
     exists (select 1 from requests
       left join request_continuations on request_continuations.request_id = requests.id
       where requests.originating_thread_id = ${threadId}
-        and (requests.status = 'pending' or request_continuations.status = 'waiting'))
+        and (requests.status = 'pending' or ${answerOwed("request_continuations")}))
     or exists (select 1 from thread_inputs where thread_id = ${threadId}
       and state in ('pending', 'claimed') and policy <> 'report')
     or exists (select 1 from delegations where parent_thread_id = ${threadId}

@@ -605,6 +605,108 @@ describeStore("Assignment result delivery", (it) => {
       }
     });
   }
+  it("returns a delegated task whose agent read the person's answer in its note after a loss", async ({
+    storeFixture,
+  }) => {
+    const s = await deliveryFixture(storeFixture, "return-after-a-loss");
+    const { store, database } = storeFixture;
+    const worker = await s.delegate("Convert the file");
+    await worker.emit({
+      ordinal: 1,
+      type: "tool.started",
+      data: {
+        callId: "format",
+        tool: { namespace: "opensteer", name: "ask_person" },
+        arguments: { title: "Which format" },
+      },
+    });
+    const { request } = await store.requests.create({
+      callId: "format",
+      kind: "person.question",
+      mode: "durable",
+      originatingRunId: worker.run.id,
+      originatingThreadId: worker.thread.id,
+      requestedBy: s.f.userId,
+      requiredActor: "requester",
+      payload: { kind: "person.question" },
+      presentation: {
+        kind: "form",
+        title: "Which format",
+        fields: [
+          { id: "it", prompt: "Which format?", custom: true, multiSelect: false, secret: false },
+        ],
+      },
+    });
+    await commitPersonalMutation(database, (tx) =>
+      recoverLostRunTransaction(tx, {
+        failure: {
+          code: "runner_restarted",
+          message: "Runner restarted",
+          retryable: false,
+          status: "failed",
+        },
+        links: threadPathLinks,
+        mayStillRun: false,
+        now: new Date(),
+        runId: worker.run.id,
+      }),
+    );
+    await store.requests.answerPersonQuestion({
+      requestId: request.id,
+      resolvedBy: s.f.userId,
+      response: { kind: "form", answers: { it: ["CSV"] } },
+      expectedRevision: (await store.requests.revision(request.id))!,
+    });
+    const { id: commandId } = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", worker.run.id)
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(commandId, "after-the-loss");
+    const { firstOrdinal, inputs } = await store.loadRunDispatchContext(commandId);
+    expect(JSON.stringify(inputs)).toContain("Which format? CSV");
+    const binding = await store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity: testContinuationIdentity,
+      harnessInstanceId: s.f.harnessInstance.id,
+      leaseTokenHash: "after-the-loss",
+      runnerBootId: s.f.runnerBootId,
+      runnerId: s.f.runnerId,
+      runId: worker.run.id,
+      threadId: worker.thread.id,
+    });
+    const steps = [
+      { type: "run.started", data: { status: "running" } },
+      {
+        type: "assistant.message",
+        data: { content: [{ type: "text", text: "Done as CSV." }], messageId: createId("message") },
+      },
+      { type: "run.completed", data: { status: "completed" } },
+    ] as const;
+    for (const [index, step] of steps.entries())
+      await store.commitRunnerEvent({
+        environmentId: s.f.environmentId,
+        runnerBootId: s.f.runnerBootId,
+        runnerId: s.f.runnerId,
+        event: pendingEvent({
+          environmentId: s.f.environmentId,
+          bindingGeneration: binding.bindingGeneration,
+          runId: worker.run.id,
+          threadId: worker.thread.id,
+          ordinal: firstOrdinal + index,
+          ...step,
+        }),
+      });
+
+    expect(await store.requests.listPendingContinuations()).toEqual([]);
+    const returned = await database
+      .selectFrom("delegations")
+      .select(["status", "resultText"])
+      .where("id", "=", worker.assignment.id)
+      .executeTakeFirstOrThrow();
+    expect(returned).toEqual({ status: "completed", resultText: "Done as CSV." });
+  });
   it("delivers an answered durable Request and the person's message to the early-settled Run", async ({
     storeFixture,
   }) => {

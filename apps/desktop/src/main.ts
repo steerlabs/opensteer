@@ -3234,6 +3234,7 @@ async function runDesktop(
     browserTabs: agentBrowserGate.agentTabs,
     runs: localRunner.localActivity().length,
     browserExitCarrying: browserExit?.carrying === true,
+    movingHere: mainComputerMove.holdsUpdate,
   });
   const menuBarService = new DesktopMenuBarService({
     hostedHome,

@@ -86,6 +86,7 @@ import {
 } from "./request-persistence.js";
 import { insertBrowserProfileOnLockedHome } from "./browser-session-store.js";
 import { runHasActiveGrant } from "./run-grants.js";
+import { askedByItsAgent, bringsAnswer, toldWithNote } from "./work-predicates.js";
 import type { DatabaseSchema, RequestRow } from "./schema.js";
 import {
   jsonValue,
@@ -154,6 +155,8 @@ interface CreateRequestFields {
   readonly requestedBy: UserId;
   readonly requiredActor: RequestRequiredActor;
   readonly settlement?: RequestSettlement;
+  /** Set by `ask_person` alone. An approval never answers a second ask, whatever its words. */
+  readonly askedByAgent?: true;
 }
 /** One object type per origin: a connected agent's ask with a task does not compile. */
 export type CreateRequestInput = CreateRequestFields & RequestOriginInput;
@@ -2681,6 +2684,26 @@ export class RequestStore {
     return pending;
   }
 
+  /** A Run that went on after a loss started with these answers in its note. */
+  async #settleToldAnswers(): Promise<void> {
+    const told = await this.#database
+      .selectFrom("requestContinuations")
+      .innerJoin("requests", "requests.id", "requestContinuations.requestId")
+      .select("requests.id")
+      .where("requestContinuations.status", "=", "waiting")
+      .where(askedByItsAgent())
+      .where(toldWithNote(sql.ref("requests.id"), sql.ref("requests.originatingRunId")))
+      .execute();
+    const now = new Date();
+    for (const { id } of told)
+      await this.#database
+        .updateTable("requestContinuations")
+        .set({ attemptedAt: now, status: "delivered", updatedAt: now })
+        .where("requestId", "=", id)
+        .where("status", "=", "waiting")
+        .execute();
+  }
+
   async nextContinuationDeadline(
     retryMs: number,
     excludedRuns: ReadonlySet<RunId>,
@@ -2707,6 +2730,7 @@ export class RequestStore {
     retryBefore?: Date,
     excludedRuns: ReadonlySet<RunId> = new Set(),
   ): Promise<readonly PendingRequestContinuation[]> {
+    await this.#settleToldAnswers();
     const pending = this.#eligibleContinuations(excludedRuns)
       .selectAll("requests")
       .select([
@@ -2803,6 +2827,34 @@ export class RequestStore {
   }
 }
 
+/**
+ * The answer to the same question of the same Run, where the engine reported that it never got it.
+ * It asks once more, and its person is not asked twice. Once it has the answer, a new question is
+ * a new question.
+ */
+async function unheardAnswer(transaction: Transaction<DatabaseSchema>, input: CreateRequestInput) {
+  if (!input.askedByAgent || !input.originatingRunId) return undefined;
+  return transaction
+    .selectFrom("requests")
+    .innerJoin("requestContinuations", "requestContinuations.requestId", "requests.id")
+    .selectAll("requests")
+    .where("requests.originatingRunId", "=", input.originatingRunId)
+    .where(askedByItsAgent())
+    .where("requests.status", "in", ["fulfilled", "declined"])
+    .where("requestContinuations.status", "=", "waiting")
+    .where(
+      sql<boolean>`requests.presentation = ${JSON.stringify(RequestPresentationSchema.parse(input.presentation))}::jsonb`,
+    )
+    .where(
+      sql<boolean>`exists (select 1 from tool_calls lost where lost.run_id = requests.originating_run_id
+        and lost.status = 'completed' and lost.is_error and ${bringsAnswer()})`,
+    )
+    .orderBy("requests.createdAt", "desc")
+    .limit(1)
+    .forNoKeyUpdate("requests")
+    .executeTakeFirst();
+}
+
 /** The one Request-creation path, in the caller's transaction. */
 async function createRequestInTransaction(
   links: ChannelLinks,
@@ -2862,6 +2914,8 @@ async function createRequestInTransaction(
     });
   }
   await requirePersonalOwner(transaction, input.requestedBy);
+  const answered = await unheardAnswer(transaction, input);
+  if (answered) return { replayed: true, request: requestFromRow(answered) };
 
   if (input.kind === "browser.sign-in") {
     if (input.payload.kind !== "browser.sign-in") {
@@ -2970,7 +3024,7 @@ async function createRequestInTransaction(
       if (duplicate) return { replayed: true, request: requestFromRow(duplicate) };
     }
   }
-  const { scriptReview, ...requestInput } = input;
+  const { askedByAgent: _askedByAgent, scriptReview, ...requestInput } = input;
   const request = PendingRequestSchema.parse({
     ...requestInput,
     cancellationReason: null,

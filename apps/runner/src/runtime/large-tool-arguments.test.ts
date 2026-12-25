@@ -130,6 +130,7 @@ it("records a successful Codex command with large inline arguments without faili
         "opensteer:manager": skillPath("manager"),
         "opensteer:plugins": skillPath("plugins"),
         "opensteer:browser": skillPath("browser"),
+        "opensteer:code": skillPath("code"),
         "opensteer:computer-use": skillPath("computer-use"),
         "opensteer:computers": skillPath("computers"),
         "opensteer:devices": skillPath("devices"),

@@ -56,7 +56,7 @@ import {
 import { shadowRunsTouched } from "../browser/shadow-host.js";
 import { createReturnHintRefresh } from "./personal-return-hints.js";
 import { withUpgradeHeartbeat } from "./upgrade-heartbeat.js";
-import { homeMigrations } from "./home-migrations.js";
+import { homeMigrationNames, homeMigrations } from "./home-migrations.js";
 import { keepBackgroundReport, sendBackgroundWorkStops } from "../agents/background-work.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
 import { harnessUsageLimitFailureCode, minThreadAccessMode, TabIdSchema } from "@opensteer/core";
@@ -538,6 +538,17 @@ export async function confirmRunnerRegistration(
     reason: personalRemoteAccessRequiredRefusal,
   });
   return false;
+}
+
+export function agentHomeReady(
+  resourceRevisions: Pick<ResourceRevisions, "bump">,
+  ui: Pick<UiBuildService, "wake">,
+  followingWork: Pick<FollowingWork, "wake"> | undefined,
+): void {
+  // Registration may have reported the accounts before Agent home arrived.
+  followingWork?.wake();
+  resourceRevisions.bump("environment");
+  void ui.wake();
 }
 
 export function runnerAttachedReaction<T = void>(
@@ -1242,6 +1253,7 @@ export async function createHostRuntime(
       : undefined;
     // This Home's addresses (rule 1's page rule): held in memory, read again when the route changes.
     const homeAddresses = new HomeAddressBook({
+      personalRemoteAccess: exposurePolicy.personalRemoteAccess,
       canonicalOrigin: config.canonicalOrigin,
       listenPort: config.port,
       readRoute: async () => (await personalRemoteAccess?.routeOrigin()) ?? null,
@@ -1910,6 +1922,7 @@ export async function createHostRuntime(
       },
       hostOrigin: config.canonicalOrigin,
       personal: true,
+      cloudComputer: !!config.managedHome,
       profileRequestRunner: async (runId) =>
         (
           await database
@@ -2215,9 +2228,10 @@ export async function createHostRuntime(
       },
       credentialKey,
       webhookOrigin: async () => {
-        const status = await personalRemoteAccess?.status();
-        if (status?.mode === "connect") return status.route?.document.route.origin;
-        if (config.exposure === "loopback") return undefined;
+        if (exposurePolicy.personalRemoteAccess) {
+          const status = await personalRemoteAccess?.status();
+          return status?.mode === "connect" ? status.route?.document.route.origin : undefined;
+        }
         return resolvePublicAddress(config.canonicalOrigin.hostname).then(
           () => config.canonicalOrigin.origin,
           () => undefined,
@@ -3625,10 +3639,7 @@ export async function createHostRuntime(
         },
         bindRunFileTransfer: (transfer, method, binding, signal) =>
           runFileRelay.bind(transfer, method, binding, signal, { allowHttpPeer: true }),
-        onAgentHomeReady: () => {
-          resourceRevisions.bump("environment");
-          void ui.wake();
-        },
+        onAgentHomeReady: () => agentHomeReady(resourceRevisions, ui, followingWork),
         onAgentHomeReport: async (identity, report, signal) => {
           if (report.environmentId !== personalConfig.environmentId) return false;
           const hosting = await database
@@ -5277,7 +5288,9 @@ export async function createHostRuntime(
       plugins: pluginService,
       store: new PluginOAuthStore(database, integrationVault),
       attempts: integrationAuthAttempts,
-      origin: config.canonicalOrigin.origin,
+      get origin() {
+        return homeAddresses.connectionOrigin();
+      },
       owner: () => personalOwnerId(database),
       ...(hostedOAuthBroker
         ? {
@@ -5461,7 +5474,9 @@ export async function createHostRuntime(
             return deviceId;
           },
           issueTicket: (input) => browser.issueStandardCdpTicket(input),
-          origin: config.canonicalOrigin,
+          get origin() {
+            return new URL(homeAddresses.connectionOrigin());
+          },
         }),
         agentPerson: new AgentPersonTools({
           agentWork,
@@ -5699,6 +5714,7 @@ export async function createHostRuntime(
         return copying(computerId);
       },
       agentHome: async () => (await homeWithAgents()).path,
+      migrations: await homeMigrationNames(),
     });
     const app = await createHostServer(
       {
