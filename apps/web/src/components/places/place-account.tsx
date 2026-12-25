@@ -101,14 +101,12 @@ function sameMemberships(before: Memberships, after: Memberships) {
 
 /**
  * What Opensteer kept in this app for the person signing out: drafts, files, a setup begun, and
- * the copy of their tasks it opens on. A message still waiting to be sent stays, for their return.
+ * the copy of their tasks it opens on.
  */
 export async function clearLocalDraftsAndSetup(): Promise<void> {
   forgetAddThisMac();
   discardAllStagedFiles();
-  await Promise.all(
-    [composerDrafts.clearAll(), forgetSavedState()].map((done) => done.catch(() => {})),
-  );
+  await Promise.all([composerDrafts.clearAll().catch(() => {}), forgetSavedState()]);
 }
 
 /**

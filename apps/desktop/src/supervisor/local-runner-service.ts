@@ -742,40 +742,6 @@ export class LocalRunnerService {
     );
   }
 
-  /**
-   * The Opensteers whose sign-in on this Mac doesn't stand, by the rule that admits a session
-   * (`assertSessionAllowed`): it was removed from them or is leaving, is confirming its membership,
-   * or must sign in again.
-   */
-  async refusedDeploymentIds(): Promise<ReadonlySet<string>> {
-    const preference = await readMemberships(this.#preferencePath);
-    return new Set(
-      Object.entries(preference.runners)
-        .filter(
-          ([deploymentId, row]) =>
-            row.state !== "active" ||
-            row.needsSignIn ||
-            row.confirmingSession ||
-            this.signInDoubted(deploymentId),
-        )
-        .map(([deploymentId]) => deploymentId),
-    );
-  }
-
-  /**
-   * Whether this Mac's sign-in to an Opensteer is in question right now: fenced, its session lost,
-   * or a new sign-in under way. Known the moment it begins, before the membership file says so.
-   */
-  signInDoubted(deploymentIdInput: string): boolean {
-    const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
-    return (
-      this.#fenced.has(deploymentId) ||
-      this.#sessionLosses.has(deploymentId) ||
-      this.#signingInAgain.has(deploymentId) ||
-      this.#signingIn.has(deploymentId)
-    );
-  }
-
   async #startNow(parsed: DesktopStartLocalRunnerInput): Promise<DesktopLocalExecutionStatus> {
     await this.#finishLegacyLeaves(parsed.deploymentId);
     const membership = (await readMemberships(this.#preferencePath)).runners[parsed.deploymentId];
@@ -1030,7 +996,6 @@ export class LocalRunnerService {
     });
     assertSetupCurrent();
     this.#fenced.delete(parsed.deploymentId);
-    this.#emit();
     this.#clearBindState(parsed.deploymentId);
     if (existing?.needsSignIn && slot.confirmationOnly) void this.reconcile();
     if (parsed.enrollmentToken) {
@@ -1348,7 +1313,7 @@ export class LocalRunnerService {
     void this.#takeOwnName(host, runnerId).catch((error: unknown) =>
       this.#log("desktop.device.name-failed", { deploymentId, message: safeDetail(error) }),
     );
-    if (this.#signingIn.delete(deploymentId)) this.#emit();
+    this.#signingIn.delete(deploymentId);
     return outcome;
   }
 
@@ -1589,12 +1554,9 @@ export class LocalRunnerService {
     const pending = this.#sessionLosses.get(deploymentId);
     if (pending) return pending;
     const loss = this.#sessionLostNow(deploymentId, holdsSession).finally(() => {
-      if (this.#sessionLosses.get(deploymentId) !== loss) return;
-      this.#sessionLosses.delete(deploymentId);
-      this.#emit();
+      if (this.#sessionLosses.get(deploymentId) === loss) this.#sessionLosses.delete(deploymentId);
     });
     this.#sessionLosses.set(deploymentId, loss);
-    this.#emit();
     return loss;
   }
 
@@ -1683,12 +1645,10 @@ export class LocalRunnerService {
         }),
       )
       .finally(() => {
-        if (this.#signingInAgain.get(deploymentId) !== attempt) return;
-        this.#signingInAgain.delete(deploymentId);
-        this.#emit();
+        if (this.#signingInAgain.get(deploymentId) === attempt)
+          this.#signingInAgain.delete(deploymentId);
       });
     this.#signingInAgain.set(deploymentId, attempt);
-    this.#emit();
     return attempt;
   }
 
@@ -3104,7 +3064,6 @@ export class LocalRunnerService {
     this.#disableIntent(this.#slot(deploymentId));
     this.#cancelRestart(deploymentId);
     this.#fenceDeployment(deploymentId);
-    this.#emit();
   }
 
   async #signingIdentity(deploymentId: DeploymentId, runnerId: string) {

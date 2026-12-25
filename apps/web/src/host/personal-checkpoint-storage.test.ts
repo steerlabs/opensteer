@@ -6,7 +6,6 @@ import {
   checkpointDatabaseName,
   checkpointSessionMarker,
   dropOtherCheckpointFormats,
-  forgetSavedState,
   checkpointSessionMaxAgeMs,
   indexedDbCheckpointStorage,
   keepCheckpointSession,
@@ -358,104 +357,4 @@ test("a write whose session ends before its transaction commits is refused there
   asked = 0;
   expect(await storage.write(key("shell"), "late", guard)).toBe(false);
   expect(await onDisk()).toEqual({ values: 0, index: 0 });
-});
-
-test("a client whose account no longer stands reads, renews and writes nothing", async () => {
-  vi.stubGlobal("indexedDB", new IDBFactory());
-  sharedLocalStorage();
-  let now = confirmedAt;
-  let stands = true;
-  const marker = checkpointSessionMarker(
-    "http://host#ada",
-    () => now,
-    () => stands,
-  );
-  const storage = indexedDbCheckpointStorage("checkpoints", marker.current, marker.holds);
-  marker.held("dep", "session-1");
-  expect(await storage.write(key("shell"), "private", guard)).toBe(true);
-  stands = false;
-  expect(marker.holds()).toBe(false);
-  expect(await storage.read(key("shell"))).toBeNull();
-  expect(await storage.write(key("shell"), "late", guard)).toBe(false);
-  // The hourly renewal of a window still open, past the marker's age.
-  now += checkpointSessionMaxAgeMs;
-  marker.held("dep", "session-1");
-  stands = true;
-  expect(marker.holds()).toBe(false);
-});
-
-test("a lost access or a forgotten viewer ends the session until the Host confirms one again", () => {
-  sharedLocalStorage();
-  const marker = checkpointSessionMarker("http://host", () => confirmedAt);
-  const sessionId = createId("authSession");
-  let snapshot: Snapshot = { session: "checking", connection: "connecting", deploymentId: null };
-  let lost = false;
-  const listeners = new Set<() => void>();
-  const emit = (next: Partial<Snapshot>, forget = false) => {
-    snapshot = { ...snapshot, ...next };
-    if (forget)
-      snapshot = { ...next, session: "checking", connection: "offline", deploymentId: null };
-    for (const listener of listeners) listener();
-  };
-  keepCheckpointSession(
-    {
-      getSnapshot: () => snapshot,
-      subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
-      connection: {
-        getSnapshot: () => ({ issue: lost ? { code: "access-lost" } : null }) as never,
-      },
-    },
-    marker,
-    undefined,
-    () => confirmedAt,
-  );
-  const confirmed = {
-    session: "authenticated",
-    connection: "connected",
-    deploymentId: "dep",
-    sessionId,
-  } as const;
-  marker.held("dep", sessionId);
-  // Before anything is known here, what an earlier run confirmed still stands.
-  emit({ connection: "offline" });
-  expect(marker.current("dep")).toBe(sessionId);
-  emit(confirmed);
-  emit({}, true);
-  expect(marker.current("dep")).toBeNull();
-  emit(confirmed);
-  expect(marker.current("dep")).toBe(sessionId);
-  lost = true;
-  emit({ connection: "offline" });
-  expect(marker.current("dep")).toBeNull();
-});
-
-test("signing out of the desktop app erases every Host's saved state, readable by nothing at once", async () => {
-  vi.stubGlobal("indexedDB", new IDBFactory());
-  // Its entries are its own keys, as the browser's Storage lists them.
-  const localStorage = Object.create({
-    getItem(this: Record<string, string>, name: string) {
-      return this[name] ?? null;
-    },
-    setItem(this: Record<string, string>, name: string, value: string) {
-      this[name] = value;
-    },
-    removeItem(this: Record<string, string>, name: string) {
-      delete this[name];
-    },
-  }) as Storage;
-  vi.stubGlobal("window", { localStorage });
-  const homes = ["http://one", "http://two"].map((origin) => {
-    const marker = checkpointSessionMarker(origin, () => confirmedAt);
-    marker.held("dep", "session-1");
-    const name = checkpointDatabaseName(75, origin);
-    return { marker, storage: indexedDbCheckpointStorage(name, marker.current, marker.holds) };
-  });
-  for (const { storage } of homes)
-    expect(await storage.write(key("shell"), "private", guard)).toBe(true);
-  const erased = forgetSavedState();
-  for (const { marker } of homes) expect(marker.current("dep")).toBeNull();
-  await erased;
-  expect(await indexedDB.databases()).toEqual([]);
-  // A window still open on one writes nothing back.
-  expect(await homes[0]!.storage.write(key("shell"), "late", guard)).toBe(false);
 });

@@ -1333,9 +1333,6 @@ describe("LocalRunnerService", () => {
       const confirming = childAt(running.children, 1);
       confirming.emit("message", { type: "runner.worker.sign-in-required" });
       confirming.emit("message", { type: "runner.worker.sign-in-required" });
-      // Nothing is this Mac's to show or send while it signs in again.
-      expect([...(await running.service.refusedDeploymentIds())]).toEqual([target.deploymentId]);
-      await eventually(() => running.service.signInDoubted(target.deploymentId));
       await eventually(() => running.host.binds.length === 2);
       expect(running.host.binds[1]).toMatchObject({ machineId: runnerId, sessionId: session.id });
       expect(session.id).not.toBe(running.host.binds[0]?.sessionId);
@@ -1354,7 +1351,6 @@ describe("LocalRunnerService", () => {
       await expect(
         running.service.assertSessionAllowed(target.deploymentId),
       ).resolves.toBeUndefined();
-      await eventually(() => !running.service.signInDoubted(target.deploymentId));
     } finally {
       const stopped = running.service.shutdown();
       running.children.forEach((child) => child.kill());
@@ -1498,87 +1494,6 @@ describe("LocalRunnerService", () => {
       const stopped = running.service.shutdown();
       running.children.forEach((child) => child.kill());
       await stopped;
-      running.service.dispose();
-    }
-  });
-
-  it("refuses the sign-in to an Opensteer this Mac was removed from, is confirming, or must sign in to again", async () => {
-    const directory = await temporaryDirectory();
-    const config = await configuration(directory);
-    const targets = mutableTargetAuthority();
-    const target = targets.add("https://signed-in.opensteer.test");
-    const running = fixture(config, targets);
-    const refused = async () => [...(await running.service.refusedDeploymentIds())];
-    const file = path.join(directory, "runner", "desktop-runner.json");
-    try {
-      await running.service.prepareDeviceSetup({
-        deploymentId: target.deploymentId,
-        runnerName: "Studio Mac",
-      });
-      const saved = JSON.parse(await readFile(file, "utf8")) as {
-        runners: Record<string, Record<string, unknown>>;
-      };
-      const write = (row: Record<string, unknown>) =>
-        writeFile(
-          file,
-          `${JSON.stringify({
-            ...saved,
-            runners: {
-              [target.deploymentId]: {
-                ...saved.runners[target.deploymentId],
-                runnerId: createId("runner"),
-                ...row,
-              },
-            },
-          })}\n`,
-          { mode: 0o600 },
-        );
-      await write({});
-      expect(await refused()).toEqual([]);
-      for (const ended of [{ needsSignIn: true }, { confirmingSession: true }]) {
-        await write(ended);
-        expect(await refused()).toEqual([target.deploymentId]);
-        expect([...(await running.service.joinedDeploymentIds())]).toEqual([target.deploymentId]);
-      }
-      await write({});
-      // In doubt, and heard to be, before anything is read or written.
-      const heard: boolean[] = [];
-      const stop = running.service.subscribe(() =>
-        heard.push(running.service.signInDoubted(target.deploymentId)),
-      );
-      const removing = running.service.markRemoved(target.deploymentId);
-      expect(heard).toEqual([true]);
-      await removing;
-      stop();
-      expect(await refused()).toEqual([target.deploymentId]);
-    } finally {
-      await running.service.shutdown();
-      running.service.dispose();
-    }
-  });
-
-  it("doubts a sign-in from the first word of its loss until that is settled", async () => {
-    const directory = await temporaryDirectory();
-    const targets = mutableTargetAuthority();
-    const target = targets.add("https://lost.opensteer.test");
-    const running = fixture(await configuration(directory), targets);
-    const heard: boolean[] = [];
-    try {
-      await running.service.prepareDeviceSetup({
-        deploymentId: target.deploymentId,
-        runnerName: "Studio Mac",
-      });
-      expect(running.service.signInDoubted(target.deploymentId)).toBe(false);
-      const stop = running.service.subscribe(() =>
-        heard.push(running.service.signInDoubted(target.deploymentId)),
-      );
-      const lost = running.service.sessionLost(target.deploymentId);
-      expect(heard).toEqual([true]);
-      await lost;
-      await eventually(() => heard.at(-1) === false);
-      stop();
-    } finally {
-      await running.service.shutdown();
       running.service.dispose();
     }
   });

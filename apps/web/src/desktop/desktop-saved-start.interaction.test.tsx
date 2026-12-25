@@ -13,7 +13,8 @@ import {
   type OpensteerDesktopBridge,
 } from "@opensteer/protocol/desktop";
 import { createId } from "@opensteer/core";
-import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
+import { expectedMutationSessionHeader } from "@opensteer/protocol";
+import { IDBFactory } from "fake-indexeddb";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,6 +27,7 @@ import {
 } from "../components/composer-editor.test-support.js";
 import { taskPath } from "../components/workspace/paths.js";
 import { clearLocalDraftsAndSetup } from "../components/places/place-account.js";
+import { forgetSavedState } from "../host/personal-checkpoint-storage.js";
 import { DesktopApp } from "./desktop-app.js";
 import { desktopPreviewBridge } from "./desktop-preview-bridge.js";
 
@@ -60,6 +62,10 @@ function desktop() {
     refusal: null as { readonly code: number; readonly reason: string } | null,
     /** Another viewer's session and tasks, once the Home answers as theirs. */
     viewer: null as { readonly sessionId: string; readonly title: string } | null,
+    /** The session the Home renews this Mac's to as it starts, as it does every two weeks. */
+    renewed: null as string | null,
+    /** The Host takes a socket and says nothing on it. */
+    silent: false,
     /** Main has attached the Host, so this window may ask it. */
     attached: false,
   };
@@ -135,10 +141,12 @@ function desktop() {
     });
 
   const { sessionId } = seed.getSnapshot();
-  const asViewer = (data: string) =>
-    state.viewer
+  const asViewer = (data: string) => {
+    if (state.renewed) return data.replaceAll(sessionId!, state.renewed);
+    return state.viewer
       ? data.replaceAll(sessionId!, state.viewer.sessionId).replaceAll(title, state.viewer.title)
       : data;
+  };
 
   const open = async (first: DeploymentAccessSnapshot) => {
     let access = first;
@@ -186,7 +194,7 @@ function desktop() {
         const socket = host.connect();
         sockets.set(connectionId, socket);
         socket.addEventListener("message", ({ data }: { data: string }) =>
-          tell({ connectionId, data: asViewer(data), type: "text" }),
+          state.silent ? undefined : tell({ connectionId, data: asViewer(data), type: "text" }),
         );
         socket.addEventListener("close", () =>
           tell({ code: 1_000, connectionId, reason: "", type: "close" }),
@@ -197,8 +205,9 @@ function desktop() {
       sendHostWebSocket: async ({ connectionId, data }: { connectionId: string; data: string }) => {
         const frame = JSON.parse(data);
         // A Home resumes nothing for a session that isn't the one asking.
-        if (state.viewer && frame.type === "client.attach")
+        if ((state.viewer || state.renewed) && frame.type === "client.attach")
           for (const saved of [frame, frame.selected ?? {}]) delete saved.cursor;
+        if (state.renewed) delete frame.expectedSessionId;
         sockets.get(connectionId)?.send(JSON.stringify(frame));
       },
       onDeploymentAccessSnapshotChanged: listen(accessListeners),
@@ -218,6 +227,12 @@ function desktop() {
       if (!path.endsWith("/attention.get")) ask(path);
       if (!state.up) throw new TypeError("Unreachable.");
       const body = await (input instanceof Request ? input : new Response(init?.body)).text();
+      const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
+      const expected = headers.get(expectedMutationSessionHeader);
+      // As the Home does: a message naming another session than the one it holds is refused.
+      if (expected && expected !== (state.renewed ?? sessionId))
+        return Response.json({ ok: false, error: { code: "forbidden" } }, { status: 403 });
+      headers.delete(expectedMutationSessionHeader);
       if (path.endsWith("/commands.dispatch")) {
         const command = JSON.parse(body) as { type: string; content?: { text?: string }[] };
         commands.push(command.type);
@@ -225,7 +240,7 @@ function desktop() {
       }
       const request = [
         `${origin}${path}${url.search}`,
-        { ...init, ...(body ? { body } : {}) },
+        { ...init, headers, ...(body ? { body } : {}) },
       ] as const;
       return host.fetch(...request);
     });
@@ -481,9 +496,8 @@ describe("a Mac last used on a task waiting for an approval", () => {
   });
 });
 
-describe("a message sent before the Host is there", () => {
+describe("a Mac last used on a conversation", () => {
   let mac: ReturnType<typeof desktop>;
-  let opened: Awaited<ReturnType<typeof mac.open>>;
   beforeEach(async () => {
     mac = desktop();
     await mac.seed.load();
@@ -491,107 +505,127 @@ describe("a message sent before the Host is there", () => {
     const task = threads.find(({ title }) => title === "Weekly inbox triage")!;
     window.history.replaceState(null, "", taskPath(task.id));
     await mac.usedBefore();
-    opened = await mac.open(mac.at("starting"));
-    await send(opened, "from Ada");
-    await opened.shows("Waiting to send");
   });
+  type Opened = Awaited<ReturnType<typeof mac.open>>;
+  const sendButton = ({ container }: Opened) =>
+    container.querySelector<HTMLButtonElement>("button[aria-label^=Send]")!;
+  const write = async (opened: Opened, text: string) => {
+    const composer = await vi.waitFor(() => composerField(opened.container), 4_000);
+    typeInto(composer, text);
+    // Each keystroke is kept as it is made; here they all come in one moment.
+    await vi.waitFor(
+      () => expect(Object.values({ ...localStorage }).join()).toContain(text),
+      4_000,
+    );
+    return composer;
+  };
+  /** Sending is off and says why, and pressing it all the same does nothing. */
+  const cannotSend = async (opened: Opened, composer: HTMLElement, text: string) => {
+    expect(sendButton(opened).disabled).toBe(true);
+    expect(opened.container.textContent).toContain("Connecting to Workshop…");
+    sendButton(opened).click();
+    composer.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
+    for (let reads = 0; reads < 4; reads++) await savedCount();
+    expect(composerText(composer)).toBe(text);
+    expect(opened.container.textContent).not.toContain("Waiting to send");
+    expect(mac.messages).toEqual([]);
+  };
 
   it.each([
-    ["with nothing else happening", { ...ada, status: "signed-in" }],
-    ["through confirming it's them", { ...ada, status: "authorizing" }],
-    [
-      "through their sign-in ending on its own, whose window stays open",
-      { available: true, detail: "Sign in again.", status: "error" },
-    ],
-  ] as const)("is kept, and sent once when it is, %s", async (_, account) => {
-    // Main still names the account: the message is theirs to see, and to have sent.
-    opened.emit(mac.at("starting", {}, { account }));
-    expect(opened.container.textContent).toContain("from Ada");
-    expect(mac.messages).toEqual([]);
-    opened.emit(mac.at("starting"));
-    await mac.goLive(opened);
+    ["the session it had", null],
+    ["a session renewed as it started", createId("authSession")],
+  ])("writes meanwhile, and sends once the Host answers with %s", async (_, renewed) => {
+    const opened = await mac.open(mac.at("starting"));
+    const composer = await write(opened, "written while it started");
+    expect(document.documentElement.dataset.hostToCome).toBe("");
+    await cannotSend(opened, composer, "written while it started");
+    mac.state.renewed = renewed;
+    const live = mac.goLive(opened);
+    // The moment it comes on.
+    await vi.waitFor(() => expect(sendButton(opened).disabled).toBe(false), {
+      interval: 1,
+      timeout: 4_000,
+    });
+    const now = composerField(opened.container)!;
+    // The same field with the same session; one renewed opens the task again, with its words.
+    if (!renewed) expect(now).toBe(composer);
+    expect(composerText(now)).toBe("written while it started");
+    sendButton(opened).click();
+    await live;
+    await vi.waitFor(() => expect(mac.messages).toEqual(["written while it started"]), 4_000);
     await vi.waitFor(() => {
-      expect(mac.messages.length).toBeGreaterThan(0);
+      expect(composerText(composerField(opened.container)!)).toBe("");
       expect(opened.container.textContent).not.toContain("Waiting to send");
     }, 4_000);
-    expect(mac.messages).toEqual(["from Ada"]);
+    expect(document.documentElement.dataset.hostToCome).toBeUndefined();
+    expect(mac.messages).toHaveLength(1);
     expect(mac.early).toEqual([]);
   });
 
-  describe.each([
-    ["a sign-out", "starting", "parked"],
-    // One no account has runs on, in the very same session, whoever signs in next.
-    ["unlinking it from the account and signing out", "connected", "unlinked"],
-  ] as const)("after %s", (_, phase, here) => {
-    const signOut = async () => {
-      mac.state.up = phase === "connected";
-      const mainComputer = {
-        accountKnown: false,
-        elsewhere: null,
-        here,
-        hereName: "Workshop",
-        online: true,
-      };
-      const account = { available: true, status: "signed-out" as const };
-      opened.emit(mac.at(phase, { heldAccount: null }, { account, mainComputer }));
-      // As the dialog does once the person has signed out: the saved copy goes, the message stays.
-      await clearLocalDraftsAndSetup();
-      expect(await savedCount()).toBe(0);
-      expect(opened.container.textContent).not.toContain("from Ada");
-      expect(mac.messages).toEqual([]);
-    };
-    beforeEach(signOut);
+  it("keeps the words and Send off for as long as the Host never answers", async () => {
+    const opened = await mac.open(mac.at("starting"));
+    const composer = await write(opened, "still here");
+    await cannotSend(opened, composer, "still here");
+    // Main attached it, and it takes a socket and says nothing.
+    mac.state.up = true;
+    mac.state.silent = true;
+    opened.emit(mac.at("attaching"));
+    opened.emit(mac.at("connected"));
+    await cannotSend(opened, composer, "still here");
+    // What else acts says so itself from here, as on any dropped connection.
+    expect(document.documentElement.dataset.hostToCome).toBeUndefined();
+    expect(opened.container.textContent).toContain(mac.title);
+  });
 
-    it("goes out once for the same account again", async () => {
-      await mac.goLive(opened);
-      await vi.waitFor(() => expect(mac.messages).toEqual(["from Ada"]), 4_000);
-    });
-
-    it("is neither shown to another account nor sent for it, and waits for the first", async () => {
-      await mac.goLive(opened, { heldAccount: "bea" });
-      // The next message in the same conversation would wait behind it, were it theirs too.
-      await send(opened, "from Bea");
-      await vi.waitFor(() => expect(mac.messages).toContain("from Bea"), 4_000);
-      expect(mac.messages).toEqual(["from Bea"]);
-      expect(opened.container.textContent).not.toContain("from Ada");
-      opened.emit(mac.at("connected"));
-      await vi.waitFor(() => expect(mac.messages).toEqual(["from Bea", "from Ada"]), 4_000);
-    });
+  it("neither shows nor sends a message still waiting until the Host answers, then sends it once", async () => {
+    mac.state.up = true;
+    const before = await mac.open(mac.at("connected"));
+    await before.shows("Launch plan");
+    await send(before, "left waiting", before.drop);
+    await before.shows("Waiting to send");
+    before.close();
+    const opened = await mac.open(mac.at("starting"));
+    await opened.shows(mac.title);
+    for (let reads = 0; reads < 4; reads++) await savedCount();
+    expect(opened.container.textContent).not.toContain("left waiting");
+    await mac.goLive(opened);
+    await vi.waitFor(() => expect(mac.messages).toEqual(["left waiting"]), 4_000);
+    expect(mac.early).toEqual([]);
   });
 });
 
-describe("a message left waiting by the version before this one, whose main named no account", () => {
-  let mac: ReturnType<typeof desktop>;
-  beforeEach(async () => {
-    mac = desktop();
-    await mac.seed.load();
-    const { threads } = mac.seed.getSnapshot();
-    const task = threads.find(({ title }) => title === "Weekly inbox triage")!;
-    window.history.replaceState(null, "", taskPath(task.id));
-    mac.state.up = true;
-    const before = await mac.open(mac.at("connected", { heldAccount: undefined }));
-    await before.shows("Launch plan");
-    await send(before, "from before the update", before.drop);
-    await before.shows("Waiting to send");
-    before.close();
-  });
+it("forgets what was saved with the drafts when someone signs out, even where storage refuses it", async () => {
+  const mac = desktop();
+  await mac.usedBefore();
+  await clearLocalDraftsAndSetup();
+  expect(await savedCount()).toBe(0);
+  const opened = await mac.open(mac.at("starting"));
+  await opened.shows("Starting Opensteer");
+  opened.close();
+  vi.stubGlobal(
+    "localStorage",
+    new Proxy(
+      {},
+      {
+        ownKeys: () => {
+          throw new Error("Refused.");
+        },
+      },
+    ),
+  );
+  await expect(forgetSavedState()).resolves.toBeUndefined();
+});
 
-  it("is kept while main can't say who is signed in, and goes out once, for the account it then names", async () => {
-    // A keychain that can't be read, on a Host that isn't there yet either.
-    const locked = { account: { available: false, detail: "Locked.", status: "error" as const } };
-    const opened = await mac.open(mac.at("starting", { heldAccount: null }, locked));
-    await opened.shows("Starting Opensteer");
-    expect(mac.messages).toEqual([]);
-    opened.emit(mac.at("starting"));
-    await mac.goLive(opened);
-    await vi.waitFor(() => expect(mac.messages).toEqual(["from before the update"]), 4_000);
-    await vi.waitFor(() => expect(opened.container.textContent).not.toContain("Waiting to send"));
-    // Taken over, it isn't there for the next account.
-    await mac.goLive(opened, { heldAccount: "bea" });
-    await send(opened, "from Bea");
-    await vi.waitFor(() => expect(mac.messages).toContain("from Bea"), 4_000);
-    expect(mac.messages).toEqual(["from before the update", "from Bea"]);
+it("starts as with nothing saved when the copy can't be read", async () => {
+  const mac = desktop();
+  await mac.usedBefore();
+  vi.spyOn(indexedDB, "open").mockImplementation(() => {
+    throw new Error("The disk refused.");
   });
+  const opened = await mac.open(mac.at("starting"));
+  await opened.shows("Starting Opensteer");
+  await mac.goLive(opened);
+  expect(saved(opened.drawn, mac.title)).toEqual([]);
 });
 
 it.each([
@@ -621,7 +655,6 @@ it.each([
     {},
     { deployments: [], personalSetup: null, selectedDeploymentId: null },
   ],
-  ["this computer being removed", { heldAccount: null }, {}],
   ["Opensteer moving to another main computer", { authorityKey: "the-other-host" }, {}],
 ] as const)("takes saved tasks off the screen at once on %s", async (_, row, rest) => {
   const mac = desktop();
@@ -638,35 +671,11 @@ it.each([
   expect(mac.early).toEqual([]);
 });
 
-it("opens an Opensteer on another computer on its saved tasks too, until this Mac is removed from it", async () => {
-  const mac = desktop();
-  const elsewhere = {
-    access: "connect",
-    attachmentKey: "connect",
-    onThisComputer: false,
-    source: "account",
-  } as const;
-  const none = { personalSetup: null };
-  await mac.usedBefore(elsewhere);
-  const opened = await mac.open(mac.at("attaching", elsewhere, none));
-  await opened.shows(mac.title);
-  opened.drawn.length = 0;
-  opened.emit(mac.at("attaching", { ...elsewhere, heldAccount: null }, none));
-  expect(opened.container.textContent).not.toContain(mac.title);
-  await opened.shows("Opening Opensteer");
-  expect(saved(opened.drawn, mac.title)).toEqual([]);
-});
-
-it("shows nothing saved again once the Host said this Mac lost access, even if erasing it failed", async () => {
+it("shows nothing saved again once the Host said this Mac lost access", async () => {
   const mac = desktop();
   await mac.usedBefore();
   const opened = await mac.open(mac.at("starting"));
   await opened.shows(mac.title);
-  // The disk refuses every deletion from here on.
-  vi.spyOn(IDBObjectStore.prototype, "delete").mockImplementation(function (this: IDBObjectStore) {
-    this.transaction.abort();
-    return {} as IDBRequest<undefined>;
-  });
   mac.state.up = true;
   mac.state.refusal = { code: 4403, reason: "Access ended" };
   opened.emit(mac.at("connected"));
@@ -706,31 +715,6 @@ it("still explains a start that failed, at once, over whatever was saved", async
   );
   expect(opened.container.textContent).toContain("It didn’t answer.");
   expect(opened.container.textContent).not.toContain(mac.title);
-});
-
-it("can stop connecting from the saved workspace, as from the loading screen it stands in for", async () => {
-  const mac = desktop();
-  await mac.usedBefore();
-  const connecting = { availableActions: ["cancel" as const] };
-  const opened = await mac.open(mac.at("attaching", connecting));
-  await opened.shows(mac.title);
-  const menu = () => document.querySelector<HTMLElement>("button.sidebar__me")!;
-  const button = (label: string) =>
-    [...document.querySelectorAll<HTMLElement>("button")].find((each) =>
-      each.textContent?.startsWith(label),
-    );
-  menu().click();
-  await vi.waitFor(() => expect(button("Choose another computer")).toBeDefined());
-  button("Choose another computer")!.click();
-  await vi.waitFor(() => expect(opened.bridge.cancel).toHaveBeenCalledOnce());
-  opened.emit(mac.at("attaching", { availableActions: ["retry"], status: "idle" }));
-  expect(opened.container.textContent).not.toContain(mac.title);
-  // Once the Host is there, there is nothing left to stop.
-  const live = await mac.open(mac.at("starting"));
-  await mac.goLive(live);
-  menu().click();
-  await vi.waitFor(() => expect(button("Settings")).toBeDefined());
-  expect(button("Choose another computer")).toBeUndefined();
 });
 
 it("keeps the starting screen for a Mac with nothing saved", async () => {

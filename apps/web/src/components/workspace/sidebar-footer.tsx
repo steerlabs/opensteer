@@ -2,7 +2,7 @@ import opensteerMark from "../../assets/opensteer-mark.webp";
 import { useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router";
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
-import { useClientConnectionEverReady, useHostSelector } from "@opensteer/client/react";
+import { useHostSelector } from "@opensteer/client/react";
 import type { DeploymentAccessSnapshot, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { shellPerson, type ShellPerson } from "../../account/shell-person.js";
 import { useDesktopPlaces } from "../../desktop/places-context.js";
@@ -60,23 +60,6 @@ export function SidebarFooter({
   // is unaffected, and the row beside it says what to do.
   const signInEnded = person === null && account?.status === "error";
   const signIn = person === null ? footerSignIn({ account, desktopBridge, identityConfig }) : null;
-  // While the app shows what it saved and main is still connecting, stopping that is on offer
-  // here as it is on the loading screen this stands in for.
-  const everReady = useClientConnectionEverReady(hostClient.connection);
-  const opening = places?.snapshot.deployments.find(
-    ({ id, status }) => id === places.snapshot.selectedDeploymentId && status === "connecting",
-  );
-  const stopConnecting =
-    !everReady && opening?.availableActions.includes("cancel")
-      ? () => {
-          onCloseMobile();
-          void runAction(null, {
-            label: "stop connecting",
-            done: "stopped",
-            execute: () => places!.bridge.cancel(),
-          }).then(popUpOutcome(popUps));
-        }
-      : null;
   const open = (path: string) => {
     onCloseMobile();
     void navigate(path);
@@ -97,7 +80,6 @@ export function SidebarFooter({
             accountHref={portal ? accountPortalAccountUrl(portal) : null}
             onOpen={open}
             onCloseMobile={onCloseMobile}
-            onStopConnecting={stopConnecting}
             person={person}
           />
         ) : signIn ? (
@@ -160,15 +142,12 @@ function AccountMenu({
   accountHref,
   onCloseMobile,
   onOpen,
-  onStopConnecting,
   person,
 }: {
   /** The Account's page on the Opensteer website, opened in a new tab; null in the desktop app. */
   readonly accountHref: string | null;
   readonly onCloseMobile: () => void;
   readonly onOpen: (path: string) => void;
-  /** Gives up the Opensteer still being connected to, for the list of them; null otherwise. */
-  readonly onStopConnecting: (() => void) | null;
   readonly person: ShellPerson;
 }) {
   const requestSignOut = useSignOutRequest();
@@ -265,13 +244,6 @@ function AccountMenu({
             ) : null}
           </div>
           <div className="picker__section" role="none">
-            {onStopConnecting ? (
-              <AccountMenuItem
-                icon="laptop"
-                label="Choose another computer"
-                onSelect={() => choose(onStopConnecting)}
-              />
-            ) : null}
             {requestSignOut ? (
               <AccountMenuItem
                 icon="log-out"

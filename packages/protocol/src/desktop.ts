@@ -1180,9 +1180,8 @@ export const DeploymentAccessDeploymentSchema = DesktopDeploymentSummarySchema.e
   currentApiVersion: z.int().positive().optional(),
   attachmentKey: z.string().min(1).max(4096).nullable().optional(),
   /**
-   * The account the open Deployment is used under on this computer, by its stable id. What a window
-   * saves or queues is kept under it, and is shown and sent only while main names that same one.
-   * Null while main can't say whose it is; absent for a Deployment no account has.
+   * Whose saved copy of this computer's own Deployment a window may show before its Host answers:
+   * the account signed in here, by its stable id. Null shows nothing; absent for any other.
    */
   heldAccount: z.string().min(1).max(1_000).nullable().optional(),
   failure: z.lazy(() => DeploymentAccessFailureSchema).nullable(),

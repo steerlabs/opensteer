@@ -2229,8 +2229,6 @@ async function runDesktop(
     },
     devices: {
       joinedDeploymentIds: () => localRunner.joinedDeploymentIds(),
-      refusedDeploymentIds: () => localRunner.refusedDeploymentIds(),
-      signInDoubted: (deploymentId) => localRunner.signInDoubted(deploymentId),
       subscribe: (listener) => localRunner.subscribe(listener),
     },
     direct: {

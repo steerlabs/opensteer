@@ -965,6 +965,7 @@ export function Sidebar({
                 <button
                   aria-label="New task"
                   className="icon-btn icon-btn--small side-head__action"
+                  data-host-optional
                   onClick={newTask}
                   title="New task · ⌘N"
                   type="button"

@@ -40,25 +40,15 @@ export function initializeBrowserMessageOutbox(
 ): void {
   void forgetTaskStartJournals().catch(() => {});
   const storage = createMessageOutboxStorage(records);
-  // Kept under no account: before the app named accounts, or before this Host had one.
-  const unnamed = new Set<string>();
   initializeMessageOutbox(client, {
     storage,
     legacy: {
-      load: async (scope) => {
-        const prior = unnamedScope(scope);
-        const kept = prior ? await storage.load(prior) : [];
-        for (const { localId } of kept) unnamed.add(localId);
-        return [...browserLegacyMessages(scope).map(({ command }) => ({ command })), ...kept];
-      },
+      load: async (scope) => browserLegacyMessages(scope).map(({ command }) => ({ command })),
       has: (scope, id) =>
-        unnamed.has(id) ||
         browserLegacyMessages(scope).some(({ command }) => command.idempotencyKey === id),
       remove: async (scope, id) => {
         for (const { key, command } of browserLegacyMessages(scope))
           if (command.idempotencyKey === id) globalThis.localStorage.removeItem(key);
-        const prior = unnamedScope(scope);
-        if (prior && unnamed.has(id)) await storage.remove(prior, id);
       },
     },
     drafts: {
@@ -75,11 +65,6 @@ export function initializeBrowserMessageOutbox(
         ),
     },
   });
-}
-
-/** The same scope under no account, or null for one that has none. */
-function unnamedScope({ accountLoginId, ...scope }: ClientScope): ClientScope | null {
-  return accountLoginId === undefined ? null : scope;
 }
 
 function browserLegacyMessages(scope: ClientScope) {

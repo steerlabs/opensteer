@@ -132,10 +132,6 @@ export type DeploymentProbeOutcome =
 interface DevicesPort {
   /** Opensteers this computer has joined as a device and not left. */
   joinedDeploymentIds(): Promise<ReadonlySet<string>>;
-  /** Opensteers this computer's sign-in doesn't stand for: removed, or to sign in to again. */
-  refusedDeploymentIds?(): Promise<ReadonlySet<string>>;
-  /** Whether its sign-in is in question right now, known before any read could say so. */
-  signInDoubted?(deploymentId: string): boolean;
   subscribe(listener: () => void): () => void;
 }
 
@@ -253,8 +249,6 @@ export class DeploymentAccessService {
   #catalogFailure: string | null = null;
   #directoryCheck: Promise<void> | null = null;
   #joined: ReadonlySet<string> = new Set();
-  /** Where this computer's sign-in doesn't stand; null while that isn't known. */
-  #refusedSignIns: ReadonlySet<string> | null = null;
   /** Why this computer's memberships are unknown; null once any read has succeeded. */
   #joinedFailure: string | null = null;
   #joinedKnown = false;
@@ -297,8 +291,6 @@ export class DeploymentAccessService {
   #stagedPersonal: DesktopPersonalDeploymentStatus | null = null;
   #publishingSuspended = false;
   #publishPending = false;
-  /** Who last signed in here since the app opened, until they sign out. */
-  #person: AccountIdentity | null = null;
   #personalLink: DesktopPersonalAccountLinkStatus = unavailablePersonalAccountLink();
   readonly #probes = new Map<
     string,
@@ -398,7 +390,6 @@ export class DeploymentAccessService {
         const previous = this.#account;
         this.#account = accountState(state);
         if (this.#account.status === "signed-in") this.#signOutIncomplete = false;
-        this.#followPerson();
         // A list read for the account before says nothing about this one.
         if (this.#account.status !== "signed-in" || !sameSignedInAccount(previous, this.#account))
           this.#forgetAccountList();
@@ -479,7 +470,7 @@ export class DeploymentAccessService {
         this.#personalLink = status;
         this.#publish();
       }),
-      ports.devices.subscribe(() => this.#devicesChanged()),
+      ports.devices.subscribe(() => void this.#reloadJoined()),
       ...(ports.moves ? [ports.moves.subscribe(() => this.#publish())] : []),
     );
   }
@@ -514,7 +505,6 @@ export class DeploymentAccessService {
       this.#loadSignOutIntent(),
     ]);
     this.#account = accountState(account);
-    this.#followPerson();
     // A Sign out that didn't finish before this launch is finished first, before any pass of
     // the reconciler could start what it stopped: its suspension is held until it is settled.
     if (this.#signOutInterrupted()) this.#interruptedSignOut = await this.#suspendAccountWork();
@@ -984,7 +974,6 @@ export class DeploymentAccessService {
    */
   async #finishAccountSignOut(parked: string | null): Promise<DesktopAccountAuthState> {
     let state: DesktopAccountAuthState;
-    this.#person = null;
     try {
       state = await this.#ports.account.signOut();
       this.#signOutIncomplete = this.#ports.account.credentialRetained?.() === true;
@@ -993,10 +982,7 @@ export class DeploymentAccessService {
       // account was dropped: still signed out, and the sign-out stays pending for a retry or
       // the next launch. Only one the account came back from is undone.
       this.#signOutIncomplete = this.#account.status !== "signed-in";
-      if (!this.#signOutIncomplete) {
-        this.#followPerson();
-        await this.#settleSignOut(parked);
-      }
+      if (!this.#signOutIncomplete) await this.#settleSignOut(parked);
       throw error;
     }
     // Until the saved credential is gone, a relaunch would restore the account and read as it
@@ -1823,59 +1809,20 @@ export class DeploymentAccessService {
   };
 
   /**
-   * The account the open Opensteer is used under here, by its stable id. A window keeps what it
-   * saves and queues under it, so another account never meets it and the same one finds it again.
-   * Null, which shows and sends nothing kept, while main can't say: nobody has signed in, a Sign
-   * out isn't finished, this Mac's Opensteer is another account's or its marks can't be read, it
-   * is moving, or this computer was removed from it or may have been. Undefined for an Opensteer that no
-   * account has: its own session is all there is to tell people apart.
+   * Whose saved copy of this Mac's own Opensteer a window may show before its Host answers: the
+   * account signed in here, by its stable id. Null while main can't say it is theirs, when nothing
+   * is shown. Undefined for any other Opensteer, and in a build without accounts.
    */
   #heldAccount(deployment: DeploymentAccessCatalogDeployment): string | null | undefined {
-    const { accountOwner: owner, id, onThisComputer } = deployment;
-    if (!this.#ports.account.available || !(onThisComputer || owner)) return undefined;
-    const who = this.#person;
-    if (
-      !who ||
-      id !== this.#selectedDeployment()?.id ||
-      this.#signingOut() ||
-      this.#ports.moves?.move()
-    )
-      return null;
-    if (onThisComputer) {
-      const account = { ...who, email: null };
-      const { here } = mainComputerStanding({ ...this.#mainComputerFacts(), account });
-      return here === "main" || here === "unlinked" || here === "unknown" ? who.subject : null;
-    }
-    const stands =
-      this.#refusedSignIns?.has(id) === false && !this.#ports.devices.signInDoubted?.(id);
-    return stands && owner && sameIdentity(owner, who) ? who.subject : null;
-  }
-
-  /** A sign-in that ended on its own is no sign-out: the window it left open is still theirs. */
-  #followPerson(): void {
-    this.#person = accountIdentity(this.#account) ?? this.#person;
-  }
-
-  /** A Sign out is under way here, or one began and never finished. */
-  #signingOut(): boolean {
-    return (
-      this.#operation?.kind === "sign-out-of-app" ||
-      this.#signOutIncomplete ||
-      this.#signOutInterrupted()
-    );
-  }
-
-  /**
-   * A sign-in in question is withdrawn from every window at once. Only a read that began after the
-   * question was settled gives it back, so nothing known before it counts any more.
-   */
-  #devicesChanged(): void {
-    const open = this.#selectedDeployment();
-    if (open && this.#refusedSignIns && this.#ports.devices.signInDoubted?.(open.id)) {
-      this.#refusedSignIns = null;
-      this.#publish();
-    }
-    void this.#reloadJoined();
+    if (!deployment.onThisComputer || !this.#ports.account.available) return undefined;
+    const who = accountIdentity(this.#account);
+    const { here } = mainComputerStanding(this.#mainComputerFacts());
+    const theirs =
+      (here === "main" || here === "unlinked") &&
+      this.#operation?.kind !== "sign-out-of-app" &&
+      !this.#signOutInterrupted() &&
+      !this.#ports.moves?.move();
+    return who && theirs ? JSON.stringify([originOf(who.issuer), who.subject]) : null;
   }
 
   /**
@@ -1887,28 +1834,20 @@ export class DeploymentAccessService {
   async #reloadJoined(): Promise<void> {
     const read = ++this.#joinedRead;
     let joined: ReadonlySet<string> | null = null;
-    let refused: ReadonlySet<string> | null = null;
     let failure: string | null = null;
     try {
-      [joined, refused] = await Promise.all([
-        this.#ports.devices.joinedDeploymentIds(),
-        this.#ports.devices.refusedDeploymentIds?.() ?? new Set<string>(),
-      ]);
+      joined = await this.#ports.devices.joinedDeploymentIds();
     } catch (error) {
       failure = classifyPortFailure("devices", error).detail;
     }
     if (this.#disposed || read !== this.#joinedRead) return;
-    const before = this.#refusedSignIns;
-    this.#refusedSignIns = refused;
-    const sameSignIns =
-      refused === before || Boolean(refused && before && sameIds(refused, before));
     if (joined) {
-      if (this.#joinedKnown && sameIds(joined, this.#joined) && sameSignIns) return;
+      if (this.#joinedKnown && sameIds(joined, this.#joined)) return;
       this.#joined = joined;
       this.#joinedKnown = true;
       this.#joinedFailure = null;
     } else if (this.#joinedKnown || failure === this.#joinedFailure) {
-      if (sameSignIns) return;
+      return;
     } else {
       this.#joinedFailure = failure;
     }

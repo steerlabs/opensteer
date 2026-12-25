@@ -2978,11 +2978,6 @@ function fakePorts(
   } = {},
 ) {
   let joined: ReadonlySet<string> = new Set(options.joined ?? []);
-  /** Removed from this Mac, or waiting for a sign-in here, as its membership file says. */
-  let refused: ReadonlySet<string> = new Set();
-  /** Fenced or being confirmed now, which the file learns only later. */
-  const doubted = new Set<string>();
-  const refusedDeploymentIds = vi.fn(async () => refused);
   const devicesListeners = new Set<() => void>();
   const clock = { now: Date.parse("2026-10-20T20:00:00.000Z") };
   const network = { online: true };
@@ -3060,8 +3055,6 @@ function fakePorts(
     },
     devices: {
       joinedDeploymentIds: async () => joined,
-      refusedDeploymentIds,
-      signInDoubted: (id) => doubted.has(id),
       subscribe: (listener) => {
         devicesListeners.add(listener);
         return () => devicesListeners.delete(listener);
@@ -3136,12 +3129,6 @@ function fakePorts(
       joined = new Set(ids);
       for (const listener of devicesListeners) listener();
     },
-    doubted,
-    emitDevices(ids: readonly string[] = []) {
-      refused = new Set(ids);
-      for (const listener of devicesListeners) listener();
-    },
-    refusedDeploymentIds,
     emitHostSession(observation: HostSessionObservation) {
       for (const listener of hostSessionListeners) listener(observation);
     },
@@ -3427,131 +3414,86 @@ describe("the main computer", () => {
     };
   }
 
-  describe("the account a window keeps its work under", () => {
+  describe("whose saved copy a window may show before this Mac's Host answers", () => {
     const here = readyPersonalStatus.deploymentId;
-    const row = (overrides: Parameters<typeof deployment>[0] = {}) =>
-      deployment({
-        id: here,
-        lastUsedAt: "2026-08-20T10:00:00.000Z",
-        onThisComputer: true,
-        source: "this-device",
-        ...overrides,
-      });
-    const starting = { ...readyPersonalStatus, state: "starting", step: "starting-host" } as const;
-    /** A launch of a set-up main computer whose Host has not answered yet. */
+    const row = deployment({
+      id: here,
+      lastUsedAt: "2026-08-20T10:00:00.000Z",
+      onThisComputer: true,
+      source: "this-device",
+    });
+    /** A launch of a set-up main computer whose Host isn't up: only its marks say whose it is. */
     const launch = (input: Parameters<typeof mainComputer>[0] = {}) => {
       const mac = mainComputer({
         marks: marksFor(here, { owner: { email: null, ...ada } }),
-        personal: starting,
+        personal: { ...readyPersonalStatus, state: "starting", step: "starting-host" },
         ...input,
       });
-      // Its Host isn't up, so nothing but its marks says whose it is.
       mac.fixture.personalAccountStatus.mockResolvedValue(personalLinkStatus);
-      mac.fixture.replaceCatalog({ deployments: [row()], selectedDeploymentId: here });
+      mac.fixture.replaceCatalog({ deployments: [row], selectedDeploymentId: here });
       return mac;
     };
-    /** A sign-in that ended on its own, or a Sign out that couldn't be confirmed online. */
-    const ended = {
-      account: { available: true, detail: "Sign in again.", identity: null, status: "error" },
-      schemaVersion: 2,
-    } as const;
-    /** What main names for a row; null for one it keeps out of sight. */
-    const heldOf = (service: DeploymentAccessService, id = here) => {
-      const shown = service.snapshot().deployments.find((each) => each.id === id);
-      return shown ? shown.heldAccount : null;
+    const copyOf = (who: typeof ada) => JSON.stringify([new URL(who.issuer).origin, who.subject]);
+    /** Everything main names from here on, a row it keeps out of sight counting as nobody's. */
+    const named = (service: DeploymentAccessService, id: string = here) => {
+      const seen = new Set<string | null | undefined>();
+      const read = () => {
+        const shown = service.snapshot().deployments.find((each) => each.id === id);
+        return shown ? shown.heldAccount : null;
+      };
+      service.subscribe(() => seen.add(read()));
+      return { read, seen };
     };
 
-    it("is there from the first snapshot of a launch, before the Host answers and with no network", async () => {
+    it("is the account's signed in here from the first snapshot, with no network", async () => {
       const mac = launch();
       mac.fixture.network.online = false;
-      const seen: (string | null | undefined)[] = [];
-      mac.service.subscribe(() => seen.push(heldOf(mac.service)));
+      const { seen } = named(mac.service);
       await mac.start();
-      expect(mac.fixture.establish).not.toHaveBeenCalled();
-      expect(new Set(seen)).toEqual(new Set([ada.subject]));
+      expect(seen).toEqual(new Set([copyOf(ada)]));
       mac.service.dispose();
     });
 
-    it("is gone from the first word of a Sign out, and the same person is the same again", async () => {
+    it("is nobody's from the first word of a Sign out, and theirs again when they are back", async () => {
       const mac = launch();
       await mac.start();
-      const during: (string | null | undefined)[] = [];
-      const stop = mac.service.subscribe(() => during.push(heldOf(mac.service)));
+      const { read, seen } = named(mac.service);
       await mac.service.signOut();
-      // Signed out offline, main can only say so with an error, as when a sign-in ends by itself.
-      mac.fixture.emitAccount(ended);
-      stop();
-      expect(new Set(during)).toEqual(new Set([null]));
+      expect(seen).toEqual(new Set([null]));
       mac.fixture.emitAccount(signedInAccount(ada));
       await settle();
-      expect(heldOf(mac.service)).toBe(ada.subject);
+      expect(read()).toBe(copyOf(ada));
       mac.service.dispose();
     });
 
-    it("stays through a sign-in that ended on its own, whose window stays open, until another account", async () => {
-      for (const mac of [launch(), await remote()]) {
-        if ("start" in mac) await mac.start();
-        const id = "id" in mac ? mac.id : here;
-        const held: (string | null | undefined)[] = [];
-        mac.service.subscribe(() => held.push(heldOf(mac.service, id)));
-        // Main says signed out for a moment first, then why.
-        mac.fixture.emitAccount({
-          account: { available: true, detail: null, identity: null, status: "signed-out" },
-          schemaVersion: 2,
-        });
-        mac.fixture.emitAccount(ended);
-        await settle();
-        mac.fixture.emitAccount(signedInAccount(ada));
-        await settle();
-        expect(new Set(held)).toEqual(new Set([ada.subject]));
-        mac.fixture.emitAccount(ended);
-        mac.fixture.emitAccount(signedInAccount(bea));
-        await settle();
-        expect(heldOf(mac.service, id)).toBeNull();
-        mac.service.dispose();
-      }
+    it("is nobody's once a new sign-in is cancelled, which signs out", async () => {
+      const mac = launch();
+      await mac.start();
+      const { read } = named(mac.service);
+      const { account, schemaVersion } = signedInAccount(ada);
+      mac.fixture.emitAccount({ account: { ...account, status: "authorizing" }, schemaVersion });
+      await mac.service.cancel();
+      expect(mac.fixture.signOut).toHaveBeenCalledTimes(1);
+      mac.fixture.emitAccount(await mac.fixture.signOut());
+      await settle();
+      expect(read()).toBeNull();
+      mac.service.dispose();
     });
 
-    it("is whoever is signed in for this Mac's own Opensteer, before and after it is linked to them", async () => {
-      // Unlinked from Ada's account, its Host runs on, in the very same session, for Bea.
-      const mac = mainComputer({ deployments: [row()], signedIn: bea });
-      mac.fixture.replaceCatalog({ deployments: [row()], selectedDeploymentId: here });
-      const seen: (string | null | undefined)[] = [];
-      mac.service.subscribe(() =>
-        seen.push(`${mac.service.snapshot().mainComputer?.here}: ${heldOf(mac.service)}`),
-      );
+    it("is whoever's is signed in for an Opensteer unlinked from the account before", async () => {
+      const mac = mainComputer({ deployments: [row], signedIn: bea });
+      mac.fixture.replaceCatalog({ deployments: [row], selectedDeploymentId: here });
+      const { seen } = named(mac.service);
       await mac.start();
       await mac.service.mainComputerSettled();
-      expect(new Set(seen)).toEqual(new Set([`unlinked: ${bea.subject}`, `main: ${bea.subject}`]));
-      mac.service.dispose();
-    });
-
-    it("is absent for an Opensteer no account has, and in a build without accounts", async () => {
-      const byAddress = await remote({ accountOwner: null, source: "manual" });
-      expect(byAddress.service.snapshot().deployments[0]).toHaveProperty("name");
-      expect(byAddress.held()).toBeUndefined();
-      byAddress.service.dispose();
-      const development = fakePorts({
-        accountFree: true,
-        deployments: [row()],
-        selectedDeploymentId: here,
-      });
-      const service = new DeploymentAccessService(development.ports, development.options);
-      await service.initialize();
-      expect(heldOf(service)).toBeUndefined();
-      service.dispose();
-    });
-
-    it("is not there for another account, whose Opensteer this one isn't", async () => {
-      const mac = launch({ signedIn: bea });
-      await mac.start();
-      expect(mac.service.snapshot().selectedDeploymentId).toBeNull();
-      expect(heldOf(mac.service)).toBeNull();
+      expect(seen).toEqual(new Set([copyOf(bea)]));
       mac.service.dispose();
     });
 
     it.each([
       ["nobody is signed in", { signedIn: null }],
+      ["another account is", { signedIn: bea }],
+      ["nothing here says whose it is", { marks: null }],
       ["what this Mac keeps about it can't be read", { marks: "unreadable" as const }],
       [
         "a Sign out here was cut short",
@@ -3583,131 +3525,30 @@ describe("the main computer", () => {
           },
         },
       ],
-    ])("is not there when %s", async (_, input) => {
+    ])("is nobody's while %s", async (_, input) => {
       const mac = launch(input as Parameters<typeof mainComputer>[0]);
-      const seen: (string | null | undefined)[] = [];
-      mac.service.subscribe(() => seen.push(heldOf(mac.service)));
+      const { read, seen } = named(mac.service);
       await mac.service.initialize();
-      expect(heldOf(mac.service)).toBeNull();
-      expect(seen.every((login) => login === null)).toBe(true);
+      expect(read()).toBeNull();
+      expect(seen).toEqual(new Set([null]));
       mac.service.dispose();
     });
 
-    /** An Opensteer on another computer, open here. */
-    const remote = async (overrides: Parameters<typeof deployment>[0] = {}) => {
-      const other = deployment({
-        accountOwner: ada,
-        lastUsedAt: "2026-08-20T10:00:00.000Z",
-        source: "account",
-        connect: { livenessExpiresAt: "2026-10-20T21:00:00.000Z" },
-        ...overrides,
-      });
-      const fixture = fakePorts({
-        deployments: [other],
-        joined: [other.id],
-        selectedDeploymentId: other.id,
-      });
-      fixture.currentState.mockResolvedValue(signedInAccount(ada));
-      const service = new DeploymentAccessService(fixture.ports, fixture.options);
-      await service.initialize();
-      await settle();
-      return { fixture, held: () => heldOf(service, other.id), id: other.id, service };
-    };
-
-    it("ends when this computer is removed, or must sign in to it again", async () => {
-      const mac = await remote();
-      expect(mac.held()).toBe(ada.subject);
-      mac.fixture.emitDevices([mac.id]);
-      await settle();
-      expect(mac.held()).toBeNull();
-      mac.service.dispose();
-    });
-
-    it("is withdrawn the moment a membership is in doubt, and comes back only with a read after it", async () => {
-      const mac = await remote();
-      const named = mac.held();
-      const seen: (string | null | undefined)[] = [];
-      mac.service.subscribe(() => seen.push(mac.held()));
-      // The file still says all is well, and its next read is slow.
-      const slow = Promise.withResolvers<ReadonlySet<string>>();
-      mac.fixture.refusedDeploymentIds.mockReturnValueOnce(slow.promise);
-      mac.fixture.doubted.add(mac.id);
-      mac.fixture.emitDevices();
-      expect(mac.held()).toBeNull();
-      // Every window hears it in that same turn.
-      expect(seen).toEqual([null]);
-
-      // The doubt ends, but nothing has been read since it did.
-      const after = Promise.withResolvers<ReadonlySet<string>>();
-      mac.fixture.refusedDeploymentIds.mockReturnValueOnce(after.promise);
-      mac.fixture.doubted.delete(mac.id);
-      mac.fixture.emitDevices();
-      slow.resolve(new Set());
-      await settle();
-      expect(mac.held()).toBeNull();
-      after.resolve(new Set());
-      await settle();
-      expect(mac.held()).toBe(named);
-
-      // Nor does a read that succeeds while the doubt lasts.
-      mac.fixture.doubted.add(mac.id);
-      mac.fixture.emitDevices();
-      await settle();
-      expect(mac.held()).toBeNull();
-      mac.fixture.doubted.delete(mac.id);
-      mac.fixture.emitDevices();
-      await settle();
-      expect(mac.held()).toBe(named);
-
-      // A read that fails says nothing for it.
-      mac.fixture.refusedDeploymentIds.mockRejectedValueOnce(new Error("Unreadable."));
-      mac.fixture.emitDevices();
-      await settle();
-      expect(mac.held()).toBeNull();
-      mac.service.dispose();
-    });
-
-    it("is there while this Mac is still being set up as a device, so setup keeps its window", async () => {
-      const mac = await remote();
-      const named = mac.held();
-      mac.fixture.emitJoined([]);
-      await settle();
-      expect(mac.held()).toBe(named);
-      mac.service.dispose();
-    });
-
-    it("stays through confirming it's you, which is the same sign-in", async () => {
-      for (const mac of [launch(), await remote()]) {
-        if ("start" in mac) await mac.start();
-        const held = () => ("held" in mac ? mac.held() : heldOf(mac.service));
-        const named = held();
-        expect(named).toBe(ada.subject);
-        const { account, schemaVersion } = signedInAccount(ada);
-        mac.fixture.emitAccount({
-          account: { ...account, detail: "Finish in your browser.", status: "authorizing" },
-          schemaVersion,
-        });
+    it("isn't said of an Opensteer on another computer, nor in a build without accounts", async () => {
+      const other = deployment({ accountOwner: ada, source: "account" });
+      for (const [id, options] of [
+        [other.id, { deployments: [other], joined: [other.id], selectedDeploymentId: other.id }],
+        [here, { accountFree: true, deployments: [row], selectedDeploymentId: here }],
+      ] as const) {
+        const fixture = fakePorts(options);
+        fixture.currentState.mockResolvedValue(signedInAccount(ada));
+        const service = new DeploymentAccessService(fixture.ports, fixture.options);
+        const { read } = named(service, id);
+        await service.initialize();
         await settle();
-        expect(held()).toBe(named);
-        mac.fixture.emitAccount(signedInAccount(ada));
-        await settle();
-        expect(held()).toBe(named);
-        mac.service.dispose();
+        expect(read()).toBeUndefined();
+        service.dispose();
       }
-    });
-
-    it("is not there for an Opensteer another account listed, or one not open", async () => {
-      const listed = await remote({ accountOwner: bea });
-      expect(listed.held()).toBeNull();
-      listed.service.dispose();
-      const open = await remote();
-      open.fixture.emitCatalog({
-        deployments: [deployment({ accountOwner: ada, id: open.id, source: "account" })],
-        selectedDeploymentId: null,
-      });
-      await settle();
-      expect(open.held()).toBeNull();
-      open.service.dispose();
     });
   });
 

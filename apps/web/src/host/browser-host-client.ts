@@ -25,19 +25,6 @@ import {
   keepCheckpointSession,
 } from "./personal-checkpoint-storage.js";
 
-/**
- * The Opensteer account the desktop app uses this Host under, which its own session doesn't tell: on
- * the Mac it runs on, that session outlives whoever is signed in. All a client saves or queues is
- * kept under the account, and is shown, saved and sent only while the app still names that one, so
- * another account never meets it and the same one finds it again.
- */
-export interface ClientAccount {
-  /** Its stable id, or null while the app can't say whose it is: nothing kept is shown or sent. */
-  readonly id: string | null;
-  /** Whether the app still says so, at this moment. */
-  readonly stands: () => boolean;
-}
-
 export interface BrowserHostClientOptions {
   readonly desktopMedia?: boolean;
   readonly authorityKey?: string;
@@ -50,10 +37,10 @@ export interface BrowserHostClientOptions {
   /** The Desktop renderer attaches to a selected Deployment rather than to the
    * origin that served this bundle. */
   readonly baseUrl?: string;
-  /** Absent in a browser, and for a Host no account has: its session tells people apart. */
-  readonly account?: ClientAccount;
-  /** Settles once the Host may be asked anything; the socket opens after it. */
-  readonly prepareSocket?: HttpHostClientOptions["prepareSocket"];
+  /** Whose saved copy this client keeps, where the Host's session can't tell; null keeps none. */
+  readonly savedCopy?: string | null;
+  /** Settles once a Host still starting is there to be asked; until then its copy is shown. */
+  readonly arrival?: Promise<unknown>;
   readonly fetch?: typeof globalThis.fetch;
   readonly pacedUploads?: HttpHostClientOptions["pacedUploads"];
   readonly realtimeLiveness?: HttpHostClientOptions["realtimeLiveness"];
@@ -77,12 +64,16 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     if (key.startsWith("opensteer.personal-stream.v")) window.sessionStorage.removeItem(key);
   void dropOtherCheckpointFormats(personalCacheFormat, origin);
   // Saved private state is kept and read only under the session the Host last confirmed here.
-  const { account } = options;
-  // Each account has a copy of its own, of this very Host: another may come up at its address.
-  const place = account?.id ? [origin, account.id, options.authorityKey].join("#") : origin;
-  const session = checkpointSessionMarker(place, Date.now, account?.stands);
+  const { arrival, savedCopy } = options;
+  let here = !arrival;
+  void arrival?.then(() => {
+    here = true;
+  });
+  // An origin holds no "#", so no copy is another origin's.
+  const place = savedCopy ? `${origin}#${savedCopy}` : origin;
+  const session = checkpointSessionMarker(place);
   const savedState =
-    typeof indexedDB === "undefined" || account?.id === null
+    typeof indexedDB === "undefined" || savedCopy === null
       ? undefined
       : indexedDbCheckpointStorage(
           checkpointDatabaseName(personalCacheFormat, place),
@@ -95,7 +86,8 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     ...(options.desktopMedia ? { desktopMedia: true } : {}),
     ...(options.presentation ? { presentation: options.presentation } : {}),
     clientScope: () => {
-      if (account && !account.stands()) return null;
+      // The session saved may not be the one the Host answers with, so nothing is queued under it.
+      if (!here) return null;
       const snapshot = client.getSnapshot();
       return snapshot.deploymentId && snapshot.user && snapshot.sessionId
         ? {
@@ -103,7 +95,6 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
             deploymentId: snapshot.deploymentId,
             viewerId: snapshot.user.id,
             loginId: clientLoginId(snapshot.sessionId),
-            ...(account?.id ? { accountLoginId: account.id } : {}),
           }
         : null;
     },
@@ -114,8 +105,8 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     ...(options.currentApiVersion ? { currentApiVersion: options.currentApiVersion } : {}),
     baseUrl,
     ...(streamCache ? { streamCache, savedStart: "immediate" as const } : {}),
-    ...(options.prepareSocket ? { prepareSocket: options.prepareSocket } : {}),
-    ...(options.fetch ? { fetch: whileStanding(account, options.fetch) } : {}),
+    ...(arrival ? { prepareSocket: () => arrival } : {}),
+    ...(options.fetch ? { fetch: onceHere(arrival, () => here, options.fetch) } : {}),
     ...(options.pacedUploads ? { pacedUploads: true } : {}),
     ...(options.realtimeLiveness ? { realtimeLiveness: options.realtimeLiveness } : {}),
     lifecycle: options.lifecycle ?? browserClientLifecycle(),
@@ -126,9 +117,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
         .catch(() => undefined),
     viewerPlatform: /Mac|iPhone|iPad|iPod/u.test(navigator.platform) ? "mac" : "pc",
     origin: { app: desktopBridge() ? "desktop" : "web", device: browserDevice() },
-    ...(options.webSocketFactory
-      ? { webSocketFactory: whileStanding(account, options.webSocketFactory) }
-      : {}),
+    ...(options.webSocketFactory ? { webSocketFactory: options.webSocketFactory } : {}),
   });
   if (options.openMediaPort) {
     registerDesktopMediaPortOpener(client, options.openMediaPort);
@@ -139,20 +128,28 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     baseDispose();
   };
   initializeBrowserMessageOutbox(client);
-  if (account?.id !== null) keepCheckpointSession(client, session, savedState);
+  if (savedCopy !== null) keepCheckpointSession(client, session, savedState);
   window.addEventListener("pagehide", () => client.flushSavedState());
   void client.load().catch(() => undefined);
   return client;
 }
 
-/** As when a connection drops, nothing leaves for an account the app no longer names. */
-function whileStanding<Args extends unknown[], Result>(
-  account: ClientAccount | undefined,
-  send: (...args: Args) => Result,
-): (...args: Args) => Result {
-  return (...args) => {
-    if (account && !account.stands()) throw new HostTransportError("unreachable");
-    return send(...args);
+/**
+ * Until its Host is here, what a view reads waits for it, so nothing opened meanwhile stays stale;
+ * what acts is not sent at all, as when a connection drops, so nothing pressed happens later.
+ */
+function onceHere(
+  arrival: Promise<unknown> | undefined,
+  here: () => boolean,
+  fetch: typeof globalThis.fetch,
+): typeof globalThis.fetch {
+  if (!arrival) return fetch;
+  return async (input, init) => {
+    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+    if (!here() && method !== "GET") throw new HostTransportError("unreachable");
+    await arrival;
+    init?.signal?.throwIfAborted();
+    return fetch(input, init);
   };
 }
 

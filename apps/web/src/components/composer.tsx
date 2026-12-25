@@ -30,10 +30,12 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  use,
   useState,
   type DragEvent,
   type ReactNode,
 } from "react";
+import { HostToComeContext } from "../desktop/host-to-come.js";
 import { type ArtifactContentPart, type PlaceContentPart } from "@opensteer/core";
 import type { HarnessCommand } from "@opensteer/protocol";
 import type { PendingSubmission } from "../host/message-outbox.js";
@@ -265,7 +267,7 @@ export function Composer({
   recipient = null,
   restore = null,
   running = false,
-  sendBlocked = null,
+  sendBlocked: blocked = null,
   sendLabel = "Send message",
   stopLabel = "Stop the run",
   stopping: runStopping = false,
@@ -455,6 +457,9 @@ export function Composer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const appliedRestore = useRef<ComposerRestore | null>(null);
   const blockedById = useId();
+  // Sending comes on by itself once the Host answers; the words stay where they are.
+  const hostToCome = use(HostToComeContext);
+  const sendBlocked = blocked ?? hostToCome;
   // While the main computer is asleep Stop can't reach it: it says so instead of failing.
   const away = useMainComputerAway(connection ?? null);
   const staged = useStagedAttachments(attachments);
