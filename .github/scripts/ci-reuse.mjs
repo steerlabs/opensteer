@@ -6,9 +6,9 @@
 import { browserShards } from "./ci-sharding.mjs";
 
 /**
- * Lanes a pull request selects exactly as a main push of the same diff does. Main still runs
- * lint (time-based quarantine expiry, published Stable API floor), its builds, and the native,
- * Windows and Android work it selects more widely than a pull request.
+ * Lanes a pull request selects as a main push of the same diff does. Main still runs lint
+ * (time-based quarantine expiry, published Stable API floor), the Mac and Android work it
+ * selects more widely than a pull request, and once more its builds and the Windows lane.
  */
 export const reusableLanes = ["build-types", "tests", "integration", "browser-journeys"];
 const exactSha = /^[0-9a-f]{40}$/u;

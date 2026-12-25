@@ -171,8 +171,8 @@ jobs:
           path: |
             ${{ runner.temp }}/evidence
           if-no-files-found: error
-  # No later job consumes these builds, so PRs skip them: main builds what each push
-  # changed and the scheduled run builds everything.
+  # No later job consumes these builds. They prove what typecheck cannot: that each app
+  # bundles, and that the Account app installs as its image does.
   build:
     needs: changes
     if: ${{ always() && !cancelled() && needs.changes.outputs.build != 'false' }}
