@@ -81,6 +81,7 @@ export class AutomationFixture {
     readonly wrapProcessLaunch: HarnessProcessLaunchWrapper;
   }): Promise<void> {
     const { calls, secret, url } = input.host;
+    const { TMPPREFIX } = input.environment;
     const executor = new AutomationScriptExecutor({
       baseEnvironment: input.environment,
       cli: installOpensteerCli(join(input.privateDirectory, "opensteer-cli")),
@@ -109,7 +110,12 @@ export class AutomationFixture {
           taskId: this.#task.id,
         },
         firingId,
-        planLaunch: async () => input.wrapProcessLaunch,
+        planLaunch: async () => (launch) =>
+          input.wrapProcessLaunch({
+            ...launch,
+            // Where the sandbox lets zsh write a here-document; a script's environment leaves it out.
+            environment: { ...(TMPPREFIX && { TMPPREFIX }), ...launch.environment },
+          }),
         script: AutomationScriptSchema.parse(revision.script),
         signal: input.signal,
         workspace: { instructions: undefined, path: input.workingDirectory },

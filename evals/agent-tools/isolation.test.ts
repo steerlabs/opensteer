@@ -8,6 +8,8 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createId } from "@opensteer/core";
+import { AutomationFixture } from "./automations.js";
 import { isolate, lendSignIn } from "./isolation.js";
 
 const exec = promisify(execFile);
@@ -188,6 +190,33 @@ describe.runIf(process.platform === "darwin")("the sandbox around an engine", ()
     ],
   ])("%s", async (_, command, outcome) => {
     expect(await run(command())).toBe(outcome);
+  });
+  it("holds a reminder the agent left, which can still write a here-document", async () => {
+    const automations = new AutomationFixture([], {
+      id: createId("thread"),
+      title: "Reminders",
+      owner: createId("user"),
+    });
+    const remind = (text: string) =>
+      automations.call("opensteer_automation_create", {
+        name: text,
+        source: { kind: "schedule", at: "2036-11-13T18:00:00Z" },
+        script: { interpreter: ["zsh"], text },
+      });
+    remind("cat <<END > reminder\nmine\nEND");
+    remind(`ls ${JSON.stringify(homedir())}`);
+    const calls: { args: Record<string, unknown> }[] = [];
+    await automations.fireReminders({
+      checkout: join(import.meta.dirname, "../.."),
+      environment: sample.environment,
+      host: { calls: calls as never, secret: "secret", url: new URL("http://127.0.0.1:1") },
+      privateDirectory: join(sample.privateRoot, "automations"),
+      signal: signal(),
+      workingDirectory: sample.workspace,
+      wrapProcessLaunch: sample.wrapProcessLaunch,
+    });
+    expect(calls.map(({ args }) => args.status)).toEqual(["succeeded", "failed"]);
+    expect(await readFile(join(sample.workspace, "reminder"), "utf8")).toBe("mine\n");
   });
   it("finds Node and no neighbour of it, whatever the person installed", async () => {
     expect(await run("node -p 6*7")).toBe("42");

@@ -22,7 +22,7 @@ Take a change only when the score rises by more than the spread, no guard drops,
 
 Runs use an existing local subscription login, never an API key, and count towards its limits. A run
 first says how many turns it takes, and starts none of them if that is more than `--max-turns`: 150
-unless you set it, which fits the 120 of a tuning run but not the roughly 1,250 of all cases. A run that
+unless you set it, which fits the 120 of a tuning run but not the more than 1,100 of all cases. A run that
 reaches the subscription's limit stops, and its unfinished cases have no score. The output folder keeps
 each sample's transcript and the files it left: read them, not only the verdicts.
 
