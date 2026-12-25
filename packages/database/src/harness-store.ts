@@ -3,6 +3,7 @@ import {
   type AdministrationCommandIdentity,
 } from "./administration-command.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
+import { runAccount } from "./run-attempts.js";
 import { executionDate } from "./personal-transaction.js";
 import { finishAiSetup, requirePersonalOwner } from "./personal-settings-store.js";
 import {
@@ -516,15 +517,7 @@ export async function updateHarnessInstance(
       // letting them race: either the binding commits first and this query sees
       // its non-terminal run, or this commits first and the binding is refused.
       if ((input.enabled === false && current.enabled) || configChanged) {
-        const activeRun = await transaction
-          .selectFrom("runs")
-          .select("id")
-          .where("environmentId", "=", current.environmentId)
-          .where("harnessInstanceId", "=", input.id)
-          .where("status", "in", nonTerminalRunStatuses)
-          .limit(1)
-          .executeTakeFirst();
-        if (activeRun) {
+        if (await hasActiveRunForHarness(transaction, current.environmentId, input.id)) {
           throw new OpensteerError({
             code: "conflict",
             message:
@@ -1409,10 +1402,11 @@ export async function hasActiveRunForHarness(
 ): Promise<boolean> {
   const activeRun = await database
     .selectFrom("runs")
-    .select("id")
-    .where("environmentId", "=", environmentId)
-    .where("harnessInstanceId", "=", harnessInstanceId)
-    .where("status", "in", nonTerminalRunStatuses)
+    .innerJoin("threads", "threads.id", "runs.threadId")
+    .select("runs.id")
+    .where("runs.environmentId", "=", environmentId)
+    .where(runAccount, "=", harnessInstanceId)
+    .where("runs.status", "in", nonTerminalRunStatuses)
     .limit(1)
     .executeTakeFirst();
   return activeRun !== undefined;

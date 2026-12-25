@@ -269,6 +269,7 @@ import {
 } from "./connections/remote-administration-executor.js";
 import { ConnectOperationIdSchema } from "@opensteer/control-plane-protocol";
 import { DesktopPersonalRemoteAccessService } from "./connections/personal-remote-access.js";
+import { SilentHomeWatch } from "./connections/silent-home-watch.js";
 import { TailscaleShare, tailscaleCommand } from "./connections/tailscale.js";
 import { DesktopConnectCredentialStore } from "./secrets/connect-credential-store.js";
 import { waitForProtectedStorage } from "./secrets/protected-storage-wait.js";
@@ -2101,7 +2102,8 @@ async function runDesktop(
       runnerFor: async (deploymentId) =>
         localRunner.runnerIdFor(DeploymentIdSchema.parse(deploymentId)),
     },
-    opened: () => {
+    opened: (deploymentId) => {
+      access.movedHere(deploymentId);
       void accountDirectoryRefresh.request("app-focus").catch(() => undefined);
       void settleDeviceBecameMain().catch((error: unknown) =>
         reportNonFatal("desktop.main-computer-move.device-settle-failed", error),
@@ -3545,6 +3547,17 @@ async function runDesktop(
       desktopNotifications.setWindowOpen(false);
     }
   });
+  const silentHome = new SilentHomeWatch({
+    account: () => {
+      const identity = nativeAuth.accountIdentity();
+      return identity ? JSON.stringify([identity.issuer, identity.subject]) : null;
+    },
+    kept: async (deploymentId) => Boolean(await personalShelf?.kept(deploymentId)),
+    look: () => access.checkDeployments(),
+  });
+  const detachSilentHome = hostTransport.observeRealtimeSockets((event) =>
+    silentHome.observe(event),
+  );
   const detachNotificationAccess = access.subscribe(() => desktopNotifications.sync());
   const detachNotificationPersonal = personal.subscribe(() => desktopNotifications.sync());
   desktopNotifications.sync();
@@ -3845,6 +3858,8 @@ async function runDesktop(
       detachUsbDevices();
       if (activeMainProcess === mainProcess) activeMainProcess = null;
       detachNotificationRealtime();
+      detachSilentHome();
+      silentHome.dispose();
       detachNotificationAccess();
       detachNotificationPersonal();
       desktopNotifications.dispose();

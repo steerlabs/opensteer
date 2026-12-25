@@ -957,6 +957,24 @@ integration.sequential("Run stop fencing", () => {
     expect((await store.listPendingCommands()).some(({ id }) => id === sent.command!.id)).toBe(
       true,
     );
+    // Signed out meanwhile: it can still ask for the sign-in it waits for now.
+    await database
+      .updateTable("harnessCatalogs")
+      .set({ catalog: jsonValue({ status: "authentication-required" }) } as never)
+      .where("harnessInstanceId", "=", sent.run!.harnessInstanceId)
+      .execute();
+    const asked = await store.requests.createHomeAuthRequest({
+      callId: `home-auth:${sent.run!.id}`,
+      originatingThreadId: f.thread.id,
+      requestedBy: f.userId,
+      harnessId: "claude",
+      harnessInstanceId: sent.run!.harnessInstanceId,
+      harnessLabel: "Claude Code",
+      authReason: "signed-out",
+      sourceRunId: sent.run!.id,
+      waits: true,
+    });
+    expect(asked?.request.status).toBe("pending");
   });
 
   it("H5(b)+(c): holds next Run on previous-stop-unconfirmed without cycling Starting, records failureCode, and promotes unproven stop to interrupted with stopConfirmedAt on late proof", async ({

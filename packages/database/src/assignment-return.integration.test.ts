@@ -1161,6 +1161,143 @@ describeStore("Assignment result delivery", (it) => {
       }
     });
 
+  for (const end of ["sign-in", "stop", "account"] as const)
+    it(`keeps a delegation open while its Run waits for a sign-in, and ends it once (${end})`, async ({
+      storeFixture,
+    }) => {
+      const s = await deliveryFixture(storeFixture, `return-signs-in-${end}`);
+      const { f, store, database } = s;
+      const account = f.harnessInstance.id;
+      const { assignment, run, thread } = await store.delegateThread({
+        accessMode: f.thread.accessMode,
+        createdBy: f.userId,
+        environmentId: f.environmentId,
+        harnessInstanceId: account,
+        idempotencyKey: `signs-in-${end}`,
+        modelSelection: testModelSelection,
+        origin: { kind: "run", parentRunId: f.run.id, parentThreadId: f.thread.id },
+        task: [{ type: "text", text: "Check the mail" }],
+        title: "Check the mail",
+      });
+      const { catalog: ready } = await database
+        .selectFrom("harnessCatalogs")
+        .select("catalog")
+        .where("harnessInstanceId", "=", account)
+        .executeTakeFirstOrThrow();
+      const reads = (catalog: unknown) =>
+        database
+          .updateTable("harnessCatalogs")
+          .set({ catalog: jsonValue(catalog) } as never)
+          .where("harnessInstanceId", "=", account)
+          .execute();
+      const status = async () =>
+        (
+          await database
+            .selectFrom("delegations")
+            .select("status")
+            .where("id", "=", assignment.id)
+            .executeTakeFirstOrThrow()
+        ).status;
+      await reads({ status: "authentication-required" });
+      const asked = (await store.requests.createHomeAuthRequest({
+        callId: `home-auth:${run.id}`,
+        originatingThreadId: thread.id,
+        requestedBy: f.userId,
+        harnessId: "claude",
+        harnessInstanceId: account,
+        harnessLabel: "Claude Code",
+        authReason: "signed-out",
+        sourceRunId: run.id,
+        waits: true,
+      }))!.request;
+      const question = async () => (await store.requests.get(asked.id))?.status;
+      await store.requests.withdrawEndedWaits();
+      expect([await status(), await question()]).toEqual(["open", "pending"]);
+
+      if (end === "stop") {
+        const stop = {
+          type: "thread.stop",
+          idempotencyKey: "stop-signs-in",
+          threadId: thread.id,
+          requestedBy: f.userId,
+          subject: { kind: "person" },
+          authoritySource: { kind: "user-session", userId: f.userId },
+        } as const;
+        const scope = await store.taskStopScope(stop);
+        await store.stopTask(stop, new Set(scope.threadIds));
+        await store.requests.withdrawEndedWaits();
+        expect([await status(), await question()]).toEqual(["cancelled", "cancelled"]);
+      } else {
+        const goesTo = (harnessInstanceId: typeof account) =>
+          database
+            .updateTable("threads")
+            .set({ harnessInstanceId })
+            .where("id", "=", thread.id)
+            .execute();
+        if (end === "account") {
+          const other = await store.createHarnessInstance({
+            config: {},
+            driverKind: f.harnessInstance.driverKind,
+            environmentId: f.environmentId,
+            name: "Another account",
+            stateKind: "isolated",
+          });
+          await goesTo(other.id);
+          await store.requests.withdrawEndedWaits();
+          expect([await status(), await question()]).toEqual(["open", "cancelled"]);
+          // It waits for the account it goes to, so only the one it left can be turned off.
+          await expect(
+            store.updateHarnessInstance({ id: other.id, enabled: false }),
+          ).rejects.toThrow("still running work");
+          await goesTo(account);
+        } else {
+          await reads(ready);
+          await store.requests.settleHomeAuthForHarness(account, {
+            inspectedAt: new Date(Date.now() + 1_000),
+          });
+          expect([await status(), await question()]).toEqual(["open", "fulfilled"]);
+        }
+        const { bindingGeneration } = await startPersonalQueuedRunFixture(
+          store,
+          run.id,
+          f.runnerBootId,
+        );
+        const event = {
+          environmentId: f.environmentId,
+          bindingGeneration,
+          runId: run.id,
+          threadId: thread.id,
+        };
+        for (const next of [
+          pendingEvent({
+            ...event,
+            ordinal: 1,
+            type: "assistant.message",
+            data: { content: [{ type: "text", text: "Checked" }], messageId: createId("message") },
+          }),
+          pendingEvent({
+            ...event,
+            ordinal: 2,
+            type: "run.completed",
+            data: { status: "completed" },
+          }),
+        ])
+          await store.commitRunnerEvent({
+            environmentId: f.environmentId,
+            runnerId: f.runnerId,
+            runnerBootId: f.runnerBootId,
+            event: next,
+          });
+        expect(await status()).toBe("completed");
+      }
+      await store.drainAssignmentReturn(assignment.id);
+      await store.drainAssignmentReturn(assignment.id);
+      expect(await s.returns()).toHaveLength(1);
+      expect(
+        await database.selectFrom("requestContinuations").select("requestId").execute(),
+      ).toEqual([]);
+    });
+
   it("never ends a delegation while anything of a cancelled tree runs, in whatever order it stops", async ({
     storeFixture,
   }) => {

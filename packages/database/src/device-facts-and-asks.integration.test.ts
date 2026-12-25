@@ -194,6 +194,242 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
     ]);
   });
 
+  it("asks for a Run that waits for an account only while it does, and each time it is news", async ({
+    storeFixture: f,
+  }) => {
+    const { environmentId, harnessInstance, thread, userId } = await f.createRunFixture("waits");
+    const { run } = await f.enqueueHumanTrigger({
+      content: [{ type: "text", text: "Go on" }],
+      idempotencyKey: "waits",
+      requestedBy: userId,
+      threadId: thread.id,
+    });
+    const first = harnessInstance.id;
+    const { id: second } = await f.store.createHarnessInstance({
+      config: {},
+      driverKind: HarnessIdSchema.parse("claude"),
+      environmentId,
+      name: "Claude",
+      stateKind: "isolated",
+    });
+    const reads = (account: typeof first, status: "authentication-required" | "ready") =>
+      f.database
+        .insertInto("harnessCatalogs")
+        .values({
+          capturedAt: new Date(),
+          catalog: jsonValue({ status }),
+          environmentId,
+          harnessInstanceId: account,
+        } as never)
+        .onConflict((row) =>
+          row
+            .columns(["environmentId", "harnessInstanceId"])
+            .doUpdateSet({ catalog: jsonValue({ status }) } as never),
+        )
+        .execute();
+    const chooses = (account: typeof first) =>
+      f.database
+        .updateTable("threads")
+        .set({ harnessInstanceId: account })
+        .where("id", "=", thread.id)
+        .execute();
+    const becomes = (status: "interrupted" | "queued" | "running" | "starting") =>
+      f.database.updateTable("runs").set({ status }).where("id", "=", run.id).execute();
+    const ask = async (account: typeof first) =>
+      (
+        await f.store.requests.createHomeAuthRequest({
+          callId: `home-auth:${run.id}`,
+          originatingThreadId: thread.id,
+          requestedBy: userId,
+          harnessId: "claude",
+          harnessInstanceId: account,
+          harnessLabel: "Claude Code",
+          authReason: "signed-out",
+          sourceRunId: run.id,
+          waits: true,
+        })
+      )?.request;
+    const open = async () =>
+      (
+        await f.database
+          .selectFrom("requests")
+          .select("id")
+          .where("originatingThreadId", "=", thread.id)
+          .where("status", "=", "pending")
+          .execute()
+      ).map(({ id }) => id);
+
+    // Signed in by the time the question is written, moved to another account, or stopped: none.
+    await reads(first, "ready");
+    expect(await ask(first)).toBeUndefined();
+    await reads(first, "authentication-required");
+    await reads(second, "authentication-required");
+    expect(await ask(second)).toBeUndefined();
+    await becomes("interrupted");
+    expect(await ask(first)).toBeUndefined();
+    await becomes("queued");
+    expect(await open()).toEqual([]);
+
+    // Each account the task is moved to asks for its own sign-in, and one it comes back to again.
+    const one = (await ask(first))!;
+    expect((await ask(first))!.id).toBe(one.id);
+    await chooses(second);
+    await f.store.requests.withdrawEndedWaits();
+    expect(await open()).toEqual([]);
+    const two = (await ask(second))!;
+    expect(await open()).toEqual([two.id]);
+    await chooses(first);
+    await f.store.requests.withdrawEndedWaits();
+    const again = (await ask(first))!;
+    expect(again.id).not.toBe(one.id);
+    expect(await open()).toEqual([again.id]);
+
+    // Claimed to try, it still waits: it comes back when the account turns out signed out.
+    await becomes("starting");
+    await f.store.requests.withdrawEndedWaits();
+    expect(await open()).toEqual([again.id]);
+    await becomes("queued");
+    // A ready from before the sign-out, heard late, answers nothing.
+    const settles = (ms: number) =>
+      f.store.requests.settleHomeAuthForHarness(first, {
+        inspectedAt: new Date(new Date(again.createdAt).getTime() + ms),
+      });
+    for (const ms of [-1, 1]) await settles(ms);
+    expect(await open()).toEqual([again.id]);
+    // Read before the question was written, recorded after it: it is the newer word all the same.
+    await reads(first, "ready");
+    await settles(-1);
+    expect((await f.store.requests.get(again.id))?.status).toBe("fulfilled");
+    await reads(first, "authentication-required");
+    // Signed out once more before it went out; then it goes out.
+    const last = (await ask(first))!;
+    expect(await open()).toEqual([last.id]);
+    await becomes("running");
+    await f.store.requests.withdrawEndedWaits();
+    expect(await open()).toEqual([]);
+    // The Run needs no word to go on, and nothing is held against either account.
+    for (const { id } of [one, two, again, last]) expect(await continuationsFor(f, id)).toEqual([]);
+    expect(
+      await f.database.selectFrom("harnessInstances").select("authRefusedAt").distinct().execute(),
+    ).toEqual([{ authRefusedAt: null }]);
+  });
+
+  it("shows one card and goes on once when a refused Run and what was written after it wait together", async ({
+    storeFixture: f,
+  }) => {
+    const { environmentId, harnessInstance, thread, userId } = await f.createRunFixture("one-card");
+    const account = harnessInstance.id;
+    const reads = async (status: "authentication-required" | "ready") => {
+      const row = { environmentId, harnessInstanceId: account, capturedAt: new Date() };
+      await f.database
+        .deleteFrom("harnessCatalogs")
+        .where("harnessInstanceId", "=", account)
+        .execute();
+      await f.database
+        .insertInto("harnessCatalogs")
+        .values({ ...row, catalog: jsonValue({ status, models: [] }) } as never)
+        .execute();
+    };
+    const writes = (text: string) =>
+      f.enqueueHumanTrigger({
+        content: [{ type: "text", text }],
+        idempotencyKey: `one-card-${text}`,
+        requestedBy: userId,
+        threadId: thread.id,
+      });
+    type Written = Awaited<ReturnType<typeof writes>>;
+    const isRefused = async ({ command }: Written) => {
+      await f.store.claimCommand(command.id, "one-card");
+      await f.store.failCommand(command.id, "Sign in again", "seed-input");
+    };
+    const ask = async (
+      { run }: Written,
+      waits?: true,
+      authReason: "signed-out" | "usage-limit" = "signed-out",
+    ) =>
+      (await f.store.requests.createHomeAuthRequest({
+        callId: `home-auth:${run.id}:${authReason}`,
+        originatingThreadId: thread.id,
+        requestedBy: userId,
+        harnessId: "claude",
+        harnessInstanceId: account,
+        harnessLabel: "Claude Code",
+        authReason,
+        sourceRunId: run.id,
+        ...(waits ? { waits } : {}),
+      }))!.request;
+    const open = () =>
+      f.database
+        .selectFrom("requests")
+        .select("id")
+        .where("originatingThreadId", "=", thread.id)
+        .where("status", "=", "pending")
+        .execute();
+    const signsIn = async () => {
+      await reads("ready");
+      await f.store.requests.settleHomeAuthForHarness(account, {
+        inspectedAt: new Date(Date.now() + 1_000),
+      });
+      expect(await open()).toEqual([]);
+      await reads("authentication-required");
+    };
+    await reads("authentication-required");
+
+    // Refused, and the person writes again before signing in: their message is the way on.
+    const refused = await writes("first");
+    await isRefused(refused);
+    const card = await ask(refused);
+    const second = await writes("second");
+    expect((await ask(second, true)).id).toBe(card.id);
+    expect(await open()).toEqual([{ id: card.id }]);
+    await signsIn();
+    expect(await continuationsFor(f, card.id)).toEqual([]);
+
+    // The other way round: it waited, went out, and was refused before its question had closed.
+    const waited = await ask(second, true);
+    await reads("ready");
+    await isRefused(second);
+    const again = await ask(second);
+    // The card stays the same one, and what closes waiting questions leaves it open now.
+    expect(again).toMatchObject({
+      id: waited.id,
+      callId: `home-auth:${second.run.id}:signed-out`,
+      settlement: { sourceRunId: second.run.id },
+    });
+    expect(again.createdAt > waited.createdAt).toBe(true);
+    // The refusal is remembered as any is, until the account itself says that it is signed out.
+    const refusal = () =>
+      f.database
+        .selectFrom("harnessInstances")
+        .select("authRefusedRunId")
+        .where("id", "=", account)
+        .executeTakeFirstOrThrow();
+    expect(await refusal()).toEqual({ authRefusedRunId: second.run.id });
+    await f.database
+      .updateTable("harnessInstances")
+      .set({ authRefusedAt: null, authRefusedRunId: null })
+      .where("id", "=", account)
+      .execute();
+    await reads("authentication-required");
+    await f.store.requests.withdrawEndedWaits();
+    expect(await open()).toEqual([{ id: again.id }]);
+    // What an automation or another agent has waiting there is no word on the refused one.
+    const third = await writes("third");
+    await f.database
+      .updateTable("messages")
+      .set({ author: jsonValue({ kind: "platform", cause: "test" }) } as never)
+      .where("id", "=", third.message.id)
+      .execute();
+    expect((await ask(third, true)).id).toBe(again.id);
+    await signsIn();
+    expect(await continuationsFor(f, again.id)).toEqual([{ requestId: again.id }]);
+
+    // A used-up limit is another matter: no sign-in answers it, so it closes no card for one.
+    const still = await ask(third, true);
+    const limit = await ask(second, undefined, "usage-limit");
+    expect((await open()).map(({ id }) => id).sort()).toEqual([still.id, limit.id].sort());
+  });
+
   it("keeps usage-limit asks pending on ready catalog, settles on engine switch, skips continuation on dismiss, and seeds cache across restarts (H4 & H7)", async ({
     storeFixture: f,
   }) => {

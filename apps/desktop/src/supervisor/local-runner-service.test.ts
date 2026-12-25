@@ -21,6 +21,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import {
   chmod,
+  cp,
   lstat,
   mkdir,
   mkdtemp,
@@ -1558,10 +1559,29 @@ describe("LocalRunnerService", () => {
       expect([...(await running.service.joinedDeploymentIds())]).toEqual([]);
       expect(readTestIdentity(`${child.dataDirectory}.main-${runnerId}`)?.runnerId).toBe(runnerId);
       // Nothing finds that identity again and calls this Mac a device of its own Opensteer.
-      await running.service.accountSignOutPreview();
-      expect(
-        (await readMemberships(path.join(directory, "runner", "desktop-runner.json"))).runners,
-      ).toEqual({});
+      const memberships = async () => {
+        await running.service.accountSignOutPreview();
+        return (await readMemberships(path.join(directory, "runner", "desktop-runner.json")))
+          .runners;
+      };
+      expect(await memberships()).toEqual({});
+
+      // Nor after it moved away and came back a second time.
+      const moved = path.join(directory, "moved");
+      await cp(`${child.dataDirectory}.main-${runnerId}`, moved, { recursive: true });
+      await running.service.continueAsDevice({
+        deploymentId: target.deploymentId,
+        identityDirectory: moved,
+        runnerName: "Studio Mac",
+      });
+      await eventually(() => running.children.length === 2);
+      const again = childAt(running.children, 1);
+      connect(again);
+      const endingAgain = running.service.becameMain(target.deploymentId, runnerId);
+      await eventually(() => hasStopMessage(again));
+      again.emit("exit", 0);
+      await endingAgain;
+      expect(await memberships()).toEqual({});
     } finally {
       const stopped = running.service.shutdown();
       running.children.forEach((child) => child.kill());

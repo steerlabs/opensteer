@@ -1305,11 +1305,14 @@ integration("Host vertical slice", () => {
       const candidate = await testResourceData(origin, "harness-catalog", {
         headers: authorization(accessToken),
       });
-      // Only the seeded Claude account is ever inspected: the Codex driver is
-      // unavailable, so its account has no catalog to wait for.
+      // The Codex account may have one too: the Host asks for it as well when it lists the
+      // accounts of a Runner that just connected only after this one was added.
       return candidate.environments.some(
-        (environment: { harnessCatalogs: unknown[]; id: string }) =>
-          environment.id === environmentId && environment.harnessCatalogs.length === 1,
+        (environment: { harnessCatalogs: { harnessInstanceId: string }[]; id: string }) =>
+          environment.id === environmentId &&
+          environment.harnessCatalogs.some(
+            ({ harnessInstanceId }) => harnessInstanceId === claudeHarness.id,
+          ),
       );
     });
     const bootstrap = await testResourceData(origin, "harness-catalog", {
@@ -1584,141 +1587,6 @@ integration("Host vertical slice", () => {
       [],
     );
     stopAuthenticationResponder();
-    stopCatalogResponder();
-  });
-
-  it("asks to sign in when this Home refuses the Runs of a signed-out account, and one sign-in lets all go on", async () => {
-    dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-signed-out-integration-"));
-    const hostPort = await freePort();
-    runtime = await createHostRuntime(
-      testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
-    );
-    await runtime.listen();
-    await initializeOwnerSession(`http://127.0.0.1:${hostPort}`);
-    const environmentId = hostingEnvironmentId;
-    const connection = await openRunnerSocket(`ws://127.0.0.1:${hostPort}/internal/v1/runners`);
-    runnerSocket = connection.socket;
-    // Words no rule knows: that the account is signed out is what the catalog's status says.
-    const detail = "Choose who is working today";
-    let signedIn = false;
-    const stopCatalogResponder = respondToHarnessInspections(runnerSocket, (harness) =>
-      signedIn
-        ? readyCodexCatalog(harness)
-        : HarnessInstanceCatalogSchema.parse({
-            detail,
-            driverKind: harness.driverKind,
-            harnessInstanceId: harness.id,
-            models: [],
-            setupMethods: [],
-            status: "authentication-required",
-          }),
-    );
-    let fence: ReturnType<typeof runnerFence> | undefined;
-    const started: string[] = [];
-    runnerSocket.on("message", (frame) => {
-      const message = JSON.parse(frame.toString()) as HostToRunnerMessage;
-      if (message.type === "host.reconcile-harnesses" || message.type === "host.inspect-harnesses")
-        fence = runnerFence(message);
-      if (message.type === "host.command" && message.command.type === "run.execute")
-        started.push(message.command.context.threadId);
-    });
-    await enrollRunnerSocket(
-      runnerSocket,
-      agentsRunnerDescriptor({
-        bootId: `rbt_${randomUUID()}`,
-        capabilities: ["filesystem"],
-        environmentIds: [environmentId],
-        harnessDrivers: [
-          {
-            accessModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
-            driverKind: "codex",
-            readiness: "configured",
-            sources: [openAiSource],
-          },
-        ],
-        name: "Signed-out runner",
-        runnerId: createId("runner"),
-        runnerKind: "main",
-        runtimeVersion: "integration",
-        workspaceBackings: ["local-directory"],
-        localStorage: null,
-      }),
-      runnerToken,
-      connection.challenge,
-    );
-    const { store } = runtime;
-    await expect
-      .poll(async () => (await store.listHarnessCatalogs([environmentId]))[0]?.catalog.status, {
-        timeout: 10_000,
-      })
-      .toBe("authentication-required");
-    const ownerId = await administratorId(store);
-    const harness = await seededHarness(store, environmentId);
-    const tasks = await Promise.all(
-      ["mail", "calendar"].map(async (name) => {
-        const { thread } = await store.createThread({
-          createdBy: ownerId,
-          environmentId,
-          harnessInstanceId: harness.id,
-          idempotencyKey: `signed-out-${name}`,
-          modelSelection: testModelSelection,
-          title: `Check the ${name}`,
-        });
-        const { run } = await store.enqueueThreadInput({
-          content: [{ text: `Check the ${name}`, type: "text" }],
-          idempotencyKey: `signed-out-turn-${name}`,
-          policy: "queue",
-          requestedBy: ownerId,
-          source: { kind: "human" },
-          threadId: thread.id,
-        });
-        return { runId: run!.id, threadId: thread.id };
-      }),
-    );
-    const runs = () =>
-      store.database
-        .selectFrom("runs")
-        .select(["status", "failure"])
-        .where(
-          "id",
-          "in",
-          tasks.map(({ runId }) => runId),
-        )
-        .execute();
-    const refused = {
-      status: "failed",
-      failure: expect.objectContaining({ code: "authentication_required", message: detail }),
-    };
-    await expect.poll(runs, { timeout: 10_000 }).toEqual([refused, refused]);
-    const asked = () =>
-      store.database.selectFrom("requests").select(["status", "settlement"]).execute();
-    // Each task shows its own question.
-    await expect.poll(asked, { timeout: 10_000 }).toHaveLength(2);
-    expect(await asked()).toEqual(
-      expect.arrayContaining(
-        tasks.map(({ runId }) => ({
-          status: "pending",
-          settlement: expect.objectContaining({
-            subjectKind: "home-auth",
-            authReason: "signed-out",
-            harnessInstanceId: harness.id,
-            sourceRunId: runId,
-          }),
-        })),
-      ),
-    );
-    signedIn = true;
-    runnerSocket.send(
-      JSON.stringify({
-        ...fence!,
-        harnessInstanceId: harness.id,
-        type: "runner.harness-catalog-invalidated",
-      }),
-    );
-    await expect
-      .poll(() => started.toSorted(), { timeout: 15_000 })
-      .toEqual(tasks.map(({ threadId }) => threadId).toSorted());
-    expect((await asked()).map(({ status }) => status)).toEqual(["fulfilled", "fulfilled"]);
     stopCatalogResponder();
   });
 

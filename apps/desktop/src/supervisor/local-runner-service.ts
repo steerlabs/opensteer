@@ -2913,7 +2913,10 @@ export class LocalRunnerService {
       if (current?.state !== "active" || current.runnerId !== runnerId) return preference;
       const directory = this.#deploymentDataDirectory(deploymentId);
       const aside = `${directory}.main-${runnerId}`;
-      if ((await this.#inspectIdentity(directory)) && !(await pathExists(aside))) {
+      if ((await this.#inspectIdentity(directory))?.runnerId === runnerId) {
+        // The one from the time before is the same identity, only older. Left here, this folder
+        // would make this Mac a device of its own Opensteer again.
+        await rm(aside, { force: true, recursive: true });
         await rename(directory, aside);
         await syncDirectory(path.dirname(directory));
       }
@@ -3664,16 +3667,6 @@ function redactSecrets(message: string, secrets: readonly string[]): string {
 function safeDetail(error: unknown, secrets = networkCredentialSecrets(process.env)): string {
   const message = error instanceof Error ? error.message : "The Runner failed on this Mac.";
   return redactSecrets(message, secrets).slice(0, 2_000);
-}
-
-async function pathExists(file: string): Promise<boolean> {
-  try {
-    await lstat(file);
-    return true;
-  } catch (error) {
-    if (nodeErrorCode(error) === "ENOENT") return false;
-    throw error;
-  }
 }
 
 /**

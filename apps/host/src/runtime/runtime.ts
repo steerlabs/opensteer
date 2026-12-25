@@ -2619,7 +2619,6 @@ export async function createHostRuntime(
     };
     let idleCompactionService: IdleCompactionService | undefined;
     let usageLimitRecoveryService: UsageLimitRecoveryService | undefined;
-    let openHomeAuthAskForFailedRun: ((runId: RunId) => Promise<void>) | undefined;
     const dispatchedRunCapabilities = new Map<
       RunId,
       { readonly bindingGeneration: number; readonly capabilities: RunToolCapabilities }
@@ -2689,6 +2688,8 @@ export async function createHostRuntime(
               }).catch((error: unknown) => reportUsageLimitInspectionError(environmentId, error));
             await commandRequestsForTools?.actions.observeAccounts(harnessInstanceId);
           })().catch(reportMutationFailure);
+          // What waits for this sign-in asks for it once it is on record.
+          if (status === "authentication-required") wakeExecutionCoordinator();
           break;
         }
         case "usageLimitRecoveryChanged":
@@ -2821,9 +2822,6 @@ export async function createHostRuntime(
             ).catch(() => undefined);
           }
           notificationDispatcher?.dispatch(reaction);
-          // Whoever ended it: an engine that refused the account, or this Home before it started.
-          if (reaction.outcome === "failed")
-            void openHomeAuthAskForFailedRun?.(reaction.runId).catch(reportMutationFailure);
           void toolActivity
             .finalize(reaction.runId)
             .catch((error) => reportComputerUseTeardownError(reaction.runId, error));
@@ -2839,6 +2837,7 @@ export async function createHostRuntime(
           void shellHub?.endRunSessions(reaction.runId, "run-ended").catch(reportMutationFailure);
           if (reaction.outcome === "completed")
             void idleCompactionService?.arm(reaction.threadId).catch(reportMutationFailure);
+          void store.requests.withdrawEndedWaits().catch(reportMutationFailure);
           notifyIntegrationContinuations();
           break;
         case "nodeProgressPlacement":
@@ -3551,6 +3550,14 @@ export async function createHostRuntime(
             await trackLiveRun(event.runId, event.bindingGeneration).catch(reportMutationFailure);
           if (event.type === "run.completed" && store.requests.mayNeedHomeAuth()) {
             void settleHomeAuthForCompletedRun(event.runId).catch(reportMutationFailure);
+          }
+          if (event.type === "run.failed") {
+            const { code, message } = event.data;
+            const authReason = classifyHomeAuthFailure(code, message);
+            if (authReason)
+              void openHomeAuthAsk(event.runId, authReason, { detail: message }).catch(
+                reportMutationFailure,
+              );
           }
           return committed.throughOrdinal;
         },
@@ -4409,27 +4416,34 @@ export async function createHostRuntime(
     });
     // Permissions asked for before this Home last stopped are still being waited for.
     deviceAskReconciler.watch();
-    openHomeAuthAskForFailedRun = async (runId) => {
-      // The account the Run ran on, which its task may have moved off since.
+    const openHomeAuthAsk = async (
+      runId: RunId,
+      authReason: "signed-out",
+      about: {
+        /** What it waits for. Else the account the Run ran on, which its task may have moved off. */
+        readonly account?: HarnessInstanceId;
+        readonly detail?: string;
+      },
+    ): Promise<boolean> => {
       const run = await database
         .selectFrom("runs")
-        .innerJoin("harnessInstances", "harnessInstances.id", "runs.harnessInstanceId")
+        .innerJoin("harnessInstances", (join) =>
+          about.account
+            ? join.on("harnessInstances.id", "=", about.account)
+            : join.onRef("harnessInstances.id", "=", "runs.harnessInstanceId"),
+        )
         .select([
           "runs.id",
           "runs.threadId",
           "runs.requestedBy",
           "runs.environmentId",
-          "runs.failure",
           "harnessInstances.id as harnessInstanceId",
           "harnessInstances.driverKind",
           "harnessInstances.name as harnessName",
         ])
         .where("runs.id", "=", runId)
         .executeTakeFirst();
-      if (!run?.failure) return;
-      const { code, message } = run.failure;
-      const authReason = classifyHomeAuthFailure(code, message);
-      if (!authReason) return;
+      if (!run) return false;
       const allHarnesses = await store.listAgentHarnessInstancesForUser(run.requestedBy, {
         environmentId: run.environmentId,
         limit: 1_000,
@@ -4453,7 +4467,7 @@ export async function createHostRuntime(
           });
         }
       }
-      await store.requests.createHomeAuthRequest({
+      const asked = await store.requests.createHomeAuthRequest({
         callId: `home-auth:${runId}`,
         originatingThreadId: run.threadId,
         requestedBy: run.requestedBy,
@@ -4462,13 +4476,15 @@ export async function createHostRuntime(
         harnessLabel: run.harnessName || run.driverKind,
         authReason,
         sourceRunId: runId,
-        detail: message.slice(0, 600),
+        ...(about.account ? { waits: true } : {}),
+        ...(about.detail ? { detail: about.detail.slice(0, 600) } : {}),
         ...(fallbackHarnesses.length > 0 ? { fallbackHarnesses } : {}),
       });
-      if (authReason === "signed-out") {
+      if (authReason === "signed-out" && !about.account) {
         // Let local status catch up. A repeated ready cannot erase a refusal.
         catalogConvergence?.owe(run.harnessInstanceId);
       }
+      return asked !== null;
     };
     async function settleAccountRequests(
       harnessInstanceId: import("@opensteer/core").HarnessInstanceId,
@@ -4750,6 +4766,14 @@ export async function createHostRuntime(
         trackLiveRun(runId, bindingGeneration).catch(reportMutationFailure),
       onRunAdmitted: (threadId) => {
         void naming?.request(threadId);
+      },
+      askToSignIn: async (runId, account) => {
+        try {
+          return await openHomeAuthAsk(runId, "signed-out", { account });
+        } catch (error) {
+          reportMutationFailure(error);
+          throw error;
+        }
       },
       onConnectedRunDispatch: (runId, bindingGeneration, capabilities) => {
         if (dispatchedRunCapabilities.get(runId)?.bindingGeneration !== bindingGeneration)

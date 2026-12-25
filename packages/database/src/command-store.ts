@@ -40,6 +40,8 @@ import {
 import {
   attemptForBinding,
   pendingReplacementAttempt,
+  runAccount,
+  runCannotWait,
   type RunAttemptRow,
 } from "./run-attempts.js";
 import {
@@ -1719,15 +1721,13 @@ export async function listPendingCommands(
       .leftJoin("threads", "threads.id", "commands.threadId")
       .leftJoin("runs", "runs.id", "commands.runId")
       .selectAll("commands")
-      // The account it will run on: a Run not yet claimed starts on its task's choice.
       .select(
-        sql<PendingCommandRow["runHarnessInstanceId"]>`case when runs.id is null then null
-          when runs.report_context is null and runs.maintenance is null
-          then threads.harness_instance_id else runs.harness_instance_id end`.as(
-          "runHarnessInstanceId",
-        ),
+        sql<
+          PendingCommandRow["runHarnessInstanceId"]
+        >`case when runs.id is not null then ${runAccount} end`.as("runHarnessInstanceId"),
       )
       .select("runs.personWaited as runPersonWaited")
+      .select(runCannotWait.as("runCannotWait"))
       .where("commands.status", "=", "pending")
       .where("runs.finishIntent", "is", null)
       .where(sqlDispatchableRunSteer("commands"))
@@ -2228,8 +2228,7 @@ export async function failCommand(
   publicMessage: string,
   queuedInputCancellation:
     "activation-input" | "authority-cohort" | "seed-input" = "activation-input",
-  failureCode:
-    "dispatch_failed" | "runner_restarted" | "authentication_required" = "dispatch_failed",
+  failureCode: "dispatch_failed" | "runner_restarted" = "dispatch_failed",
   options?: { readonly provenNotStarted?: boolean | undefined },
 ): Promise<void> {
   const observed = await database

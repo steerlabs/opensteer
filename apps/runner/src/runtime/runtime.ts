@@ -165,6 +165,7 @@ import {
   type AgentHomeAccess,
   type AgentHomeWorkspace,
 } from "../folders/agent-home.js";
+import { diskFull } from "../folders/brought-files.js";
 import type { MachineFactsSource } from "../machine-facts.js";
 import { planAgentSkills, type AgentSkillBundle } from "../skills/agent-skills.js";
 import type { RunnerLogger } from "../host/host-connection.js";
@@ -5259,7 +5260,12 @@ export class RunnerRuntime {
               : {}),
           });
         }
-        throw new RunPreparationError(`${name}: ${message}`, { cause: error });
+        throw new RunPreparationError(
+          diskFull(error)
+            ? "This computer's disk is full. Free some space on it."
+            : `${name}: ${message}`,
+          { cause: error },
+        );
       }
     };
     try {
