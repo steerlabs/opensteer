@@ -1920,6 +1920,7 @@ export async function createHostRuntime(
       },
       hostOrigin: config.canonicalOrigin,
       personal: true,
+      cloudComputer: !!config.managedHome,
       profileRequestRunner: async (runId) =>
         (
           await database
