@@ -231,6 +231,14 @@ export class PersonalHostConnectOrchestrator {
   #activeIdentity: string | null = null;
   #lastPublishedAuthority: PersonalHostRuntimeRecord | null = null;
   #lastPublishedRoute: PersonalHostConnectProjection["accessRoute"] = null;
+  /** The ready report the Home last accepted. Every offline or lost report starts a new holder, so
+   * a ready report that began before it and finishes after it is not taken for the latest. */
+  #lastReady: {
+    accepted?: {
+      readonly atMs: number;
+      readonly route: PersonalHostConnectProjection["accessRoute"];
+    };
+  } = {};
   #lastRepairAtMs = Number.NEGATIVE_INFINITY;
   #consecutiveSelfHealRepairs = 0;
   #failureCount = 0;
@@ -397,6 +405,16 @@ export class PersonalHostConnectOrchestrator {
       this.#transitionPublishTail = this.#transitionPublishTail
         .then(async () => {
           if (this.#stopping || this.#quiesced || this.#generationEpoch !== epoch) return;
+          // The connector says "healthy" after every local check; the Home needs it once a minute.
+          // Decided here, after the reports queued before it, so none of them can be missed. Each
+          // reconciliation brings its own route object: the same one also means the same authority.
+          const { accepted } = this.#lastReady;
+          if (
+            healthy &&
+            accepted?.route === route &&
+            this.#now().getTime() - accepted.atMs < this.#livenessIntervalMs
+          )
+            return;
           await this.#publish(authority, projectionState, route, connector);
         })
         .catch(() => undefined);
@@ -741,16 +759,26 @@ export class PersonalHostConnectOrchestrator {
     accessRoute: PersonalHostConnectProjection["accessRoute"],
     connector?: PersonalHostConnectProjection["connector"],
   ): Promise<void> {
-    await this.#assertCurrentAuthority(authority);
-    await this.#projection.publish(
-      PersonalHostConnectProjectionSchema.parse({
-        accessRoute,
-        authority,
-        ...(connector ? { connector } : {}),
-        state,
-      }),
-    );
-    await this.#assertCurrentAuthority(authority);
+    if (state !== "ready") this.#lastReady = {};
+    const lastReady = this.#lastReady;
+    try {
+      await this.#assertCurrentAuthority(authority);
+      await this.#projection.publish(
+        PersonalHostConnectProjectionSchema.parse({
+          accessRoute,
+          authority,
+          ...(connector ? { connector } : {}),
+          state,
+        }),
+      );
+      await this.#assertCurrentAuthority(authority);
+      if (state === "ready")
+        lastReady.accepted = { atMs: this.#now().getTime(), route: accessRoute };
+      else this.#lastReady = {};
+    } catch (error) {
+      this.#lastReady = {};
+      throw error;
+    }
   }
 
   async #requireCurrentRuntime(): Promise<PersonalHostRuntimeRecord> {
