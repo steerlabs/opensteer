@@ -32,14 +32,22 @@ describe("sharedComputerNotice", () => {
   });
 
   it("names one command for heavy work where the computer's pcc run takes the folder along", () => {
-    // It finds its own turn here when no other computer is to be had, so Settings do not matter.
-    expect(sharedComputerNotice(true, true)).toBe(sharedComputerNotice(false, true));
-    const notice = sharedComputerNotice(false, true);
-    expect(notice).toContain("`pcc run -- <command>`");
-    expect(notice).toContain("with its installed packages");
-    expect(notice).toContain("/tmp, do not");
-    expect(notice).toContain("exit code 137");
-    expect(notice).not.toContain("flock");
+    for (const workers of [false, true]) {
+      const notice = sharedComputerNotice(workers, true);
+      expect(notice).toContain("`pcc run -- <command>`");
+      expect(notice).toContain("with its installed packages");
+      expect(notice).toContain("/tmp, do not");
+      expect(notice).toContain("exit code 137");
+      expect(notice).not.toContain("flock");
+    }
+  });
+
+  it("sends small type checks away only where another computer is to be had", () => {
+    // Without one, pcc run lets them wait here for one another.
+    expect(sharedComputerNotice(true, true)).toContain("A type check, a build");
+    expect(sharedComputerNotice(true, true)).toContain("Several run at once");
+    expect(sharedComputerNotice(false, true)).not.toContain("Several run at once");
+    expect(sharedComputerNotice(false, true)).toContain("a large typecheck");
   });
 
   it("goes by what the computer has, because an old one keeps its pcc for months", () => {
