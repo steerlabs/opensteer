@@ -591,7 +591,7 @@ it("tells the Account that agents ended though the answer to writing it down was
     await f.close();
   }
 });
-it("looks at nothing while idle, no more than every 30 s before an expiry, and hears of a direct deletion within one second", async () => {
+it("looks no more than every 30 s while nothing is due, and hears of a direct deletion within one second", async () => {
   const clock = new ManualClock();
   const f = await signedInHome(clock);
   const lease = await acquireDeploymentAuthorityLease(f.db);
@@ -603,9 +603,8 @@ it("looks at nothing while idle, no more than every 30 s before an expiry, and h
     return selectFrom(table);
   }) as typeof f.db.selectFrom);
   try {
-    // An idle hour does zero queries.
     const idleBaseline = queries;
-    clock.advanceBy(60 * 60_000);
+    clock.advanceBy(29_000);
     await f.home.settled();
     expect(queries).toBe(idleBaseline);
 
@@ -849,11 +848,11 @@ it("recovers within one second after an Account outage, handles >32 rows, fresh 
       { timeout: 4000 },
     );
 
-    // 5. Once the post-delivery pass sees nothing waiting, an idle hour reads nothing.
+    // 5. Once the post-delivery pass sees nothing waiting, the next look is 30 s away.
     clock.advanceBy(1_000);
     await f.home.settled();
     const settledQueries = queries;
-    clock.advanceBy(60 * 60_000);
+    clock.advanceBy(29_000);
     await f.home.settled();
     expect(queries).toBe(settledQueries);
   } finally {
@@ -862,6 +861,69 @@ it("recovers within one second after an Account outage, handles >32 rows, fresh 
   }
 });
 
+it("finds an end nobody announced within 30 s, though nothing was waiting before", async () => {
+  const clock = new ManualClock();
+  const f = await signedInHome(clock);
+  try {
+    await f.db
+      .insertInto("hostedBrowserSessions")
+      .values({ sessionId: "agent", expiresAt: new Date(clock.now()), ended: true })
+      .execute();
+    clock.advanceBy(30_000);
+    await vi.waitFor(() =>
+      expect(f.call).toHaveBeenCalledWith(
+        "end",
+        { deviceSessionId: null },
+        expect.any(AbortSignal),
+      ),
+    );
+  } finally {
+    await f.close();
+  }
+});
+it("sends an end once, though it was sent and settled while the Home read what waits", async () => {
+  const f = await signedInHome();
+  const answered = Promise.withResolvers<{ queued: true }>();
+  f.call.mockImplementation(async (action) =>
+    action === "end" ? answered.promise : { url: "https://browser.example.test/" },
+  );
+  const [read, returned] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  /** The same query, whose answer is held back once it has been read. */
+  const held = <Query extends object>(query: Query): Query =>
+    new Proxy(query, {
+      get(target, key) {
+        const member: unknown = Reflect.get(target, key);
+        if (typeof member !== "function") return member;
+        return key === "execute"
+          ? async () => {
+              const rows: unknown = await member.call(target);
+              read.resolve();
+              await returned.promise;
+              return rows;
+            }
+          : (...args: unknown[]) => held(member.apply(target, args) as object);
+      },
+    });
+  const waiting = () => f.db.selectFrom("hostedBrowserSessions").select("sessionId").execute();
+  try {
+    const ending = f.home.endAgents();
+    await vi.waitFor(() => expect(f.call).toHaveBeenCalledOnce());
+    const selectFrom = f.db.selectFrom.bind(f.db);
+    vi.spyOn(f.db, "selectFrom").mockImplementationOnce(((table: never) =>
+      held(selectFrom(table))) as never);
+    f.home.wake();
+    await read.promise;
+    answered.resolve({ queued: true });
+    await vi.waitFor(async () => expect(await waiting()).toEqual([]));
+    returned.resolve();
+    await ending;
+    await f.home.settled();
+    expect(f.call).toHaveBeenCalledOnce();
+  } finally {
+    returned.resolve();
+    await f.close();
+  }
+});
 it("catches an unannounced deletion within 30 s and reports endAgents Account failures", async () => {
   const clock = new ManualClock();
   const f = await signedInHome(clock);

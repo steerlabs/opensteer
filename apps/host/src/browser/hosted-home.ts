@@ -318,7 +318,8 @@ export class HostedHome {
   readonly #drain: DeadlineDrain;
   #main: HostedBrowser;
   #batchFull = false;
-  readonly #sending = new Map<AuthSessionId | "agent", Promise<void>>();
+  /** The end now on its way for each session, by the time written with it. */
+  readonly #sending = new Map<AuthSessionId | "agent", { at: number; sent: Promise<void> }>();
   #lastDeliveries: readonly Promise<void>[] = [];
   readonly #ending = new AbortController();
   constructor(
@@ -617,7 +618,7 @@ export class HostedHome {
     const db = this.#main.catalog.store.database;
     const now = this.#clock.now();
     // A send that ends during the read may have settled a row the read still returns.
-    const sending = new Set(this.#sending.keys());
+    const before = new Map(this.#sending);
     const rows = await db
       .selectFrom("hostedBrowserSessions")
       .select(["sessionId", "expiresAt", "ended"])
@@ -626,7 +627,8 @@ export class HostedHome {
       .limit(32)
       .execute();
     this.#batchFull = rows.length === 32;
-    let nextWake = Infinity;
+    // The database's word of an end can be lost with a connection that died silently.
+    let nextWake = now + 30_000;
     const deliveries: Promise<void>[] = [];
     for (const { sessionId, expiresAt, ended } of rows) {
       if (!ended && +expiresAt > now) {
@@ -635,25 +637,23 @@ export class HostedHome {
       }
       // An undelivered sign-out is tried again every second.
       nextWake = Math.min(nextWake, now + 1_000);
-      const existing = this.#sending.get(sessionId);
-      if (existing) {
-        deliveries.push(existing);
+      const under = this.#sending.get(sessionId);
+      const last = under ?? before.get(sessionId);
+      // One at a time, and never the same end twice. A later one goes as soon as it is read.
+      if (last && (under || last.at === +expiresAt)) {
+        deliveries.push(last.sent);
         continue;
       }
-      // Its next look is a second away. Agents are stopped at once, twice if need be.
-      if (sessionId !== "agent" && sending.has(sessionId)) continue;
       // Deliver asynchronously so a slow Account reply cannot delay another sign-out.
-      const tracked = this.#deliver(sessionId, expiresAt, ended).finally(() => {
-        if (this.#sending.get(sessionId) === tracked) this.#sending.delete(sessionId);
-      });
-      void tracked.catch(() => undefined);
-      this.#sending.set(sessionId, tracked);
-      deliveries.push(tracked);
+      const sent = this.#deliver(sessionId, expiresAt, ended).finally(() =>
+        this.#sending.delete(sessionId),
+      );
+      void sent.catch(() => undefined);
+      this.#sending.set(sessionId, { at: +expiresAt, sent });
+      deliveries.push(sent);
     }
     this.#lastDeliveries = deliveries;
-    // The database's word of an end can be lost with a connection that died silently.
-    if (rows.length > 0) nextWake = Math.min(nextWake, now + 30_000);
-    return nextWake === Infinity ? null : new Date(nextWake);
+    return new Date(nextWake);
   }
   async #deliver(sessionId: AuthSessionId | "agent", expiresAt: Date, ended: boolean) {
     if (this.#ending.signal.aborted) return;
