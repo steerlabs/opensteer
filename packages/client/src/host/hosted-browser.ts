@@ -155,6 +155,8 @@ export class HostedBrowser {
   #parent: HostedBrowser | undefined;
   #detached = false;
   #requested: string | undefined;
+  /** Shown tabs without a page, which the Home was asked to take off its list. */
+  readonly #missing = new Set<string>();
   #owner: string | null = null;
   #next = 0;
   #latestHistory: string | undefined;
@@ -186,6 +188,7 @@ export class HostedBrowser {
           this.cancel();
         }
         this.patch({ phase });
+        this.dropMissing();
       },
       (event) => this.receive(event),
       (startFailed) => {
@@ -229,7 +232,10 @@ export class HostedBrowser {
   lacks(tabId: string) {
     const id = this.guest(tabId);
     return (
-      this.#listed && this.#state.phase === "live" && !this.#state.tabs.some((tab) => tab.id === id)
+      id !== undefined &&
+      this.#listed &&
+      this.#state.phase === "live" &&
+      !this.#state.tabs.some((tab) => tab.id === id)
     );
   }
   subscribe = (listener: () => void) => {
@@ -492,6 +498,7 @@ export class HostedBrowser {
         } else if (this.#state.passkey && this.#state.passkey.tabId !== event.active) {
           this.clearPasskey(false);
         }
+        for (const id of ids) this.#missing.delete(id);
         if (created) pending?.resolve(created);
         if (confirmed) pending?.resolve(operation.tabId);
         if (
@@ -501,6 +508,7 @@ export class HostedBrowser {
           event.active !== this.#requested
         )
           this.select(this.#requested);
+        this.dropMissing();
         this.flush();
         break;
       }
@@ -824,10 +832,27 @@ export class HostedBrowser {
       if (!this.frame.watch && id && this.#state.tabs.some((tab) => tab.id === id)) this.select(id);
       this.patch({});
     }
+    this.dropMissing();
     if (visible) this.flush();
+  }
+  /** A tab that closed while nobody looked has no page to show. The Home takes it off the list, once
+   * the browser itself has said that it is gone. A pinned or sleeping tab keeps its place. */
+  private dropMissing() {
+    const id = this.#requested;
+    if (id === undefined || this.frame.watch || !this.frame.visible || this.#missing.has(id))
+      return;
+    const tabId = this.id(id);
+    const { tabs } = rawSnapshot(this.#client.getSnapshot());
+    const row = tabs.get(tabId);
+    if (!row || row.state === "asleep" || tabs.strip.pinned.includes(tabId) || !this.lacks(tabId))
+      return;
+    this.#missing.add(id);
+    void this.#client.closeTabs([tabId]).catch(() => {});
   }
   select(id: string) {
     this.#requested = id;
+    this.#missing.delete(id);
+    this.dropMissing();
     if (this.#activePasskey && this.#activePasskey.tabId !== id) this.clearPasskey(true);
     else if (this.#state.passkey && this.#state.passkey.tabId !== id) this.clearPasskey(false);
     if (this.#state.attention?.tabId === id) this.patch({ attention: undefined });

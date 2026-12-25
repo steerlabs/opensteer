@@ -8307,6 +8307,8 @@ export class BrowserService {
         return "runtime-outdated";
       if (!stillOpen()) return "session-closed";
       throw error;
+    } finally {
+      cdp.close();
     }
   }
 

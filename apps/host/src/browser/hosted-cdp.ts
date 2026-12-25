@@ -375,9 +375,22 @@ export class HostedCdp {
     }
     return value;
   }
+  /** Chrome can say that a target is gone while the browser's list still has its tab, and nothing
+   * more may come of it. So the list is looked at until it has lost the tab. */
+  async #lookGone(targetId: string) {
+    this.#destroyed.add(targetId);
+    await this.#refresh();
+    for (const until = Date.now() + 1_500; this.#destroyed.has(targetId) && Date.now() < until;) {
+      await delay(50, undefined, { ref: false });
+      if (this.#destroyed.has(targetId)) await this.#refresh();
+    }
+  }
   async #leaves(targetId: unknown) {
-    for (const until = Date.now() + 1_500; Date.now() < until; await delay(25))
-      if (!this.#socket || !this.#inventory.some((tab) => tab.targetId === targetId)) return;
+    for (const until = Date.now() + 1_500; Date.now() < until; await delay(25)) {
+      const listed = this.#inventory.some((tab) => tab.targetId === targetId);
+      if (!this.#socket || (!listed && !this.#left.has(targetId as string))) break;
+    }
+    await this.#refreshing;
   }
   async #confirmTabChange() {
     try {
@@ -485,8 +498,8 @@ export class HostedCdp {
             }
             if (destroyed) parents.delete(id);
           } else if (!options.isolated && (created || changed || destroyed)) {
-            if (destroyed) this.#destroyed.add(id);
-            void this.#refresh().catch(() => this.#disconnect(socket));
+            const look = destroyed ? this.#lookGone(id) : this.#refresh();
+            void look.catch(() => this.#disconnect(socket));
           }
         }
         this.#events.get(msg.sessionId ?? "")?.(msg.method, msg.params ?? {});

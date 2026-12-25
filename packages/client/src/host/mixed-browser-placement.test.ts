@@ -274,6 +274,56 @@ it("has the Home close a tab that the page no longer has, and keeps it if the Ho
   expect(home).not.toHaveBeenCalled();
 });
 
+it("takes a shown tab without a page off the list, but never a sleeping or a pinned one", async () => {
+  const { client, browser, mount, macId, profileId } = setup();
+  await client.load();
+  const frame = mount();
+  await frame.connect();
+  const ids = ["gone", "asleep", "pinned"] as const;
+  for (const id of ids)
+    await client.registerLocalTab({
+      runnerId: macId,
+      tabId: browser.id(id),
+      profileId,
+      title: id,
+      url,
+      ...(id === "asleep" ? { residency: "sleeping" as const } : {}),
+    });
+  await client.organizeTabs({ tabIds: [browser.id("pinned")], group: null, pinned: true });
+  const home = vi.spyOn(client, "closeTabs").mockRejectedValueOnce(new Error("no answer"));
+  for (const id of ["one", "asleep", "pinned"]) browser.select(id);
+  expect(home).not.toHaveBeenCalled();
+  browser.select("gone");
+  // Neither another list nor the focus asks again. Another click does.
+  frame.receive(one);
+  browser.visibility(true, false, browser.id("gone"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(home).toHaveBeenCalledExactlyOnceWith([browser.id("gone")]);
+  expect(client.getSnapshot().tabs.get(browser.id("gone"))).toBeDefined();
+  browser.select("gone");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(home).toHaveBeenCalledTimes(2);
+  expect(client.getSnapshot().tabs.get(browser.id("gone"))).toBeUndefined();
+});
+
+it("asks nothing about a shown tab before the browser has named its tabs", async () => {
+  const { client, browser, mount, macId, profileId } = setup();
+  await client.load();
+  const frame = mount();
+  const id = browser.id("gone");
+  await client.registerLocalTab({ runnerId: macId, tabId: id, profileId, title: "", url });
+  const home = vi.spyOn(client, "closeTabs");
+  await frame.show();
+  browser.select("gone");
+  frame.receive(ready);
+  frame.receive(connected);
+  expect(home).not.toHaveBeenCalled();
+  frame.receive(one);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(home).toHaveBeenCalledExactlyOnceWith([id]);
+  expect(client.getSnapshot().tabs.get(id)).toBeUndefined();
+});
+
 async function groupedTabs(kind: "cloud" | "two cloud" | "mixed" | "sleeping") {
   const { client, browser, workspace, mount, hint, macId, profileId } = setup();
   await client.load();

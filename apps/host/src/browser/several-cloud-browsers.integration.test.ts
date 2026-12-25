@@ -122,6 +122,7 @@ async function twoBrowsers(storeFixture: StoreFixture, key: string, holdCreate?:
       authority,
       owner: { kind: "task" as const, threadId },
     },
+    connections: () => door.clients.size,
     disconnect: () => {
       for (const socket of door.clients) socket.terminate();
     },
@@ -260,6 +261,8 @@ describeStore("Several cloud browsers of one Home", (it) => {
       f.inventory["x-two"] = [];
       await expect(confirm(person, row)).resolves.toBeUndefined();
       await expect(confirm(f.actor, row)).resolves.toBeUndefined();
+      // None of these questions keeps the browser awake.
+      await vi.waitFor(() => expect(f.connections()).toBe(0));
       // Who gets no answer of the browser knows nothing of its pages.
       f.tickets.get("x-two")!.mockRejectedValue(new Error("no answer"));
       await expect(confirm(person, row)).rejects.toThrow();
