@@ -188,7 +188,16 @@ describe("app lifetime message delivery", () => {
         session.change({ scope, epoch: ++epoch });
         await vi.advanceTimersByTimeAsync(120_000);
       };
-      return { go, home, open, outbox, sent, session, store };
+      const put = (place: ClientScope, id: string, thread: typeof threadId, order: number) =>
+        store.port.put(place, {
+          localId: id,
+          command: { ...command(id), threadId: thread },
+          createdAt: new Date().toISOString(),
+          order,
+          attempted: false,
+          phase: "waiting",
+        });
+      return { go, home, open, outbox, put, sent, session, store };
     }
     const rows = (outbox: MessageOutbox) =>
       outbox.getSnapshot().messages.map((row) => [row.localId, row.phase, row.rejection?.code]);
@@ -273,17 +282,8 @@ describe("app lifetime message delivery", () => {
       outbox.dispose();
     });
     it("brings back however many wait, and what has no room as soon as there is some", async () => {
-      const { go, home, outbox, sent, store } = await waiting();
+      const { go, home, outbox, put, sent, store } = await waiting();
       const others = Array.from({ length: 4 }, () => createId("thread"));
-      const put = (place: ClientScope, id: string, thread: typeof threadId, order: number) =>
-        store.port.put(place, {
-          localId: id,
-          command: { ...command(id), threadId: thread },
-          createdAt: new Date().toISOString(),
-          order,
-          attempted: false,
-          phase: "waiting",
-        });
       // One task takes 20 at most, so what an even earlier key left for it does not fit at once.
       const earlier = { ...home, authorityKey: "an even earlier key" };
       for (let n = 2; n <= 20; n++) await put(home, `same ${n}`, threadId, n);
@@ -305,6 +305,27 @@ describe("app lifetime message delivery", () => {
       expect(await store.port.load(earlier)).toEqual([]);
       expect(sent).toEqual([]);
       outbox.dispose();
+    });
+    it("does not show again in one window what another has settled", async () => {
+      const { go, home, open, outbox, put, sent, store } = await waiting();
+      for (let n = 2; n <= 20; n++) await put(home, `same ${n}`, threadId, n);
+      await put({ ...home, authorityKey: "an even earlier key" }, "same 21", threadId, 21);
+      const other = open();
+      await go(moved(home));
+      for (const window of [outbox, other]) expect(rows(window)).toHaveLength(20);
+      await other.removeLocalCopy("same 2");
+      expect(rows(other).map(([id]) => id)).toContain("same 21");
+      other.observe([{ id: "message", clientSendKey: "same 21" }]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      for (const window of [outbox, other]) {
+        expect(rows(window)).toHaveLength(19);
+        expect(rows(window).map(([id]) => id)).not.toContain("same 21");
+      }
+      expect([...store.records.values()].join()).not.toContain("same 21");
+      expect(sent).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+      outbox.dispose();
+      other.dispose();
     });
     it("keeps a refusal's own words, and a record no one can read holds nothing up", async () => {
       const { go, home, outbox, sent, store } = await waiting();

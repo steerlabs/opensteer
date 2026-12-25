@@ -266,29 +266,35 @@ function withMessagesBeforeMove({
   const own = new Set<string>();
   const left = new Map<string, { readonly place: ClientScope; readonly entry: StoredMessage }>();
   let place: string | null = null;
+  /** Nothing is left under another key. Until then every load reads it anew: another window may have taken it. */
   let looked = false;
+  /** Whether this load knows what is left there. */
+  let known = false;
   return {
     async load(scope) {
       const held = (await legacy?.load(scope)) ?? [];
       own.clear();
+      left.clear();
       for (const { command } of held) own.add(command.idempotencyKey);
       if (place !== clientScopeKey(scope)) {
         place = clientScopeKey(scope);
         looked = false;
-        left.clear();
       }
       // Until then the person may only be the one this device remembers.
       const { phase, scope: confirmed } = session.connection.getSnapshot();
-      if (!looked && phase === "ready" && clientScopeKey(confirmed) === place) {
-        // What waits here still goes out when this fails; the next load looks again.
-        const found = await storage.beforeMove!(scope).catch(() => null);
-        for (const one of found ?? []) left.set(one.entry.localId, one);
-        looked = found !== null;
-      }
-      for (const id of own) left.delete(id);
+      const found =
+        !looked && phase === "ready" && clientScopeKey(confirmed) === place
+          ? // What waits here still goes out when this fails; the next load looks again.
+            await storage.beforeMove!(scope).catch(() => null)
+          : null;
+      for (const one of found ?? [])
+        if (!own.has(one.entry.localId)) left.set(one.entry.localId, one);
+      looked ||= found?.length === 0;
+      known = looked || found !== null;
       return [...held, ...[...left.values()].map(({ entry }) => unconfirmed(entry))];
     },
-    has: (scope, id) => left.has(id) || (legacy?.has ? legacy.has(scope, id) : own.has(id)),
+    has: (scope, id) =>
+      !known || left.has(id) || (legacy?.has ? legacy.has(scope, id) : own.has(id)),
     async remove(scope, id) {
       const found = left.get(id);
       if (found) {
