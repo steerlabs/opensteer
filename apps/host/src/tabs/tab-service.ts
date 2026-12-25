@@ -2348,20 +2348,17 @@ export class TabService implements TabServicePort {
     database: TabDatabase,
     input: Parameters<TabStore["resourceTabs"]>[2],
   ) {
-    const store = this.options.store;
-    const rows = await store.resourceTabs(database, ownerId, input);
-    const groups = await store.resourceTabGroups(
+    const { rows, groups } = await this.options.store.resourceTabsWithGroups(
       database,
       ownerId,
-      rows.map(({ id }) => id),
+      input,
     );
-    const catalog = new Map(rows.map(({ id }) => [id, { groupId: groups.get(id) ?? null }]));
     const { tabs } = await this.#projectRows(
       { kind: "person", ownerId },
       rows,
       { revision: 0, items: [] },
       database,
-      catalog,
+      groups,
     );
     const byId = new Map(tabs.map((tab) => [tab.tabId, tab]));
     return rows

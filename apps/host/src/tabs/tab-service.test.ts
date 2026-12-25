@@ -1469,8 +1469,10 @@ describe("closing a group", () => {
     const windowTab = row("window");
     const f = fixture([openPage, asleepPage, windowTab]);
     const storeMock = f.options.store as unknown as Record<string, unknown>;
-    storeMock.resourceTabs = vi.fn(async () => [openPage, asleepPage, windowTab]);
-    storeMock.resourceTabGroups = vi.fn(async () => new Map());
+    storeMock.resourceTabsWithGroups = vi.fn(async () => ({
+      rows: [openPage, asleepPage, windowTab],
+      groups: new Map([openPage, asleepPage, windowTab].map(({ id }) => [id, { groupId: null }])),
+    }));
     f.options.pages.state = vi.fn(async (_actor, record) =>
       record.id === asleepPage.id
         ? { state: "asleep" as const, usedBy: [] }

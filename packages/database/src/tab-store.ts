@@ -106,6 +106,11 @@ export interface PageUpdate {
 
 export type TabDatabase = Kysely<DatabaseSchema>;
 export type TabTransaction = Transaction<DatabaseSchema>;
+interface ResourceTabPage {
+  readonly after?: TabId;
+  readonly id?: TabId;
+  readonly limit: number;
+}
 export type TabWrite = Pick<
   TabRecord,
   "id" | "ownerId" | "kind" | "computerId" | "title" | "openedBy"
@@ -392,12 +397,8 @@ export class TabStore {
     });
   }
 
-  async resourceTabs(
-    database: TabDatabase,
-    ownerId: UserId,
-    input: { readonly after?: TabId; readonly id?: TabId; readonly limit: number },
-  ) {
-    const rows = await database
+  #resourcePage(database: TabDatabase, ownerId: UserId, input: ResourceTabPage) {
+    return database
       .selectFrom("personalTabs")
       .select(inventoryColumns)
       .select(sql<null>`null`.as("favicon"))
@@ -406,9 +407,35 @@ export class TabStore {
       .$if(input.after !== undefined, (q) => q.where("id", ">", input.after!))
       .$if(input.id !== undefined, (q) => q.where("id", "=", input.id!))
       .orderBy("id")
-      .limit(input.limit)
-      .execute(databaseOperationOptions());
+      .limit(input.limit);
+  }
+
+  async resourceTabs(database: TabDatabase, ownerId: UserId, input: ResourceTabPage) {
+    const page = this.#resourcePage(database, ownerId, input);
+    const rows = await page.execute(databaseOperationOptions());
     return rows.map((row) => this.#parse(row));
+  }
+
+  /**
+   * The same page, and the group each of its tabs is in. The layout is read once, into a map: as a
+   * join, a planner that guesses its size wrong makes a large one slower than a read of its own.
+   */
+  async resourceTabsWithGroups(database: TabDatabase, ownerId: UserId, input: ResourceTabPage) {
+    const rows = await this.#resourcePage(database, ownerId, input)
+      .select(
+        sql<TabGroupId | null>`(
+          select jsonb_object_agg(member.id, item->'group'->>'groupId')
+          from tab_layouts l
+          cross join lateral jsonb_array_elements(l.items) entries(item)
+          cross join lateral jsonb_array_elements_text(item->'group'->'tabIds') member(id)
+          where l.owner_id = ${ownerId}
+        ) ->> personal_tabs.id`.as("groupId"),
+      )
+      .execute(databaseOperationOptions());
+    return {
+      rows: rows.map(({ groupId: _groupId, ...row }) => this.#parse(row)),
+      groups: new Map(rows.map(({ id, groupId }) => [id, { groupId }])),
+    };
   }
 
   async resourceLayout(
