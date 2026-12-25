@@ -85,7 +85,7 @@ import {
   useCloudComputerSnapshot,
 } from "@opensteer/client/react";
 import { DeploymentIdSchema } from "@opensteer/core";
-import { currentCloudComputer } from "@opensteer/client/computers";
+import { cantOpenWords, currentCloudComputer } from "@opensteer/client/computers";
 import { CloudHomeSelectionProvider, useCloudHomeSelection } from "./cloud-home-selection.js";
 import { cloudComputerAccountFor } from "../components/settings/sections/cloud-computer.js";
 import { browserClientLifecycle } from "../host/browser-lifecycle.js";
@@ -975,7 +975,7 @@ export function placeAwaitingSignIn(
  */
 export function chooserNotice(
   place: DeploymentAccessDeployment | undefined,
-  snapshot: Pick<DeploymentAccessSnapshot, "account" | "selectedDeploymentId">,
+  snapshot: Pick<DeploymentAccessSnapshot, "account" | "mainComputer" | "selectedDeploymentId">,
   bridge: Pick<OpensteerDesktopBridge, "cancel" | "checkDeployments" | "select" | "signIn">,
 ): ChooserNotice | null {
   const { account } = snapshot;
@@ -1013,11 +1013,23 @@ export function chooserNotice(
     };
   }
   if (place.status === "needs-remote-access" || place.statusInfo.status === "offline") {
+    // The place keeps the name of the computer it began on, perhaps this one. The account says
+    // what it runs on now.
+    const elsewhere = snapshot.mainComputer?.elsewhere;
+    const away =
+      elsewhere?.deploymentId === place.id && elsewhere.kind
+        ? cantOpenWords(elsewhere.name, {
+            cantOpen: elsewhere.cantOpen,
+            cloudReason: elsewhere.cloudReason,
+            kind: elsewhere.kind,
+            signedOut: place.mainComputerSignedOut,
+          })
+        : null;
     return {
       action: { label: "Try again", run: () => bridge.checkDeployments() },
-      body: place.statusInfo.reason,
+      body: away?.detail ?? place.statusInfo.reason,
       signIn: false,
-      title: `${place.name} isn’t available right now`,
+      title: away?.title ?? `${place.name} isn’t available right now`,
     };
   }
   return null;

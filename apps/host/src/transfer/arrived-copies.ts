@@ -38,10 +38,13 @@ export async function receiveHostCopy(
   const copy = offer.copies.find(({ name }) => name === "host");
   if (!copy) throw new Error("This offer has none of the Home's own files");
   await mkdir(folder, { recursive: true, mode: 0o700 });
-  // What an earlier move that ended brought is of no use to this one.
-  for (const name of await readdir(folder))
-    if (name !== offer.archiveId) await rm(join(folder, name), { recursive: true, force: true });
-  return arrive({ ...offer, ...copy }, arrival(folder, offer.archiveId), signal);
+  const status = await arrive({ ...offer, ...copy }, arrival(folder, offer.archiveId), signal);
+  // What earlier moves brought that ended stays until this one has everything, or needs their room:
+  // then the Opensteer it comes from is at work, with all its files.
+  if (status === 0 || status === 6)
+    for (const name of await readdir(folder))
+      if (name !== offer.archiveId) await rm(join(folder, name), { recursive: true, force: true });
+  return status;
 }
 
 /**

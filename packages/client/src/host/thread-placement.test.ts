@@ -353,6 +353,21 @@ describe("Thread placement", () => {
         }),
       ]),
     );
+    // One that came along with a move keeps its name, and says which sign-in it waits for.
+    const moved = harnesses.map((harness) => ({ ...harness, wasSignedInAs: "me@example.test" }));
+    expect(threadPlacementOptions([managed], moved)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          accountName: "Codex",
+          detail: "Sign in to Codex · Before the move: me@example.test",
+        }),
+        expect.objectContaining({
+          available: true,
+          accountName: "Claude Code",
+          detail: expect.not.stringContaining("Before the move"),
+        }),
+      ]),
+    );
   });
 
   it("keeps a preparing engine unavailable for execution and sign-in", () => {

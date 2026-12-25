@@ -1,6 +1,7 @@
 import {
   accountCreateRequest,
   directSource,
+  signedInWords,
   startAccountSignIn,
   type AccountSignInFlow,
   type AccountSignInTarget,
@@ -59,7 +60,7 @@ export function useAccountSignIn(
         flow={open.flow}
         key={open.key}
         onCancel={close}
-        onDone={({ accountLabel }) => done(open.added, accountLabel)}
+        onDone={(state) => done(state, open.added)}
         onReturn={() => setAside(false)}
         title={open.title}
       />
@@ -71,7 +72,7 @@ export function useAccountSignIn(
         onClose={() => close("leave")}
         {...(!open.added ? { onCancel: close } : {})}
         onOtherSources={open.otherSources}
-        onDone={({ accountLabel }) => done(open.added, accountLabel)}
+        onDone={(state) => done(state, open.added)}
         onShowTab={
           showTab
             ? (tabId) => {
@@ -120,7 +121,7 @@ export function useAccountSignInStep(
         onShowTab={options.onOpenPage ?? null}
         onCloseSheet={options.onCloseSheet}
         onOtherSources={open.otherSources}
-        onDone={({ accountLabel }) => done(open.added, accountLabel)}
+        onDone={(state) => done(state, open.added)}
         title={open.title}
         whereLabel={open.whereLabel}
       />
@@ -282,17 +283,11 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
     });
   };
 
-  const done = (added: boolean, accountLabel: string | null): void => {
+  const done = (...signedIn: Parameters<typeof signedInWords>): void => {
     flowRef.current = null;
     setAside(false);
     setOpen(null);
-    const message = added
-      ? accountLabel
-        ? `Added ${accountLabel}`
-        : "Account added"
-      : accountLabel
-        ? `Signed in as ${accountLabel}`
-        : "Signed in";
+    const message = signedInWords(...signedIn);
     void AccessibilityInfo.announceForAccessibility(message);
     report({ kind: "done", message });
     open?.onDone?.();

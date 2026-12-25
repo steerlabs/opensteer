@@ -746,7 +746,29 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(await devicesState("com.apple.mail")).toBe(never);
     expect(await devicesState("com.apple.Safari")).toContain(mac);
     // Engine accounts as the person's own snapshot reads them, with the work location their
-    // commands name, and none of the source fields the person typed (ruling 3).
+    // commands name, and none of the source fields the person typed (ruling 3). Whose account one
+    // was before a move is for the person alone.
+    await host.store.database
+      .updateTable("harnessInstances")
+      .set({ wasSignedInAs: "me@example.test" })
+      .where("id", "=", machine.harnessInstanceId as never)
+      .execute();
+    const forThePerson = await testRpcData(
+      host.origin,
+      "resources.detail.get",
+      { kind: "harness" },
+      { headers: host.ownerHeaders },
+    );
+    expect(JSON.stringify(forThePerson)).toContain('"wasSignedInAs":"me@example.test"');
+    for (const [tool, input] of [
+      ["opensteer_state", { area: "engines" }],
+      ["opensteer_ai_account_list", {}],
+    ] as const) {
+      const read = await call(full, tool, input);
+      expect(read.isError, JSON.stringify(read.content)).not.toBe(true);
+      expect(JSON.stringify(read)).toContain(machine.harnessInstanceId);
+      expect(JSON.stringify(read)).not.toMatch(/me@example\.test|wasSignedInAs|cameFrom/u);
+    }
     const engines = await call(full, "opensteer_state", { area: "engines" });
     const harnesses = (engines.structuredContent!.view as { harnesses: Record<string, unknown>[] })
       .harnesses;
