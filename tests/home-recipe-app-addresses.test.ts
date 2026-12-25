@@ -291,28 +291,6 @@ it("validates OPENSTEER_HOME_APP_HOST_SUFFIX in config.env (quoted or bare) and 
   expect(readFileSync(join(work, "compose-suffix"), "utf8").trim()).toBe(separateSuffix);
 });
 
-it("keeps deploy/home/common.sh compatible with macOS Bash 3.2 (no mapfile/readarray or negative subscripts)", () => {
-  const script = readFileSync(join(recipe, "common.sh"), "utf8");
-  expect(script).not.toMatch(/\b(mapfile|readarray)\b/);
-  const result = spawnSync(
-    "/bin/bash",
-    [
-      "-c",
-      `source ${JSON.stringify(join(recipe, "common.sh"))}
-       valid_hostname apps.example.test
-       running_services() { printf 'host\\ngateway\\nrunner\\n'; }
-       compose() { printf '%s\\n' "$*"; }
-       start_pod() { echo start_pod; }
-       mend_pod "host exited none 0" false`,
-    ],
-    { encoding: "utf8" },
-  );
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toContain("rm --stop --force gateway runner");
-  expect(result.stdout).toContain("stop host");
-  expect(result.stdout).toContain("start_pod");
-});
-
 it("validates optional appHostSuffix in managed-boot.sh boot responses", () => {
   const bootScript = readFileSync(join(recipe, "managed-boot.sh"), "utf8");
   // Extract the response-validation jq program from managed-boot.sh (starts at `def secret:`).

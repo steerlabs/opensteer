@@ -267,7 +267,7 @@ valid_hostname() {
   for label in "${labels[@]}"; do
     [[ $label =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || return 1
   done
-  [[ ${labels[${#labels[@]} - 1]} =~ ^[a-z] ]]
+  [[ $label =~ ^[a-z] ]]
 }
 
 # A lowercase DNS name with room for a 26-character base32 app key label plus its dot (<= 253).
@@ -856,9 +856,9 @@ start_pod() {
     apply_firewall "$pid" && check_firewall "$pid" &&
     [[ $(host_pid) == "$pid" && $(readlink "/proc/$pid/ns/net") == "$namespace" ]] &&
     host=$(host_container) && stranded=$(stranded_services "$host") &&
-    { [[ -z $stranded ]] || { joined=() &&
-      while IFS= read -r line; do [[ -z $line ]] || joined+=("$line"); done <<< "$stranded" &&
-      { ((${#joined[@]} == 0)) || compose up -d --force-recreate --no-deps --pull never "${joined[@]}"; }; }; } &&
+    { [[ -z $stranded ]] || {
+      while IFS= read -r line; do joined+=("$line"); done <<< "$stranded" &&
+      compose up -d --force-recreate --no-deps --pull never "${joined[@]}"; }; } &&
     compose up -d --no-recreate --pull never && await_pod &&
     [[ $(host_pid) == "$pid" && $(readlink "/proc/$pid/ns/net") == "$namespace" ]] &&
     check_firewall "$pid" && printf '%s\n' "$pid" > "$home_dir/host.pid"; then
@@ -883,7 +883,7 @@ mend_pod() {
   $database || host=false
   if ! $host; then
     broken=()
-    while IFS= read -r service; do [[ -z $service ]] || broken+=("$service"); done < <(running_services | grep -vx host)
+    while IFS= read -r service; do broken+=("$service"); done < <(running_services | grep -vx host)
   fi
   if ! { { ((${#broken[@]} == 0)) || compose rm --stop --force "${broken[@]}"; } &&
     { $host || compose stop host; } && { $database || compose stop postgres; }; }; then
