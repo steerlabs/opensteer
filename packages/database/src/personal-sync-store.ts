@@ -742,8 +742,9 @@ const inlineTextMinBytes = sql<number>`(
   end
 )::int`;
 
-const estimatedItemBytes = sql<number>`(
-  octet_length(view::text) + coalesce(octet_length(refs::text), 0) + 256 + ${inlineTextMinBytes}
+/** What an item takes beside its inline prose, estimated. */
+const itemOverheadBytes = sql<number>`(
+  octet_length(view::text) + coalesce(octet_length(refs::text), 0) + 256
 )::int`;
 
 function drawableItemKeys(tx: Read, scope: DetailScope) {
@@ -751,7 +752,7 @@ function drawableItemKeys(tx: Read, scope: DetailScope) {
     .selectFrom("transcriptItems")
     .select(["id", "position", "isTurnStart"])
     .select(inlineTextMinBytes.as("minBytes"))
-    .select(estimatedItemBytes.as("estimatedBytes"))
+    .select(itemOverheadBytes.as("overheadBytes"))
     .where("visible", "=", true)
     .where("threadId", "=", scope.threadId);
   return scope.kind === "node"
@@ -762,7 +763,7 @@ function drawableItemKeys(tx: Read, scope: DetailScope) {
 type HydratableCandidate = {
   readonly id: string;
   readonly minBytes: number;
-  readonly estimatedBytes: number;
+  readonly overheadBytes: number;
   readonly deferredWork?: TranscriptDeferredWork;
 };
 
@@ -781,15 +782,19 @@ async function collectFoldedCandidates(
   maxTurns: number,
   unfoldRunId?: string | null,
 ): Promise<{ readonly candidates: readonly HydratableCandidate[]; readonly hasOlder: boolean }> {
-  const terminalRunRows = await tx
+  // The few Runs whose work stays in view, instead of every settled one the task ever had.
+  const settled = sql<boolean>`(status in ('completed','failed','interrupted')
+    and id is distinct from ${unfoldRunId ?? null}::text)`;
+  const runs = await tx
     .selectFrom("runs")
-    .select("id")
+    .select([
+      sql<string[]>`coalesce(array_agg(id) filter (where not ${settled}), '{}')`.as("inView"),
+      sql<boolean>`coalesce(bool_or(${settled}), false)`.as("anySettled"),
+    ])
     .where("threadId", "=", scope.threadId)
-    .where("status", "in", ["completed", "failed", "interrupted"])
-    .execute();
-  const terminalRuns = new Set<string>(terminalRunRows.map(({ id }) => id));
-  if (unfoldRunId) terminalRuns.delete(unfoldRunId);
-  if (terminalRuns.size === 0) {
+    .executeTakeFirstOrThrow();
+  const runsInView = new Set(runs.inView);
+  if (!runs.anySettled) {
     let query = drawableItemKeys(tx, scope).orderBy("position", "desc").orderBy("id", "desc");
     if (cursor)
       query = query.where(
@@ -808,7 +813,7 @@ async function collectFoldedCandidates(
     readonly createdAt: Date | string;
     readonly completedAt: string | null;
     readonly minBytes: number;
-    readonly estimatedBytes: number;
+    readonly overheadBytes: number;
   };
   type OpenStretch = {
     readonly runId: string;
@@ -865,7 +870,7 @@ async function collectFoldedCandidates(
       .select(["id", "position", "kind", "runId", "isTurnStart", "createdAt"])
       .select(sql<string | null>`view->>'completedAt'`.as("completedAt"))
       .select(inlineTextMinBytes.as("minBytes"))
-      .select(estimatedItemBytes.as("estimatedBytes"))
+      .select(itemOverheadBytes.as("overheadBytes"))
       .where("visible", "=", true)
       .where("threadId", "=", scope.threadId)
       .where(sql.raw<boolean>(taskItemsPredicate))
@@ -883,7 +888,7 @@ async function collectFoldedCandidates(
     }
     for (const row of batch) {
       const deferrable =
-        row.runId !== null && terminalRuns.has(row.runId) && isDeferrableWorkKind(row.kind);
+        row.runId !== null && !runsInView.has(row.runId) && isDeferrableWorkKind(row.kind);
       if (openStretch !== null) {
         if (deferrable && row.runId === openStretch.runId) {
           openStretch.count += 1;
@@ -1011,7 +1016,7 @@ async function selectHydratedWindow(
     ) {
       const candidate = candidates[offset]!;
       const nextMin = Number(candidate.minBytes) || 0;
-      const nextEstimate = Math.max(256, Number(candidate.estimatedBytes) || 256);
+      const nextEstimate = nextMin + candidate.overheadBytes;
       if (batchIds.length > 0 && (batchEstimated + nextEstimate > remaining || nextMin > remaining))
         break;
       batchIds.push(candidate.id);
