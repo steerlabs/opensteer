@@ -2,9 +2,12 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import { createHash } from "node:crypto";
 import { expect } from "vitest";
 import { sql } from "kysely";
-import { createId, type RequestCancellationReason } from "@opensteer/core";
+import { createId, type Request, type RequestCancellationReason } from "@opensteer/core";
+import type { PendingAgentEventV2 } from "@opensteer/protocol";
 import { OpensteerStore } from "./store.js";
 import { cancelPending } from "./request-cancellation.js";
+import { recoverLostRunTransaction } from "./run-recovery.js";
+import { jsonValue, threadPathLinks } from "./store-primitives.js";
 import "./connection.js";
 import {
   describeStore,
@@ -460,6 +463,253 @@ describeStore("Request continuation admission", (it) => {
     expect(
       (await store.requests.listPendingContinuations()).map(({ request }) => request.id),
     ).toEqual([abandoned.request.id]);
+  });
+  it("tells an answer again whose call the engine lost on a broken line, and asks nobody twice", async ({
+    storeFixture,
+  }) => {
+    const { store, startRunFixture } = storeFixture;
+    const fixture = await startRunFixture("lost-answer");
+    const claims = (await store.runCapabilityScope(fixture.run.id))!;
+    let ordinal = 1;
+    const reports = (...events: { type: PendingAgentEventV2["type"]; data: object }[]) =>
+      store.commitRunnerEvents(
+        events.map((event) => ({
+          environmentId: fixture.environmentId,
+          runnerId: fixture.runnerId,
+          runnerBootId: fixture.runnerBootId,
+          event: pendingEvent({
+            bindingGeneration: fixture.bindingGeneration,
+            environmentId: fixture.environmentId,
+            runId: fixture.run.id,
+            threadId: fixture.thread.id,
+            ordinal: ordinal++,
+            ...event,
+          } as never),
+        })),
+      );
+    const create = (title: string, callId: string) =>
+      store.requests.create({
+        askedByAgent: true,
+        callId,
+        kind: "person.question",
+        mode: "durable",
+        originatingRunId: fixture.run.id,
+        originatingThreadId: fixture.thread.id,
+        requestedBy: fixture.userId,
+        requiredActor: "requester",
+        payload: { kind: "person.question" },
+        presentation: {
+          kind: "form",
+          title,
+          fields: [{ id: "it", prompt: title, custom: true, multiSelect: false, secret: false }],
+        },
+      });
+    const said = () =>
+      ({
+        type: "assistant.message",
+        data: { content: [{ type: "text", text: "I asked." }], messageId: createId("message") },
+      }) as const;
+    /** One call of the engine: it asks, the person answers, and the answer leaves the Home. */
+    const ask = async (title: string, callId: string, reportedLater = false) => {
+      const call = { callId, tool: { namespace: "opensteer", name: "ask_person" } };
+      const started = { type: "tool.started", data: { ...call, arguments: { title } } } as const;
+      if (!reportedLater) await reports(started);
+      const { request, replayed } = await create(title, callId);
+      if (request.status === "pending")
+        await store.requests.answerPersonQuestion({
+          requestId: request.id,
+          resolvedBy: fixture.userId,
+          expectedRevision: (await store.requests.revision(request.id))!,
+          response: { kind: "form", answers: { it: ["blue"] } },
+        });
+      expect(await store.requests.markToolDelivered(request.id, claims)).toBe("delivered");
+      const returns = (isError: boolean) =>
+        reports(...(reportedLater ? [started, said()] : []), {
+          type: "tool.completed",
+          data: {
+            ...call,
+            isError,
+            output: {
+              text: isError ? "The response was lost" : JSON.stringify({ id: request.id }),
+            },
+          },
+        });
+      return { id: request.id, replayed, returns };
+    };
+
+    const heard = await ask("Which size?", "heard");
+    await heard.returns(false);
+    const lost = await ask("Which colour?", "lost");
+    await lost.returns(true);
+    const again = await ask("Which colour?", "again");
+    expect(again).toMatchObject({ id: lost.id, replayed: true });
+    await again.returns(false);
+    // Its computer could report nothing either until the line was back.
+    const gone = await ask("Which shape?", "gone", true);
+    await gone.returns(true);
+    const other = await ask("Which size?", "other");
+    expect(other.id).not.toBe(heard.id);
+    await other.returns(false);
+
+    // Whoever may ask nothing more hears nothing more either.
+    expect(await store.stopHeldRun(claims, "limit")).not.toBeNull();
+    await expect(create("Which shape?", "after the stop")).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    await finish(store, fixture, true);
+    expect(
+      (await store.requests.listPendingContinuations()).map(({ request }) => request.id),
+    ).toEqual([gone.id]);
+  });
+  it("gives back an answer to the agent's own question alone, and asks anew for all that needs approval", async ({
+    storeFixture,
+  }) => {
+    // A new kind of Request does not compile here until somebody decides what it is.
+    const kinds = {
+      "person.question": "given back",
+      "harness.approval": "asked anew",
+      "harness.input": "asked anew",
+      "browser.access": "asked anew",
+      "browser.password-sign-in": "asked anew",
+      "browser.sign-in": "asked anew",
+      "integration.access": "asked anew",
+      "machine.full-disk-access": "asked anew",
+      "device.access": "asked anew",
+      "computer.app.access": "asked anew",
+      "plugin.account": "asked anew",
+      "plugin.approval": "asked anew",
+      "plugin.input": "asked anew",
+    } satisfies Record<Request["kind"], "given back" | "asked anew">;
+    // These share the kind of a question.
+    const others = {
+      "a script to review": { scriptReview: "digest" },
+      "a script reviewed": { callId: "script:browser_use:1" },
+      "a command": { command: jsonValue({ type: "computer.restart" }) },
+      "a device's needs": { settlement: jsonValue({ subjectKind: "device-needs" }) },
+      "an operation": { agentOperation: jsonValue({ operationId: "op" }) },
+      "another card": { presentation: jsonValue({ kind: "external", title: "another card" }) },
+    };
+    const cases: [string, Record<string, unknown>, "given back" | "asked anew"][] = [
+      ...Object.entries(kinds).map(([kind, then]) => [kind, { kind }, then] as never),
+      ...Object.entries(others).map(([name, patch]) => [name, patch, "asked anew"] as never),
+      ["asked by another tool", {}, "asked anew"],
+      ["never asked by a known call", {}, "asked anew"],
+    ];
+    const { store, database, startRunFixture } = storeFixture;
+    const fixture = await startRunFixture("kinds-of-requests");
+    let ordinal = 1;
+    const report = (type: PendingAgentEventV2["type"], data: object) =>
+      store.commitRunnerEvent({
+        environmentId: fixture.environmentId,
+        runnerId: fixture.runnerId,
+        runnerBootId: fixture.runnerBootId,
+        event: pendingEvent({
+          bindingGeneration: fixture.bindingGeneration,
+          environmentId: fixture.environmentId,
+          runId: fixture.run.id,
+          threadId: fixture.thread.id,
+          ordinal: ordinal++,
+          type,
+          data,
+        } as never),
+      });
+    const create = async (title: string, callId: string) =>
+      (
+        await store.requests.create({
+          askedByAgent: true,
+          callId,
+          kind: "person.question",
+          mode: "durable",
+          originatingRunId: fixture.run.id,
+          originatingThreadId: fixture.thread.id,
+          requestedBy: fixture.userId,
+          requiredActor: "requester",
+          payload: { kind: "person.question" },
+          presentation: {
+            kind: "form",
+            title,
+            fields: [{ id: "it", prompt: title, custom: true, multiSelect: false, secret: false }],
+          },
+        })
+      ).request.id;
+    const continuation = (requestId: string) =>
+      database
+        .selectFrom("requestContinuations")
+        .select("status")
+        .where("requestId", "=", requestId as never)
+        .executeTakeFirstOrThrow();
+    const first = new Map<string, string>();
+    for (const [title, patch, then] of cases) {
+      const requestId = await create(title, `first ${title}`);
+      first.set(title, requestId);
+      await store.requests.answerPersonQuestion({
+        requestId,
+        resolvedBy: fixture.userId,
+        expectedRevision: (await store.requests.revision(requestId))!,
+        response: { kind: "form", answers: { it: ["yes"] } },
+      });
+      await database
+        .updateTable("requestContinuations")
+        .set({ status: "delivered" })
+        .where("requestId", "=", requestId)
+        .execute();
+      if (Object.keys(patch).length > 0)
+        await database.updateTable("requests").set(patch).where("id", "=", requestId).execute();
+      if (title !== "never asked by a known call") {
+        const name = title === "asked by another tool" ? "access_request" : "ask_person";
+        const call = { callId: `first ${title}`, tool: { namespace: "opensteer", name } };
+        await report("tool.started", { ...call, arguments: { title } });
+        await report("tool.completed", { ...call, isError: true, output: { text: "lost" } });
+      }
+      // Its call failed: only a question is to be told again.
+      expect(await continuation(requestId), title).toEqual({
+        status: then === "given back" ? "waiting" : "delivered",
+      });
+      await database
+        .updateTable("requestContinuations")
+        .set({ status: "waiting" })
+        .where("requestId", "=", requestId)
+        .execute();
+      const second = await create(title, `second ${title}`);
+      expect(second === requestId ? "given back" : "asked anew", title).toBe(then);
+    }
+
+    // The note after a loss tells the agent's own question alone, and only that is delivered with it.
+    await commitPersonalMutation(database, (tx) =>
+      recoverLostRunTransaction(tx, {
+        failure: {
+          code: "runner_restarted",
+          message: "Runner restarted",
+          retryable: false,
+          status: "failed",
+        },
+        links: threadPathLinks,
+        mayStillRun: false,
+        now: new Date(),
+        runId: fixture.run.id,
+      }),
+    );
+    const { id: commandId } = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", fixture.run.id)
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    await store.claimCommand(commandId, "after the loss");
+    const note = JSON.stringify((await store.loadRunDispatchContext(commandId)).inputs);
+    for (const [title, , then] of cases)
+      expect(note.includes(`'${title}' was`), title).toBe(then === "given back");
+    await database
+      .updateTable("threadInputs")
+      .set({ state: "delivered" })
+      .where("runId", "=", fixture.run.id)
+      .where("state", "=", "claimed")
+      .execute();
+    await store.requests.listPendingContinuations().catch(() => undefined);
+    for (const [title, , then] of cases)
+      expect(await continuation(first.get(title)!), title).toEqual({
+        status: then === "given back" ? "delivered" : "waiting",
+      });
   });
   it("refuses stale delivery and stop without consuming fallback", async ({ storeFixture }) => {
     const { store, startRunFixture } = storeFixture;

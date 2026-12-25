@@ -504,6 +504,7 @@ export class ProductToolHandlers {
       },
       requestedBy: caller.userId,
       requiredActor: "requester",
+      askedByAgent: true,
     });
     return questionResult(created.request, created.replayed, caller.kind === "program");
   }

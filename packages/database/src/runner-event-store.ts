@@ -39,9 +39,11 @@ import {
   transcriptPreview,
 } from "./transcript-store.js";
 import {
+  askedByItsAgent,
   completeRunReplacement,
   recoverLostRunTransaction,
   recoverPreStartBrokenSessionTransaction,
+  toldWithNote,
 } from "./run-recovery.js";
 import { moveTranscriptMessageToTail, syncTranscriptMessage } from "./message-visibility.js";
 import { clearThreadStartHold, confirmThreadUnconfirmedStop } from "./execution-recovery.js";
@@ -53,6 +55,7 @@ import {
   runTerminationUnprovenCode,
 } from "@opensteer/core";
 import { storableJson } from "./storable-json.js";
+import { isRecord } from "@opensteer/shared/isRecord";
 export { storableText } from "./storable-json.js";
 import { isConstraintViolation } from "./connection.js";
 import { type RunRow, type DatabaseSchema } from "./schema.js";
@@ -65,6 +68,7 @@ import {
 import {
   type EnvironmentId,
   type RunnerId,
+  type RunId,
   type ThreadId,
   OpensteerError,
   MessageAuthorSchema,
@@ -1173,6 +1177,8 @@ interface RunnerEventInput {
 
 interface EventsInOneCommit extends ReportsInOneCommit {
   readonly events: readonly PendingAgentEvent[];
+  /** Lost answers of all these reports are released once, before the first one locks the task. */
+  answersReleased?: true;
   thread?: StatementThread;
   /** The attempt they were all made under, locked and found current. */
   currentAttemptId?: RunnerStatementAttempt["id"];
@@ -1241,6 +1247,65 @@ async function lockReportedRows(
       .forNoKeyUpdate()
       .execute();
   together.rowsLocked = true;
+}
+
+/**
+ * An engine reports a question's call as failed although its answer had left this Home: the line
+ * between them broke. The answer is not delivered then. The next call that asks the same gets it,
+ * or it comes as a message once the Run is over.
+ */
+async function releaseLostAnswers(
+  tx: Transaction<DatabaseSchema>,
+  runId: RunId,
+  events: readonly PendingAgentEvent[],
+) {
+  const failed = events.flatMap((event) =>
+    event.type === "tool.completed" && event.data.isError ? [event.data.callId] : [],
+  );
+  if (failed.length === 0) return;
+  // A call that began and failed while its computer could not report has no row yet.
+  const titles = events.flatMap((event) =>
+    event.type === "tool.started" &&
+    failed.includes(event.data.callId) &&
+    event.data.tool.namespace === "opensteer" &&
+    event.data.tool.name === "ask_person" &&
+    isRecord(event.data.arguments) &&
+    typeof event.data.arguments.title === "string"
+      ? [event.data.arguments.title]
+      : [],
+  );
+  const lost = await tx
+    .selectFrom("requestContinuations")
+    .innerJoin("requests", "requests.id", "requestContinuations.requestId")
+    .select("requestContinuations.requestId")
+    .where("requests.originatingRunId", "=", runId)
+    .where(askedByItsAgent(titles))
+    .where("requestContinuations.status", "=", "delivered")
+    .where(
+      sql<boolean>`(requests.presentation->>'title' = any(${titles}) or exists (
+        select 1 from tool_calls lost where lost.run_id = ${runId}
+          and lost.call_id = any(${failed})
+          and lost.tool->>'namespace' = 'opensteer' and lost.tool->>'name' = 'ask_person'
+          and lost.arguments->>'title' = requests.presentation->>'title'))`,
+    )
+    .where(({ not }) =>
+      not(toldWithNote(sql.ref("requests.id"), sql.ref("requests.originatingRunId"))),
+    )
+    // Asked twice in the same words, and one of them came through.
+    .where(
+      sql<boolean>`not exists (select 1 from tool_calls heard where heard.run_id = ${runId}
+        and heard.status = 'completed' and not heard.is_error
+        and position(requests.id in heard.output::text) > 0)`,
+    )
+    .orderBy("requestContinuations.requestId")
+    .forNoKeyUpdate("requestContinuations")
+    .execute();
+  for (const { requestId } of lost)
+    await tx
+      .updateTable("requestContinuations")
+      .set({ status: "waiting", attemptedAt: null, updatedAt: new Date() })
+      .where("requestId", "=", requestId)
+      .execute();
 }
 
 /**
@@ -1431,6 +1496,10 @@ export async function commitRunnerEvent(
           (!lostExecution && !context.threadAdmitted)
         )
           refuseExecutionBinding();
+        // Before the task is locked, for all that is recorded with this report.
+        if (!together?.answersReleased)
+          await releaseLostAnswers(tx, run.id, together?.events ?? [event]);
+        if (together) together.answersReleased = true;
         const thread = together?.thread ?? (await lockStatementThread(tx, event.threadId));
         if (lostExecution) {
           assertRunnerEventTransition(run, event);
