@@ -21,11 +21,13 @@ import type { ReactNode } from "react";
 import { Pressable } from "react-native";
 import { color } from "../theme.js";
 import { opensteerMaterialColors } from "./material-colors.js";
+import { ProfileDisc, type ProfileMark } from "./profile-disc.js";
 import { androidMenuSymbol } from "./symbol-android.js";
 
 /** A menu's choice as Android draws it: `MenuAction` with a second line under its title. */
 export type AnchoredMenuAction = MenuAction & {
   /** A line under the title, such as what the choice does or where it leads. */
+  readonly mark?: ProfileMark;
   readonly subtitle?: string;
   readonly subactions?: AnchoredMenuAction[];
 };
@@ -120,7 +122,7 @@ function MenuPopupItems(props: MenuPopupProps): ReactNode {
     rows.push(
       <DropdownMenuItem key="back" onClick={props.onBack} modifiers={itemModifiers}>
         <DropdownMenuItem.LeadingIcon>
-          <MenuIcon name="arrow_back" onPress={props.onBack} tint={color.textSoft} />
+          <MenuIcon icon="arrow_back" onPress={props.onBack} tint={color.textSoft} />
         </DropdownMenuItem.LeadingIcon>
         <DropdownMenuItem.Text>
           <Text color={color.text} style={{ typography: "titleSmall" }}>
@@ -206,7 +208,8 @@ function MenuRow(props: {
       : typeof action.imageColor === "string"
         ? action.imageColor
         : color.textSoft;
-  const symbol = typeof action.image === "string" ? androidMenuSymbol(action.image) : undefined;
+  const leading =
+    action.mark ?? (typeof action.image === "string" ? androidMenuSymbol(action.image) : undefined);
   // A choice that can be in force says whether it is, as its checkmark shows: TalkBack reads
   // "selected" on the one in force. A dimmed choice takes no click, so it carries none.
   const modifiers =
@@ -215,9 +218,9 @@ function MenuRow(props: {
       : [...props.modifiers, selectable(action.state === "on", press)];
   return (
     <DropdownMenuItem enabled={!disabled} modifiers={modifiers} onClick={press}>
-      {symbol === undefined ? null : (
+      {leading === undefined ? null : (
         <DropdownMenuItem.LeadingIcon>
-          <MenuIcon disabled={disabled} name={symbol} onPress={press} tint={iconTint} />
+          <MenuIcon disabled={disabled} icon={leading} onPress={press} tint={iconTint} />
         </DropdownMenuItem.LeadingIcon>
       )}
       <DropdownMenuItem.Text>
@@ -238,11 +241,11 @@ function MenuRow(props: {
       </DropdownMenuItem.Text>
       {drills ? (
         <DropdownMenuItem.TrailingIcon>
-          <MenuIcon disabled={disabled} name="chevron_right" onPress={press} tint={color.muted} />
+          <MenuIcon disabled={disabled} icon="chevron_right" onPress={press} tint={color.muted} />
         </DropdownMenuItem.TrailingIcon>
       ) : action.state === "on" ? (
         <DropdownMenuItem.TrailingIcon>
-          <MenuIcon disabled={disabled} name="check" onPress={press} tint={color.ember} />
+          <MenuIcon disabled={disabled} icon="check" onPress={press} tint={color.ember} />
         </DropdownMenuItem.TrailingIcon>
       ) : null}
     </DropdownMenuItem>
@@ -250,12 +253,12 @@ function MenuRow(props: {
 }
 
 /**
- * A Material Symbol in a menu row. The React Native view hosting it takes the touch from the
+ * A symbol or profile mark in a menu row. The React Native view hosting it takes the touch from the
  * Compose row beneath, so it runs the row's action itself; the row keeps the accessibility.
  */
 function MenuIcon(props: {
   readonly disabled?: boolean;
-  readonly name: AndroidSymbol;
+  readonly icon: AndroidSymbol | ProfileMark;
   readonly onPress: () => void;
   readonly tint: string;
 }): ReactNode {
@@ -269,7 +272,11 @@ function MenuIcon(props: {
         onPress={props.onPress}
         style={{ height: iconSize, width: iconSize }}
       >
-        <SymbolView name={{ android: props.name }} size={iconSize} tintColor={props.tint} />
+        {typeof props.icon === "string" ? (
+          <SymbolView name={{ android: props.icon }} size={iconSize} tintColor={props.tint} />
+        ) : (
+          <ProfileDisc mark={props.icon} size={iconSize} />
+        )}
       </Pressable>
     </RNHostView>
   );

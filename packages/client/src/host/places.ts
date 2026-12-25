@@ -2,6 +2,7 @@ import { tabWorkOwner, type Tab, type TabId, type TabKind } from "@opensteer/cor
 import type { PlaceOccupant } from "@opensteer/protocol";
 import {
   browserIdentity,
+  browserProfileMark,
   displayAddress,
   sameIdentity,
   type PlaceBrowserIdentity,
@@ -171,7 +172,7 @@ export function placeOf(
       identity = {
         ...identity,
         name,
-        initial: Array.from(name.trim())[0]?.toLocaleUpperCase() ?? "?",
+        ...browserProfileMark(name),
         available: tab.state !== "unavailable",
       };
     }

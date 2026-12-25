@@ -8,6 +8,26 @@ import UIKit
 public final class ContextMenuModule: Module {
   public func definition() -> ModuleDefinition {
     Name("OpensteerContextMenu")
+    // SwiftUI menus take images, not embedded React Native views. Keep the image in memory.
+    Function("profileMark") { (initial: String, tint: String) -> String? in
+      guard let rgb = UInt32(tint.dropFirst(), radix: 16) else { return nil }
+      let fill = UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
+                         blue: CGFloat(rgb & 255) / 255, alpha: 1)
+      let attributes: [NSAttributedString.Key: Any] = [
+        .font: UIFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: UIColor.white,
+      ]
+      let letter = initial as NSString
+      let text = letter.size(withAttributes: attributes)
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1 // Image(uiImage:) reads the PNG at one point per pixel.
+      let renderer = UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22), format: format)
+      let data = renderer.pngData { context in
+        fill.setFill()
+        context.cgContext.fillEllipse(in: context.format.bounds)
+        letter.draw(at: CGPoint(x: 11 - text.width / 2, y: 11 - text.height / 2), withAttributes: attributes)
+      }
+      return "data:image/png;base64," + data.base64EncodedString()
+    }
     View(ContextMenuView.self) {
       Events("onAction")
       Prop("actions") { (view: ContextMenuView, actions: [ContextMenuAction]) in

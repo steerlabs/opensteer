@@ -13,7 +13,7 @@ import {
   startPageModel,
   startPageResults,
   detectStartPageInput,
-  profileTint,
+  browserIdentity,
   profileBadgesVisible,
   profileAwayWords,
   startPageResultProfile,
@@ -36,6 +36,15 @@ const page = (
   lastVisitAt: now().toISOString(),
 });
 describe("start page projection", () => {
+  it("uses the Account's palette and one whole letter, with grey for uncoloured profiles", () => {
+    const mark = (name: string, colour?: number) =>
+      browserIdentity(work, [{ id: work, name, homeRunnerId: null, colour }]);
+    expect(mark("Personal", 0)).toMatchObject({ initial: "P", tint: "#2F6FDE" });
+    expect(mark("  élan", 3)).toMatchObject({ initial: "É", tint: "#CC3355" });
+    expect(mark("👩‍💻 dev", 8)).toMatchObject({ initial: "👩‍💻", tint: "#0A7A7D" });
+    expect(mark("ßtudio")).toMatchObject({ initial: "ß", tint: "#6B7077" });
+    expect(mark("Future", 99)).toMatchObject({ tint: "#6B7077" });
+  });
   it("joins authorized profile and computer metadata and invalidates when metadata changes", () => {
     const client = new MockHostClient({ latencyMs: 0, now });
     try {
@@ -62,7 +71,6 @@ describe("start page projection", () => {
             : undefined,
         available: missing?.tab.state !== "unavailable",
       });
-      expect(profileTint("immutable")).toBe(profileTint("immutable"));
       expect(profileBadgesVisible(web)).toBe(true);
       expect(profileBadgesVisible(web.filter((place) => place.identity?.kind === "guest"))).toBe(
         false,

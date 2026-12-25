@@ -1,3 +1,4 @@
+import { countGraphemes, splitGraphemes } from "unicode-segmenter/grapheme";
 import { browserChoices, resolveBrowserChoice, type BrowserHere } from "./browser-choice.js";
 import { machineSelfRunnerId } from "./device-projection.js";
 import { parseNavigationInput, webSearchUrl, type NavigationInput } from "./navigation-input.js";
@@ -30,12 +31,29 @@ import type { TabDestination } from "./surfaces.js";
 
 export type BrowserIdentityChoice =
   { readonly kind: "profile"; readonly profileId: string } | { readonly kind: "guest" };
-const tints = ["#6e77c7", "#b66b88", "#408f83", "#b57c3a", "#8868ae", "#447eab"] as const;
-export function profileTint(profileId: string): string {
-  let hash = 2166136261;
-  for (const char of profileId) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-  return tints[(hash >>> 0) % tints.length]!;
+
+/** The Account chooses an index. Local profiles and colours this app doesn't know use grey. */
+const profileColours = [
+  "#2F6FDE",
+  "#6A3FB5",
+  "#B03A96",
+  "#CC3355",
+  "#BC4E0C",
+  "#8C6400",
+  "#5C7613",
+  "#1F7E48",
+  "#0A7A7D",
+];
+
+export function browserProfileMark(name: string, colour?: number) {
+  const first = splitGraphemes(name.trim()).next().value ?? "";
+  const upper = first.toUpperCase();
+  return {
+    initial: countGraphemes(upper) === 1 ? upper : first,
+    tint: profileColours[colour ?? -1] ?? "#6B7077",
+  };
 }
+
 export type PlaceBrowserIdentity =
   | { readonly kind: "guest"; readonly name: "Guest" }
   | {
@@ -57,8 +75,7 @@ export function browserIdentity(
     kind: "profile",
     profileId,
     name,
-    initial: Array.from(name.trim())[0]?.toLocaleUpperCase() ?? "?",
-    tint: profileTint(profileId),
+    ...browserProfileMark(name, profile?.colour),
     available: !!profile,
   };
 }
