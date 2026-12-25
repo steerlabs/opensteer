@@ -38,6 +38,7 @@ import { isDeepStrictEqual } from "node:util";
 import { cancelPending } from "./request-store.js";
 import { finalizeRunTransaction } from "./run-finalization.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
+import { toldWithNote } from "./run-recovery.js";
 import { runAnswers, runReply } from "./run-reply.js";
 import {
   outstandingDelegation,
@@ -413,7 +414,12 @@ export async function threadOrAssignmentHasPendingWork(
         expression.or([
           expression("requests.status", "=", "pending"),
           // Resolved, but the continuation that resumes the work is not queued yet.
-          expression("requestContinuations.status", "=", "waiting"),
+          expression.and([
+            expression("requestContinuations.status", "=", "waiting"),
+            expression.not(
+              toldWithNote(sql.ref("requests.id"), sql.ref("requests.originatingRunId")),
+            ),
+          ]),
         ]),
       )
       .limit(1)

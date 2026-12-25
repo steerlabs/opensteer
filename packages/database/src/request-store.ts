@@ -87,6 +87,7 @@ import {
 } from "./request-persistence.js";
 import { insertBrowserProfileOnLockedHome } from "./browser-session-store.js";
 import { runHasActiveGrant } from "./run-grants.js";
+import { askedByItsAgent, toldWithNote } from "./run-recovery.js";
 import type { DatabaseSchema, RequestRow } from "./schema.js";
 import {
   jsonValue,
@@ -2681,6 +2682,26 @@ export class RequestStore {
     return pending;
   }
 
+  /** A Run that went on after a loss started with these answers in its note. */
+  async #settleToldAnswers(): Promise<void> {
+    const told = await this.#database
+      .selectFrom("requestContinuations")
+      .innerJoin("requests", "requests.id", "requestContinuations.requestId")
+      .select("requests.id")
+      .where("requestContinuations.status", "=", "waiting")
+      .where(askedByItsAgent())
+      .where(toldWithNote(sql.ref("requests.id"), sql.ref("requests.originatingRunId")))
+      .execute();
+    const now = new Date();
+    for (const { id } of told)
+      await this.#database
+        .updateTable("requestContinuations")
+        .set({ attemptedAt: now, status: "delivered", updatedAt: now })
+        .where("requestId", "=", id)
+        .where("status", "=", "waiting")
+        .execute();
+  }
+
   async nextContinuationDeadline(
     retryMs: number,
     excludedRuns: ReadonlySet<RunId>,
@@ -2707,6 +2728,7 @@ export class RequestStore {
     retryBefore?: Date,
     excludedRuns: ReadonlySet<RunId> = new Set(),
   ): Promise<readonly PendingRequestContinuation[]> {
+    await this.#settleToldAnswers();
     const pending = this.#eligibleContinuations(excludedRuns)
       .selectAll("requests")
       .select([

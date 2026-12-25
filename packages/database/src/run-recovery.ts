@@ -19,7 +19,7 @@ import {
   type RunId,
   type RunAttemptId,
 } from "@opensteer/core";
-import { sql, type Transaction } from "kysely";
+import { sql, type RawBuilder, type Transaction } from "kysely";
 import { assignmentActivityEventsForRun } from "./assignment-store.js";
 import {
   computeFreshSessionInitialContext,
@@ -74,7 +74,10 @@ async function lostToPlannedStop(
 }
 
 const quotedInputs = 10;
-const answerQuoteBytes = 16 * 1_024;
+// The person's answers are added when the note is handed out, so it keeps room for them.
+const quotedAnswers = 10;
+const answerQuoteBytes = 8 * 1_024;
+const answersBytes = quotedAnswers * (answerQuoteBytes + 1_024);
 
 /** The newest messages the Run's agent has taken in, oldest first, and no earlier note like this. */
 async function deliveredInputs(
@@ -130,38 +133,107 @@ async function replyBefore(
   );
 }
 
+const answersHeading =
+  "The person settled these questions of yours. Their answers may not have reached you:";
+
 /**
- * What the person answered while the Run lasted. An answer goes to the call that waits for it, and
- * counts as delivered there, also when the computer behind that call was already gone.
+ * Whether a row of `requests` is a question that its agent asked with `ask_person`. Approvals of
+ * scripts, commands and operations, a device's needs and sign-ins share the kind, and an approval
+ * answers the one call it was asked for. None of them is told in a note or given back like a
+ * question, and neither is what nobody knows to be one. `titles`: of calls reported just now.
  */
-async function answersGiven(
+export const askedByItsAgent = (titles: readonly string[] = []) => sql<boolean>`(
+  requests.kind = 'person.question' and requests.mode = 'durable'
+  and requests.presentation->>'kind' = 'form' and requests.command is null
+  and requests.settlement is null and requests.agent_operation is null
+  and requests.script_review is null and requests.call_id not like 'script:%'
+  and (requests.presentation->>'title' = any(${titles}) or exists (
+    select 1 from tool_calls asked where asked.run_id = requests.originating_run_id
+      and asked.tool->>'namespace' = 'opensteer' and asked.tool->>'name' = 'ask_person'
+      and asked.arguments->>'title' = requests.presentation->>'title')))`;
+
+/**
+ * Whether an agent started a turn of this Run with a note that tells the answer to this Request in
+ * full. The mark behind the answer says so. Such an answer is delivered, and nothing waits for it.
+ */
+export const toldWithNote = (
+  requestId: RawBuilder<unknown>,
+  runId: RawBuilder<unknown>,
+) => sql<boolean>`exists (
+  select 1 from thread_inputs note_input
+  join messages note on note.id = note_input.message_id
+  where note_input.run_id = ${runId} and note_input.state = 'delivered'
+    and note.author->>'cause' = 'run-recovery'
+    and starts_with(note.content->1->>'text', ${answersHeading})
+    and position('(Request ' || ${requestId} || ')' in note.content->1->>'text') > 0)`;
+
+/**
+ * A recovered Run is handed out: its note gets what the person answered until now. An answer may have
+ * gone to a call that died with its computer, or be waiting to come as a message of its own after
+ * this Run. It still comes if the Run never starts with this note, and so do a secret, a file, a
+ * long answer, what does not fit here, and every answer from now on.
+ */
+export async function tellAnswersInNote(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
-): Promise<string | undefined> {
+): Promise<void> {
+  const note = await transaction
+    .selectFrom("messages")
+    .innerJoin("threadInputs", "threadInputs.messageId", "messages.id")
+    .select(["messages.id", "messages.content"])
+    .where("threadInputs.runId", "=", runId)
+    .where("threadInputs.state", "=", "claimed")
+    .where(sql<string>`messages.author->>'cause'`, "=", "run-recovery")
+    .orderBy("messages.sequence", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  if (!note) return;
   const settled = await transaction
     .selectFrom("requests")
-    .select(["kind", "presentation", "response", "status"])
+    .leftJoin("requestContinuations", "requestContinuations.requestId", "requests.id")
+    .select(["requests.id", "requests.kind", "presentation", "response", "requests.status"])
+    .select("requestContinuations.status as continuation")
     .where("originatingRunId", "=", runId)
-    .where("kind", "=", "person.question")
-    .where("mode", "=", "durable")
-    .where("status", "in", ["fulfilled", "declined"])
+    .where(askedByItsAgent())
+    .where("requests.status", "in", ["fulfilled", "declined"])
     .orderBy("resolvedAt", "desc")
-    .limit(10)
+    .limit(quotedAnswers)
     .execute();
-  if (settled.length === 0) return undefined;
-  return [
-    "The person settled these questions of yours. Their answers may not have reached you:",
-    ...settled.reverse().map((request) => {
-      const title = utf8Prefix(request.presentation.title, 160);
-      if (request.status === "declined") return `- '${title}' was dismissed without an answer.`;
-      const question = answeredQuestion(request);
-      if (!question)
-        return `- '${title}' was answered with a secret, which is not repeated here. Ask again if you do not have it.`;
-      const { answers, truncated } = answeredQuestionWithin(question, answerQuoteBytes);
-      const more = truncated || question.answers.some(({ attachments }) => attachments?.length);
-      return `- '${title}' was answered: ${answers.map(({ prompt, answer }) => `${prompt} ${answer.join(", ")}`).join("; ")}${more ? " (there is more, such as files: read it with opensteer_task_read)" : ""}`;
-    }),
-  ].join("\n");
+  const line = (request: (typeof settled)[number]) => {
+    const title = utf8Prefix(request.presentation.title, 160);
+    const told = `(Request ${request.id})`;
+    if (request.status === "declined")
+      return `- '${title}' was dismissed without an answer. ${told}`;
+    const question = answeredQuestion(request);
+    const quoted = question && answeredQuestionWithin(question, answerQuoteBytes);
+    const more =
+      quoted?.truncated || question?.answers.some(({ attachments }) => attachments?.length);
+    if ((!quoted || more) && request.continuation === "waiting")
+      return `- '${title}' was answered. The answer comes to you as a message of its own once this turn is over.`;
+    if (!quoted)
+      return `- '${title}' was answered with a secret, which is not repeated here. Ask again if you do not have it.`;
+    const answers = quoted.answers.map(({ prompt, answer }) => `${prompt} ${answer.join(", ")}`);
+    return `- '${title}' was answered: ${answers.join("; ")} ${more ? "(there is more, such as files: read it with opensteer_task_read)" : told}`;
+  };
+  // Handed out before: it was told then what had been answered then.
+  const [facts, ...rest] = MessageContentSchema.parse(note.content).filter(
+    (part) => part.type !== "text" || !part.text.startsWith(answersHeading),
+  );
+  let content: ContentPart[] | undefined;
+  const lines: string[] = [];
+  for (const request of settled) {
+    lines.unshift(line(request));
+    const text = [answersHeading, ...lines].join("\n");
+    const fitting = MessageContentSchema.safeParse([facts!, { type: "text", text }, ...rest]);
+    if (!fitting.success) break;
+    content = fitting.data;
+  }
+  if (!content) return;
+  await transaction
+    .updateTable("messages")
+    .set({ content: jsonValue(content) })
+    .where("id", "=", note.id)
+    .execute();
 }
 
 /** What the Home saw the agent do last, for one whose own conversation may have lost its end. */
@@ -172,7 +244,7 @@ async function lastSeen(
   const said = await replyBefore(transaction, run);
   const finished = await transaction
     .selectFrom("toolCalls")
-    .select("tool")
+    .select(["isError", "step", "tool"])
     .select(sql<string | null>`left(arguments::text, 400)`.as("argumentPreview"))
     .where("runId", "=", run.id)
     .where("nodeId", "is", null)
@@ -188,7 +260,7 @@ async function lastSeen(
       .reverse()
       .map(
         (call) =>
-          `- Finished in the present work: ${utf8Prefix(call.tool?.name ?? "Tool", 80)} ${utf8Prefix(call.argumentPreview ?? "", 300)}`,
+          `- ${call.step.result?.declined ? "Declined" : call.isError ? "Failed" : "Finished"} in the present work: ${utf8Prefix(call.tool?.name ?? "Tool", 80)} ${utf8Prefix(call.argumentPreview ?? "", 300)}`,
       ),
     ...(finished.length === 10
       ? ["- Read earlier steps with opensteer_task_read view activity."]
@@ -464,8 +536,6 @@ export async function recoverLostRunTransaction(
         text: summary,
       },
     ];
-    const answers = await answersGiven(transaction, run.id);
-    if (answers) content.push({ type: "text", text: answers });
     // An engine writes its conversation to its computer's disk without waiting for it. A computer
     // that loses power takes the last half minute with it: the message being worked on, too. After an
     // orderly stop it can be gone as well: from a full disk, or because an older disk came back.
@@ -498,9 +568,9 @@ export async function recoverLostRunTransaction(
         // Leave room in the ordinary message envelope for omitted IDs.
         if (
           quoted >= quotedInputs ||
-          content.length + parts.length + 1 > 63 ||
+          content.length + parts.length + 1 > 62 ||
           Buffer.byteLength(JSON.stringify([...content, header, ...parts]), "utf8") >
-            messageContentMaxSerializedBytes - 8_192
+            messageContentMaxSerializedBytes - answersBytes - 8_192
         ) {
           omitted.push(message.id);
           continue;
