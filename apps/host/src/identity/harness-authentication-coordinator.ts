@@ -386,6 +386,7 @@ export class HarnessAuthenticationCoordinator {
 
   close(): void {
     for (const attempt of this.#attempts.values()) this.#deleteAttempt(attempt);
+    this.#failures.clear();
   }
 
   async #ensureOnRunner(
@@ -489,6 +490,8 @@ export class HarnessAuthenticationCoordinator {
     if (!this.#deleteAttempt(attempt)) return;
     if (attempt.selection.mcpServer !== undefined) return;
     if (authentication.status === "failed") {
+      for (const [key, { until }] of this.#failures)
+        if (until <= this.#now()) this.#failures.delete(key);
       this.#failures.set(this.#key(attempt.environmentId, attempt.harnessInstanceId), {
         detail: authentication.detail,
         until: attempt.hardExpiresAt,
