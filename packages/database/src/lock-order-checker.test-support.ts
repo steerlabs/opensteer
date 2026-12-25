@@ -1350,27 +1350,32 @@ async function checked(
     text: statement,
   });
   // An open savepoint locks and writes under an ID of its own, which this backend holds a lock on.
-  const ids = state.savepoints.length
-    ? "select $2::text union select transactionid::text from pg_locks where locktype = 'transactionid' and pid = pg_backend_pid() and mode = 'ExclusiveLock'"
-    : "select $2::text";
+  const own = new Set([xid]);
+  if (state.savepoints.length)
+    for (const { id } of (
+      await raw(
+        client,
+        "select transactionid::text as id from pg_locks where locktype = 'transactionid' and pid = pg_backend_pid() and mode = 'ExclusiveLock'",
+      )
+    ).rows)
+      own.add(String(id));
   const observed = await raw(client, {
-    text: `with own(id) as (${ids}) select -1 as t, false as locked, id as key, null as value from own union all ${tables
+    text: tables
       .map((table, index) => {
         const key = keyExpression(table, "r", keys[index]!);
         const relation = relations[index]!;
-        return `select ${index} as t, true as locked, ${key} as key, held.mode as value from public.pgrowlocks($${index + 3}) p join ${relation} r on r.ctid=p.locked_row cross join lateral unnest(p.xids,p.modes) as held(xid,mode) where held.xid::text in (select id from own) and (held.mode <> 'For Key Share' or $1) union all select ${index}, false, ${key}, r.xmin::text from ${relation} r where r.xmin::text in (select id from own)`;
+        return `select ${index} as t, true as locked, ${key} as key, held.mode as value from public.pgrowlocks($${index + 3}) p join ${relation} r on r.ctid=p.locked_row cross join lateral unnest(p.xids,p.modes) as held(xid,mode) where held.xid::text = any($2::text[]) and (held.mode <> 'For Key Share' or $1) union all select ${index}, false, ${key}, r.xmin::text from ${relation} r where r.xmin::text = any($2::text[])`;
       })
-      .join(" union all ")}`,
+      .join(" union all "),
     values: [
       classification.ts
         .map((token) => token.text)
         .join(" ")
         .includes("for key share"),
-      xid,
+      [...own],
       ...relations,
     ],
   });
-  const own = new Set(observed.rows.filter(({ t }) => t === -1).map(({ key }) => String(key)));
   for (const [index, table] of tables.entries()) {
     const prior = before[index]!;
     const rows = observed.rows.filter((row) => row.t === index);
