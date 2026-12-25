@@ -3,6 +3,7 @@ import { sql } from "kysely";
 import { describe, expect, vi } from "vitest";
 import type { RunId } from "@opensteer/core";
 import type { PendingAgentEvent } from "@opensteer/protocol";
+import { createDatabase } from "./connection.js";
 import { withLockOrderMode } from "./lock-order-checker.test-support.js";
 import { pauseAfterLock } from "./lock-race.test-support.js";
 import { startPersonalQueuedRunFixture } from "./personal-run-fixture.test-support.js";
@@ -107,19 +108,43 @@ async function looks(action: () => Promise<unknown>) {
   };
 }
 
-/** Until one of this database's connections waits for a lock another holds. */
-const untilOneWaits = ({ database }: StoreFixture) =>
+/** Whoever comes first writes over connections of this name, so what waits for it can be told. */
+const first = "opensteer-first-of-two";
+async function asFirst<Result>(
+  { databaseUrl }: StoreFixture,
+  act: (database: StoreFixture["database"]) => Promise<Result>,
+) {
+  const database = createDatabase({
+    connectionString: databaseUrl,
+    applicationName: first,
+    maxConnections: 2,
+  });
+  try {
+    return await act(database);
+  } finally {
+    await database.destroy();
+  }
+}
+
+const theSyncRow = /from "client_sync_state" .*for no key update/u;
+// PostgreSQL shows a waiting statement's first kilobyte.
+const theRun = /^select "runs"\.\*, "receipt"\./u;
+/** Until this lock, and no other, is waited for, and the first of the two is what holds it. */
+const untilWaitingFor = (lock: RegExp, { database }: StoreFixture) =>
   expect
     .poll(
       async () =>
         (
-          await sql<{ waiting: boolean }>`select exists (
-            select 1 from pg_stat_activity where datname = current_database()
-              and wait_event_type = 'Lock' and cardinality(pg_blocking_pids(pid)) > 0
-          ) as waiting`.execute(database)
-        ).rows[0]?.waiting,
+          await sql<{ statement: string; holder: string }>`
+            select waiting.query as statement, holder.application_name as holder
+            from pg_stat_activity waiting
+              cross join lateral unnest(pg_blocking_pids(waiting.pid)) as blocking(pid)
+              join pg_stat_activity holder on holder.pid = blocking.pid
+            where waiting.datname = current_database() and waiting.wait_event_type = 'Lock'
+          `.execute(database)
+        ).rows,
     )
-    .toBe(true);
+    .toEqual([{ statement: expect.stringMatching(lock), holder: first }]);
 
 /** What the report came to: "recorded", or how it was refused. */
 const outcome = (report: Promise<unknown>) =>
@@ -144,46 +169,48 @@ const report = (store: OpensteerStore, inputs: Awaited<ReturnType<typeof reports
   inputs.length === 1 ? store.commitRunnerEvent(inputs[0]!) : store.commitRunnerEvents(inputs);
 
 /** The change is made and not yet committed when the report comes, and waits for it. */
-async function changeFirst(fixture: StoreFixture, race: Race, reports: readonly Report[]) {
-  const inputs = await reportsOf(fixture, race.run, reports);
-  const barrier = pauseAfterLock(fixture.database, race.made);
-  const change = race.change(new OpensteerStore(barrier.database));
-  let reported: Promise<string> | undefined;
-  try {
-    await Promise.race([barrier.reached, change.then(() => expect.fail("Nothing was changed"))]);
-    reported = outcome(report(fixture.store, inputs));
-    await untilOneWaits(fixture);
-    barrier.release();
-    await change;
-    return await reported;
-  } finally {
-    barrier.release();
-    await Promise.allSettled([change, reported]);
-    expect(barrier.conflicts).toEqual([]);
-  }
-}
+const changeFirst = (fixture: StoreFixture, race: Race, reports: readonly Report[]) =>
+  asFirst(fixture, async (database) => {
+    const inputs = await reportsOf(fixture, race.run, reports);
+    const barrier = pauseAfterLock(database, race.made);
+    const change = race.change(new OpensteerStore(barrier.database));
+    let reported: Promise<string> | undefined;
+    try {
+      await Promise.race([barrier.reached, change.then(() => expect.fail("Nothing was changed"))]);
+      reported = outcome(report(fixture.store, inputs));
+      await untilWaitingFor(theSyncRow, fixture);
+      barrier.release();
+      await change;
+      return await reported;
+    } finally {
+      barrier.release();
+      await Promise.allSettled([change, reported]);
+      expect(barrier.conflicts).toEqual([]);
+    }
+  });
 
 /** The report has read its Run with the attempt when the change comes, and waits for it. */
-async function reportFirst(fixture: StoreFixture, race: Race, reports: readonly Report[]) {
-  const inputs = await reportsOf(fixture, race.run, reports);
-  const barrier = pauseAfterLock(fixture.database, readsTheRunWithItsAttempt);
-  const reported = outcome(report(new OpensteerStore(barrier.database), inputs));
-  let change: Promise<unknown> | undefined;
-  try {
-    await barrier.reached;
-    change = race.change(fixture.store);
-    void change.catch(() => undefined);
-    await untilOneWaits(fixture);
-    barrier.release();
-    const result = await reported;
-    await change;
-    return result;
-  } finally {
-    barrier.release();
-    await Promise.allSettled([change, reported]);
-    expect(barrier.conflicts).toEqual([]);
-  }
-}
+const reportFirst = (fixture: StoreFixture, race: Race, reports: readonly Report[]) =>
+  asFirst(fixture, async (database) => {
+    const inputs = await reportsOf(fixture, race.run, reports);
+    const barrier = pauseAfterLock(database, readsTheRunWithItsAttempt);
+    const reported = outcome(report(new OpensteerStore(barrier.database), inputs));
+    let change: Promise<unknown> | undefined;
+    try {
+      await barrier.reached;
+      change = race.change(fixture.store);
+      void change.catch(() => undefined);
+      await untilWaitingFor(theSyncRow, fixture);
+      barrier.release();
+      const result = await reported;
+      await change;
+      return result;
+    } finally {
+      barrier.release();
+      await Promise.allSettled([change, reported]);
+      expect(barrier.conflicts).toEqual([]);
+    }
+  });
 
 /** A Run whose engine takes a message only by starting anew: a steer replaces its attempt. */
 async function replaced(fixture: StoreFixture): Promise<Race> {
@@ -453,31 +480,33 @@ describeStore("a tool report that comes alone", (it) => {
 
     // Written while the report waits for the Run: what it read of the attempt is older than that.
     const inputs = await reportsOf(fixture, run, [started("a")]);
-    const written = Promise.withResolvers<void>();
-    const commit = Promise.withResolvers<void>();
-    const writer = fixture.database.transaction().execute(async (tx) => {
-      await tx
-        .selectFrom("runs")
-        .select("id")
-        .where("id", "=", run.runId)
-        .forNoKeyUpdate()
-        .execute();
-      await recordRunNotAdmitted(tx, run.runId, run.bindingGeneration);
-      written.resolve();
-      await commit.promise;
+    await asFirst(fixture, async (database) => {
+      const written = Promise.withResolvers<void>();
+      const commit = Promise.withResolvers<void>();
+      const writer = database.transaction().execute(async (tx) => {
+        await tx
+          .selectFrom("runs")
+          .select("id")
+          .where("id", "=", run.runId)
+          .forNoKeyUpdate()
+          .execute();
+        await recordRunNotAdmitted(tx, run.runId, run.bindingGeneration);
+        written.resolve();
+        await commit.promise;
+      });
+      let reported: Promise<string> | undefined;
+      try {
+        await Promise.race([written.promise, writer]);
+        reported = outcome(report(fixture.store, inputs));
+        await untilWaitingFor(theRun, fixture);
+        commit.resolve();
+        await writer;
+        expect(await reported).toBe("recorded");
+      } finally {
+        commit.resolve();
+        await Promise.allSettled([writer, reported]);
+      }
     });
-    let reported: Promise<string> | undefined;
-    try {
-      await Promise.race([written.promise, writer]);
-      reported = outcome(report(fixture.store, inputs));
-      await untilOneWaits(fixture);
-      commit.resolve();
-      await writer;
-      expect(await reported).toBe("recorded");
-    } finally {
-      commit.resolve();
-      await Promise.allSettled([writer, reported]);
-    }
     expect(await evidence()).toMatchObject({ status: "current", endedAt: null });
     expect((await evidence()).terminalEvidenceAt).not.toBeNull();
 
