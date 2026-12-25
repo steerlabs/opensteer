@@ -532,8 +532,10 @@ describe("a Change aimed at this Mac", () => {
     it("waits for the disk Agent home is on, before anything pauses", async () => {
       const { move, state, elapse, listed } = preparing();
       state.receives = ["away"];
+      move.movedAway("hst_this_mac");
       move.observe(listed());
       await elapse(1);
+      expect(move.notice()).toBeNull();
       expect(move.view()).toMatchObject({ problem: "start" });
       expect(state.steps).not.toContain("claim");
       await elapse(3);

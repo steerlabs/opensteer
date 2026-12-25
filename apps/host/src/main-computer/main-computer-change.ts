@@ -111,6 +111,8 @@ interface StoredChange {
   readonly manifest?: ArchiveManifestSummary;
   readonly fraction: number;
   readonly startedAt: string;
+  /** Since when only the other computer is waited for: the files may have travelled for hours before. */
+  readonly waitingSince?: string;
   /** The Account already said the transfer is not open: unsealing needs no cancel there. */
   readonly ended?: true;
   /** Ended because this computer could not write the archive, or the Account would not take it. */
@@ -699,7 +701,11 @@ export class MainComputerChange {
           await this.#endAfterFailure(change, "archive-refused");
           return;
         }
-        await this.#transition(change, { step: "waiting", fraction: 1 });
+        await this.#transition(change, {
+          step: "waiting",
+          fraction: 1,
+          waitingSince: new Date(this.#now()).toISOString(),
+        });
         // From here on the lease's answers say when the other computer took over.
         void this.#ports.renewLease().catch(() => undefined);
         return;

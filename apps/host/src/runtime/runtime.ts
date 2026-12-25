@@ -603,6 +603,8 @@ export interface PersonalHostRuntime {
 export type HostRuntime = PersonalHostRuntime;
 export interface HostRuntimeOptions {
   readonly onPersonalUpgradeHeartbeat?: () => void;
+  /** The Account told this Home that Opensteer runs on another computer now. */
+  readonly onPersonalMovedAway?: () => void;
   /** As each pending database migration starts: the `step`th of `of`. */
   readonly onDatabaseMigration?: (step: number, of: number) => void;
   readonly onPersonalUpgradeBatch?: NonNullable<
@@ -6250,6 +6252,7 @@ export async function createHostRuntime(
               { epoch },
               "Opensteer moved to another computer; this Host starts no work",
             );
+            options.onPersonalMovedAway?.();
             // The move is done: nothing more for it to do, and its archive was adopted.
             mainComputerChange?.close();
             void moveCopies
