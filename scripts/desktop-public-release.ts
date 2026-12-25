@@ -72,6 +72,7 @@ function shipsWindows(platforms: readonly string[]): boolean {
 export function assetsFor(
   channel: Channel,
   platforms: readonly string[] = LEGACY_PLATFORMS,
+  home = false,
 ): string[] {
   const config = channelConfig(channel);
   return [
@@ -80,8 +81,35 @@ export function assetsFor(
     config.metadata,
     ...(shipsWindows(platforms) ? windowsAssetsFor(channel) : []),
     ...(channel === "stable" ? ["install.sh"] : []),
+    ...(home ? [HOME_INSTALLER_NAME] : []),
     "SHA256SUMS",
   ];
+}
+/** The installer a Cloud Computer's machine runs, one self-contained script. */
+export const HOME_INSTALLER_NAME = "opensteer-home.sh";
+const homeImage = z
+  .string()
+  .regex(
+    /^ghcr\.io\/steerlabs\/opensteer-home-(?:host|gateway|channel-runtime):\d+\.\d+\.\d+@sha256:[a-f0-9]{64}$/u,
+  );
+/**
+ * What a Cloud Computer's Home runs, by version and digest. Its tasks run on another machine and its
+ * browser is hosted, so the Runner's image and the browser's are not among them.
+ */
+const homeSchema = z.strictObject({
+  images: z.strictObject({
+    host: homeImage,
+    gateway: homeImage,
+    "channel-runtime": homeImage,
+  }),
+});
+function namesHomeImages(home: z.infer<typeof homeSchema>, version: string) {
+  const images = Object.entries(home.images);
+  return (
+    images.every(([name, image]) =>
+      image.startsWith(`ghcr.io/steerlabs/opensteer-home-${name}:${version}@`),
+    ) && new Set(images.map(([, image]) => image.split("@")[1])).size === images.length
+  );
 }
 const macInstallSnippet =
   "```sh\ncurl -fsSL https://github.com/steerlabs/opensteer/releases/latest/download/install.sh | sh\n```";
@@ -121,6 +149,8 @@ export const manifestSchema = z
     sourceSha: z.string().regex(/^[a-f0-9]{40}$/u),
     // Absent on a Mac-only release; a release that ships Windows names both platforms.
     platforms: z.tuple([z.literal("mac-arm64"), z.literal("win-x64")]).optional(),
+    // Absent when its images were not built: such a release is not offered to Cloud Computers.
+    home: homeSchema.optional(),
     assets: z.record(z.string(), hashSchema),
     feedURL: z.string().url(),
     privateFeed: z.boolean(),
@@ -138,13 +168,22 @@ export const manifestSchema = z
       });
     if (
       Object.keys(manifest.assets).sort().join("\n") !==
-      assetsFor(manifest.channel, platformsOf(manifest)).sort().join("\n")
+      assetsFor(manifest.channel, platformsOf(manifest), manifest.home !== undefined)
+        .sort()
+        .join("\n")
     )
       ctx.addIssue({ code: "custom", message: "Manifest assets disagree with channel" });
+    if (manifest.home && !namesHomeImages(manifest.home, manifest.version))
+      ctx.addIssue({ code: "custom", message: "Home images disagree with version" });
     if (manifest.feedURL !== config.feed && !manifest.privateFeed)
       ctx.addIssue({ code: "custom", message: "Private feed must be marked private" });
   });
 type Manifest = z.infer<typeof manifestSchema>;
+/** Every file of a release, its manifest among them. */
+export const releaseFiles = (manifest: Manifest) => [
+  ...assetsFor(manifest.channel, platformsOf(manifest), manifest.home !== undefined),
+  "release.json",
+];
 type Run = typeof runBounded;
 export const releaseSchema = z.object({
   id: z.number().int(),
@@ -822,17 +861,36 @@ export async function mergePreparedReleases(input: {
   const extra = mac.notes.slice(macNotes.length);
   if (!mac.notes.startsWith(macNotes) || (extra !== "" && !extra.startsWith("\n\n")))
     throw new Error("The Mac part's notes are not the Mac release notes");
-  const names = assetsFor(mac.channel, COMBINED_PLATFORMS).filter((name) => name !== "SHA256SUMS");
   const recorded: Record<string, string> = { ...mac.assets, ...windows.assets };
+  return writeRelease(
+    out,
+    {
+      ...mac,
+      platforms: [...COMBINED_PLATFORMS],
+      notes: notesFor(mac.channel, COMBINED_PLATFORMS) + extra,
+    },
+    assetsFor(mac.channel, COMBINED_PLATFORMS),
+    (name) => ({ dir: windows.assets[name] ? windowsDir : macDir, hash: recorded[name] }),
+  );
+}
+
+/** Copies every file from where it was checked into a new directory and records it afresh. */
+async function writeRelease(
+  out: string,
+  manifestInput: Omit<Manifest, "assets">,
+  assets: readonly string[],
+  from: (name: string) => { dir: string; hash: string | undefined },
+): Promise<Manifest> {
   // mkdir without recursive deliberately refuses to overwrite prior release evidence.
   await mkdir(out);
   try {
     const hashes: Array<readonly [string, string]> = [];
-    for (const name of names) {
-      const source = path.join(windows.assets[name] ? windowsDir : macDir, name);
-      await copyFile(source, path.join(out, name), constants.COPYFILE_EXCL);
+    for (const name of assets) {
+      if (name === "SHA256SUMS") continue;
+      const source = from(name);
+      await copyFile(path.join(source.dir, name), path.join(out, name), constants.COPYFILE_EXCL);
       const hash = await sha256File(path.join(out, name));
-      if (hash !== recorded[name]) throw new Error(`Asset differs: ${name}`);
+      if (hash !== source.hash) throw new Error(`Asset differs: ${name}`);
       hashes.push([name, hash]);
     }
     await writeFile(
@@ -840,9 +898,7 @@ export async function mergePreparedReleases(input: {
       hashes.map(([name, hash]) => `${hash}  ${name}\n`).join(""),
     );
     const manifest = manifestSchema.parse({
-      ...mac,
-      platforms: [...COMBINED_PLATFORMS],
-      notes: notesFor(mac.channel, COMBINED_PLATFORMS) + extra,
+      ...manifestInput,
       assets: Object.fromEntries([
         ...hashes,
         ["SHA256SUMS", await sha256File(path.join(out, "SHA256SUMS"))],
@@ -855,6 +911,46 @@ export async function mergePreparedReleases(input: {
     await rm(out, { recursive: true, force: true });
     throw error;
   }
+}
+
+/** What .github/scripts/home-images.sh leaves beside the installer. */
+const homePartSchema = z.strictObject({
+  version: versionSchema,
+  sourceSha: sourceShaSchema,
+  images: homeSchema.shape.images,
+  installerSha256: hashSchema,
+});
+
+/** Adds the Home's images, by name, and its installer to a checked release directory. */
+export async function addHome(input: {
+  dir: string;
+  homeDir: string;
+  out: string;
+}): Promise<Manifest> {
+  const dir = absolutePath.parse(input.dir);
+  const homeDir = absolutePath.parse(input.homeDir);
+  const out = absolutePath.parse(input.out);
+  const apps = manifestSchema.parse(
+    JSON.parse(await readFile(path.join(dir, "release.json"), "utf8")),
+  );
+  if (apps.home) throw new Error("This release already names its Home");
+  await requireExactDirectory(dir, releaseFiles(apps));
+  await verifyAssets(dir, apps);
+  await requireExactDirectory(homeDir, [HOME_INSTALLER_NAME, "home.json"]);
+  const home = homePartSchema.parse(
+    JSON.parse(await readFile(path.join(homeDir, "home.json"), "utf8")),
+  );
+  if (home.version !== apps.version || home.sourceSha !== apps.sourceSha)
+    throw new Error("The Home and the apps disagree on version/source");
+  return writeRelease(
+    out,
+    { ...apps, home: { images: home.images } },
+    assetsFor(apps.channel, platformsOf(apps), true),
+    (name) =>
+      name === HOME_INSTALLER_NAME
+        ? { dir: homeDir, hash: home.installerSha256 }
+        : { dir, hash: apps.assets[name] },
+  );
 }
 
 export async function verifyAssets(dir: string, manifest: Manifest) {
@@ -887,8 +983,7 @@ export function releaseManifest(
     release.assets
       .map((asset) => asset.name)
       .sort()
-      .join("\n") !==
-      [...assetsFor(manifest.channel, platformsOf(manifest)), "release.json"].sort().join("\n")
+      .join("\n") !== releaseFiles(manifest).sort().join("\n")
   )
     throw new Error("Release metadata/assets disagree with manifest");
   return manifest;
@@ -1011,9 +1106,7 @@ export async function draft(
         "--notes-file",
         notesPath,
         ...(manifest.prerelease || previewId ? ["--prerelease", "--latest=false"] : []),
-        ...[...assetsFor(manifest.channel, platformsOf(manifest)), "release.json"].map((name) =>
-          path.join(dir, name),
-        ),
+        ...releaseFiles(manifest).map((name) => path.join(dir, name)),
       ],
       { timeoutMs: releaseTransferTimeoutMs },
     );
@@ -1262,7 +1355,7 @@ export async function publish(
   }
 }
 
-const usage = `Usage: pnpm desktop:public-release <prepare|prepare-windows|merge|draft|publish> [options]
+const usage = `Usage: pnpm desktop:public-release <prepare|prepare-windows|merge|add-home|draft|publish> [options]
 
 Subcommands:
   prepare   Build release directory (ZIP, blockmap, updater YAML, SHA256SUMS, manifest):
@@ -1280,6 +1373,8 @@ Subcommands:
   merge     Combine a prepared Mac directory and a prepared Windows directory into one
             new release directory naming both platforms:
               --mac-dir /abs/prepared-mac --windows-dir /abs/prepared-windows --out /abs/new-dir
+  add-home  Add the images a Cloud Computer's Home runs, by name, and its installer:
+              --dir /abs/prepared --home-dir /abs/home --out /abs/new-dir
   draft     Create/update GitHub release draft from prepared directory:
               --dir /abs/prepared --repo owner/repo [--channel beta|stable] [--preview RUN_ID-ATTEMPT]
   publish   Verify and publish an existing draft release (normally run by release.yml):
@@ -1315,6 +1410,7 @@ export async function main(args = process.argv.slice(2)) {
       "publisher-name": { type: "string" },
       "mac-dir": { type: "string" },
       "windows-dir": { type: "string" },
+      "home-dir": { type: "string" },
       preview: { type: "string" },
     },
   });
@@ -1349,6 +1445,8 @@ export async function main(args = process.argv.slice(2)) {
       windowsDir: required("windows-dir"),
       out: required("out"),
     });
+  else if (subcommand === "add-home")
+    await addHome({ dir: required("dir"), homeDir: required("home-dir"), out: required("out") });
   else if (subcommand === "draft")
     await draft(
       required("dir"),
@@ -1365,7 +1463,7 @@ export async function main(args = process.argv.slice(2)) {
     });
   else
     throw new Error(
-      "Usage: desktop:public-release prepare|prepare-windows|merge|draft|publish [options]",
+      "Usage: desktop:public-release prepare|prepare-windows|merge|add-home|draft|publish [options]",
     );
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

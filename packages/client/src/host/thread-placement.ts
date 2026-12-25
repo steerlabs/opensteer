@@ -1,5 +1,5 @@
 import type { EnvironmentSummary, HarnessSummary, ThreadSummary } from "./client.js";
-import { accountDisplayName } from "./account-name.js";
+import { accountDisplayName, addressBefore } from "./account-name.js";
 import { observedAccountConnection } from "./connection-usage.js";
 import {
   automaticallyRunnable,
@@ -428,7 +428,9 @@ function placementOption(
       detail:
         asleep && catalog?.status === "authentication-required"
           ? "Asleep. Wake this computer to sign in"
-          : (catalog?.detail ?? "Checking models on this work location"),
+          : catalog?.status === "authentication-required"
+            ? [catalog.detail, addressBefore(harness, null)].filter(Boolean).join(" · ")
+            : (catalog?.detail ?? "Checking models on this work location"),
       models: [],
       modelSelection: unavailableSelection,
       observedConnections: catalog?.connections ?? [],

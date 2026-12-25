@@ -47,7 +47,8 @@ Each entry names an `engine`, and optionally a `model`, an `account` from
 `opensteer_ai_account_list` and an `effort` such as `high` or `xhigh`; without `model` it uses that
 account's own small model, and a model without that effort is skipped. Opensteer tries the person's
 entries in order, then its recommended order, so a missing file, key or empty list means the
-recommended order. `excludedAccounts` keeps those AI accounts out of background work. Keep the file
+recommended order. `excludedAccounts` keeps those AI accounts out of background work. After the main
+computer changed, an account named here means the one that took its place there. Keep the file
 strict JSON with only these keys. If it is invalid, the last valid settings keep running and your
 next Run's instructions name the error.
 

@@ -261,8 +261,9 @@ class Counted {
     return this.#running;
   }
 
-  /** The handler returned, handed back its reply, or threw. */
-  settled(): void {
+  /** The handler returned, handed back its reply, or threw. What it returned may be the answer. */
+  settled(answer?: unknown): void {
+    if (answer instanceof Readable) this.streams(answer);
     this.#running = false;
     this.#releaseWhenOver();
   }
@@ -353,12 +354,12 @@ export function installSealedHomeGate(app: FastifyInstance, sealedHome: SealedHo
         throw error;
       }
       if (!isThenable(result)) {
-        count.settled();
+        count.settled(result);
         return result;
       }
       return result.then(
         (value) => {
-          count.settled();
+          count.settled(value);
           return value;
         },
         (error: unknown) => {

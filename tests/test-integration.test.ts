@@ -101,9 +101,14 @@ describe("integration-test launcher", () => {
     expect(create[create.indexOf("--name") + 1]).toMatch(/^opensteer-integration-[a-f0-9-]{36}$/);
     expect(create[create.indexOf("--publish") + 1]).toBe("127.0.0.1::5432");
     // The image, then the server's own settings: a lock table large enough for files that drop
-    // their schema at the same time.
-    expect(create.at(-3)).toMatch(/^postgres:18-alpine@sha256:[a-f0-9]{64}$/);
-    expect(create.slice(-2)).toEqual(["-c", "max_locks_per_transaction=512"]);
+    // their schema at the same time, and plans that have to fit any values.
+    expect(create.at(-5)).toMatch(/^postgres:18-alpine@sha256:[a-f0-9]{64}$/);
+    expect(create.slice(-4)).toEqual([
+      "-c",
+      "max_locks_per_transaction=512",
+      "-c",
+      "plan_cache_mode=force_generic_plan",
+    ]);
     // Over TCP: the image's start-up server answers on its socket before the databases exist.
     expect(commands[2]?.arguments_.join(" ")).toContain("pg_isready -t 2 -h 127.0.0.1 ");
     // Docker would repeat a health check for as long as the container lives.

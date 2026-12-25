@@ -99,8 +99,8 @@ export type WaitingCloudComputer = z.infer<typeof WaitingCloudComputerSchema>;
 
 export const TransferIdSchema = z.string().min(1).max(128);
 /**
- * Every transfer opened now is a `change`. `restore` names transfers earlier releases opened from
- * a stored backup; none is opened any more, and it stays so their rows still read.
+ * `restore`: a Mac takes this Opensteer back from the copy it kept (`accountDeploymentReclaimPath`).
+ * Earlier releases also opened it from a stored backup.
  */
 export const TransferKindSchema = z.enum(["change", "restore"]);
 export const TransferStateSchema = z.enum([
