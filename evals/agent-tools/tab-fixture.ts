@@ -321,7 +321,7 @@ export class TabFixture {
           if (tab.state === "unavailable")
             return failure("conflict", tab.unavailableReason ?? "That tab is unavailable.", null);
         }
-        return { result: { status: "sent-unconfirmed", connectedDevices: 1 } };
+        return { result: { status: "changed", screenId: "screen-desktop" } };
       }
     }
     return failure("not_found", "Unknown fixture tool.", null);

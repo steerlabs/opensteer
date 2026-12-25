@@ -77,10 +77,10 @@ export interface VoiceCursor {
   /** The moving cursor, drawn over the whole app while it flies. */
   readonly layer: ReactNode;
   /**
-   * Runs `navigate` at once, every time. When `fromCall`, the call's cursor
-   * then leaves the pill for the row it opened, if the person can see it go.
+   * Runs `navigate` at once, every time. During a call the cursor then leaves
+   * its pill for the row it opened, if the person can see it go.
    */
-  show(target: VoiceTarget, fromCall: boolean, navigate: () => void): void;
+  show(target: VoiceTarget, navigate: () => void): void;
 }
 
 /**
@@ -115,10 +115,9 @@ export function useVoiceCursor(): VoiceCursor {
   );
 
   const show = useCallback<VoiceCursor["show"]>(
-    (target, fromCall, navigate) => {
-      const aim = fromCall ? voiceCursorAim(target) : null;
+    (target, navigate) => {
+      const aim = voiceCursorAim(target);
       navigate();
-      if (!fromCall) return;
       cancelAnimationFrame(frame.current);
       clearTimeout(timer.current);
       // The show may have moved the pill: it starts from where the pill is now.

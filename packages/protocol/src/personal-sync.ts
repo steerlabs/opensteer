@@ -31,7 +31,7 @@ import {
 } from "@opensteer/core";
 import { z } from "zod";
 import { VoiceSessionIdSchema } from "./voice.js";
-import { WorkspaceResultSchema } from "./workspace.js";
+import { ScreenSchema, WorkspaceResultSchema } from "./workspace.js";
 import {
   AuthenticatedUserViewSchema,
   PersonalCapabilitiesViewSchema,
@@ -187,10 +187,14 @@ export const ScopedClientMessageSchema = z.discriminatedUnion("type", [
     subscriptionId: detailId,
     anchorItemId: TranscriptItemIdSchema.optional(),
   }),
-  /** Negotiated by workspace-v1. Binding dies with the socket and is renewed on reconnect. */
+  /**
+   * What this socket answers `host.workspace` for, whole each time: the live call it holds and,
+   * by screens-v1, its window. It dies with the socket and is told again on reconnect.
+   */
   z.strictObject({
     type: z.literal("client.workspace"),
     sessionId: VoiceSessionIdSchema.nullable(),
+    screen: ScreenSchema.optional(),
   }),
   z.strictObject({
     type: z.literal("client.workspace.result"),

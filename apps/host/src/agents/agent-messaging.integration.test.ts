@@ -16,7 +16,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { createDatabase, migrateToLatest, OpensteerStore } from "@opensteer/database";
-import { CommandService, KeyedAdmissionQueue, RealtimeHub } from "@opensteer/orchestration";
+import { CommandService, KeyedAdmissionQueue } from "@opensteer/orchestration";
 import { HarnessInputSchema } from "@opensteer/protocol";
 import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
@@ -45,7 +45,6 @@ integration("agent-to-agent messaging round trip", () => {
     maxConnections: 4,
   });
   const store = new OpensteerStore(database);
-  const realtime = new RealtimeHub();
   const claimsByToken = new Map<string, RunToolScope>();
   const admission = new KeyedAdmissionQueue({
     maxInFlight: 4,
@@ -71,7 +70,6 @@ integration("agent-to-agent messaging round trip", () => {
   let execution: ReturnType<typeof personalTestExecution>;
   const service = new ProductToolsTestClient({
     computerUse,
-    personShow: (userId, message) => realtime.showToPerson(userId, message),
     browserSources: {
       agentCopyChromeCookies: async () => {
         throw new Error("Unexpected Chrome cookie copy");

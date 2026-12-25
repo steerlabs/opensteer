@@ -132,6 +132,7 @@ import {
   tabWriteAuthority,
   canReadTab,
 } from "../tabs/tab-authority.js";
+import { ScreenTools } from "../mcp/handlers/screens.js";
 import { TabToolHandlers } from "../mcp/handlers/tabs.js";
 import { BrowserScriptConfinement, BrowserToolHandlers } from "../mcp/handlers/browser.js";
 import { BrowserScriptService } from "../browser-use/browser-script-service.js";
@@ -4982,18 +4983,6 @@ export async function createHostRuntime(
       memoryPasses,
       realtime,
       computerUse,
-      personShow: async (userId, message) => {
-        const connectedDevices = await realtime.showToPerson(userId, message);
-        app.log.info(
-          {
-            userId,
-            runId: message.runId,
-            threadId: message.threadId,
-          },
-          "host.show",
-        );
-        return connectedDevices;
-      },
       tabs,
       supportsLoginFill: (scope) => {
         const runner = runners.identityForEnvironment(scope.environmentId);
@@ -5366,8 +5355,9 @@ export async function createHostRuntime(
       requestHold,
       (caller) => longRequestHold(caller.claims.runId),
     );
+    const screens = new ScreenTools({ database, realtime, store, tabs, work: agentWork });
     const commandTools = new CommandTools({
-      realtime,
+      screens,
       database,
       reads: () => personReadHandlers,
       authentication: harnessAuthenticationCoordinator,
@@ -5454,6 +5444,7 @@ export async function createHostRuntime(
         commands: commandTools,
         plugins: pluginTools,
         tabs: tabTools,
+        screens,
         discoverSources: { tabs },
         browser: new BrowserToolHandlers({
           review: scriptReview,

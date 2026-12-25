@@ -7,8 +7,7 @@ import {
   unsupportedCommand,
 } from "../command-input.js";
 import { agentRequest } from "../request-result.js";
-import type { RealtimeHub } from "@opensteer/orchestration";
-import { liveWorkspace } from "./workspace.js";
+import type { ScreenTools } from "./screens.js";
 import { connectionStateAreas } from "@opensteer/agent-tools/tools";
 import {
   AgentConnectionIdSchema,
@@ -159,7 +158,7 @@ export interface OwnerStateReads {
  */
 export class CommandTools {
   readonly #database: Kysely<DatabaseSchema>;
-  readonly #realtime: Pick<RealtimeHub, "workspace"> | undefined;
+  readonly #screens: Pick<ScreenTools, "look"> | undefined;
   readonly #registry: CommandRegistry;
   readonly #requests: () => CommandRequestService | undefined;
   readonly #administration: AdministrationToolHandlers;
@@ -169,7 +168,7 @@ export class CommandTools {
   readonly #counted: AgentCommandDoor["counted"];
   constructor(options: {
     /** The person's read handlers, as the Host registered them. */
-    readonly realtime?: Pick<RealtimeHub, "workspace">;
+    readonly screens?: Pick<ScreenTools, "look">;
     readonly reads?: () => Partial<OwnerStateReads> | undefined;
     readonly database: Kysely<DatabaseSchema>;
     readonly registry: CommandRegistry;
@@ -181,7 +180,7 @@ export class CommandTools {
     readonly counted?: AgentCommandDoor["counted"];
   }) {
     this.#database = options.database;
-    this.#realtime = options.realtime;
+    this.#screens = options.screens;
     this.#registry = options.registry;
     this.#requests = options.requests;
     this.#administration = options.administration;
@@ -486,11 +485,13 @@ export class CommandTools {
       return source(caller.userId);
     };
     switch (input.area) {
-      case "view": {
-        const result = await liveWorkspace(this.#database, this.#realtime, caller, call.signal);
-        if (!result) return { area: input.area, view: { status: "unavailable" } };
-        return { area: input.area, view: { status: result.status, ...result.view } };
-      }
+      case "view":
+        if (scope === "selected" || holder.anyoneChat) throw refuseArea();
+        if (!this.#screens) throw notFound();
+        return {
+          area: input.area,
+          view: { screens: await this.#screens.look(caller, call.signal) },
+        };
       case "ui":
         if (scope === "selected") throw refuseArea();
         return { area: input.area, view: await read(reads?.ui) };

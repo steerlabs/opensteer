@@ -2,6 +2,7 @@ import {
   AgentConnectionIdSchema,
   AttachmentIdSchema,
   MessageIdSchema,
+  MessageOriginSchema,
   RequestIdSchema,
   RunIdSchema,
   RunnerIdSchema,
@@ -12,7 +13,22 @@ import {
 import { z } from "zod";
 
 /**
- * An app lends a live Run its view. Only app vocabulary and object IDs cross
+ * A screen: one open Opensteer app window, which answers for what is on it and shows what it is
+ * asked to. It is told to the Home as its socket attaches and again as the person comes to it or
+ * leaves it; what is on it stays the app's own and is read from it live.
+ */
+export const ScreenSchema = z.object({
+  app: MessageOriginSchema.shape.app.optional(),
+  device: MessageOriginSchema.shape.device.optional(),
+  /** The person can see it now. */
+  foreground: z.boolean(),
+  /** They are in it, not in a window beside it. */
+  focused: z.boolean(),
+});
+export type Screen = z.infer<typeof ScreenSchema>;
+
+/**
+ * An app lends agents its view. Only app vocabulary and object IDs cross
  * this boundary. No route strings, titles, draft contents or synthetic taps.
  * Tabs have opaque IDs, so they travel separately from typed references.
  */
@@ -76,8 +92,11 @@ export type WorkspaceSnapshot = z.infer<typeof WorkspaceSnapshotSchema>;
 export const WorkspaceRequestSchema = z.object({
   type: z.literal("host.workspace"),
   id: z.uuid(),
-  threadId: ThreadIdSchema,
-  runId: RunIdSchema,
+  /** The task and Run asking. Absent for a connected agent's direct work, which has neither. */
+  threadId: ThreadIdSchema.optional(),
+  runId: RunIdSchema.optional(),
+  /** The live call whose agent asks: the app answers only while it still holds that call. */
+  callId: z.uuid().optional(),
   /** An omitted target is a fresh observation. */
   target: WorkspaceTargetViewSchema.optional(),
 });

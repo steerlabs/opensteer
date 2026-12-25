@@ -1,7 +1,13 @@
 // @vitest-environment happy-dom
 import { act, useState } from "react";
-import { beforeEach, expect, it, vi } from "vitest";
-import { createId, ThreadIdSchema, TriggerIdSchema, RequestIdSchema } from "@opensteer/core";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  BrowserProfileIdSchema,
+  createId,
+  ThreadIdSchema,
+  TriggerIdSchema,
+  RequestIdSchema,
+} from "@opensteer/core";
 import type { HostClient } from "@opensteer/client/host";
 import { mockConnectedAgents } from "@opensteer/client/mock";
 import { voiceAccount, type VoiceControllerInput } from "@opensteer/client/voice";
@@ -25,7 +31,6 @@ import {
 } from "./workspace.interaction.test-support.js";
 
 const runId = createId("run");
-let handle: Parameters<NonNullable<HostClient["bindWorkspace"]>>[1] | undefined;
 const stop = vi.fn(async () => {});
 const mute = vi.fn();
 
@@ -74,46 +79,25 @@ vi.mock("../apps/apps-page.js", () => ({
 }));
 
 beforeEach(() => {
-  handle = undefined;
   stop.mockClear();
   mute.mockClear();
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
 });
 
-function bindWorkspace() {
-  Object.assign(client, {
-    bindWorkspace: ((_sessionId, handler) => {
-      handle = handler;
-      return () => {
-        handle = undefined;
-      };
-    }) satisfies NonNullable<HostClient["bindWorkspace"]>,
-  });
-}
-
 async function start(from = "#app-sidebar") {
-  bindWorkspace();
   await click(element(`${from} [aria-label="Talk to Opensteer"]`));
   await settle();
   expect(
-    handle,
+    document.querySelector(".voice-island"),
     document.querySelector('.composer-notice[data-about="voice"]')?.textContent ?? "",
-  ).toBeDefined();
+  ).not.toBeNull();
 }
 
+/** What an agent gets from this window, in a call or not. */
 async function request(target?: WorkspaceTarget) {
   let reply!: Promise<WorkspaceResult>;
   await act(async () => {
-    reply = handle!(
-      {
-        type: "host.workspace",
-        id: crypto.randomUUID(),
-        threadId: ThreadIdSchema.parse(client.getSnapshot().voiceThreadId),
-        runId,
-        ...(target ? { target } : {}),
-      },
-      new AbortController().signal,
-    );
+    reply = client.askScreen(target);
   });
   await settle();
   return reply;
@@ -236,7 +220,6 @@ it("starts in place, keeps a private draft across Settings and exposes call cont
   expect(composerText(field)).toBe("Unsent words stay here");
   await click(element('.voice-island [aria-label="End"]'));
   expect(stop).toHaveBeenCalledOnce();
-  expect(handle).toBeUndefined();
   expect(document.querySelector(".voice-island")).toBeNull();
 });
 
@@ -251,7 +234,6 @@ it("starts from within Settings and ends there without changing what is open", a
   await click(element('.dialog--large .voice-island [aria-label="End"]'));
   expect(history.at(-1)).toEqual(before);
   expect(stop).toHaveBeenCalledOnce();
-  expect(handle).toBeUndefined();
 });
 
 it("offers the drivers that can carry audio on this computer in the call history picker", async () => {
@@ -362,7 +344,6 @@ it("offers an explicit fresh start on the named account and keeps previous calls
   expect(recovery.textContent).toContain("ask before commands");
   expect(document.querySelector(".voice-slot .exec-pill, [data-composer-input]")).toBeNull();
   expect(open).not.toHaveBeenCalled();
-  bindWorkspace();
   await click(element(".voice-recovery button"));
   expect(open).toHaveBeenCalledExactlyOnceWith({
     ...account,
@@ -516,7 +497,7 @@ it("offers a custom page's local navigation only while that exact page is in fro
   expect((await request()).view!.actions).not.toContain("custom/details");
 });
 
-it("leaves another foreground window alone and refuses unavailable or forged actions", async () => {
+it("refuses unavailable or forged actions, and acts in a window behind another", async () => {
   await mount("/automations");
   await start();
   const { revision } = (await request()).view!;
@@ -525,8 +506,240 @@ it("leaves another foreground window alone and refuses unavailable or forged act
   });
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
   document.dispatchEvent(new Event("visibilitychange"));
-  expect(await request({ action: "home", revision })).toMatchObject({ status: "unavailable" });
-  expect(history.at(-1)?.path).toBe("/automations");
+  expect(await request({ action: "home", revision })).toMatchObject({
+    status: "changed",
+    view: { screen: "home" },
+  });
+  expect(history.at(-1)?.path).toBe("/");
+});
+
+describe("what an agent shows, with no call", () => {
+  const tasks = () =>
+    client.getSnapshot().threads.filter((thread) => thread.purpose === "task" && thread.listed);
+  const openTask = (index = 0) => ThreadIdSchema.parse(tasks()[index]!.id);
+
+  it("opens a tab beside whatever task is there and leaves the message being typed alone", async () => {
+    await mount(
+      (host) => `/tasks/${host.getSnapshot().threads.find((t) => t.purpose === "task")!.id}`,
+    );
+    const path = history.at(-1)!.path;
+    const composer = element<HTMLElement>("[data-composer-input]");
+    await write(composer, "half a thought");
+    composer.focus();
+    const tab = pageTab();
+    expect(await request({ tabId: tab.destination.tabId })).toMatchObject({
+      status: "changed",
+      view: { taskId: path.split("/").at(-1), tabId: tab.key },
+    });
+    expect(history.at(-1)!.path).toBe(path);
+    expect(new URLSearchParams(history.at(-1)!.search).get("tab")).toBe(tab.key);
+    expect(document.activeElement).toBe(composer);
+    expect(composerText(composer)).toBe("half a thought");
+    // An agent is told that something is being written, never what.
+    await vi.waitFor(async () => expect((await request()).view).toMatchObject({ draft: true }));
+    expect(JSON.stringify(await request())).not.toContain("half a thought");
+    expect(await request({ tabId: tab.destination.tabId })).toMatchObject({
+      status: "already-visible",
+    });
+  });
+
+  it.each(["window", "phone", "plugin"] as const)("opens a %s tab", async (kind) => {
+    await mount("/");
+    const tab = [...client.getSnapshot().tabs.rows.values()].find(
+      (row) => row.kind === kind && row.state !== "unavailable",
+    )!;
+    expect(await request({ tabId: tab.tabId })).toMatchObject({
+      status: "changed",
+      view: { tabId: tab.tabId },
+    });
+  });
+
+  it("takes the place of another tab, an empty new tab, and Settings over the workspace", async () => {
+    await mount("/");
+    const [first, second] = [...client.getSnapshot().tabs.rows.values()].filter(
+      (row) => row.kind === "page" && row.state !== "unavailable",
+    );
+    await request({ tabId: first!.tabId });
+    expect(await request({ tabId: second!.tabId })).toMatchObject({
+      status: "changed",
+      view: { tabId: second!.tabId },
+    });
+    expect(client.getSnapshot().tabs.get(first!.tabId)).toBeDefined();
+    await action("new-tab");
+    element<HTMLInputElement>(".browser-stage input, [role=combobox]").focus();
+    expect(await request({ tabId: first!.tabId })).toMatchObject({ status: "changed" });
+    await act(async () => goTo!("/settings/general"));
+    expect(await request({ tabId: second!.tabId })).toMatchObject({
+      status: "changed",
+      view: { tabId: second!.tabId },
+    });
+    expect((await request()).view?.overlay).toBeUndefined();
+  });
+
+  it("never takes an address the person is typing, and says something is being written", async () => {
+    await mount("/");
+    await action("new-tab");
+    const address = element<HTMLInputElement>(".browser-stage input, [role=combobox]");
+    address.focus();
+    await typeInto(address, "exam");
+    const before = history.length;
+    const tabId = pageTab().destination.tabId;
+    for (const target of [{ tabId }, { taskId: openTask() }])
+      expect(await request(target)).toMatchObject({
+        status: "unavailable",
+        view: { screen: "new-tab", draft: true, tabId: null },
+      });
+    expect(history).toHaveLength(before);
+    expect(address.isConnected).toBe(true);
+    expect(address.value).toBe("exam");
+    expect(document.activeElement).toBe(address);
+    for (const name of ["hide-tab", "home"]) {
+      const { revision } = (await request()).view!;
+      expect(await request({ action: name, revision })).toMatchObject({ status: "unavailable" });
+    }
+    expect(address.value).toBe("exam");
+    // Once they are done with it, the same show lands.
+    address.blur();
+    expect(await request({ tabId })).toMatchObject({ status: "changed", view: { tabId } });
+  });
+
+  it("opens a task and keeps the tab beside it, even one no list here holds", async () => {
+    await mount(
+      (host) => `/tasks/${host.getSnapshot().threads.find((t) => t.purpose === "task")!.id}`,
+    );
+    const tab = pageTab();
+    await request({ tabId: tab.destination.tabId });
+    const taskId = openTask(1);
+    expect(await request({ taskId })).toMatchObject({
+      status: "changed",
+      view: { taskId, tabId: tab.key },
+    });
+    expect(await request({ taskId })).toMatchObject({ status: "already-visible" });
+    // On its way there is not there yet: nothing is claimed until the task is drawn.
+    const unlisted = ThreadIdSchema.parse(createId("thread"));
+    const reply = client.askScreen({ taskId: unlisted });
+    await vi.waitFor(() => expect(history.at(-1)!.path).toBe(`/tasks/${unlisted}`));
+    expect((await reply).status).toBe("sent-unconfirmed");
+  });
+
+  it("goes where a call is told to, with a message left in the composer", async () => {
+    await mount(
+      (host) => `/tasks/${host.getSnapshot().threads.find((t) => t.purpose === "task")!.id}`,
+    );
+    await start();
+    const composer = element<HTMLElement>("[data-composer-input]");
+    await write(composer, "half a thought");
+    composer.focus();
+    expect(await request({ taskId: openTask(1) })).toMatchObject({ status: "changed" });
+    expect(await action("home")).toMatchObject({ status: "changed", view: { screen: "home" } });
+  });
+
+  it("leaves the keyboard alone for a blank page, which takes it when the person goes there", async () => {
+    await mount("/");
+    const blank = await act(async () =>
+      client.openTab({
+        kind: "page",
+        url: "about:blank",
+        profileId: BrowserProfileIdSchema.parse(client.getSnapshot().browserProfiles[0]!.id),
+      }),
+    );
+    const other = pageTab().destination.tabId;
+    await request({ tabId: other });
+    const composer = element<HTMLElement>("[data-composer-input]");
+    composer.focus();
+    expect(await request({ tabId: blank.tabId })).toMatchObject({ status: "changed" });
+    await settle();
+    expect(document.activeElement).toBe(composer);
+    await request({ tabId: other });
+    // The same tab, from the person's own list, with the keyboard still in the composer.
+    composer.focus();
+    await click(element(`[data-place-key="${blank.tabId}"] .side-tab__main`));
+    await vi.waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Search or enter address"),
+    );
+  });
+
+  it("is not held off by an address only clicked into, or by a switch", async () => {
+    await mount("/");
+    const [first, second] = [...client.getSnapshot().tabs.rows.values()].filter(
+      (row) => row.kind === "page" && row.state !== "unavailable",
+    );
+    await request({ tabId: first!.tabId });
+    const address = element<HTMLInputElement>('.browser-address input:not([type="checkbox"])');
+    address.focus();
+    expect(document.activeElement).toBe(address);
+    expect(address.value).not.toBe("");
+    expect(await request({ tabId: second!.tabId })).toMatchObject({ status: "changed" });
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    document.body.append(toggle);
+    toggle.focus();
+    expect(toggle.value).toBe("on");
+    expect(await request({ tabId: first!.tabId })).toMatchObject({ status: "changed" });
+    toggle.remove();
+  });
+
+  it("never swaps the task under a message being typed, whose rest would go to another", async () => {
+    await mount(
+      (host) => `/tasks/${host.getSnapshot().threads.find((t) => t.purpose === "task")!.id}`,
+    );
+    const path = history.at(-1)!.path;
+    const composer = element<HTMLElement>("[data-composer-input]");
+    await write(composer, "half a thought");
+    composer.focus();
+    expect(await request({ taskId: openTask(1) })).toMatchObject({ status: "unavailable" });
+    for (const name of ["home", "automations", "settings", "new-tab"]) {
+      const { view } = await request();
+      expect(view!.actions).toContain(name);
+      expect(await request({ action: name, revision: view!.revision })).toMatchObject({
+        status: "unavailable",
+      });
+    }
+    expect(history.at(-1)!.path).toBe(path);
+    expect(document.activeElement).toBe(composer);
+    // A tab opens beside it, but over it where there is no room for two.
+    const { tabId } = pageTab().destination;
+    await resize(600);
+    composer.focus();
+    expect(await request({ tabId })).toMatchObject({ status: "unavailable" });
+    await resize(1280);
+    composer.focus();
+    expect(await request({ tabId })).toMatchObject({ status: "changed" });
+    // Looked away from, the message is a draft like any other.
+    composer.blur();
+    expect(await request({ taskId: openTask(1) })).toMatchObject({ status: "changed" });
+  });
+
+  it("works in a window the person cannot see, and says a dialog is in the way", async () => {
+    await mount("/");
+    const tab = pageTab();
+    const dialog = document.createElement("div");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    const before = history.length;
+    expect(await request({ tabId: tab.destination.tabId })).toMatchObject({
+      status: "unavailable",
+      view: { overlay: "dialog", tabId: null },
+    });
+    expect(history).toHaveLength(before);
+    dialog.remove();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    expect(await request({ tabId: tab.destination.tabId })).toMatchObject({
+      status: "changed",
+      view: { tabId: tab.key },
+    });
+  });
+
+  it("shows nothing for a tab that is gone or unavailable", async () => {
+    await mount("/");
+    const before = history.length;
+    const unavailable = [...client.getSnapshot().tabs.rows.values()].find(
+      (row) => row.state === "unavailable",
+    )!;
+    for (const tabId of [unavailable.tabId, createId("tab")])
+      expect(await request({ tabId })).toMatchObject({ status: "unavailable" });
+    expect(history).toHaveLength(before);
+  });
 });
 
 it("carries the actual ordering of visible rows without their titles", async () => {

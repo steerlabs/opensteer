@@ -1,19 +1,27 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseCiWorkflow, timedOutLanes, validateResults } from "./ci-check.mjs";
+import { jobTimeouts, timedOutLanes, validateResults } from "./ci-check.mjs";
 import { allNativeMacTasks, lanes, nativeMacMatrix } from "./ci-changes.mjs";
+import { browserShards } from "./ci-sharding.mjs";
 /** A plan and the `needs` its run produced, every selected lane green, every other skipped. */
 function run({ on = ["lint"], tasks = [], tests = [], integration = [], whole = false } = {}) {
   const selected = Object.fromEntries(
     lanes.map((k) => [k, k === "native-mac" ? tasks.length > 0 : on.includes(k)]),
   );
-  const shards = { tests: tests.length ? 2 : 0, integration: integration.length ? 1 : 0 };
+  const lane = selected["browser-journeys"];
+  const browser = { chromium: lane, extension: lane, web: lane };
+  const shards = {
+    tests: tests.length ? 2 : 0,
+    integration: integration.length ? 1 : 0,
+    "browser-journeys": browserShards(browser),
+  };
   const plan = {
     version: 2,
     nativeMac: tasks,
     files: { tests, integration },
     whole: { tests: whole, integration: whole },
     shards,
+    browser,
     lanes: selected,
   };
   const range = (n) => JSON.stringify(Array.from({ length: n }, (_, i) => i + 1));
@@ -25,6 +33,10 @@ function run({ on = ["lint"], tasks = [], tests = [], integration = [], whole = 
         "native-mac-tasks": JSON.stringify(nativeMacMatrix(tasks)),
         "tests-shards": range(shards.tests),
         "integration-shards": range(shards.integration),
+        "browser-shards": range(shards["browser-journeys"]),
+        ...Object.fromEntries(
+          Object.entries(browser).map(([part, chosen]) => [`browser-${part}`, String(chosen)]),
+        ),
       },
     },
     ...Object.fromEntries(lanes.map((k) => [k, { result: selected[k] ? "success" : "skipped" }])),
@@ -45,6 +57,23 @@ test("explicit skips pass on PRs and main pushes", () => {
     assert.doesNotThrow(() => validateResults(docs.plan, docs.needs, event));
     assert.doesNotThrow(() => validateResults(unit.plan, unit.needs, event));
   }
+});
+test("the browser job's parts, its shards and what the run was told agree", () => {
+  const web = run({ on: ["lint", "build-types", "browser-journeys"] });
+  assert.doesNotThrow(() => validateResults(web.plan, web.needs, "pull_request"));
+  const less = structuredClone(web);
+  less.plan.browser.web = false;
+  // The plan alone, or the workflow alone, cannot leave the journeys out.
+  assert.throws(() => validateResults(less.plan, less.needs, "pull_request"), /browser parts/);
+  less.needs.changes.outputs["browser-web"] = "false";
+  assert.throws(() => validateResults(less.plan, less.needs, "pull_request"), /browser parts/);
+  less.plan.shards["browser-journeys"] = 2;
+  less.needs.changes.outputs["browser-shards"] = "[1,2]";
+  assert.doesNotThrow(() => validateResults(less.plan, less.needs, "pull_request"));
+  const full = structuredClone(everything);
+  full.plan.browser.extension = false;
+  full.needs.changes.outputs["browser-extension"] = "false";
+  assert.throws(() => validateResults(full.plan, full.needs, "schedule"), /partial suites/);
 });
 test("a selected lane that skipped, failed or is missing fails Check", () => {
   for (const lane of ["tests", "build-types"])
@@ -535,7 +564,7 @@ test("real-browser command fails its existing job and Check and uploads inventor
     assert.ok(step.run.includes(flag), flag);
   assert.equal(step.env.CI_LANE, "browser");
   // Each shard runs its share of the browser files and of the web journeys, and Check reads both.
-  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4]);
+  assert.equal(job.strategy.matrix.shard, "${{ fromJSON(needs.changes.outputs.browser-shards) }}");
   assert.equal(job.strategy["fail-fast"], false);
   assert.match(
     step.run,
@@ -549,7 +578,13 @@ test("real-browser command fails its existing job and Check and uploads inventor
     journeys[0].run,
     /test:journeys --shard \$\{\{ matrix.shard \}\}\/\$\{\{ strategy.job-total \}\} .*--inventory "\$RUNNER_TEMP\/evidence\/journeys-\$\{\{ matrix.shard \}\}.inventory.json"/,
   );
-  assert.equal(journeys[0].if, undefined);
+  // Each part runs unless the plan left it out by name: a missing output runs it.
+  assert.equal(step.if, "needs.changes.outputs.browser-chromium != 'false'");
+  assert.equal(journeys[0].if, "needs.changes.outputs.browser-web != 'false'");
+  assert.equal(
+    job.steps.find((entry) => /browser-extension test:integration/.test(entry.run ?? "")).if,
+    "matrix.shard == 1 && needs.changes.outputs.browser-extension != 'false'",
+  );
   // One way journeys run: no step calls a single journey's script.
   assert.ok(job.steps.every((entry) => !/@opensteer\/web test:(?!journeys)/.test(entry.run ?? "")));
   assert.ok(
@@ -581,7 +616,7 @@ test("real-browser command fails its existing job and Check and uploads inventor
   assert.match(aggregate, /read\("plan", "ci-plan.json"\)/);
   assert.match(aggregate, /checkInventories\(browser, count, "browser"\)/);
   assert.match(aggregate, /checkInventories\(journeys, count, "journeys"\)/);
-  assert.match(aggregate, /strategy\.matrix\.shard\.length/);
+  assert.match(aggregate, /plan\.shards\["browser-journeys"\]/);
   assert.match(aggregate, /realBrowserTests/);
   assert.match(aggregate, /webJourneys/);
 });
@@ -604,19 +639,20 @@ test("the release-gating verification ignores only the named lanes' results", ()
   );
 });
 
-test("Check runs directly under node without pnpm install and parses ci.yml identically to yaml", async () => {
+test("Check runs directly under node without pnpm install and reads ci.yml's limits as yaml does", async () => {
   const { execFileSync } = await import("node:child_process");
   const { readFileSync } = await import("node:fs");
   const { importClosure, importEdges } = await import("./ci-imports.mjs");
   const { workflow } = await ciConfig();
   const raw = readFileSync(".github/workflows/ci.yml", "utf8");
-  const parsed = parseCiWorkflow(raw);
-  for (const [name, job] of Object.entries(workflow.jobs)) {
-    if (typeof job["timeout-minutes"] === "number")
-      assert.equal(parsed.jobs[name]?.["timeout-minutes"], job["timeout-minutes"], name);
-    if (Array.isArray(job.strategy?.matrix?.shard))
-      assert.deepEqual(parsed.jobs[name]?.strategy?.matrix?.shard, job.strategy.matrix.shard, name);
-  }
+  assert.deepEqual(
+    jobTimeouts(raw),
+    Object.fromEntries(
+      Object.entries(workflow.jobs).flatMap(([name, job]) =>
+        typeof job["timeout-minutes"] === "number" ? [[name, job["timeout-minutes"]]] : [],
+      ),
+    ),
+  );
   const steps = workflow.jobs.Check.steps;
   assert.ok(steps.every((step) => step.uses !== "./.github/actions/ci-setup"));
   assert.ok(steps.every((step) => !(step.run ?? "").includes("pnpm")));

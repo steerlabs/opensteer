@@ -1,5 +1,5 @@
+import { AppScreen, type ScreenNavigation, type ScreenView } from "../screen/screen.js";
 import { BrowserSurfaceIdSchema, HarnessIdSchema, ThreadIdSchema, createId } from "@opensteer/core";
-import { PersonShowMessageSchema } from "@opensteer/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolEntry } from "../host/client.js";
 import { VoiceStartError, type VoiceCall, type VoiceSnapshot as Snapshot } from "./contract.js";
@@ -14,7 +14,6 @@ import {
   settle,
   semanticVoice,
   voiceHost,
-  voiceIdentity,
   voiceTestId,
   voiceTestNow,
 } from "./voice.test-support.js";
@@ -31,13 +30,26 @@ afterEach(() => {
 });
 
 function setup(
-  options: { home?: "seeded" | "absent"; input?: Partial<VoiceControllerInput> } = {},
+  options: {
+    home?: "seeded" | "absent";
+    input?: Partial<VoiceControllerInput>;
+    view?: () => ScreenView;
+    navigate?: (target: ScreenNavigation) => boolean;
+  } = {},
 ) {
   const f = voiceHost(options.home);
+  const screen = new AppScreen(
+    {
+      currentView: options.view ?? (() => ({ threadId: null, tabId: null })),
+      ...(options.navigate ? { navigate: options.navigate } : {}),
+    },
+    f.host,
+  );
   const voice = semanticVoice();
   const onStart = vi.fn();
   const controller = new VoiceController({
     hostClient: f.host,
+    screen,
     media: voice.media,
     createProvider: () => voice.provider,
     createId: () => voiceTestId,
@@ -48,9 +60,11 @@ function setup(
     ...f,
     ...voice,
     controller,
+    screen,
     onStart,
     dispose: () => {
       controller.dispose();
+      screen.dispose();
       f.host.dispose();
     },
   };
@@ -84,7 +98,6 @@ describe("VoiceController", () => {
     permission.resolve(false);
     await opening;
     expect(f.provider.open).not.toHaveBeenCalled();
-    expect(f.controller.call()).toBeNull();
     f.dispose();
   });
   it("waits for a first inventory before deciding if Voice can start, while staying cancellable", async () => {
@@ -212,7 +225,6 @@ describe("VoiceController", () => {
     await f.controller.start();
     const { threadId, runId } = f.call.identity;
     expect(f.onStart).toHaveBeenCalledTimes(1);
-    expect(f.controller.call()).toEqual(f.call.identity);
     expect(observe, "the call's Thread was never held").toHaveBeenCalledWith(threadId);
     expect(f.controller.getSnapshot()).toMatchObject({
       phase: "listening",
@@ -259,7 +271,6 @@ describe("VoiceController", () => {
       heard: null,
       spoken: null,
     });
-    expect(f.controller.call()).toBeNull();
     expect(f.call.close).toHaveBeenCalledTimes(1);
     // Both holds end: Chat for the speaker, the call's Thread for its steps.
     expect(f.release).toHaveBeenCalledTimes(observe.mock.calls.length);
@@ -853,7 +864,6 @@ describe("VoiceController", () => {
       phase: "idle",
       notice: { kind: "ended", message: "The voice call ended." },
     });
-    expect(f.controller.call()).toBeNull();
     await f.controller.start();
     f.emit({ type: "closed", reason: "connection-lost" });
     expect(f.controller.getSnapshot().notice?.message).toBe("Voice disconnected.");
@@ -877,30 +887,28 @@ describe("what the person sees", () => {
 
   it("sends each changed view once, coalescing changes and retrying an unknown outcome", async () => {
     let view: { threadId: string | null; tabId: string | null } = { threadId: chat, tabId: null };
-    const f = setup({ input: { currentView: () => view } });
+    const f = setup({ view: () => view });
     await f.controller.start();
     expect(f.call.view).toHaveBeenCalledExactlyOnceWith({ threadId: chat, tabId: null });
-    await settle();
-    f.controller.refreshContext();
-    f.controller.refreshContext(true);
-    await settle();
+    const move = async (to: typeof view) => {
+      view = to;
+      f.screen.refresh();
+      await vi.advanceTimersByTimeAsync(250);
+    };
+    await move(view);
     expect(f.call.view, "an unchanged view was sent again").toHaveBeenCalledTimes(1);
 
     view = { threadId: null, tabId: tab };
-    f.controller.refreshContext();
-    view = { threadId: chat, tabId: tab };
-    f.controller.refreshContext();
-    await vi.advanceTimersByTimeAsync(250);
+    f.screen.refresh();
+    await move({ threadId: chat, tabId: tab });
     expect(f.call.view).toHaveBeenCalledTimes(2);
     expect(f.call.view).toHaveBeenLastCalledWith({ threadId: chat, tabId: tab });
 
     // A change made while one is in flight follows it; an unknown outcome is sent again.
     let finish!: () => void;
     f.call.view.mockImplementationOnce(() => new Promise<void>((resolve) => (finish = resolve)));
-    view = { threadId: chat, tabId: null };
-    f.controller.refreshContext(true);
-    view = { threadId: null, tabId: null };
-    f.controller.refreshContext(true);
+    await move({ threadId: chat, tabId: null });
+    await move({ threadId: null, tabId: null });
     expect(f.call.view).toHaveBeenCalledTimes(3);
     f.call.view.mockRejectedValueOnce(new TypeError("offline"));
     finish();
@@ -912,45 +920,45 @@ describe("what the person sees", () => {
     expect(f.call.view).toHaveBeenLastCalledWith({ threadId: null, tabId: null });
 
     // A refusal already ended the call, so nothing is retried.
-    view = { threadId: chat, tabId: null };
     f.call.view.mockRejectedValueOnce(new VoiceStartError("connection-failed"));
-    f.controller.refreshContext(true);
+    await move({ threadId: chat, tabId: null });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(f.call.view).toHaveBeenCalledTimes(6);
 
     // A route parameter that is not an id names nothing, the view last accepted.
-    view = { threadId: "settings", tabId: "" };
-    f.controller.refreshContext(true);
-    await settle();
+    await move({ threadId: "settings", tabId: "" });
     expect(f.call.view).toHaveBeenCalledTimes(6);
     f.dispose();
   });
 
-  it("acknowledges a screen change only from the live call, never one it replaced", async () => {
-    const f = setup();
+  it("acknowledges what an agent put on screen during a call, and nothing outside one", async () => {
+    let view: ScreenView = { threadId: chat, tabId: null };
+    const f = setup({
+      view: () => view,
+      navigate: (target) => {
+        if (target.kind !== "reference" || target.destination.kind !== "task") return false;
+        const { threadId } = target.destination;
+        view = { threadId, tabId: null, focusedId: threadId, screen: "task" };
+        f.screen.refresh();
+        return true;
+      },
+    });
+    f.publish({ waitingRequests: [] });
     const shown = vi.fn();
     f.controller.subscribeShown(shown);
+    const show = () =>
+      f.screen.handle(
+        { target: { taskId: ThreadIdSchema.parse(createId("thread")) } },
+        new AbortController().signal,
+      );
+    expect((await show()).status).toBe("changed");
+    expect(shown).not.toHaveBeenCalled();
     await f.controller.start();
-    const first = f.call.identity;
-    const message = (call: typeof first) =>
-      PersonShowMessageSchema.parse({
-        type: "host.show",
-        ...call,
-        target: { taskId: chat },
-      });
-    f.controller.showed(message(first));
+    expect((await show()).status).toBe("changed");
     expect(shown).toHaveBeenCalledTimes(1);
-    f.controller.showed(message({ ...first, runId: createId("run") }));
-    expect(shown).toHaveBeenCalledTimes(1);
-
     await f.controller.stop();
-    f.controller.showed(message(first));
-    f.call.identity = voiceIdentity();
-    await f.controller.start();
-    f.controller.showed(message(first));
-    expect(shown, "a replaced call still changed the screen").toHaveBeenCalledTimes(1);
-    f.controller.showed(message(f.call.identity));
-    expect(shown).toHaveBeenCalledTimes(2);
+    expect((await show()).status).toBe("changed");
+    expect(shown).toHaveBeenCalledTimes(1);
     f.dispose();
   });
 });
@@ -967,7 +975,7 @@ it("supplies compact changes and pending request IDs as facts without scripting 
     actions: ["custom/one"],
     actionLabels: { "custom/one": "Private label" },
   };
-  const f = setup({ input: { currentView: () => view } });
+  const f = setup({ view: () => view });
   f.publish({ waitingRequests: [] });
   Object.defineProperty(f.host, "workspaceAvailable", { value: true });
   await f.controller.start();

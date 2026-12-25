@@ -12,6 +12,7 @@ import type {
   OpensteerStore,
   TaskReader,
   TaskListReader,
+  ThreadCallerAuthority,
 } from "@opensteer/database";
 import type { RunToolScope, RunToolTokenService } from "../agents/run-tool-tokens.js";
 import type {
@@ -299,6 +300,19 @@ export function callerTaskList(caller: AgentCaller): TaskListReader {
     ...(caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin"
       ? { listedOnly: true }
       : {}),
+  };
+}
+/** Connection authority for any caller in a connected agent's lineage; undefined for native work. */
+export function connectionAuthorityForLineage(
+  caller: AgentCaller,
+): Extract<ThreadCallerAuthority, { kind: "connection" }> | undefined {
+  const lineage = callerLineage(caller);
+  if (!lineage) return undefined;
+  return {
+    kind: "connection",
+    userId: caller.userId,
+    connectionId: lineage.agentConnectionId,
+    accessMode: caller.accessMode,
   };
 }
 export function callerThread(caller: AgentCaller): Thread {
