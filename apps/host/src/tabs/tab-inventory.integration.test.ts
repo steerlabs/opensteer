@@ -292,7 +292,11 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("a person's tabs, read
         if (count)
           await host.store.database
             .deleteFrom("personalTabs")
-            .where("kind", "=", "plugin")
+            .where(
+              "id",
+              "in",
+              rows.map(({ id }) => id),
+            )
             .execute();
       }
     };

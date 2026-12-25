@@ -372,13 +372,13 @@ integration("a plugin's tab opens from its canonical page record", () => {
     );
     expect(await ask([])).toEqual({ answers: new Map(), statements: 0 });
     expect((await ask(ids.slice(0, 1))).statements).toBe(1);
-    // The last of more than one statement asks for is answered too.
-    const gone = Array.from({ length: pluginListLimit }, () => `app_${randomUUID()}`);
-    const many = await ask([...gone, ids[0]!]);
+    // More than one statement asks for: what each of them finds is answered.
+    const gone = Array.from({ length: pluginListLimit - 1 }, () => `app_${randomUUID()}`);
+    const many = await ask([ids[0]!, ...gone, ids[5]!]);
     expect(many.statements).toBe(2);
     expect(many.answers.size).toBe(pluginListLimit + 1);
     expect(many.answers.get(gone[0]!)).toBeNull();
-    expect(many.answers.get(ids[0]!)).toEqual(expected.get(ids[0]!));
+    for (const id of [ids[0]!, ids[5]!]) expect(many.answers.get(id)).toEqual(expected.get(id));
 
     // The same through their tabs; one more is on a computer that was removed.
     const now = new Date();

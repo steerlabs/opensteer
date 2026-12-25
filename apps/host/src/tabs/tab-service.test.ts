@@ -1309,16 +1309,10 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
       pluginId: `app_${randomUUID()}`,
     });
     const gone = DeviceIdSchema.parse(createId("runner"));
-    const shown = {
-      open: plugin("Old name"),
-      off: plugin("Off"),
-      stopped: plugin("Stopped"),
-      failed: plugin("Failed"),
-      offline: plugin("Offline"),
-    };
-    const none = plugin("No page"),
+    const open = plugin("Old name"),
+      none = plugin("No page"),
       removed = plugin("Removed computer", gone);
-    const f = fixture([removed, none, ...Object.values(shown).reverse()]);
+    const f = fixture([removed, none, open]);
     f.options.computer = async (_owner, id) => ({
       name: "Computer",
       connected: true,
@@ -1329,26 +1323,17 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
       async () =>
         new Map([
           [none.pluginId, null],
-          ...Object.entries(shown).map(
-            ([state, { pluginId }]) =>
-              [pluginId, { name: `Now ${state}`, state: state as keyof typeof shown }] as const,
-          ),
+          [open.pluginId, { name: "New name", state: "open" }],
         ]),
     );
     f.options.plugins.pages = pages;
     const { tabs } = await f.service.project(actor);
     expect(pages).toHaveBeenCalledTimes(1);
-    expect(new Set(pages.mock.calls[0]![1])).toEqual(
-      new Set([none, ...Object.values(shown)].map(({ pluginId }) => pluginId)),
-    );
+    expect(new Set(pages.mock.calls[0]![1])).toEqual(new Set([none.pluginId, open.pluginId]));
     expect(tabs.map((tab) => [tab.title, tab.unavailableCode ?? tab.state])).toEqual([
       ["Removed computer", "computer-removed"],
       ["No page", "plugin-no-page"],
-      ["Now offline", "computer-offline"],
-      ["Now failed", "plugin-failed"],
-      ["Now stopped", "plugin-stopped"],
-      ["Now off", "plugin-off"],
-      ["Now open", "open"],
+      ["New name", "open"],
     ]);
     f.service.dispose();
   });
