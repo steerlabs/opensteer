@@ -185,6 +185,8 @@ export function engineAccounts(options: {
   engine: Effect.Effect<PluginEngine>;
   owner: OwnerId;
   blobs: BlobStorage;
+  /** Whether a company is in force now. Nothing is provided without one. */
+  company(): boolean;
   authorizeBackground(plugin: string): Effect.Effect<void, Error>;
   scheduleAccess(
     plugin: string,
@@ -294,10 +296,11 @@ export function engineAccounts(options: {
     );
   };
   const read = (sdk: PluginEngine, app: AppId) =>
-    sdk[StorageHost].read(table, readEngineLinks(sql, app)).pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(rows)),
-      storage,
-    );
+    sdk[StorageHost].read(
+      table,
+      // Asked with each read: a live query runs again after the rules came.
+      Effect.suspend(() => readEngineLinks(sql, app, options.company())),
+    ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(rows)), storage);
   const lock = (app: AppId) => storage(lockEngineApp(sql, app));
   const get = (app: AppId) => Effect.flatMap(engine, (sdk) => sdk.apps.get({ app, owner }));
   const requirement = (app: App, name: string, scope: "app" | "user") => {

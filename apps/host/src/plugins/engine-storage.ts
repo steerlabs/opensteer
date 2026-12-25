@@ -251,12 +251,16 @@ export const engineAppAddresses = (sql: SqlClient.SqlClient, owner: string) =>
 export const lockEngineApp = (sql: SqlClient.SqlClient, app: string) =>
   sql`select id from plugin_engine_apps where id = ${app} for no key update`;
 
-/** An app's links. While the company provides an account, the person's own for it waits, unlisted. */
-export const readEngineLinks = (sql: SqlClient.SqlClient, app: string) =>
-  sql`select requirement, scope, account, consent, provided, floor(extract(epoch from created_at) * 1000)::float8 as "linkedAt"
-    from opensteer_account_links link where app = ${app} and (provided or not exists (
+const notProvidedInstead = `and (provided or not exists (
       select from opensteer_account_links given where given.app = link.app
-        and given.requirement = link.requirement and given.scope = link.scope and given.provided))
+        and given.requirement = link.requirement and given.scope = link.scope and given.provided))`;
+/**
+ * An app's links, which every plugin call reads. While the company provides an account, the person's
+ * own for it waits, unlisted. Without a company nothing is provided, so nothing is looked for.
+ */
+export const readEngineLinks = (sql: SqlClient.SqlClient, app: string, company: boolean) =>
+  sql`select requirement, scope, account, consent, provided, floor(extract(epoch from created_at) * 1000)::float8 as "linkedAt"
+    from opensteer_account_links link where app = ${app} ${sql.literal(company ? notProvidedInstead : "")}
     order by created_at, account`;
 
 /** Of these accounts, or of all of them, the ones the company provides to a plugin. */

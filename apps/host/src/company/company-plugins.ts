@@ -292,10 +292,20 @@ export class CompanyPlugins {
     const { catalog, company, plugins, report, serialize } = this.#options;
     const given = current.rules?.plugins ?? new Map<string, CompanyPlugin>();
     const here = new Map<string, CompanyPluginRow>();
+    let left = false;
     for (const row of await plugins.ofCompany(context.owner)) {
       const entry = given.get(row.key);
-      if (current.suspended || (entry && companyGives(entry, row.source))) here.set(row.key, row);
-      else await attempt(row.key, () => serialize(row.id, () => this.#takeBack(context, row)));
+      if (current.suspended || (entry && companyGives(entry, row.source))) {
+        here.set(row.key, row);
+        continue;
+      }
+      let gone = false;
+      await attempt(row.key, async () => {
+        const known = await serialize(row.id, () => this.#takeBack(context, row));
+        gone = true;
+        return known;
+      });
+      left ||= !gone;
     }
     const releaseOf = await catalog.company();
     const fromCatalog = given.size ? await plugins.fromCatalog(context.owner) : [];
@@ -332,7 +342,8 @@ export class CompanyPlugins {
         ...told(name, outcome),
       });
     }
-    report(current, said);
+    // With nothing given any more, the empty report says that nothing is left here either.
+    if (given.size > 0 || !left) report(current, said);
   }
 
   /** One plugin of the company's; the first answer is false while it waits for open work to end. */

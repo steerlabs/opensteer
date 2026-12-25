@@ -683,7 +683,7 @@ describeStore("The pass over a company's AI accounts", (it) => {
     await main.apply(rules({ default: true }));
     const [row] = await main.rows();
     const { history } = await store.getExecutionPreferences(main.userId);
-    expect(chosenOn(history, main.environmentId)).toMatchObject({
+    expect(chosenOn(history, main.environmentId)[0]).toMatchObject({
       harnessInstanceId: row!.id,
       modelSelection: pick("hy4-flash-free"),
     });

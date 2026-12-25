@@ -4353,7 +4353,12 @@ describe("the main computer", () => {
 
       it.each([
         ["awake, without a company", {}, answers(null), refusal],
-        ["awake, of another company", {}, answers({ server: "https://x.example" }), refusal],
+        [
+          "awake, of another company",
+          {},
+          answers({ server: "https://x.example", joined: true }),
+          refusal,
+        ],
         ["asleep, so that it can't say", asleep, vi.fn().mockRejectedValue(new Error()), undefined],
       ])("changes nothing here for one %s", async (_, overrides, company, expected) => {
         const cloud = owned(overrides);
@@ -4396,7 +4401,7 @@ describe("the main computer", () => {
         await settle();
         expect(mac.storedMarks()).toBeNull();
         expect(mac.fixture.select).not.toHaveBeenCalled();
-        answer.resolve({ ok: true, data: { company: { server, status: "active" } } });
+        answer.resolve({ ok: true, data: { company: { server, joined: true } } });
         await expect(adding).resolves.toEqual({ opened: true });
         expect(mac.marks()).toMatchObject({ deploymentId: mac.here, retired: true });
         mac.service.dispose();

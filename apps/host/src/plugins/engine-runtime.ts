@@ -419,6 +419,7 @@ export async function startEngine(
           engine: Deferred.await(ready),
           owner,
           blobs,
+          company: () => inForce.current !== null,
           diagnose: phase,
           purgeAccountData: (plugins) =>
             Effect.forEach(

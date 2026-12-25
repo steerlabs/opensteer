@@ -76,7 +76,8 @@ async function movedHome(f: StoreFixture, suffix: string) {
         .where("id", "=", threadId)
         .execute(),
     );
-    await f.store.updateHarnessInstance({ id: harnessInstance.id, enabled: false });
+    // The account it was made with is not one of this Home's.
+    await f.store.removeHarnessInstance(harnessInstance.environmentId, harnessInstance.id);
     if (picked)
       await f.store.enqueueThreadInput({
         requestedBy: own.userId,
@@ -152,6 +153,13 @@ describeStore("The work that follows a main computer, under a company", (it) => 
     const home = await movedHome(f, "follow-own");
     onTestFinished(() => home.work.close());
     // Of the same engine and provider only the company's is here.
+    await commitPersonalMutation(f.database, (tx) =>
+      tx
+        .updateTable("threads")
+        .set({ status: "archived" })
+        .where("id", "=", home.threadId)
+        .execute(),
+    );
     await f.store.removeHarnessInstance(home.environmentId, home.here.own);
     const task = await home.task("own", home.there.own);
     await home.place();

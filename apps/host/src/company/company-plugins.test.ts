@@ -939,8 +939,11 @@ it("still takes back what a company that ended gave, and installs nothing, while
 
   give(company.company, null, {}, {}, false, "Acme ended this computer's access.");
   // What could not be taken back is tried again, although nothing else is to be done here.
+  company.report.mockClear();
   publisher.remove.mockRejectedValueOnce(new Error("offline"));
   expect(await wake(updater)).toBeLessThanOrEqual(5_000);
+  // An empty report says that nothing is left, and with it the last trace of the company goes.
+  expect(company.report).not.toHaveBeenCalled();
   await wake(updater);
   expect(home.plugins).toEqual([]);
   expect(publisher.install).not.toHaveBeenCalled();

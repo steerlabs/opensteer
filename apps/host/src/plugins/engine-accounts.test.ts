@@ -56,6 +56,7 @@ test.each(["raw", "plain", "number", "boolean"] as const)(
       blobs: {
         get: () => Effect.succeed(Option.some(new TextEncoder().encode('{"protocol":14}'))),
       } as unknown as BlobStorage,
+      company: () => false,
       authorizeBackground: () => Effect.void,
       scheduleAccess: () => Effect.succeed(undefined),
     });
