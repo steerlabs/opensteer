@@ -476,6 +476,8 @@ export async function* treeEntries(
   try {
     yield* directoryEntry(root, top, context, top.mtime);
     yield* walk(root, top, context, false);
+    // Gone in between, its disk pulled out say: what was not found was not deleted.
+    if (!(await stillInPlace(top))) throw moved(root);
   } finally {
     await top.handle.close();
   }

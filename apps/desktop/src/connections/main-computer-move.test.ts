@@ -92,7 +92,7 @@ function world() {
     /** What the old main computer offers to travel ahead; an older one offers nothing. */
     offer: null as TransferCopyOffer | null,
     /** How bringing it goes, one after the other; `done` after that. */
-    receives: [] as ("again" | "ended" | "full" | "wait")[],
+    receives: [] as ("again" | "ended" | "full" | "away" | "wait")[],
     steps: [] as string[],
   };
   const crash = (step: NonNullable<typeof state.crashAfter>) => {
@@ -524,6 +524,18 @@ describe("a Change aimed at this Mac", () => {
       move.observe(listed());
       await elapse(1);
       expect(move.view()).toMatchObject({ problem: "space" });
+      await elapse(3);
+      expect(move.view()).toBeNull();
+      expect(state.steps.filter((step) => step === "receive").length).toBeGreaterThan(1);
+    });
+
+    it("waits for the disk Agent home is on, before anything pauses", async () => {
+      const { move, state, elapse, listed } = preparing();
+      state.receives = ["away"];
+      move.observe(listed());
+      await elapse(1);
+      expect(move.view()).toMatchObject({ problem: "start" });
+      expect(state.steps).not.toContain("claim");
       await elapse(3);
       expect(move.view()).toBeNull();
       expect(state.steps.filter((step) => step === "receive").length).toBeGreaterThan(1);

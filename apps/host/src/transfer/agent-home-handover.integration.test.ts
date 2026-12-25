@@ -12,7 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { sql } from "kysely";
@@ -39,6 +39,7 @@ import {
 } from "@opensteer/database/test-support/database";
 import {
   agentHomeArrival,
+  agentHomePlace,
   unpackArchive,
   type ArchiveTreeRoot,
 } from "@opensteer/deployment-archive";
@@ -176,6 +177,7 @@ it(
   180_000,
 );
 
+/** With `filesFirst`, both Macs have Agent home on another disk, and a link where it would be. */
 async function moveThereBackAndAgain(filesFirst: boolean) {
   const original = await cloneTestDatabase("host");
   const database = await cloneTestDatabase("host");
@@ -227,6 +229,14 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
     }
     if (String(url) === accountOrigin + managedWorkspaceWakePath(id)) return wake();
     return new Response(null, { status: 404 });
+  };
+  const onAnotherDisk = async (agentHome: string) => {
+    if (!filesFirst) return agentHome;
+    const elsewhere = join(root, "disk", randomUUID(), "Opensteer");
+    await mkdir(elsewhere, { recursive: true });
+    await mkdir(dirname(agentHome), { recursive: true });
+    await symlink(elsewhere, agentHome);
+    return elsewhere;
   };
   const hosts: { runtime: PersonalHostRuntime; close: () => Promise<void> }[] = [];
   const startHost = async (settings = config) => {
@@ -410,7 +420,8 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
           receiveHostCopy(arrived, copies("host")),
           receiveAgentHomeMain([linuxHome], Readable.from([JSON.stringify(copies("agent-home"))])),
         ];
-    const there = agentHomeArrival(mac ?? linuxHome, archiveId).directories["agent-home"];
+    const place = await agentHomePlace(mac ?? linuxHome);
+    const there = agentHomeArrival(place, archiveId).directories["agent-home"];
     await vi.waitFor(
       async () => expect(await readFile(join(there, "AGENTS.md"), "utf8")).toBe("not yet\n"),
       { timeout: 20_000, interval: 50 },
@@ -465,6 +476,8 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
       postgresBinDirectory: bin,
       mainComputer: "mac",
     };
+    // The folder agents there work in, and write into their links.
+    const macHome = await onAnotherDisk(source.personal!.agentHome);
     const first = await startHost(source);
     await claimPrivateMachineOwner(first.host, source);
     const now = new Date();
@@ -498,7 +511,6 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
         ).toBe(originalId),
       { timeout: 20_000, interval: 50 },
     );
-    const macHome = source.personal!.agentHome;
     await mkdir(join(macHome, "memory"), { recursive: true });
     await writeFile(join(macHome, "AGENTS.md"), "from the Mac\n", { mode: 0o640 });
     await writeFile(join(macHome, "memory", "MEMORY.md"), "remember the Mac\n");
@@ -722,6 +734,7 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
       mainComputer: "mac",
     };
     const localHome = local.personal!.agentHome;
+    const localPlace = await onAnotherDisk(localHome);
     const toMac = await sealFor(config, 2, localHome);
     await runner.stop();
     await close();
@@ -746,7 +759,7 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
           .selectFrom("personalSettings")
           .select(["agentHomeRebind", "agentHomePath"])
           .executeTakeFirstOrThrow();
-        expect(settings).toEqual({ agentHomeRebind: false, agentHomePath: localHome });
+        expect(settings).toEqual({ agentHomeRebind: false, agentHomePath: localPlace });
         expect(await setupTime(back.host.store)).toEqual(originalSetup);
         expect((await findPersonalSettings(back.host.store.database))?.agentHome.computerId).toBe(
           mac,
@@ -757,6 +770,7 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
     );
     expect(await readFile(join(localHome, "AGENTS.md"), "utf8")).toBe("survived sleep\n");
     expect(await readlink(join(localHome, "CLAUDE.md"))).toBe("AGENTS.md");
+    expect(await realpath(localHome)).toBe(localPlace);
     await checkLinks("survived sleep\n");
     expect(await readFile(join(localHome, "memory", "MEMORY.md"), "utf8")).toBe(
       "remember the Mac\n",

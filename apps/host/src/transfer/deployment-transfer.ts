@@ -24,6 +24,7 @@ import type { HostConfig } from "@opensteer/config";
 import { OpensteerError, type ComputerFolder, type RunnerId } from "@opensteer/core";
 import {
   archiveCopyRoots,
+  agentHomePlace,
   archiveTreeRoots,
   dumpDatabase,
   packArchive,
@@ -459,7 +460,7 @@ export async function adoptDeployment(
     : (options.agentHome ?? config.personal?.agentHome);
   if (!agentHome || !config.personal) throw new Error("A Personal Home needs an Agent home");
   const environmentId = config.personal.environmentId;
-  const directories = treeDirectories(config, agentHome);
+  const directories = treeDirectories(config, await agentHomePlace(agentHome));
   const keyFromDesktop = config.credentialKeyPath === personalCredentialKeySource;
   const keyPath = keyFromDesktop
     ? options.credentialKeyOut

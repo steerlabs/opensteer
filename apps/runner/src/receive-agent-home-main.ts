@@ -9,7 +9,8 @@ Brings Agent home to this computer while the person still works on the old one, 
 own beside the Agent home here. The Runner puts it in place once Opensteer moved here. Run again, it
 goes on where it stopped.
 Exit 0: everything of the sealed source is here. 1: something failed, run it again. 2: usage.
-Exit 5: the source no longer offers it; what arrived is gone. 6: the disk is full.`;
+Exit 5: the source no longer offers it; what arrived is gone. 6: the disk is full.
+Exit 7: there is no place for it now, as when the disk Agent home is on is not connected.`;
 
 /** Exit status as `usage` says it. */
 export async function receiveAgentHomeMain(

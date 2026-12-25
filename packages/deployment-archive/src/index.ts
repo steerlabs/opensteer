@@ -32,6 +32,7 @@ export {
 } from "./postgres-tools.js";
 export {
   agentHomeArrival,
+  agentHomePlace,
   arrive,
   arriveAgentHome,
   clearArrivals,

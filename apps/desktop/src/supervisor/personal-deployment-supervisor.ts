@@ -862,7 +862,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     offer: TransferCopyOffer,
     arrivedPath: string,
     signal: AbortSignal,
-  ): Promise<"done" | "again" | "ended" | "full"> {
+  ): Promise<"done" | "again" | "ended" | "full" | "away"> {
     if (!this.#shelf) throw new Error("Moving Opensteer to this Mac isn't available.");
     const release = await this.#release();
     try {
@@ -887,6 +887,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       if (result.code === 0) return "done";
       if (result.code === copiesEndedExitCode) return "ended";
       if (result.code === diskFullExitCode) return "full";
+      if (result.code === agentHomeAwayExitCode) return "away";
       throw new Error(
         `Opensteer's files couldn't be brought to this Mac: ${safeErrorDetail(
           result.stderr || `exit ${result.code ?? result.signal}`,
@@ -4405,6 +4406,8 @@ const adoptArchiveRefusedExitCode = 4;
 const copiesEndedExitCode = 5;
 /** ...and the disk is full. */
 const diskFullExitCode = 6;
+/** ...and Agent home has no place now: the disk it is on is not connected. */
+const agentHomeAwayExitCode = 7;
 /** The longest one adoption may take: the process port's own ceiling for a one-shot. */
 const oneCommandMs = 10 * 60_000;
 

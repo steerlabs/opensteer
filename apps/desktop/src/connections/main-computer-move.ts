@@ -187,13 +187,14 @@ export interface MoveHomePort {
   /**
    * Brings over what travels ahead, into `arrivedPath` and beside Agent home, for a while: `done`
    * has everything of the sealed source, `again` goes on where it stopped, `ended` is offered no
-   * longer and is gone, `full` had no room. Touches no Home here; aborting it loses nothing.
+   * longer and is gone, `full` had no room, `away` found Agent home's disk not connected. Touches
+   * no Home here; aborting it loses nothing.
    */
   receive(
     offer: TransferCopyOffer,
     arrivedPath: string,
     signal: AbortSignal,
-  ): Promise<"done" | "again" | "ended" | "full">;
+  ): Promise<"done" | "again" | "ended" | "full" | "away">;
   /** Removes what travelled ahead of a move that is over and lies beside Agent home. */
   forgetArrived(): Promise<void>;
   /**
@@ -427,7 +428,12 @@ export class MainComputerMove {
   view(): MoveView | null {
     const record = this.#ours();
     // While everybody still works, this Mac says nothing of it unless it needs the person.
-    if (record?.step === "copying" && this.#problem !== "sign-in" && this.#problem !== "space")
+    if (
+      record?.step === "copying" &&
+      this.#problem !== "sign-in" &&
+      this.#problem !== "space" &&
+      this.#problem !== "start"
+    )
       return null;
     return record
       ? {
@@ -927,6 +933,9 @@ export class MainComputerMove {
     const outcome = offer && (await this.#receive(record, offer));
     if (outcome === "full")
       return this.#fail(new Error("This Mac has no room for what travels ahead."), "space");
+    // Before anything pauses: the copying waits for the disk, and everybody goes on working.
+    if (outcome === "away")
+      return this.#fail(new Error("Agent home can't be reached; is its disk connected?"), "start");
     this.#retry = 0;
     if (outcome === "again") this.#again = true;
     // Nothing offered yet, everything here, or offered no longer: the Account says how it goes on.
