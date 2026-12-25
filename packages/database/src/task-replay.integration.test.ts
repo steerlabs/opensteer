@@ -254,6 +254,19 @@ describe("the replay of a change in a task somebody has open", () => {
       expected: forbidden,
     },
     {
+      name: "the owner, who came after another user",
+      given: () => [sql`update users set created_at = '2020-01-01' where id = ${other}`],
+      expected: "replay",
+    },
+    {
+      name: "a user who came before the owner",
+      given: () => [sql`update users set created_at = '2020-01-01' where id = ${other}`],
+      viewer: () => other,
+      scope: () => task(foreignThreadId),
+      cursor: () => ({ viewerId: other }),
+      expected: forbidden,
+    },
+    {
       name: "without an owner, the first user",
       given: () => [sql`delete from personal_settings`],
       expected: "replay",
