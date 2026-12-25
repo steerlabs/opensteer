@@ -742,15 +742,14 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
                 <h2 className="settings-group__title" id="device-home-folder">
                   Agent home folder
                 </h2>
-                <Link className="card card__row device-uses__link" to="/settings/general">
+                <div className="card card__row">
                   <Icon name="folder" />
                   <span className="card__row-body">
                     <span className="card__row-title device-page__path">
                       {snapshot.personalSettings.agentHome.path}
                     </span>
                   </span>
-                  <Icon name="chevron-right" />
-                </Link>
+                </div>
               </section>
             ) : null}
             <p className="settings-footnote">{homeKeptWords(homeKind.kind)}</p>
