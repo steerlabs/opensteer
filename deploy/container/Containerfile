@@ -23,6 +23,11 @@ RUN curl --fail --location --show-error --connect-timeout 10 --max-time 300 \
     unzip -q /tmp/build-tools.zip -d /tmp/build-tools && mkdir -p build-tools && \
     mv /tmp/build-tools/android-16 build-tools/36.0.0 && rm /tmp/build-tools.zip
 
+# A Home downloads only the layers whose bytes changed. So every image copies what does not depend on
+# the app before the app, and each stage that makes such a part leaves it in /layer as it will lie
+# in the image, one fixed time on every file and folder: `COPY --from=… /layer/ /` then gives the
+# same layer in every build, also one that starts with no cache (split-modules.mjs says why).
+
 # A Cloud Computer's Host runs this beside itself for its Opensteer's Connect route, as the Mac
 # app runs the same release beside a Mac's Host (scripts/build-desktop-macos.ts).
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS cloudflared
@@ -37,7 +42,9 @@ RUN apt-get update && apt-get install --no-install-recommends --yes ca-certifica
     curl --fail --location --show-error --connect-timeout 10 --max-time 300 \
       "https://github.com/cloudflare/cloudflared/releases/download/2026.10.0/cloudflared-linux-${TARGETARCH}" \
       -o /cloudflared && \
-    echo "${sum}  /cloudflared" | sha256sum --check --strict
+    echo "${sum}  /cloudflared" | sha256sum --check --strict && \
+    install -D -m 0555 /cloudflared /layer/usr/local/bin/cloudflared && \
+    find /layer -exec touch -h -d @0 {} +
 
 FROM ${CADDY_IMAGE} AS caddy-capability-free
 USER root
@@ -69,7 +76,9 @@ ARG TARGETARCH
 ARG TARGETOS
 RUN --mount=type=cache,id=opensteer-go-mod,target=/go/pkg/mod \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags='-s -w -buildid=' -o /output/opensteer-native-fs .
+    go build -trimpath -ldflags='-s -w -buildid=' -o /layer/app/native-fs-helper/opensteer-native-fs . && \
+    chmod 0555 /layer/app/native-fs-helper/opensteer-native-fs && \
+    find /layer -exec touch -h -d @0 {} +
 
 # Every engine and program the Runner starts runs under this native owner.
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS process-supervisor-build
@@ -81,7 +90,9 @@ ARG TARGETARCH
 ARG TARGETOS
 RUN --mount=type=cache,id=opensteer-go-mod,target=/go/pkg/mod \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags='-s -w -buildid=' -o /output/opensteer-process-supervisor .
+    go build -trimpath -ldflags='-s -w -buildid=' -o /layer/app/process-supervisor/opensteer-process-supervisor . && \
+    chmod 0555 /layer/app/process-supervisor/opensteer-process-supervisor && \
+    find /layer -exec touch -h -d @0 {} +
 
 # Root version is selection metadata, not a dependency input. Give the
 # normalized file fixed metadata so COPY stays identical across release stamps.
@@ -178,6 +189,7 @@ COPY plugins/catalog-keys.json plugins/defaults.lock.json ./plugins/
 
 FROM sources AS host-build
 ARG OPENSTEER_SOURCE_REVISION
+COPY deploy/container/split-modules.mjs ./split-modules.mjs
 COPY apps/desktop ./apps/desktop
 COPY apps/host ./apps/host
 COPY apps/runner ./apps/runner
@@ -188,7 +200,8 @@ RUN pnpm --filter apps build && \
     node scripts/verify-deployed-package.cjs apps/host/package.json /output/host/package.json && \
     pnpm exec tsx scripts/plugin-engine/stage-container-host.ts /output/host && \
     find /output/host -depth -name '*claude-agent-sdk-*' -exec rm -rf {} + && \
-    chmod -R a+rX,go-w /output/host
+    chmod -R a+rX,go-w /output/host && \
+    node split-modules.mjs /output/host dist/node_modules /layer
 
 
 FROM sources AS control-plane-build
@@ -199,25 +212,38 @@ RUN pnpm --filter @opensteer/control-plane build && \
 
 
 FROM sources AS runner-build
+COPY deploy/container/split-modules.mjs ./split-modules.mjs
 COPY apps/runner ./apps/runner
+# OpenCode's Linux packages do not say which C library or processor they are for, so pnpm installs
+# every one of them, 130 MB of download each. The Runner starts the plain build here (Debian is
+# glibc) and never a -baseline one (packages/harness-opencode/src/executable.ts).
 RUN pnpm --filter @opensteer/runner build && \
     pnpm --filter @opensteer/runner deploy --legacy --prod /output/runner && \
     node scripts/verify-deployed-package.cjs apps/runner/package.json /output/runner/package.json && \
-    find /output/runner -depth -name '*claude-agent-sdk-*' -exec rm -rf {} +
+    find /output/runner -depth -name '*claude-agent-sdk-*' -exec rm -rf {} + && \
+    find /output/runner -depth -path '*@opencode*' '(' -name '*cli-linux-*-musl*' -o -name '*cli-linux-*-baseline*' ')' -exec rm -rf {} + && \
+    chown -hR 10001:10001 /output/runner/node_modules && \
+    node split-modules.mjs /output/runner node_modules /layer
 
 
 FROM sources AS browser-runtime-build
+COPY deploy/container/split-modules.mjs ./split-modules.mjs
 COPY apps/browser-runtime ./apps/browser-runtime
 RUN pnpm --filter @opensteer/browser-runtime build && \
     pnpm --filter @opensteer/browser-runtime deploy --legacy --prod /output/browser-runtime && \
-    node scripts/verify-deployed-package.cjs apps/browser-runtime/package.json /output/browser-runtime/package.json
+    node scripts/verify-deployed-package.cjs apps/browser-runtime/package.json /output/browser-runtime/package.json && \
+    chown -hR 10001:10001 /output/browser-runtime/node_modules && \
+    node split-modules.mjs /output/browser-runtime node_modules /layer
 
 
 FROM sources AS channel-runtime-build
+COPY deploy/container/split-modules.mjs ./split-modules.mjs
 COPY apps/channel-runtime ./apps/channel-runtime
 RUN pnpm --filter @opensteer/channel-runtime build && \
     pnpm --filter @opensteer/channel-runtime deploy --legacy --prod /output/channel-runtime && \
-    node scripts/verify-deployed-package.cjs apps/channel-runtime/package.json /output/channel-runtime/package.json
+    node scripts/verify-deployed-package.cjs apps/channel-runtime/package.json /output/channel-runtime/package.json && \
+    chown -hR 10001:10001 /output/channel-runtime/node_modules && \
+    node split-modules.mjs /output/channel-runtime node_modules /layer
 
 
 # Identity generation reads only source manifests. Depending on a full build
@@ -420,19 +446,20 @@ RUN node -e 'const fs=require("node:fs"); (async () => { const response = await 
 ENV OPENSTEER_WEB_DISTRIBUTION_DIRECTORY=/usr/local/share/opensteer/web \
     OPENSTEER_WEB_DISTRIBUTION_MANIFEST=/usr/local/share/opensteer/web/opensteer-web.json \
     OPENSTEER_POSTGRES_BIN_DIR=/usr/lib/postgresql/18/bin
+COPY --from=cloudflared /layer/ /
+COPY --from=runner-native-fs-build /layer/ /
+# The on-demand plugin host starts workerd under the same supervisor as the Runner.
+ENV OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE=/app/process-supervisor/opensteer-process-supervisor
+COPY --from=process-supervisor-build /layer/ /
+RUN "$OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE"; test $? -eq 64
 # The code tree is root's and readable by any uid: it does not depend on who runs it, and the
 # user it runs as (10001) cannot change it.
+COPY --from=host-build /layer/ /
+COPY --from=web-build /source/apps/web/dist /usr/local/share/opensteer/web
 COPY --from=host-build /output/host ./
 # This overwrites the sanitized deployed manifest. A checkout with umask 0002
 # otherwise carries group write permission into the final Host layer.
 COPY --from=package-stamps --chmod=0444 /output/host/package.json ./package.json
-COPY --from=runner-native-fs-build --chmod=0555 /output/opensteer-native-fs ./native-fs-helper/opensteer-native-fs
-# The on-demand plugin host starts workerd under the same supervisor as the Runner.
-ENV OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE=/app/process-supervisor/opensteer-process-supervisor
-COPY --from=process-supervisor-build --chmod=0555 /output/opensteer-process-supervisor ./process-supervisor/opensteer-process-supervisor
-RUN "$OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE"; test $? -eq 64
-COPY --from=cloudflared --chmod=0555 /cloudflared /usr/local/bin/cloudflared
-COPY --from=web-build /source/apps/web/dist /usr/local/share/opensteer/web
 # host-build makes the staged runtime packages (sharp's staging makes 0700 directories) and
 # web-build the Web distribution readable by any uid; this only reads, so the release record
 # stays the image's last layer.
@@ -479,7 +506,10 @@ RUN case "$TARGETARCH" in \
       "https://registry.npmjs.org/@anthropic-ai/${package}/-/${package}-${version}.tgz" -o claude.tgz && \
     echo "$checksum  claude.tgz" | sha512sum --check --strict && \
     tar --extract --file claude.tgz --strip-components=1 package/claude package/LICENSE.md && \
-    rm claude.tgz
+    install -D -m 0555 claude /layer/usr/local/bin/claude && \
+    install -D -m 0444 LICENSE.md /layer/usr/local/share/licenses/claude-code/LICENSE.md && \
+    rm claude.tgz claude LICENSE.md && \
+    find /layer -exec touch -h -d @0 {} +
 
 FROM node-runtime AS runner
 USER root
@@ -495,30 +525,36 @@ RUN apt-get update && \
     install --owner root --group root --mode 0444 \
       /usr/local/bin/opensteer-node-trust.mjs \
       /opt/opensteer/control/opensteer-node-trust.mjs
-COPY --from=claude-code --chmod=0555 /output/claude /usr/local/bin/claude
-COPY --from=claude-code --chmod=0444 /output/LICENSE.md /usr/local/share/licenses/claude-code/LICENSE.md
+COPY --from=claude-code /layer/ /
 COPY --from=sandbox-seccomp-profiles --chmod=0444 /runner-oci.json /usr/local/share/opensteer/runner-oci.json
 WORKDIR /app
 ENV OPENSTEER_BROWSER_HARNESS=/app/browser-harness/browser-harness.mjs \
     OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE=/app/process-supervisor/opensteer-process-supervisor \
     PATH="/home/opensteer/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+COPY --from=runner-native-fs-build /layer/ /
+COPY --from=process-supervisor-build /layer/ /
+COPY --from=runner-build /layer/ /
 COPY --from=runner-build --chown=10001:10001 /output/runner ./
 COPY --from=package-stamps --chown=10001:10001 /output/runner/package.json ./package.json
-COPY --from=runner-native-fs-build --chmod=0555 /output/opensteer-native-fs ./native-fs-helper/opensteer-native-fs
-COPY --from=process-supervisor-build --chmod=0555 /output/opensteer-process-supervisor ./process-supervisor/opensteer-process-supervisor
 COPY --chmod=0555 apps/runner/browser-harness/browser-harness.mjs apps/runner/browser-harness/page.mjs apps/runner/browser-harness/page-functions.mjs apps/runner/browser-harness/keyboard-layout.mjs ./browser-harness/
 COPY --chmod=0444 apps/runner/browser-harness/LICENSE /usr/local/share/licenses/opensteer-browser-harness/LICENSE
 COPY --chmod=0444 apps/runner/browser-harness/PLAYWRIGHT-LICENSE /usr/local/share/licenses/opensteer-browser-harness/PLAYWRIGHT-LICENSE
-RUN --mount=type=bind,from=claude-code,source=/output/claude-code.json,target=/tmp/claude-code.json \
+# On a /tmp of its own: the engines leave caches there, root's, in the Runner's way and in its image.
+RUN --mount=type=tmpfs,target=/tmp \
+    --mount=type=bind,from=claude-code,source=/output/claude-code.json,target=/tmp/claude-code.json \
     test "$("$OPENSTEER_BROWSER_HARNESS" --version)" = "0.5.0-opensteer" && \
+    test "$(find node_modules/.pnpm -maxdepth 1 -name '@opencode+cli-*' | wc -l)" = 1 && \
     node dist/verify-harness-runtimes-main.js --require-claude-version "$(node -p "require('/tmp/claude-code.json').version")" && \
     test -x /opt/opensteer/control/opensteer-entrypoint.mjs && \
     { "$OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE"; test $? -eq 64; }
-RUN install --directory --mode 0700 /tmp/opensteer-native-fs-probe
-RUN printf '%s' '{"operation":"probe","root":"/tmp/opensteer-native-fs-probe","version":1}' | \
+# The helper answers a request it refuses too, with its name and version: only `ok` says it opened the
+# folder under its containment. Its version is its source's.
+RUN --mount=type=bind,source=apps/runner/native-fs-helper/main.go,target=/tmp/native-fs-main.go \
+    install --directory --mode 0700 /tmp/opensteer-native-fs-probe && \
+    printf '%s' '{"operation":"probe","root":"/tmp/opensteer-native-fs-probe","rootPolicy":"isolated-mount"}' | \
     ./native-fs-helper/opensteer-native-fs | \
-    grep --fixed-strings '"binaryIdentity":"opensteer-native-fs"'
-RUN rmdir /tmp/opensteer-native-fs-probe
+    node -e 'const fs=require("node:fs"); const {ok,binaryIdentity,binaryVersion,containment,platform,error}=JSON.parse(fs.readFileSync(0,"utf8")); const version=/^\s*helperBinaryVersion\s*=\s*"([^"]+)"$/mu.exec(fs.readFileSync(process.argv[1],"utf8"))[1]; require("node:assert/strict").deepEqual({ok,binaryIdentity,binaryVersion,containment,platform,error},{ok:true,binaryIdentity:"opensteer-native-fs",binaryVersion:version,containment:"linux-openat2",platform:"linux",error:undefined});' /tmp/native-fs-main.go && \
+    rmdir /tmp/opensteer-native-fs-probe
 RUN --mount=type=bind,source=deploy/container/assert-readable-tree.sh,target=/tmp/assert-readable-tree.sh \
     sh /tmp/assert-readable-tree.sh /app /usr/local/share/opensteer
 ARG OPENSTEER_RELEASE_VERSION
@@ -531,6 +567,7 @@ CMD ["node", "dist/main.js"]
 
 FROM node-runtime AS browser-egress
 WORKDIR /app
+COPY --from=browser-runtime-build /layer/ /
 COPY --from=browser-runtime-build --chown=10001:10001 /output/browser-runtime ./
 COPY --from=package-stamps --chown=10001:10001 /output/browser-runtime/package.json ./package.json
 RUN --mount=type=bind,source=deploy/container/assert-readable-tree.sh,target=/tmp/assert-readable-tree.sh \
@@ -559,6 +596,7 @@ CMD ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
 
 FROM node-runtime AS channel-runtime
 WORKDIR /app
+COPY --from=channel-runtime-build /layer/ /
 COPY --from=channel-runtime-build --chown=10001:10001 /output/channel-runtime ./
 COPY --from=package-stamps --chown=10001:10001 /output/channel-runtime/package.json ./package.json
 RUN --mount=type=bind,source=deploy/container/assert-readable-tree.sh,target=/tmp/assert-readable-tree.sh \
@@ -584,6 +622,7 @@ RUN ln -sf /usr/local/bin/node /usr/bin/node && \
     install --directory --owner 10001 --group 10001 --mode 0700 /var/lib/opensteer/browser && \
     install --directory --owner root --group root --mode 0755 /usr/local/share/opensteer
 WORKDIR /app
+COPY --from=browser-runtime-build /layer/ /
 COPY --from=browser-runtime-build --chown=10001:10001 /output/browser-runtime ./
 COPY --chmod=0555 deploy/container/opensteer-entrypoint.mjs /usr/local/bin/opensteer-entrypoint.mjs
 COPY --chmod=0444 deploy/container/opensteer-node-trust.mjs /usr/local/bin/opensteer-node-trust.mjs
