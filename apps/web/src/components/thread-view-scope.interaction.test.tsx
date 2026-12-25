@@ -445,7 +445,7 @@ describe("what the open task shows of itself", () => {
     expect(document.querySelector(".conversation-menu")).toBeNull();
   });
 
-  it("starts its sleeping Cloud Computer with the first letter of a reply", async () => {
+  it.each(["click", "letter"])("wakes on the first %s in a reply", async (start) => {
     await open(expenses);
     const wake = vi.fn(async () => ({ ok: true, data: {} }));
     Object.defineProperty(fixture.host.rpc, "machines.wakeWorkspace", {
@@ -474,6 +474,12 @@ describe("what the open task shows of itself", () => {
     );
     expect(wake).not.toHaveBeenCalled();
     const field = composerField(document.body);
+    await act(async () => field.focus());
+    expect(wake).not.toHaveBeenCalled();
+    if (start === "click") {
+      await click(field);
+      expect(wake.mock.calls).toEqual([[{ environmentId }]]);
+    }
     await act(async () => rewrite(field, "A"));
     await act(async () => rewrite(field, "And"));
     expect(wake.mock.calls).toEqual([[{ environmentId }]]);

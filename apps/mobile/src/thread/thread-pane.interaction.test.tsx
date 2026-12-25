@@ -306,6 +306,7 @@ vi.mock("react-native", async () => {
       readonly children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
       readonly disabled?: boolean;
       readonly onPress?: () => void;
+      readonly onTouchStart?: () => void;
       readonly testID?: string;
     }) => (
       <button
@@ -315,6 +316,7 @@ vi.mock("react-native", async () => {
         aria-expanded={props.accessibilityState?.expanded}
         aria-label={props.accessibilityLabel}
         disabled={props.disabled}
+        onTouchStart={props.onTouchStart}
         // As on a phone, the innermost Pressable takes the touch; one around it does not.
         onClick={(event) => {
           event.stopPropagation();
@@ -6905,12 +6907,18 @@ it("says nothing of the main computer while it is there, and its offline status 
   });
   await settle();
   expect(container.querySelector("header")?.textContent).toContain(`${name} asleep`);
-  // The first letter of a reply starts it.
+  // Tapping back into the reply starts it, even when the field already has focus.
   const wake = vi.fn(async () => ({ ok: true, data: {} }));
   Object.defineProperty(host.client.rpc, "machines.wakeWorkspace", {
     configurable: true,
     value: wake,
   });
+  await act(async () => {
+    container
+      .querySelector('textarea[aria-label="Message"]')!
+      .dispatchEvent(new Event("touchstart", { bubbles: true }));
+  });
+  expect(wake.mock.calls).toEqual([[{ environmentId: id }]]);
   await type(container, "Message", "A");
   await type(container, "Message", "And");
   expect(wake.mock.calls).toEqual([[{ environmentId: id }]]);
