@@ -8,5 +8,6 @@ export {
 export { ScheduleHostReady } from "./contracts/schedule-worker.ts";
 /** Scoped event delivery for hosts that run their own loop. */
 export { deliverEvents } from "./implementation/event-worker.ts";
+export { watchOpenWork } from "./implementation/work-loop.ts";
 
 export type { ScheduleDispatch, ScheduleInvocation } from "./contracts/scheduler.ts";

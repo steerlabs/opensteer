@@ -87,6 +87,7 @@ export interface WorkflowHost {
           readonly detail?: WorkflowRunFailure;
         },
   ) => Effect.Effect<void, WorkflowFailure>;
-  readonly reconcile: Effect.Effect<void, WorkflowFailure>;
+  /** Bring open runs up to date with the backend. Succeeds with whether it found any open. */
+  readonly reconcile: Effect.Effect<boolean, WorkflowFailure>;
 }
 export type { WorkflowDriver };

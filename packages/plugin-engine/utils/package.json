@@ -6,6 +6,7 @@
   "exports": {
     "./random-uuid": "./src/random-uuid.ts",
     "./url-policy": "./src/url-policy.ts",
+    "./safe-dns": "./src/safe-dns.ts",
     "./safe-fetch": "./src/safe-fetch.ts",
     "./user-facing-error": "./src/user-facing-error.ts",
     "./api-error": "./src/api-error.ts",

@@ -57,6 +57,7 @@ import { ServerSources } from "../apps/host/src/plugins/parts/server-source.js";
 import {
   choosePlugin,
   EngineHome,
+  lookForDueWork,
   sandboxHome,
 } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { registerPluginWebhookRoutes } from "../apps/host/src/plugins/plugin-webhook-routes.js";
@@ -1324,6 +1325,13 @@ async function webhookSetup(fixture: Installed, testContext: TestContext) {
   expect((await api.agentInventory(personal.userId, () => true)).map(({ id }) => id)).toContain(
     fixture.plugin,
   );
+  // So are their icons.
+  const ref = idleList.data.plugins?.find(({ id }) => id === fixture.plugin)?.iconRef;
+  if (!ref) throw new Error("The plugin's row did not name its icon");
+  const icons = await api.reads()["plugins.icons.get"]({ refs: [ref] }, context);
+  expect(icons.ok && icons.data.icons).toEqual([
+    { ref, image: expect.stringMatching(/^data:image\/webp;base64,/u) },
+  ]);
   expect(service.state().status).toBe("idle");
   const { createHmac } = await import("node:crypto");
   const body = '{ "event": "created",\n "value": 7 }\n';
@@ -1592,6 +1600,7 @@ async function savedSchedule(fixture: Installed) {
     expect.objectContaining({ accountRequired: expect.any(String) }),
   );
   await due(fixture.plugin, "tick");
+  await lookForDueWork(service);
   await vi.waitFor(
     async () => {
       const result = await sql<{

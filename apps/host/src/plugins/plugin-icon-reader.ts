@@ -1,7 +1,15 @@
-import { Cache, Duration, Effect, Exit, Semaphore, Stream } from "effect";
-import { HttpClient } from "effect/http";
+import { once } from "node:events";
+import http, { type IncomingMessage } from "node:http";
+import https from "node:https";
+import { Cache, Duration, Effect, Exit, Semaphore } from "effect";
 import sharp from "sharp";
-import { parseDestination, type HostEgress } from "@opensteer/plugin-engine-utils/url-policy";
+import { safeLookup } from "@opensteer/plugin-engine-utils/safe-dns";
+import {
+  defaultUrlPolicy,
+  httpsOnlyUrlPolicy,
+  parseDestination,
+  type UrlPolicy,
+} from "@opensteer/plugin-engine-utils/url-policy";
 import { pluginIconImageMaxBytes, pluginIconMaxBytes } from "@opensteer/protocol/plugins";
 import { iconImageType } from "@opensteer/shared/imageType";
 import { inlineIconBytes, type PluginIconOrigin, type PluginIconSource } from "./plugin-icons.js";
@@ -40,29 +48,37 @@ async function normalize(bytes: Uint8Array): Promise<string | null> {
 }
 
 /**
- * One read of an icon address: 200 only (redirects are not followed), at most
- * `pluginIconMaxBytes`. The scope releases the response however the read ends.
+ * One read of an icon address: 200 only (redirects are not followed), at most `pluginIconMaxBytes`.
+ * The connection is closed however the read ends.
  */
-const fetchIcon = (egress: HostEgress, src: string) =>
-  Effect.gen(function* () {
-    // The client checks resolved names when it connects; an address written as an IP skips that.
-    const url = parseDestination(src, egress.policy);
-    if (!url) return null;
-    const response = yield* HttpClient.withScope(egress.client).get(url, {
-      headers: { accept: "image/svg+xml,image/png,image/webp,image/jpeg" },
-    });
-    if (response.status !== 200) return null;
+async function fetchIcon(policy: UrlPolicy, src: string, signal: AbortSignal) {
+  // An address written as an IP is checked here, and a name by what it resolves to.
+  const url = parseDestination(src, policy);
+  if (!url) return null;
+  const request = (url.protocol === "https:" ? https : http).get(url, {
+    // No pooled connection, which could have been opened without this policy.
+    agent: false,
+    lookup: safeLookup(policy),
+    signal,
+    headers: { accept: "image/svg+xml,image/png,image/webp,image/jpeg" },
+  });
+  request.on("error", () => {});
+  try {
+    const [response] = (await once(request, "response")) as [IncomingMessage];
+    if (response.statusCode !== 200) return null;
     if (Number(response.headers["content-length"] ?? 0) > pluginIconMaxBytes) return null;
-    const chunks: Uint8Array[] = [];
+    const chunks: Buffer[] = [];
     let total = 0;
-    yield* Stream.runForEach(response.stream, (chunk) => {
+    for await (const chunk of response as AsyncIterable<Buffer>) {
       total += chunk.byteLength;
-      if (total > pluginIconMaxBytes) return Effect.fail(new Error("Icon too large"));
+      if (total > pluginIconMaxBytes) return null;
       chunks.push(chunk);
-      return Effect.void;
-    });
+    }
     return Buffer.concat(chunks);
-  }).pipe(Effect.scoped);
+  } finally {
+    request.destroy();
+  }
+}
 
 /**
  * Reads plugin icons as small WebP data URIs. Each source is read once, at most eight at a time
@@ -70,7 +86,7 @@ const fetchIcon = (egress: HostEgress, src: string) =>
  * Only the fetch is timed: drawing can't be cancelled, so it keeps its permit until it settles,
  * and the size limits above are what bound it.
  */
-export const pluginIconReader = (egress: Readonly<Record<PluginIconOrigin, HostEgress>>) =>
+export const pluginIconReader = (policies: Readonly<Record<PluginIconOrigin, UrlPolicy>>) =>
   Effect.gen(function* () {
     const permits = yield* Semaphore.make(8);
     const read = (key: string) => {
@@ -78,7 +94,9 @@ export const pluginIconReader = (egress: Readonly<Record<PluginIconOrigin, HostE
       const bytes = inlineIconBytes(src);
       const fetched: Effect.Effect<Uint8Array | null, unknown> = bytes
         ? Effect.succeed(bytes)
-        : fetchIcon(egress[origin], src).pipe(Effect.timeout("10 seconds"));
+        : Effect.tryPromise((signal) => fetchIcon(policies[origin], src, signal)).pipe(
+            Effect.timeout("10 seconds"),
+          );
       return fetched.pipe(
         Effect.flatMap((found) =>
           found === null ? Effect.succeed(null) : Effect.tryPromise(() => normalize(found)),
@@ -109,3 +127,16 @@ export const readPluginIcons = (
       Effect.map(read(source), (image) => (image === null ? [] : [{ ref, image }])),
     { concurrency: "unbounded" },
   ).pipe(Effect.map((icons) => icons.flat()));
+
+/** The Home's own reader. It keeps what it read for as long as the Host runs. */
+export function homePluginIcons() {
+  const read = Effect.runSync(
+    pluginIconReader({
+      catalog: defaultUrlPolicy,
+      // A plugin names its own icon, so it is read only from a public HTTPS address.
+      plugin: httpsOnlyUrlPolicy,
+    }),
+  );
+  return (sources: ReadonlyMap<string, PluginIconSource>) =>
+    Effect.runPromise(readPluginIcons(read, sources));
+}
