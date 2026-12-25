@@ -246,6 +246,34 @@ it("leaves a refused tab, closes only after the matching absent row and splits m
   expect(hint.mock.calls.some(([h]) => h.closed.includes("two"))).toBe(true);
 });
 
+it("has the Home close a tab that the page no longer has, and keeps it if the Home still finds it", async () => {
+  const { client, browser, workspace, mount } = setup();
+  const frame = mount();
+  await frame.connect();
+  const id = browser.id("two");
+  const refused = {
+    ...fixtures.find((e) => e.t === "refused" && e.what === "close-tab"),
+    why: "Unknown tab",
+  };
+  const home = vi.spyOn(client, "closeTabs").mockResolvedValueOnce({ closed: [id], failed: [] });
+  const closing = workspace.closeTabs([id]);
+  frame.receive({ ...refused, requestId: "1" });
+  expect(await closing).toEqual({ closed: [id], failed: [] });
+  expect(home).toHaveBeenCalledExactlyOnceWith([id]);
+  for (const answer of [Promise.resolve({ closed: [], failed: [] }), Promise.reject(new Error())]) {
+    home.mockReturnValueOnce(answer);
+    const again = workspace.closeTabs([id]);
+    frame.receive({ ...refused, requestId: String(home.mock.calls.length + 1) });
+    expect(await again).toMatchObject({ closed: [], failed: [{ tabId: id }] });
+  }
+  // A page that is still open keeps its own say.
+  home.mockClear();
+  const open = workspace.closeTabs([browser.id("one")]);
+  frame.receive({ ...refused, tabId: "one", why: "The page was kept open.", requestId: "4" });
+  expect((await open).closed).toEqual([]);
+  expect(home).not.toHaveBeenCalled();
+});
+
 async function groupedTabs(kind: "cloud" | "two cloud" | "mixed" | "sleeping") {
   const { client, browser, workspace, mount, hint, macId, profileId } = setup();
   await client.load();

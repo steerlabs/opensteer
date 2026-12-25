@@ -225,6 +225,13 @@ export class HostedBrowser {
   get listed() {
     return this.#listed;
   }
+  /** Whether the document shown now names its tabs without this one. */
+  lacks(tabId: string) {
+    const id = this.guest(tabId);
+    return (
+      this.#listed && this.#state.phase === "live" && !this.#state.tabs.some((tab) => tab.id === id)
+    );
+  }
   subscribe = (listener: () => void) => {
     this.#listeners.add(listener);
     return () => {

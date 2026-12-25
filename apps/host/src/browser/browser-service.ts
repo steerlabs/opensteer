@@ -4236,16 +4236,22 @@ export class BrowserService {
     },
     hasHostedPages: () => !!this.hosted,
     confirmHostedClose: async (actor, row) => {
-      const catalog = this.hosted?.ofTab(row)?.catalog;
-      if (!catalog || row.pageBinding?.sessionId !== catalog.sessionId)
+      const hosted = this.hosted?.ofTab(row);
+      if (!hosted || row.pageBinding?.sessionId !== hosted.catalog.sessionId)
         throw new BrowserCdpConnectionEnded("This browser page has changed.");
+      const { catalog } = hosted;
       const agent =
         actor.kind === "run"
           ? { ownerId: actor.claims.requestedBy, agentBindingId: "run:" + actor.claims.runId }
           : actor.kind === "browser-binding"
             ? actor.authority
             : null;
-      if (!agent) throw new BrowserCdpConnectionEnded("Close this page in the cloud browser.");
+      if (!agent) {
+        // An open page may ask the person before it leaves, so it closes in its own browser. One
+        // the browser no longer has can only be closed here.
+        if ((await this.#withHostedCdp(hosted, (cdp) => cdp.has(row.id))) === false) return;
+        throw new BrowserCdpConnectionEnded("Close this page in the cloud browser.");
+      }
       let facts: StandardCdpAuthority | undefined;
       const record = await this.#hostedHold(agent, catalog.sessionId, (f) => {
         facts = f;
@@ -4253,7 +4259,6 @@ export class BrowserService {
       // A separate close request commits through TabService after confirmation.
       const cdp = new HostedCdp({
         ...this.#hostedOptions(agent, record, facts),
-        seed: row.id,
         onEvent: () => {},
         targets: async (tabs) => catalog.targets(tabs),
       });

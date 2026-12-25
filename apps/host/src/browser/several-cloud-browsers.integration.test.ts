@@ -246,6 +246,29 @@ describeStore("Several cloud browsers of one Home", (it) => {
     }
   });
 
+  it("confirms the close of a page its browser no longer has, to the person and to an agent", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "closed-unheard");
+    const confirm = f.browser.pageTabs.confirmHostedClose!;
+    const person = { kind: "person", ownerId: f.ownerId } as const;
+    try {
+      const row = (await f.work.tabs.get(f.ownerId, f.work.id("desk")))!;
+      await f.browser.openAgentSession({ ...f.authority, sessionId: f.work.sessionId });
+      // An open page asks the person itself before it goes.
+      await expect(confirm(person, row)).rejects.toThrow("Close this page in the cloud browser.");
+      f.inventory["x-two"] = [];
+      await expect(confirm(person, row)).resolves.toBeUndefined();
+      await expect(confirm(f.actor, row)).resolves.toBeUndefined();
+      // Who gets no answer of the browser knows nothing of its pages.
+      f.tickets.get("x-two")!.mockRejectedValue(new Error("no answer"));
+      await expect(confirm(person, row)).rejects.toThrow();
+      await expect(confirm(f.actor, row)).rejects.toThrow();
+    } finally {
+      await f.close();
+    }
+  });
+
   it("keeps an agent allowed in one profile out of the other", async ({ storeFixture }) => {
     const f = await twoBrowsers(storeFixture, "one-of-two-cloud-browsers");
     const { browser, authority, database } = f;

@@ -145,7 +145,10 @@ export interface PageTabsPort {
   bind(claims: RunToolScope, row: TabRecord): Promise<PageAgentBinding>;
   bindBrowserScript?(actor: BrowserBindingTabActor, row: TabRecord): Promise<PageAgentBinding>;
   hasHostedPages?(): boolean;
-  /** Confirm the physical close outside the tab transaction. */
+  /**
+   * Confirm the physical close outside the tab transaction. For a person it closes nothing: it
+   * only confirms that the browser no longer has the page.
+   */
   confirmHostedClose?(actor: TabActor, row: TabRecord): Promise<void>;
   closeViewers(ownerId: UserId, row: TabRecord, closePage?: boolean): Promise<void>;
   /**
