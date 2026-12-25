@@ -906,6 +906,7 @@ integration("workspace tabs", () => {
     it("locks its tabs under the sync lock, and never the layout", async () => {
       const { change, ids } = await pages(2);
       const locks: string[] = [];
+      const layouts: string[] = [];
       const query = pg.Client.prototype.query as (...args: unknown[]) => unknown;
       const trace = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
         this: pg.Client,
@@ -913,6 +914,7 @@ integration("workspace tabs", () => {
       ) {
         const first = args[0] as string | { readonly text: string };
         const text = typeof first === "string" ? first : first.text;
+        if (text.includes("tab_layouts")) layouts.push(text);
         if (/for (?:no key )?update/u.test(text)) locks.push(/from "(\w+)"/u.exec(text)![1]!);
         return Reflect.apply(query, this, args) as never;
       });
@@ -925,6 +927,7 @@ integration("workspace tabs", () => {
         trace.mockRestore();
       }
       expect(locks).toEqual(["client_sync_state", "personal_tabs"]);
+      expect(layouts).toEqual([]);
     });
 
     describe.each([
