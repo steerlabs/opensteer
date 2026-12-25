@@ -246,6 +246,36 @@ integration("Opensteer web portal", () => {
     expect(Number(tokens.count)).toBe(0);
   });
 
+  it("signs in many people at once, each from their own place, and still counts one who never stops", async () => {
+    const cookie = await signedSessionCookie(accountId);
+    const limits = () => database.deleteFrom("authRateLimits").execute();
+    await limits();
+    try {
+      // More than one place may ask for in a minute, and none of them asks twice.
+      for (let person = 1; person <= 40; person += 1) {
+        const from = { "x-forwarded-for": `198.51.100.${person}` };
+        const { callback } = await runSignInFlow(cookie, portalSignInPath, undefined, from);
+        expect(callback.headers.location, `person ${person}`).toBe("/");
+      }
+      // One place is stopped after its share, though it names another address before its own each
+      // time. Nobody else notices.
+      const signIn = await server.inject({ headers: portalHeaders(), url: portalSignInPath });
+      const { pathname, search } = new URL(location(signIn));
+      const asks = (from: string) =>
+        server.inject({
+          headers: { cookie, host: accountHost, "x-forwarded-for": from },
+          url: `${pathname}${search}`,
+        });
+      const answers: number[] = [];
+      for (let again = 1; again <= 70; again += 1)
+        answers.push((await asks(`192.0.2.${again}, 203.0.113.7`)).statusCode);
+      expect(answers.filter((status) => status === 429)).toHaveLength(10);
+      expect((await asks("198.51.100.200")).statusCode).not.toBe(429);
+    } finally {
+      await limits();
+    }
+  });
+
   it("ends this browser's earlier sign-in when it signs in again, keeping its tabs only for the same person", async () => {
     // The account page says who is signed in; the home would open the computer instead.
     const signedInAs = async (cookie: string) =>
@@ -996,9 +1026,11 @@ integration("Opensteer web portal", () => {
     signInUrl = `${portalSignInPath}?silent=1`,
     /** The portal sign-in this browser already holds. */
     portalCookie?: string,
+    /** What the router says of where this browser is. */
+    from: Readonly<Record<string, string>> = {},
   ) {
     const signIn = await server.inject({
-      headers: portalHeaders(),
+      headers: { ...from, ...portalHeaders() },
       method: "GET",
       url: signInUrl,
     });
@@ -1013,6 +1045,7 @@ integration("Opensteer web portal", () => {
 
     const authorize = await server.inject({
       headers: {
+        ...from,
         host: accountHost,
         ...(accountCookie === undefined ? {} : { cookie: accountCookie }),
       },
@@ -1022,9 +1055,12 @@ integration("Opensteer web portal", () => {
     const callbackUrl = new URL(location(authorize));
     expect(callbackUrl.origin).toBe(`https://${testDomain}`);
     const callback = await server.inject({
-      headers: portalHeaders({
-        cookie: portalCookie ? `${portalCookie}; ${flowCookie}` : flowCookie,
-      }),
+      headers: {
+        ...from,
+        ...portalHeaders({
+          cookie: portalCookie ? `${portalCookie}; ${flowCookie}` : flowCookie,
+        }),
+      },
       method: "GET",
       url: `${callbackUrl.pathname}${callbackUrl.search}`,
     });
