@@ -18,7 +18,6 @@ import {
   tabGroupsMaxPerOwner,
   tabLayoutIds,
   tabPosition,
-  tabReopenedSince,
   tabsMaxPerMutation,
   tabsMaxPerOwner,
   withOpenedTab,
@@ -1619,8 +1618,7 @@ export class TabStore {
             !row.closedAt &&
             row.kind === "page" &&
             row.computerId === input.computerId &&
-            closes.has(row.id) &&
-            !tabReopenedSince(row.generation, closes.get(row.id)!),
+            row.generation <= (closes.get(row.id) ?? 0),
         );
         if (toClose.length) {
           await this.#closeRows(tx, toClose, state.layout);
