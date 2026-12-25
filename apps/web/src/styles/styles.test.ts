@@ -50,7 +50,11 @@ test("no control or list is left to the browser's own look by a class no stylesh
   const known = new Set(
     files
       .filter((file) => file.endsWith(".css"))
-      .flatMap((file) => [...read(file).matchAll(/\.([a-z][\w-]*)/gi)].map(([, name]) => name)),
+      .flatMap((file) =>
+        [...read(file).replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/\.([a-z][\w-]*)/gi)].map(
+          ([, name]) => name,
+        ),
+      ),
   );
   const controls =
     /<(?:button|details|input|ol|select|summary|textarea|ul)\b(?:[^<>]|=>)*?\sclassName="([^"]+)"/g;

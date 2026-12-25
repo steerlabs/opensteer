@@ -2174,6 +2174,7 @@ a.connected-agents__row:focus-visible {
 .messaging-chats__list {
   display: grid;
   gap: var(--space-4);
+  margin: 0;
   padding: 0;
   list-style: none;
 }
