@@ -1195,7 +1195,7 @@ export default defineApp({ user: { accounts: { service } }, events: { received }
         );
         const { id: yes } = await agentAuto.asked();
         const approved = agentAuto.approveCommand(yes);
-        await stored.promise;
+        await Promise.race([stored.promise, approved]);
         const c4 = agentAuto.call(
           mailboxes.slug,
           "named.read",
@@ -1213,7 +1213,7 @@ export default defineApp({ user: { accounts: { service } }, events: { received }
         const both = (await questions()).filter(({ id }) => !first.some((old) => old.id === id));
         expect(both).toHaveLength(2);
         expect(both).toEqual(expect.arrayContaining(settled(yes, late)));
-        expect(agentAuto.ran()).toHaveLength(4);
+        expect(agentAuto.ran()).toEqual(Array(4).fill(`read/${mailboxes.work}`));
       } finally {
         held.resolve();
         begin.mockRestore();
