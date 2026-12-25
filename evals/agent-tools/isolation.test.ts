@@ -52,6 +52,17 @@ it("lends a Claude login that cannot be renewed, and no other login", async () =
   });
 });
 
+it("says so at once when the Claude login has run out", async () => {
+  const home = await folder();
+  vi.stubEnv("CLAUDE_CONFIG_DIR", home);
+  onTestFinished(clear);
+  await writeFile(
+    join(home, ".credentials.json"),
+    JSON.stringify({ claudeAiOauth: { accessToken: "access", expiresAt: Date.now() - 1 } }),
+  );
+  await expect(isolate(await folder(), "claude", signal())).rejects.toThrow("has run out");
+});
+
 const tokens = { access_token: "access", account_id: "account", id_token: "id" };
 const login = { auth_mode: "chatgpt", last_refresh: "2026-01-01T00:00:00Z" };
 it("lends a Codex subscription that cannot be renewed, and never an API key", async () => {

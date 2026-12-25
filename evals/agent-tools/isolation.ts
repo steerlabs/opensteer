@@ -39,7 +39,6 @@ export async function disposableFolder(): Promise<string> {
 
 /** Claude Code renews its own sign-in once less than this is left of it. */
 const claudeRenewalMs = 5 * 60_000;
-const renewalPatienceMs = 15 * 60_000;
 
 /**
  * One sample's disposable engine environment: a private HOME and engine
@@ -110,10 +109,10 @@ export async function isolate(root: string, engine: Engine, signal: AbortSignal)
  */
 const lendSignIn: Record<Engine, (providerHome: string, signal: AbortSignal) => Promise<void>> = {
   claude: async (providerHome, signal) => {
-    const waitUntil = Date.now() + renewalPatienceMs;
     for (;;) {
       const { refreshToken: _, ...login } = await readClaudeLogin(signal);
-      if (Number(login.expiresAt) - Date.now() > claudeRenewalMs) {
+      const left = Number(login.expiresAt ?? Infinity) - Date.now();
+      if (left > claudeRenewalMs) {
         await writeFile(
           join(providerHome, ".credentials.json"),
           JSON.stringify({ claudeAiOauth: login }),
@@ -121,8 +120,10 @@ const lendSignIn: Record<Engine, (providerHome: string, signal: AbortSignal) => 
         );
         return;
       }
-      if (Date.now() > waitUntil)
-        throw new Error("The Claude Code sign-in is about to expire. Use Claude Code once, rerun.");
+      if (!(left > 0))
+        throw new Error(
+          "Your Claude Code sign-in has run out, and an eval never renews it. Send Claude Code one message, then start again.",
+        );
       // Any Claude Code the person uses now renews it; a sample must not.
       await sleep(5_000, undefined, { signal });
     }
