@@ -145,15 +145,15 @@ export class DesktopPersonalRemoteAccessService {
         if (request.mode === "connect") return this.#startConnect(runtime, current);
         if (current.mode === "connect") {
           this.#set(fromHost(runtime, current, "revoking", null, true));
-          const components = await this.#connectFor(runtime);
-          await this.#quiesceConnect(components);
+          const components = this.#connectToTurnOff(runtime);
+          await this.#quiesceConnect(components).catch(this.#reportStillRunning);
           await this.#host.disableConnect();
           await components.teardown.disable();
         }
         if (request.mode === "off") {
           if (current.mode !== "connect") {
-            const components = await this.#connectFor(runtime);
-            await this.#quiesceConnect(components);
+            const components = this.#connectToTurnOff(runtime);
+            await this.#quiesceConnect(components).catch(this.#reportStillRunning);
             await this.#host.disableConnect();
             await components.teardown.reconcileIfPresent();
           }
@@ -299,8 +299,8 @@ export class DesktopPersonalRemoteAccessService {
   disableConnectForUnlink(): Promise<DesktopPersonalRemoteAccessStatus> {
     return this.#runWithStatus(async () => {
       const runtime = await this.#requireRuntime();
-      const components = await this.#connectFor(runtime);
-      await this.#quiesceConnect(components);
+      const components = this.#connectToTurnOff(runtime);
+      await this.#quiesceConnect(components).catch(this.#reportStillRunning);
       const current = await this.#host.status();
       if (current.mode === "connect") await this.#host.disableConnect();
       return this.#set(fromHost(runtime, await this.#host.status()));
@@ -310,8 +310,7 @@ export class DesktopPersonalRemoteAccessService {
   revokeConnectResourceForUnlink(operationId: ConnectOperationId): Promise<void> {
     return this.#runWithStatus(async () => {
       const runtime = await this.#requireRuntime();
-      const { teardown } = await this.#connectFor(runtime);
-      await teardown.revokeResourceForUnlink(operationId);
+      await this.#connectToTurnOff(runtime).teardown.revokeResourceForUnlink(operationId);
     });
   }
 
@@ -372,6 +371,20 @@ export class DesktopPersonalRemoteAccessService {
     this.#connectInstance = { runtime, value };
     return value;
   }
+
+  /**
+   * What turns Connect off for this Home. That starts nothing, so it waits for no process to end:
+   * one that would not, this Home's or the one before's, is ended before the next one starts.
+   */
+  #connectToTurnOff(runtime: PersonalHostRuntimeRecord): PersonalHostConnectComponents {
+    const existing = this.#connectInstance;
+    return existing && isSameHome(existing.runtime, runtime)
+      ? existing.value
+      : this.#connectFactory(runtime);
+  }
+
+  readonly #reportStillRunning = (error: unknown): void =>
+    this.#log?.("desktop.personal.remote-access.stop-failed", error);
 
   /**
    * Whether Remote access is on is the Home's to say. This Mac holds no connector credential when

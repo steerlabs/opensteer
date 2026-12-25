@@ -114,7 +114,9 @@ export class PersonalHostConnectTeardownCoordinator {
       const authority = await this.#requireCurrentRuntime();
       let state = await this.#store.load(this.#deploymentId);
       if (!state && requireStoredState) return false;
-      await this.#supervisor.stop();
+      // Its tunnel ends with the revocation, so a process that would not end must not prevent that.
+      // The supervisor keeps it in mind, and starts no other before it has ended.
+      await this.#supervisor.stop().catch(() => undefined);
       if (state) {
         this.#assertStoredAuthority(state, authority);
         state = await this.#store.load(this.#deploymentId, authority);
