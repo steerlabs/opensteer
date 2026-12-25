@@ -177,6 +177,20 @@ final class TextReceiverTests: XCTestCase {
     XCTAssertEqual(fake.writes, [])
   }
 
+  /// The page says it has the focus itself, and nobody knows which of its fields does.
+  func testAFocusedPageIsNoFieldEvenWhenItIsTheOneNamed() async {
+    for role in ["AXWebArea", "AXWindow", "AXGroup", "AXButton"] {
+      let fake = app(focus: nil)
+      fake.add("Page", role: role, takesText: true)
+      fake.focus = "Page"
+      refused(
+        await type("Umma", into: "Page", of: fake), .unsupported,
+        says: "takes no text itself", "Name the field by its index", "browser tools")
+      XCTAssertEqual(fake.writes, [], role)
+      XCTAssertEqual(fake.keys, [], role)
+    }
+  }
+
   func testAPointWhereNoFieldIsKnownIsRefusedBeforeAnyClick() async {
     let fake = app(focus: "Message")
     let result = await act(on: fake) {

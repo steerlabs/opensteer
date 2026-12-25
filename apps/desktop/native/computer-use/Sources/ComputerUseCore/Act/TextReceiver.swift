@@ -52,11 +52,12 @@ struct TextReceiver {
 
   /// Whether `focused` is the field `field` names: that element, the editor inside it, or the
   /// editor around a part of it, such as its placeholder. By the app's own tree, never by where
-  /// they are on the screen: a field of a sheet or another window can lie at the same place.
+  /// they are on the screen: a field of a sheet or another window can lie at the same place. A
+  /// page, a group or a window is never the field, not even when the app names it as its focus:
+  /// what has the focus inside it can change unseen.
   static func isField(_ focused: AXUIElement, _ field: AXUIElement, calls: AccessibilityCalls)
     -> Bool
   {
-    if CFEqual(focused, field) { return true }
     func writes(_ element: AXUIElement) -> Bool {
       ActionDescription.writingRoles.contains(calls.attributes(element).role)
     }
@@ -70,7 +71,8 @@ struct TextReceiver {
       return false
     }
     guard writes(focused) else { return false }
-    return holds(focused, field) || (writes(field) && holds(field, focused))
+    return CFEqual(focused, field) || holds(focused, field)
+      || (writes(field) && holds(field, focused))
   }
 
   /// Text goes as keys only into an element of this window that answers and is not secure.

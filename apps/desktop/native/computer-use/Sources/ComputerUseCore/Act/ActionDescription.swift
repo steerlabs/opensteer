@@ -95,6 +95,7 @@ public enum ActionDescription {
   /// Fields a person writes in.
   static let writingRoles: Set<String> = [
     "AXTextField", "AXTextArea", "AXSecureTextField", "AXSearchField", "AXComboBox",
+    "AXDateField", "AXTimeField",
   ]
 
   /// `field` is the element as observed and `current` what it reports now;

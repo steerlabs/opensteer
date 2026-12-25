@@ -900,6 +900,21 @@ public enum ActionRunner {
     .unsupported,
     "No field is known at that point, so nothing was typed. Name the field by index, or click the "
       + "point, look, then type without a target.")
+  /// Refused with nothing typed, focused or clicked: what was named takes no text itself.
+  static func noField(_ named: ElementAttributes?) -> HelperError {
+    let what = named.flatMap(ActionDescription.friendlyRole) ?? "element"
+    return HelperError(
+      .unsupported,
+      "That names the \(what), which takes no text itself, so nothing was typed. Name the field by "
+        + "its index; for a page in Opensteer's browser use the browser tools.")
+  }
+
+  /// A field, or the text in or before one, such as its placeholder. Not what holds fields, and
+  /// not a control that a click would set off.
+  nonisolated static func mayNameAField(_ role: String) -> Bool {
+    ActionDescription.writingRoles.contains(role) || role == "AXStaticText"
+  }
+
   /// Refused with nothing typed: the focused field did not say what it is.
   static let unreadableFocus = HelperError(
     .staleObservation,
@@ -1026,6 +1041,7 @@ public enum ActionRunner {
     // Resolved once, so the element that decides the path is the one that
     // receives the text; a failed resolution refuses rather than looking plain.
     let named = try target.map { try resolve(target: $0, app: app, binding: binding) }
+    if let role = named?.role, !mayNameAField(role) { throw noField(named?.named) }
     let secureNamed =
       named?.named.map(ActionDescription.isSecure) == true
       || named?.element.map { ActionDescription.isSecure(calls.attributes($0)) } == true
@@ -1199,7 +1215,8 @@ public enum ActionRunner {
     }
     let parts: [Part] =
       exact
-      ? TextChunker.chunks(text).map(Part.chunk)
+      // One character at a time: what is on its way when the focus moves is as little as can be.
+      ? TextChunker.chunks(text, limit: 1).map(Part.chunk)
       : await VirtualKeys.presses(for: text).map(Part.press)
     let pacing = typingPacing(for: context.app.identity.bundleId)
     let application = AXUIElementCreateApplication(binding.processIdentifier)
