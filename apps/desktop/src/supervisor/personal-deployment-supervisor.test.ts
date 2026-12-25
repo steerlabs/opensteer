@@ -15,10 +15,12 @@ import {
   personalUpgradeProgressLine,
   type DesktopPersonalDeploymentStatus,
 } from "@opensteer/protocol/desktop";
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { createServer } from "node:net";
 import { PassThrough } from "node:stream";
-import { describe, expect, it, vi } from "vitest";
+import { delay } from "@opensteer/shared/delay";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PersonalRuntimeReleaseError,
   type VerifiedPersonalRuntimeRelease,
@@ -52,7 +54,9 @@ import {
   type PostgresPrivilege,
 } from "./personal-deployment-supervisor.js";
 import {
+  PersonalHostAuthorityMismatchError,
   PersonalHostBootstrapRefusedError,
+  PersonalOwnerClaimRequiredError,
   type PersonalHostControlPort,
 } from "./personal-host-control.js";
 import type {
@@ -64,7 +68,9 @@ import type { PersonalHomeShelf } from "./personal-home-shelf.js";
 import {
   PersonalProcessTimeoutError,
   type PersonalChildProcess,
+  type PersonalOneShotProcessOptions,
   type PersonalProcessPort,
+  type PersonalProcessResult,
   type PersonalProcessSpec,
 } from "./personal-process-port.js";
 
@@ -616,6 +622,152 @@ describe("PersonalDeploymentSupervisor", () => {
       await fixture.supervisor.stop();
       vi.useRealTimers();
     }
+  });
+
+  describe("on a busy computer", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Lets the clock run until `work` is done: a start also reads real files in between. */
+    async function pass<T>(work: Promise<T>): Promise<T> {
+      let done = false;
+      const settled = () => void (done = true);
+      work.then(settled, settled);
+      while (!done) {
+        await vi.advanceTimersByTimeAsync(100);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      return work;
+    }
+
+    const returning = () =>
+      deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+    /** The app's own limit, as in the released app. */
+    const appLimit = { startupTimeoutMs: undefined };
+
+    it("starts though every database check takes longer than two seconds", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const fixture = supervisorFixture(returning(), undefined, undefined, undefined, appLimit);
+      let checks = 0;
+      vi.spyOn(fixture.processes, "run").mockImplementation(async (_spec, input) => {
+        const options = input!;
+        const answer = { code: ++checks === 1 ? 1 : 0, signal: null, stderr: "", stdout: "" };
+        // The real port ends a command at its limit; the laptop's check took this long.
+        await delay(Math.min(2_253, options.timeoutMs), options.signal);
+        if (options.timeoutMs < 2_253) throw new PersonalProcessTimeoutError(options.timeoutMs);
+        return answer;
+      });
+
+      await expect(pass(fixture.supervisor.start())).resolves.toMatchObject({ state: "ready" });
+      expect(checks).toBe(2);
+      await pass(fixture.supervisor.stop());
+    });
+
+    it("starts though the Host takes longer than a minute", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const fixture = supervisorFixture(returning(), undefined, undefined, undefined, appLimit);
+      const verify = fixture.host.waitForHost.getMockImplementation()!;
+      fixture.host.waitForHost.mockImplementationOnce(async (...args) => {
+        await delay(90_000);
+        return verify(...args);
+      });
+
+      await expect(pass(fixture.supervisor.start())).resolves.toMatchObject({ state: "ready" });
+      await pass(fixture.supervisor.stop());
+    });
+
+    it("waits for a saved Stop's proof from a Runner that takes longer than ten seconds", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      // The test's clock does not reach the signals Node times by itself.
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const limit = new AbortController();
+        setTimeout(() => limit.abort(new DOMException("timed out", "TimeoutError")), ms);
+        return limit.signal;
+      });
+      let written = false;
+      const onUncontainedBoot = vi.fn();
+      const fixture = supervisorFixture(returning(), undefined, undefined, undefined, {
+        ...appLimit,
+        agentsStoppedSince: () => "2026-12-12T03:20:00.000Z",
+        onUncontainedBoot,
+        readRunnerBootReceipt: async () => {
+          setTimeout(() => (written = true), 15_000);
+          if (!written) throw new Error("not written yet");
+          return JSON.stringify({ earlierBootsContained: true, port: 1, token: randomUUID() });
+        },
+      });
+
+      await expect(pass(fixture.supervisor.start())).resolves.toMatchObject({ state: "ready" });
+      expect(onUncontainedBoot).not.toHaveBeenCalled();
+      // This Runner is made of nothing, so its stop leaves no proof to confirm.
+      await pass(fixture.supervisor.stop()).catch(() => undefined);
+    });
+
+    it("ends every wait at once when a service it needs stops", async () => {
+      const bootstrap = supervisorFixture(null, undefined, undefined, undefined, appLimit);
+      bootstrap.host.bootstrap.mockImplementationOnce(() => new Promise(() => undefined));
+      const claiming = expect(bootstrap.supervisor.start()).rejects.toThrow(
+        /stopped unexpectedly/u,
+      );
+      await vi.waitFor(() => expect(bootstrap.host.bootstrap).toHaveBeenCalledOnce());
+      childrenOf(bootstrap, "host")[0]!.emit("exit", 1, null);
+      await claiming;
+
+      for (const step of ["ensureAgentHome", "waitForBrowserPlacement"] as const) {
+        const fixture = supervisorFixture(null, undefined, undefined, undefined, appLimit);
+        fixture.host[step].mockImplementationOnce(() => new Promise(() => undefined));
+        const starting = expect(fixture.supervisor.start(), step).rejects.toThrow(
+          /stopped unexpectedly/u,
+        );
+        await vi.waitFor(() => expect(fixture.host[step]).toHaveBeenCalledOnce());
+        const observed = observeStatus(fixture.supervisor);
+        childrenOf(fixture, "runner")[0]!.emit("exit", 1, null);
+        await starting;
+        // The window is open by now, so the whole stack comes back by itself.
+        await waitForRecovery(fixture, observed);
+        await fixture.supervisor.stop();
+      }
+    });
+
+    it("keeps the kind of a failure the Host names, which says how to repair it", async () => {
+      const mismatch = supervisorFixture(returning());
+      mismatch.host.waitForHost.mockRejectedValueOnce(new PersonalHostAuthorityMismatchError());
+      await expect(mismatch.supervisor.start()).rejects.toThrow(/authority/u);
+      expect(mismatch.supervisor.status.issue?.code).toBe("host-authority-mismatch");
+
+      const unclaimed = supervisorFixture(returning());
+      unclaimed.host.bootstrap.mockRejectedValueOnce(new PersonalOwnerClaimRequiredError());
+      await expect(unclaimed.supervisor.start()).rejects.toThrow(/local owner/u);
+      expect(unclaimed.supervisor.status.issue?.code).toBe("personal-bootstrap-unavailable");
+    });
+
+    it("stops asking for the database once the start has failed", async () => {
+      const fixture = supervisorFixture(returning());
+      const run = vi
+        .spyOn(fixture.processes, "run")
+        .mockResolvedValue({ code: 2, signal: null, stderr: "", stdout: "" });
+      const starting = expect(fixture.supervisor.start()).rejects.toThrow(/stopped unexpectedly/u);
+      await vi.waitFor(() => expect(run).toHaveBeenCalled());
+      childrenOf(fixture, "postgresql")[0]!.emit("exit", 1, null);
+      await starting;
+      const asked = run.mock.calls.length;
+      await delay(300);
+      expect(run).toHaveBeenCalledTimes(asked);
+    });
+
+    it("can be stopped while Windows is still asked for this account's rights", async () => {
+      const asked = vi.fn(() => new Promise<never>(() => undefined));
+      const fixture = supervisorFixture(returning(), undefined, undefined, undefined, {
+        ...appLimit,
+        postgresPrivilege: asked,
+      });
+      const starting = fixture.supervisor.start();
+      await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce());
+      await fixture.supervisor.stop();
+      await expect(starting).resolves.not.toMatchObject({ state: "ready" });
+      expect(fixture.supervisor.status.state).toBe("stopped");
+    });
   });
 
   it("resumes a returning Personal deployment through Host readiness", async () => {
@@ -3396,31 +3548,19 @@ describe("PersonalDeploymentSupervisor", () => {
       onContainedBoot.mockClear();
 
       const restarting = fixture.supervisor.restartForAgentMode();
-      const secondReceipt = await secondRunner.promise;
+      await secondRunner.promise;
       let replacementFinished = false;
       const replacement = fixture.supervisor.start().finally(() => {
         replacementFinished = true;
       });
-      await writeFile(
-        secondReceipt,
-        JSON.stringify({
-          port: 43221,
-          token: crypto.randomUUID(),
-          earlierBootsContained: false,
-        }),
-        "utf8",
-      );
 
-      await expect(restarting).rejects.toThrow(
-        "Couldn't confirm that one task on this Mac stopped.",
-      );
-      await vi.waitFor(() =>
-        expect(onUncontainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince),
-      );
+      // The newer start does not wait for this Runner's proof: its own Runner gives one.
+      await expect(restarting).rejects.toThrow("superseded by a newer Personal start");
       const thirdReceipt = await thirdRunner.promise;
       await new Promise((resolvePromise) => setImmediate(resolvePromise));
       expect(replacementFinished).toBe(false);
       expect(onContainedBoot).not.toHaveBeenCalled();
+      expect(onUncontainedBoot).not.toHaveBeenCalled();
 
       await writeFile(
         thirdReceipt,
@@ -3562,7 +3702,6 @@ describe("PersonalDeploymentSupervisor", () => {
           readStarted.resolve();
           return new Promise<string>(() => undefined);
         },
-        runnerBootTimeoutMs: 5,
       },
     );
 
@@ -3992,7 +4131,8 @@ function supervisorFixture(
     readonly onFinishingSignIn?: (ms: number) => void;
     readonly onUncontainedBoot?: (mode: string) => void;
     readonly readRunnerBootReceipt?: (file: string) => Promise<string>;
-    readonly runnerBootTimeoutMs?: number;
+    /** Undefined takes the app's own limit; every other fixture ends its waits after half a second. */
+    readonly startupTimeoutMs?: number | undefined;
     readonly inspectRunnerIdentity?: NonNullable<
       ConstructorParameters<typeof PersonalDeploymentSupervisor>[0]["inspectRunnerIdentity"]
     >;
@@ -4140,9 +4280,6 @@ function supervisorFixture(
     ...(restarts.readRunnerBootReceipt
       ? { readRunnerBootReceipt: restarts.readRunnerBootReceipt }
       : {}),
-    ...(restarts.runnerBootTimeoutMs !== undefined
-      ? { runnerBootTimeoutMs: restarts.runnerBootTimeoutMs }
-      : {}),
     ...(restarts.stopProofPollMs !== undefined
       ? { stopProofPollMs: restarts.stopProofPollMs }
       : {}),
@@ -4174,7 +4311,11 @@ function supervisorFixture(
     restartBackoffMs: restarts.restartBackoffMs ?? 1,
     shutdownTimeoutMs: 500,
     ...(restarts.onFinishingSignIn ? { onFinishingSignIn: restarts.onFinishingSignIn } : {}),
-    startupTimeoutMs: 500,
+    ...("startupTimeoutMs" in restarts
+      ? restarts.startupTimeoutMs === undefined
+        ? {}
+        : { startupTimeoutMs: restarts.startupTimeoutMs }
+      : { startupTimeoutMs: 500 }),
     ...(restarts.upgradePostgres ? { upgradePostgres: restarts.upgradePostgres } : {}),
     ...(userEnvironment ? { userEnvironment } : {}),
     ...(restarts.shelf ? { shelf: restarts.shelf } : {}),
@@ -4387,7 +4528,10 @@ class MemoryProcesses implements PersonalProcessPort {
     this.#lifecycle = lifecycle;
   }
 
-  async run(spec: PersonalProcessSpec) {
+  async run(
+    spec: PersonalProcessSpec,
+    _options?: PersonalOneShotProcessOptions,
+  ): Promise<PersonalProcessResult> {
     this.specs.push(spec);
     if (spec.executable.endsWith("initdb")) {
       this.#files.databasePresent = true;
