@@ -615,6 +615,33 @@ describe("PersonalHostConnectOrchestrator", () => {
     expect(fixture.controlPlane.calls).toHaveLength(1);
   });
 
+  it("leaves what is stored alone when its rotation is answered after it was shut down", async () => {
+    const fixture = await orchestratorFixture();
+    await fixture.orchestrator.enable();
+    const asked = Promise.withResolvers<void>();
+    const going = Promise.withResolvers<void>();
+    const rotate = fixture.controlPlane.rotate.bind(fixture.controlPlane);
+    fixture.controlPlane.rotate = async (...input) => {
+      const rotated = await rotate(...input);
+      asked.resolve();
+      await going.promise;
+      return rotated;
+    };
+    const rotated = fixture.orchestrator.rotate(
+      ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+    );
+    await asked.promise;
+    await fixture.orchestrator.shutdown();
+    // The manager that took its place is one rotation further by now.
+    const newer = await fixture.store.save(
+      fixture.deploymentId,
+      enabledState(fixture.authority, credential(fixture.authority, 3)),
+    );
+    going.resolve();
+    await rotated;
+    await expect(fixture.store.load(fixture.deploymentId)).resolves.toEqual(newer);
+  });
+
   it("disarms background repair and connector transitions after quiesce()", async () => {
     const fixture = await orchestratorFixture();
     await fixture.orchestrator.enable();
