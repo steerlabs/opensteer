@@ -3445,13 +3445,22 @@ describe("a plugin page open as a tab", () => {
     const { render } = await openApp();
     const first = webView();
     expect(first).not.toBeNull();
-    state.focused = false;
+    state.focused = state.drawn = false;
     await render();
     expect(webView()).toBeNull();
-    state.focused = true;
+    state.focused = state.drawn = true;
     await render();
     expect(webView()).not.toBeNull();
     expect(webView()).not.toBe(first);
+  });
+
+  it("keeps the WebView, with what was typed in the app, under a sheet", async () => {
+    const { render } = await openApp();
+    const first = webView();
+    expect(first).not.toBeNull();
+    state.focused = false;
+    await render();
+    expect(webView()).toBe(first);
   });
 
   it("keeps the WebView when the phone locks or another app comes forward", async () => {
