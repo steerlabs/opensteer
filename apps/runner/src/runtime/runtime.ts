@@ -653,6 +653,8 @@ const runtimeTaskStopWaitMs = 30_000;
 const signInRenewalStopWaitMs = 45_000;
 /** Automation scripts that begin closer together than this leave no time to sleep in between. */
 const closeLooksMs = 5 * 60_000;
+/** About ten minutes of trying; an engine that cannot say its version by then is not just slow. */
+const maxInstallationReads = 15;
 export const runnerFinishingSignInMs = signInRenewalStopWaitMs + 5_000;
 /** How long a stopped Run's engine gets to wind down before the Runner ends its processes. */
 const executionStopGraceMs = 3_000;
@@ -708,6 +710,11 @@ export class RunnerRuntime {
     { readonly generation: number; readonly controller: AbortController }
   >();
   readonly #driverInstallationInspections = new Set<Promise<void>>();
+  /** Engines whose version could not be read: how often in a row, and the next try. */
+  readonly #driverInstallationRetries = new Map<
+    HarnessId,
+    { readonly failures: number; readonly timer: NodeJS.Timeout }
+  >();
   readonly #foregroundInstallationProbes = new Set<Promise<void>>();
   readonly #driverInstallationOperations = new Map<HarnessId, HarnessInstallation>();
   readonly #driverInstallOperations = new Map<HarnessId, HarnessInstallState>();
@@ -1599,6 +1606,7 @@ export class RunnerRuntime {
       active.controller.abort(new Error("Superseded by newer driver installation check"));
       this.#activeDriverInstallationInspections.delete(kind);
     }
+    clearTimeout(this.#driverInstallationRetries.get(kind)?.timer);
     const controller = new AbortController();
     const signal = AbortSignal.any([this.#installationLifetime.signal, controller.signal]);
     const entry = { controller, generation };
@@ -1606,8 +1614,14 @@ export class RunnerRuntime {
     const inspection = this.#harnesses
       // The launcher can stay unchanged when its underlying package is updated.
       .driverInstallation(kind, signal, scheduled ? "refresh" : "cached")
+      .catch((error: unknown) => {
+        if (!signal.aborted) this.#retryDriverInstallation(kind, scheduled, error);
+        throw error;
+      })
       .then(async (resolved) => {
-        if (!resolved || signal.aborted) return;
+        if (signal.aborted) return;
+        this.#driverInstallationRetries.delete(kind);
+        if (!resolved) return;
         const { descriptor, due } = await this.#installationSnapshot(kind, resolved);
         if (
           this.#installationLifetime.signal.aborted ||
@@ -1641,6 +1655,31 @@ export class RunnerRuntime {
         }
       });
     this.#driverInstallationInspections.add(inspection);
+  }
+
+  /**
+   * A computer that is busy, as after a start or a sleep, misses the deadline for reading a
+   * version. Nobody else asks again before the next regular look, half an hour later.
+   */
+  #retryDriverInstallation(kind: HarnessId, scheduled: boolean, error: unknown): void {
+    const failures = (this.#driverInstallationRetries.get(kind)?.failures ?? 0) + 1;
+    const retryInMs =
+      failures < maxInstallationReads ? Math.min(1_000 * 2 ** (failures - 1), 60_000) : undefined;
+    this.#logger?.error("AI engine version could not be read", {
+      detail: safeMessage(error, this.#safeMessageOptions),
+      driverKind: kind,
+      ...(retryInMs === undefined ? {} : { retryInMs }),
+    });
+    if (retryInMs === undefined) {
+      this.#driverInstallationRetries.delete(kind);
+      return;
+    }
+    const timer = setTimeout(
+      () => this.#refreshDriverInstallation(kind, undefined, scheduled),
+      retryInMs,
+    );
+    timer.unref();
+    this.#driverInstallationRetries.set(kind, { failures, timer });
   }
 
   async #publishDriverInstallation(
