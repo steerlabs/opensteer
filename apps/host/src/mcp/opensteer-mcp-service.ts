@@ -26,6 +26,8 @@ import {
   connectionToolSchema,
   pluginResumeConnectionOutput,
   agentToolFailureResult,
+  inputShape,
+  wrongShape,
   agentToolRecordResult,
   withoutUnofferedGuidance,
   withoutUnofferedTools,
@@ -1354,8 +1356,23 @@ export class OpensteerMcpService {
       );
       if (failure.code === internalToolFailureCode && !signal.aborted)
         this.options.onToolError?.(error, name);
+      // The shape of the tool as this caller is offered it. Work under a connection's grant is told
+      // only what was refused: its tools are narrowed in more ways than their schemas say.
+      const offered =
+        error instanceof z.ZodError &&
+        parsed?.success === false &&
+        wrongShape(error.issues) &&
+        failureCaller &&
+        callerLineage(failureCaller) === null
+          ? (await this.#toolsFor(failureCaller)).find((spec) => spec.name === name)
+          : undefined;
       return agentToolFailureResult(
-        failure,
+        offered
+          ? {
+              ...failure,
+              next: `Expected ${inputShape(advertisedToolInputSchema(offered), args)}`,
+            }
+          : failure,
         failureCaller ? await this.presentationContext(failureCaller, pluginHome) : undefined,
         error instanceof AgentOperationFailure || error instanceof ToolBlockedError
           ? error.receipt
