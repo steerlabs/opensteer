@@ -303,21 +303,18 @@ describe("compressed Web files", () => {
     "gzip;q=none",
     "gzip;q=1.1",
     "gzip;q=0.5.5",
-  ])(
-    "sends them as they are, but varied, to a browser that accepts %s",
-    async (accepted) => {
-      const app = await stockApp();
-      const answer = await app.inject({
-        url: `/${script}`,
-        headers: accepted === undefined ? {} : { "accept-encoding": accepted },
-      });
-      expect(answer.headers["content-encoding"]).toBeUndefined();
-      expect(answer.headers["content-length"]).toBe(String(text.length));
-      expect(answer.headers.vary).toBe("Accept-Encoding");
-      expect(answer.body).toBe(text);
-      await app.close();
-    },
-  );
+  ])("sends them as they are, but varied, to a browser that accepts %s", async (accepted) => {
+    const app = await stockApp();
+    const answer = await app.inject({
+      url: `/${script}`,
+      headers: accepted === undefined ? {} : { "accept-encoding": accepted },
+    });
+    expect(answer.headers["content-encoding"]).toBeUndefined();
+    expect(answer.headers["content-length"]).toBe(String(text.length));
+    expect(answer.headers.vary).toBe("Accept-Encoding");
+    expect(answer.body).toBe(text);
+    await app.close();
+  });
 
   it("compresses files whose first bytes look like compressed data", async () => {
     const odd = {
