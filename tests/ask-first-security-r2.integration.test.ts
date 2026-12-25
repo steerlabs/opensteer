@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { engineSigningSecret } from "apps/contracts";
 import {
   AgentGrantSchema,
@@ -16,6 +16,7 @@ import {
 } from "../packages/core/src/index.js";
 import {
   admitPluginSchedule,
+  CommandRequestStore,
   createDatabase,
   OpensteerStore,
   PluginAgentStore,
@@ -1147,24 +1148,76 @@ export default defineApp({ user: { accounts: { service } }, events: { received }
       await agentAuto.approveCommand(answered!);
       const [res1, res2] = await Promise.all([c1, c2]);
       // The person answers one, and the Home settles the other with it: no third, none left open.
-      const questions = await env.host.store.database
-        .selectFrom("requests")
-        .select(["id", "command", "response", "status"])
-        .execute();
-      const about = questions.filter(({ command }) =>
-        JSON.stringify(command).includes(mailboxes.work),
-      );
-      expect(about.map(({ id }) => id).sort()).toEqual([answered, other].sort());
-      expect(about.map(({ status }) => status)).toEqual(["fulfilled", "fulfilled"]);
-      expect(
-        about
-          .filter(({ response }) =>
-            JSON.stringify(response).includes(commandRequestAnswers.doneByPerson),
-          )
-          .map(({ id }) => id),
-      ).toEqual([other]);
+      const questions = async () =>
+        (
+          await env.host.store.database
+            .selectFrom("requests")
+            .select(["id", "command", "response", "status"])
+            .execute()
+        )
+          .filter(({ command }) => JSON.stringify(command).includes(mailboxes.work))
+          .map(({ id, response, status }) => ({
+            id,
+            status,
+            by: JSON.stringify(response).includes(commandRequestAnswers.doneByPerson)
+              ? "home"
+              : "person",
+          }));
+      const settled = (yes: RequestId, along: RequestId) => [
+        { id: yes, status: "fulfilled", by: "person" },
+        { id: along, status: "fulfilled", by: "home" },
+      ];
+      const first = await questions();
+      expect(first).toHaveLength(2);
+      expect(first).toEqual(expect.arrayContaining(settled(answered!, other!)));
       expect([res1, res2].map(({ isError }) => isError ?? false)).toEqual([false, false]);
       expect(agentAuto.ran()).toEqual([`read/${mailboxes.work}`, `read/${mailboxes.work}`]);
+
+      // The same when the second call comes after the yes is stored and before it is the rule.
+      await env.rule(mailboxes.pluginId, mailboxes.work, "ask");
+      const stored = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<void>();
+      const { beginApproval } = CommandRequestStore.prototype;
+      const begin = vi
+        .spyOn(CommandRequestStore.prototype, "beginApproval")
+        .mockImplementationOnce(async function (this: CommandRequestStore, input) {
+          const begun = await beginApproval.call(this, input);
+          stored.resolve();
+          await held.promise;
+          return begun;
+        });
+      try {
+        const c3 = agentAuto.call(
+          mailboxes.slug,
+          "named.read",
+          named(mailboxes.work),
+          randomUUID(),
+        );
+        const { id: yes } = await agentAuto.asked();
+        const approved = agentAuto.approveCommand(yes);
+        await stored.promise;
+        const c4 = agentAuto.call(
+          mailboxes.slug,
+          "named.read",
+          named(mailboxes.work),
+          randomUUID(),
+        );
+        const { id: late } = await agentAuto.asked();
+        expect(late).not.toBe(yes);
+        held.resolve();
+        await approved;
+        expect((await Promise.all([c3, c4])).map(({ isError }) => isError ?? false)).toEqual([
+          false,
+          false,
+        ]);
+        const both = (await questions()).filter(({ id }) => !first.some((old) => old.id === id));
+        expect(both).toHaveLength(2);
+        expect(both).toEqual(expect.arrayContaining(settled(yes, late)));
+        expect(agentAuto.ran()).toHaveLength(4);
+      } finally {
+        held.resolve();
+        begin.mockRestore();
+      }
 
       // ---- 4b: Two concurrent calls to TWO DIFFERENT Ask-first accounts ----
       await env.rule(mailboxes.pluginId, mailboxes.work, "ask");
