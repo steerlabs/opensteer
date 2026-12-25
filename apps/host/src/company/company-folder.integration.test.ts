@@ -610,8 +610,14 @@ describeStore("The System folder and a Home", (it) => {
       expect(home.service.closed).toBe(true);
       expect(home.told.gateClosed).toBe(1);
       expect(home.state()).toMatchObject({ status: "not-joined", locked: true });
+      // IT sees what it waits for, until the right person joined.
+      const problems = () => company.seen.findLast(({ body }) => body?.problems)?.body?.problems;
+      await home.wait(minute);
+      expect(problems()).toEqual([{ code: "sign-in-needed" }]);
       expect(await home.join(company)).toMatchObject({ joined: true });
       expect(home.service.closed).toBe(false);
+      await home.wait(minute);
+      expect(problems()).toEqual([]);
       expect(home.state()).toMatchObject({ status: "active", person: { email: ann } });
       await expect.poll(() => company.live("bob@acme.example")).toBe(0);
     } finally {

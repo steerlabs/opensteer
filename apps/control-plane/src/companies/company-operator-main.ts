@@ -3,7 +3,11 @@ import { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
 import { loadControlPlaneConfig } from "../config.js";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { ControlPlaneError } from "../server/errors.js";
-import { CompanyStore } from "./company-store.js";
+import { checkProblems, CompanyStore } from "./company-store.js";
+
+const afterRemoval = `Their Accounts are ordinary ones from then on: Google and Apple open one for whoever has its
+email. For a company that gave up a domain, that is whoever holds the domain next. See "Before
+you remove a company" in docs/company-sign-in.md.`;
 
 const usage = `Usage: node dist/companies/company-operator-main.js <command>
 
@@ -22,8 +26,10 @@ The provider must be reachable from the internet: add and change refuse one that
 check fails for one that no longer is.
 
 add prints the TXT record each domain needs. check asks DNS for them: only a domain whose record
-is there signs anybody in, and one whose record is gone stops. remove signs the company's people
-out everywhere.
+is there signs anybody in. check fails for one whose record is missing or gone.
+
+remove signs the company's people out everywhere. If it breaks off, run it again.
+${afterRemoval}
 
 allow lets the provider open the Account with that email once within seven days, for a person IT
 made anew or after a company changed its provider. Whoever signs in with the email gets that
@@ -49,15 +55,16 @@ async function main([action, subject, file, ...rest]: readonly string[]): Promis
     else if (action === "check" && !file) {
       const checked = await companies.check(subject);
       result = checked;
-      for (const { id, provider } of checked)
-        if (provider !== "reachable") {
-          console.error(`Company ${id}: ${provider}`);
-          process.exitCode = 1;
-        }
+      for (const problem of checkProblems(checked)) {
+        console.error(problem);
+        process.exitCode = 1;
+      }
     } else if (action === "add" && subject && !file)
       result = await companies.add(readJson(subject));
-    else if (action === "remove" && subject && !file) result = await companies.remove(subject);
-    else if (action === "change" && subject && file && rest.length === 0)
+    else if (action === "remove" && subject && !file) {
+      result = await companies.remove(subject);
+      console.error(afterRemoval);
+    } else if (action === "change" && subject && file && rest.length === 0)
       result = await companies.change(subject, readJson(file));
     else if (action === "allow" && subject && file && rest.length === 0)
       result = await companies.allow(subject, file);

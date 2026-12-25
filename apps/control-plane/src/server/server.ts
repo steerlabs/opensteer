@@ -44,7 +44,11 @@ import {
 } from "../auth/auth.js";
 import { parseSignInProvider } from "../auth/sign-in-provider.js";
 import { browserAppScope } from "../cloud-computers/browser-app.js";
-import { companyCallbackPath, companySignInErrors } from "../companies/company-sign-in.js";
+import {
+  companyCallbackPath,
+  companySignInErrors,
+  shortReason,
+} from "../companies/company-sign-in.js";
 import type { CompanyStore } from "../companies/company-store.js";
 import { brandMark, escapeHtml, frame, type BrowserPageFonts } from "@opensteer/shared/browserPage";
 import { parseForm, requireExactOrigin, secureBrowserResponse } from "../portal/browser-http.js";
@@ -608,10 +612,14 @@ function registerAccountPages(
     const parameters = new URL(request.url, publicOrigin).searchParams;
     const error = parameters.get("error") ?? "";
     const oauthQuery = parameters.get("request") ?? "";
-    const word = (value: string) => (/^\w{1,64}$/u.test(value) ? value : "unknown");
-    const detail = parameters.get("error_description");
+    const company = parameters.get("company") ?? "";
     request.log.warn(
-      { reason: word(error), ...(detail ? { detail: word(detail) } : {}) },
+      {
+        reason: /^\w{1,64}$/u.test(error) ? error : "unknown",
+        ...(/^company\.[a-z0-9-]{1,40}$/u.test(company)
+          ? { company, detail: shortReason(parameters.get("error_description") ?? "") }
+          : {}),
+      },
       "Account sign-in did not finish",
     );
     if (companies) {
@@ -949,12 +957,14 @@ function registerAccountPages(
       input: SignInTarget & { readonly email: string; readonly connect?: boolean },
     ) => {
       const company = await companies.forEmail(input.email);
+      const failed = new URL(pageCarrying(signInFailedPath, input));
+      if (company) failed.searchParams.set("company", company.id);
       const response = await callAuth(auth, request, publicOrigin, "/sign-in/sso", {
         // Asked for even when there is none, so that trying addresses meets the same limit.
         providerId: company?.id ?? "none",
         loginHint: input.email,
         callbackURL: input.returnTo?.toString() ?? publicOrigin.origin,
-        errorCallbackURL: pageCarrying(signInFailedPath, input),
+        errorCallbackURL: failed.toString(),
         ...(input.oauthQuery ? { oauth_query: input.oauthQuery } : {}),
         ...(input.connect ? { connect: true } : {}),
       });

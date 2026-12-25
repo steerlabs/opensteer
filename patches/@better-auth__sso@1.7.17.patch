@@ -1,0 +1,55 @@
+diff --git a/dist/index.mjs b/dist/index.mjs
+index ceccefbda549375719abe016f18099c3f53f3f25..c30a8659affe3ba5e552af855dbf17f6cd6bdcbc 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -534,6 +534,33 @@ function throwRedirectError(name, endpoint, status, location) {
+ 		location
+ 	});
+ }
++/** The longest an identity provider may take for a whole answer, and the most it may send. */
++const PROVIDER_ANSWER_TIMEOUT = 1e4;
++const PROVIDER_ANSWER_MAX_BYTES = 1048576;
++/**
++* `fetch` for an identity provider: reads the whole answer here, so that one that never ends or
++* never comes is given up instead of filling memory or holding the request.
++*/
++async function fetchBounded(url, init) {
++	const timeout = AbortSignal.timeout(PROVIDER_ANSWER_TIMEOUT);
++	try {
++		const response = await fetch(url, {
++			...init,
++			signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout
++		});
++		const chunks = [];
++		let size = 0;
++		if (response.body) for await (const chunk of response.body) {
++			size += chunk.byteLength;
++			if (size > PROVIDER_ANSWER_MAX_BYTES) throw new DiscoveryError("discovery_unexpected_error", "The identity provider sent an answer larger than 1 MiB", { url: String(url) });
++			chunks.push(chunk);
++		}
++		return new Response(response.body && new Blob(chunks), response);
++	} catch (error) {
++		if (timeout.aborted) throw new DiscoveryError("discovery_timeout", "The identity provider sent no whole answer within 10 seconds", { url: String(url) });
++		throw error;
++	}
++}
+ /**
+ * Fetch a configured OIDC endpoint without following redirects.
+ *
+@@ -547,6 +574,7 @@ async function fetchOIDCEndpoint(name, endpoint, options, isTrustedOrigin) {
+ 	const { onError, ...fetchOptions } = options;
+ 	const response = await betterFetch(endpoint, {
+ 		...fetchOptions,
++		customFetchImpl: fetchBounded,
+ 		redirect: "manual",
+ 		onError: async (context) => {
+ 			if (isHttpRedirectStatus(context.response.status)) redirectLocation = context.response.headers.get("location");
+@@ -562,7 +590,7 @@ async function fetchOIDCEndpoint(name, endpoint, options, isTrustedOrigin) {
+ */
+ async function fetchOIDCEndpointResponse(name, endpoint, init, isTrustedOrigin) {
+ 	await assertOIDCEndpointAllowed(name, endpoint, isTrustedOrigin);
+-	const response = await fetch(endpoint, {
++	const response = await fetchBounded(endpoint, {
+ 		...init,
+ 		redirect: "manual"
+ 	});

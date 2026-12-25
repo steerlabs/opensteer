@@ -352,8 +352,9 @@ export function createControlPlaneAuth(
         "/oauth2/token": { max: 30, window: 60 },
         "/sign-in/social": { max: 30, window: 60 },
         "/sign-in/app-review": { max: 30, window: 60 },
-        "/sign-in/sso": { max: 30, window: 60 },
-        [`${companyCallbackPath}*`]: { max: 30, window: 60 },
+        // A company's whole office shares one address, and signs in on the same morning.
+        "/sign-in/sso": { max: 300, window: 60 },
+        [`${companyCallbackPath}*`]: { max: 300, window: 60 },
       },
       enabled: true,
       max: 300,

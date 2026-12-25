@@ -33,6 +33,20 @@ export const companySignInErrors = {
   refused: "company_refused",
 } as const;
 
+/**
+ * What went wrong at a provider, for the log: its plain words, up to 64 characters. Emails, links,
+ * quoted values and identifiers are left out.
+ */
+export function shortReason(text: string): string {
+  return text
+    .split(/\s+/u)
+    .map((word) => word.replace(/[.,:;!?]+$/u, ""))
+    .filter((word) => /^(?:[a-z]+(?:[-_][a-z]+)*\d{0,8}|\d{3})$/iu.test(word))
+    .join("_")
+    .toLowerCase()
+    .slice(0, 64);
+}
+
 export interface CompanyOidcConfig {
   readonly authorizationEndpoint: string;
   readonly clientId: string;

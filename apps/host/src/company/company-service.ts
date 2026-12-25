@@ -697,6 +697,8 @@ export class CompanyService {
         version: this.#options.version.slice(0, 200),
       },
       problems: [
+        // Joined by choice before IT's file came: with nobody signed in as the person, IT learns why.
+        ...(this.closed && this.#folder.kind === "lock" ? [{ code: "sign-in-needed" }] : []),
         ...(this.#refused
           ? [{ code: "rules-invalid", detail: this.#refused.problem.slice(0, 500) }]
           : []),
