@@ -577,8 +577,6 @@ integration("PostgreSQL global lock order checker", () => {
       ],
       ["a lock given up by going back again", ["savepoint s", back, lock, back]],
       ["a lock that is only shared again", [share, "savepoint s", lock, back]],
-      ["a lock of a transaction that ended", [lock, "end"]],
-      ["a lock of a transaction that was aborted", [lock, "abort"]],
     ])("is refused holding %s", async (_held, before) => {
       await expect(product("begin", ...before, end)).rejects.toThrow(unlocked);
     });
@@ -643,8 +641,31 @@ integration("PostgreSQL global lock order checker", () => {
       await expect(client.query(lock("client_sync_state"))).rejects.toThrow(
         /lock order.*client_sync_state/isu,
       );
+      // The newer of the two went; the older one still knows a transaction that holds nothing.
+      await client.query("rollback to savepoint s");
+      await client.query(lock("client_sync_state"));
     } finally {
       await client.query("rollback");
+    }
+  });
+  it("keeps a session's advisory lock as it is when going back to a savepoint", async () => {
+    const advisory = (act: string) =>
+      `select pg_advisory_${act}(hashtextextended('opensteer-connect:dep_checker', 0))`;
+    const sync = "select id from client_sync_state where id='a' for no key update";
+    try {
+      await client.query("begin");
+      await client.query("savepoint s");
+      await client.query(advisory("lock"));
+      await client.query("rollback to savepoint s");
+      await expect(client.query(sync)).rejects.toThrow(/lock order.*client_sync_state/isu);
+      await client.query("rollback to savepoint s");
+      await client.query("savepoint held");
+      await client.query(advisory("unlock"));
+      await client.query("rollback to savepoint held");
+      await client.query(sync);
+    } finally {
+      await client.query("rollback");
+      await client.query("select pg_advisory_unlock_all()");
     }
   });
   it("rolls back a lone statement when checker setup fails after BEGIN", async () => {

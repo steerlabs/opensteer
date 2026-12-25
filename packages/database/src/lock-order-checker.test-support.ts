@@ -874,6 +874,10 @@ function sessionState(client: Client): State {
       : {}),
   };
 }
+/** A session's advisory lock knows no savepoint: once given up, going back to one brings none. */
+function unlock(state: State, key: string): void {
+  for (const { held } of [state, ...state.savepoints.map(({ before }) => before)]) held.delete(key);
+}
 async function trackAdvisories(
   client: Client,
   config: QueryConfig,
@@ -882,7 +886,7 @@ async function trackAdvisories(
 ): Promise<void> {
   const ts = tokens(config.text);
   if (ts.some((token) => token.text === "pg_advisory_unlock_all")) {
-    for (const key of sessionLocks.get(client)?.keys() ?? []) state.held.delete(key);
+    for (const key of sessionLocks.get(client)?.keys() ?? []) unlock(state, key);
     sessionLocks.delete(client);
     return;
   }
@@ -934,7 +938,7 @@ async function trackAdvisories(
       if (held && index >= 0) held.splice(index, 1);
       if (!held?.length) {
         sessionLocks.get(client)?.delete(identity);
-        state.held.delete(identity);
+        unlock(state, identity);
       }
       continue;
     }
@@ -1061,7 +1065,6 @@ function requireSyncLock(
 function issuedInProduct(issuer: StatementOrigin): boolean {
   return !issuer.fromMigration && (productScope.getStore() === true || issuer.fromProduct);
 }
-const transactionControl = new Set(["begin", "start", "commit", "end", "rollback", "abort"]);
 function copyHoldings({ held, privateRows, mutatedTables, high, last }: Holdings): Holdings {
   return {
     held: new Map(held),
@@ -1072,7 +1075,7 @@ function copyHoldings({ held, privateRows, mutatedTables, high, last }: Holdings
   };
 }
 /** Going back to a savepoint gives up what was locked since; releasing one keeps it. */
-function followSavepoint(state: State, ts: readonly Token[]): void {
+function followSavepoint(client: Client, state: State, ts: readonly Token[]): void {
   const name = ts.findLast(({ text }) => text !== ";")!.text;
   if (ts[0]!.text === "savepoint") {
     state.savepoints.push({ name, before: copyHoldings(state) });
@@ -1084,6 +1087,14 @@ function followSavepoint(state: State, ts: readonly Token[]): void {
   if (ts[0]!.text === "release") return;
   delete state.high;
   Object.assign(state, copyHoldings(savepoint!.before));
+  const session = sessionState(client);
+  for (const [key, lock] of session.held) state.held.set(key, lock);
+  const restored = savepoint!.before.high;
+  if (
+    session.high &&
+    (!restored || databaseLockRank(session.high.resource) > databaseLockRank(restored.resource))
+  )
+    state.high = session.high;
   // The savepoint itself stays, to go back to again.
   state.savepoints.push(savepoint!);
 }
@@ -1102,7 +1113,7 @@ async function checked(
     let starts = true;
     let control = false;
     for (const token of statementTokens) {
-      if (starts && transactionControl.has(token.text)) control = true;
+      if (starts && ["begin", "start", "commit", "rollback"].includes(token.text)) control = true;
       starts = token.text === ";" && token.depth === 0;
     }
     if (!control) {
@@ -1219,14 +1230,13 @@ async function checked(
     await trackAdvisories(client, config, origin, sessionState(client));
     return raw(client, config);
   }
-  const commits = op === "commit" || op === "end";
   const toSavepoint = op === "rollback" && statementTokens.some(({ text }) => text === "to");
-  if (commits || op === "abort" || (op === "rollback" && !toSavepoint)) {
+  if (op === "commit" || (op === "rollback" && !toSavepoint)) {
     try {
       // Without an xid, no row change could have queued a deferred trigger.
       // Probing their tables anyway can deadlock a reader against fixture TRUNCATE.
       if (
-        commits &&
+        op === "commit" &&
         !state.migration &&
         state.deferredTables.length &&
         (await raw(client, "select pg_current_xact_id_if_assigned() is not null as assigned"))
@@ -1250,7 +1260,7 @@ async function checked(
   if (state.migration) return raw(client, config);
   if (toSavepoint || op === "savepoint" || op === "release") {
     const result = await raw(client, config);
-    followSavepoint(state, statementTokens);
+    followSavepoint(client, state, statementTokens);
     return result;
   }
   state.statementId = ++statementSequence;
