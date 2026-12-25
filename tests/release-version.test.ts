@@ -114,6 +114,15 @@ it("accepts exactly the derived root version stamp through canonical release ide
   expect(stampReleaseVersion(root, sha, "1.2.4")).toBe("1.2.4");
   expect(() => stampReleaseVersion(root, sha, "1.2.9")).toThrow("differs from derived");
 });
+it("never overwrites a changed manifest while stamping a release", async () => {
+  const root = await history();
+  const sha = await addCommit(root, "first");
+  await changeVersion(root, "9.9.9");
+  const file = path.join(root, "package.json");
+  const before = await readFile(file);
+  expect(() => stampReleaseVersion(root, sha, "1.2.4")).toThrow("clean source checkout");
+  expect(await readFile(file)).toEqual(before);
+});
 it.each(["other field", "other file", "wrong version"])(
   "refuses a stamped checkout with %s",
   async (mutation) => {

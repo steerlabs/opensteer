@@ -67,12 +67,16 @@ function deriveVersion(root, sha) {
   if (!derived) throw Error("Missing release history");
   return derived.join(".");
 }
-function stampedManifest(root, sha) {
+function stampedManifest(root, sha, version = deriveVersion(root, sha)) {
   const base = committedManifest(root, sha);
-  return JSON.stringify({ ...base, version: deriveVersion(root, sha) }, null, 2) + "\n";
+  return JSON.stringify({ ...base, version }, null, 2) + "\n";
 }
 /** Preserve clean-source verification, with one byte-exact generated manifest exception. */
 function verifyReleaseWorkspace(root, sha) {
+  checkWorkspace(root, sha);
+}
+// Only the stamper can supply bytes it already derived for this exact revision.
+function checkWorkspace(root, sha, stamp) {
   const head = sourceGit(root, "rev-parse", "--verify", "HEAD^{commit}");
   if (head !== sha) throw Error(`Source ${sha} does not match checkout HEAD ${head}`);
   const status = sourceGit(root, "status", "--porcelain=v1", "--untracked-files=all");
@@ -83,17 +87,18 @@ function verifyReleaseWorkspace(root, sha) {
     sourceGit(root, "diff", "--summary") ||
     !lstatSync(manifest).isFile() ||
     lstatSync(manifest).isSymbolicLink() ||
-    readFileSync(manifest, "utf8") !== stampedManifest(root, sha)
+    readFileSync(manifest, "utf8") !== (stamp ?? stampedManifest(root, sha))
   )
     throw Error("A release requires a clean source checkout or exactly its derived version stamp");
 }
 function stampReleaseVersion(root, sha, expected) {
-  verifyReleaseWorkspace(root, sha);
   const version = deriveVersion(root, sha);
+  const stamp = stampedManifest(root, sha, version);
+  checkWorkspace(root, sha, stamp);
   if (expected !== undefined && expected !== version)
     throw Error("Requested version differs from derived source version");
-  writeFileSync(path.join(root, "package.json"), stampedManifest(root, sha));
-  verifyReleaseWorkspace(root, sha);
+  writeFileSync(path.join(root, "package.json"), stamp);
+  checkWorkspace(root, sha, stamp);
   return version;
 }
 function deriveReleaseVersion({ repositoryRoot, revision }) {
