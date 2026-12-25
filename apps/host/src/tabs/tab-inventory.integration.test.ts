@@ -258,10 +258,14 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("a person's tabs, read
     const groups = (read: readonly { readonly tabId: TabId; readonly groupId: unknown }[]) =>
       read.flatMap(({ tabId, groupId }) => (pair.includes(tabId) ? [groupId] : []));
     const { state } = await read();
+    // Another request moves them: it holds no connection of this read.
+    const fixed = Promise.withResolvers<void>();
+    const moving = fixed.promise.then(() => group(pair, to));
     const during = await withPersonalSyncRead(host.store.database, async (tx) => {
       // The first statement fixes what this read sees.
       await authorizedSyncState(tx, host.ownerId);
-      await group(pair, to);
+      fixed.resolve();
+      await moving;
       return host.runtime.tabs.resourceTabs(host.ownerId, tx, { limit: tabsMaxPerOwner });
     });
     expect(groups(during.flatMap(({ tab }) => (tab ? [tab] : [])))).toEqual([from, from]);
