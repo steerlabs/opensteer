@@ -37,6 +37,7 @@ import {
 import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
 import { createId, HarnessIdSchema, tabLayoutIds } from "@opensteer/core";
 import {
+  createDatabase,
   AgentConnectionStore,
   createMemoryPass,
   environmentsToWake,
@@ -1378,6 +1379,8 @@ it("keeps a browser the Account no longer names, with its tabs, until the person
   let closes = "first";
   /** What the Account was asked to open, by name. */
   const opened: (string | undefined)[] = [];
+  /** The sign-ins the Account was told have ended. */
+  const ended: string[] = [];
   const claiming = claimingAccount();
   const start = async () =>
     (
@@ -1386,6 +1389,10 @@ it("keeps a browser the Account no longer names, with its tabs, until the person
           personalAccountGrantFetch: accountFetch,
           accountControlFetch: claiming.fetch(async (url, init) => {
             const [, action] = String(url).split("/v1/cloud-computers/browser/");
+            if (action === "end") {
+              ended.push(JSON.parse(String(init?.body)).deviceSessionId);
+              return Response.json({ queued: true });
+            }
             if (action === "open") {
               const { browserId } = JSON.parse(String(init?.body));
               opened.push(browserId);
@@ -1666,6 +1673,16 @@ it("keeps a browser the Account no longer names, with its tabs, until the person
     await hear(list());
     await expect.poll(shown).toEqual(alone);
     expect(new Set(asked)).toEqual(new Set(["1"]));
+
+    // The person signs out in a way this process never hears of. Only the database tells it.
+    expect(ended).not.toContain(sessionId);
+    const other = createDatabase({ connectionString: database.url, maxConnections: 1 });
+    await other
+      .deleteFrom("authSessions")
+      .where("id", "=", sessionId)
+      .execute()
+      .finally(() => other.destroy());
+    await expect.poll(() => ended, { timeout: 5_000 }).toContain(sessionId);
   } finally {
     main?.socket.close();
     if (main) await closed(main.socket);

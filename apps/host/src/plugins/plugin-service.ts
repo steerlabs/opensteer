@@ -897,10 +897,10 @@ export class PluginService {
     const controller = new AbortController();
     this.#callbacks.set(message.id, controller);
     // What `installedIfReady` may list: a request that starts no engine keeps none running either.
-    const looksOnly =
+    const readyOnly =
       message.operation === "authorize" &&
       callbackOperations.authorize.input.safeParse(message.input).data?.operation === "installed";
-    if (!looksOnly) this.#touch();
+    if (!readyOnly) this.#touch();
     try {
       let result: unknown;
       if (message.operation === "oauthConfiguration")
@@ -994,7 +994,7 @@ export class PluginService {
       });
     } finally {
       this.#callbacks.delete(message.id);
-      if (!looksOnly) this.#touch();
+      if (!readyOnly) this.#touch();
     }
   }
   async request<K extends PluginOperation>(

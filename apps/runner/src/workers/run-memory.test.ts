@@ -115,14 +115,12 @@ it("credits the combined usage of concurrent turns only against their own group"
   memory.finish();
 });
 
-it("shares one local 1 s timer across tracked groups, keeps peaks exact, and stops after the last release", (t) => {
+it("samples each local group every second, keeps its peak exact, and stops at its release", (t) => {
   vi.useFakeTimers();
-  const intervals = vi.spyOn(globalThis, "setInterval");
   const dirA = mkdtempSync(join(tmpdir(), "shared-tick-a-"));
   const dirB = mkdtempSync(join(tmpdir(), "shared-tick-b-"));
   t.onTestFinished(() => {
     vi.useRealTimers();
-    intervals.mockRestore();
     rmSync(dirA, { recursive: true, force: true });
     rmSync(dirB, { recursive: true, force: true });
   });
@@ -137,7 +135,6 @@ it("shares one local 1 s timer across tracked groups, keeps peaks exact, and sto
   const groups = new LocalGroups();
   const a = groups.acquire(dirA, false);
   const b = groups.acquire(dirB, false);
-  expect(intervals).toHaveBeenCalledTimes(1);
 
   vi.advanceTimersByTime(1000);
   expect(a.memory.peak?.workingBytes).toBe(140);
@@ -159,30 +156,21 @@ it("shares one local 1 s timer across tracked groups, keeps peaks exact, and sto
   expect(endB.oom).toBe(true);
   expect(endB.memory.peak?.workingBytes).toBe(620);
 
-  // No further timer wakes or reads after the last release.
+  // Nothing reads after the release.
   writeFileSync(join(dirA, "memory.stat"), "anon 999999\n");
   vi.advanceTimersByTime(60_000);
   expect(a.memory.exit?.workingBytes).toBe(20);
 });
 
 it("sends only tracked tokens and required counters over SSH and ignores unknown cgroup fields", async (t) => {
-  // Confirm memoryStat produces identical accounting from raw text and filtered counter maps.
-  const raw =
-    "anon 500\nshmem 40\nkernel 90\nslab_reclaimable 30\nslab_unreclaimable 15\nfile 700\ninactive_file 200\npgfault 999999\nworkingset_refault_anon 42\n";
-  const picked = {
-    anon: 500,
-    shmem: 40,
-    kernel: 90,
-    slab_reclaimable: 30,
-    slab_unreclaimable: 15,
-    file: 700,
-    inactive_file: 200,
-  };
-  expect(memoryStat(picked)).toEqual(memoryStat(raw));
-  expect(
-    memoryStat({ anon: 100, slab_unreclaimable: 20, kernel_stack: 10, pagetables: 5 }),
-  ).toEqual(memoryStat("anon 100\nslab_unreclaimable 20\nkernel_stack 10\npagetables 5\n"));
-  expect(memoryStatKeys).toHaveLength(9);
+  // The counters that are sent say as much as the whole file.
+  for (const kernel of ["kernel 90\nslab_reclaimable 30\n", "kernel_stack 10\npagetables 5\n"]) {
+    const lines = `anon 500\nshmem 40\n${kernel}slab_unreclaimable 15\nfile 700\ninactive_file 200\npgfault 999999\n`;
+    const sent = lines
+      .split("\n")
+      .filter((line) => memoryStatKeys.some((key) => line.startsWith(`${key} `)));
+    expect(memoryStat(sent.join("\n"))).toEqual(memoryStat(lines));
+  }
 
   // Exercise workerControl's request protocol: only tracked tokens are sent, and cleaned groups stop being requested.
   const root = mkdtempSync(join(tmpdir(), "worker-ctrl-"));
@@ -205,7 +193,7 @@ if "-M" in args:
         if parts[0] == "idle":
             print("true", flush=True)
         else:
-            stats = {tok: {"anon": 1000, "kernel": 200, "slab_reclaimable": 50} for tok in parts[1:]}
+            stats = {tok: "anon 1000\\nkernel 200\\nslab_reclaimable 50" for tok in parts[1:]}
             print(json.dumps([4096 * 1024, stats]), flush=True)
 else:
     print("empty 1 5555")

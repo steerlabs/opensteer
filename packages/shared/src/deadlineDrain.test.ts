@@ -127,4 +127,45 @@ describe("DeadlineDrain", () => {
     expect(passes.map((at) => at - start)).toEqual([0, 5_000, 15_000, 15_000, 20_000]);
     await drain.close();
   });
+
+  it("runs within a minute of the computer waking, for a deadline it slept past", async () => {
+    const hour = 60 * 60_000;
+    const start = Date.now();
+    const passes: number[] = [];
+    const drain = new DeadlineDrain({
+      drain: async () => {
+        passes.push(Date.now() - start);
+        return passes.length === 1 ? new Date(start + 3 * hour) : null;
+      },
+    });
+    drain.start();
+    await drain.settled();
+    await vi.advanceTimersByTimeAsync(hour);
+    // It only looks at the clock meanwhile.
+    expect(passes).toEqual([0]);
+    expect(vi.getTimerCount()).toBe(1);
+    // Asleep for eight hours: the clock goes on, and no timer runs down.
+    vi.setSystemTime(start + 9 * hour);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(passes).toEqual([0, 9 * hour + 60_000]);
+    expect(vi.getTimerCount()).toBe(0);
+    await drain.close();
+  });
+
+  it("runs on time when the clock is set back meanwhile", async () => {
+    const start = Date.now();
+    let passes = 0;
+    const drain = new DeadlineDrain({
+      drain: async () => (++passes === 1 ? new Date(start + 150_000) : null),
+    });
+    drain.start();
+    await drain.settled();
+    await vi.advanceTimersByTimeAsync(30_000);
+    vi.setSystemTime(start - 60 * 60_000);
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(passes).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(passes).toBe(2);
+    await drain.close();
+  });
 });

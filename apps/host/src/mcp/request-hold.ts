@@ -91,11 +91,9 @@ export class RequestHold {
         this.options.onError(error);
       }
     };
-    // Every commit that can change what is read below publishes one of these. A Request's answer,
-    // withdrawal and command receipt publish `requests`, as does the end of a sign-in's
-    // publication. Waiting messages, delivered steers and the Run's phase, voice and end publish
-    // its task. An ended Run or grant publishes `authority`. A signal that is lost all the same
-    // is made up for by the wait, which never lasts long, before the stop and after it.
+    // Every commit that can change what is read below publishes one of these: the Request's under
+    // `requests`, the Run's and its messages' under the task, an ended Run or grant `authority`.
+    // The wait never lasts long, which makes up for a signal that is lost.
     const changes = changeSignals(
       (wake) =>
         this.options.realtime.observeScopes(

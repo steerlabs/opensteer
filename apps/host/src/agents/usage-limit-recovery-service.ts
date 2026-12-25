@@ -11,32 +11,6 @@ import {
 import { systemClock, type Clock } from "@opensteer/shared/clock";
 import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 
-/** The longest one timer sleeps, so a reset that passed while a laptop slept is noticed soon. */
-const maxSleepMs = 60_000;
-
-/**
- * Timers do not run down while macOS sleeps, so one long timer fires late by as much as the sleep.
- * This one wakes at most a minute at a time and compares the wall clock, without any other work.
- */
-function wallClock(clock: Clock): Clock {
-  return {
-    now: clock.now,
-    schedule(callback, milliseconds) {
-      const at = clock.now() + milliseconds;
-      let cancel: () => void;
-      const sleep = () => {
-        const left = at - clock.now();
-        cancel = clock.schedule(
-          () => (clock.now() < at ? sleep() : callback()),
-          Math.min(maxSleepMs, Math.max(0, left)),
-        );
-      };
-      sleep();
-      return () => cancel();
-    },
-  };
-}
-
 export interface UsageLimitRecoveryServiceOptions {
   readonly list: () => Promise<LimitRecoveryCandidatesSnapshot>;
   readonly autoArm: (input: {
@@ -70,7 +44,7 @@ export class UsageLimitRecoveryService {
 
   constructor(options: UsageLimitRecoveryServiceOptions) {
     this.#options = options;
-    this.#clock = wallClock(options.clock ?? { ...systemClock, now: Date.now });
+    this.#clock = options.clock ?? { ...systemClock, now: Date.now };
     this.#drain = new DeadlineDrain({
       clock: this.#clock,
       drain: () => this.#pass(),

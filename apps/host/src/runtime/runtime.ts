@@ -248,6 +248,7 @@ import {
   ChannelStore,
   createDatabase,
   databaseShutdownDetails,
+  hostedBrowserLogoutChannel,
   IntegrationAuthAttemptStore,
   ComputerOperationStore,
   readDeviceRulebook,
@@ -1782,6 +1783,9 @@ export async function createHostRuntime(
     const hostedAccount = config.managedHome
       ? new HostedAccount(store, config.managedHome.accountOrigin, options.accountControlFetch)
       : undefined;
+    // Every sign-out ends its cloud browsers at once, whichever process made it.
+    if (hostedAccount)
+      await authorityLease.listen(hostedBrowserLogoutChannel, () => hostedHome?.wake());
     const initialMain = hostedAccount ? await readManagedMainRunner() : undefined;
     const initialPlacement = initialMain ? await hostedAccount?.placement(initialMain) : undefined;
     const runnerAuthenticator = new RunnerAuthenticator({

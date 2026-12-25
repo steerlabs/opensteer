@@ -23,10 +23,9 @@ RUN curl --fail --location --show-error --connect-timeout 10 --max-time 300 \
     unzip -q /tmp/build-tools.zip -d /tmp/build-tools && mkdir -p build-tools && \
     mv /tmp/build-tools/android-16 build-tools/36.0.0 && rm /tmp/build-tools.zip
 
-# A Home downloads only the layers whose bytes changed. So every image copies what does not depend on
-# the app before the app, and each stage that makes such a part leaves it in /layer as it will lie
-# in the image, one fixed time on every file and folder: `COPY --from=… /layer/ /` then gives the
-# same layer in every build, also one that starts with no cache (split-modules.mjs says why).
+# A Home downloads only the layers whose bytes changed. What does not depend on the app is copied
+# before it, from a stage that left it in /layer as it lies in the image, with one fixed time on
+# every file and folder (split-modules.mjs says why).
 
 # A Cloud Computer's Host runs this beside itself for its Opensteer's Connect route, as the Mac
 # app runs the same release beside a Mac's Host (scripts/build-desktop-macos.ts).

@@ -1,6 +1,7 @@
 import { systemClock, type Clock } from "./clock.js";
 
-const maxTimerMs = 2 ** 31 - 1;
+/** Timers stand still while a computer sleeps, so the clock is looked at again this often. */
+const maxSleepMs = 60_000;
 const firstRetryMs = 5_000;
 const maxRetryMs = 5 * 60_000;
 
@@ -21,9 +22,10 @@ interface DeadlineDrainOptions {
 }
 
 /**
- * Runs after a wake or at the next durable deadline. A wake during a pass runs
- * again. A failed pass, or one that returns `retryWithBackoff`, retries after
- * 5 s doubling to 5 min; any clean pass resets the backoff.
+ * Runs after a wake or at the next durable deadline: within a minute of the
+ * computer waking, if it slept past one. A wake during a pass runs again. A
+ * failed pass, or one that returns `retryWithBackoff`, retries after 5 s
+ * doubling to 5 min; any clean pass resets the backoff.
  */
 export class DeadlineDrain {
   readonly #options: DeadlineDrainOptions;
@@ -104,12 +106,17 @@ export class DeadlineDrain {
         this.#completedPasses++;
       }
     }
-    if (next && !this.#closed)
+    if (next && !this.#closed) this.#arm(next.getTime());
+  }
+
+  /** `left` is counted by the timers alone, so a clock that is set back delays nothing. */
+  #arm(at: number, left = at - this.#clock.now()): void {
+    const wait = Math.max(0, Math.min(maxSleepMs, left, at - this.#clock.now()));
+    this.#cancelTimer = this.#clock.schedule(() => {
+      if (left > wait && this.#clock.now() < at) this.#arm(at, left - wait);
       // The owner's own deadline or retry: keeps the backoff growing.
-      this.#cancelTimer = this.#clock.schedule(
-        () => this.#startPass(),
-        Math.min(maxTimerMs, Math.max(0, next.getTime() - this.#clock.now())),
-      );
+      else this.#startPass();
+    }, wait);
   }
 
   #backoff(): Date {

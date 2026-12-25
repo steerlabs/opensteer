@@ -151,24 +151,6 @@ export class RunMemory {
   }
 }
 
-// One local 1 s timer shared across all tracked groups; stops with the last release.
-const localSamplers = new Set<() => void>();
-let localSamplerTimer: ReturnType<typeof setInterval> | undefined;
-
-function subscribeLocalSampler(sample: () => void) {
-  localSamplers.add(sample);
-  localSamplerTimer ??= setInterval(() => {
-    for (const run of localSamplers) run();
-  }, 1000).unref();
-  return () => {
-    localSamplers.delete(sample);
-    if (!localSamplers.size && localSamplerTimer) {
-      clearInterval(localSamplerTimer);
-      localSamplerTimer = undefined;
-    }
-  };
-}
-
 // A delegated execution group need not have its memory controller enabled.
 // Sample anonymous RSS then. A reused process's lifetime peak predates this turn.
 export function trackMemory(directory: string, reused: boolean) {
@@ -196,7 +178,7 @@ export function trackMemory(directory: string, reused: boolean) {
     }
     memory.sample("anon " + anon);
   };
-  const stop = subscribeLocalSampler(sample);
+  const timer = setInterval(sample, 1000).unref();
   const snapshot = () => {
     sample();
     const peakBytes = reused
@@ -207,7 +189,7 @@ export function trackMemory(directory: string, reused: boolean) {
   };
   return Object.assign(
     () => {
-      stop();
+      clearInterval(timer);
       return snapshot();
     },
     { memory, snapshot },
