@@ -15,7 +15,12 @@ describe("moving Opensteer to this Mac over the bridge", () => {
     await expect(
       handleStartNewHere(context)(event(), { bridgeToken, input: { deploymentId } }),
     ).resolves.toEqual({ outcome: "started" });
-    expect(moves.startNewHere).toHaveBeenCalledWith(deploymentId);
+    expect(moves.startNewHere).toHaveBeenLastCalledWith(deploymentId, undefined);
+    await handleStartNewHere(context)(event(), {
+      bridgeToken,
+      input: { deploymentId, fromKept: true },
+    });
+    expect(moves.startNewHere).toHaveBeenLastCalledWith(deploymentId, true);
 
     moves.startNewHere.mockResolvedValueOnce({
       outcome: "lease-active",

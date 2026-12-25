@@ -1,3 +1,4 @@
+import { createId } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import type {
   AccountTransferClaimRequest,
@@ -40,7 +41,7 @@ function world() {
     activeHostInstanceId: "hin_old",
     transfer: null as null | {
       transferId: string;
-      kind: "change";
+      kind: "change" | "restore";
       state: "preparing" | "ready" | "cancelled" | "completed";
       target: { kind: "device"; deviceId: string; name: string } | null;
       completedHostInstanceId?: string;
@@ -76,6 +77,8 @@ function world() {
     }[],
     started: new Set<string>(),
     parked: [] as string[],
+    /** The Home this Mac set aside when Opensteer moved away, if it ever did. */
+    kept: null as null | { hostInstanceId: string; movedAt: string },
     opened: [] as string[],
     startedNew: [] as string[],
     asked: [] as string[],
@@ -92,6 +95,8 @@ function world() {
     /** What the old main computer offers to travel ahead; an older one offers nothing. */
     offer: null as TransferCopyOffer | null,
     /** How bringing it goes, one after the other; `done` after that. */
+    /** How long ago the Account saw the old main computer. */
+    unseenForMs: 60_000,
     receives: [] as ("again" | "ended" | "full" | "away" | "wait")[],
     steps: [] as string[],
   };
@@ -101,12 +106,13 @@ function world() {
       throw new Error(`lost the answer after ${step}`);
     }
   };
+  const lastSeenAt = "2026-12-01T10:00:00.000Z";
   const listed = (): ListedOpensteer => ({
     deploymentId,
     name: "Tim’s Opensteer",
     epoch: 3,
     activeHostInstanceId: state.listTorn ? "hin_old" : state.activeHostInstanceId,
-    mainComputer: { kind: "mac", name: "Studio Mac", lastSeenAt: "2026-12-01T10:00:00.000Z" },
+    mainComputer: { kind: "mac", name: "Studio Mac", lastSeenAt },
     leaseExpired: state.leaseEndsAt === null,
     transfer:
       state.transfer?.state === "ready" || state.transfer?.state === "preparing"
@@ -216,6 +222,29 @@ function world() {
         if (state.leaseEndsAt) return { status: "lease-active", leaseEndsAt: state.leaseEndsAt };
         return { status: "abandoned" };
       },
+      async reclaim(id, body) {
+        if (state.notFresh) throw new AccountError(403, "recent_sign_in_required");
+        state.asked.push(`reclaim:${body.hostInstanceId}`);
+        state.claimants.add(body.claimantKey);
+        if (state.leaseEndsAt) return { status: "lease-active", leaseEndsAt: state.leaseEndsAt };
+        expect(id).toBe(deploymentId);
+        const completionToken = `otc_${"k".repeat(43)}`;
+        state.tokens.push(completionToken);
+        state.transfer = {
+          transferId: "dtr_back",
+          kind: "restore",
+          state: "ready",
+          target: null,
+        };
+        crash("claim");
+        return {
+          status: "claimed",
+          transferId: "dtr_back",
+          fromEpoch: 3,
+          completionToken,
+          connectGeneration: 9,
+        };
+      },
     },
     files: {
       async readRecord() {
@@ -268,7 +297,8 @@ function world() {
         state.steps.push("receive-stopped");
         throw signal.reason;
       },
-      async forgetArrived() {
+      async forgetArrived(archiveId) {
+        expect(archiveId).toBe(state.offer!.archiveId);
         state.steps.push("forget-arrived");
       },
       async adopt(input) {
@@ -297,8 +327,11 @@ function world() {
       async hostState() {
         return state.hostSuperseded ? "superseded" : "running";
       },
-      async park(hostInstanceId) {
-        state.parked.push(hostInstanceId);
+      async kept() {
+        return state.kept;
+      },
+      async park(hostInstanceId, kept) {
+        state.parked.push(kept ? `${hostInstanceId} around the Agent home here` : hostInstanceId);
         state.started.delete(hostInstanceId);
         for (const home of state.homes) home.setAside = false;
       },
@@ -307,6 +340,7 @@ function world() {
       },
     },
     device: { runnerFor: async () => "run_this_mac" },
+    now: () => Date.parse(lastSeenAt) + state.unseenForMs,
     opened: (id) => state.opened.push(id),
     startedNew: (id) => state.startedNew.push(id),
     setTimer: (run) => {
@@ -345,6 +379,8 @@ function world() {
     return next;
   };
   const changeHere = () => {
+    // It moves by its own doing: that computer is at work.
+    state.leaseEndsAt = "2026-12-01T11:00:00.000Z";
     state.transfer = {
       transferId: "dtr_change",
       kind: "change",
@@ -450,7 +486,9 @@ describe("a Change aimed at this Mac", () => {
       state.receives = ["again", "again"];
       move.observe(listed());
       await elapse(4);
-      expect(effects(state.steps).slice(0, 4)).toEqual([
+      expect(effects(state.steps).slice(0, 5)).toEqual([
+        "record:copying",
+        // By the name of what it brings, once that was offered.
         "record:copying",
         "receive",
         "receive",
@@ -516,6 +554,35 @@ describe("a Change aimed at this Mac", () => {
       ]);
       expect(move.notice()).toBeNull();
       expect(state.parked).toEqual([]);
+    });
+
+    it.each([
+      ["was not seen for a while", { unseenForMs: 7 * 60_000 }],
+      ["has lost its lease", { leaseEndsAt: null }],
+    ])("keeps what came when the move ends and the old main computer %s", async (_, gone) => {
+      const { move, state, elapse, listed } = preparing();
+      state.receives = ["wait"];
+      move.observe(listed());
+      await elapse(2);
+      Object.assign(state, gone);
+      await move.cancel();
+      await elapse(2);
+      // Over all the same: only the files stay, which may be all there is of them.
+      expect(state.record).toBeNull();
+      expect(state.steps).not.toContain("remove-attempt");
+      expect(state.steps).not.toContain("forget-arrived");
+    });
+
+    it("keeps what came when the Account no longer knows the move", async () => {
+      const { move, state, elapse, listed } = preparing();
+      state.receives = ["wait"];
+      move.observe(listed());
+      await elapse(2);
+      state.transfer = null;
+      move.observe(listed());
+      await elapse(2);
+      expect(state.steps).not.toContain("remove-attempt");
+      expect(state.steps).not.toContain("forget-arrived");
     });
 
     it("says when this Mac has no room, and tries again", async () => {
@@ -1050,6 +1117,100 @@ describe("Opensteer moved away from here", () => {
     move.dismissNotice();
     move.observe(listed());
     expect(move.notice()).toBeNull();
+  });
+});
+
+describe("Opensteer going on here from what this Mac kept", () => {
+  const kept = { hostInstanceId: createId("hostInstance"), movedAt: "2026-12-20T09:00:00.000Z" };
+  const gone = async () => {
+    const opensteer = world();
+    opensteer.state.kept = kept;
+    opensteer.move.observe(opensteer.listed());
+    await opensteer.settle();
+    return opensteer;
+  };
+
+  it("offers it beside Start new, and goes on from a copy without a download", async () => {
+    const { move, state, settle } = await gone();
+    expect(move.startNewOffer()).toMatchObject({ deploymentId, keptFrom: kept.movedAt });
+    expect(state.steps).toEqual([]);
+    await move.reclaim(deploymentId);
+    await settle();
+    expect(state.asked).toEqual([`reclaim:${kept.hostInstanceId}`]);
+    expect(state.adopted).toEqual([
+      expect.objectContaining({
+        transferId: "dtr_back",
+        kept: kept.hostInstanceId,
+        fromEpoch: 3,
+        connectGeneration: 9,
+      }),
+    ]);
+    // Another Host instance than the one kept, which stays as it is.
+    expect(state.adopted[0]!.hostInstanceId).not.toBe(kept.hostInstanceId);
+    expect(state.downloads).toEqual([]);
+    expect(state.opened).toEqual([deploymentId]);
+    expect(state.record).toBeNull();
+  });
+
+  it("offers nothing kept when Opensteer never moved away from here", async () => {
+    const { move, listed, settle } = world();
+    move.observe(listed());
+    await settle();
+    expect(move.startNewOffer()).not.toHaveProperty("keptFrom");
+    await expect(move.reclaim(deploymentId)).rejects.toThrow("no Opensteer of its own");
+  });
+
+  it("goes on after a quit, and asks the Account as the same claimer after a lost answer", async () => {
+    const { move, state, relaunch } = await gone();
+    state.crashAfter = "claim";
+    await expect(move.reclaim(deploymentId)).rejects.toThrow();
+    expect(state.record).toBeNull();
+    await move.reclaim(deploymentId);
+    expect(state.claimants.size).toBe(1);
+    const next = relaunch();
+    await next.move.resume();
+    await next.settle();
+    expect(next.state.opened).toEqual([deploymentId]);
+  });
+
+  it("stops when the main computer answered after all, and leaves the Agent home here in place", async () => {
+    const { move, state, settle } = await gone();
+    state.hostCompletes = false;
+    await move.reclaim(deploymentId);
+    await settle(3);
+    expect(state.steps).toContain("start");
+    state.transfer!.state = "cancelled";
+    await settle();
+    expect(state.parked).toEqual([
+      `${state.adopted[0]!.hostInstanceId} around the Agent home here`,
+    ]);
+    expect(move.notice()).toEqual({ kind: "move-stopped" });
+    expect(state.opened).toEqual([]);
+  });
+
+  it("never turns into a Start new, which deletes, after the sign-in it waited for", async () => {
+    const { move, state, settle } = await gone();
+    state.notFresh = true;
+    await expect(move.reclaim(deploymentId)).rejects.toMatchObject({ status: 403 });
+    move.afterSignIn(deploymentId, true);
+    state.notFresh = false;
+    move.signedIn();
+    await vi.waitFor(() => expect(state.asked).toEqual([`reclaim:${kept.hostInstanceId}`]));
+    await settle();
+    expect(state.asked).not.toContain("abandon");
+    expect(state.startedNew).toEqual([]);
+    expect(state.opened).toEqual([deploymentId]);
+  });
+
+  it("says when it can be asked again if the main computer answered during that sign-in", async () => {
+    const { move, state } = await gone();
+    state.leaseEndsAt = "2026-12-07T15:42:00.000Z";
+    move.afterSignIn(deploymentId, true);
+    move.signedIn();
+    await vi.waitFor(() =>
+      expect(move.notice()).toEqual({ kind: "go-on-later", until: state.leaseEndsAt }),
+    );
+    expect(state.record).toBeNull();
   });
 });
 

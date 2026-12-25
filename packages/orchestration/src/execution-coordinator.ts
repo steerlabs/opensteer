@@ -1,5 +1,6 @@
 import { isResendableControlCommand } from "@opensteer/database/command-delivery";
 import { personFirst } from "@opensteer/database/person-first";
+import { isDatabaseUnavailable } from "@opensteer/database/connection";
 import type {
   CommandId,
   EnvironmentId,
@@ -105,8 +106,9 @@ const dispatchBackoffBaseMs = 1_000;
 export const maxStartsInFlightPerEnvironment = 4;
 const dispatchBackoffMaxMs = 30_000;
 /**
- * How often a Run's start is tried when the Host itself fails before sending it, such as while its
- * database refuses connections. Nothing reached a Runner, so trying again cannot run it twice.
+ * How often a Run's start is tried when the Host itself fails before sending it. Nothing reached a
+ * Runner, so trying again cannot run it twice. Only a failure this Run may be the cause of counts:
+ * while the Host has no database connection its Runs wait, however long that takes.
  */
 const maxStartAttempts = 5;
 export class ExecutionCoordinator {
@@ -473,14 +475,18 @@ export class ExecutionCoordinator {
       this.#dispatchBackoff.delete(command.id);
     } catch (error) {
       const unexpected = command.type === "run.execute" && isUnexpected(error);
+      const waitsForDatabase =
+        (unexpected || isResendableControlCommand(command.type)) && isDatabaseUnavailable(error);
+      const counted = unexpected && !waitsForDatabase;
       const failedBefore = this.#dispatchBackoff.get(command.id)?.unexpected ?? 0;
-      const dispatchError = unexpected
-        ? new CommandDispatchError(
-            startFailedMessage,
-            failedBefore + 1 < maxStartAttempts ? "retry" : "failed",
-            { cause: error, provenNotStarted: true },
-          )
-        : normalizeDispatchError(error);
+      const dispatchError =
+        unexpected || waitsForDatabase
+          ? new CommandDispatchError(
+              hostFailedMessage,
+              counted && failedBefore + 1 >= maxStartAttempts ? "failed" : "retry",
+              { cause: error, provenNotStarted: unexpected },
+            )
+          : normalizeDispatchError(error);
       if (dispatchError.disposition === "held") {
         // Waiting is not an error: nothing is logged, and no timer is set. It is listed again
         // only once what it waits for is back, and that wakes the coordinator.
@@ -505,7 +511,7 @@ export class ExecutionCoordinator {
           if (dispatchError.provenNotStarted) {
             await this.#store.retryCommand(command.id, dispatchError, {
               provenNotStarted: true,
-              ...(unexpected ? { failure: startFailedMessage } : {}),
+              ...(unexpected ? { failure: hostFailedMessage } : {}),
             });
           } else {
             await this.#store.retryCommand(command.id, dispatchError);
@@ -513,7 +519,7 @@ export class ExecutionCoordinator {
           this.#claimedThroughPoll.delete(command.id);
           // Recorded once the retry has committed: a listing read before then
           // misses the command, and must not take it for one that left.
-          this.#backOff(command, unexpected, dispatchError.waitsFor);
+          this.#backOff(command, counted, dispatchError.waitsFor);
         });
       } else if (dispatchError.disposition === "failed") {
         await this.#settle(command.id, () =>
@@ -621,6 +627,8 @@ function commandTriggerId(command: Pick<CommandRow, "authoritySource" | "type">)
 }
 
 const startFailedMessage = "The AI engine could not be started.";
+/** The Host's own failure before anything reached a Runner: no engine was asked to start. */
+const hostFailedMessage = "Opensteer had a problem before it could start this. Send it again.";
 
 function isAborted(error: unknown): boolean {
   return (
