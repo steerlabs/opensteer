@@ -98,6 +98,14 @@
     "clean": "node ../../scripts/clean.mjs dist *.tsbuildinfo",
     "typecheck": "tsc --noEmit"
   },
+  "peerDependencies": {
+    "fastify": "^5.12.9"
+  },
+  "peerDependenciesMeta": {
+    "fastify": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@types/mdast": "4.0.4",
     "@types/node": "catalog:",

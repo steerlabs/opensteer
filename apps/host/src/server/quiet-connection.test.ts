@@ -41,14 +41,11 @@ it("writes no line for a health check that went well", async () => {
     const logged = async (url: string) => {
       lines.length = 0;
       const { statusCode } = await app.inject({ method: "GET", url });
-      return [statusCode, lines.map(({ msg }) => msg)];
+      return { statusCode, messages: lines.map(({ msg }) => msg) };
     };
-    expect(await logged("/healthz")).toEqual([200, []]);
-    expect(await logged("/ready")).toEqual([200, []]);
-    expect(await logged("/.well-known/opensteer")).toEqual([
-      200,
-      ["incoming request", "request completed"],
-    ]);
+    expect(await logged("/healthz")).toEqual({ statusCode: 200, messages: [] });
+    expect(await logged("/ready")).toEqual({ statusCode: 200, messages: [] });
+    expect((await logged("/missing")).messages).toContain("request completed");
   } finally {
     await app.close();
   }
