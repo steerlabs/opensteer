@@ -118,7 +118,7 @@ type ListedCommand = {
  */
 function searchCommands(held: readonly ListedCommand[], query: string): ListedCommand[] {
   const normalized = query.toLowerCase();
-  const terms = normalized.split(/[^a-z0-9]+/u).filter(Boolean);
+  const terms = [...new Set(normalized.split(/[^a-z0-9]+/u).filter(Boolean))];
   const found = held.flatMap((entry) => {
     const type = entry.type.toLowerCase();
     const title = entry.title.toLowerCase();

@@ -54,7 +54,8 @@ it("says that a family holds nothing for a caller, not that there is none", asyn
   onTestFinished(() => void (access.now = whole));
   access.now = { scope: "selected", grant: { scope: "selected", tasks: true, resources: [] } };
   expect(await find({ family: "ui" })).toEqual([]);
-  // Nor is it offered what only has one word of its search in it.
-  expect(await find({ query: "Use this interface" })).toEqual([]);
+  // Nor is it offered what only has one word of its search in it, however often that is said.
+  for (const query of ["Use this interface", "Use this interface use"])
+    expect(await find({ query })).toEqual([]);
   await expect(find({ family: "nonsense" })).rejects.toThrow("No such family");
 });
