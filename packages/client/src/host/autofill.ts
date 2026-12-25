@@ -1,23 +1,17 @@
 import type { PersonFillStatus } from "@opensteer/protocol";
 import { autofillKeeps, type AutofillKey } from "../editing/autofill-keys.js";
 import type { BrowserAutofillState, BrowserEditingTarget } from "./browser-editing.js";
+import { profileTint } from "./start-page-model.js";
 
 /** The chooser's accessible name; it shows no title of its own. */
 export const autofillChooserLabel = "Saved logins";
 /** A code field's row, above the login it comes from. */
 export const autofillCodeTitle = "Verification code";
 
-const tints = ["#6e77c7", "#b66b88", "#408f83", "#b57c3a", "#8868ae", "#447eab"] as const;
-function loginTint(accountId: string): string {
-  let hash = 2166136261;
-  for (const char of accountId) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-  return tints[(hash >>> 0) % tints.length]!;
-}
-
 /** A login's lettered mark: its username's first letter in a tint of its own. */
 export function autofillAccountMark(account: { readonly id: string; readonly username: string }) {
   const letter = Array.from(account.username.trim()).find((char) => /[\p{L}\p{N}]/u.test(char));
-  return { initial: letter?.toLocaleUpperCase() ?? "•", tint: loginTint(account.id) };
+  return { initial: letter?.toLocaleUpperCase() ?? "•", tint: profileTint(account.id) };
 }
 
 /** What a fill that did not happen says; nothing for a fill or the person's own cancel. */

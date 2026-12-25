@@ -32,7 +32,14 @@ import type { TabDestination } from "./surfaces.js";
 export type BrowserIdentityChoice =
   { readonly kind: "profile"; readonly profileId: string } | { readonly kind: "guest" };
 
-/** The Account chooses an index. Local profiles and colours this app doesn't know use grey. */
+const tints = ["#6e77c7", "#b66b88", "#408f83", "#b57c3a", "#8868ae", "#447eab"] as const;
+export function profileTint(profileId: string): string {
+  let hash = 2166136261;
+  for (const char of profileId) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  return tints[(hash >>> 0) % tints.length]!;
+}
+
+/** Only an explicit Account index supersedes the local colour. */
 const profileColours = [
   "#2F6FDE",
   "#6A3FB5",
@@ -45,12 +52,12 @@ const profileColours = [
   "#0A7A7D",
 ];
 
-export function browserProfileMark(name: string, colour?: number) {
+export function browserProfileMark(profileId: string, name: string, colour?: number) {
   const first = splitGraphemes(name.trim()).next().value ?? "";
   const upper = first.toUpperCase();
   return {
     initial: countGraphemes(upper) === 1 ? upper : first,
-    tint: profileColours[colour ?? -1] ?? "#6B7077",
+    tint: colour === undefined ? profileTint(profileId) : (profileColours[colour] ?? "#6B7077"),
   };
 }
 
@@ -75,7 +82,7 @@ export function browserIdentity(
     kind: "profile",
     profileId,
     name,
-    ...browserProfileMark(name, profile?.colour),
+    ...browserProfileMark(profileId, name, profile?.colour),
     available: !!profile,
   };
 }

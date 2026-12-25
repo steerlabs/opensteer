@@ -1380,7 +1380,7 @@ it("shows the same profile mark in Browse with and beside the chosen name", asyn
   w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!.colour = 3;
   await w.render();
   expect(container.querySelector('[data-mark="W#CC3355"]')?.textContent).toBe("Work · Mac mini");
-  expect(container.querySelector('[data-mark="P#6B7077"]')).not.toBeNull();
+  expect(container.querySelector('[data-mark="P#447eab"]')).not.toBeNull();
   await press("Work · Mac mini");
   expect(
     container.querySelector('[aria-label="Browse with Work"] [data-testid="search-browse-with"]')

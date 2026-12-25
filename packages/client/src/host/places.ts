@@ -172,7 +172,7 @@ export function placeOf(
       identity = {
         ...identity,
         name,
-        ...browserProfileMark(name),
+        ...browserProfileMark(tab.profile.profileId, name),
         available: tab.state !== "unavailable",
       };
     }

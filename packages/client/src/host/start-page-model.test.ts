@@ -36,14 +36,19 @@ const page = (
   lastVisitAt: now().toISOString(),
 });
 describe("start page projection", () => {
-  it("uses the Account's palette and one whole letter, with grey for uncoloured profiles", () => {
+  it("uses the Account's palette and one whole letter, with grey for unknown numbers", () => {
     const mark = (name: string, colour?: number) =>
       browserIdentity(work, [{ id: work, name, homeRunnerId: null, colour }]);
     expect(mark("Personal", 0)).toMatchObject({ initial: "P", tint: "#2F6FDE" });
     expect(mark("  élan", 3)).toMatchObject({ initial: "É", tint: "#CC3355" });
     expect(mark("👩‍💻 dev", 8)).toMatchObject({ initial: "👩‍💻", tint: "#0A7A7D" });
-    expect(mark("ßtudio")).toMatchObject({ initial: "ß", tint: "#6B7077" });
+    expect(mark("ßtudio", 1)).toMatchObject({ initial: "ß", tint: "#6A3FB5" });
     expect(mark("Future", 99)).toMatchObject({ tint: "#6B7077" });
+  });
+  it("keeps the profile's existing colour by id until the Account supplies one", () => {
+    const profile = { id: work, name: "Work", homeRunnerId: null };
+    expect(browserIdentity(work, [profile])).toMatchObject({ tint: "#8868ae" });
+    expect(browserIdentity(work, [{ ...profile, colour: 0 }])).toMatchObject({ tint: "#2F6FDE" });
   });
   it("joins authorized profile and computer metadata and invalidates when metadata changes", () => {
     const client = new MockHostClient({ latencyMs: 0, now });
