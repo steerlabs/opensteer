@@ -1,4 +1,4 @@
-import { beforeAll, expect, it, type TestContext } from "vitest";
+import { beforeAll, expect, it, vi, type TestContext } from "vitest";
 import {
   assertTestFileHealthy,
   guardTestCleanup,
@@ -6,6 +6,7 @@ import {
   ownTestDatabaseFile,
   poisonTestFile,
 } from "./test-database-worker.test-support.js";
+import { recreateTestDatabase } from "./test-database.test-support.js";
 
 beforeAll(() => ownTestDatabaseFile());
 
@@ -75,4 +76,20 @@ it("guards only the test that owns a database it drops when it finishes", () => 
   ownTestDatabaseFile(timedOut.context);
   timedOut.abort.abort(new Error("OWNER_TIMEOUT"));
   expect(() => assertTestFileHealthy(fixture(false, file).context)).toThrow("OWNER_TIMEOUT");
+});
+
+it("never makes a template anew, which every test copies", async () => {
+  const run = "0".repeat(16);
+  const url = (name: string) => `postgres://127.0.0.1:1/opensteer_it_${run}_${name}`;
+  const templates = { host: url("host_template"), controlPlane: url("control_template") };
+  vi.stubEnv(
+    "OPENSTEER_TEST_DATABASE_TEMPLATES",
+    JSON.stringify({ run, directory: "", ...templates }),
+  );
+  try {
+    for (const template of Object.values(templates))
+      await expect(recreateTestDatabase("host", template)).rejects.toThrow("a test's own database");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

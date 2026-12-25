@@ -201,8 +201,12 @@ export async function recreateTestDatabase(
   );
   const template = new URL(run[authority]);
   const name = new URL(url).pathname.slice(1);
-  if (new URL(url).host !== template.host || !name.startsWith(`opensteer_it_${run.run}_`))
-    throw new Error("Only a database of this test run can be made anew");
+  if (
+    new URL(url).host !== template.host ||
+    !name.startsWith(`opensteer_it_${run.run}_`) ||
+    name.endsWith("_template")
+  )
+    throw new Error("Only a test's own database can be made anew");
   const administrator = databaseAdministrator(run[authority]);
   try {
     await dropOwnedDatabase(administrator, name);
