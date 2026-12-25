@@ -62,7 +62,10 @@ function step(callId: string, startedAt: number): readonly Report[] {
 }
 
 /** What reaches the database. Row-lock instrumentation adds queries of its own, so it is off. */
-async function statements(action: () => Promise<unknown>) {
+async function statements(
+  action: () => Promise<unknown>,
+  answered?: (text: string, answer: pg.QueryResult) => void,
+) {
   const sent: string[] = [];
   const query = pg.Client.prototype.query as (...args: unknown[]) => unknown;
   const trace = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
@@ -70,8 +73,15 @@ async function statements(action: () => Promise<unknown>) {
     ...args: unknown[]
   ) {
     const first = args[0] as string | { readonly text?: string };
-    sent.push(typeof first === "string" ? first : (first.text ?? ""));
-    return Reflect.apply(query, this, args) as never;
+    const text = typeof first === "string" ? first : (first.text ?? "");
+    sent.push(text);
+    const answer = Reflect.apply(query, this, args);
+    if (answered && answer instanceof Promise)
+      void answer.then(
+        (result: pg.QueryResult) => answered(text, result),
+        () => undefined,
+      );
+    return answer as never;
   });
   try {
     await withLockOrderMode("off", action);
@@ -185,6 +195,60 @@ describe("reports of a Run that waited together", () => {
       .where("runId", "=", together.run.id)
       .executeTakeFirstOrThrow();
     expect(call.completedAt!.getTime() - call.startedAt!.getTime()).toBe(6_000);
+  });
+
+  it("lock their task and read only what recording them uses of it", async () => {
+    const run = await fixture.startRunFixture("reports-task-read");
+    const at = new Date().toISOString();
+    const say = (text: string): Report => ({
+      type: "assistant.message",
+      data: { content: [{ type: "text", text }], messageId: createId("message") },
+      emittedAt: at,
+    });
+    const reports = await inputs(run, [
+      ...step("read", Date.now() - 60_000),
+      say("It is empty."),
+      say("I am done."),
+    ]);
+    const read: string[][] = [];
+    await statements(
+      () => fixture.store.commitRunnerEvents(reports),
+      (text, { fields }) => {
+        if (/for no key update of "threads"/u.test(text)) read.push(fields.map(({ name }) => name));
+      },
+    );
+    const columns = [
+      "next_message_sequence",
+      "id",
+      "environment_id",
+      "input_queue_paused",
+      "status",
+      "purpose",
+      "origin_connection_id",
+      "harness_instance_id",
+      "access_mode",
+      "model_selection",
+      "assistant_name",
+    ];
+    // Once for them all, and again after a message, which took the task's next sequence.
+    expect(read).toEqual([columns, columns, columns]);
+    const { messages, nextMessageSequence } = await recorded(run.run.id);
+    const next = Number(nextMessageSequence);
+    expect(messages.slice(-3).map(({ sequence }) => Number(sequence))).toEqual([
+      next - 3,
+      next - 2,
+      next - 1,
+    ]);
+
+    await fixture.database
+      .updateTable("threads")
+      .set({ removedAt: new Date() })
+      .where("id", "=", run.threadId)
+      .execute();
+    const [late] = await inputs(run, step("removed", Date.now()));
+    await expect(fixture.store.commitRunnerEvent(late!)).rejects.toMatchObject({
+      code: "not_found",
+    });
   });
 
   it("are found already recorded when their answer was lost", async () => {

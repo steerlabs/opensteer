@@ -774,7 +774,17 @@ export async function nextExecution(tx: Kysely<DatabaseSchema>, thread: ThreadRo
         accessMode: choice.accessMode,
       };
 }
-function inputChoice(thread: ThreadRow, execution: EnqueueThreadInputRequest["execution"] | null) {
+type TaskChoice = Pick<ThreadRow, "accessMode" | "harnessInstanceId" | "modelSelection">;
+/** What handing a task's waiting messages to its Run reads of the task. */
+type InputDeliveryThread = TaskChoice &
+  Pick<
+    ThreadRow,
+    "environmentId" | "id" | "inputQueuePaused" | "originConnectionId" | "purpose" | "status"
+  >;
+function inputChoice<Thread extends TaskChoice>(
+  thread: Thread,
+  execution: EnqueueThreadInputRequest["execution"] | null,
+): Thread {
   return execution
     ? {
         ...thread,
@@ -795,7 +805,7 @@ function runFollowsTaskChoice(
     | "status"
     | "voiceSessionId"
   >,
-  thread: Pick<ThreadRow, "accessMode" | "harnessInstanceId" | "modelSelection">,
+  thread: TaskChoice,
 ): boolean {
   if (run.maintenance) return false;
   if (run.voiceSessionId) return true;
@@ -945,7 +955,7 @@ function conversationFollowUps(
 async function claimFollowUps(
   transaction: Transaction<DatabaseSchema>,
   run: RunRow,
-  thread: ThreadRow,
+  thread: InputDeliveryThread,
   input: {
     readonly handOff?: (row: Selectable<ThreadInputTable>) => Promise<CommandRow["id"]>;
     readonly holds?: (content: readonly ContentPart[]) => boolean;
@@ -1115,7 +1125,7 @@ export async function deliverConversationInputsInTransaction(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
   assignmentDelivery: boolean | "result" = false,
-  preloaded?: { readonly run?: RunRow; readonly thread?: ThreadRow },
+  preloaded?: { readonly run?: RunRow; readonly thread?: InputDeliveryThread },
 ): Promise<{
   readonly revokedGrants: readonly RevokedRunGrant[];
 }> {
