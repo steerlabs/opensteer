@@ -111,7 +111,7 @@ describe("PersonalHostConnectOrchestrator", () => {
     const fixture = await orchestratorFixture();
     await fixture.orchestrator.enable();
     fixture.controlPlane.failNextRevoke = true;
-    await expect(fixture.teardown.disable()).rejects.toThrow(/response was lost/u);
+    await expect(fixture.teardown.disable(fixture.authority)).rejects.toThrow(/response was lost/u);
     const pending = await fixture.store.load(fixture.deploymentId);
     const revokeOperationId = pending?.pendingOperation?.operationId;
     expect(pending).toMatchObject({
@@ -240,12 +240,27 @@ describe("PersonalHostConnectOrchestrator", () => {
   it("explicit disable revokes a remote resource even when no local credential exists", async () => {
     const fixture = await orchestratorFixture();
 
-    await expect(fixture.teardown.disable()).resolves.toBeUndefined();
+    await expect(fixture.teardown.disable(fixture.authority)).resolves.toBeUndefined();
 
     expect(fixture.controlPlane.calls).toHaveLength(1);
     expect(fixture.controlPlane.calls[0]).toMatchObject({ kind: "revoke" });
     expect(fixture.projections.map(({ state }) => state)).toEqual(["disabled"]);
     await expect(fixture.store.load(fixture.deploymentId)).resolves.toBeNull();
+  });
+
+  it("still owes the revocation when the Home stops while its connector ends", async () => {
+    const fixture = await orchestratorFixture();
+    await fixture.orchestrator.enable();
+    fixture.supervisor.stop = async () => {
+      fixture.runtime.current = null;
+      throw new Error("The connector did not end.");
+    };
+
+    await expect(fixture.teardown.disable(fixture.authority)).rejects.toThrow("did not end");
+    await expect(fixture.store.load(fixture.deploymentId)).resolves.toMatchObject({
+      desiredState: "disabled",
+      pendingOperation: { kind: "revoke" },
+    });
   });
 
   it("fences an authority change that happens while provisioning", async () => {
@@ -290,7 +305,7 @@ describe("PersonalHostConnectOrchestrator", () => {
     expect(fixture.supervisor.rotateCalls[0]?.generation).toBe(2);
 
     fixture.controlPlane.failNextRevoke = true;
-    await expect(fixture.teardown.disable()).rejects.toThrow(/response was lost/u);
+    await expect(fixture.teardown.disable(fixture.authority)).rejects.toThrow(/response was lost/u);
     const pending = await fixture.store.load(fixture.deploymentId);
     expect(pending).toMatchObject({
       desiredState: "disabled",
@@ -301,7 +316,7 @@ describe("PersonalHostConnectOrchestrator", () => {
     const unlinkJournalOperationId = ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`);
     expect(unlinkJournalOperationId).not.toBe(revokeOperationId);
     await expect(
-      fixture.teardown.revokeResourceForUnlink(unlinkJournalOperationId),
+      fixture.teardown.revokeResourceForUnlink(unlinkJournalOperationId, fixture.authority),
     ).resolves.toBeUndefined();
     const revokeCalls = fixture.controlPlane.calls.filter(
       (call): call is Extract<ControlPlaneCall, { kind: "revoke" }> => call.kind === "revoke",
@@ -330,15 +345,15 @@ describe("PersonalHostConnectOrchestrator", () => {
       });
 
       fixture.controlPlane.failNextRevoke = true;
-      await expect(fixture.teardown.revokeResourceForUnlink(unlinkOperationId)).rejects.toThrow(
-        "response was lost",
-      );
+      await expect(
+        fixture.teardown.revokeResourceForUnlink(unlinkOperationId, fixture.authority),
+      ).rejects.toThrow("response was lost");
       await expect(fixture.store.load(fixture.deploymentId)).resolves.toMatchObject({
         desiredState: "disabled",
         pendingOperation: { kind: "revoke", operationId: unlinkOperationId },
       });
       await expect(
-        fixture.teardown.revokeResourceForUnlink(unlinkOperationId),
+        fixture.teardown.revokeResourceForUnlink(unlinkOperationId, fixture.authority),
       ).resolves.toBeUndefined();
 
       expect(fixture.controlPlane.calls).toEqual([
@@ -367,7 +382,7 @@ describe("PersonalHostConnectOrchestrator", () => {
     const fixture = await orchestratorFixture();
     await fixture.orchestrator.enable();
     fixture.controlPlane.failNextRevoke = true;
-    await expect(fixture.teardown.disable()).rejects.toThrow("response was lost");
+    await expect(fixture.teardown.disable(fixture.authority)).rejects.toThrow("response was lost");
     await expect(fixture.store.load(fixture.deploymentId)).resolves.toMatchObject({
       desiredState: "disabled",
       pendingOperation: { kind: "revoke" },
@@ -444,12 +459,14 @@ describe("PersonalHostConnectOrchestrator", () => {
     await fixture.orchestrator.enable();
     fixture.projection.failDisabledOnce = true;
 
-    await expect(fixture.teardown.disable()).rejects.toThrow(/projection response was lost/u);
+    await expect(fixture.teardown.disable(fixture.authority)).rejects.toThrow(
+      /projection response was lost/u,
+    );
     const pending = await fixture.store.load(fixture.deploymentId);
     const operationId = pending?.pendingOperation?.operationId;
     expect(pending).toMatchObject({ pendingOperation: { kind: "revoke" } });
 
-    await expect(fixture.teardown.disable()).resolves.toBeUndefined();
+    await expect(fixture.teardown.disable(fixture.authority)).resolves.toBeUndefined();
     const calls = fixture.controlPlane.calls.filter(
       (call): call is Extract<ControlPlaneCall, { kind: "revoke" }> => call.kind === "revoke",
     );

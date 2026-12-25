@@ -10,7 +10,6 @@ import { DesktopPersonalAccountMutationCoordinator } from "../account/personal-a
 import type { DesktopPersonalHostRemoteAdapter } from "../supervisor/personal-host-remote-adapter.js";
 import type {
   PersonalHostConnectOrchestrator,
-  PersonalHostConnectStatus,
   PersonalHostConnectTeardownCoordinator,
 } from "../supervisor/personal-host-connect-orchestrator.js";
 import {
@@ -32,14 +31,22 @@ export interface PersonalHostConnectComponents {
   readonly teardown: PersonalHostConnectTeardownCoordinator;
 }
 
+/** `beforeStart` settles once a connector may start for this Home, and rejects while none may. */
+type PersonalHostConnectFactory = (
+  runtime: PersonalHostRuntimeRecord,
+  beforeStart: () => Promise<void>,
+) => PersonalHostConnectComponents;
+
 /** Desktop-owned policy coordinator for Off, Connect, and Private network.
  * Host revocation always commits before external connector work. */
 export class DesktopPersonalRemoteAccessService {
-  readonly #connectFactory: (runtime: PersonalHostRuntimeRecord) => PersonalHostConnectComponents;
+  readonly #connectFactory: PersonalHostConnectFactory;
   #connectInstance: {
     readonly runtime: PersonalHostRuntimeRecord;
     readonly value: PersonalHostConnectComponents;
   } | null = null;
+  /** Those of Homes this Mac had before, until their connector is seen to have ended. */
+  readonly #earlierConnects = new Set<PersonalHostConnectComponents>();
   readonly #connectUnavailableDetail: string | null;
   readonly #host: Pick<
     DesktopPersonalHostRemoteAdapter,
@@ -57,7 +64,7 @@ export class DesktopPersonalRemoteAccessService {
   #handoffCheck: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: {
-    readonly connectFactory: (runtime: PersonalHostRuntimeRecord) => PersonalHostConnectComponents;
+    readonly connectFactory: PersonalHostConnectFactory;
     readonly connectUnavailableDetail?: string | null;
     readonly host: Pick<
       DesktopPersonalHostRemoteAdapter,
@@ -97,29 +104,33 @@ export class DesktopPersonalRemoteAccessService {
     if (!runtime) return this.#set(emptyStatus());
     const parsedRuntime = PersonalHostRuntimeRecordSchema.parse(runtime);
     const hostStatus = await this.#host.status();
+    const components = this.#connectFor(parsedRuntime);
     if (hostStatus.mode === "private") {
       // Private is an independent Host-owned route. Any stale Connect intent
       // is authority-reducing cleanup only and must never replace it.
-      await this.#connectToTurnOff(parsedRuntime).teardown.reconcileIfPresent();
+      await components.teardown.reconcileIfPresent(parsedRuntime);
       return this.#set(fromHost(parsedRuntime, await this.#host.status()));
     }
-    const components = await this.#connectFor(parsedRuntime);
     if (!components.management) {
       // A build without Account management cannot resurrect enabled intent.
       // It still owns exact Host teardown for state left by an earlier build.
       if (hostStatus.mode === "connect") {
         this.#set(fromHost(parsedRuntime, hostStatus, "revoking", null, true));
         await this.#host.disableConnect();
-        await components.teardown.disable();
+        await components.teardown.disable(parsedRuntime);
       } else {
-        await components.teardown.reconcileIfPresent();
+        await components.teardown.reconcileIfPresent(parsedRuntime);
       }
       return this.#set(fromHost(parsedRuntime, await this.#host.status()));
     }
 
     this.#set(fromHost(parsedRuntime, hostStatus, "provisioning", null, true));
-    const { management } = components;
-    const result = await this.#asTheHomeSays(management, await management.reconcile());
+    let result = await components.management.reconcile();
+    if (result.state === "disabled" && (await this.#host.status()).mode === "connect")
+      // Whether Remote access is on is the Home's to say. This Mac holds no connector credential
+      // when Opensteer moved here with it on, or when its protected storage was reset: it asks for
+      // one, which the Home admits for the address it already has.
+      result = await components.management.enable();
     if (result.state !== "disabled" && result.state !== "enabled")
       throw new Error(result.detail ?? "Opensteer Connect could not be reconciled.");
     return this.#set(
@@ -129,7 +140,7 @@ export class DesktopPersonalRemoteAccessService {
         undefined,
         null,
         false,
-        management.isHealthy,
+        components.management.isHealthy,
       ),
     );
   }
@@ -147,13 +158,13 @@ export class DesktopPersonalRemoteAccessService {
           this.#set(fromHost(runtime, current, "revoking", null, true));
           const components = await this.#quietToTurnOff(runtime);
           await this.#host.disableConnect();
-          await components.teardown.disable();
+          await components.teardown.disable(runtime);
         }
         if (request.mode === "off") {
           if (current.mode !== "connect") {
             const components = await this.#quietToTurnOff(runtime);
             await this.#host.disableConnect();
-            await components.teardown.reconcileIfPresent();
+            await components.teardown.reconcileIfPresent(runtime);
           }
           return this.#set(fromHost(runtime, await this.#host.status()));
         }
@@ -213,7 +224,7 @@ export class DesktopPersonalRemoteAccessService {
   rotate(operationId: ConnectOperationId): Promise<DesktopPersonalRemoteAccessStatus> {
     return this.#serialize(async () => {
       const runtime = await this.#requireRuntime();
-      const { management } = await this.#connectFor(runtime);
+      const management = this.#connectFor(runtime).management;
       if (!management) throw new Error("Connect is unavailable in this build.");
       const result = await management.rotate(operationId);
       if (result.state !== "enabled")
@@ -227,10 +238,10 @@ export class DesktopPersonalRemoteAccessService {
   repair(operationId?: ConnectOperationId): Promise<DesktopPersonalRemoteAccessStatus> {
     return this.#serialize(async () => {
       const runtime = await this.#requireRuntime();
-      const { management } = await this.#connectFor(runtime);
+      const management = this.#connectFor(runtime).management;
       if (!management) throw new Error("Connect is unavailable in this build.");
       this.#set(fromHost(runtime, await this.#host.status(), "provisioning", null, true));
-      const result = await this.#asTheHomeSays(management, await management.repair(operationId));
+      const result = await management.repair(operationId);
       const hostStatus = await this.#host.status();
       if (result.state !== "enabled" && result.state !== "disabled")
         throw new Error(result.detail ?? "Opensteer Connect could not be reconnected.");
@@ -245,9 +256,9 @@ export class DesktopPersonalRemoteAccessService {
       const runtime = await this.#runtime.current();
       if (!runtime) return this.#set(emptyStatus());
       const parsedRuntime = PersonalHostRuntimeRecordSchema.parse(runtime);
-      const { management } = await this.#connectFor(parsedRuntime);
+      const { management } = this.#connectFor(parsedRuntime);
       if (!management) throw new Error("Connect is unavailable in this build.");
-      const result = await this.#asTheHomeSays(management, await management.nudge());
+      const result = await management.nudge();
       const hostStatus = await this.#host.status();
       if (result.state !== "disabled" && result.state !== "enabled") {
         throw new Error(result.detail ?? "Opensteer Connect could not be reconnected.");
@@ -307,7 +318,7 @@ export class DesktopPersonalRemoteAccessService {
   revokeConnectResourceForUnlink(operationId: ConnectOperationId): Promise<void> {
     return this.#runWithStatus(async () => {
       const runtime = await this.#requireRuntime();
-      await this.#connectToTurnOff(runtime).teardown.revokeResourceForUnlink(operationId);
+      await this.#connectFor(runtime).teardown.revokeResourceForUnlink(operationId, runtime);
     });
   }
 
@@ -323,7 +334,7 @@ export class DesktopPersonalRemoteAccessService {
   async #enableConnect(
     runtime: PersonalHostRuntimeRecord,
   ): Promise<DesktopPersonalRemoteAccessStatus> {
-    const connect = (await this.#connectFor(runtime)).management;
+    const connect = this.#connectFor(runtime).management;
     if (!connect) {
       throw new Error(this.#connectUnavailableDetail ?? "Opensteer Connect is unavailable.");
     }
@@ -348,67 +359,43 @@ export class DesktopPersonalRemoteAccessService {
     return PersonalHostRuntimeRecordSchema.parse(runtime);
   }
 
-  /**
-   * The one connector of this Mac's Home, with what keeps it up. A Home that restarted keeps its
-   * own, tunnel and all. That of another Home is stopped first: left alone, it would go on, or
-   * start again by its own timer, beside the new one.
-   */
-  async #connectFor(runtime: PersonalHostRuntimeRecord): Promise<PersonalHostConnectComponents> {
-    const existing = this.#connectInstance;
-    const kept = existing !== null && isSameHome(existing.runtime, runtime);
-    if (existing && !kept) {
-      await this.#quiesceConnect(existing.value);
-      await this.#assertStillCurrent(runtime);
-    }
+  #connectFor(runtime: PersonalHostRuntimeRecord): PersonalHostConnectComponents {
     if (this.#shutdown) throw new Error("Personal remote access is stopping.");
-    if (kept) return existing.value;
-    const value = this.#connectFactory(runtime);
+    const existing = this.#connectInstance;
+    // A Home that restarted keeps its connector, tunnel and all.
+    if (existing && isSameHome(existing.runtime, runtime)) return existing.value;
+    const value: PersonalHostConnectComponents = this.#connectFactory(runtime, () =>
+      this.#endEarlierConnects(value),
+    );
+    if (existing) this.#earlierConnects.add(existing.value);
     this.#connectInstance = { runtime, value };
     return value;
   }
 
   /**
-   * What turns Connect off for this Home. That starts nothing, so it waits for no process to end:
-   * one that would not, this Home's or the one before's, is ended before the next one starts.
+   * Only this Mac's Home starts a connector, and only when those of earlier ones have ended: left
+   * alone, they would go on, or start again by their own timer.
    */
-  #connectToTurnOff(runtime: PersonalHostRuntimeRecord): PersonalHostConnectComponents {
-    const existing = this.#connectInstance;
-    if (existing && isSameHome(existing.runtime, runtime)) return existing.value;
-    const value = this.#connectFactory(runtime);
-    this.#connectInstance ??= { runtime, value };
-    return value;
+  async #endEarlierConnects(starting: PersonalHostConnectComponents): Promise<void> {
+    for (const earlier of this.#earlierConnects) {
+      if (earlier === starting) throw new Error("This Mac's Opensteer is another one now.");
+      await this.#quiesceConnect(earlier);
+      this.#earlierConnects.delete(earlier);
+    }
   }
 
-  /** The same, once nothing it began before can turn Connect on again. */
+  /** A connector that would not end is reported, and does not keep Connect on. */
   async #quietToTurnOff(
     runtime: PersonalHostRuntimeRecord,
   ): Promise<PersonalHostConnectComponents> {
-    const components = this.#connectToTurnOff(runtime);
+    const components = this.#connectFor(runtime);
     await this.#quiesceConnect(components).catch((error: unknown) =>
       this.#log?.("desktop.personal.remote-access.stop-failed", error),
     );
-    await this.#assertStillCurrent(runtime);
-    return components;
-  }
-
-  /** After waiting for a connector to end: this Mac's Home may be another by now, or gone. */
-  async #assertStillCurrent(runtime: PersonalHostRuntimeRecord): Promise<void> {
+    // That can take a while, and this Mac's Home may be another by now, or gone.
     if (!isSameHome(await this.#requireRuntime(), runtime))
       throw new Error("Opensteer on this Mac changed meanwhile. Try again.");
-  }
-
-  /**
-   * Whether Remote access is on is the Home's to say. This Mac holds no connector credential when
-   * Opensteer moved here with it on, or when its protected storage was reset: it asks for one,
-   * which the Home admits for the address it already has.
-   */
-  async #asTheHomeSays(
-    management: PersonalHostConnectOrchestrator,
-    result: PersonalHostConnectStatus,
-  ): Promise<PersonalHostConnectStatus> {
-    return result.state === "disabled" && (await this.#host.status()).mode === "connect"
-      ? management.enable()
-      : result;
+    return components;
   }
 
   async #quiesceConnect(components: PersonalHostConnectComponents): Promise<void> {
