@@ -7,6 +7,13 @@ import { MockHostClient } from "@opensteer/client/mock";
 import { AddDeviceDialog } from "./add-device-dialog.js";
 import { deviceRoute } from "./device-routes.js";
 
+const usbLoaded = vi.hoisted(() => vi.fn());
+vi.mock("@opensteer/agent-phone-setup/webusb", async (original) => {
+  usbLoaded();
+  return original();
+});
+const loadedWithDevicePicker = usbLoaded.mock.calls.length > 0;
+
 let shell: unknown;
 vi.mock("../app-shell.js", () => ({ useOptionalShell: () => shell, useShell: () => shell }));
 let root: Root | undefined;
@@ -104,7 +111,10 @@ it("offers Mac and Phone, and adds a phone by its code until the phone signs in"
   );
   expect(notNow?.getAttribute("href")).toBe(deviceRoute(id));
 
+  expect(loadedWithDevicePicker).toBe(false);
   await click("Set up screen control");
+  await act(async () => vi.dynamicImportSettled());
+  expect(usbLoaded).toHaveBeenCalled();
   // This browser has no USB, so the wizard says so; it is the one for Jo's Pixel all the same.
   expect(heading()).toBe("Set up screen control");
   await click("Back");
@@ -128,6 +138,7 @@ it("asks which phone is plugged in, listing only phones without screen control",
   expect(titles()).toEqual(["Sam’s Galaxy", "Another iPhone", "Another Android phone"]);
 
   await click("Sam’s Galaxy");
+  await act(async () => vi.dynamicImportSettled());
   expect(heading()).toBe("Set up screen control");
   await click("Back");
   expect(heading()).toBe("Which phone are you plugging in?");

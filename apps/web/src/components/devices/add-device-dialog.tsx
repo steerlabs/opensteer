@@ -9,7 +9,7 @@ import { useHostSelector, usePersonalRemoteAccess } from "@opensteer/client/reac
 import type { MachineSummary } from "@opensteer/protocol";
 import { useDesktopPlaces } from "../../desktop/places-context.js";
 import { useShell } from "../app-shell.js";
-import { AddPhoneDialog } from "../computers/add-phone-dialog.js";
+import { AndroidScreenSetup } from "../computers/android-screen-setup.js";
 import { SetupStage } from "../computers/setup-stage.js";
 import { Dialog } from "../dialog.js";
 import { phoneOpenUrl } from "../first-run/phone-setup.js";
@@ -96,7 +96,7 @@ export function AddDeviceDialog({
 
   if (step.kind === "screen" && step.platform === "android")
     return (
-      <AddPhoneDialog
+      <AndroidScreenSetup
         client={hostClient}
         deploymentName={deploymentName}
         desktopBridge={desktopBridge}

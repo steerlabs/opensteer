@@ -278,6 +278,7 @@ it("offers screen control on a phone that has only the app, set up from its page
   expect(screenControl()).toContain("Let agents see and tap this phone’s screen.");
   expect(button("Turn off screen control")).toBeUndefined();
   await act(async () => button("Set up")!.click());
+  await act(async () => vi.dynamicImportSettled());
   expect(document.querySelector("#add-phone-title")?.textContent).toBe("Set up screen control");
 });
 

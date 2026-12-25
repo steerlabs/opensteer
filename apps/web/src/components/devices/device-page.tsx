@@ -38,7 +38,7 @@ import {
 import { DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
 import { act, failureWords } from "../use-action.js";
 import { useShell } from "../app-shell.js";
-import { AddPhoneDialog } from "../computers/add-phone-dialog.js";
+import { AndroidScreenSetup } from "../computers/android-screen-setup.js";
 import { DeviceArt } from "../computers/device-art.js";
 import { HerePin } from "../computers/here-pin.js";
 import { useHereId } from "../computers/here.js";
@@ -831,7 +831,7 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
         />
       ) : null}
       {pluggingIn ? (
-        <AddPhoneDialog
+        <AndroidScreenSetup
           client={hostClient}
           deploymentName={deploymentName}
           desktopBridge={desktopBridge}
