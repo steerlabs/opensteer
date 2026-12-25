@@ -39,8 +39,8 @@ func openShellShareRoot(value string) (*shellShareRoot, error) {
 	return &shellShareRoot{root}, nil
 }
 
-// The drives a person's files are on. An empty or disconnected one is left out by
-// its kind, since asking for it can wait for the network.
+// The computer's own drives. Mapped network drives and disc drives are left out by
+// their kind, since opening one can wait for the network or for a disc.
 func shellVolumeRoots() []string {
 	present, err := windows.GetLogicalDrives()
 	if err != nil {

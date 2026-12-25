@@ -248,11 +248,11 @@ func TestWindowsCommandsLetTransfersReachEveryDrive(t *testing.T) {
 	if err := os.WriteFile(file, []byte("not in a saved folder"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if shares := shellTransferShares(shellPolicy{}); len(shares) != 0 {
+	if shares := shellTransferShares(shellPolicy{}, shellVolumeRoots()); len(shares) != 0 {
 		t.Fatalf("without commands: %v", shares)
 	}
 	session := &shellSession{emitter: &shellRecordEmitter{}, home: filepath.Dir(file)}
-	session.shares = openShellShares(shellTransferShares(shellPolicy{Commands: true}), session.emitter)
+	session.shares = openShellShares(shellTransferShares(shellPolicy{Commands: true}, shellVolumeRoots()), session.emitter)
 	defer session.closeShares()
 	server := shellSFTPServer{session: session}
 	_, share, relative, err := server.sharedPath(shellWirePath(file), true)

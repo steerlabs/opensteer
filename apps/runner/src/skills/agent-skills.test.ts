@@ -222,7 +222,7 @@ describe("Runner Agent Skills", () => {
     // helper never opens. "Specific folders": the folders bound every copy, and what runs a
     // remote command, scp -O among it, is refused with the commands.
     expect(skill).toContain(
-      "Where commands are allowed, `sftp` and `scp` reach every file that account can, except links and network drives on Windows",
+      "Where commands are allowed, `sftp` and `scp` reach every file that account can, except, on Windows, links and network drives that hold no saved folder",
     );
     expect(skill).toContain(
       "Where commands are off, `sftp` and plain `scp` work only inside the shared folders, and `scp -O`, `rsync` and `git` are refused",
