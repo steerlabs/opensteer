@@ -21,6 +21,7 @@ import type { PersonalMutationTransaction } from "@opensteer/database/personal-m
 import { authorizedSyncState, withPersonalSyncRead } from "@opensteer/database/personal-sync-store";
 import {
   automaticEngineUpdatesCapability,
+  maxExtraHarnessModels,
   maxHarnessModelsPerCatalog,
   type MachineListSummary,
 } from "@opensteer/protocol";
@@ -54,7 +55,10 @@ type MachinePage = {
 const catalogKey = z.tuple([
   EnvironmentIdSchema,
   HarnessInstanceIdSchema,
-  z.int().positive().max(maxHarnessModelsPerCatalog),
+  z
+    .int()
+    .positive()
+    .max(maxHarnessModelsPerCatalog + maxExtraHarnessModels),
 ]);
 export class PersonalResources {
   readonly #dependencies: HostServerDependencies;
@@ -126,7 +130,7 @@ export class PersonalResources {
       const page = <Row extends { id: string }>(
         rows: readonly Row[],
         dataFor: (selected: Row[], complete: boolean) => ResourceData,
-        limits?: typeof modelListPage,
+        limits?: { readonly maxRows: number; readonly maxBytes: number },
       ) => resourcePage(ownerId, input, revision, rows, dataFor, limits);
       if (kind === "machine") {
         const asOf = new Date();

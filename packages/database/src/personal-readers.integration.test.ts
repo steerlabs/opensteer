@@ -1,7 +1,7 @@
 import { personTaskReader } from "./task-reader.js";
 import { BrowserHistoryStore } from "./browser-history-store.js";
 import { readAgentRequest } from "./request-agent-response.js";
-import { createId, ModelIdSchema } from "@opensteer/core";
+import { createId, AllowedModelsSchema, HarnessIdSchema, ModelIdSchema } from "@opensteer/core";
 import { HarnessInstanceCatalogSchema } from "@opensteer/protocol";
 import { sql, type Transaction } from "kysely";
 import { expect } from "vitest";
@@ -144,6 +144,78 @@ describeStore("Personal readers", (it) => {
       [3, [models[2]]],
     ]);
     expect(await readHarnessCatalogModelPage(database, createId("user"), { limit: 2 })).toEqual([]);
+  });
+  it("reads a person's model rules once a page, and what an account says of itself once", async ({
+    storeFixture,
+  }) => {
+    const { database, store, createRunFixture } = storeFixture;
+    const f = await createRunFixture("catalog-model-rules");
+    const other = await store.createHarnessInstance({
+      config: {},
+      driverKind: HarnessIdSchema.parse("native"),
+      environmentId: f.environmentId,
+      name: "Other",
+      stateKind: "isolated",
+    });
+    const accounts = [f.harnessInstance, other].toSorted((a, b) => (a.id < b.id ? -1 : 1));
+    for (const account of accounts) {
+      const ready = testReadyHarnessCatalog(account.id);
+      await store.recordHarnessCatalogs({
+        environmentId: f.environmentId,
+        catalogs: [
+          HarnessInstanceCatalogSchema.parse({
+            ...ready,
+            detail: `Account ${account.id}`,
+            models: ["one", "two", "three"].map((modelId) => ({ ...ready.models[0]!, modelId })),
+          }),
+        ],
+        expectedRevisions: new Map([[account.id, account.runtimeRevision]]),
+      });
+    }
+    const { providerId } = testReadyHarnessCatalog(other.id).models[0]!;
+    await store.rememberExecutionChoice(f.userId, {
+      allowedModels: AllowedModelsSchema.parse(
+        ["two", ...Array.from({ length: 49 }, (_, index) => `rule-${index}`)].map((modelId) => ({
+          providerId,
+          modelId,
+        })),
+      ),
+    });
+    let answer = "";
+    const watched = database.withPlugin({
+      transformQuery: ({ node }) => node,
+      async transformResult({ result }) {
+        answer = JSON.stringify(result.rows);
+        return result;
+      },
+    });
+    const times = (text: string) => answer.split(text).length - 1;
+    const own = await Promise.all(
+      accounts.map(async ({ id }) => (await store.getHarnessCatalog(f.environmentId, id))!),
+    );
+    const whole = own.flatMap((catalog) =>
+      catalog.models.map((model) => ({ ...catalog, models: [model] })),
+    );
+    expect(whole.map(({ models }) => Boolean(models[0]?.unavailableReason))).toEqual([
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+    ]);
+    // From the start, within an account, and where one ended: every row is as its account's own read.
+    for (const from of [0, 1, 3, 4]) {
+      const last = accounts[from <= 3 ? 0 : 1]!;
+      const page = await readHarnessCatalogModelPage(watched, f.userId, {
+        ...(from ? { after: [f.environmentId, last.id, from <= 3 ? from : from - 3] } : {}),
+        limit: 10,
+      });
+      expect(page.map(({ catalog }) => catalog)).toEqual(whole.slice(from));
+      expect(times('"rule-48"')).toBe(1);
+      for (const [index, { id }] of accounts.entries())
+        expect(times(`Account ${id}`)).toBe(from < 3 || index === 1 ? 1 : 0);
+    }
   });
   it("lists a person's extra models after the engine's own, on every read, until they are removed", async ({
     storeFixture,

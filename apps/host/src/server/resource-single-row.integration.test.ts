@@ -1,5 +1,15 @@
-import { HarnessIdSchema, utf8ByteLength, type EnvironmentId } from "@opensteer/core";
-import { HarnessInstanceCatalogSchema, maxHarnessModelsPerCatalog } from "@opensteer/protocol";
+import {
+  HarnessIdSchema,
+  ModelIdSchema,
+  ModelProviderIdSchema,
+  utf8ByteLength,
+  type EnvironmentId,
+} from "@opensteer/core";
+import {
+  HarnessInstanceCatalogSchema,
+  maxExtraHarnessModels,
+  maxHarnessModelsPerCatalog,
+} from "@opensteer/protocol";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import { HttpHostClient, type WebSocketClient } from "@opensteer/client/host";
 import { createHttpHostApiClient } from "@opensteer/client/host-api";
@@ -214,7 +224,7 @@ const namesOf = (pages: Pages, account: string) =>
     .filter(({ harnessInstanceId }) => harnessInstanceId === account)
     .flatMap(({ models }) => models.map(({ displayName }) => displayName));
 
-it("reads the models of ten AI accounts in one request, by a released app too", async () => {
+it("reads the models of ten AI accounts in one request, on the oldest API a Home answers too", async () => {
   await withHost(async (host) => {
     const environmentId = await environmentOf(host);
     const accounts = [];
@@ -222,8 +232,8 @@ it("reads the models of ten AI accounts in one request, by a released app too", 
       const { id, list } = await createAccount(host, environmentId, `Account ${index}`);
       accounts.push({ id, models: await list(120) });
     }
-    // The oldest API a Home answers, written out: published apps don't change with this tree.
-    const released = createHttpHostApiClient({
+    // This covers what API 80 negotiates. Both readers validate with today's schema, not that app's.
+    const oldest = createHttpHostApiClient({
       baseUrl: host.origin,
       fetch: (url, init) =>
         fetch(url, {
@@ -235,7 +245,7 @@ it("reads the models of ten AI accounts in one request, by a released app too", 
       },
       personalVersion: 80,
     });
-    for (const api of [host.api, released]) {
+    for (const api of [host.api, oldest]) {
       const { pages } = await readWhole({ api }, "harness-catalog");
       expect(pages).toHaveLength(1);
       for (const { id, models } of accounts) expect(namesOf(pages, id)).toEqual(models);
@@ -284,6 +294,33 @@ it("ends a page of models at 1,500 models or 512 KB, and the app joins what it s
     } finally {
       app.dispose();
     }
+  });
+});
+
+it("goes on after a page that ends among the models a person added to a full list", async () => {
+  await withHost(async (host) => {
+    const environmentId = await environmentOf(host);
+    const [first, second] = [
+      await createAccount(host, environmentId, "One"),
+      await createAccount(host, environmentId, "Other"),
+    ].toSorted((left, right) => (left.id < right.id ? -1 : 1));
+    // Six pages end 32 models into the second account's 64 added ones.
+    await first!.list(9_000 - maxHarnessModelsPerCatalog - 32);
+    const listed = await second!.list(maxHarnessModelsPerCatalog);
+    const added = Array.from({ length: maxExtraHarnessModels }, (_, index) => `Added ${index}`);
+    await host.store.updateHarnessInstance({
+      id: second!.id,
+      extraModels: added.map((displayName, index) => ({
+        displayName,
+        isDefault: false,
+        modelId: ModelIdSchema.parse(`added-${index}`),
+        options: [],
+        providerId: ModelProviderIdSchema.parse("test"),
+      })),
+    });
+    const { pages } = await readWhole(host, "harness-catalog");
+    expect(pages.map((page) => modelsIn(page).length)).toEqual([...Array(6).fill(1_500), 32]);
+    expect(namesOf(pages, second!.id)).toEqual([...listed, ...added]);
   });
 });
 

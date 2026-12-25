@@ -1221,17 +1221,17 @@ export async function readHarnessCatalogModelPage(
   },
 ) {
   const [environment, harness, model] = input.after ?? ["", "", 0];
-  return (
-    await sql<{
-      environmentId: EnvironmentId;
-      harnessInstanceId: HarnessInstanceId;
-      allowedModels: AllowedModels | null;
-      ordinal: number;
-      capturedAt: Date;
-      lastReadyAt: Date | null;
-      retained: boolean;
-      catalog: HarnessInstanceCatalog;
-    }>`
+  const { rows } = await sql<{
+    environmentId: EnvironmentId;
+    harnessInstanceId: HarnessInstanceId;
+    allowedModels: AllowedModels | null;
+    ordinal: number;
+    capturedAt: Date;
+    lastReadyAt: Date | null;
+    retained: boolean;
+    header: object | null;
+    catalog: HarnessInstanceCatalog;
+  }>`
       with candidates as materialized (
         select c.environment_id, c.harness_instance_id,
           case when (c.environment_id, c.harness_instance_id) = (${environment}, ${harness})
@@ -1249,14 +1249,15 @@ export async function readHarnessCatalogModelPage(
         ), 0)::integer as skipped
         from candidates
       ), page as materialized (
-        select environment_id, harness_instance_id, m.ordinal
+        select environment_id, harness_instance_id, m.ordinal, m.ordinal = first as opens, skipped
         from spans
         cross join lateral generate_series(
           first, least(last, first + ${input.limit}::integer - skipped - 1)
         ) m(ordinal)
       ), split as materialized (
-        -- Each catalog is read once per page; its rows take the header and one model from here
-        -- rather than copying the whole catalog per model. The commands go with the first model.
+        -- Each catalog is read once per page; its rows take one model each from here rather than
+        -- copying the whole catalog per model. The commands go with a catalog's first model, its
+        -- header with its first row of the page, the person's model rules with the page's first row.
         select c.environment_id, c.harness_instance_id, c.captured_at, c.last_ready_at, c.retained,
           c.catalog ? 'models' as listed, c.catalog - 'models' - 'commands' as header,
           jsonb_strip_nulls(jsonb_build_object('commands', c.catalog->'commands')) as commands,
@@ -1270,17 +1271,23 @@ export async function readHarnessCatalogModelPage(
         where (c.environment_id, c.harness_instance_id) in
           (select environment_id, harness_instance_id from candidates)
       )
-      select p.environment_id, p.harness_instance_id, p.ordinal, c.captured_at, c.last_ready_at, c.retained, ${modelLimits} as allowed_models,
-        case when c.listed then c.header
-          || case when p.ordinal = 1 then c.commands else '{}'::jsonb end
+      select p.environment_id, p.harness_instance_id, p.ordinal, c.captured_at, c.last_ready_at, c.retained,
+        case when p.opens and p.skipped = 0 then ${modelLimits} end as allowed_models,
+        case when p.opens then c.header end as header,
+        case when c.listed then case when p.ordinal = 1 then c.commands else '{}'::jsonb end
           || jsonb_build_object('models',
           case when jsonb_array_length(c.models) = 0 then '[]'::jsonb
             else jsonb_build_array(c.models->(p.ordinal - 1)) end)
           else c.whole end as catalog
       from page p join split c using (environment_id, harness_instance_id)
       order by p.environment_id, p.harness_instance_id, p.ordinal
-    `.execute(tx)
-  ).rows.map(projectedCatalog);
+    `.execute(tx);
+  const allowedModels = rows[0]?.allowedModels ?? null;
+  let header: object | null = null;
+  return rows.map(({ header: opening, ...row }) => {
+    header = opening ?? header;
+    return projectedCatalog({ ...row, allowedModels, catalog: { ...header, ...row.catalog } });
+  });
 }
 
 export async function getHarnessCatalog(
