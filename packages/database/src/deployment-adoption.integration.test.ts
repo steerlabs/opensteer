@@ -35,6 +35,9 @@ import {
 import { environmentAgentsOff } from "./device-store.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
+import { commitPersonalMutation } from "./personal-mutation.js";
+import { beginPersonalRunFinish } from "./personal-run-state.js";
+import { recoverLostRunTransaction } from "./run-recovery.js";
 import { jsonValue, threadPathLinks } from "./store-primitives.js";
 import {
   describeStore,
@@ -1130,6 +1133,118 @@ describeStore("restoring a backup", (test) => {
     expect(await outcome(behind.thread.id)).toEqual(warned);
     expect(await outcome(crowded.threadId)).toEqual(held);
     expect(await outcome(full.threadId)).toEqual(held);
+  });
+  test("a restore settles what it cut off to the end, and repeats no number a Runner has seen", async ({
+    storeFixture: f,
+  }) => {
+    // More open steps than one batch of a Run's end takes, and a message waiting behind them.
+    const large = await f.startRunFixture("restore-large");
+    await sql`insert into tool_calls(id,thread_id,run_id,call_id,origin,tool,step,arguments,status,started_at)
+      select 'large-'||n,${large.threadId},${large.run.id},'harness:large-'||n,'host-harness',
+        '{"name":"read","namespace":"harness"}','{"kind":"other","effect":"write","name":"read"}',
+        '{}','open',clock_timestamp()
+      from generate_series(1,145) n
+    `.execute(f.database);
+    await f.store.enqueueThreadInput({
+      content: [{ type: "text", text: "And the second mail" }],
+      idempotencyKey: "restore-large-next",
+      policy: "queue",
+      requestedBy: large.userId,
+      source: { kind: "human" },
+      threadId: large.threadId,
+    });
+    // The Host knew this one's end and was writing it down.
+    const ending = await f.startRunFixture("restore-ending");
+    await commitPersonalMutation(f.database, (tx, mutation) =>
+      beginPersonalRunFinish(tx, mutation, {
+        runId: ending.run.id,
+        intent: {
+          mode: "host",
+          attemptId: null,
+          bindingGeneration: ending.bindingGeneration,
+          outcome: "completed",
+          completedAt: new Date().toISOString(),
+          replyMessageId: null,
+        },
+      }),
+    );
+    // This one was about to go on after a crash, and the next had just been handed out again. Their
+    // notes say nothing of the restore.
+    const crash = async (label: string) => {
+      const task = await f.startRunFixture(label);
+      await commitPersonalMutation(f.database, (tx) =>
+        recoverLostRunTransaction(tx, {
+          failure: {
+            code: "runner_restarted",
+            message: "Runner restarted",
+            retryable: false,
+            status: "failed",
+          },
+          links: threadPathLinks,
+          mayStillRun: true,
+          now: new Date(),
+          runId: task.run.id,
+        }),
+      );
+      return task;
+    };
+    const crashed = await crash("restore-crashed");
+    const handedOut = await crash("restore-handed-out");
+    const { id: commandId } = await f.database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", handedOut.run.id)
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    expect(await f.store.claimCommand(commandId, "before-the-backup")).not.toBeNull();
+    await f.bindAgentControlRun(handedOut, handedOut.run.id, handedOut.runnerBootId);
+    // This one had not begun. Its number may have been used up since.
+    const queued = await f.createRunFixture("restore-queued");
+    await f.store.enqueueThreadInput({
+      content: [{ type: "text", text: "Send the mail" }],
+      idempotencyKey: "restore-queued",
+      policy: "queue",
+      requestedBy: queued.userId,
+      source: { kind: "human" },
+      threadId: queued.threadId,
+    });
+    const tasks = async () =>
+      new Map(
+        (
+          await f.database
+            .selectFrom("runs")
+            .innerJoin("threads", "threads.id", "runs.threadId")
+            .innerJoin("providerSessions", "providerSessions.id", "runs.providerSessionId")
+            .select(["runs.threadId", "runs.status", "threads.inputQueuePaused"])
+            .select(["runs.finishIntent", "providerSessions.bindingGeneration"])
+            .execute()
+        ).map(({ threadId, ...task }) => [threadId, task]),
+      );
+    const before = await tasks();
+
+    await restore(f);
+    await resumeAfterRestore(f.database, await restore(f));
+
+    const after = await tasks();
+    const settled = ({ threadId }: { readonly threadId: ThreadId }) => {
+      const { bindingGeneration, ...task } = after.get(threadId)!;
+      // Far beyond what the lost time can have counted to.
+      return { ...task, unseen: bindingGeneration > before.get(threadId)!.bindingGeneration + 500 };
+    };
+    const goesOn = { status: "queued", finishIntent: null, inputQueuePaused: false, unseen: true };
+    expect({
+      large: settled(large),
+      queued: settled(queued),
+      ending: settled(ending),
+      crashed: settled(crashed),
+      handedOut: settled(handedOut),
+    }).toEqual({
+      large: goesOn,
+      queued: goesOn,
+      ending: { ...goesOn, status: "completed" },
+      crashed: { ...goesOn, inputQueuePaused: true },
+      handedOut: goesOn,
+    });
   });
   test("only a colocated main Runner keeps its key across a restore", async ({
     storeFixture: f,

@@ -31,10 +31,11 @@ import { endAllOpenShellSessions, personalDeploymentOwner } from "./machine-stor
 import { markFollowingTasks } from "./following-work.js";
 import { ensureQueuedRun, enqueueThreadInputInTransaction, reportsForRun } from "./thread-inbox.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
-import { finalizeRunTransaction } from "./run-finalization.js";
+import { drainRunFinish, finalizeRunTransaction } from "./run-finalization.js";
 import {
   recoverLostRunTransaction,
   restoredHomeNotice,
+  restoredRunNoteKey,
   type RestoredHome,
 } from "./run-recovery.js";
 import { managedWorkspaceEnrollmentPrefix, revokeRunner } from "./runner-store.js";
@@ -496,6 +497,17 @@ export async function settleRestoredWork(
     now,
   );
   await warnWaitingTasks(database, step, restored);
+  await step(async (tx) => {
+    // A Runner that stayed up remembers which attempts it ended, by their number, and refuses one
+    // that comes again. The lost time counted on from here: no attempt gets a number from it.
+    const sessions = tx.selectFrom("providerSessions").select("id").where("active", "=", true);
+    await sessions.orderBy("id").forNoKeyUpdate().execute();
+    await tx
+      .updateTable("providerSessions")
+      .set((eb) => ({ bindingGeneration: eb("bindingGeneration", "+", 1_000) }))
+      .where("id", "in", sessions)
+      .execute();
+  });
   // Include any new notices from settlement, as well as deliveries released by it.
   await step(async (tx) => {
     await tx
@@ -538,6 +550,33 @@ async function warnWaitingTasks(
     .where("threads.inputQueuePaused", "=", false)
     .orderBy("threadWorkInputs.threadId")
     .execute();
+  // A Run that was only waiting to go on, after a crash say, has read its reports, and its note
+  // knows nothing of the gap.
+  await step(async (tx) => {
+    const unaware = await tx
+      .selectFrom("runs")
+      .select("threadId")
+      .where("status", "=", "queued")
+      .where("reportContext", "is not", null)
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom("threadInputs")
+              .select("messageId")
+              .whereRef("threadInputs.runId", "=", "runs.id")
+              .where("idempotencyKey", "like", restoredRunNoteKey("%")),
+          ),
+        ),
+      )
+      .orderBy("threadId")
+      .execute();
+    for (const { threadId } of unaware)
+      await tx
+        .updateTable("threads")
+        .set({ inputQueuePaused: true, inputQueuePausedBy: null })
+        .where("id", "=", threadId)
+        .execute();
+  });
   for (const { threadId } of waiting) {
     const warned = await warnNextRun(step, threadId, restored).catch((error: unknown) => {
       // One task's full inbox must not keep the whole Home from coming back.
@@ -1091,7 +1130,7 @@ async function settleInFlightWork(
     .where("status", "in", ["starting", "running", "waiting"])
     .orderBy("id")
     .execute();
-  for (const run of runs)
+  for (const run of runs) {
     await step(async (transaction) => {
       const failure = {
         code: runTerminationUnprovenCode,
@@ -1120,6 +1159,10 @@ async function settleInFlightWork(
           status: "failed",
         });
     });
+    // A long end takes more than one step, and this copy may have been in the middle of one. What
+    // follows looks at whether the Run is over.
+    if (input.restored) await drainRunFinish(database, input.links, run.id);
+  }
 
   // An automation's firing the old computer was running. None runs again.
   const firings = await database

@@ -222,6 +222,11 @@ export interface RestoredHome {
   readonly at: Date;
 }
 
+/** The key of the note with which a Run goes on after a restore. */
+export function restoredRunNoteKey(attemptId: string) {
+  return `restored-run:${attemptId}`;
+}
+
 /** What an agent has to know of the gap, and nothing it must not do. */
 export function restoredHomeNotice({ from, at }: RestoredHome): string {
   const when = (time: Date) => `${time.toISOString().slice(0, 16).replace("T", " ")} UTC`;
@@ -414,7 +419,8 @@ export async function recoverLostRunTransaction(
   const reusable = claimed.find(
     (message) => message.author.kind === "platform" && message.author.cause === "run-recovery",
   );
-  if (!reusable) {
+  // A note from before the copy was made knows nothing of the restore.
+  if (!reusable || input.restored) {
     // A restored Home is the one that forgot: the agent's own conversation went on without it.
     const powerLoss =
       !input.restored &&
@@ -563,7 +569,7 @@ export async function recoverLostRunTransaction(
         cancelReason: null,
         causalChainId: run.causalChainId,
         deliveredAt: null,
-        idempotencyKey: `run-recovery:${lost.id}`,
+        idempotencyKey: input.restored ? restoredRunNoteKey(lost.id) : `run-recovery:${lost.id}`,
         messageId,
         policy: "queue",
         queueRank: thread.nextMessageSequence,
