@@ -101,7 +101,7 @@ export interface MessageOutboxStorage {
   remove(scope: ClientScope, localId: string): Promise<void>;
   /**
    * What this device still keeps for the same person in the same Opensteer under another key, the
-   * one that Opensteer had before it moved. Newest first.
+   * one that Opensteer had before it moved.
    */
   beforeMove?(
     scope: ClientScope,

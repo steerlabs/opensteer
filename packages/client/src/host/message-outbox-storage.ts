@@ -92,8 +92,6 @@ function moved(before: ClientScope, now: ClientScope): boolean {
   const named = ({ authorityKey }: ClientScope) => authorityKey.startsWith("[");
   return before.authorityKey !== now.authorityKey && named(before) === named(now);
 }
-/** Fewer than one task may have waiting, so what is brought back always fits. */
-const beforeMoveLimit = 16;
 
 export interface MessageRecordStorage {
   read(key: string): Promise<string | null>;
@@ -354,9 +352,7 @@ export function createMessageOutboxStorage(
         // A record no one can read keeps nothing else from coming back.
       }
     }
-    return found
-      .sort((a, b) => b.entry.createdAt.localeCompare(a.entry.createdAt))
-      .slice(0, beforeMoveLimit);
+    return found;
   };
   return {
     load,

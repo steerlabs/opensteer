@@ -272,6 +272,40 @@ describe("app lifetime message delivery", () => {
       expect(sent).toEqual([]);
       outbox.dispose();
     });
+    it("brings back however many wait, and what has no room as soon as there is some", async () => {
+      const { go, home, outbox, sent, store } = await waiting();
+      const others = Array.from({ length: 4 }, () => createId("thread"));
+      const put = (place: ClientScope, id: string, thread: typeof threadId, order: number) =>
+        store.port.put(place, {
+          localId: id,
+          command: { ...command(id), threadId: thread },
+          createdAt: new Date().toISOString(),
+          order,
+          attempted: false,
+          phase: "waiting",
+        });
+      // One task takes 20 at most, so what an even earlier key left for it does not fit at once.
+      const earlier = { ...home, authorityKey: "an even earlier key" };
+      for (let n = 2; n <= 20; n++) await put(home, `same ${n}`, threadId, n);
+      for (const n of [21, 22]) await put(earlier, `same ${n}`, threadId, n);
+      for (const [n, thread] of others.entries()) await put(home, `other ${n}`, thread, 30 + n);
+      await go(moved(home));
+      expect(rows(outbox)).toHaveLength(24);
+      expect(rows(outbox).every(([, phase]) => phase === "rejected")).toBe(true);
+      const shown = () => rows(outbox).map(([id]) => id);
+      expect(shown()).not.toContain("same 21");
+      expect((await store.port.load(earlier)).map((row) => row.localId)).toEqual([
+        "same 21",
+        "same 22",
+      ]);
+      await outbox.removeLocalCopy("in the pause");
+      await outbox.removeLocalCopy("same 2");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(shown()).toEqual(expect.arrayContaining(["same 21", "same 22"]));
+      expect(await store.port.load(earlier)).toEqual([]);
+      expect(sent).toEqual([]);
+      outbox.dispose();
+    });
     it("keeps a refusal's own words, and a record no one can read holds nothing up", async () => {
       const { go, home, outbox, sent, store } = await waiting();
       const [[name, raw]] = [...store.records] as [[string, string]];
