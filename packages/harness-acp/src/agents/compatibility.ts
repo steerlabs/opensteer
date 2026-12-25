@@ -13,7 +13,12 @@ import type {
 } from "../types.js";
 import { clientCapabilities, clientInfo, initializeDeadlineMs, needsLogin } from "./probe.js";
 import { copilotMetadata, copilotUpdates, isCopilotLostSessionError } from "./copilot.js";
-import { extractFxSubagentUpdate, fxSessionMetadata, fxToolCallWasCancelled } from "./fx.js";
+import {
+  extractFxSubagentUpdate,
+  fxReplyFailure,
+  fxSessionMetadata,
+  fxToolCallWasCancelled,
+} from "./fx.js";
 import { kiroClientMetadata, kiroTasks, type KiroSession } from "./kiro.js";
 import { configureAgent, type AgentIntegration } from "./models.js";
 
@@ -103,6 +108,12 @@ export function agentHooks(
           isCancelledToolCall: fxToolCallWasCancelled,
           sessionMetadata: () => fxSessionMetadata,
           steerPromptMetadata: (info) => (fxSteering(info) ? { fx: { steer: true } } : undefined),
+          watchPromptOutcome:
+            () =>
+            (result, { reply }) => {
+              const error = result.stopReason === "end_turn" ? fxReplyFailure(reply) : undefined;
+              return error && { error };
+            },
         }
       : {}),
     ...(id === "devin" ? { normalizeUpdate: devinUpdates } : {}),

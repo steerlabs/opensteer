@@ -4,7 +4,12 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { ModelIdSchema, ModelProviderIdSchema } from "@opensteer/core";
+import {
+  harnessUsageLimitFailureCode,
+  ModelIdSchema,
+  ModelProviderIdSchema,
+  OpensteerError,
+} from "@opensteer/core";
 import type {
   HarnessCatalogCompleteness,
   HarnessDefaultModelAlias,
@@ -19,6 +24,35 @@ import type { CliJsonProbeResult } from "./probe.js";
 
 /** Session `_meta` enabling fx's profile-configured MCP servers. */
 export const fxSessionMetadata = { fx: { profileMcpServers: true } } as const;
+
+/**
+ * fx ends a turn whose model request was refused like any other, and only says so as the reply's
+ * last paragraph: `API request failed · HTTP 402 · insufficient_funds: …`. Taken for an answer, a
+ * task that never reached a model was reported to whoever waited for it as completed.
+ */
+export function fxReplyFailure(reply: string): OpensteerError | undefined {
+  const paragraph =
+    reply
+      .trim()
+      .split(/\n\s*\n/u)
+      .at(-1) ?? "";
+  const failure = /(?:^|\n)(API request failed · HTTP (\d{3})\b[^]*)$/u.exec(paragraph);
+  if (!failure) return undefined;
+  const message = failure[1]!.slice(0, 2_000);
+  const status = Number(failure[2]);
+  if (status === 401 || status === 403)
+    return new OpensteerError({
+      code: "unauthorized",
+      message: "Sign in to this agent in AI settings.",
+    });
+  if (status === 402 || status === 429)
+    return new OpensteerError({
+      code: harnessUsageLimitFailureCode,
+      message,
+      retryable: status === 429,
+    });
+  return new OpensteerError({ code: "harness_error", message, retryable: status >= 500 });
+}
 
 /**
  * Parses an fx subagent tool result payload (`{"ok":true|false,"result":"..."}`),
