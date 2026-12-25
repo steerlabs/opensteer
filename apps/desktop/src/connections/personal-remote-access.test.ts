@@ -512,6 +512,51 @@ describe("the connector of this Mac's Home", () => {
     },
   );
 
+  it.each([
+    ["turns Remote access off", "that of the Home before"],
+    ["turns Remote access off", "its own"],
+    ["signs out", "that of the Home before"],
+    ["signs out", "its own"],
+  ])("stays off once the person %s, although %s would not end", async (action, whose) => {
+    const mac = await connectedMac();
+    const stuck = mac.connectors.processes[0]!;
+    stuck.endsOn = null;
+    if (whose !== "its own") {
+      mac.setAside();
+      const failed = expect(mac.homeReady(anotherHome(mac.home))).rejects.toThrow("did not stop");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await failed;
+    }
+    const off =
+      action === "signs out"
+        ? mac.service
+            .disableConnectForUnlink()
+            .then(() =>
+              mac.service.revokeConnectResourceForUnlink(
+                ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+              ),
+            )
+        : mac.service.configure({ mode: "off", privateOrigin: null });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await off;
+    expect(mac.service.status).toMatchObject({ mode: "off", phase: "off" });
+    expect(mac.revoked).toHaveLength(1);
+    expect(mac.connectors.running()).toEqual([stuck]);
+    expect(mac.logged).toEqual(
+      whose === "its own" ? ["desktop.personal.remote-access.stop-failed"] : [],
+    );
+    const offAgain = mac.service.configure({ mode: "off", privateOrigin: null });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(offAgain).resolves.toMatchObject({ mode: "off", phase: "off" });
+
+    stuck.endsOn = "SIGKILL";
+    const woken = mac.service.resumeDesiredConnect();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await expect(woken).resolves.toMatchObject({ mode: "off", phase: "off" });
+    expect(mac.connectors.processes).toEqual([stuck]);
+    expect(mac.connectors.running()).toHaveLength(0);
+  });
+
   it("is not replaced once the app quits", async () => {
     const mac = await connectedMac();
     mac.connectors.processes[0]!.endsOn = "SIGKILL";
@@ -560,6 +605,9 @@ async function connectedMac() {
   const projection = {
     publish: async ({ state }: PersonalHostConnectProjection) => void reports.push(state),
   };
+  const logged: string[] = [];
+  /** What the Account was asked to end. */
+  const revoked: string[] = [];
   let most = 0;
   /** The Homes a connector set was made for. */
   const made: string[] = [];
@@ -578,7 +626,7 @@ async function connectedMac() {
       const teardown = new PersonalHostConnectTeardownCoordinator({
         deploymentId,
         projection,
-        revocation: { revokeConnectResource: async () => undefined },
+        revocation: { revokeConnectResource: async (id) => void revoked.push(id) },
         runtime,
         store,
         supervisor,
@@ -608,6 +656,7 @@ async function connectedMac() {
       disableConnect: () => host.disableConnect(),
       status: () => host.status(),
     },
+    log: (event) => logged.push(event),
     runtime,
   });
   await service.initialize();
@@ -626,9 +675,11 @@ async function connectedMac() {
       host.commitConnect();
       return service.initialize();
     },
+    logged,
     made,
     mostAtOnce: () => most,
     reports,
+    revoked,
     service,
     /** Opensteer moved to another computer: its folder is renamed, the credential in it. */
     setAside: () => {
