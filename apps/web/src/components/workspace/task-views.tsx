@@ -238,7 +238,7 @@ export function ScheduledRows({
           type="button"
         >
           <Icon name="plus" />
-          <span>New automation</span>
+          <span>Ask for an automation</span>
         </button>
       </li>
       {error ? (
