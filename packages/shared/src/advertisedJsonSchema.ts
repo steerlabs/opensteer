@@ -63,11 +63,14 @@ export function subschemasOf(schema: Readonly<JsonObject>): unknown[] {
 /** Local `$ref` targets of one document, and whether expanding each would never end. */
 class LocalRefs {
   readonly #root: JsonObject;
+  /** Keep `const` and `enum` values that are not strings. */
+  readonly allLiterals: boolean;
   readonly #recursive = new Map<JsonObject, boolean>();
   #expansions = 0;
 
-  constructor(root: JsonObject) {
+  constructor(root: JsonObject, allLiterals: boolean) {
     this.#root = root;
+    this.allLiterals = allLiterals;
   }
 
   /** Resolves `#` or an RFC 6901 URI-fragment pointer (`#/a~1b/c%20d`); anything else is unresolved. */
@@ -261,11 +264,11 @@ function compactSchema(
       continue;
     }
     if (key === "const") {
-      if (typeof child === "string") entries.push(["enum", [child]]);
+      if (typeof child === "string" || refs.allLiterals) entries.push(["enum", [child]]);
       continue;
     }
     // Gemini rejects function declarations whose enum contains non-string values.
-    if (key === "enum" && Array.isArray(child)) {
+    if (key === "enum" && Array.isArray(child) && !refs.allLiterals) {
       const strings = child.filter((item): item is string => typeof item === "string");
       if (strings.length === child.length) {
         entries.push([key, child]);
@@ -361,7 +364,13 @@ function objectRoot(schema: JsonObject): JsonObject {
  * `date-time` are dropped. Keeps nullable branches and nested discriminated unions intact so every
  * engine sees exact per-variant requirements; merges only root object unions (Anthropic requires
  * an object root) and flattens single-entry `allOf` everywhere but the root.
+ *
+ * `allLiterals` is for a schema no gateway gets, only shown: it keeps non-string `const`/`enum`.
  */
-export function advertisedJsonSchema<T extends Record<string, unknown>>(schema: T): T {
-  return objectRoot(compactSchema(schema, new LocalRefs(schema), true) as JsonObject) as T;
+export function advertisedJsonSchema<T extends Record<string, unknown>>(
+  schema: T,
+  { allLiterals = false } = {},
+): T {
+  const refs = new LocalRefs(schema, allLiterals);
+  return objectRoot(compactSchema(schema, refs, true) as JsonObject) as T;
 }

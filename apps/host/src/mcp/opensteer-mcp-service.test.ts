@@ -1293,6 +1293,15 @@ describe("Opensteer MCP spine", () => {
     expect(await next("run", "tab_close", { tabId: "one" })).toMatch(
       /^Expected \{ tabIds: string\[\]/u,
     );
+    // Only true is a guest: the hint never gives back what was refused.
+    const page = { kind: "page", url: "https://example.com" };
+    const guest = await next("run", "tab_open", { target: { ...page, guest: false } });
+    expect(guest).toContain("profileId: string");
+    expect(guest).not.toContain("guest");
+    expect(await next("run", "tab_open", { target: page })).toContain("guest: true");
+    // Nor when only the address was wrong, which no shape can say.
+    const target = { ...page, url: "nonsense", profileId: createId("browserProfile") };
+    expect(await next("run", "tab_open", { target })).toBeNull();
     // A program is offered this tool without places, and is not told of them.
     const delegate = await next("program", "opensteer_task_delegate", {});
     expect(delegate).toMatch(/^Expected \{.*message: string/u);

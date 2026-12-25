@@ -27,7 +27,6 @@ import {
   pluginResumeConnectionOutput,
   agentToolFailureResult,
   inputShape,
-  wrongShape,
   agentToolRecordResult,
   withoutUnofferedGuidance,
   withoutUnofferedTools,
@@ -82,7 +81,7 @@ import {
   unknownOperationNext,
   withAgentOperationReceipt,
 } from "../agent-work/agent-work-service.js";
-import { advertisedToolInputSchema } from "../agents/agent-tools-plan.js";
+import { advertisedToolInputSchema, expectedToolInputSchema } from "../agents/agent-tools-plan.js";
 import { retiredTool } from "@opensteer/protocol";
 import { safeMessage } from "@opensteer/shared/safeMessage";
 import { randomUUID } from "node:crypto";
@@ -1361,18 +1360,13 @@ export class OpensteerMcpService {
       const offered =
         error instanceof z.ZodError &&
         parsed?.success === false &&
-        wrongShape(error.issues) &&
         failureCaller &&
         callerLineage(failureCaller) === null
           ? (await this.#toolsFor(failureCaller)).find((spec) => spec.name === name)
           : undefined;
+      const expected = offered && inputShape(expectedToolInputSchema(offered), args);
       return agentToolFailureResult(
-        offered
-          ? {
-              ...failure,
-              next: `Expected ${inputShape(advertisedToolInputSchema(offered), args)}`,
-            }
-          : failure,
+        expected ? { ...failure, next: `Expected ${expected}` } : failure,
         failureCaller ? await this.presentationContext(failureCaller, pluginHome) : undefined,
         error instanceof AgentOperationFailure || error instanceof ToolBlockedError
           ? error.receipt
