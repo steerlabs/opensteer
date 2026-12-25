@@ -40,6 +40,7 @@
     "./envParsing": "./src/envParsing.ts",
     "./fileDigest": "./src/fileDigest.ts",
     "./hostPlatform": "./src/hostPlatform.ts",
+    "./healthCheckLogs": "./src/healthCheckLogs.ts",
     "./httpEndpoint": "./src/httpEndpoint.ts",
     "./httpServer": "./src/httpServer.ts",
     "./imageType": "./src/imageType.ts",
