@@ -145,7 +145,6 @@ describeStore("Personal readers", (it) => {
       transformResult: async ({ result }) => result,
     });
     await agentThreadPageForOwner(recorded, {
-      reader: { kind: "work", threadId: f.thread.id },
       ownerId: f.userId,
       scope: { kind: "personal" },
       scopeId: f.userId,
