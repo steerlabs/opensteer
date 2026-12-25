@@ -26,7 +26,7 @@ import { assignShards, integrationContention, unknownDuration } from "./ci-shard
 const repo = "steerlabs/opensteer";
 const run = promisify(execFile);
 
-/** Job name to its lane; native-mac keeps its task, which is a separate job and selection. */
+/** Job name to its lane; native-mac keeps its tasks, so a job speaks only for those it ran. */
 export function laneOf(job) {
   const [, lane, inner] = /^(.*?)(?: \((.*)\))?$/u.exec(job);
   return lane === "native-mac" ? { lane: job, base: lane, task: inner } : { lane, base: lane };
@@ -90,7 +90,8 @@ export function selects(plan, test) {
   const { base, task } = laneOf(test.job);
   if (byFile(test))
     return plan.whole?.[base] === true || (plan.files?.[base] ?? []).includes(test.file);
-  if (base === "native-mac") return (plan.nativeMac ?? []).includes(task);
+  if (base === "native-mac")
+    return task.split(", ").every((name) => (plan.nativeMac ?? []).includes(name));
   return plan.lanes?.[base] === true;
 }
 

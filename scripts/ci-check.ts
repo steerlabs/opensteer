@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, matchesGlob } from "node:path";
-import { darwinTask } from "../.github/scripts/ci-changes.mjs";
+import { darwinTask, nativeMacMatrix } from "../.github/scripts/ci-changes.mjs";
 import { jobTimeouts, timedOutLanes, validateResults } from "../.github/scripts/ci-check.mjs";
 import { checkInventories } from "../.github/scripts/ci-inventories.mjs";
 import { notReleaseGating } from "../.github/scripts/ci-release-gate.mjs";
@@ -60,10 +60,8 @@ async function timeouts() {
       string,
       number
     >;
-    const native = JSON.parse(readFileSync(".github/scripts/ci-native-mac.json", "utf8")) as {
-      tasks: { task: string; timeout: number }[];
-    };
-    for (const { task, timeout } of native.tasks) limits[`native-mac (${task})`] = timeout;
+    for (const { tasks, timeout } of nativeMacMatrix(plan.nativeMac))
+      limits[`native-mac (${tasks.join(", ")})`] = timeout;
     const { GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
     const response = await fetch(
       `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100`,

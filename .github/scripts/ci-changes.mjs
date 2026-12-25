@@ -248,17 +248,25 @@ export function nativeMacTasks(files, { full = false, narrow = false } = {}) {
     })
     .map(({ task }) => task);
 }
+/**
+ * One job for each Mac the tasks need. Tasks that name the same `machine` run on one, after
+ * another: the organization gets five Macs at once, and a job spends about 100 s before its task.
+ */
 export function nativeMacMatrix(tasks) {
-  return nativeMac.tasks
-    .filter(({ task }) => tasks.includes(task))
-    .map(({ task, timeout, swift, lane, xcode, runner }) => ({
-      task,
-      timeout,
-      runner: runner ?? "macos-15",
-      swift: swift.join(" "),
-      darwin: lane === true,
-      xcode: xcode ?? "/Applications/Xcode.app/Contents/Developer",
-    }));
+  const machines = new Map();
+  for (const entry of nativeMac.tasks) {
+    if (!tasks.includes(entry.task)) continue;
+    const machine = entry.machine ?? entry.task;
+    machines.set(machine, [...(machines.get(machine) ?? []), entry]);
+  }
+  return [...machines.values()].map((entries) => ({
+    tasks: entries.map(({ task }) => task),
+    timeout: entries.reduce((total, { timeout }) => total + timeout, 0),
+    runner: entries[0].runner ?? "macos-15",
+    swift: [...new Set(entries.flatMap(({ swift }) => swift))].join(" "),
+    darwin: entries.some(({ lane }) => lane === true),
+    xcode: entries[0].xcode ?? "/Applications/Xcode.app/Contents/Developer",
+  }));
 }
 export const allNativeMacTasks = nativeMac.tasks.map(({ task }) => task);
 const nativeWindows = JSON.parse(

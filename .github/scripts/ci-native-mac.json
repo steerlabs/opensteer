@@ -16,6 +16,7 @@
   "tasks": [
     {
       "task": "computer-helper",
+      "machine": "desktop",
       "timeout": 9,
       "swift": [
         "apps/desktop/native/computer-use",
@@ -27,7 +28,39 @@
       "extra": ["apps/desktop/package.json", "apps/web/public/computer-use.png"]
     },
     {
+      "task": "computer-tests",
+      "machine": "desktop",
+      "timeout": 10,
+      "swift": [
+        "apps/desktop/native/computer-use",
+        "packages/apple-data",
+        "packages/macos-signing"
+      ],
+      "tests": ["apps/desktop/native/computer-use"],
+      "scripts": ["scripts/generate-apple-data-tools.ts"],
+      "extra": ["packages/protocol/fixtures/login-envelope-v1.json"]
+    },
+    {
+      "task": "mac-plugins",
+      "machine": "desktop",
+      "timeout": 12,
+      "swift": [
+        "apps/desktop/native/plugin-app-guard",
+        "packages/apple-data",
+        "packages/mac-plugin-kit",
+        "packages/macos-signing",
+        "plugins/apple-calendar",
+        "plugins/apple-contacts",
+        "plugins/apple-messages",
+        "plugins/apple-reminders"
+      ],
+      "tests": ["packages/mac-plugin-kit", "plugins/apple-messages"],
+      "scripts": ["apps/desktop/scripts/build-plugin-app-guard.ts", "scripts/mac-plugins/build.ts"],
+      "extra": ["apps/desktop/package.json"]
+    },
+    {
       "task": "passwords-helper",
+      "machine": "passwords",
       "timeout": 8,
       "swift": [
         "apps/desktop/native/passwords",
@@ -36,6 +69,36 @@
       ],
       "scripts": ["apps/desktop/scripts/build-passwords-broker.ts"],
       "extra": ["apps/desktop/package.json", "apps/web/public/opensteer.png"]
+    },
+    {
+      "task": "passwords-tests",
+      "machine": "passwords",
+      "timeout": 25,
+      "swift": ["apps/desktop/native/passwords", "packages/macos-signing"],
+      "tests": ["apps/desktop/native/passwords", "packages/macos-signing"],
+      "extra": ["apps/desktop/src/passwords/paths.ts", "packages/client/src/host/passwords.ts"]
+    },
+    {
+      "task": "dictation",
+      "machine": "dictation",
+      "timeout": 8,
+      "swift": ["packages/apple-dictation"],
+      "tests": ["packages/apple-dictation"],
+      "xcode": "/Applications/Xcode_26.3.app/Contents/Developer"
+    },
+    {
+      "task": "dictation-helper",
+      "machine": "dictation",
+      "timeout": 8,
+      "xcode": "/Applications/Xcode_26.3.app/Contents/Developer",
+      "swift": [
+        "apps/desktop/native/dictation",
+        "packages/apple-dictation",
+        "packages/macos-signing"
+      ],
+      "tests": ["apps/desktop/native/dictation"],
+      "scripts": ["apps/desktop/scripts/build-dictation-helper.ts"],
+      "extra": ["apps/desktop/package.json"]
     },
     {
       "task": "iphone",
@@ -105,62 +168,6 @@
         ".prettierrc.json"
       ],
       "lane": true
-    },
-    {
-      "task": "computer-tests",
-      "timeout": 10,
-      "swift": [
-        "apps/desktop/native/computer-use",
-        "packages/apple-data",
-        "packages/macos-signing"
-      ],
-      "tests": ["apps/desktop/native/computer-use"],
-      "scripts": ["scripts/generate-apple-data-tools.ts"],
-      "extra": ["packages/protocol/fixtures/login-envelope-v1.json"]
-    },
-    {
-      "task": "passwords-tests",
-      "timeout": 25,
-      "swift": ["apps/desktop/native/passwords", "packages/macos-signing"],
-      "tests": ["apps/desktop/native/passwords", "packages/macos-signing"],
-      "extra": ["apps/desktop/src/passwords/paths.ts", "packages/client/src/host/passwords.ts"]
-    },
-    {
-      "task": "dictation",
-      "timeout": 8,
-      "swift": ["packages/apple-dictation"],
-      "tests": ["packages/apple-dictation"],
-      "xcode": "/Applications/Xcode_26.3.app/Contents/Developer"
-    },
-    {
-      "task": "dictation-helper",
-      "timeout": 8,
-      "xcode": "/Applications/Xcode_26.3.app/Contents/Developer",
-      "swift": [
-        "apps/desktop/native/dictation",
-        "packages/apple-dictation",
-        "packages/macos-signing"
-      ],
-      "tests": ["apps/desktop/native/dictation"],
-      "scripts": ["apps/desktop/scripts/build-dictation-helper.ts"],
-      "extra": ["apps/desktop/package.json"]
-    },
-    {
-      "task": "mac-plugins",
-      "timeout": 12,
-      "swift": [
-        "apps/desktop/native/plugin-app-guard",
-        "packages/apple-data",
-        "packages/mac-plugin-kit",
-        "packages/macos-signing",
-        "plugins/apple-calendar",
-        "plugins/apple-contacts",
-        "plugins/apple-messages",
-        "plugins/apple-reminders"
-      ],
-      "tests": ["packages/mac-plugin-kit", "plugins/apple-messages"],
-      "scripts": ["apps/desktop/scripts/build-plugin-app-guard.ts", "scripts/mac-plugins/build.ts"],
-      "extra": ["apps/desktop/package.json"]
     },
     {
       "task": "release-native",

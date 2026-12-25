@@ -55,6 +55,9 @@ test("unit and integration lanes run their planned files; other lanes run all of
   const mac = { kind: "vitest", file: "x.test.ts", job: "native-mac (iphone)" };
   assert.ok(selects({ nativeMac: ["iphone"] }, mac));
   assert.ok(!selects({ nativeMac: ["dictation"] }, mac));
+  const shared = { ...mac, job: "native-mac (passwords-helper, passwords-tests)" };
+  assert.ok(selects({ nativeMac: ["passwords-helper", "passwords-tests"] }, shared));
+  assert.ok(!selects({ nativeMac: ["passwords-helper"] }, shared));
   const windows = { kind: "vitest", file: "w.windows.test.ts", job: "native-windows" };
   assert.ok(selects({ lanes: { "native-windows": true } }, windows));
   assert.ok(!selects({ lanes: { "native-windows": false } }, windows));

@@ -380,7 +380,7 @@ jobs:
             ${{ runner.temp }}/evidence
           if-no-files-found: error
   native-mac:
-    name: native-mac (${{ matrix.task }})
+    name: native-mac (${{ join(matrix.tasks, ', ') }})
     env:
       DEVELOPER_DIR: ${{ matrix.xcode }}
     needs: changes
@@ -390,8 +390,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Tasks, timeouts and Swift cache inputs live in .github/scripts/ci-native-mac.json;
-        # `changes` selects the tasks whose inputs this change touches.
+        # Tasks, their machines, timeouts and Swift cache inputs live in
+        # .github/scripts/ci-native-mac.json; `changes` selects the tasks whose inputs this
+        # change touches, and tasks of one machine share a job.
         include: ${{ fromJSON(needs.changes.outputs.native-mac-tasks) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -414,7 +415,7 @@ jobs:
           echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
           echo "inputs=$inputs" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: matrix.task != 'release-native'
+        if: ${{ !contains(matrix.tasks, 'release-native') }}
         with:
           path: |
             packages/apple-data/.build
@@ -430,39 +431,39 @@ jobs:
             plugins/apple-contacts/.build
             plugins/apple-messages/.build
             plugins/apple-reminders/.build
-          key: swift-${{ runner.os }}-${{ runner.arch }}-${{ matrix.task }}-${{ steps.swift.outputs.toolchain }}-${{ steps.swift.outputs.inputs }}
+          key: swift-${{ runner.os }}-${{ runner.arch }}-${{ join(matrix.tasks, '-') }}-${{ steps.swift.outputs.toolchain }}-${{ steps.swift.outputs.inputs }}
       - run: mkdir -p "$RUNNER_TEMP/evidence"
       - name: Prove universal release native builds without signing inputs
-        if: matrix.task == 'release-native'
+        if: contains(matrix.tasks, 'release-native')
         run: |
           xcodebuild -version
           xcrun --show-sdk-version
           xcrun clang++ --version
           pnpm exec tsx apps/desktop/scripts/prove-release-native.ts
       - name: Build computer use helper
-        if: matrix.task == 'computer-helper'
+        if: contains(matrix.tasks, 'computer-helper')
         run: pnpm --filter @opensteer/desktop build:computer-use-helper
       - name: Build and test dictation helper
-        if: matrix.task == 'dictation-helper'
+        if: contains(matrix.tasks, 'dictation-helper')
         run: |
           pnpm --filter @opensteer/desktop build:dictation-helper
           swift test --package-path apps/desktop/native/dictation
       # AppleMessagesLiveTests runs the real osascript, which a hosted Mac never allows.
       - name: Build and test Mac plugins
-        if: matrix.task == 'mac-plugins'
+        if: contains(matrix.tasks, 'mac-plugins')
         run: |
           pnpm --filter @opensteer/desktop build:plugin-app-guard
           pnpm build:mac-plugins --out "$RUNNER_TEMP/mac-plugins"
           swift test --package-path packages/mac-plugin-kit
           swift test --package-path plugins/apple-messages --filter AppleMessagesTests
       - name: Build passwords broker
-        if: matrix.task == 'passwords-helper'
+        if: contains(matrix.tasks, 'passwords-helper')
         run: pnpm --filter @opensteer/desktop build:passwords-broker
       - name: Generate Apple data tool lists
-        if: matrix.task == 'iphone' || matrix.task == 'computer-tests'
+        if: contains(matrix.tasks, 'iphone') || contains(matrix.tasks, 'computer-tests')
         run: pnpm exec tsx scripts/generate-apple-data-tools.ts
       - name: Test iPhone apps and native wire
-        if: matrix.task == 'iphone'
+        if: contains(matrix.tasks, 'iphone')
         shell: bash
         run: |
           swift test --package-path packages/apple-data
@@ -472,14 +473,14 @@ jobs:
           swift test --package-path apps/mobile/modules/phone-display/ios
           swift test --package-path apps/mobile/modules/phone-browser/ios
       - name: Test dictation
-        if: matrix.task == 'dictation'
+        if: contains(matrix.tasks, 'dictation')
         run: |
           swift test --package-path packages/apple-dictation
       - name: Test computer use
-        if: matrix.task == 'computer-tests'
+        if: contains(matrix.tasks, 'computer-tests')
         run: swift test --package-path apps/desktop/native/computer-use
       - name: Test passwords
-        if: matrix.task == 'passwords-tests'
+        if: contains(matrix.tasks, 'passwords-tests')
         run: |
           swift test --package-path apps/desktop/native/passwords
           swift test --package-path packages/macos-signing
@@ -509,11 +510,11 @@ jobs:
           # shellcheck disable=SC2086 # darwin_only is a space-separated file list.
           pnpm exec vitest run $darwin_only --reporter=default --reporter=./scripts/ci-inventory-reporter.ts
           unset NODE_OPTIONS
-          node .github/scripts/ci-native-access.mjs "$CI_ACCESS_TRACE" "${{ matrix.task }}"
+          node .github/scripts/ci-native-access.mjs "$CI_ACCESS_TRACE" iphone
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: native-mac-${{ matrix.task }}-${{ github.sha }}
+          name: native-mac-${{ join(matrix.tasks, '-') }}-${{ github.sha }}
           path: ${{ runner.temp }}/evidence
           if-no-files-found: ${{ matrix.darwin && 'error' || 'ignore' }}
   native-windows:
