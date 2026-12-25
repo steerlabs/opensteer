@@ -895,10 +895,11 @@ public enum ActionRunner {
   /// Refused with nothing typed: the named field could not receive the text.
   static let unreceived = HelperError(
     .unsupported, "That field did not take the text, so nothing was typed; click it first.")
-  /// After part of the text went in as keys: the field stopped holding the
-  /// focus, or changed, so the rest was not sent.
-  static let focusLost = HelperError(
-    .staleObservation, "That field stopped holding the keyboard focus, so the rest was not typed.")
+  /// Refused with nothing typed or clicked: no field is known at the point.
+  static let unknownPoint = HelperError(
+    .unsupported,
+    "No field is known at that point, so nothing was typed. Name the field by index, or click the "
+      + "point, look, then type without a target.")
   /// Refused with nothing typed: the focused field did not say what it is.
   static let unreadableFocus = HelperError(
     .staleObservation,
@@ -980,17 +981,16 @@ public enum ActionRunner {
       // Focusing a field in a background app can leave the app's focus on
       // another field, which is where keys would go: that refuses here, and
       // `typeByKeyboard` checks again before every key.
-      let applicationElement = AXUIElementCreateApplication(binding.processIdentifier)
-      guard let focused = calls.focusedElement(applicationElement), CFEqual(focused, element) else {
+      let application = AXUIElementCreateApplication(binding.processIdentifier)
+      guard let focused = calls.focusedElement(application), CFEqual(focused, element) else {
         throw unreceived
       }
-      try await typeByKeyboard(
-        text,
+      _ = try await typeByKeyboard(
+        text, into: element, named: true, exact: true, saved: savedField != nil,
         destination: EventTarget(
           processIdentifier: binding.processIdentifier,
           windowID: keyboardWindow(binding, focused: calls.window(element))),
-        binding: binding, context, restarted: restarted, saved: savedField != nil,
-        exact: element)
+        binding: binding, context, restarted: restarted)
     }
     if let savedField { return SavedLoginInput.receipt(savedField) }
     return ActionDescription.type(text: text, field: observed, focused: [live], redact: true)
@@ -1049,9 +1049,9 @@ public enum ActionRunner {
           restarted: restarted, savedField: nil)
       }
     }
+    if let named, named.element == nil { throw unknownPoint }
     var focusedTarget: AXUIElement?
     var clickedWindow: CGWindowID?
-    var clickedPoint: CGPoint?
     var field: ElementAttributes?
     if let target, let resolved = named {
       if case .index = target { field = resolved.named }
@@ -1085,75 +1085,61 @@ public enum ActionRunner {
             restarted: restarted, proceed: proceed)
         }
         clickedWindow = destination.windowID
-        clickedPoint = resolved.screenPoint
       }
       try context.checkStep(binding, restarted: restarted)
     }
 
-    // The element the text goes into: the one this action focused, else
-    // whatever the app reports as focused after the earlier actions, or, with
-    // no target, the focus read above.
-    let reportedFocused =
-      target == nil ? untargetedFocus : calls.focusedElement(applicationElement)
-    let appFocused = reportedFocused.flatMap { element -> AXUIElement? in
-      if binding.group == nil { return element }
-      guard let id = calls.window(element),
-        binding.group?.members.contains(where: { $0.window.windowID == id })
-          ?? (id == binding.keyWindow.windowID)
-      else { return nil }
-      return element
+    func inWindow(_ element: AXUIElement) -> Bool {
+      if binding.group == nil { return true }
+      guard let id = calls.window(element) else { return false }
+      return binding.group?.members.contains(where: { $0.window.windowID == id })
+        ?? (id == binding.keyWindow.windowID)
     }
     // Chromium accepts an AXSelectedText write from a background app and then
     // drops it, so its text goes in as keystrokes to the primed key window.
     let chromium = ChromiumDetection.isChromiumLike(
       bundlePath: app.path, bundleId: app.identity.bundleId)
-    let receiver =
-      chromium
-      ? nil
-      : [focusedTarget, appFocused].compactMap { $0 }.first {
-        calls.isSettable($0, kAXSelectedTextAttribute)
-      }
-    let route = typeRoute(text: text, selectedTextSettable: receiver != nil)
-    // A named field is the only one the text may go into. Written straight into that element it
-    // cannot land elsewhere; any other way it goes where the app's focus is, and an app can take a
-    // focus or a click without moving it. Then the text would go into the field that had the focus
-    // before: another person's message box, not the search field that was named.
-    let intoNamed =
-      route == .accessibility
-      && focusedTarget.map { named in receiver.map { CFEqual($0, named) } == true } == true
-    if target != nil, !intoNamed {
-      let landed = appFocused.map { focused in
-        if let focusedTarget {
-          if CFEqual(focused, focusedTarget) { return true }
-          // The editor inside a named combo box or search field.
-          guard let inner = calls.attributes(focused).frame else { return false }
-          return calls.attributes(focusedTarget).frame?
-            .contains(CGPoint(x: inner.midX, y: inner.midY)) == true
+    let writable = { (element: AXUIElement) in
+      !chromium
+        && typeRoute(
+          text: text, selectedTextSettable: calls.isSettable(element, kAXSelectedTextAttribute))
+          == .accessibility
+    }
+    // The one element the text is for. Written straight into the named field it cannot land
+    // elsewhere. Any other way it goes where the app's focus is, and an app can take a focus or a
+    // click without moving it: the text would go into the field that had the focus before, another
+    // person's message box and not the search field that was named.
+    var receiver = untargetedFocus.flatMap { inWindow($0) ? $0 : nil }
+    var appFocused = receiver
+    if let element = named?.element {
+      if let focusedTarget, writable(focusedTarget) {
+        receiver = focusedTarget
+        appFocused = calls.focusedElement(applicationElement).flatMap { inWindow($0) ? $0 : nil }
+      } else {
+        let landing = TextReceiver(
+          calls: calls, application: applicationElement, element: element, named: true,
+          inWindow: inWindow)
+        let isThere = { (focused: AXUIElement?) in
+          focused.map { inWindow($0) && TextReceiver.isField($0, element, calls: calls) } == true
         }
-        guard let clickedWindow, let clickedPoint else { return false }
-        return calls.window(focused) == clickedWindow
-          && calls.attributes(focused).frame?.contains(clickedPoint) == true
-      }
-      guard landed == true else {
-        guard case .point = target else { throw unreceived }
-        throw HelperError(
-          .unsupported,
-          "That point did not take keyboard focus; target the field by index."
-        )
+        let focused = await landing.focus(within: TextReceiver.arrival, until: isThere)
+        guard isThere(focused), let focused else {
+          throw landing.lost(to: focused, .init(total: text.count, saved: false))
+        }
+        let live = calls.attributes(focused)
+        if ActionDescription.readable([live]).isEmpty { throw unreadableFocus }
+        if ActionDescription.isSecure(live) { throw unreceived }
+        receiver = focused
+        appFocused = focused
       }
     }
-    let focused = focusedTarget ?? appFocused
-    // A point names no field; the element that has the focus does. Both the
-    // element this action focused and the one the app now reports as focused
-    // are read, because focusing can land somewhere else — a secure field
-    // among them keeps the text out of the sentence.
-    var focusedAttributes = [focusedTarget, appFocused].compactMap { $0 }.map(calls.attributes)
-    var unverifiedReceiver = false
-    let keyboardWindow =
-      keyboardWindow(binding, focused: focused.flatMap(calls.window) ?? clickedWindow)
-    if route == .keyboard { try requireEventDelivery(binding) }
 
-    if route == .accessibility, let receiver {
+    if let receiver, writable(receiver) {
+      // Both the element this action focused and the one the app now reports
+      // as focused are read, because focusing can land somewhere else — a
+      // secure field among them keeps the text out of the sentence.
+      var focusedAttributes = [focusedTarget, appFocused].compactMap { $0 }.map(calls.attributes)
+      var unverifiedReceiver = false
       try await context.checkStep(binding, restarted: restarted, showing: .pulse)
       try requirePersonWindow(binding)
       if let actual = receiptReceiver(
@@ -1175,110 +1161,91 @@ public enum ActionRunner {
       {
         throw error
       }
-    } else {
-      try await typeByKeyboard(
-        text,
-        destination: EventTarget(
-          processIdentifier: binding.processIdentifier, windowID: keyboardWindow),
-        binding: binding, context, restarted: restarted, saved: savedField != nil)
+      return ActionDescription.type(
+        text: text, field: field, focused: focusedAttributes, redact: unverifiedReceiver)
     }
-    if let savedField { return SavedLoginInput.receipt(savedField) }
-    if route == .keyboard {
-      // AX focus samples cannot establish a stable receiver between posted
-      // keys. Tab/Return and app callbacks can move into a secure field.
-      return ActionDescription.type(text: text, field: nil, redact: true)
-    }
-    return ActionDescription.type(
-      text: text, field: field, focused: focusedAttributes, redact: unverifiedReceiver)
+    try requireEventDelivery(binding)
+    let held = try await typeByKeyboard(
+      text, into: receiver, named: target != nil,
+      destination: EventTarget(
+        processIdentifier: binding.processIdentifier,
+        windowID: keyboardWindow(binding, focused: receiver.flatMap(calls.window) ?? clickedWindow)),
+      binding: binding, context, restarted: restarted, inWindow: inWindow)
+    return ActionDescription.typedByKeys(
+      count: text.count, into: held.element.map(calls.attributes), movedOn: held.movedOn)
   }
 
-  /// Key by key, as the person's layout types it. Before the first key,
-  /// everything that refuses with nothing sent; once keys go out they all go
-  /// out, wherever the keyboard is, and the person may use the app meanwhile.
-  /// `Stop`, the clocks and the process are still checked every few keys: a
-  /// long `type` is the thing a person is most likely to want stopped half way.
+  /// Key by key, as the person's layout types it, or, for an `exact` element,
+  /// as unicode payloads (`TextChunker`). Before the first key, everything that
+  /// refuses with nothing sent; from then on each key goes out only while the
+  /// app's focus is still on the element the text is for (`TextReceiver`).
+  /// `Stop`, the clocks and the process are checked every few keys too: a long
+  /// `type` is the thing a person is most likely to want stopped half way.
   static func typeByKeyboard(
     _ text: String,
+    into element: AXUIElement?,
+    named: Bool,
+    exact: Bool = false,
+    saved: Bool = false,
     destination: EventTarget,
     binding: Binding,
     _ context: Context,
     restarted: String,
-    saved: Bool = false,
-    exact: AXUIElement? = nil
-  ) async throws {
-    let unicode = saved || exact != nil
-    let presses = unicode ? [] : await VirtualKeys.presses(for: text)
-    let pacing = typingPacing(for: context.app.identity.bundleId)
-    let calls = context.accessibility
-    // Text for one exact element goes only while the app still reports that
-    // element as focused, the element still validates and the person's window
-    // is unchanged, checked before every chunk. After the first chunk a
-    // mismatch is a partial failure, not "nothing was typed".
-    let onExact = { (sent: Bool) in
-      guard let exact else { return }
-      let app = AXUIElementCreateApplication(binding.processIdentifier)
-      guard let focused = calls.focusedElement(app), CFEqual(focused, exact) else {
-        throw sent ? focusLost : unreceived
-      }
-      try requirePersonWindow(binding)
-      try context.validateElement(exact, binding, restarted: restarted)
+    inWindow: @escaping (AXUIElement) -> Bool = { _ in true }
+  ) async throws -> TextReceiver {
+    enum Part {
+      case press(VirtualKeys.Press)
+      case chunk(String)
     }
+    let parts: [Part] =
+      exact
+      ? TextChunker.chunks(text).map(Part.chunk)
+      : await VirtualKeys.presses(for: text).map(Part.press)
+    let pacing = typingPacing(for: context.app.identity.bundleId)
+    let application = AXUIElementCreateApplication(binding.processIdentifier)
+    AXUIElementSetMessagingTimeout(application, axMessagingTimeout)
+    var receiver = TextReceiver(
+      calls: context.accessibility, application: application, element: element, named: named,
+      inWindow: inWindow)
     // Long text would hold the person's screen: updates are held only while
     // the app is prepared, and the keys go out with the screen live.
     return try await guarded(
       destination, prepare: true, keys: true, binding: binding, context, restarted: restarted
     ) { destination, proceed in
-      let app = AXUIElementCreateApplication(binding.processIdentifier)
-      let actual = context.accessibility.focusedElement(app)
-      if let actual, let owner = context.accessibility.window(actual), let group = binding.group,
-        !group.members.contains(where: { $0.window.windowID == owner })
-      {
-        throw HelperError(
-          .staleObservation, "The prepared keyboard receiver is outside this window's members.")
-      }
       try await context.checkStep(binding, restarted: restarted, showing: .pulse)
       try proceed()
       let gate = context.keyboardGate(binding, restarted: restarted)
-      // Saved login text, and text for one exact element, goes only as
-      // unicode payloads (`TextChunker`).
-      if unicode {
-        for (index, chunk) in TextChunker.chunks(text).enumerated() {
-          if index > 0 {
-            try await context.deliveryStep(binding, restarted: restarted, showing: .pulse)
-          } else {
-            // Last before the first key: the person may have made another
-            // window key while the step check waited.
-            try requirePersonWindow(binding)
-          }
-          try onExact(index > 0)
-          context.monitor.noteHelperInput(processIdentifier: binding.processIdentifier)
-          try await context.input.unicode(
-            chunk, destination, pacing,
-            {
-              try proceed()
-              try gate()
-            })
-        }
-        return
-      }
-      for start in stride(from: 0, to: presses.count, by: keysBetweenChecks) {
-        if start > 0 {
+      var progress = TextReceiver.Progress(total: text.count, saved: saved)
+      for (index, part) in parts.enumerated() {
+        if index > 0, exact || index % keysBetweenChecks == 0 {
           try await context.deliveryStep(binding, restarted: restarted, showing: .pulse)
         }
+        // The person may have made another window key while the step check waited.
+        if index == 0 || exact { try requirePersonWindow(binding) }
+        if exact, let element {
+          try context.validateElement(element, binding, restarted: restarted)
+        }
+        // Last before the key: nothing between this and the post waits on the app.
+        try await receiver.hold(progress)
         context.monitor.noteHelperInput(processIdentifier: binding.processIdentifier)
-        // Last before the first key: the person may have made another window
-        // key while the step check waited.
-        if start == 0 { try requirePersonWindow(binding) }
-        for press in presses[start..<min(start + keysBetweenChecks, presses.count)] {
+        let send: @Sendable () throws -> Void = {
+          try proceed()
+          try gate()
+        }
+        switch part {
+        case .chunk(let chunk):
+          try await context.input.unicode(chunk, destination, pacing, send)
+          progress.sent += chunk.count
+        case .press(let press):
           try await context.input.press(
-            press.virtualKey, press.flags, press.characters,
-            destination, pacing,
-            {
-              try proceed()
-              try gate()
-            })
+            press.virtualKey, press.flags, press.characters, destination, pacing, send)
+          progress.sent += 1
+          if index + 1 < parts.count, press.characters == "\t" || press.characters == "\r" {
+            try await receiver.follow(progress)
+          }
         }
       }
+      return receiver
     }
   }
 
@@ -1433,8 +1400,8 @@ public enum ActionRunner {
     }
     try requireEventDelivery(binding)
     let focused = calls.focusedElement(applicationElement)
-    let field = focused.map(calls.attributes)
     let window = keyboardWindow(binding, focused: focused.flatMap(calls.window))
+    var held: ElementAttributes?
     try await context.checkStep(binding, restarted: restarted, showing: .pulse)
     try await guarded(
       EventTarget(processIdentifier: binding.processIdentifier, windowID: window),
@@ -1444,6 +1411,10 @@ public enum ActionRunner {
       try context.checkStep(binding, restarted: restarted)
       try requirePersonWindow(binding)
       context.monitor.noteHelperInput(processIdentifier: binding.processIdentifier)
+      // What has the focus as the key goes out, not before the app was prepared for it.
+      held = receiptReceiver(
+        calls.focusedElement(applicationElement), preparedWindow: destination.windowID, calls: calls
+      )
       let gate = context.keyboardGate(binding, restarted: restarted)
       try await context.input.press(
         code, combo.flags, VirtualKeys.characters(for: combo),
@@ -1453,7 +1424,7 @@ public enum ActionRunner {
           try gate()
         })
     }
-    return ActionDescription.keystroke(combo, in: field)
+    return ActionDescription.keystroke(combo, sentTo: held)
   }
 
   static func setValue(

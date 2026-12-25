@@ -19,6 +19,10 @@ struct AccessibilityCalls {
   var attributes: (AXUIElement) -> ElementAttributes
   var press: (AXUIElement) -> AXError
   var setAttribute: (AXUIElement, String, CFTypeRef) -> AXError
+  /// The element one is inside, by the app's own tree.
+  var parent: (AXUIElement) -> AXUIElement? = {
+    AXValueReader.copyElement($0, kAXParentAttribute)
+  }
   /// Whether an element offers `AXPress`, which decides a click's route.
   var offersPress: (AXUIElement) -> Bool = ActionRunner.supportsPress
 

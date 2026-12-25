@@ -70,14 +70,29 @@ public enum ActionDescription {
     return finish("Chose \(titles.joined(separator: " › "))")
   }
 
-  /// `field` had the focus as the key went out. Where that is a field a person writes in, it is
-  /// named: a key that types or sends says whose message it went into.
-  public static func keystroke(_ combo: KeyCombo, in field: ElementAttributes? = nil) -> String {
-    let writes = combo.modifiers.isDisjoint(with: [.cmd, .ctrl]) ? field : nil
-    let into = writes.flatMap { writingRoles.contains($0.role) ? object($0) : nil }
-    return finish("Pressed \(keys(combo))\(into.map { " in \($0)" } ?? "")")
+  public static func keystroke(_ combo: KeyCombo) -> String {
+    finish("Pressed \(keys(combo))")
   }
 
+  /// A key as it went out: `focused` is what had the keyboard focus at that moment, so an agent
+  /// sees whose message its Return went into. Nil when the app did not say.
+  static func keystroke(_ combo: KeyCombo, sentTo focused: ElementAttributes?) -> String {
+    finish("Pressed \(keys(combo))\(place(focused))")
+  }
+
+  /// Text sent as keys is counted, never repeated. `movedOn` when a Tab or Return in it led to
+  /// other elements, the last of which is `focused`.
+  static func typedByKeys(count: Int, into focused: ElementAttributes?, movedOn: Bool) -> String {
+    let typed = "Typed \(characters(count))"
+    guard movedOn else { return finish(typed + place(focused, "into")) }
+    return finish(typed + (focused.flatMap(object).map { ", ending in \($0)" } ?? ""))
+  }
+
+  private static func place(_ focused: ElementAttributes?, _ word: String = "in") -> String {
+    focused.flatMap(object).map { " \(word) \($0)" } ?? "; what had the keyboard focus is not known"
+  }
+
+  /// Fields a person writes in.
   static let writingRoles: Set<String> = [
     "AXTextField", "AXTextArea", "AXSecureTextField", "AXSearchField", "AXComboBox",
   ]
