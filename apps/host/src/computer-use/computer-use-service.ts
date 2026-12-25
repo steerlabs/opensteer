@@ -1223,8 +1223,11 @@ export class ComputerUseService {
         if (savedDeadline !== undefined) timeoutMs = Math.max(1, savedDeadline - this.#now());
         session.lastUsedAt = this.#now();
         if (!session.agentHold) session.dispatched = true;
-        // An app this call is the first to name is told of once the computer has answered for it.
-        if (target.kind === "app" && !addedApp)
+        // An app is told of only once the computer has answered for it, however often it was named.
+        const holder = this.#appOwners
+          .get(session.deviceId)
+          ?.get(computerUseHolderKey(holdingOf(target)));
+        if (target.kind === "app" && holder === session)
           this.#noteActing(session, computerAppIdentityKey(target.app));
 
         const phoneHold = target.kind === "display" && !session.confirmed;

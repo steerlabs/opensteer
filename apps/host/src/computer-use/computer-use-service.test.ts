@@ -939,9 +939,9 @@ describe("ComputerUseService", () => {
   });
 
   // Failure mode: the card shows an app the computer never took, or never shows one it took although
-  // its first call failed. Only "busy" says for certain that it did not.
+  // its first calls failed. Only "busy" says for certain that it did not.
   it.each(["failed", "app-not-allowed", "app-not-found"] as const)(
-    "tells of an app once a call to it worked, not when its first failed: %s",
+    "tells of an app once a call to it worked, not while they fail: %s",
     async (code) => {
       const told: (readonly unknown[] | undefined)[] = [];
       const failing = harness({
@@ -960,10 +960,9 @@ describe("ComputerUseService", () => {
       };
       told.length = 0;
       failing.onSessionsChanged.mockClear();
-      failing.outcomes.push(
-        { code, kind: "error", message: "The window list failed.", retryable: true },
-        { kind: "ok", value: { windows: [] } },
-      );
+      const failure = { code, kind: "error" as const, message: "No list.", retryable: true };
+      failing.outcomes.push(failure, failure, { kind: "ok", value: { windows: [] } });
+      await expect(listWindows()).rejects.toMatchObject({ code });
       await expect(listWindows()).rejects.toMatchObject({ code });
       expect(told).toEqual([]);
       expect(failing.onSessionsChanged).not.toHaveBeenCalled();
