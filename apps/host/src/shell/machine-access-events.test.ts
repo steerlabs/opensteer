@@ -100,27 +100,19 @@ it("moves the machines list with who acts where, and wakes every client only whi
   const told: HostToClientMessage[] = [];
   const woken = vi.fn();
   const revisions = new ResourceRevisions(woken);
-  const owner = createId("user");
-  const notify = (actingAppKeys: string[], actingDisplay?: boolean) => {
+  const notify = (quiet: boolean) => {
     const before = revisions.get("machine");
     woken.mockClear();
     notifyComputerPresence(
       { sendToUsers: (_users, message) => void told.push(message) },
       revisions,
-      owner,
-      [
-        {
-          actingAppKeys,
-          ...(actingDisplay === undefined ? {} : { actingDisplay }),
-          sessionId: mintComputerUseSessionId(),
-        },
-      ],
+      createId("user"),
+      [{ actingAppKeys: [], sessionId: mintComputerUseSessionId() }],
+      quiet,
     );
     return { moved: revisions.get("machine") !== before, woke: woken.mock.calls.length > 0 };
   };
-  expect(notify(["com.apple.ical", "com.apple.notes"])).toEqual({ moved: true, woke: true });
-  expect(notify(["com.apple.ical"])).toEqual({ moved: true, woke: true });
-  expect(notify([], true)).toEqual({ moved: true, woke: true });
-  expect(notify([])).toEqual({ moved: true, woke: false });
-  expect(told).toHaveLength(4);
+  expect(notify(false)).toEqual({ moved: true, woke: true });
+  expect(notify(true)).toEqual({ moved: true, woke: false });
+  expect(told).toHaveLength(2);
 });

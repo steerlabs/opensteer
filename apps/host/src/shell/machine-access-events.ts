@@ -14,10 +14,10 @@ import type { ResourceRevisions } from "../runtime/personal-resource-revisions.j
  * to the Mac's owner, whose machines list is where those sessions are shown,
  * and shows them at once.
  *
- * The list moves as well. While the agent goes on in an app nothing more is said
- * of it, so an answer read before this change would keep showing the app it left:
- * every client reads the list again. Once all is quiet only a client that was
- * away does, when it attaches.
+ * The list moves as well. While agents go on where they are nothing more is said
+ * of them, so an answer read before this change would keep showing the app one
+ * left: every client reads the list again. Once all is quiet only a client that
+ * was away does, when it attaches.
  */
 export function notifyComputerPresence(
   realtime: Pick<RealtimeHub, "sendToUsers">,
@@ -28,6 +28,7 @@ export function notifyComputerPresence(
     readonly actingDisplay?: boolean;
     readonly sessionId: ComputerUseSessionId;
   }[],
+  quiet: boolean,
 ): void {
   if (sessions.length === 0) return;
   realtime.sendToUsers([ownerUserId], {
@@ -38,11 +39,8 @@ export function notifyComputerPresence(
     })),
     type: "host.computer-presence",
   });
-  if (
-    sessions.some(({ actingAppKeys, actingDisplay }) => actingDisplay || actingAppKeys.length > 0)
-  )
-    revisions.bump("machine");
-  else revisions.advance("machine");
+  if (quiet) revisions.advance("machine");
+  else revisions.bump("machine");
 }
 
 export interface MachineAccessNotifier {

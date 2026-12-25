@@ -812,27 +812,40 @@ describe("ComputerUseService", () => {
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(2);
   });
 
-  // Failure mode: one app runs out while the agent goes on in another, nobody is told, and Watch
-  // stays on the one it left.
-  it("tells which apps an agent is still acting in as each one goes quiet", async () => {
+  // Failure mode: one app runs out while an agent goes on in another, only the notice says so, and
+  // a list read before it keeps Watch on the app that was left.
+  it("tells which apps are still acted in as each goes quiet, and when all are", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const told: number[] = [];
-      const two = harness({
-        onPresenceChanged: (_owner, [session]) => told.push(session!.actingAppKeys.length),
+      const told: [number, boolean][] = [];
+      const several = harness({
+        onPresenceChanged: (_owner, [session], quiet) =>
+          told.push([session!.actingAppKeys.length, quiet]),
       });
       const pass = async (milliseconds: number) => {
-        two.now += milliseconds;
+        several.now += milliseconds;
         await vi.advanceTimersByTimeAsync(milliseconds);
       };
-      await observe(two.service, callable, context);
-      await pass(computerUseActingWindowMs - 1_000);
-      await observe(two.service, { ...callable, app: calendar }, context);
-      expect(told).toEqual([1, 2]);
-      await pass(1_000);
-      expect(told).toEqual([1, 2, 1]);
-      await pass(computerUseActingWindowMs);
-      expect(told).toEqual([1, 2, 1, 0]);
+      const second = 1_000;
+      const other = { ...context, runId: createId("run"), threadId: createId("thread") };
+      const reminders = { bundleId: "com.apple.reminders", displayName: "Reminders", teamId: null };
+      await observe(several.service, callable, context);
+      await pass(second);
+      await observe(several.service, { ...callable, app: calendar }, context);
+      await pass(second);
+      await observe(several.service, { ...callable, app: reminders }, other);
+      expect(told.splice(0)).toEqual([
+        [1, false],
+        [2, false],
+        [1, false],
+      ]);
+      await pass(computerUseActingWindowMs - 2 * second);
+      expect(told.splice(0)).toEqual([[1, false]]);
+      // The first agent is quiet now, the other one is not.
+      await pass(second);
+      expect(told.splice(0)).toEqual([[0, false]]);
+      await pass(second);
+      expect(told.splice(0)).toEqual([[0, true]]);
     } finally {
       vi.useRealTimers();
     }
@@ -925,30 +938,37 @@ describe("ComputerUseService", () => {
     expect(onSessionsChanged).toHaveBeenCalledTimes(1);
   });
 
-  // Failure mode: an app stays in the session when its first call fails, and the call that works
-  // no longer finds it new, so nobody is told of an app the agent goes on using. Only "busy" says
-  // that the computer did not take the app; it may say these after it did.
+  // Failure mode: the card shows an app the computer never took, or never shows one it took although
+  // its first call failed. Only "busy" says for certain that it did not.
   it.each(["failed", "app-not-allowed", "app-not-found"] as const)(
-    "tells of an app whose first call failed: %s",
+    "tells of an app once a call to it worked, not when its first failed: %s",
     async (code) => {
       const told: (readonly unknown[] | undefined)[] = [];
       const failing = harness({
         onPresenceChanged: () => told.push(failing.service.sessionsForRunner(runnerId)[0]?.apps),
       });
       await observe(failing.service, callable, context);
-      const target = { ...callable, app: calendar };
-      const lease = await failing.service.prepare(target, context);
-      failing.outcomes.push({
-        code,
-        kind: "error",
-        message: "The window list failed.",
-        retryable: true,
-      });
-      const sent = await failing.service.sendWindowOperation(lease, target, "windows", {});
-      await expect(sent.settle()).rejects.toMatchObject({ code });
-      failing.service.release(lease);
-      expect(failing.service.sessionsForRunner(runnerId)[0]?.apps).toEqual([notes, calendar]);
-      expect(told.at(-1)).toEqual([notes, calendar]);
+      const listWindows = async () => {
+        const target = { ...callable, app: calendar };
+        const lease = await failing.service.prepare(target, context);
+        try {
+          const sent = await failing.service.sendWindowOperation(lease, target, "windows", {});
+          return await sent.settle();
+        } finally {
+          failing.service.release(lease);
+        }
+      };
+      told.length = 0;
+      failing.onSessionsChanged.mockClear();
+      failing.outcomes.push(
+        { code, kind: "error", message: "The window list failed.", retryable: true },
+        { kind: "ok", value: { windows: [] } },
+      );
+      await expect(listWindows()).rejects.toMatchObject({ code });
+      expect(told).toEqual([]);
+      expect(failing.onSessionsChanged).not.toHaveBeenCalled();
+      expect((await listWindows()).error).toBeNull();
+      expect(told).toEqual([[notes, calendar]]);
     },
   );
 

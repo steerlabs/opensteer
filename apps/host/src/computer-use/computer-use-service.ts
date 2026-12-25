@@ -511,7 +511,7 @@ export interface ComputerUseServiceOptions {
   /**
    * Which apps an agent is acting in now changed for some of a Mac owner's
    * sessions. It is that person's to know, and to see at once. Acting on in the
-   * same apps changes nothing.
+   * same apps changes nothing. `quiet` when no agent acts for them anywhere now.
    */
   readonly onPresenceChanged?: (
     ownerUserId: UserId,
@@ -520,6 +520,7 @@ export interface ComputerUseServiceOptions {
       readonly actingDisplay?: boolean;
       readonly sessionId: ComputerUseSessionId;
     }[],
+    quiet: boolean,
   ) => void;
   readonly actingWindowMs?: number;
   /** Who a Run's work acts for: its task, while the Run is still attached and live. */
@@ -1222,7 +1223,9 @@ export class ComputerUseService {
         if (savedDeadline !== undefined) timeoutMs = Math.max(1, savedDeadline - this.#now());
         session.lastUsedAt = this.#now();
         if (!session.agentHold) session.dispatched = true;
-        if (target.kind === "app") this.#noteActing(session, computerAppIdentityKey(target.app));
+        // An app this call is the first to name is told of once the computer has answered for it.
+        if (target.kind === "app" && !addedApp)
+          this.#noteActing(session, computerAppIdentityKey(target.app));
 
         const phoneHold = target.kind === "display" && !session.confirmed;
         mayHaveEffect = computerUseRequestMayHaveEffect(operation, params, phoneHold);
@@ -2891,13 +2894,20 @@ export class ComputerUseService {
     const announced = JSON.stringify([actingAppKeys, actingDisplay]);
     if (announced === session.announcedActing) return;
     session.announcedActing = announced;
-    this.#onPresenceChanged(session.ownerUserId, [
-      {
-        actingAppKeys,
-        ...(session.display === null ? {} : { actingDisplay }),
-        sessionId: session.sessionId,
-      },
-    ]);
+    const quiet = [...this.#sessions.values()].every(
+      ({ actedAt, ownerUserId }) => ownerUserId !== session.ownerUserId || actedAt.size === 0,
+    );
+    this.#onPresenceChanged(
+      session.ownerUserId,
+      [
+        {
+          actingAppKeys,
+          ...(session.display === null ? {} : { actingDisplay }),
+          sessionId: session.sessionId,
+        },
+      ],
+      quiet,
+    );
   }
 
   /**
