@@ -133,6 +133,13 @@ test("Check refuses a reused run that is no longer green or did not test this tr
       /green/,
     ],
     [(state) => (state.runs[7].artifacts = [`plan-${"6".repeat(40)}`]), /did not test/],
+    [
+      (state) => {
+        delete state.commits[merge].tree;
+        delete state.commits[sha].tree;
+      },
+      /another tree/,
+    ],
     [(state) => (state.commits[merge].tree.sha = "9".repeat(40)), /another tree/],
     [(state) => (state.commits[merge].parents[0].sha = "9".repeat(40)), /another first parent/],
     [(state) => (state.fail = "actions/runs/7"), /HTTP 502/],
@@ -188,7 +195,14 @@ function needsFor(plan) {
 test("reuse skips only the lanes a pull request selects exactly as main, and records them", () => {
   const plan = mainPlan();
   const reused = applyReuse(plan, { run: 7, pullRequest: 683, merge });
-  assert.deepEqual(reusableLanes, ["build-types", "tests", "integration", "browser-journeys"]);
+  assert.deepEqual(reusableLanes, [
+    "build-types",
+    "build",
+    "tests",
+    "integration",
+    "native-windows",
+    "browser-journeys",
+  ]);
   assert.deepEqual(reused.reused, {
     run: 7,
     pullRequest: 683,
@@ -202,7 +216,7 @@ test("reuse skips only the lanes a pull request selects exactly as main, and rec
   assert.deepEqual(reused.files, { tests: [], integration: [] });
   assert.deepEqual(reused.shards, { tests: 0, integration: 0, "browser-journeys": 0 });
   assert.deepEqual(reused.nativeMac, plan.nativeMac);
-  assert.deepEqual(reused.build, plan.build);
+  assert.deepEqual(reused.build, []);
   // A plan selecting none of them is left alone.
   const lint = {
     ...plan,
@@ -245,14 +259,20 @@ test("main runs what the pull request left out", () => {
   assert.deepEqual(rest.files, { tests: ["a.test.ts", "c.test.ts", "d.test.ts"], integration: [] });
   assert.deepEqual(rest.browser, { chromium: false, extension: true, web: true });
   assert.deepEqual(rest.shards, { tests: 3, integration: 0, "browser-journeys": 4 });
-  assert.deepEqual(rest.reused.lanes, ["build-types", "integration"]);
+  assert.deepEqual(rest.reused.lanes, ["build-types", "build", "integration", "native-windows"]);
   assert.equal(rest.lanes.tests, true);
   assert.equal(rest.lanes["browser-journeys"], true);
   assert.doesNotThrow(() => validateResults(rest, needsFor(rest), "push"));
-  // Types a pull request did not check stay main's to check.
-  const types = applyReuse(plan, { run: 7, pullRequest: 683, merge }, { ...ran, typecheck: [] });
-  assert.equal(types.lanes["build-types"], true);
+  // Types, builds and Windows work a pull request did not do stay main's to do.
+  const types = applyReuse(
+    plan,
+    { run: 7, pullRequest: 683, merge },
+    { ...ran, typecheck: [], build: [], lanes: { ...ran.lanes, "native-windows": false } },
+  );
+  for (const lane of ["build-types", "build", "native-windows"])
+    assert.equal(types.lanes[lane], true, lane);
   assert.deepEqual(types.typecheck, plan.typecheck);
+  assert.deepEqual(types.build, plan.build);
   assert.deepEqual(types.reused.lanes, ["integration"]);
   // Not knowing what the pull request ran, main runs it all.
   const unknown = { ...plan, detectionError: true };

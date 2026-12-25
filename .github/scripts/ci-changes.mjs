@@ -116,14 +116,17 @@ export function readGraph(root, ref) {
 const docs = (p) =>
   !/fixture|test-support|(?:^|\/)SKILL\.md$/i.test(p) &&
   (p.startsWith("docs/") ||
+    /^apps\/[^/]+\/README\.md$/.test(p) ||
     /^[^/]+\.md$/.test(p) ||
     /^(LICENSE|NOTICE|THIRD_PARTY_NOTICES)(\.[^/]*)?$/.test(p));
 // Contributor guidance: agent instructions and skills for working on this repo.
 // Nothing builds, ships or tests them, so they select no lane beyond lint.
 const guidance = (p) => /^\.(agents|claude)\//.test(p);
+// How every lane sets up and runs: only running the lanes proves an edit.
+const laneDefinition = (p) => p === ".github/workflows/ci.yml" || p.startsWith(".github/actions/");
 // Lint runs actionlint and the CI scripts' own tests; the scheduled full run backs them up.
-const ciDefinition = (p) => p.startsWith(".github/") || /^scripts\/ci-[^/]+$/.test(p);
-// Every workspace compiles or installs with these: typecheck everything, run every unit test.
+const ciDefinition = (p) => p.startsWith(".github/") && !laneDefinition(p);
+// Every workspace compiles or installs with these: typecheck everything, run every test.
 const rootConfig = (p) =>
   /^(package\.json|tsconfig[^/]*\.json|\.npmrc|pnpm-workspace\.yaml|\.pnpmfile\.cjs)$/.test(p) ||
   p.startsWith("patches/");
@@ -143,9 +146,11 @@ const harness = {
   integration: ["vitest.integration.config.ts", "scripts/test-integration.ts", "deploy/compose"],
   "browser-journeys": ["vitest.browser.config.ts"],
 };
-// These integration tests use another workspace's built files without importing its code.
-const integrationArtifactPackages = {
-  "tests/personal-actions.integration.test.ts": "@opensteer/web",
+// These build or start another workspace without importing its code: a change to it runs the
+// integration tests that import them.
+const builtWorkspaces = {
+  "apps/host/src/runtime/web-distribution.test-support.ts": "@opensteer/web",
+  "apps/host/src/agents/agent-screens.integration.test.ts": "@opensteer/browser-runtime",
   "apps/host/src/browser/browser-source-journey.integration.test.ts":
     "@opensteer/browser-extension",
 };
@@ -268,22 +273,10 @@ const nativeWindows = JSON.parse(
  * What can change the native-windows result: the CI definition, its Go modules,
  * the installed packages, what its build scripts and Windows-real Vitest files
  * import (ci-native-inputs.json), and any Windows-real test file, new ones included.
- * Main pushes select with these; a PR uses only the lane's own files.
+ * A pull request selects with them too: the lane takes five minutes and rarely waits for a
+ * machine, and a Home that did not start on Windows once kept main red for ten runs.
  */
-export function nativeWindowsInputs({ narrow = false } = {}) {
-  const shared = new Set([
-    ...nativeMac.ciInputs,
-    ".github/scripts/ci-test-files.mjs",
-    "scripts/ci-inventory-reporter.ts",
-  ]);
-  if (narrow)
-    return [
-      ...nativeWindows.ciInputs.filter((input) => !shared.has(input)),
-      ...nativeWindows.go,
-      ...(nativeWindows.extra ?? []),
-      ...nativeWindows.scripts,
-      ...nativeWindows.vitest,
-    ];
+export function nativeWindowsInputs() {
   return [
     ...nativeWindows.ciInputs,
     ...nativeWindows.go,
@@ -293,9 +286,9 @@ export function nativeWindowsInputs({ narrow = false } = {}) {
   ];
 }
 /** Scheduled and manual runs, and detector errors, always run it. */
-export function nativeWindowsSelected(files, { full = false, narrow = false } = {}) {
+export function nativeWindowsSelected(files, { full = false } = {}) {
   if (full) return true;
-  const inputs = nativeWindowsInputs({ narrow });
+  const inputs = nativeWindowsInputs();
   return files.some(
     (file) =>
       inputs.some((input) => under(file, input)) ||
@@ -429,7 +422,7 @@ const emptyRepo = { tracked: [], read: () => undefined, readBase: () => undefine
 /**
  * `event` is "pull_request", "push" (main, against the previous head) or "full"
  * (scheduled and manual runs). Pull requests and main pushes run only the unit and
- * integration files the change can reach; a PR runs native and Android work only for
+ * integration files the change can reach; a PR runs Mac and Agent Phone work only for
  * their own sources, a main push for everything they import.
  */
 export function decide(
@@ -481,6 +474,9 @@ export function decide(
   let typecheckTests = false;
   let agentPhone = false;
   let electronContractLockfile = false;
+  const everyTest = () => {
+    typecheckAll = whole.tests = whole.integration = whole["browser-journeys"] = true;
+  };
   if (full) reasons.push("full run");
   const index = () => {
     const scanned = scans.get(repo);
@@ -531,12 +527,14 @@ export function decide(
         }
       }
       if (!lock || dirs.includes(".") || dirs.some((d) => !packages.some((p) => p.dir === d))) {
-        typecheckAll = whole.tests = electronContractLockfile = true;
+        everyTest();
+        electronContractLockfile = true;
         reasons.push("lockfile: root or unreadable importer changed");
       } else if (lock.other) {
         // Settings, catalogs, overrides and patches can reach any importer, with or without
         // importer edits alongside.
-        typecheckAll = whole.tests = electronContractLockfile = true;
+        everyTest();
+        electronContractLockfile = true;
         reasons.push("lockfile: settings, catalogs, overrides or patches changed");
       } else if (dirs.includes("apps/desktop")) {
         electronContractLockfile = true;
@@ -544,7 +542,7 @@ export function decide(
       continue;
     }
     if (rootConfig(file)) {
-      typecheckAll = whole.tests = true;
+      everyTest();
       reasons.push(`root config: ${file}`);
       continue;
     }
@@ -555,7 +553,7 @@ export function decide(
     const owners = ownerOf(file);
     if (!owners.length && !loose(file)) {
       everything = true;
-      reasons.push(`unknown path: ${file}`);
+      reasons.push(`${laneDefinition(file) ? "lane definition" : "unknown path"}: ${file}`);
       continue;
     }
     if (
@@ -581,6 +579,15 @@ export function decide(
         (testExtraInputs[test] ?? []).some((input) => under(file, input))
       )
         direct.add(test);
+    // The integration launcher builds the Linux supervisor. Go leaves out tests and other OSes.
+    if (
+      file === "apps/desktop/scripts/build-process-supervisor.ts" ||
+      (under(file, "apps/desktop/process-supervisor") &&
+        !/(_test|_windows|_darwin)\.go$|\.test\.ts$/.test(file))
+    ) {
+      whole.integration = true;
+      reasons.push(`integration runner: ${file}`);
+    }
     for (const [lane, runner] of Object.entries(runners)) {
       if (runner.roots.some((root) => under(file, root)) || runner.files.has(file)) {
         whole[lane] = true;
@@ -590,7 +597,7 @@ export function decide(
   }
   if (everything) {
     for (const p of packages) affected.add(p.name);
-    whole.tests = whole.integration = whole["browser-journeys"] = typecheckAll = true;
+    everyTest();
   }
   for (let grew = true; grew;) {
     grew = false;
@@ -633,8 +640,12 @@ export function decide(
   let unreached = [];
   let rootBrowser = false;
   if (repo.tracked.length && (affected.size || direct.size || whole.tests || whole.integration)) {
-    const { edges, universe } = index();
+    const { edges, reverse, universe } = index();
     const names = new Set(packages.map((p) => p.name));
+    const startsChanged = new Set();
+    for (const [file, name] of Object.entries(builtWorkspaces))
+      if (affected.has(name))
+        for (const user of [file, ...importers(file, reverse)]) startsChanged.add(user);
     // Root tests import across workspaces without a manifest. A changed file in their import
     // closure already selected them; otherwise they run when a workspace package that closure
     // imports by name is affected. One that reaches no workspace at all is a repository guard.
@@ -661,9 +672,8 @@ export function decide(
     for (const lane of ["tests", "integration"]) {
       for (const file of universe[lane]) {
         const owners = ownerOf(file);
-        const artifactChanged =
-          lane === "integration" && affected.has(integrationArtifactPackages[file]);
-        if (whole[lane] || direct.has(file) || artifactChanged) selection[lane].push(file);
+        const startsIt = lane === "integration" && startsChanged.has(file);
+        if (whole[lane] || direct.has(file) || startsIt) selection[lane].push(file);
         else if (owners.length) {
           if (!owners.some((p) => affected.has(p.name))) continue;
           // Integration tests start whole builds, which no import of theirs names.
@@ -734,13 +744,7 @@ export function decide(
   const macTasks = nativeMacTasks(files, { full, narrow });
   const unit = selection.tests.length > 0;
   const integration = selection.integration.length > 0;
-  const build = full
-    ? "all"
-    : event === "push"
-      ? typecheckAll
-        ? "all"
-        : [...affected].sort()
-      : [];
+  const build = full || typecheckAll ? "all" : [...affected].sort();
   const typecheck = typecheckAll
     ? "all"
     : [...new Set([...affected, ...touched])].sort().filter((name) => combined.has(name));
@@ -753,7 +757,7 @@ export function decide(
       affected.has("@opensteer/mobile") ||
       files.some(
         (file) =>
-          file.startsWith("apps/mobile/") ||
+          (file.startsWith("apps/mobile/") && !docs(file)) ||
           file.startsWith("scripts/mobile-android-") ||
           file.startsWith("tests/mobile-android-") ||
           file === "scripts/mobile-ios-release.ts" ||
@@ -782,7 +786,6 @@ export function decide(
     },
     browser,
     typecheck,
-    // Nothing downstream consumes these builds; main proves them for what it changed.
     build,
     lanes: {
       lint: true,
@@ -791,7 +794,7 @@ export function decide(
       tests: unit,
       integration,
       "native-mac": macTasks.length > 0,
-      "native-windows": nativeWindowsSelected(files, { full, narrow }),
+      "native-windows": nativeWindowsSelected(files, { full }),
       android: Object.values(androidTasks).some(Boolean),
       "browser-journeys": browserShards(browser) > 0,
       "electron-contract": electronContract,
