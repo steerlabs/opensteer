@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import {
   DeviceIdSchema,
   HarnessIdSchema,
@@ -9,7 +10,7 @@ import {
   osPermissionNeed,
 } from "@opensteer/core";
 import { machineAccessPolicyDefault } from "@opensteer/protocol";
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { RequestStore } from "./request-store.js";
 import { cancelPending } from "./request-cancellation.js";
@@ -313,6 +314,143 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
     expect(await continuationsFor(f, usageLimit.request.id)).toEqual([]);
   });
 
+  it("asks once for an account that several tasks lost, and answers each of them once", async ({
+    storeFixture: f,
+  }) => {
+    const first = await f.startRunFixture("one-ask-first");
+    const account = first.harnessInstance.id;
+    const tasks = [
+      first,
+      ...(await Promise.all(
+        ["second", "third", "fourth"].map((n) => f.startRunFixture(`one-ask-${n}`)),
+      )),
+    ];
+    const requests = new RequestStore(f.database);
+    const ask = (task: (typeof tasks)[number]) =>
+      requests.createHomeAuthRequest({
+        callId: `home-auth:${task.run.id}`,
+        originatingThreadId: task.thread.id,
+        requestedBy: task.userId,
+        harnessId: "claude",
+        harnessInstanceId: account,
+        harnessLabel: "Claude Code",
+        authReason: "signed-out",
+        sourceRunId: task.run.id,
+      });
+    const pending = async () =>
+      (
+        await f.database
+          .selectFrom("requests")
+          .select("originatingThreadId")
+          .where("status", "=", "pending")
+          .execute()
+      ).map(({ originatingThreadId }) => originatingThreadId);
+    /** What each task was told, and in how many continuations. */
+    const answers = async () =>
+      f.database
+        .selectFrom("requestContinuations")
+        .innerJoin("requests", "requests.id", "requestContinuations.requestId")
+        .select(["requests.originatingThreadId as threadId", "requests.settlement"])
+        .orderBy("requests.originatingThreadId")
+        .execute();
+    await f.database
+      .updateTable("runs")
+      .set({ harnessInstanceId: account })
+      .where(
+        "id",
+        "in",
+        tasks.map(({ run }) => run.id),
+      )
+      .execute();
+    await f.database
+      .updateTable("threads")
+      .set({ harnessInstanceId: account })
+      .where(
+        "id",
+        "in",
+        tasks.map(({ thread }) => thread.id),
+      )
+      .execute();
+
+    // Refused in the same instant, or again: one question, in the first task.
+    await Promise.all(tasks.map(ask));
+    await Promise.all(tasks.map(ask));
+    const [asking] = await pending();
+    expect(await pending()).toHaveLength(1);
+    const others = tasks.filter(({ thread }) => thread.id !== asking);
+    expect(others).toHaveLength(3);
+
+    // The task that asks is put away: the next one asks, for the rest too.
+    await f.store.setThreadDone({
+      done: true,
+      idempotencyKey: "one-ask-done",
+      requestedBy: first.userId,
+      threadId: asking!,
+    });
+    await vi.waitFor(async () => expect(await pending()).toHaveLength(1));
+    const [next] = await pending();
+    expect(others.map(({ thread }) => thread.id)).toContain(next);
+    expect(await answers()).toEqual([]);
+
+    // One that waits moves to another account: it goes on, and the question stays. A usage limit
+    // that another task met on the account is a question of its own.
+    const [mover, stays] = others.filter(({ thread }) => thread.id !== next);
+    const limit = (await requests.createHomeAuthRequest({
+      callId: "one-ask-limit",
+      originatingThreadId: stays!.thread.id,
+      requestedBy: stays!.userId,
+      harnessId: "claude",
+      harnessInstanceId: account,
+      harnessLabel: "Claude Code",
+      authReason: "usage-limit",
+    }))!;
+    await f.database
+      .updateTable("requests")
+      .set({ createdAt: new Date(0) })
+      .where("id", "=", limit.request.id)
+      .execute();
+    const other = await f.store.createHarnessInstance({
+      config: {},
+      driverKind: HarnessIdSchema.parse("claude"),
+      environmentId: first.environmentId,
+      name: "Another account",
+      stateKind: "isolated",
+    });
+    await f.database
+      .updateTable("threads")
+      .set({ harnessInstanceId: other.id })
+      .where("id", "=", mover!.thread.id)
+      .execute();
+    await requests.settleHomeAuthForHarness(account, {
+      threadId: mover!.thread.id,
+      switchedToHarnessLabel: "Another account",
+    });
+    expect((await answers()).map(({ threadId }) => threadId)).toEqual([mover!.thread.id]);
+    await commitPersonalMutation(f.database, (tx) =>
+      cancelPending(tx, {
+        requestIds: [limit.request.id],
+        reason: "run-ended",
+        resolvedAt: new Date(),
+      }),
+    );
+    expect(await pending()).toEqual([next]);
+
+    // Signed in: whoever still waits goes on, each in its own task and once.
+    const signedIn = { inspectedAt: new Date(Date.now() + 1_000) };
+    await f.database.updateTable("harnessInstances").set({ authRefusedAt: null }).execute();
+    await requests.settleHomeAuthForHarness(account, signedIn);
+    await requests.settleHomeAuthForHarness(account, signedIn);
+    expect(await pending()).toEqual([]);
+    expect(await answers()).toEqual(
+      [mover!, stays!, others.find(({ thread }) => thread.id === next)!]
+        .toSorted((a, b) => (a.thread.id < b.thread.id ? -1 : 1))
+        .map(({ thread, run }) => ({
+          threadId: thread.id,
+          settlement: expect.objectContaining({ sourceRunId: run.id }),
+        })),
+    );
+  });
+
   it("asks nothing for a task that moved off the account its refused Run ran on", async ({
     storeFixture: f,
   }) => {
@@ -362,6 +500,37 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
       .where("id", "=", run.thread.id)
       .execute();
     expect((await ask("usage-limit"))?.request.status).toBe("pending");
+  });
+
+  it("ignores a late sign-in failure after the account was switched off", async ({
+    storeFixture: f,
+  }) => {
+    const run = await f.startRunFixture("auth-disabled");
+    const account = run.harnessInstance;
+    await f.database
+      .updateTable("harnessInstances")
+      .set({ enabled: false, isDefault: false })
+      .where("id", "=", account.id)
+      .execute();
+    expect(
+      await f.store.requests.createHomeAuthRequest({
+        callId: "late-sign-in",
+        originatingThreadId: run.thread.id,
+        requestedBy: run.userId,
+        harnessId: account.driverKind,
+        harnessInstanceId: account.id,
+        harnessLabel: "Account",
+        authReason: "signed-out",
+        sourceRunId: run.run.id,
+      }),
+    ).toBeNull();
+    expect(
+      await f.database
+        .selectFrom("harnessInstances")
+        .select("authRefusedAt")
+        .where("id", "=", account.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ authRefusedAt: null });
   });
 
   it("retains a cancelled warning's account refusal across restart until a later successful run", async ({
@@ -437,7 +606,7 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
         sourceRunId: run.run.id,
       }))!.request;
     const own = await ask(first, "signed-out");
-    const other = await ask(second, "signed-out");
+    expect((await ask(second, "signed-out")).id).toBe(own.id);
     const ownLimit = await ask(first, "usage-limit");
     const otherLimit = await ask(second, "usage-limit");
     const separate = await ask(second, "signed-out", createId("harnessInstance"));
@@ -460,7 +629,15 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
           .executeTakeFirstOrThrow()
       ).authRefusedRunId;
     expect(await refused()).toBe(second.run.id);
-    expect((await f.store.requests.get(other.id))?.status).toBe("pending");
+    // The first task is through; the account is still lost to the second, which asks now.
+    const other = await f.database
+      .selectFrom("requests")
+      .select(["id", "status"])
+      .where("originatingThreadId", "=", second.thread.id)
+      .where(sql<string>`settlement->>'harnessInstanceId'`, "=", account)
+      .where(sql<string>`settlement->>'authReason'`, "=", "signed-out")
+      .executeTakeFirstOrThrow();
+    expect(other.status).toBe("pending");
     const success = await completed(new Date(new Date(separate.createdAt).getTime() + 1));
     expect(success.requests.map((entry) => entry.id)).toEqual([other.id]);
     expect(await refused()).toBeNull();

@@ -2619,6 +2619,7 @@ export async function createHostRuntime(
     };
     let idleCompactionService: IdleCompactionService | undefined;
     let usageLimitRecoveryService: UsageLimitRecoveryService | undefined;
+    let openHomeAuthAskForFailedRun: ((runId: RunId) => Promise<void>) | undefined;
     const dispatchedRunCapabilities = new Map<
       RunId,
       { readonly bindingGeneration: number; readonly capabilities: RunToolCapabilities }
@@ -2820,6 +2821,9 @@ export async function createHostRuntime(
             ).catch(() => undefined);
           }
           notificationDispatcher?.dispatch(reaction);
+          // Whoever ended it: an engine that refused the account, or this Home before it started.
+          if (reaction.outcome === "failed")
+            void openHomeAuthAskForFailedRun?.(reaction.runId).catch(reportMutationFailure);
           void toolActivity
             .finalize(reaction.runId)
             .catch((error) => reportComputerUseTeardownError(reaction.runId, error));
@@ -3547,13 +3551,6 @@ export async function createHostRuntime(
             await trackLiveRun(event.runId, event.bindingGeneration).catch(reportMutationFailure);
           if (event.type === "run.completed" && store.requests.mayNeedHomeAuth()) {
             void settleHomeAuthForCompletedRun(event.runId).catch(reportMutationFailure);
-          }
-          if (event.type === "run.failed") {
-            void openHomeAuthAskForFailedRun(
-              event.runId,
-              event.data.code,
-              event.data.message,
-            ).catch(reportMutationFailure);
           }
           return committed.throughOrdinal;
         },
@@ -4412,13 +4409,7 @@ export async function createHostRuntime(
     });
     // Permissions asked for before this Home last stopped are still being waited for.
     deviceAskReconciler.watch();
-    const openHomeAuthAskForFailedRun = async (
-      runId: RunId,
-      code: string,
-      message: string,
-    ): Promise<void> => {
-      const authReason = classifyHomeAuthFailure(code, message);
-      if (!authReason) return;
+    openHomeAuthAskForFailedRun = async (runId) => {
       // The account the Run ran on, which its task may have moved off since.
       const run = await database
         .selectFrom("runs")
@@ -4428,13 +4419,17 @@ export async function createHostRuntime(
           "runs.threadId",
           "runs.requestedBy",
           "runs.environmentId",
+          "runs.failure",
           "harnessInstances.id as harnessInstanceId",
           "harnessInstances.driverKind",
           "harnessInstances.name as harnessName",
         ])
         .where("runs.id", "=", runId)
         .executeTakeFirst();
-      if (!run) return;
+      if (!run?.failure) return;
+      const { code, message } = run.failure;
+      const authReason = classifyHomeAuthFailure(code, message);
+      if (!authReason) return;
       const allHarnesses = await store.listAgentHarnessInstancesForUser(run.requestedBy, {
         environmentId: run.environmentId,
         limit: 1_000,

@@ -138,14 +138,13 @@ export async function moveMemoryPassToHome(
       .selectAll()
       .where("id", "=", input.workerId)
       .where("createdBy", "=", input.ownerId)
-      .where("purpose", "=", "background-job")
       .where("originConnectionId", "is", null)
       .where("removedAt", "is", null)
-      .where("parentThreadId", "is", null)
-      .where("lineageRootThreadId", "=", input.workerId)
       .forNoKeyUpdate()
       .executeTakeFirst();
     if (!worker) return unchanged;
+    // Its `systemRole` alone says that a schedule is a memory pass. The worker of an older Home is an
+    // ordinary task under another one: asking for today's kind of task stopped its memory in silence.
     const trigger = await tx
       .selectFrom("triggers")
       .select(["id", "waitingReason"])

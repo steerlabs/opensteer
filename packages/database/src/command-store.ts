@@ -1737,10 +1737,11 @@ export async function listPendingCommands(
           expression("commands.type", "!=", "run.execute"),
           expression.and([
             expression("threads.inputQueuePaused", "=", false),
+            // An unconfirmed stop holds the Run until its computer proves it. A computer that holds a
+            // task for an engine no Run waits for has nothing to report once that engine is gone, so
+            // a refusal alone (`startHoldReason`) only says why it waits: it is offered again.
             expression("threads.unconfirmedStopRunId", "is", null),
             expression("runs.status", "=", "queued"),
-            // An unconfirmed stop holds the Run.
-            expression("runs.startHoldReason", "is", null),
             // A Run on a computer whose Agents switch is off is held there, queued, until the
             // person turns it on again.
             sql<boolean>`not ${environmentAgentsOff(sql.ref("commands.environmentId"))}`,
@@ -2227,7 +2228,8 @@ export async function failCommand(
   publicMessage: string,
   queuedInputCancellation:
     "activation-input" | "authority-cohort" | "seed-input" = "activation-input",
-  failureCode: "dispatch_failed" | "runner_restarted" = "dispatch_failed",
+  failureCode:
+    "dispatch_failed" | "runner_restarted" | "authentication_required" = "dispatch_failed",
   options?: { readonly provenNotStarted?: boolean | undefined },
 ): Promise<void> {
   const observed = await database

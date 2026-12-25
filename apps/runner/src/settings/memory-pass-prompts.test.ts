@@ -149,6 +149,15 @@ it("refuses symlinks in memory/, memory/prompts/, and prompt files", async () =>
   });
   await rm(join(f.agentHomePath, "memory"));
 
+  // A home that moved from an older place links memory/ to a folder it still holds.
+  await mkdir(join(f.agentHomePath, "Workspaces/main/memory"), { recursive: true });
+  await symlink("Workspaces/main/memory", join(f.agentHomePath, "memory"));
+  expect((await syncMemoryPassPrompts(f)).seeded).toEqual(["light", "nightly"]);
+  expect(
+    await readFile(join(f.agentHomePath, "Workspaces/main/memory/prompts/light.md"), "utf8"),
+  ).toBe(await readFile(join(f.memorySkillPath, "references/light-pass.md"), "utf8"));
+  await rm(join(f.agentHomePath, "memory"));
+
   // Symlinked prompt file inside real memory/prompts.
   await mkdir(join(f.agentHomePath, "memory/prompts"), { recursive: true });
   await symlink(join(outside, "secret.md"), join(f.agentHomePath, "memory/prompts/light.md"));

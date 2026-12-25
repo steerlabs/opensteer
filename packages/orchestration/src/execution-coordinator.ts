@@ -30,11 +30,14 @@ export class CommandDispatchError extends Error {
   readonly provenNotStarted: boolean;
   /** Another computer it needed, whose return ends the wait. */
   readonly waitsFor: RunnerId | undefined;
+  /** What a Run ended by this failed of, where that is for the person to mend. */
+  readonly failureCode: "authentication_required" | undefined;
   constructor(
     message: string,
     disposition: DispatchDisposition,
     options?: {
       readonly cause?: unknown;
+      readonly failureCode?: "authentication_required" | undefined;
       readonly provenNotStarted?: boolean | undefined;
       readonly waitsFor?: RunnerId | undefined;
     },
@@ -44,6 +47,7 @@ export class CommandDispatchError extends Error {
     this.disposition = disposition;
     this.provenNotStarted = options?.provenNotStarted === true;
     this.waitsFor = options?.waitsFor;
+    this.failureCode = options?.failureCode;
   }
 }
 export interface DurableCommandDispatcher {
@@ -522,10 +526,11 @@ export class ExecutionCoordinator {
           this.#backOff(command, counted, dispatchError.waitsFor);
         });
       } else if (dispatchError.disposition === "failed") {
+        const { failureCode, provenNotStarted } = dispatchError;
         await this.#settle(command.id, () =>
-          dispatchError.provenNotStarted
-            ? this.#store.failCommand(command.id, dispatchError.message, undefined, undefined, {
-                provenNotStarted: true,
+          provenNotStarted || failureCode
+            ? this.#store.failCommand(command.id, dispatchError.message, undefined, failureCode, {
+                provenNotStarted,
               })
             : this.#store.failCommand(command.id, dispatchError.message),
         );

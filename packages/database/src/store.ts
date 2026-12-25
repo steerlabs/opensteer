@@ -2005,7 +2005,7 @@ export class OpensteerStore {
     publicMessage: string,
     queuedInputCancellation:
       "activation-input" | "authority-cohort" | "seed-input" = "activation-input",
-    failureCode: "dispatch_failed" | "runner_restarted" = "dispatch_failed",
+    failureCode?: Parameters<typeof commandStore.failCommand>[5],
     options?: { readonly provenNotStarted?: boolean | undefined },
   ): Promise<void> {
     return commandStore.failCommand(

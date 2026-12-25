@@ -580,6 +580,8 @@ export const RequestSettlementSchema = z.object({
   harnessInstanceId: z.string().min(1).max(120).nullable().optional(),
   authReason: z.enum(["signed-out", "usage-limit"]).optional(),
   sourceRunId: RunIdSchema.nullable().optional(),
+  /** The refused Runs of other tasks that this one ask for their AI account speaks for. */
+  waitingRunIds: z.array(RunIdSchema).optional(),
   fallbackHarnesses: z
     .array(
       z.object({

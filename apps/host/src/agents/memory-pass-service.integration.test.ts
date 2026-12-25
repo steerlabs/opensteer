@@ -989,6 +989,29 @@ describeStore("managed memory passes", (it) => {
     expect((await role(f, base.userId)).revision.id).toBe(current.revision.id);
   });
 
+  it("keeps running the memory passes of an older Home, whose workers are ordinary tasks under another", async ({
+    storeFixture: f,
+  }) => {
+    const base = await fixture(f, "older-memory");
+    await service(f).instance.ensureForPersonal();
+    const light = (await role(f, base.userId)).trigger;
+    const chat = await f.createTaskForOwner(base.userId, "older-memory-chat");
+    await f.database
+      .updateTable("threads")
+      .set({ purpose: "task", parentThreadId: chat.id, lineageRootThreadId: chat.id })
+      .where("id", "=", light.anchorThreadId)
+      .execute();
+    const due = new Date();
+    await f.database
+      .updateTable("triggers")
+      .set({ nextFireAt: due })
+      .where("id", "=", light.id)
+      .execute();
+    expect(await f.triggers.nextScheduleAt()).toEqual(due);
+    const { failures, occurrences } = await f.triggers.claimDueSchedules(due);
+    expect(failures).toEqual([]);
+    expect(occurrences.map(({ triggerId }) => triggerId)).toEqual([light.id]);
+  });
   it("fires its schedules after the time limit they were made under is over", async ({
     storeFixture: f,
   }) => {

@@ -36,15 +36,19 @@ import {
 } from "./store-primitives.js";
 import { isDeepStrictEqual } from "node:util";
 import { cancelPending } from "./request-store.js";
-import { finalizeRunTransaction } from "./run-finalization.js";
+import { failureSummary, finalizeRunTransaction } from "./run-finalization.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
 import { runAnswers, runReply } from "./run-reply.js";
 import {
+  assignmentOwesWork,
+  assignmentsAbove,
   outstandingDelegation,
   reachableDelegation,
   runHoldsCompletion,
 } from "./work-predicates.js";
 const assignmentResultPreviewMaxBytes = 8 * 1_024;
+const noFinalReplyNote =
+  "The task ended without a final reply. The last it wrote, while it worked:";
 const truncatedReplyNote = "\n\n[Reply truncated. The full reply is in the task.]";
 interface AssignmentSummaryOptions {
   readonly connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
@@ -383,95 +387,31 @@ export async function runAssignmentAcceptsWork(
 export const assignmentClosedToRequestsMessage =
   "This task is no longer open, so it cannot ask for anything new";
 
-/**
- * Work that will start another Run of this Assignment, or whose outcome must
- * reach it first. Reports never start work, and an explicitly cancelled child's return is
- * a report, so neither holds the Assignment open.
- */
-export async function threadOrAssignmentHasPendingWork(
+async function assignmentHasPendingWork(tx: Transaction<DatabaseSchema>, id: AssignmentId) {
+  const { rows } = await sql<{ pending: boolean }>`
+    select ${assignmentOwesWork("delegations")} as pending from delegations where id = ${id}
+  `.execute(tx);
+  return rows[0]!.pending;
+}
+
+/** Work that will start another Run of this task, or whose outcome must reach it first. */
+export async function threadHasPendingWork(
   transaction: Transaction<DatabaseSchema>,
-  scope:
-    | {
-        readonly assignmentId: AssignmentId;
-      }
-    | {
-        readonly threadId: ThreadId;
-      },
+  threadId: ThreadId,
 ): Promise<boolean> {
-  const [request, input, child, run] = await Promise.all([
-    transaction
-      .selectFrom("requests")
-      .leftJoin("runs", "runs.id", "requests.originatingRunId")
-      .leftJoin("requestContinuations", "requestContinuations.requestId", "requests.id")
-      .select("requests.id")
-      .where(
-        "assignmentId" in scope ? "runs.assignmentId" : "requests.originatingThreadId",
-        "=",
-        "assignmentId" in scope ? scope.assignmentId : scope.threadId,
-      )
-      .where((expression) =>
-        expression.or([
-          expression("requests.status", "=", "pending"),
-          // Resolved, but the continuation that resumes the work is not queued yet.
-          expression("requestContinuations.status", "=", "waiting"),
-        ]),
-      )
-      .limit(1)
-      .executeTakeFirst(),
-    transaction
-      .selectFrom("threadInputs")
-      .select("messageId")
-      .where(
-        "assignmentId" in scope ? "assignmentId" : "threadId",
-        "=",
-        "assignmentId" in scope ? scope.assignmentId : scope.threadId,
-      )
-      .where("state", "in", ["pending", "claimed"])
-      .where("policy", "<>", "report")
-      .limit(1)
-      .executeTakeFirst(),
-    transaction
-      .selectFrom("delegations")
-      .select("id")
-      .where(
-        "assignmentId" in scope ? "parentAssignmentId" : "parentThreadId",
-        "=",
-        "assignmentId" in scope ? scope.assignmentId : scope.threadId,
-      )
-      .where(outstandingDelegation())
-      .limit(1)
-      .executeTakeFirst(),
-    transaction
-      .selectFrom("runs")
-      .select("id")
-      .where(
-        "assignmentId" in scope ? "assignmentId" : "threadId",
-        "=",
-        "assignmentId" in scope ? scope.assignmentId : scope.threadId,
-      )
-      .where("status", "in", nonTerminalRunStatuses)
-      // A Run whose only work left is commands nobody awaits no longer holds completion.
-      .where(runHoldsCompletion())
-      .limit(1)
-      .executeTakeFirst(),
-  ]);
-  const served =
-    "threadId" in scope
-      ? await transaction
-          .selectFrom("delegations")
-          .select("id")
-          .where("childThreadId", "=", scope.threadId)
-          .where("status", "=", "open")
-          .limit(1)
-          .executeTakeFirst()
-      : undefined;
-  return (
-    served !== undefined ||
-    request !== undefined ||
-    input !== undefined ||
-    child !== undefined ||
-    run !== undefined
-  );
+  const { rows } = await sql<{ pending: boolean }>`select (
+    exists (select 1 from requests
+      left join request_continuations on request_continuations.request_id = requests.id
+      where requests.originating_thread_id = ${threadId}
+        and (requests.status = 'pending' or request_continuations.status = 'waiting'))
+    or exists (select 1 from thread_inputs where thread_id = ${threadId}
+      and state in ('pending', 'claimed') and policy <> 'report')
+    or exists (select 1 from delegations where parent_thread_id = ${threadId}
+      and ${outstandingDelegation()})
+    or exists (select 1 from runs where thread_id = ${threadId} and ${runHoldsCompletion()})
+    or exists (select 1 from delegations where child_thread_id = ${threadId} and status = 'open')
+  ) as pending`.execute(transaction);
+  return rows[0]!.pending;
 }
 function boundedResult(text: string): string {
   if (Buffer.byteLength(text, "utf8") <= assignmentResultMaxBytes) return text;
@@ -545,7 +485,11 @@ async function finalReplyOfRun(
       )
       .filter((text) => text.length > 0);
     // Null means no substantive reply; an empty string preserves a non-text reply.
-    return parts.length === 0 ? "" : boundedAnswers(parts);
+    if (parts.length === 0) return "";
+    // Only its engine knows a remark on the way from an answer.
+    return answers.every(({ phase }) => phase === "commentary")
+      ? boundedAnswers([noFinalReplyNote, ...parts])
+      : boundedAnswers(parts);
   }
   const message = await runReply(transaction, run);
   if (!message) return null;
@@ -590,9 +534,7 @@ export async function settleAssignmentAfterRun(
     input.recovering ||
     outcome === "unknown" ||
     row.status !== "open" ||
-    (await threadOrAssignmentHasPendingWork(transaction, {
-      assignmentId: input.assignmentId,
-    }))
+    (await assignmentHasPendingWork(transaction, input.assignmentId))
   ) {
     return touchAssignment(transaction, input.assignmentId);
   }
@@ -622,6 +564,49 @@ export async function settleAssignmentAfterRun(
     .executeTakeFirstOrThrow();
   markDelegationTaskWorkChanged(transaction, finished);
   await publishAssignmentSummaries(transaction, finished, true);
+}
+
+/**
+ * Closes, as its last Run ended, every open Assignment whose last work this commit took away. Its
+ * own Run's end asks too, but much else can be the last thing: a cancelled task below it that has now
+ * stopped, a stop proven late, a result or an answer that cannot be delivered, a withdrawn message.
+ * So every commit asks once, when it is done, for the tasks whose work it changed.
+ */
+export async function settleIdleAssignments(
+  transaction: Transaction<DatabaseSchema>,
+  threadIds: readonly ThreadId[],
+): Promise<void> {
+  if (!threadIds.length) return;
+  const { rows } = await sql<{
+    readonly id: AssignmentId;
+    readonly runId: RunId;
+    readonly threadId: ThreadId;
+    readonly status: "completed" | "failed" | "interrupted";
+    readonly failure: RunRow["failure"];
+  }>`
+    select above.id, last.id as "runId", last.thread_id as "threadId", last.status, last.failure
+    from delegations above
+    join threads on threads.id = above.child_thread_id
+    join lateral (
+      select id, thread_id, status, failure from runs where assignment_id = above.id
+        and thread_id = above.child_thread_id
+      order by run_ordinal desc limit 1
+    ) last on true
+    where above.id in ${assignmentsAbove(threadIds)} and above.status = 'open'
+      and last.status in ('completed', 'failed', 'interrupted')
+      -- It goes on by itself when its account's limit resets.
+      and (threads.limit_recovery->>'autoResume') is distinct from 'true'
+      and not ${assignmentOwesWork("above")}
+    order by above.id
+  `.execute(transaction);
+  for (const { id, runId, threadId, status, failure } of rows)
+    await settleAssignmentAfterRun(transaction, {
+      assignmentId: id,
+      failureSummary: failureSummary(failure ?? undefined) || null,
+      finishedAt: new Date(),
+      run: { id: runId, threadId },
+      status,
+    });
 }
 export interface AssignmentMutationResult {
   readonly assignment: AssignmentSummary;
