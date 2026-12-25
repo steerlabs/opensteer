@@ -35,6 +35,7 @@ import { DictationRecovery, useComposerDictation } from "../dictation/composer-d
 import { DictationBar, DictationMic, DictationStatus } from "../dictation/controls.js";
 import {
   accessModeLabel,
+  accountNote,
   deriveSurface,
   findRoute,
   isPlacementPending,
@@ -666,6 +667,7 @@ export const Composer = memo(function Composer(props: {
       accessModes={placement?.accessModes ?? null}
       disabledReason={props.settingsDisabledReason}
       blockedReason={executionBlockedReason}
+      missing={placement && accountNote(placement)}
       pending={executionPending}
       driverKind={placement?.driverKind}
       engineName={placement?.engineName ?? "AI"}

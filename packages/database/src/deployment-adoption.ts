@@ -1393,12 +1393,14 @@ async function newMainComputerAccess(
 }
 
 /**
- * The person's last choice of computer was the main one because it was the main one: new tasks
- * start on the new main computer until they choose another. `personal_settings` is held already.
+ * What the person chose on the main computer was for the main computer: it goes to the new one,
+ * so new tasks start there, on the AI the person chose. The accounts follow once that computer
+ * has some (`placeChoices`). `personal_settings` is held already.
  */
-async function forgetComputerChoices(
+async function keepComputerChoices(
   transaction: Transaction<DatabaseSchema>,
-  environmentIds: ReadonlySet<string>,
+  formerMain: ReadonlySet<string>,
+  environmentId: EnvironmentId,
 ): Promise<void> {
   const row = await transaction
     .selectFrom("personalSettings")
@@ -1411,7 +1413,9 @@ async function forgetComputerChoices(
     .set({
       executionPreferences: jsonValue({
         ...preferences,
-        history: preferences.history.filter((entry) => !environmentIds.has(entry.environmentId)),
+        history: preferences.history.map((choice) =>
+          formerMain.has(choice.environmentId) ? { ...choice, environmentId } : choice,
+        ),
       }),
     })
     .where("singletonKey", "=", "personal")
@@ -1635,7 +1639,11 @@ async function rebindMainComputer(
     .filter(({ runnerId }) => runnerId !== promote?.id)
     .map(({ id }) => id);
   if (settings && formerMain.length > 0)
-    await forgetComputerChoices(transaction, new Set(formerMain));
+    await keepComputerChoices(
+      transaction,
+      new Set(formerMain),
+      environment?.id ?? input.target.environmentId,
+    );
   for (const { runner, to } of changes)
     await transaction
       .updateTable("executionEnvironments")

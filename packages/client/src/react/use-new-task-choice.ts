@@ -1,10 +1,8 @@
 import type { ThreadAccessMode } from "@opensteer/core";
-import { selectionForExecutionComputer } from "@opensteer/core";
 import { useCallback, useMemo } from "react";
 import { newTaskExecution, type NewTaskExecution } from "../host/composer-execution.js";
 import type { WorkspaceDraftTarget } from "../host/execution-computers.js";
 import type { ExecutionSelection } from "../host/execution-preferences.js";
-import { threadPlacementOptions } from "../host/thread-placement.js";
 import type { DraftPickStore } from "./use-task-execution.js";
 import { useDraftComputer } from "./use-workspace-wake.js";
 
@@ -76,14 +74,7 @@ export function useNewTaskChoice(input: {
       (environmentId) =>
         aim(
           environmentId,
-          selectionForExecutionComputer({
-            environmentId,
-            defaultModel: home.executionPreferences.defaultModel,
-            history: home.executionPreferences.history,
-            placements:
-              home.placements ??
-              threadPlacementOptions(home.environments, home.harnesses, home.localRunner ?? null),
-          }),
+          newTaskExecution({ ...home, chosenEnvironmentId: environmentId }, undefined).selection,
         ),
       [aim, home],
     ),

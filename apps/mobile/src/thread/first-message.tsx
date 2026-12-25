@@ -13,6 +13,8 @@ import { ComposerPicker } from "../ui/composer-reference-picker.js";
 import {
   accountGettingReady,
   accessModeLabel,
+  accountNote,
+  blockedChoiceReason,
   canStartTaskOnComputer,
   isPlacementPending,
   placementForSelection,
@@ -129,6 +131,7 @@ export function firstMessageBlocker(input: {
 }): FirstMessageBlocker | null {
   const wait = (reason: string): FirstMessageBlocker => ({ choose: false, reason });
   const { blocked, blockedPlacement, computers, placements, runnable, selection } = input.execution;
+  const blockedReason = blockedChoiceReason(input.execution);
   if (computers.selected && !canStartTaskOnComputer(computers.selected)) {
     return wait(
       computers.options.some(canStartTaskOnComputer)
@@ -160,10 +163,7 @@ export function firstMessageBlocker(input: {
         reason: `${accountGettingReady(preparing.accountName)}. You can send as soon as it is done. What you write here is kept.`,
       };
     }
-    if (blockedPlacement !== null)
-      return wait(`${blockedPlacement.accountName}: ${blockedPlacement.detail}`);
-    if (blocked !== null)
-      return wait("The chosen AI account is no longer here. Choose another AI to start.");
+    if (blockedReason !== null) return wait(blockedReason);
     const signIn =
       computers.selected?.managedWorkspace &&
       placements.find(
@@ -179,17 +179,7 @@ export function firstMessageBlocker(input: {
       "Connect an AI account in Opensteer on your computer or the web to start. What you write here is kept.",
     );
   }
-  if (blockedPlacement !== null) {
-    return {
-      choose: true,
-      reason:
-        blockedPlacement.availability === "preparing"
-          ? `${accountGettingReady(blockedPlacement.accountName)}. Wait for it, or choose another AI to start.`
-          : blockedPlacement.available
-            ? `${blockedPlacement.accountName} no longer offers ${blocked?.modelSelection.modelId}. Choose another model to start.`
-            : `${blockedPlacement.accountName}: ${blockedPlacement.detail}. Choose another AI to start.`,
-    };
-  }
+  if (blockedReason !== null) return { choose: true, reason: blockedReason };
   if (selection === null) {
     return {
       choose: true,
@@ -622,6 +612,7 @@ export function FirstMessageComposer(props: {
         props.execution.accessReason ??
         (props.execution.blocked === null || executionPending ? null : props.blocker?.reason)
       }
+      missing={placement && accountNote(placement)}
       pending={executionPending}
       driverKind={placement?.driverKind}
       engineName={

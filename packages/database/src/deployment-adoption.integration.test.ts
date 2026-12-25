@@ -58,6 +58,7 @@ async function adopt(
     /** The Change is aimed at a device of this Opensteer, whose environment the target keeps. */
     readonly promote?: { readonly runnerId: RunnerId; readonly environmentId: EnvironmentId };
     readonly completion?: { readonly fromEpoch: number };
+    readonly environmentId?: EnvironmentId;
   } = {},
 ) {
   await sql`create table deployment_adoption_in_progress (archive_id text not null, started_at timestamptz not null default now())`.execute(
@@ -87,7 +88,8 @@ async function adopt(
           hostInstanceId: createId("hostInstance"),
           canonicalOrigin: "http://target.example.invalid:4310",
           deploymentShape: { kind: "personal" },
-          environmentId: options.promote?.environmentId ?? createId("environment"),
+          environmentId:
+            options.promote?.environmentId ?? options.environmentId ?? createId("environment"),
         },
         ...(options.promote ? { promoteRunnerId: options.promote.runnerId } : {}),
         ...(options.completion
@@ -574,7 +576,7 @@ describeStore("adopting a Deployment", (test) => {
       ).toEqual({ off: !tasks });
     });
 
-  test("after a change, new tasks no longer start on the old main computer by the last choice", async ({
+  test("after a change, new tasks start on the new main computer, on the AI the person chose", async ({
     storeFixture: f,
   }) => {
     const task = await f.createRunFixture("adopt-choices");
@@ -587,6 +589,8 @@ describeStore("adopting a Deployment", (test) => {
       modelSelection: { providerId: "native", modelId: "test-model", options: {} },
     });
     const onDevice = choice(device.environmentId);
+    const onMain = choice(main.environmentId);
+    const defaultModel = { driverKind: "native", modelSelection: onMain.modelSelection };
     const { executionPreferences: before } = await f.database
       .selectFrom("personalSettings")
       .select("executionPreferences")
@@ -596,16 +600,19 @@ describeStore("adopting a Deployment", (test) => {
       .set({
         executionPreferences: jsonValue({
           ...before,
-          history: [choice(main.environmentId), onDevice],
+          defaultModel,
+          history: [onMain, onDevice],
         } as never),
       })
       .execute();
 
-    await adopt(f);
+    const environmentId = createId("environment");
+    await adopt(f, { environmentId });
 
     expect(await f.store.getExecutionPreferences(task.userId)).toEqual({
       ...before,
-      history: [onDevice],
+      defaultModel,
+      history: [{ ...onMain, environmentId }, onDevice],
     });
   });
 

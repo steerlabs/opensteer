@@ -209,12 +209,12 @@ export function isPersonsChoice(entry: NamedExecution): boolean {
   return entry.picked === true || !isFreeModel(entry.modelSelection);
 }
 
-/** The person's newest choice on a computer. */
+/** What the person chose on a computer, newest first. */
 export function chosenOn<T extends NamedExecution>(
   history: readonly T[],
   environmentId: string,
-): T | undefined {
-  return history.find((entry) => entry.environmentId === environmentId && isPersonsChoice(entry));
+): T[] {
+  return history.filter((entry) => entry.environmentId === environmentId && isPersonsChoice(entry));
 }
 
 export function sameExecutionChoice(left: NamedExecution, right: NamedExecution): boolean {

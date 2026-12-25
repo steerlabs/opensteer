@@ -21,7 +21,7 @@ import type { ExecutionSelection, SentExecution } from "./execution-preferences.
 import type { StoredMessage } from "./message-outbox.js";
 import { placementForSelection, runsChosenExecution } from "./model-catalog.js";
 import { outboxLane } from "./pending-send.js";
-import type { ThreadPlacementOption } from "./thread-placement.js";
+import { accountGettingReady, type ThreadPlacementOption } from "./thread-placement.js";
 
 /**
  * What the person picked for the message they are writing. It is part of the draft: Send carries
@@ -209,6 +209,26 @@ export function newTaskExecution(
         : null,
     keptAccessMode,
   };
+}
+
+/**
+ * What the person's choice for a new task waits for, and what they can do. Null while it can run
+ * or nothing was chosen.
+ */
+export function blockedChoiceReason({
+  blocked,
+  blockedPlacement: account,
+}: Pick<ComposerExecutionState, "blocked" | "blockedPlacement">): string | null {
+  if (!blocked) return null;
+  if (!account) return "The chosen AI account is no longer here. Choose another AI to start.";
+  const { accountName, availability, detail, whereLabel } = account;
+  if (account.available)
+    return `${accountName} no longer offers ${blocked.modelSelection.modelId}. Choose another model to start.`;
+  if (availability === "authentication-required")
+    return `Sign in to ${accountName}, or choose another AI to start.`;
+  if (availability === "preparing")
+    return `${accountGettingReady(`${accountName} on ${whereLabel}`)}. Wait for it, or choose another AI to start.`;
+  return `${accountName} on ${whereLabel}: ${detail}. Choose another AI to start.`;
 }
 
 /**

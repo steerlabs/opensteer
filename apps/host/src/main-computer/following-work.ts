@@ -1,5 +1,4 @@
 import {
-  catalogDefaultModelSelection,
   OpensteerError,
   type EnvironmentId,
   type HarnessInstanceId,
@@ -9,19 +8,24 @@ import {
 import {
   continueAtMainComputer,
   followedAccounts,
+  placeChoices,
   placeFollowingTasks,
   type FollowedAccount,
   type FollowingAccount,
   type OpensteerStore,
 } from "@opensteer/database";
 import type { PersonalCommitReaction } from "@opensteer/database/personal-mutation";
-import { newTaskSelection } from "../agents/new-task-selection.js";
+import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
 
 interface FollowingWorkOptions {
   readonly store: OpensteerStore;
   /** The boot of the computer connected for an environment now. */
   readonly connectedBoot: (environmentId: EnvironmentId) => string | null;
+  /** The computer connected, and what engines it has are among its accounts. */
+  readonly accountsKnown: (environmentId: EnvironmentId) => boolean;
+  /** The computer has an account its Runner doesn't know yet. */
+  readonly onAccountAdded: (environmentId: EnvironmentId) => void;
   readonly onError: (error: unknown) => void;
 }
 
@@ -33,6 +37,8 @@ interface FollowingWorkOptions {
 export class FollowingWork {
   readonly #options: FollowingWorkOptions;
   readonly #drain: DeadlineDrain;
+  /** One at a time, so that no account is added twice. */
+  readonly #matching = new MutationQueue();
   /** Nothing waits any more; only a Host's start finds more. */
   #settled = false;
 
@@ -84,11 +90,7 @@ export class FollowingWork {
     if (!task) throw new OpensteerError({ code: "not_found", message: "Task not found" });
     const accounts =
       environmentId &&
-      (await this.#accounts(
-        ownerId,
-        environmentId,
-        await followedAccounts(store.database, threadId),
-      ));
+      (await this.#accounts(environmentId, await followedAccounts(store.database, threadId)));
     if (!environmentId || !accounts || !accounts.has(task.harnessInstanceId))
       throw new OpensteerError({
         code: "conflict",
@@ -113,11 +115,8 @@ export class FollowingWork {
     }
     const environmentId = await this.#mainEnvironment();
     if (!environmentId) return;
-    const { ownerId } = await store.database
-      .selectFrom("personalSettings")
-      .select("ownerId")
-      .executeTakeFirstOrThrow();
-    const accounts = await this.#accounts(ownerId, environmentId, followed);
+    const accounts = await this.#accounts(environmentId, followed);
+    await placeChoices(store.database, { environmentId, accounts });
     let after: ThreadId | null = null;
     do {
       const page: Awaited<ReturnType<typeof placeFollowingTasks>> = await placeFollowingTasks(
@@ -145,44 +144,46 @@ export class FollowingWork {
   }
 
   /**
-   * For each account its counterpart on the main computer: the same engine from the same provider,
-   * signed in or not, with the task's own model; else the same engine with its default model; else
-   * what a new task would start on there. One without any is absent.
+   * For each account its counterpart on the main computer: the one of the same engine from the
+   * same provider, able to run or not, and one like it, to be signed in to, where there is none.
+   * What runs a task is the person's choice, so nothing else takes its place.
    */
-  async #accounts(
-    ownerId: UserId,
+  #accounts(environmentId: EnvironmentId, followed: readonly FollowedAccount[]) {
+    return this.#matching.run(() => this.#counterparts(environmentId, followed));
+  }
+
+  async #counterparts(
     environmentId: EnvironmentId,
     followed: readonly FollowedAccount[],
   ): Promise<ReadonlyMap<HarnessInstanceId, FollowingAccount>> {
-    const { store } = this.#options;
-    const [harnesses, catalogs] = await Promise.all([
-      store.listHarnessInstances({ environmentIds: [environmentId] }),
-      store.listHarnessCatalogs([environmentId]),
-    ]);
-    const usable = harnesses
-      .filter((harness) => harness.enabled && harness.removedAt === null)
-      .sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+    const { accountsKnown, onAccountAdded, store } = this.#options;
+    const there = [...(await store.listHarnessInstances({ environmentIds: [environmentId] }))].sort(
+      (a, b) => Number(b.enabled) - Number(a.enabled) || Number(b.isDefault) - Number(a.isDefault),
+    );
     const accounts = new Map<HarnessInstanceId, FollowingAccount>();
-    let otherwise: FollowingAccount | null | undefined;
-    for (const account of followed) {
-      const engines = usable.filter(({ driverKind }) => driverKind === account.driverKind);
-      const same = engines.find(({ sourceId }) => sourceId === account.sourceId);
-      if (same) {
-        accounts.set(account.harnessInstanceId, { harnessInstanceId: same.id });
-        continue;
-      }
-      const sameEngine = engines.flatMap(({ id }): FollowingAccount[] => {
-        const catalog = catalogs.find((row) => row.harnessInstanceId === id)?.catalog ?? null;
-        const modelSelection = catalogDefaultModelSelection(catalog);
-        return modelSelection ? [{ harnessInstanceId: id, modelSelection }] : [];
-      })[0];
-      const chosen =
-        sameEngine ?? (otherwise ??= await newTaskSelection(store, ownerId, environmentId));
-      if (chosen)
-        accounts.set(account.harnessInstanceId, {
-          harnessInstanceId: chosen.harnessInstanceId,
-          ...(chosen.modelSelection ? { modelSelection: chosen.modelSelection } : {}),
+    for (const { harnessInstanceId, driverKind, sourceId } of followed) {
+      const engine = there.filter((account) => account.driverKind === driverKind);
+      let counterpart = engine.find((account) => account.sourceId === sourceId);
+      if (!counterpart) {
+        const former =
+          accountsKnown(environmentId) && (await store.getHarnessInstance(harnessInstanceId));
+        if (!former) continue;
+        // Its settings come along. Its sign-in stays on the computer it was made on.
+        counterpart = await store.createHarnessInstance({
+          accentColor: former.accentColor ?? null,
+          config: former.config,
+          driverKind: former.driverKind,
+          environmentId,
+          name: former.name,
+          sourceId,
+          stateKind: engine.some(({ stateKind }) => stateKind === "ambient")
+            ? "isolated"
+            : former.stateKind,
         });
+        there.push(counterpart);
+        onAccountAdded(environmentId);
+      }
+      accounts.set(harnessInstanceId, { harnessInstanceId: counterpart.id });
     }
     return accounts;
   }

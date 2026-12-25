@@ -2,12 +2,12 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalSt
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { normalizeThreadFolder, type TaskGroupView } from "@opensteer/core";
 import {
-  accountGettingReady,
   assertMessageLogin,
+  blockedChoiceReason,
   enqueueDraft,
   localRow,
   placementForSelection,
-  type ThreadPlacementOption,
+  type NewTaskExecution,
 } from "@opensteer/client/host";
 import {
   useClientConnection,
@@ -186,18 +186,12 @@ function HomeDraft(props: HomeDraftProps) {
   );
 }
 
-function placeholderFor(
-  hasSelection: boolean,
-  blocked: ThreadPlacementOption | null,
-  canCreate: boolean,
-): string {
+function placeholderFor(execution: NewTaskExecution, canCreate: boolean): string {
   if (!canCreate) return "This computer can’t start tasks right now.";
-  if (blocked?.availability === "preparing")
-    return `${accountGettingReady(`${blocked.accountName} on ${blocked.whereLabel}`)} — wait for it or choose another option.`;
-  if (blocked)
-    return `${blocked.accountName} on ${blocked.whereLabel} is unavailable — choose another option or wait for it to reconnect.`;
-  if (!hasSelection) return "Choose an available model to start.";
-  return "Ask Opensteer to…";
+  return (
+    blockedChoiceReason(execution) ??
+    (execution.selection ? "Ask Opensteer to…" : "Choose an available model to start.")
+  );
 }
 
 function NewTaskComposer({
@@ -241,7 +235,6 @@ function NewTaskComposer({
   });
   const pickerActions = useModelPickerActions(hostClient, shell.reportFailure);
   const {
-    blockedPlacement,
     environmentId: activeEnvironmentId,
     placements: environmentPlacements,
     selection,
@@ -421,9 +414,7 @@ function NewTaskComposer({
           onSend={startThread}
           onWrite={wakeComputer}
           placeContext={placeContext}
-          placeholder={
-            wake ? "Write a task…" : placeholderFor(selection !== null, blockedPlacement, canCreate)
-          }
+          placeholder={wake ? "Write a task…" : placeholderFor(execution, canCreate)}
           references={(query) => personalReferenceCandidates(hostClient, query)}
           commands={
             startingSelection

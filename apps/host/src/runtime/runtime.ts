@@ -4956,6 +4956,11 @@ export async function createHostRuntime(
       store,
       connectedBoot: (environmentId) =>
         runners.identityForEnvironment(environmentId)?.bootId ?? null,
+      accountsKnown: (environmentId) =>
+        catalogResetCompleted.has(
+          runners.identityForEnvironment(environmentId)?.connectionId ?? "",
+        ),
+      onAccountAdded: (environmentId) => administrationCatalogs?.schedule(environmentId),
       onError: (error) =>
         app.log.warn({ err: error }, "Placing work on the new main computer failed"),
     });
