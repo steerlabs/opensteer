@@ -178,6 +178,18 @@ it("sends what an earlier run of the Home could not, as soon as it starts again"
   await vi.waitFor(() => expect(f.ended(id)).toHaveLength(1), { timeout: promptMs });
 });
 
+it("tells the Account of an end that a Home wrote as another took its place", async () => {
+  const f = await home();
+  const before = f.make();
+  before.close();
+  f.make();
+  await f.quiet(5_000);
+  await before.endAgents();
+  await vi.waitFor(() => expect(f.ends.map((end) => end.sessionId)).toEqual([null]), {
+    timeout: promptMs,
+  });
+});
+
 it("ends every sign-in of a sign-out everywhere, among many that stay", async () => {
   const f = await home();
   const on = f.make();

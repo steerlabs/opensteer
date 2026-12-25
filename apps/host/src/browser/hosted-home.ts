@@ -472,7 +472,7 @@ export class HostedHome {
     if (z.object({ closed: z.literal(true) }).safeParse(answer).success) this.onRefused?.(person);
     return answer;
   }
-  /** Something may have ended or been opened. The database says so of a sign-out, whoever made it. */
+  /** Something may have ended or been opened. The database says so of every end, whoever wrote it. */
   wake() {
     if (this.#ending.signal.aborted) return;
     this.#drain.wake();
@@ -571,23 +571,19 @@ export class HostedHome {
     return result.data;
   }
   async endAgents() {
-    try {
-      await this.#main.catalog.store.database
-        .insertInto("hostedBrowserSessions")
-        .values({ sessionId: "agent", expiresAt: new Date(this.#clock.now()), ended: true })
-        // A second end can arrive before the first acknowledgement. Give it
-        // a distinct delivery stamp even if both were queued in one millisecond.
-        .onConflict((o) =>
-          o.column("sessionId").doUpdateSet({
-            ended: true,
-            expiresAt: sql<Date>`greatest(excluded.expires_at, hosted_browser_sessions.expires_at + interval '1 millisecond')`,
-          }),
-        )
-        .execute();
-    } finally {
-      // A write whose answer was lost may be there all the same, and nothing else tells of it.
-      this.wake();
-    }
+    await this.#main.catalog.store.database
+      .insertInto("hostedBrowserSessions")
+      .values({ sessionId: "agent", expiresAt: new Date(this.#clock.now()), ended: true })
+      // A second end can arrive before the first acknowledgement. Give it
+      // a distinct delivery stamp even if both were queued in one millisecond.
+      .onConflict((o) =>
+        o.column("sessionId").doUpdateSet({
+          ended: true,
+          expiresAt: sql<Date>`greatest(excluded.expires_at, hosted_browser_sessions.expires_at + interval '1 millisecond')`,
+        }),
+      )
+      .execute();
+    this.wake();
     await this.#drain.settled();
     await Promise.all(this.#lastDeliveries);
   }
@@ -655,7 +651,7 @@ export class HostedHome {
       deliveries.push(tracked);
     }
     this.#lastDeliveries = deliveries;
-    // The database's word of a sign-out can be lost with a connection that died silently.
+    // The database's word of an end can be lost with a connection that died silently.
     if (rows.length > 0) nextWake = Math.min(nextWake, now + 30_000);
     return nextWake === Infinity ? null : new Date(nextWake);
   }

@@ -26,16 +26,15 @@ export async function applyHostedBrowserTabs(db: Kysely<unknown>) {
  `.execute(db);
 }
 
-/** Notify the Host on commit whenever an auth_sessions deletion ends a hosted browser session. */
+/** Tells the Host, on commit, of every end waiting to be sent, whoever wrote it. */
 export async function applyHostedBrowserLogoutNotify(db: Kysely<unknown>) {
   await sql`
- create or replace function hosted_browser_logout() returns trigger language plpgsql as $$
+ create function hosted_browser_ended() returns trigger language plpgsql as $$
  begin
-  update hosted_browser_sessions set ended=true where session_id=old.id;
-  if found then
-   perform pg_notify('hosted_browser_logout', '');
-  end if;
-  return old;
+  perform pg_notify('hosted_browser_logout', '');
+  return null;
  end $$;
+ create trigger hosted_browser_ended after insert or update on hosted_browser_sessions
+  for each row when (new.ended) execute function hosted_browser_ended();
  `.execute(db);
 }

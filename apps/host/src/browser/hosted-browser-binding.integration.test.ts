@@ -558,6 +558,8 @@ it("only acknowledges the exact end delivered before a later write", async () =>
 });
 it("tells the Account that agents ended though the answer to writing it down was lost", async () => {
   const f = await signedInHome();
+  const lease = await acquireDeploymentAuthorityLease(f.db);
+  await lease.listen(hostedBrowserLogoutChannel, () => f.home.wake());
   /** The same query, which runs and then loses its connection. */
   const losing = <Query extends object>(query: Query): Query =>
     new Proxy(query, {
@@ -585,10 +587,11 @@ it("tells the Account that agents ended though the answer to writing it down was
       ),
     );
   } finally {
+    await lease.close();
     await f.close();
   }
 });
-it("makes no periodic query while idle or before expiry, and observes direct deletion within one second", async () => {
+it("looks at nothing while idle, no more than every 30 s before an expiry, and hears of a direct deletion within one second", async () => {
   const clock = new ManualClock();
   const f = await signedInHome(clock);
   const lease = await acquireDeploymentAuthorityLease(f.db);
