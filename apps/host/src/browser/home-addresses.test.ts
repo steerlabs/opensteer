@@ -57,14 +57,17 @@ describe("HomeAddressBook", () => {
       listenPort: 4310,
       readRoute: async () => null,
     });
-    expect(() => book.linkOrigin()).toThrow(/Connect/);
     expect(() => book.connectionOrigin()).toThrow(/Connect/);
+    // A link is written where a task's end is recorded, so it always has an address.
+    expect(book.linkOrigin()).toBe("https://private.home.test");
     book.publish("https://first.connect.test");
+    expect(book.linkOrigin()).toBe("https://first.connect.test");
     expect(book.connectionOrigin()).toBe("https://first.connect.test");
     book.publish("https://second.connect.test");
     expect(book.connectionOrigin()).toBe("https://second.connect.test");
     book.publish(null);
     expect(() => book.connectionOrigin()).toThrow(/Connect/);
+    expect(book.linkOrigin()).toBe("https://private.home.test");
   });
 
   it("counts the listen port and a loopback canonical origin's own port", () => {

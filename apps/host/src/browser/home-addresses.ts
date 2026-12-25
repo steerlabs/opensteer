@@ -72,12 +72,14 @@ export class HomeAddressBook {
   /**
    * The address a link to this Home names (a task in a channel message): its Opensteer's one
    * stable address while the Home holds a route, so the link outlives a move to another computer;
-   * otherwise the address clients can use directly.
+   * its canonical origin otherwise. It always answers: links are written in the transactions that
+   * record how a task ended or what it asks, and none of those may fail for want of an address.
    */
   linkOrigin(): string {
-    return this.#route ?? this.connectionOrigin();
+    return this.#route ?? this.#canonicalOrigin;
   }
 
+  /** The address a client dials now. Throws while a Cloud Computer has none: never record with it. */
   connectionOrigin(): string {
     return homeConnectionOrigins(this.#canonicalOrigin, this.#personalRemoteAccess, this.#route)[0];
   }
