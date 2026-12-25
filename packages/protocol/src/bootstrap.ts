@@ -63,6 +63,8 @@ export const HostBootstrapEnvironmentSchema = z.object({
   }),
   /** When the person stopped agents on this environment's computer, while that holds. */
   agentsStoppedSince: z.string().nullable().optional(),
+  /** Opensteer moved here and this computer still takes over the agents' files: work waits. */
+  filesArriving: z.literal(true).optional(),
 });
 
 export const HostBootstrapHarnessSchema = z.object({

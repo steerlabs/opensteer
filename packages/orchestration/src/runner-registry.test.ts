@@ -5448,6 +5448,60 @@ describe("long Request holds", () => {
 });
 
 describe("Agent home files and output image hooks", () => {
+  it("knows a main computer that still takes over Agent home after a move", async () => {
+    let handover: object | undefined = { seedId: `ahs_${"a".repeat(32)}`, token: "t".repeat(43) };
+    const ready = vi.fn();
+    const environmentId = createId("environment");
+    const runnerId = createId("runner");
+    const registry = new RunnerRegistry({
+      hooks: {
+        authorize: async () => undefined,
+        onEvent: commitThrough,
+        agentHome: async () => ({
+          agentHome: { computerId: runnerId, path: "/home/me/Opensteer" },
+          agentHomeIsProvisional: true as const,
+          ...(handover ? { agentHomeHandover: handover as never } : {}),
+        }),
+        onAgentHomeReady: ready,
+        onAgentHomeReport: async () => true,
+      },
+    });
+    const connect = async (peer: MemoryRunnerPeer, connectionGeneration: number) => {
+      const identity = hello(runnerId, environmentId, `rbt_${crypto.randomUUID()}`);
+      await registerAttached(
+        registry,
+        {
+          ...identity,
+          capabilities: [...identity.capabilities, "agent-home-files-v1"],
+          connectionGeneration,
+        },
+        peer,
+      );
+    };
+    try {
+      expect(registry.isAgentHomeArriving(runnerId)).toBe(false);
+      const peer = new MemoryRunnerPeer("arriving-runner");
+      await connect(peer, 1);
+      expect(registry.isAgentHomeArriving(runnerId)).toBe(true);
+      await registry.handle(peer, {
+        ...fenceOf(peer),
+        environmentId,
+        path: "/home/me/Opensteer",
+        rootIdentity: { fileId: "99", kind: "posix", volumeId: "1" },
+        type: "runner.agent-home.report",
+      });
+      expect(registry.isAgentHomeArriving(runnerId)).toBe(false);
+      expect(ready).toHaveBeenCalledOnce();
+
+      // Every later connection only has to find it again, which nobody is told of.
+      handover = undefined;
+      await connect(new MemoryRunnerPeer("arrived-runner"), 2);
+      expect(registry.isAgentHomeArriving(runnerId)).toBe(false);
+    } finally {
+      await registry.close();
+    }
+  });
+
   it("gates requestHomeFile on connection and agent-home-files-v1, cancels on abort, and routes reports", async () => {
     const agentHomeReports: unknown[] = [];
     const outputImagePublishes: unknown[] = [];

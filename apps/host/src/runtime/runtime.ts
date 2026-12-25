@@ -3636,6 +3636,7 @@ export async function createHostRuntime(
         bindRunFileTransfer: (transfer, method, binding, signal) =>
           runFileRelay.bind(transfer, method, binding, signal, { allowHttpPeer: true }),
         onAgentHomeReady: () => {
+          resourceRevisions.bump("environment");
           void ui.wake();
         },
         onAgentHomeReport: async (identity, report, signal) => {

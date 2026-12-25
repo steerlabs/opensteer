@@ -167,6 +167,8 @@ export interface EnvironmentSummary {
   };
   /** When the person stopped agents on this location's computer, while that holds. */
   agentsStoppedSince?: string | null | undefined;
+  /** Opensteer moved here and this computer still takes over the agents' files: work waits. */
+  filesArriving?: true | undefined;
 }
 
 export type HarnessDriverSummary =
