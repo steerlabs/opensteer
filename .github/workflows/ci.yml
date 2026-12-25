@@ -277,7 +277,8 @@ jobs:
           pnpm --filter @opensteer/runner build:native-fs:test
           pnpm --filter @opensteer/desktop build:process-supervisor
           mapfile -t files < "$RUNNER_TEMP/files"
-          pnpm exec vitest run "${files[@]}" --shard=${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=junit --reporter=json --reporter=./scripts/ci-inventory-reporter.ts --outputFile.junit="$RUNNER_TEMP/evidence/tests-${{ matrix.shard }}.xml" --outputFile.json="$RUNNER_TEMP/evidence/tests-${{ matrix.shard }}.results.json" 2>&1 | tee "$RUNNER_TEMP/evidence/tests-${{ matrix.shard }}.log"
+          # The configuration leaves cores for other work beside the tests; here there is none.
+          pnpm exec vitest run "${files[@]}" --maxWorkers=4 --shard=${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=junit --reporter=json --reporter=./scripts/ci-inventory-reporter.ts --outputFile.junit="$RUNNER_TEMP/evidence/tests-${{ matrix.shard }}.xml" --outputFile.json="$RUNNER_TEMP/evidence/tests-${{ matrix.shard }}.results.json" 2>&1 | tee "$RUNNER_TEMP/evidence/tests-${{ matrix.shard }}.log"
       - name: Verify populated Go caches before publishing
         if: ${{ success() && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.setup.outputs.go-cache-hit != 'true' }}
         shell: bash
