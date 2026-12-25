@@ -132,8 +132,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
   readonly #accountOperations = new Map<string, Promise<RevokeConnectResponse | undefined>>();
   #lastReport: Promise<void> = Promise.resolve();
   #waitingReport:
-    | { send: () => Promise<void>; readonly sender: string; sent: Promise<void> }
-    | undefined;
+    { send: () => Promise<void>; readonly sender: string; sent: Promise<void> } | undefined;
   readonly #disconnectRunners: () => Promise<void>;
   readonly #accountLinkChanged: () => void;
   readonly #routeChanged: (routeOrigin: string | null) => void;
