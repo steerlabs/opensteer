@@ -14,6 +14,7 @@ import {
 } from "@opensteer/core";
 import { HarnessRegistry } from "@opensteer/harness";
 import { CodexHarnessDriver } from "@opensteer/harness-codex";
+import { RunnerRegistry } from "@opensteer/orchestration";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AutomaticModelsView } from "@opensteer/protocol";
 import {
@@ -489,6 +490,7 @@ integration("Task naming through the Runner", () => {
     );
     warn.mockRestore();
     const passes = vi.spyOn(host.store, "listThreadNamingCandidates");
+    const registered = vi.spyOn(RunnerRegistry.prototype, "register");
     const environmentId = createId("environment");
     const laptop = await startRunner(
       { origin: f.active.hostOrigin },
@@ -502,8 +504,10 @@ integration("Task naming through the Runner", () => {
       },
     );
     try {
-      // The Host asks for its accounts' models only once it could have started a pass.
+      // A pass starts once the laptop is attached and its catalogs are synced, in either order.
       await vi.waitFor(async () => {
+        const runners = registered.mock.contexts[0] as RunnerRegistry | undefined;
+        expect(runners?.isAttached(environmentId)).toBe(true);
         const [account] = await host.store.listHarnessInstances({
           environmentIds: [environmentId],
         });
@@ -526,6 +530,7 @@ integration("Task naming through the Runner", () => {
       expect(passes).toHaveBeenCalledTimes(1);
     } finally {
       passes.mockRestore();
+      registered.mockRestore();
       await laptop.stop();
     }
   });
