@@ -23,7 +23,7 @@ export const send_to_person = defineAgentTool({
   name: "send_to_person",
   title: "Send to the person",
   description:
-    "Send this Run’s requester a message in this task now, while work continues; it may notify their devices. It expects no answer: to get one, use ask_person. On a background wake or in a delegation, nobody is waiting for a message and this one may interrupt the person.",
+    "Send this Run’s requester a message (up to 2,000 characters) in this task now, while work continues; it may notify their devices. For an answer, use ask_person. On a background wake or in a delegation, nobody is waiting and it may interrupt the person.",
   input: z.strictObject({ message: PersonMessageSchema }),
   output: PersonMessageOutputSchema,
   access: "write",
