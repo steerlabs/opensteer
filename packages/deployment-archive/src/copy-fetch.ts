@@ -6,8 +6,8 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import type { CopyPosition, TreeCopyReceiver } from "./copying.js";
 
-/** What the source says when it has no part to give, in `copyAnswerHeader`. */
-export type CopyAnswer = "part" | "last-part" | "making" | "unchanged" | "complete";
+/** What the source says, in `copyAnswerHeader`: that it sends a part, or why there is none. */
+export type CopyAnswer = "part" | "last-part" | "making" | "unchanged" | "complete" | "start-over";
 export const copyAnswerHeader = "x-opensteer-copy";
 
 /** The query that asks for the part after `position`. */
@@ -80,7 +80,7 @@ export async function receiveCopy(options: ReceiveCopyOptions): Promise<void> {
     for (let failures = 0; ;) {
       signal.throwIfAborted();
       await settle(partsWaiting);
-      let answer: CopyAnswer | "start-over" | "failed";
+      let answer: CopyAnswer | "failed";
       try {
         answer = await fetchPart(options, signal);
         failures = 0;
@@ -117,7 +117,7 @@ export async function receiveCopy(options: ReceiveCopyOptions): Promise<void> {
 async function fetchPart(
   { url, downloadToken, receiver, fetch: request = fetch }: ReceiveCopyOptions,
   signal: AbortSignal,
-): Promise<CopyAnswer | "start-over"> {
+): Promise<CopyAnswer> {
   const begun = await receiver.begun();
   const silent = new AbortController();
   const timer = setTimeout(() => silent.abort(new Error("The source fell silent")), silentMs);
@@ -132,12 +132,11 @@ async function fetchPart(
         ...(begun ? { range: `bytes=${begun.bytes}-`, "if-range": `"${begun.digest}"` } : {}),
       },
     });
-    // The source alone says that, and nothing else with it: an Opensteer that has moved away answers
-    // everything with 409, and why.
-    if (response.status === 409 && !response.headers.has("content-type")) return "start-over";
     if (response.status === 404) throw new CopyEndedError();
     const answer = response.headers.get(copyAnswerHeader) as CopyAnswer | null;
-    if (response.status === 204 && answer) return answer;
+    // Only in the source's own words: a bare 409 may come from anybody on the way, and from an
+    // Opensteer that has moved away.
+    if (response.status === (answer === "start-over" ? 409 : 204) && answer) return answer;
     // Somebody on the way, or the source in trouble, says nothing about what has arrived.
     if (![200, 206, 416].includes(response.status))
       throw new Error(`The source answered ${response.status}`);

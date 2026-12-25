@@ -34,7 +34,7 @@ let sealed: boolean;
 let line: ("cut" | "refuse" | "alter" | "empty")[];
 let served: { part: number; from: number }[];
 let ended: boolean;
-/** The source answers as an Opensteer that has moved does, whatever it is asked. */
+/** Somebody else answers 409 at the source's address, as an Opensteer that has moved does. */
 let moved: boolean;
 let askedMoved: number;
 let finalAnswerLost: boolean;
@@ -69,7 +69,7 @@ beforeEach(async () => {
         void response.writeHead(status, headers).end();
       if (moved) {
         askedMoved += 1;
-        return void response.writeHead(409, { "content-type": "application/json" }).end("{}");
+        return answer(409);
       }
       if (ended || request.headers.authorization !== "Bearer the-token") return answer(404);
       if (trouble === "refuse") return answer(502);
@@ -82,7 +82,7 @@ beforeEach(async () => {
           if (error instanceof CopyLostError) return null;
           throw error;
         });
-      if (!next) return answer(409);
+      if (!next) return answer(409, { [copyAnswerHeader]: "start-over" });
       if (next.kind === "complete" && finalAnswerLost) {
         // It heard that everything is there, and the other Opensteer took over; its answer is lost.
         ended = true;
