@@ -16,7 +16,7 @@ it("keeps the start of an answer longer than a call returns, and says that it is
   expect(execution.value).toMatchObject({ shortened: true });
   expect(value).toMatchObject({ bytes: jsonBytes(long) });
   expect((value as { start: string }).start).toMatch(/^\[\{"id":0,"subject":"Update 0"\}/u);
-  expect(next).toContain("never repeat a write");
+  expect(next).toContain("Never repeat a write");
   expect(jsonBytes(result)).toBeLessThan(executionResultBytes);
 });
 
@@ -26,9 +26,11 @@ it("leaves the short answers of a batch whole", () => {
   const result = shortenDirectResult(
     direct([call("mail.list", long), short, refused]),
     executionResultBytes,
-  ) as { execution: { value: unknown[] } };
+  ) as { next: string; execution: { value: unknown[] } };
   expect(result.execution.value[0]).toHaveProperty("shortened", true);
   expect(result.execution.value.slice(1)).toEqual([short, refused]);
+  // One of them did not run, and what is said of all of them has to be true of it.
+  expect(result.next).toContain("own ok says whether it worked");
 });
 
 it("cuts only the longest answers, as many as it takes", () => {

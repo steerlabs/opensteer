@@ -138,7 +138,7 @@ export function shortenDirectResult(result: unknown, limit: number): unknown {
 const longestPreview = 4_000;
 const previewLengths = Array.from({ length: 12 }, (_, halved) => longestPreview >> halved);
 const shortenedNext =
-  "Answers marked shortened are longer than a call returns, so only their start is here. The calls ran: never repeat a write to read the rest. For a read, ask for less, or filter it in a program.";
+  "Only the start of each answer marked shortened is shown. Each call's own ok says whether it worked. Never repeat a write to read the rest. For a read, ask for less, or filter it in a program.";
 
 /** The direct backend envelopes its values before handing them to the engine. */
 export function projectDirectPluginTools(
