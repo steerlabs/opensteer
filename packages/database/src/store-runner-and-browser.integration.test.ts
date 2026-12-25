@@ -1416,6 +1416,14 @@ describeStore("PostgreSQL store", (it) => {
     );
     for (const query of ["%", "_", "100%"])
       expect((await read({ query })).threads.map((thread) => thread.id)).toEqual([unrelated.id]);
+    // Notes shorten an ID to its beginning; a letter or two of one is an ordinary search.
+    for (const query of [
+      sibling.id.slice(0, 12),
+      sibling.id.slice(0, 12).toUpperCase(),
+      sibling.id,
+    ])
+      expect((await read({ query })).threads.map((thread) => thread.id)).toEqual([sibling.id]);
+    expect((await read({ query: "thr_" })).threads).toEqual([]);
     await expect(read({ before: "invalid" })).rejects.toMatchObject({ code: "bad_request" });
     const outsider = await f.store.createUser("Other person");
     await expect(

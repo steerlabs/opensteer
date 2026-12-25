@@ -60,7 +60,11 @@ function validateReadWindow(
   if (input.itemId && (input.cursor || input.query || input.aroundMessageId))
     ctx.addIssue({ code: "custom", message: "itemId excludes paging and search" });
   if (input.view === "activity" && (input.query || input.aroundMessageId))
-    ctx.addIssue({ code: "custom", message: "Search requires messages view" });
+    ctx.addIssue({
+      code: "custom",
+      message:
+        "query and aroundMessageId work on messages. Leave out view, or read activity without them.",
+    });
 }
 const readInput = z
   .strictObject({
@@ -79,7 +83,7 @@ const readInput = z
       .optional()
       .describe("nextTextOffset of a cut-off item, with its itemId."),
     cursor: CursorSchema.optional(),
-    query: z.string().trim().min(1).max(256).optional(),
+    query: z.string().trim().min(1).max(256).optional().describe("Messages only."),
     aroundMessageId: MessageIdSchema.optional().describe(
       "Messages around this one; excludes query and cursor.",
     ),
@@ -90,7 +94,7 @@ export const opensteer_task_read = defineAgentTool({
   targetFields: ["taskId"],
   title: "Read a task",
   description:
-    "Read a task with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, work, recentRuns and recentPlaces; a recent place is not proof it is still open. messages returns published messages and settled non-secret questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
+    "Read a task with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, work, recentRuns and recentPlaces, which may be closed by now. messages returns messages and settled questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
   input: readInput,
   output: ThreadReadOutputSchema,
   access: "read",
@@ -101,7 +105,7 @@ export const opensteer_task_list = defineAgentTool({
   name: "opensteer_task_list",
   title: "List tasks",
   description:
-    "List reachable tasks with their work state, newest updated first, up to 50 per page. query searches titles and messages. parentTaskId lists tasks nested under or delegated by that task. delegationId and taskStatus can be null. changedSince lists tasks with new messages, settled questions or non-quiet Done changes after that time.",
+    "List reachable tasks with their work state, newest updated first. query searches titles and messages, or finds a task by the first 10 or more characters of its ID. parentTaskId lists tasks nested under or delegated by that task. changedSince lists tasks with new messages, settled questions or non-quiet Done changes after that time.",
   input: z.strictObject({
     changedSince: IsoDateTimeSchema.optional(),
     cursor: CursorSchema.optional(),
