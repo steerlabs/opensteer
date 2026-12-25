@@ -42,9 +42,11 @@ import {
 } from "@opensteer/client/host";
 import {
   cloudComputerStarting,
+  mainComputerChangeCommand,
   mainComputerHold,
   mainComputerWords,
   waitingCloudComputer,
+  waitingCloudComputerView,
 } from "@opensteer/client/computers";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -282,6 +284,7 @@ function NewTask(
   // While Opensteer moves or is paused a new task waits and says so above the field.
   const hold = mainComputerHold(snapshot.mainComputer);
   const cloudReady = waitingCloudComputer(snapshot.mainComputer);
+  const cloudWaits = cloudReady && !cloudReady.notNow ? waitingCloudComputerView(cloudReady) : null;
   // Until the socket confirms a scope, we cannot judge the saved workspace owner.
   const wake = useWorkspaceWake(
     scopeKey === null ? null : hostClient,
@@ -659,11 +662,25 @@ function NewTask(
             detail={mainComputerWords("starting.detail")}
             title={mainComputerWords("starting.title")}
           />
-        ) : sent === null && cloudReady && !cloudReady.notNow && deploymentId ? (
+        ) : sent === null && cloudReady && cloudWaits?.ready && deploymentId ? (
           <ComposerNotice
             action={{
               label: mainComputerWords("ready.move"),
-              onPress: () => navigation.navigate("SettingsDevices", { deploymentId }),
+              onPress: () =>
+                void hostClient
+                  .dispatch(
+                    mainComputerChangeCommand({
+                      kind: "cloud-computer",
+                      computerId: cloudReady.computerId,
+                    }),
+                  )
+                  .catch((error: unknown) => {
+                    const issue = clientIssue(error, {
+                      operation: "action",
+                      label: "move Opensteer",
+                    });
+                    if (issue !== null) setLine(issueLine(issue, `switch:${Date.now()}`));
+                  }),
             }}
             closeLabel={mainComputerWords("ready.later")}
             onClose={() =>
@@ -676,7 +693,7 @@ function NewTask(
                 .catch(noop)
             }
           >
-            {`${mainComputerWords("ready.title")}. ${mainComputerWords("ready.detail")}`}
+            {`${cloudWaits.title}. ${cloudWaits.detail}`}
           </ComposerNotice>
         ) : null
       }

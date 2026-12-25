@@ -2,6 +2,7 @@ import {
   mainComputerHold,
   mainComputerWords,
   waitingCloudComputer,
+  waitingCloudComputerView,
 } from "@opensteer/client/computers";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
@@ -61,16 +62,18 @@ export function mainComputerRows(input: {
           ]
         : []),
     ];
+  const waiting = waitingCloudComputer(input.status);
+  const cloud = waiting && waitingCloudComputerView(waiting);
   return [
     input.computer,
-    ...(waitingCloudComputer(input.status)
+    ...(cloud
       ? [
           {
             key: "main-cloud-ready",
             kind: "status" as const,
             tone: "neutral" as const,
-            label: mainComputerWords("ready.title"),
-            detail: mainComputerWords("ready.detail"),
+            label: cloud.title,
+            detail: cloud.detail,
           },
         ]
       : []),

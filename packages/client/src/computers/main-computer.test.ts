@@ -17,6 +17,7 @@ import {
   mainComputerHold,
   mainComputerMovedLine,
   moveHereProblemLine,
+  waitingCloudComputerView,
 } from "./main-computer.js";
 
 const deploymentId = "dep_00000000-0000-4000-8000-000000000001";
@@ -139,6 +140,22 @@ describe("Opensteer moving or paused", () => {
         "It can’t reach your account right now, so it isn’t starting tasks or automations. It continues by itself when it can.",
       held: "Sends when Opensteer continues",
     });
+  });
+
+  it("asks to switch once the files are there, and at once where a Home copies none ahead", () => {
+    const view = (copied?: number) =>
+      waitingCloudComputerView({
+        computerId: "cc_1",
+        notNow: false,
+        ...(copied === undefined ? {} : { copied }),
+      });
+    expect(view(0.999)).toEqual({
+      ready: false,
+      title: "Getting your Cloud Computer ready",
+      detail: "Copying your files there while you work · 99%",
+    });
+    expect(view(1)).toMatchObject({ ready: true, title: "Your Cloud Computer is ready" });
+    expect(view()).toEqual(view(1));
   });
 
   it("says once, on the old main computer, where Opensteer now runs", () => {

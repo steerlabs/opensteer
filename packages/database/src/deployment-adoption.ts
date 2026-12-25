@@ -837,7 +837,7 @@ export async function holdAfterRestore(
       main?.sealedAt ||
       main?.supersededEpoch ||
       main?.pendingCompletionTransferId ||
-      main?.change
+      (main?.change && !("ahead" in main.change))
     )
       throw new Error(
         "This backup belongs to a Home in a move. Resolve the move before restoring.",
@@ -846,6 +846,8 @@ export async function holdAfterRestore(
       restoreId: sql<string>`gen_random_uuid()`,
       pausedAt: now,
       leaseUntil: null,
+      // Files that went ahead to a Cloud Computer are no move, and go again.
+      change: null,
       stayed: null,
       updatedAt: now,
     };
@@ -853,7 +855,7 @@ export async function holdAfterRestore(
     else
       await tx
         .insertInto("mainComputer")
-        .values({ ...hold, singletonKey: "primary", change: null, restoreStandalone: true })
+        .values({ ...hold, singletonKey: "primary", restoreStandalone: true })
         .execute();
     await tx
       .updateTable("clientSyncState")

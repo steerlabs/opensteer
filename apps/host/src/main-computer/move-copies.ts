@@ -35,6 +35,8 @@ export interface MoveCopyOffer {
   readonly downloadToken: string;
   /** The seal under which nothing changes here any more; null while everybody works. */
   readonly seal: string | null;
+  /** Nobody has started the move yet (`MainComputerChange.copyAhead`). */
+  readonly ahead?: true;
 }
 
 /** An answer has to begin before anything on the way gives up on it. */
@@ -108,6 +110,8 @@ export interface MoveCopiesOptions {
   readonly agentHome: () => Promise<string>;
   /** This Home's own migrations, oldest first. */
   readonly migrations: readonly string[];
+  /** Whether this computer is on a network to be spared: files that only go ahead wait for another. */
+  readonly spareNetwork?: () => Promise<boolean>;
 }
 
 /**
@@ -212,6 +216,8 @@ export class MoveCopies {
     }
     this.#asked.add(name);
     this.#askedAgain.add(name);
+    // Whoever asks waits a little after this answer, as it never does after "making".
+    if (offer.ahead && (await this.#options.spareNetwork?.())) return { kind: "unchanged" };
     return (await this.#source(offer, name)).next(position, offer);
   }
 

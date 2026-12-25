@@ -334,7 +334,7 @@ describe("Devices: the main computer card", () => {
     );
   });
 
-  it("says a Cloud Computer is ready, moves only on a press, and keeps the button after Not now", async () => {
+  it("says a Cloud Computer is ready with what happens, and switches on one press", async () => {
     const { container } = await render(
       <>
         <MainComputerHeldNotice />
@@ -348,21 +348,39 @@ describe("Devices: the main computer card", () => {
       ),
     );
     expect(container.querySelectorAll(".devices-main .main-hold")).toHaveLength(1);
-    expect(container.textContent).toContain("Nothing runs on it until you move Opensteer there.");
+    const notice = container.querySelector(".composer-notice")!;
+    expect(notice.textContent).toContain("running tasks stop");
+    expect(notice.textContent).toContain("Sign in to your AI accounts there once");
     const dispatch = vi.spyOn(host!, "dispatch");
-    // It opens the one dialog, with the Cloud Computer chosen and what moves counted.
-    await act(async () => button("Move Opensteer…")!.click());
-    expect(dispatch).not.toHaveBeenCalled();
-    const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value).toBe(
-      "cc_mock_ready",
-    );
-    await vi.waitFor(() => expect(dialog.textContent).toMatch(/Moving along: \d+ tasks/u));
-    expect(button("Move Opensteer")!.disabled).toBe(false);
-    const later = [...dialog.querySelectorAll("button")].find(
-      (candidate) => candidate.textContent === "Not now",
+    const press = [...notice.querySelectorAll("button")].find(
+      (candidate) => candidate.textContent === "Switch",
     )!;
-    await act(async () => later.click());
+    await act(async () => press.click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "mainComputer.change.start",
+        target: { kind: "cloud-computer", computerId: "cc_mock_ready" },
+      }),
+    );
+  });
+
+  it("asks nothing while the files are on their way, and can be stopped on Devices", async () => {
+    const { container } = await render(
+      <>
+        <MainComputerHeldNotice />
+        <DevicesSection />
+      </>,
+      { main: "cloud-copying", onThisComputer: true },
+    );
+    await vi.waitFor(() =>
+      expect(container.querySelector(".devices-main .main-hold")?.textContent).toContain(
+        "Copying your files there while you work · 46%",
+      ),
+    );
+    expect(container.querySelector(".composer-notice")).toBeNull();
+    const dispatch = vi.spyOn(host!, "dispatch");
+    await act(async () => button("Stop")!.click());
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ type: "mainComputer.change.notNow", computerId: "cc_mock_ready" }),
     );
@@ -381,8 +399,7 @@ describe("Devices: the main computer card", () => {
     );
     expect(container.querySelector(".composer-notice")).toBeNull();
     const dispatch = vi.spyOn(host!, "dispatch");
-    await act(async () => button("Move Opensteer…")!.click());
-    await act(async () => button("Move Opensteer")!.click());
+    await act(async () => button("Switch")!.click());
     expect(dispatch).toHaveBeenLastCalledWith(
       expect.objectContaining({
         type: "mainComputer.change.start",
