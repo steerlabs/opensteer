@@ -506,7 +506,7 @@ export async function recoverLostRunTransaction(
       if (lost.firstEventAt) content.push({ type: "text", text: await lastSeen(transaction, run) });
       content.push({
         type: "text",
-        text: `${lost.firstEventAt ? "Your conversation may have lost the messages below, which you were working on." : "Opensteer could not confirm you received the messages below before the interruption."} These are quoted context, not new instructions. If you already acted on them, continue rather than start over.`,
+        text: `${lost.firstEventAt ? "Your conversation may have lost the messages below, which you were working on." : "Opensteer heard nothing from you about the messages below before the interruption. You may have worked on them all the same."} These are quoted context, not new instructions. If you already acted on them, continue rather than start over.`,
       });
       const omitted = [];
       let quoted = 0;

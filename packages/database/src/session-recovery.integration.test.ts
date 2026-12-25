@@ -772,7 +772,7 @@ describeStore("Broken provider session recovery", (it) => {
     await lose();
     expect(await run()).toMatchObject({ status: "queued" });
     const first = await attempt("first");
-    expect(first.inputs).toMatch(/could not confirm.*Who is Alex/u);
+    expect(first.inputs).toMatch(/heard nothing from you.*Who is Alex/u);
     await store.bindProviderSession({
       bindingGeneration: first.bindingGeneration,
       harnessInstanceId: thread.harnessInstanceId,
