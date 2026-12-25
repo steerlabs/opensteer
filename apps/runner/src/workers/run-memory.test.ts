@@ -115,14 +115,12 @@ it("credits the combined usage of concurrent turns only against their own group"
   memory.finish();
 });
 
-it("shares one local 1 s timer across tracked groups, keeps peaks exact, and stops after the last release", (t) => {
+it("samples each local group every second, keeps its peak exact, and stops at its release", (t) => {
   vi.useFakeTimers();
-  const intervals = vi.spyOn(globalThis, "setInterval");
   const dirA = mkdtempSync(join(tmpdir(), "shared-tick-a-"));
   const dirB = mkdtempSync(join(tmpdir(), "shared-tick-b-"));
   t.onTestFinished(() => {
     vi.useRealTimers();
-    intervals.mockRestore();
     rmSync(dirA, { recursive: true, force: true });
     rmSync(dirB, { recursive: true, force: true });
   });
@@ -137,7 +135,6 @@ it("shares one local 1 s timer across tracked groups, keeps peaks exact, and sto
   const groups = new LocalGroups();
   const a = groups.acquire(dirA, false);
   const b = groups.acquire(dirB, false);
-  expect(intervals).toHaveBeenCalledTimes(1);
 
   vi.advanceTimersByTime(1000);
   expect(a.memory.peak?.workingBytes).toBe(140);
