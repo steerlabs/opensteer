@@ -268,11 +268,11 @@ export class CommandTools {
     // A family, or the first part of a command's own name, such as ui.
     const inFamily = ({ family, type }: { family: string; type: string }) =>
       family === input.family || type.startsWith(`${input.family}.`);
-    // Family names are public: an unknown one is a mistake, a known one may hold nothing for you.
+    // These names are public: an unknown one is a mistake, a known one may hold nothing for you.
     if (
       input.family &&
       !(commandFamilies as readonly string[]).includes(input.family) &&
-      !held.some(inFamily)
+      !Object.keys(commandTable).some((type) => type.startsWith(`${input.family}.`))
     )
       throw new OpensteerError({
         code: "bad_request",

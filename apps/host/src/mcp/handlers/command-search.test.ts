@@ -1,18 +1,19 @@
 import { commandSubject } from "@opensteer/database";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { CommandTools } from "./commands.js";
 
+const whole = { scope: null, grant: null };
+const access = vi.hoisted(() => ({ now: { scope: null, grant: null } as object }));
 vi.mock("../../commands/dispatch.js", async (original) => ({
   ...(await original<typeof import("../../commands/dispatch.js")>()),
   agentCommandScope: () => async (caller: { key: string }) => ({
-    scope: null,
-    grant: null,
+    ...access.now,
     mode: "full-access",
     execution: { subject: commandSubject(caller.key) },
   }),
 }));
 
-/** What a person's own full-access task may change; nothing here reads the database. */
+/** What a person's own full-access task may change, unless a test narrows it; none reads the database. */
 const tools = new CommandTools({
   database: undefined as never,
   administration: undefined as never,
@@ -45,5 +46,12 @@ it("leaves out what matches clearly fewer of the words than the best", async () 
 
 it("takes the first part of a command's name for its family", async () => {
   expect(await find({ family: "ui" })).toEqual(expect.arrayContaining(["ui.activate"]));
+  await expect(find({ family: "nonsense" })).rejects.toThrow("No such family");
+});
+
+it("says that a family holds nothing for a caller, not that there is none", async () => {
+  onTestFinished(() => void (access.now = whole));
+  access.now = { scope: "selected", grant: { scope: "selected", tasks: true, resources: [] } };
+  expect(await find({ family: "ui" })).toEqual([]);
   await expect(find({ family: "nonsense" })).rejects.toThrow("No such family");
 });
