@@ -1599,7 +1599,14 @@ export async function commitRunnerEvent(
             mutation.state.now.getTime() -
               (together ? together.newestAt - Date.parse(event.emittedAt) : 0),
           ),
-          together?.currentAttemptId,
+          // A report alone takes the attempt read with its Run. What proves it current is the
+          // deployment's sync lock, not a lock on its row: taken before that read, it keeps out all
+          // that replaces or ends an attempt, so a wait for the Run cannot make the read outdated.
+          together
+            ? together.currentAttemptId
+            : attempt.status === "current" && attempt.endedAt === null
+              ? attempt.id
+              : undefined,
           integration,
         );
         // A message took the task's next sequence, so the task is read again after one.

@@ -62,7 +62,7 @@ export interface HostToolEffectHandle {
 /**
  * What the caller already locked: a Run, with its task locked after it and known to be present (the
  * Runner statement path passes the rows it admitted the statement against), and perhaps the
- * attempt, found current and not ended.
+ * attempt, found current and not ended: its row locked, or read under the deployment's sync lock.
  */
 interface HeldToolScope {
   readonly run: RunRow;
