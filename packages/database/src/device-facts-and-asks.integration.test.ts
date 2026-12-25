@@ -327,7 +327,7 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
         .execute();
       await f.database
         .insertInto("harnessCatalogs")
-        .values({ ...row, catalog: jsonValue({ status }) } as never)
+        .values({ ...row, catalog: jsonValue({ status, models: [] }) } as never)
         .execute();
     };
     const writes = (text: string) =>
@@ -342,15 +342,19 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
       await f.store.claimCommand(command.id, "one-card");
       await f.store.failCommand(command.id, "Sign in again", "seed-input");
     };
-    const ask = async ({ run }: Written, waits?: true) =>
+    const ask = async (
+      { run }: Written,
+      waits?: true,
+      authReason: "signed-out" | "usage-limit" = "signed-out",
+    ) =>
       (await f.store.requests.createHomeAuthRequest({
-        callId: `home-auth:${run.id}`,
+        callId: `home-auth:${run.id}:${authReason}`,
         originatingThreadId: thread.id,
         requestedBy: userId,
         harnessId: "claude",
         harnessInstanceId: account,
         harnessLabel: "Claude Code",
-        authReason: "signed-out",
+        authReason,
         sourceRunId: run.id,
         ...(waits ? { waits } : {}),
       }))!.request;
@@ -383,11 +387,30 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
 
     // The other way round: it waited, went out, and was refused before its question had closed.
     const waited = await ask(second, true);
+    await reads("ready");
     await isRefused(second);
     const again = await ask(second);
-    expect(again.id).not.toBe(waited.id);
-    // It took the other's place at once, and what closes waiting questions leaves it open.
-    expect(await open()).toEqual([{ id: again.id }]);
+    // The card stays the same one, and what closes waiting questions leaves it open now.
+    expect(again).toMatchObject({
+      id: waited.id,
+      callId: `home-auth:${second.run.id}:signed-out`,
+      settlement: { sourceRunId: second.run.id },
+    });
+    expect(again.createdAt > waited.createdAt).toBe(true);
+    // The refusal is remembered as any is, until the account itself says that it is signed out.
+    const refusal = () =>
+      f.database
+        .selectFrom("harnessInstances")
+        .select("authRefusedRunId")
+        .where("id", "=", account)
+        .executeTakeFirstOrThrow();
+    expect(await refusal()).toEqual({ authRefusedRunId: second.run.id });
+    await f.database
+      .updateTable("harnessInstances")
+      .set({ authRefusedAt: null, authRefusedRunId: null })
+      .where("id", "=", account)
+      .execute();
+    await reads("authentication-required");
     await f.store.requests.withdrawEndedWaits();
     expect(await open()).toEqual([{ id: again.id }]);
     // What an automation or another agent has waiting there is no word on the refused one.
@@ -400,6 +423,11 @@ describeStore("device facts, persisted sleep, and unified setup asks", (it) => {
     expect((await ask(third, true)).id).toBe(again.id);
     await signsIn();
     expect(await continuationsFor(f, again.id)).toEqual([{ requestId: again.id }]);
+
+    // A used-up limit is another matter: no sign-in answers it, so it closes no card for one.
+    const still = await ask(third, true);
+    const limit = await ask(second, undefined, "usage-limit");
+    expect((await open()).map(({ id }) => id).sort()).toEqual([still.id, limit.id].sort());
   });
 
   it("keeps usage-limit asks pending on ready catalog, settles on engine switch, skips continuation on dismiss, and seeds cache across restarts (H4 & H7)", async ({

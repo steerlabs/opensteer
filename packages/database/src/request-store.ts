@@ -1251,23 +1251,58 @@ export class RequestStore {
               .executeTakeFirst(),
           );
       }
-      // One card: a refused Run's question takes the place of a waiting one's, which closes without
-      // a word to the task. The other way round, the waiting Run is content with the open one.
-      if (!moved && !input.waits) {
-        const waited = await transaction
-          .selectFrom("requests")
-          .select("id")
-          .where("originatingThreadId", "=", input.originatingThreadId)
-          .where("originatingHomeKey", "=", `auth:${input.harnessInstanceId}`)
-          .where("status", "=", "pending")
-          .where("callId", "like", `${waitingCall}%`)
-          .execute();
-        await cancelPending(transaction, {
-          reason: "run-ended",
-          requestIds: waited.map(({ id }) => id),
-          resolvedAt: new Date(),
-        });
-      }
+      const presentation = {
+        kind: "external",
+        subject: { kind: "home.auth", id: input.harnessInstanceId },
+        title,
+        ...(input.detail ? { detail: input.detail } : {}),
+      } as const;
+      const settlement = {
+        mode: "account-link",
+        subjectKind: "home-auth",
+        harnessId: input.harnessId,
+        harnessInstanceId: input.harnessInstanceId,
+        authReason: input.authReason,
+        ...(input.sourceRunId ? { sourceRunId: input.sourceRunId } : {}),
+        ...(input.fallbackHarnesses?.length
+          ? { fallbackHarnesses: [...input.fallbackHarnesses] }
+          : {}),
+        externalAction: {
+          kind: "sign-in-engine",
+          label: `Sign in to ${input.harnessLabel}`,
+          targetId: input.harnessInstanceId,
+        },
+      } as const;
+      // One card: a waiting Run is content with the one a refused Run opened. The other way round,
+      // the waiting one's becomes the refused one's, as if it had been asked now.
+      const became =
+        !moved && !input.waits && input.authReason === "signed-out"
+          ? await transaction
+              .updateTable("requests")
+              .set({
+                callId,
+                createdAt: new Date(),
+                presentation: jsonValue(presentation),
+                settlement: jsonValue(settlement),
+              })
+              .where("originatingThreadId", "=", input.originatingThreadId)
+              .where("originatingHomeKey", "=", `auth:${input.harnessInstanceId}`)
+              .where("status", "=", "pending")
+              .where("callId", "like", `${waitingCall}%`)
+              .where(({ exists, not, selectFrom }) =>
+                not(
+                  exists(
+                    selectFrom("requests as asked")
+                      .select("asked.id")
+                      .where("asked.originatingHomeKey", "=", `auth:${input.harnessInstanceId}`)
+                      .where("asked.callId", "=", callId),
+                  ),
+                ),
+              )
+              .returning("id")
+              .executeTakeFirst()
+          : undefined;
+      if (became) await refreshRequestState(transaction, became.id);
       const result = moved
         ? null
         : await createRequestInTransaction(this.#links, transaction, {
@@ -1279,28 +1314,8 @@ export class RequestStore {
             originatingThreadId: input.originatingThreadId,
             requestedBy: input.requestedBy,
             payload: { kind: "person.question" },
-            presentation: {
-              kind: "external",
-              subject: { kind: "home.auth", id: input.harnessInstanceId },
-              title,
-              ...(input.detail ? { detail: input.detail } : {}),
-            },
-            settlement: {
-              mode: "account-link",
-              subjectKind: "home-auth",
-              harnessId: input.harnessId,
-              harnessInstanceId: input.harnessInstanceId,
-              authReason: input.authReason,
-              ...(input.sourceRunId ? { sourceRunId: input.sourceRunId } : {}),
-              ...(input.fallbackHarnesses?.length
-                ? { fallbackHarnesses: [...input.fallbackHarnesses] }
-                : {}),
-              externalAction: {
-                kind: "sign-in-engine",
-                label: `Sign in to ${input.harnessLabel}`,
-                targetId: input.harnessInstanceId,
-              },
-            },
+            presentation,
+            settlement,
           });
       // Remember a refusal the local catalog has not caught up with yet.
       // Changing engines, stopping a task or dismissing a warning cannot
@@ -1312,7 +1327,7 @@ export class RequestStore {
         !input.waits &&
         (!result ||
           (result.request.status === "pending" &&
-            (!result.replayed || result.request.callId !== input.callId)))
+            (!result.replayed || became || result.request.callId !== input.callId)))
       ) {
         const changed = await transaction
           .updateTable("harnessInstances")
