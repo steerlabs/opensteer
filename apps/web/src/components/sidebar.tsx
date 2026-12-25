@@ -965,7 +965,6 @@ export function Sidebar({
                 <button
                   aria-label="New task"
                   className="icon-btn icon-btn--small side-head__action"
-                  data-host-optional
                   onClick={newTask}
                   title="New task · ⌘N"
                   type="button"
@@ -1516,13 +1515,7 @@ function DraftRow({
       data-motion-key={draftRowKey}
       ref={row}
     >
-      <button
-        data-host-optional
-        aria-current="page"
-        className="side-task__main"
-        onClick={onOpen}
-        type="button"
-      >
+      <button aria-current="page" className="side-task__main" onClick={onOpen} type="button">
         <TaskMark size={20} mark={taskMark({ icon: null })} />
         <span className="side-task__text">
           <span className="side-task__title">New task</span>

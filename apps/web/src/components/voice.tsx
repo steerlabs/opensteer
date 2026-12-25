@@ -1,4 +1,5 @@
 import { useSecondClock } from "../second-clock.js";
+import { HostToComeContext } from "../desktop/host-to-come.js";
 import {
   useCallback,
   useContext,
@@ -9,6 +10,7 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
+  use,
 } from "react";
 import { createPortal } from "react-dom";
 import { VoiceContext, useHostSelector, useVoiceValue } from "@opensteer/client/react";
@@ -103,6 +105,7 @@ export function VoiceButton({
   const controller = useContext(VoiceContext);
   const phase = useVoiceValue(selectPhase);
   const available = useVoiceValue(selectAvailable);
+  const hostToCome = use(HostToComeContext);
   if (!controller || (!compact && !available && phase === "idle")) return null;
   const on = phase !== "idle";
   return (
@@ -114,12 +117,13 @@ export function VoiceButton({
           ? "icon-btn workspace-voice"
           : `composer__attach composer__voice${on ? " composer__voice--on" : ""}`
       }
+      disabled={hostToCome !== null}
       onClick={() => {
         onToggle?.();
         if (on) void controller.stop();
         else void controller.start();
       }}
-      title={on ? "End voice" : "Talk to Opensteer"}
+      title={hostToCome ?? (on ? "End voice" : "Talk to Opensteer")}
       type="button"
     >
       {phase === "connecting" ? (

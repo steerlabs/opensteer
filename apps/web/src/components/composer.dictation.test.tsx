@@ -10,6 +10,7 @@ import type {
   DictationPort,
 } from "@opensteer/protocol/dictation";
 import { composerDrafts } from "./composer-drafts.js";
+import { HostToComeContext } from "../desktop/host-to-come.js";
 import { Composer } from "./composer.js";
 import {
   composerField,
@@ -132,6 +133,29 @@ it("previews a selection without changing the draft, places the caret, and cance
   expect(t.field.value).toBe("a bad day");
   expect(t.field.selectionStart).toBe(2);
   expect(t.field.selectionEnd).toBe(5);
+});
+it("doesn't start before this Mac's Host has answered, and comes on by itself then", async () => {
+  const t = await setup();
+  const starting = (words: string | null) =>
+    act(() =>
+      root!.render(
+        <DictationContext value={controller}>
+          <HostToComeContext value={words}>
+            <Composer onSend={t.send} placeholder="Reply…" />
+          </HostToComeContext>
+        </DictationContext>,
+      ),
+    );
+  starting("Connecting to Workshop…");
+  const mic = () => t.node.querySelector<HTMLButtonElement>('[title="Dictate"]')!;
+  expect(mic().disabled).toBe(true);
+  await act(async () => {
+    mic().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    mic().click();
+  });
+  expect(t.port.start).not.toHaveBeenCalled();
+  starting(null);
+  expect(mic().disabled).toBe(false);
 });
 it("disables another composer and leaves on hide", async () => {
   const t = await setup();

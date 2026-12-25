@@ -15,6 +15,7 @@ import {
 import { createId } from "@opensteer/core";
 import { expectedMutationSessionHeader } from "@opensteer/protocol";
 import { IDBFactory } from "fake-indexeddb";
+import { act } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -537,7 +538,6 @@ describe("a Mac last used on a conversation", () => {
   ])("writes meanwhile, and sends once the Host answers with %s", async (_, renewed) => {
     const opened = await mac.open(mac.at("starting"));
     const composer = await write(opened, "written while it started");
-    expect(document.documentElement.dataset.hostToCome).toBe("");
     await cannotSend(opened, composer, "written while it started");
     mac.state.renewed = renewed;
     const live = mac.goLive(opened);
@@ -557,7 +557,6 @@ describe("a Mac last used on a conversation", () => {
       expect(composerText(composerField(opened.container)!)).toBe("");
       expect(opened.container.textContent).not.toContain("Waiting to send");
     }, 4_000);
-    expect(document.documentElement.dataset.hostToCome).toBeUndefined();
     expect(mac.messages).toHaveLength(1);
     expect(mac.early).toEqual([]);
   });
@@ -572,9 +571,76 @@ describe("a Mac last used on a conversation", () => {
     opened.emit(mac.at("attaching"));
     opened.emit(mac.at("connected"));
     await cannotSend(opened, composer, "still here");
-    // What else acts says so itself from here, as on any dropped connection.
-    expect(document.documentElement.dataset.hostToCome).toBeUndefined();
     expect(opened.container.textContent).toContain(mac.title);
+  });
+
+  /** What was typed is there again once the app is, and can be sent. */
+  const sendsWhatWasTyped = async (opened: Opened, text: string) => {
+    await mac.goLive(opened);
+    await vi.waitFor(() => {
+      expect(composerText(composerField(opened.container))).toBe(text);
+      expect(sendButton(opened).disabled).toBe(false);
+    }, 4_000);
+    sendButton(opened).click();
+    await vi.waitFor(() => expect(mac.messages).toEqual([text]), 4_000);
+  };
+
+  it("gives way at once to a database upgrade, and doesn't come back before the Host does", async () => {
+    const opened = await mac.open(mac.at("starting"));
+    await write(opened, "typed before the upgrade");
+    opened.emit(mac.at("starting", {}, {}, { step: "upgrading-database" }));
+    expect(opened.container.textContent).toContain("Upgrading your private database");
+    expect(opened.container.textContent).not.toContain(mac.title);
+    opened.emit(mac.at("starting", {}, {}, { step: "connecting-computer" }));
+    expect(opened.container.textContent).toContain("Connecting this computer");
+    expect(opened.container.textContent).not.toContain(mac.title);
+    await sendsWhatWasTyped(opened, "typed before the upgrade");
+  });
+
+  it("gives way to main's own screen once a start has taken 30 seconds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    const opened = await mac.open(mac.at("starting"));
+    await write(opened, "typed before a slow start");
+    expect(opened.container.textContent).not.toContain("Starting Opensteer");
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(opened.container.textContent).toContain("Starting Opensteer");
+    expect(opened.container.textContent).not.toContain(mac.title);
+    await act(() => vi.advanceTimersByTimeAsync(16_000));
+    await sendsWhatWasTyped(opened, "typed before a slow start");
+    expect(mac.early).toEqual([]);
+  });
+
+  it("opens and closes Settings and Shortcuts with the mouse, and starts no Voice", async () => {
+    const opened = await mac.open(mac.at("starting"));
+    await write(opened, "meanwhile");
+    const button = (label: RegExp) =>
+      [...document.querySelectorAll("button")].find((each) =>
+        label.test(each.getAttribute("aria-label") ?? each.textContent ?? ""),
+      );
+    const voice = button(/^Talk to Opensteer$/u)!;
+    expect(voice.disabled).toBe(true);
+    voice.click();
+    expect(document.body.textContent).not.toContain("Update your computer");
+    const press = (init: KeyboardEventInit) =>
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));
+    press({ code: "Slash", key: "?", shiftKey: true });
+    const close = await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      return document.querySelector<HTMLButtonElement>('[role="dialog"] button')!;
+    }, 4_000);
+    close.click();
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull(), 4_000);
+    press({ code: "Comma", key: ",", metaKey: true });
+    const back = await vi.waitFor(() => {
+      expect(window.location.pathname).toContain("/settings");
+      const found = button(/^(Back|Close)/u);
+      expect(found).toBeDefined();
+      return found!;
+    }, 4_000);
+    back.click();
+    await vi.waitFor(() => expect(window.location.pathname).toContain("/tasks/"), 4_000);
+    await mac.goLive(opened);
+    await vi.waitFor(() => expect(button(/^Talk to Opensteer$/u)!.disabled).toBe(false), 4_000);
   });
 
   it("neither shows nor sends a message still waiting until the Host answers, then sends it once", async () => {

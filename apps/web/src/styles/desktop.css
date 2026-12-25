@@ -910,19 +910,3 @@ html.native-browser-live *::after {
 html.native-browser-live {
   --fill-glass: var(--fill-float);
 }
-
-/* The app showing what it saved while this Mac's Host starts: its tasks open, its text is read
-   and written, and whatever acts is off until the Host is there. What only unfolds stays. */
-html[data-host-to-come]
-  :is(.app-shell, [role="menu"], [role="dialog"])
-  :is(
-    button:not([data-host-optional], [aria-expanded]:not([aria-haspopup])),
-    a:not([href^="/tasks/"]),
-    input:not([data-host-optional]),
-    select,
-    [role="button"],
-    [role^="menuitem"]
-  ) {
-  opacity: 0.45;
-  pointer-events: none;
-}

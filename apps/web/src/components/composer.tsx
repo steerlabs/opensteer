@@ -373,7 +373,8 @@ export function Composer({
       end: latestDraft.current.length,
     };
   const startDictation = () => {
-    if (!dictation || dictation.getSnapshot().phase !== "idle") return;
+    // A press reaches the button even while it is disabled.
+    if (hostToCome || !dictation || dictation.getSnapshot().phase !== "idle") return;
     performance.mark("dictation-press");
     baseSelection.current = readSelection();
     editorRef.current?.focus();
@@ -457,7 +458,7 @@ export function Composer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const appliedRestore = useRef<ComposerRestore | null>(null);
   const blockedById = useId();
-  // Sending comes on by itself once the Host answers; the words stay where they are.
+  // Sending, and dictating, come on by themselves once the Host answers; the words stay.
   const hostToCome = use(HostToComeContext);
   const sendBlocked = blocked ?? hostToCome;
   // While the main computer is asleep Stop can't reach it: it says so instead of failing.
@@ -961,7 +962,9 @@ export function Composer({
         type="button"
         aria-label={dictationStartLabel(view.languageName ?? "")}
         title={dictationLabels.dictate}
-        disabled={disabled || readOnly || view.blocked || view.phase !== "idle"}
+        disabled={
+          disabled || readOnly || view.blocked || view.phase !== "idle" || hostToCome !== null
+        }
         // The press is the start: the bar shows on pointer-down, not on release.
         onPointerDown={(event) => {
           if (event.button === 0) {

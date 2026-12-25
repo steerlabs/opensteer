@@ -6,7 +6,6 @@ import {
   Suspense,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -167,20 +166,14 @@ export function desktopHostTransportIdentity(
     : null;
 }
 
+/** How long the saved copy may stand in for a Host that is starting. */
+const ordinaryStartMs = 30_000;
+
 /** Which saved copy a window may show of this Mac's own Opensteer: this very Host's, for one account. */
 function savedCopyOf(open: DeploymentAccessDeployment | undefined): string | null | undefined {
   return open?.heldAccount
     ? JSON.stringify([open.id, open.authorityKey, open.heldAccount])
     : open?.heldAccount;
-}
-
-/** While it is on screen, every control in the app that acts is off, by one rule in desktop.css. */
-function ActsOff() {
-  useLayoutEffect(() => {
-    document.documentElement.dataset.hostToCome = "";
-    return () => void delete document.documentElement.dataset.hostToCome;
-  }, []);
-  return null;
 }
 
 export function DesktopApp({ bridge }: { readonly bridge: OpensteerDesktopBridge }) {
@@ -419,6 +412,15 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   const everReady = useClientConnectionEverReady(opened?.client.connection ?? null);
   const hostToCome =
     opened?.arrival && !everReady && selected ? presentConnectionStarting(selected.name) : null;
+  // A start that takes long is main's own screen to explain, from then until the Host answers. The
+  // reads held for it are given up with the app, well before their own time limit.
+  const [tookLong, setTookLong] = useState<typeof opened>(null);
+  if (snapshot?.personalSetup?.step === "upgrading-database" && tookLong !== opened)
+    setTookLong(opened);
+  useEffect(() => {
+    const timer = opened?.arrival && setTimeout(() => setTookLong(opened), ordinaryStartMs);
+    return () => clearTimeout(timer ?? undefined);
+  }, [opened]);
   // One that can't be read never shows, and this Mac starts as it does with nothing saved.
   const showsSavedCopy = useSyncExternalStore(
     useCallback((listener) => opened?.client.subscribe(listener) ?? (() => undefined), [opened]),
@@ -749,7 +751,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       );
     }
 
-    // Nothing is wrong and only the Host's answer is missing: the app itself shows what was saved.
+    // An ordinary start, with only the Host's answer missing: the app itself shows what was saved.
     // Every other screen below has something to say or to ask, so it still comes first.
     const setup = snapshot.personalSetup;
     const starts =
@@ -760,6 +762,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
       selected &&
       !hostClient &&
       showsSavedCopy &&
+      tookLong !== opened &&
       starts &&
       activeScreen === null &&
       !operationError &&
@@ -1004,7 +1007,6 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     if (!opened) return <DesktopLoadingScreen />;
     return (
       <Suspense fallback={settingUpHere ? <SetupOpening /> : <DesktopLoadingScreen />}>
-        {hostClient ? null : <ActsOff />}
         <SignedInApp
           mcpAuthorizationRequestId={
             mcpAuthorization?.deploymentId === selected.id ? mcpAuthorization.requestId : null

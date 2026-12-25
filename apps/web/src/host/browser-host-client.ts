@@ -106,7 +106,7 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
     baseUrl,
     ...(streamCache ? { streamCache, savedStart: "immediate" as const } : {}),
     ...(arrival ? { prepareSocket: () => arrival } : {}),
-    ...(options.fetch ? { fetch: onceHere(arrival, () => here, options.fetch) } : {}),
+    ...(options.fetch ? { fetch: arrival ? onceHere(arrival, options.fetch) : options.fetch } : {}),
     ...(options.pacedUploads ? { pacedUploads: true } : {}),
     ...(options.realtimeLiveness ? { realtimeLiveness: options.realtimeLiveness } : {}),
     lifecycle: options.lifecycle ?? browserClientLifecycle(),
@@ -134,27 +134,24 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
   return client;
 }
 
-/** What a conversation reads by POST, for the size of what it names. */
+/** Reads the Host answers to a POST. */
 const postedReads =
-  /\/rpc\/(asset\.urls|references\.resolve|thread\.browserUsage\.get|thread\.messages\.list)$/u;
+  /\/rpc\/(asset\.urls|file\.(open|search)|references\.resolve|thread\.(browserUsage\.get|messages\.list))$/u;
 
 /**
  * Until its Host is here, what a view reads waits for it, so nothing opened meanwhile stays stale;
  * what acts is not sent at all, as when a connection drops, so nothing pressed happens later.
  */
-function onceHere(
-  arrival: Promise<unknown> | undefined,
-  here: () => boolean,
-  fetch: typeof globalThis.fetch,
-): typeof globalThis.fetch {
-  if (!arrival) return fetch;
-  return async (input, init) => {
-    const { method, url } =
-      input instanceof Request ? input : { method: "GET", url: String(input) };
-    const reads = (init?.method ?? method) === "GET" || postedReads.test(url);
-    if (!here() && !reads) throw new HostTransportError("unreachable");
-    await arrival;
-    init?.signal?.throwIfAborted();
+function onceHere(arrival: Promise<unknown>, fetch: typeof globalThis.fetch) {
+  let here = false;
+  void arrival.then(() => (here = true));
+  return async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!here) {
+      const { method, signal, url } = new Request(input, init);
+      if (method !== "GET" && !postedReads.test(url)) throw new HostTransportError("unreachable");
+      await arrival;
+      signal.throwIfAborted();
+    }
     return fetch(input, init);
   };
 }
