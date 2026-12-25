@@ -1,8 +1,8 @@
-import { BlockedCallSchema, type BlockedCall } from "@opensteer/core";
+import { BlockedCallSchema, surrogateSafeCut, type BlockedCall } from "@opensteer/core";
 import { unknownPath } from "@opensteer/plugin-engine-mcp";
 import { z } from "zod";
 import { workspaceMcpStopReason, workspaceMcpStopResult } from "apps/mcp";
-import { HostToolResultSchema } from "./engine-protocol.js";
+import { HostToolResultSchema, jsonBytes } from "./engine-protocol.js";
 
 const outcome = z
   .object({ path: z.string(), ok: z.boolean(), value: z.unknown().optional() })
@@ -84,6 +84,49 @@ export const programRefusal = (result: unknown): BlockedCall | undefined => {
   const refusal = BlockedCallSchema.safeParse(error).data;
   return refusal?.access && refusal;
 };
+
+/**
+ * A direct call whose answers together pass `limit` bytes, with the longest ones cut to their
+ * start: the calls ran, and the start shows an agent the shape a program has to filter. An answer
+ * that is not cut is left as it is. Undefined when something other than the answers is too long.
+ */
+export function shortenDirectResult(result: unknown, limit: number): unknown {
+  const parsed = z.object({ execution }).passthrough().safeParse(result);
+  if (!parsed.success) return undefined;
+  const { value } = parsed.data.execution;
+  const calls: Outcome[] = Array.isArray(value) ? value : [value];
+  const texts = calls.map((call) => (call.ok ? JSON.stringify(call.value ?? null) : ""));
+  // Short answers stay whole, and the longest are cut further until all of them fit.
+  for (let length = longestPreview; length > 0; length = Math.floor(length / 2)) {
+    const shortened = calls.map((call, index) => {
+      const text = texts[index]!;
+      return text.length <= length
+        ? call
+        : {
+            ...call,
+            value: {
+              start: text.slice(0, surrogateSafeCut(text, length)),
+              bytes: Buffer.byteLength(text),
+            },
+            shortened: true,
+          };
+    });
+    const answer = {
+      ...parsed.data,
+      next: shortenedNext,
+      execution: {
+        ...parsed.data.execution,
+        value: Array.isArray(value) ? shortened : shortened[0],
+      },
+    };
+    if (jsonBytes(answer) <= limit) return answer;
+  }
+  return undefined;
+}
+/** Enough to read a few records' shape. */
+const longestPreview = 4_000;
+const shortenedNext =
+  "Answers marked shortened are longer than a call returns, so only their start is here. The calls ran: never repeat a write to read the rest. For a read, ask for less, or filter it in a program.";
 
 /** The direct backend envelopes its values before handing them to the engine. */
 export function projectDirectPluginTools(

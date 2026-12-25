@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, it, vi, type TestContext } from "vitest";
 import { PluginService, type PluginServiceOptions } from "./plugin-service.js";
 import { localNamespace, localToolPath } from "./provider-names.js";
-import { pluginResultTooLarge, executionResultBytes } from "./engine-protocol.js";
+import { executionResultBytes, jsonBytes, pluginResultTooLarge } from "./engine-protocol.js";
 
 const caller = { caller: "agent", mode: "automatic" } as const;
 const asking = { ...caller, mode: "ask" } as const;
@@ -160,9 +160,17 @@ it("interrupts oversized answers without persisting them", async (t) => {
   const service = fixture(t, {
     providerCall: async () => ({ kind: "value", value: "x".repeat(executionResultBytes) }),
   });
-  const result = await service.call({ calls: { path: path(app), input: {} } }, caller);
-  expect(result).toMatchObject({ state: "interrupted", reason: pluginResultTooLarge });
-  expect(result.result).toBeUndefined();
+  const calls = { path: path(app), input: {} };
+  const whole = await service.call({ calls }, caller);
+  expect(whole).toMatchObject({ state: "interrupted", reason: pluginResultTooLarge });
+  expect(whole.result).toBeUndefined();
+  // An agent reads the answer itself, so it gets the start and is told that it is one.
+  const result = await service.call({ calls, preview: true }, caller);
+  expect(result).toMatchObject({
+    state: "completed",
+    result: { execution: { value: { ok: true, value: { bytes: executionResultBytes + 2 } } } },
+  });
+  expect(jsonBytes(result.result)).toBeLessThan(executionResultBytes / 4);
 });
 
 it("resolves a packaged server's part of a shared namespace in Home", async (t) => {

@@ -21,6 +21,7 @@ import { CurrentPluginRequest } from "./engine-authority.js";
 import {
   directOutcomeUnknown,
   projectDirectPluginTools,
+  shortenDirectResult,
   projectRefusedProgram,
   unansweredPaths,
 } from "./engine-tool-results.js";
@@ -139,6 +140,7 @@ export const toolRuntime = (
         driving: boolean;
         driverDone: ReturnType<typeof Promise.withResolvers<void>>;
         direct: boolean;
+        preview: boolean;
         targets: Map<string, PluginExecutionTarget>;
         reviews: WriteReviews;
         drain?: PromiseWithResolvers<void>;
@@ -201,6 +203,7 @@ export const toolRuntime = (
         view: PluginExecution;
         context: PluginCaller;
         direct: boolean;
+        preview: boolean;
         targets: Map<string, PluginExecutionTarget>;
         reviews: WriteReviews;
       },
@@ -243,7 +246,13 @@ export const toolRuntime = (
           : z.object({ hostPresentation: z.literal("mcp") }).safeParse(presented).success
             ? directMcpResultBytes
             : executionResultBytes;
-        if (jsonBytes(presented) > sizeLimit) {
+        const returned =
+          jsonBytes(presented) <= sizeLimit
+            ? presented
+            : !pending && record.preview
+              ? shortenDirectResult(presented, sizeLimit)
+              : undefined;
+        if (returned === undefined) {
           if (pending)
             yield* manager.discard(
               record.view.caller,
@@ -256,7 +265,7 @@ export const toolRuntime = (
           });
         }
         const answer = operations.execute.output.shape.result.parse(
-          JSON.parse(JSON.stringify(presented)),
+          JSON.parse(JSON.stringify(returned)),
         );
         const token =
           result.status === "input-required"
@@ -338,10 +347,8 @@ export const toolRuntime = (
           }
           case "call":
           case "execute": {
-            const executionId =
-              operation === "call"
-                ? operations.call.input.parse(raw).executionId
-                : operations.execute.input.parse(raw).executionId;
+            const call = operation === "call" ? operations.call.input.parse(raw) : undefined;
+            const executionId = (call ?? operations.execute.input.parse(raw)).executionId;
             const id = executionId ?? randomUUID();
             if (stoppedExecutions.has(id) || executions.has(id))
               return yield* Effect.fail(
@@ -361,15 +368,14 @@ export const toolRuntime = (
               controller,
               driving: true,
               driverDone: Promise.withResolvers<void>(),
-              direct: operation === "call",
+              direct: call !== undefined,
+              preview: call?.preview === true,
               targets: new Map<string, PluginExecutionTarget>(),
               reviews: {
                 pending: new Map(),
                 namespaces: new Map(),
                 refusals: [],
-                ...(operation === "call"
-                  ? { approved: operations.call.input.parse(raw).reviewed }
-                  : {}),
+                ...(call ? { approved: call.reviewed } : {}),
               } as WriteReviews,
               scopeDrained: false,
               ...(drain ? { drain } : {}),
@@ -385,10 +391,9 @@ export const toolRuntime = (
             const abort = () => controller.abort();
             signal.addEventListener("abort", abort, { once: true });
             return yield* Effect.gen(function* () {
-              const program =
-                operation === "call"
-                  ? callTools(operations.call.input.parse(raw))
-                  : executeProgram(operations.execute.input.parse(raw).code);
+              const program = call
+                ? callTools(call)
+                : executeProgram(operations.execute.input.parse(raw).code);
               const catalog = backend(
                 context,
                 id,
