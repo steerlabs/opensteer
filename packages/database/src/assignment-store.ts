@@ -39,7 +39,7 @@ import { isDeepStrictEqual } from "node:util";
 import { cancelPending } from "./request-store.js";
 import { failureSummary, finalizeRunTransaction } from "./run-finalization.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
-import { endedWithoutFinalReply, runAnswers, runReply } from "./run-reply.js";
+import { runAnswers, runReply } from "./run-reply.js";
 import {
   outstandingDelegation,
   reachableDelegation,
@@ -47,7 +47,7 @@ import {
 } from "./work-predicates.js";
 const assignmentResultPreviewMaxBytes = 8 * 1_024;
 const noFinalReplyNote =
-  "The task ended without a final reply, so its work may not be done. The last it wrote:";
+  "The task ended without a final reply. The last it wrote, while it worked:";
 const truncatedReplyNote = "\n\n[Reply truncated. The full reply is in the task.]";
 interface AssignmentSummaryOptions {
   readonly connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
@@ -550,7 +550,8 @@ async function finalReplyOfRun(
       .filter((text) => text.length > 0);
     // Null means no substantive reply; an empty string preserves a non-text reply.
     if (parts.length === 0) return "";
-    return (await endedWithoutFinalReply(transaction, run, answers.at(-1)!.id))
+    // Only its engine knows a remark on the way from an answer.
+    return answers.every(({ phase }) => phase === "commentary")
       ? boundedAnswers([noFinalReplyNote, ...parts])
       : boundedAnswers(parts);
   }

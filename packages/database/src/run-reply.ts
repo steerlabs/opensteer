@@ -1,7 +1,6 @@
 import {
   ContentPartSchema,
   contentSaysSomething,
-  isHousekeepingTool,
   isThinReply,
   retainedAnswerIds,
   selectNotificationAnswerId,
@@ -18,11 +17,9 @@ import type { DatabaseSchema } from "./schema.js";
 export interface RunReplyMessage {
   readonly content: readonly ContentPart[];
   readonly id: MessageId;
-  readonly sequence: string;
-}
-
-interface StretchMessage extends RunReplyMessage {
+  /** What its engine calls it: a remark on the way or an answer. Most engines do not say. */
   readonly phase: MessagePhase | null;
+  readonly sequence: string;
 }
 
 const stretchMessageLimit = 64;
@@ -32,7 +29,7 @@ function messageText(content: readonly ContentPart[]): string {
   return content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
 }
 
-function assistantEntry(message: StretchMessage): Extract<TurnReplyEntry, { kind: "assistant" }> {
+function assistantEntry(message: RunReplyMessage): Extract<TurnReplyEntry, { kind: "assistant" }> {
   return {
     kind: "assistant",
     id: message.id,
@@ -46,7 +43,7 @@ async function readRunTerminalReply(
   transaction: Transaction<DatabaseSchema>,
   run: { readonly id: RunId; readonly threadId: ThreadId },
   terminalMessageId?: MessageId | null,
-): Promise<StretchMessage | null> {
+): Promise<RunReplyMessage | null> {
   if (terminalMessageId) {
     const message = await transaction
       .selectFrom("messages")
@@ -101,8 +98,8 @@ export async function runReply(
 }
 
 interface LoadedRunStretch {
-  readonly terminal: StretchMessage;
-  readonly byId: ReadonlyMap<MessageId, StretchMessage>;
+  readonly terminal: RunReplyMessage;
+  readonly byId: ReadonlyMap<MessageId, RunReplyMessage>;
   readonly entries: readonly TurnReplyEntry[];
   readonly hasToolEvidence: boolean;
 }
@@ -161,7 +158,7 @@ async function loadRunStretch(
       .execute();
   }
 
-  const stretch: StretchMessage[] = [];
+  const stretch: RunReplyMessage[] = [];
   for (const row of [...earlierFinalRows, ...tailRows.reverse()]) {
     const content = ContentPartSchema.array().parse(row.content);
     if (!contentSaysSomething(content)) continue;
@@ -172,7 +169,7 @@ async function loadRunStretch(
       sequence: row.sequence,
     });
   }
-  const byId = new Map<MessageId, StretchMessage>();
+  const byId = new Map<MessageId, RunReplyMessage>();
   for (const message of stretch) byId.set(message.id, message);
   if (!byId.has(terminal.id)) {
     byId.set(terminal.id, terminal);
@@ -309,61 +306,10 @@ export async function runAnswers(
   const ordered: RunReplyMessage[] = [];
   for (const id of retained) {
     const message = loaded.byId.get(id as MessageId);
-    if (message)
-      ordered.push({ id: message.id, content: message.content, sequence: message.sequence });
+    if (message) ordered.push(message);
   }
-  ordered.push({
-    id: loaded.terminal.id,
-    content: loaded.terminal.content,
-    sequence: loaded.terminal.sequence,
-  });
+  ordered.push(loaded.terminal);
   return ordered;
-}
-
-/**
- * Whether a completed Run ended without a final reply: the last thing its agent wrote was a progress
- * remark, as its engine says or as the real work after it shows. Whoever waits for the result must
- * not take that remark for one.
- */
-export async function endedWithoutFinalReply(
-  transaction: Transaction<DatabaseSchema>,
-  run: { readonly id: RunId; readonly threadId: ThreadId },
-  lastMessageId: MessageId,
-): Promise<boolean> {
-  const message = await transaction
-    .selectFrom("messages")
-    .leftJoin("transcriptItems as item", (join) =>
-      join
-        .onRef("item.messageId", "=", "messages.id")
-        .onRef("item.threadId", "=", "messages.threadId")
-        .on("item.kind", "=", "message"),
-    )
-    .select(["messages.phase", "item.position"])
-    .where("messages.id", "=", lastMessageId)
-    .executeTakeFirst();
-  if (message?.phase === "commentary") return true;
-  if (!message?.position || message.phase === "final_answer") return false;
-  const later = await transaction
-    .selectFrom("transcriptItems")
-    .select("view")
-    .where("threadId", "=", run.threadId)
-    .where("runId", "=", run.id)
-    .where("kind", "=", "tool")
-    .where("visible", "=", true)
-    .where("nodeId", "is", null)
-    .where("position", ">", message.position)
-    .orderBy("position", "asc")
-    .limit(stretchTranscriptLimit)
-    .execute();
-  return later.some(
-    ({ view }) =>
-      !isHousekeepingTool({
-        kind: "tool",
-        namespace: view.tool?.namespace,
-        name: view.tool?.name,
-        stepKind: view.step?.kind,
-      }),
-  );
 }
 
 /**
@@ -379,17 +325,12 @@ export async function runNotificationAnswer(
   const loaded = await loadRunStretch(transaction, run, { terminalMessageId });
   if (!loaded) return null;
   if (!loaded.hasToolEvidence) {
-    return {
-      id: loaded.terminal.id,
-      content: loaded.terminal.content,
-      sequence: loaded.terminal.sequence,
-    };
+    return loaded.terminal;
   }
   const chosenId = selectNotificationAnswerId(loaded.entries, loaded.terminal.id, {
     allowThinHeuristic: true,
   });
-  const chosen = loaded.byId.get(chosenId as MessageId) ?? loaded.terminal;
-  return { id: chosen.id, content: chosen.content, sequence: chosen.sequence };
+  return loaded.byId.get(chosenId as MessageId) ?? loaded.terminal;
 }
 
 /** Filters `answers` to messages strictly newer than an already-delivered `turnReplyMessageId`. */

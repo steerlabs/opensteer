@@ -91,9 +91,7 @@ export function isThinReply(text: string): boolean {
   );
 }
 
-export function isHousekeepingTool(
-  entry: Extract<TurnReplyEntry, { readonly kind: "tool" }>,
-): boolean {
+function isHousekeepingTool(entry: Extract<TurnReplyEntry, { readonly kind: "tool" }>): boolean {
   if (entry.stepKind === "plan") return true;
   if (!entry.name) return false;
   const normalized = normalizeToolIdentity({

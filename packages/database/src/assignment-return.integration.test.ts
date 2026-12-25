@@ -1008,28 +1008,53 @@ describeStore("Assignment result delivery", (it) => {
       expect(await s.returns()).toHaveLength(1);
     });
 
-  it("says that a child ended without a final reply instead of passing on its last remark", async ({
+  it("tells a remark on the way from an answer only where the engine does", async ({
     storeFixture,
   }) => {
-    const s = await deliveryFixture(storeFixture, "return-no-final-reply");
-    const child = await s.delegate("Audit the site");
-    await child.reply(1, "I'll read the pages first.");
-    const callId = "read-pages";
-    await child.emit({
-      ordinal: 2,
-      type: "tool.started",
-      data: { callId, tool: { namespace: "codex", name: "exec_command" }, arguments: {} },
-    });
-    await child.emit({
-      ordinal: 3,
-      type: "tool.completed",
-      data: { callId, isError: false, output: createToolOutput("ok") },
-    });
-    await child.emit({ ordinal: 4, type: "run.completed", data: { status: "completed" } });
-    const { result } = await s.read(child.assignment.id);
-    expect(result).toBe(
-      "The task ended without a final reply, so its work may not be done. The last it wrote:\n\nI'll read the pages first.",
+    const s = await deliveryFixture(storeFixture, "return-commentary");
+    const result = async (
+      title: string,
+      parts: readonly { text: string; phase?: "commentary" | "final_answer" }[],
+    ) => {
+      const child = await s.delegate(title);
+      let ordinal = 1;
+      for (const { text, phase } of parts)
+        await child.emit({
+          ordinal: ordinal++,
+          type: "assistant.message",
+          data: {
+            content: [{ type: "text", text }],
+            messageId: createId("message"),
+            ...(phase ? { phase } : {}),
+          },
+        });
+      // It cleans up after itself, as an agent does after an answer too.
+      const callId = `status-${title}`;
+      await child.emit({
+        ordinal: ordinal++,
+        type: "tool.started",
+        data: { callId, tool: { namespace: "codex", name: "exec_command" }, arguments: {} },
+      });
+      await child.emit({
+        ordinal: ordinal++,
+        type: "tool.completed",
+        data: { callId, isError: false, output: createToolOutput("ok") },
+      });
+      await child.emit({ ordinal, type: "run.completed", data: { status: "completed" } });
+      return (await s.read(child.assignment.id)).result;
+    };
+    expect(await result("Remark", [{ text: "I'll read the pages.", phase: "commentary" }])).toBe(
+      "The task ended without a final reply. The last it wrote, while it worked:\n\nI'll read the pages.",
     );
+    expect(await result("Answer", [{ text: "Two links are broken." }])).toBe(
+      "Two links are broken.",
+    );
+    expect(
+      await result("Answer, then a remark", [
+        { text: "Two links are broken.", phase: "final_answer" },
+        { text: "Closing the shell.", phase: "commentary" },
+      ]),
+    ).toBe("Two links are broken.\n\nClosing the shell.");
   });
 
   it("delivers child questions and results to the running assigner across a model change", async ({
