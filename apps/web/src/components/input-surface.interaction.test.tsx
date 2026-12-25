@@ -346,6 +346,18 @@ describe("request surface connectivity", () => {
     expect(
       [...node.querySelectorAll(".action-rows .action-row__label")].map((item) => item.textContent),
     ).toEqual(["Allow", "Not now"]);
+    // A digit answers it; with a modifier it is a shortcut, as Command+1 for the first tab.
+    const press = (keys: KeyboardEventInit) =>
+      act(async () => {
+        const row = node.querySelector(".action-rows button")!;
+        row.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "1", ...keys }));
+      });
+    for (const modifier of ["metaKey", "ctrlKey", "altKey"]) await press({ [modifier]: true });
+    expect(shell.hostClient.dispatch).toHaveBeenCalledOnce();
+    await press({});
+    expect(shell.hostClient.dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ requestId: approval.id, type: "request.respond" }),
+    );
   });
 
   it("turns an approval off while the main computer is asleep, and says why", async () => {
