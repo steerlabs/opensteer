@@ -12,12 +12,14 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { delay } from "@opensteer/shared/delay";
 import { windowsSystem32Path } from "@opensteer/shared/windowsSystem";
+import { assertHomeSurvivesLostDatabase } from "./test-support/lost-database.js";
 
 const usage = `Usage: pnpm --filter @opensteer/desktop exec tsx scripts/smoke-desktop-app.ts --executable PATH [--artifacts-dir DIR]
 
 Launches the packaged Opensteer at PATH (release/win-unpacked/Opensteer.exe or
 release/linux-unpacked/opensteer) in its own data folder on an ephemeral CI runner where
-Opensteer never ran, and checks that its Home comes up healthy. On Linux, run it under
+Opensteer never ran, and checks that its Home comes up healthy. On Linux it also checks that the
+Home comes back by itself after PostgreSQL is told to stop, and after it hangs. Run it there under
 xvfb-run where unprivileged user namespaces are allowed, for Chromium's sandbox; on Windows,
 as a standard user, since PostgreSQL will not run with administrative rights.
 `;
@@ -133,6 +135,17 @@ try {
   });
   if (!response.ok || ((await response.json()) as { ok?: boolean }).ok !== true)
     throw new Error("Host health was not OK");
+  // Windows has neither signal.
+  if (process.platform === "linux")
+    await Promise.race([
+      exited,
+      assertHomeSurvivesLostDatabase({
+        dataDirectory: data,
+        deploymentId: intent.deploymentId,
+        hostPort,
+        servicesDirectory: path.join(resources, "personal-runtime", "services"),
+      }),
+    ]);
   const output = (
     await Promise.all(
       ["stdout.log", "stderr.log"].map((name) => readFile(path.join(artifacts, name), "utf8")),

@@ -3,6 +3,7 @@ import { VoiceAsk } from "./voice-ask.js";
 import { VoiceIsland } from "./voice.js";
 import { WorkspaceScreen } from "./workspace/workspace-screen.js";
 import {
+  signedInWords,
   startAccountSignIn,
   type AccountSignInFlow,
   type RequestedSignIn,
@@ -761,17 +762,9 @@ export function AppShell({
     [popUps],
   );
   const finishAccountSignIn = useCallback(
-    (label: string | null, added: boolean) => {
+    (...signedIn: Parameters<typeof signedInWords>) => {
       setAccountSignIn(null);
-      popUps.done(
-        added
-          ? label
-            ? `Added ${label}`
-            : "Account added"
-          : label
-            ? `Signed in as ${label}`
-            : "Signed in",
-      );
+      popUps.done(signedInWords(...signedIn));
     },
     [popUps],
   );
@@ -1207,7 +1200,7 @@ export function AppShell({
                       flow={accountSignIn.flow}
                       onCancel={() => closeAccountSignIn(accountSignIn.flow)}
                       onDone={(state) => {
-                        finishAccountSignIn(state.accountLabel, accountSignIn.added);
+                        finishAccountSignIn(state, accountSignIn.added);
                         accountSignIn.onAdded?.(state.harnessInstanceId);
                         accountSignIn.onDone?.();
                       }}
@@ -1264,7 +1257,7 @@ export function AppShell({
                     onClose={() => closeAccountSignIn(accountSignIn.flow, "leave")}
                     onCancel={() => closeAccountSignIn(accountSignIn.flow)}
                     onDone={(state) => {
-                      finishAccountSignIn(state.accountLabel, accountSignIn.added);
+                      finishAccountSignIn(state, accountSignIn.added);
                       accountSignIn.onAdded?.(state.harnessInstanceId);
                       accountSignIn.onDone?.();
                     }}

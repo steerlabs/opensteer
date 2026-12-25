@@ -108,30 +108,35 @@ function notEmpty(agentHome: string, name: string): AgentHomeHandoverError {
   );
 }
 
+/** Renames an Agent home that is in the way to `<Agent home>.before-<handover>`, as a Mac does. */
+async function setAside(agentHome: string, seedId: AgentHomeSeedId): Promise<void> {
+  const parent = dirname(agentHome);
+  const aside = join(parent, `${basename(agentHome)}.before-${seedId}`);
+  if (await exists(aside)) throw notEmpty(agentHome, (await readdir(agentHome))[0] ?? "");
+  await rename(agentHome, aside);
+  await ensurePrivateDirectory(agentHome);
+  await syncDirectory(parent);
+}
+
 /**
- * Renames an Agent home that is in the way to `<Agent home>.before-<handover>`, as a Mac does. Only
- * the last one is kept: Opensteer took the content of each along when it moved away, and this
- * computer's disk has to hold the copy that comes too. An older one is known by its marker, the
- * handover it made room for was placed here; any other folder with such a name is not ours.
+ * Only the last Agent home set aside is kept, once this handover is in place: Opensteer took the
+ * content of each along when it moved away, and this computer's disk is small. An older one is known
+ * by its marker, the handover it made room for was placed here; any other folder with such a name is
+ * not ours.
  */
-async function setAside(
+async function forgetEarlier(
   agentHome: string,
   seedId: AgentHomeSeedId,
   dataDirectory: string,
 ): Promise<void> {
   const parent = dirname(agentHome);
   const label = `${basename(agentHome)}.before-`;
-  const aside = join(parent, label + seedId);
-  if (await exists(aside)) throw notEmpty(agentHome, (await readdir(agentHome))[0] ?? "");
   for (const name of await readdir(parent)) {
-    if (!name.startsWith(label)) continue;
+    if (!name.startsWith(label) || name === label + seedId) continue;
     const earlier = AgentHomeSeedIdSchema.safeParse(name.slice(label.length));
     if (earlier.success && (await exists(markerPath(dataDirectory, earlier.data))))
       await rm(join(parent, name), { recursive: true, force: true });
   }
-  await rename(agentHome, aside);
-  await ensurePrivateDirectory(agentHome);
-  await syncDirectory(parent);
 }
 
 export interface AgentHomeHandoverInput {
@@ -158,9 +163,13 @@ export async function applyAgentHomeHandover(
   const arrival = input.arrivedBy ? agentHomeArrival(agentHome, input.arrivedBy) : undefined;
   const fetching = join(agentHome, stagingName(seedId));
   const staging = arrival?.directories["agent-home"] ?? fetching;
+  /** Only once everything is in place: until then, whatever lies here may be all there is of it. */
   const clear = async () => {
-    await clearArrivals(agentHome);
+    if (arrival) await rm(arrival.folder, { recursive: true, force: true });
+    // A move that did without its copies in the end took everything in its archive.
+    else await clearArrivals(agentHome);
     await rmdir(fetching).catch(() => undefined);
+    await forgetEarlier(agentHome, seedId, dataDirectory);
   };
   if (await exists(marker)) {
     // Placed before; only an emptied staging folder of ours may be left.
@@ -174,8 +183,6 @@ export async function applyAgentHomeHandover(
     throw error;
   });
   if (journalText !== undefined) journal = JournalSchema.parse(JSON.parse(journalText));
-  // A move that did without its copies in the end took everything in its archive.
-  await clearArrivals(agentHome, arrival?.folder);
   const others = async () =>
     (await readdir(agentHome)).filter((name) => name !== stagingName(seedId));
   if (!journal) {
@@ -187,7 +194,7 @@ export async function applyAgentHomeHandover(
       );
     // Nothing of this handover was placed: whatever staging is left is an unfinished fetch.
     await rm(fetching, { recursive: true, force: true });
-    if ((await others()).length > 0) await setAside(agentHome, seedId, dataDirectory);
+    if ((await others()).length > 0) await setAside(agentHome, seedId);
     signal.throwIfAborted();
     const { directoryModes } = copy ?? (await fetchTree(input, fetching));
     signal.throwIfAborted();

@@ -36,6 +36,7 @@ export {
   arrive,
   arriveAgentHome,
   clearArrivals,
+  removeArrival,
   type OfferedCopy,
 } from "./arriving.js";
 export {

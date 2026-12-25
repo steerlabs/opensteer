@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { CommandRequestOutcome, UserId } from "@opensteer/core";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { withDatabaseTransaction } from "./connection.js";
 import type { DatabaseSchema } from "./schema.js";
 import { idempotencyConflict, jsonValue } from "./store-primitives.js";
@@ -58,7 +58,8 @@ export async function beginCommandAttempt(
       .onConflict((conflict) =>
         conflict
           .columns(["requestedBy", "callerKey", "idempotencyKey"])
-          .where("state", "<>", "failed")
+          // Not as a parameter: a plan for any value could not tell which index is meant.
+          .where("state", "<>", sql.lit("failed"))
           .doNothing(),
       )
       .returning("id")
