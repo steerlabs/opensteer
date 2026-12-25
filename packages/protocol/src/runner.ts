@@ -559,6 +559,8 @@ export const messagePhaseCapability = "message-phase-v1";
 export const runPlacementCapability = "run-placement-v1";
 export const runWorkingCapability = "run-working-v1";
 export const taskTitleCapability = "task-title-v1";
+/** The Runner has the skill `opensteer:code`; one without it refuses a Run that names it. */
+export const codeSkillCapability = "code-skill-v1";
 /** The Runner sends a Run's live text only while the Host says somebody reads it. */
 export const liveReadersCapability = "live-readers-v1";
 export const runEventsUpdateReason = "Update Opensteer on the Host and this computer to run tasks.";

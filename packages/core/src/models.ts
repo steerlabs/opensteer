@@ -228,6 +228,7 @@ export const RunnerCapabilitySchema = z.enum([
   "run-placement-v1",
   // Reads the task's title on a Run's context.
   "task-title-v1",
+  "code-skill-v1",
   // Reports persisted signed device facts (`runner.device.facts`); v2 also accepts
   // `host.device.look`. A released Runner is v1.
   "runner-device-facts-v1",

@@ -77,6 +77,7 @@ import {
   type RunWorkspace,
   type RunAttachmentPlan,
   runAttachmentInventoryMaxEntries,
+  codeSkillCapability,
   taskTitleCapability,
 } from "@opensteer/protocol";
 import { createHash, randomBytes } from "node:crypto";
@@ -667,6 +668,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       purpose: context.thread.purpose,
       personalContext: context.personalContext,
       accessMode: runAccessMode,
+      withoutCodeSkill: !identity.capabilities.includes(codeSkillCapability),
       ...(toolExposure ? { toolExposure } : {}),
     });
     const maintenanceSnapshot = context.run.maintenance
