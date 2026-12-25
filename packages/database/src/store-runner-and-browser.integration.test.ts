@@ -1413,6 +1413,33 @@ describeStore("PostgreSQL store", (it) => {
     );
     for (const query of ["%", "_", "100%"])
       expect((await read({ query })).threads.map((thread) => thread.id)).toEqual([unrelated.id]);
+    // Notes shorten an ID to its beginning; a letter or two of one is an ordinary search.
+    for (const query of [
+      sibling.id.slice(0, 10),
+      sibling.id.slice(0, 12).toUpperCase(),
+      sibling.id,
+    ])
+      expect((await read({ query })).threads.map((thread) => thread.id)).toEqual([sibling.id]);
+    expect((await read({ query: "thr_" })).threads).toEqual([]);
+    // Below ten characters it is text like any other: found where it is written, not by the ID.
+    const note = await make("note", `Follow-up to ${sibling.id.slice(0, 9)}`);
+    expect(
+      (await read({ query: sibling.id.slice(0, 9) })).threads.map((thread) => thread.id),
+    ).toEqual([note.id]);
+    // A task that only names an ID is found with the one that has it, newest first: the caller
+    // tells them apart by the ID it gets.
+    const naming = await make("naming", `Continue ${sibling.id.slice(0, 10)}`);
+    const pages = [];
+    for (let before: string | null | undefined; before !== null;) {
+      const page = await read({
+        query: sibling.id.slice(0, 10),
+        maxItems: 1,
+        ...(before ? { before } : {}),
+      });
+      pages.push(...page.threads.map((thread) => thread.id));
+      before = page.window.nextBefore;
+    }
+    expect(pages).toEqual([naming.id, sibling.id]);
     await expect(read({ before: "invalid" })).rejects.toMatchObject({ code: "bad_request" });
     const outsider = await f.store.createUser("Other person");
     await expect(
