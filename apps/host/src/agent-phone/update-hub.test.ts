@@ -94,36 +94,21 @@ it.each(["awaiting-user", "closed-awaiting-user", "reconnected", "installing"] a
   },
 );
 
-it("omits mcpClosedConfirmed from the challenge sent on the phone update path", () => {
-  const authenticator = {
-    issueChallenge: () => ({
-      type: "host.challenge",
-      challengeId: "rch_11111111-1111-4111-8111-111111111111",
-      expiresAt: "2026-10-11T12:00:15.000Z",
-      hostSessionId: "A".repeat(32),
-      nonce: "B".repeat(43),
-      runEventsVersion: 2,
-      proofFormatVersion: 2,
-      usageWindowProviderIds: true,
-      mcpClosedConfirmed: true,
-    }),
-    authenticateUpdateRefusal: vi.fn(),
-  } as unknown as RunnerAuthenticator;
-  const store = {
-    runnerForAuthentication: vi.fn(),
-  } as unknown as Pick<OpensteerStore, "runnerForAuthentication">;
+it("sends the challenge the connecting phone's app can read", () => {
+  const issueChallenge = vi.fn((userAgent?: string) => ({ type: "host.challenge", userAgent }));
   const hub = new AgentPhoneUpdateHub({
-    authenticator,
-    store,
+    authenticator: { issueChallenge } as unknown as RunnerAuthenticator,
+    store: {} as unknown as Pick<OpensteerStore, "runnerForAuthentication">,
     release: () => null,
     changed: vi.fn(),
   });
   const socket = new UpdateSocket();
   try {
-    hub.attach(socket as unknown as WebSocket, vi.fn());
-    const sent = JSON.parse(socket.sent[0] ?? "{}") as Record<string, unknown>;
-    expect(sent).not.toHaveProperty("mcpClosedConfirmed");
-    expect(sent.challengeId).toBe("rch_11111111-1111-4111-8111-111111111111");
+    hub.attach(socket as unknown as WebSocket, vi.fn(), "okhttp/5.5.1");
+    expect(JSON.parse(socket.sent[0]!)).toEqual({
+      type: "host.challenge",
+      userAgent: "okhttp/5.5.1",
+    });
   } finally {
     hub.close();
   }

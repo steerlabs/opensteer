@@ -4051,17 +4051,17 @@ export async function createHostServer(
   app.get(
     hostInternalRoutePaths.phoneUpdate,
     { config: { browser: "protocol" }, websocket: true },
-    (socket) => {
+    (socket, request) => {
       const releaseChallenge = runnerChallenges.acquire();
       if (!releaseChallenge) return socket.close(1013, "Phone update capacity reached");
-      phoneUpdates.attach(socket, releaseChallenge);
+      phoneUpdates.attach(socket, releaseChallenge, request.headers["user-agent"]);
     },
   );
 
   app.get(
     hostInternalRoutePaths.runners,
     { config: { browser: "protocol" }, websocket: true },
-    (socket) => {
+    (socket, request) => {
       const releaseChallenge = runnerChallenges.acquire();
       if (!releaseChallenge) {
         socket.close(1013, "Runner authentication capacity reached");
@@ -4077,6 +4077,7 @@ export async function createHostServer(
           if (dependencies.runners.isRunnerConnected(identity.runnerId)) return;
           await dependencies.store.recordRunnerUpdateRequired(identity);
         },
+        request.headers["user-agent"],
       );
     },
   );
@@ -4521,6 +4522,7 @@ export function attachRunnerSocket(
     readonly connectionGeneration: number;
     readonly reason: "agent-phone-outdated" | "runner-outdated";
   }) => Promise<void>,
+  userAgent?: string,
 ): void {
   installWebSocketLiveness(socket);
   const peer = jsonPeer(socket, `runner-peer:${randomUUID()}`);
@@ -4539,7 +4541,7 @@ export function attachRunnerSocket(
   });
   /** The proven identity behind this socket, once it has proven one. */
   let runner: RunnerIdentity | undefined;
-  const challenge = authenticator.issueChallenge();
+  const challenge = authenticator.issueChallenge(userAgent);
   const challengeTimeout = setTimeout(
     () => {
       if (!runner && socket.readyState === socket.OPEN) {

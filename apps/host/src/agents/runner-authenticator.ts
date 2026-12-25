@@ -141,6 +141,21 @@ export function runnerEnrollmentIssuance(input: {
   return { issuanceTranscript, requestFingerprint };
 }
 
+const advertisedToComputers = {
+  runEventsVersion,
+  usageWindowProviderIds: true,
+  harnessCatalogReconciled: true,
+  harnessCatalogV2: true,
+  catalogSignInAge: true,
+  taskWork: true,
+  harnessDriverUpdates: true,
+  // Kept for 0.1.808: tells a Runner of this tree it may send `confirmed`. Removal order: this
+  // goes last, once no supported Runner keeps the gate that drops `confirmed` without it
+  // (`module-handler.ts` `#send`); dropped earlier, those would stop confirming closes and
+  // every session would end unknown.
+  mcpClosedConfirmed: true,
+} as const;
+
 export class RunnerAuthenticator {
   readonly #challengeLifetimeMs: number;
   readonly #issuancePrivateKey: KeyObject;
@@ -493,26 +508,20 @@ export class RunnerAuthenticator {
     };
   }
 
-  issueChallenge(): RunnerChallenge {
+  /**
+   * `userAgent` is the connecting client's own. A phone's app is an Android WebSocket, and released
+   * ones refuse a challenge with any field they do not know, then never connect or update again.
+   * What a Host advertises here is for computers that run agents, so a phone is sent none of it.
+   */
+  issueChallenge(userAgent?: string): RunnerChallenge {
     return RunnerChallengeSchema.parse({
       challengeId: RunnerChallengeIdSchema.parse(`rch_${randomUUID()}`),
       expiresAt: new Date(this.#now() + this.#challengeLifetimeMs).toISOString(),
       hostSessionId: randomBytes(24).toString("base64url"),
       nonce: randomBytes(32).toString("base64url"),
       type: "host.challenge",
-      runEventsVersion,
       proofFormatVersion: runnerProofFormatVersion,
-      usageWindowProviderIds: true,
-      harnessCatalogReconciled: true,
-      harnessCatalogV2: true,
-      catalogSignInAge: true,
-      taskWork: true,
-      harnessDriverUpdates: true,
-      // Kept for 0.1.808: tells a Runner of this tree it may send `confirmed`. Removal order: this
-      // goes last, once no supported Runner keeps the gate that drops `confirmed` without it
-      // (`module-handler.ts` `#send`); dropped earlier, those would stop confirming closes and
-      // every session would end unknown.
-      mcpClosedConfirmed: true,
+      ...(userAgent?.startsWith("okhttp/") ? {} : advertisedToComputers),
     });
   }
 

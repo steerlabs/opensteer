@@ -57,6 +57,21 @@ describe("Runner v2 wire admission", () => {
       },
     };
   }
+  it("tells a phone's app nothing it does not know, and a computer what this Host can do", () => {
+    // Released phone apps read exactly these and end the connection at any other field.
+    expect(Object.keys(authenticator.issueChallenge("okhttp/5.5.1")).sort()).toEqual([
+      "challengeId",
+      "expiresAt",
+      "hostSessionId",
+      "nonce",
+      "proofFormatVersion",
+      "type",
+    ]);
+    expect(authenticator.issueChallenge()).toMatchObject({
+      taskWork: true,
+      harnessCatalogV2: true,
+    });
+  });
   it("verifies the raw descriptor before stripping or normalizing any advertisement", async () => {
     const { challenge, proof } = enrollment();
     const verified = await authenticator.verifyProof(challenge, proof);
