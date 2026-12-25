@@ -1,5 +1,8 @@
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { ExecutionContainment } from "./execution-containment.js";
+import { ExecutionContainment, listLinuxProcesses } from "./execution-containment.js";
 
 const stuck = vi.hoisted(() => ({ ready: undefined as Promise<number> | undefined }));
 
@@ -177,4 +180,21 @@ describe.skipIf(process.platform === "win32")("on a Mac", () => {
     expect(await looked).toMatchObject({ name: "AbortError" });
     await expectGivenUp(pid);
   });
+});
+
+it("ends a Linux scan nobody waits for any more, so the next one never runs beside it", async () => {
+  const procRoot = await mkdtemp(join(tmpdir(), "proc-"));
+  onTestFinished(() => rm(procRoot, { force: true, recursive: true }));
+  for (const pid of ["7001", "7002", "7003"]) await mkdir(join(procRoot, pid));
+  // Every look at the clock finds a slice over, so the scan yields before each process.
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => (now += 1_000));
+  onTestFinished(() => clock.mockRestore());
+  const late = new AbortController();
+  const scan = listLinuxProcesses("OPENSTEER_TEST", procRoot, late.signal);
+  late.abort();
+  const looks = clock.mock.calls.length;
+  await expect(scan).resolves.toMatchObject({ incomplete: true, processes: [] });
+  // It stopped where it yielded, before the first process.
+  expect(clock.mock.calls.length).toBe(looks);
 });

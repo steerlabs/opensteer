@@ -995,7 +995,8 @@ function answeredWithin(limitMs: number, list: ProcessLister): ProcessLister {
 }
 
 function processListerFor(platform: NodeJS.Platform): ProcessLister | undefined {
-  if (platform === "linux") return (variable) => listLinuxProcesses(variable);
+  if (platform === "linux")
+    return (variable, signal) => listLinuxProcesses(variable, "/proc", signal);
   if (platform === "darwin") return listDarwinProcesses;
   if (platform === "win32") return listSupervisedProcesses;
   return undefined;
@@ -1024,6 +1025,7 @@ const linuxProcSliceBudgetMs = 15;
 export async function listLinuxProcesses(
   variable: string,
   procRoot = "/proc",
+  signal?: AbortSignal,
 ): Promise<ProcessInventory> {
   const maxAttempts = 3;
   let previousVanished: ReadonlySet<number> | undefined;
@@ -1032,7 +1034,7 @@ export async function listLinuxProcesses(
     incomplete: true,
   };
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const scan = await scanLinuxProcOnce(variable, procRoot);
+    const scan = await scanLinuxProcOnce(variable, procRoot, signal);
     if (scan.incomplete) {
       return { processes: scan.processes, incomplete: true, vanishedPids: scan.vanishedPids };
     }
@@ -1060,6 +1062,7 @@ export async function listLinuxProcesses(
 async function scanLinuxProcOnce(
   variable: string,
   procRoot: string,
+  signal?: AbortSignal,
 ): Promise<{
   readonly processes: readonly ListedProcess[];
   readonly incomplete: boolean;
@@ -1087,6 +1090,8 @@ async function scanLinuxProcOnce(
     if (!/^[1-9][0-9]*$/u.test(entry)) continue;
     if (performance.now() - sliceStart >= linuxProcSliceBudgetMs) {
       await new Promise<void>((resolve) => setImmediate(resolve));
+      // Nobody waits for it any more, and the next scan must not run beside this one.
+      if (signal?.aborted) return { processes: found, incomplete: true, vanishedPids };
       sliceStart = performance.now();
     }
     const pid = Number(entry);
