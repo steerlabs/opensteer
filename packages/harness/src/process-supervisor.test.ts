@@ -1,8 +1,10 @@
 import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -236,6 +238,29 @@ describe("spawnSupervised", () => {
       const output = collectStreamText(child.stdout);
       await expect(child.exited).resolves.toEqual({ code: 0, signal: null });
       await expect(output).resolves.toBe("a b||");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "tells whoever waits that the start failed, and does not end this process with it",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "opensteer-supervised-start-"));
+      roots.push(root);
+      // Like a computer that has no room for one more process: spawn fails after it returned.
+      const supervisorExecutable = join(root, "supervisor");
+      await writeFile(supervisorExecutable, "", { mode: 0o600 });
+      const unhandled = vi.fn();
+      process.on("unhandledRejection", unhandled);
+      try {
+        const child = node("", { supervisorExecutable });
+        await once(child.child, "error");
+        // Node names an unhandled rejection once the turn it happened in is over.
+        await setImmediate();
+        expect(unhandled).not.toHaveBeenCalled();
+        await expect(child.exited).rejects.toMatchObject({ code: "EACCES" });
+      } finally {
+        process.off("unhandledRejection", unhandled);
+      }
     },
   );
 
