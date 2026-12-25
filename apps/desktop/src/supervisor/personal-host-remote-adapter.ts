@@ -100,12 +100,8 @@ export class DesktopPersonalHostRemoteAdapter
     });
   }
 
-  async revokeConnectResource(
-    operationId: ConnectOperationId,
-    authority: PersonalHostRuntimeRecord,
-  ): Promise<void> {
+  async revokeConnectResource(operationId: ConnectOperationId): Promise<void> {
     const runtime = await this.#requireRuntime();
-    assertSamePersonalHostAuthority(authority, runtime);
     await this.#host.revokeConnectResource(runtime, {
       hostInstanceId: runtime.discovery.hostInstanceId,
       operationId,
