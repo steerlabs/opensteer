@@ -94,25 +94,17 @@ describe("machine access session notifications", () => {
   });
 });
 
-// Failure mode: an app reads the machines list while an agent moves to another app, the answer comes
-// last, and Watch shows the app it left for as long as it goes on in the other.
-it("moves the machines list with who acts where, and wakes every client only while someone acts", () => {
+// Failure mode: an app reads the machines list while an agent acts, the agent goes quiet, the answer
+// comes last, and Watch shows it acting until something else about the computers changes.
+it("wakes every client to read the machines list, also when an agent goes quiet", () => {
   const told: HostToClientMessage[] = [];
   const woken = vi.fn();
-  const revisions = new ResourceRevisions(woken);
-  const notify = (quiet: boolean) => {
-    const before = revisions.get("machine");
-    woken.mockClear();
-    notifyComputerPresence(
-      { sendToUsers: (_users, message) => void told.push(message) },
-      revisions,
-      createId("user"),
-      [{ actingAppKeys: [], sessionId: mintComputerUseSessionId() }],
-      quiet,
-    );
-    return { moved: revisions.get("machine") !== before, woke: woken.mock.calls.length > 0 };
-  };
-  expect(notify(false)).toEqual({ moved: true, woke: true });
-  expect(notify(true)).toEqual({ moved: true, woke: false });
-  expect(told).toHaveLength(2);
+  notifyComputerPresence(
+    { sendToUsers: (_users, message) => void told.push(message) },
+    new ResourceRevisions(woken),
+    createId("user"),
+    [{ actingAppKeys: [], sessionId: mintComputerUseSessionId() }],
+  );
+  expect(told).toHaveLength(1);
+  expect(woken).toHaveBeenCalledExactlyOnceWith(new Set(["machine"]));
 });

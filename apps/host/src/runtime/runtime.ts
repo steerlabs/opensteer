@@ -1689,8 +1689,8 @@ export async function createHostRuntime(
         announceResources("machine");
         tabs?.changed();
       },
-      onPresenceChanged: (ownerUserId, sessions, quiet) =>
-        notifyComputerPresence(realtime, resourceRevisions, ownerUserId, sessions, quiet),
+      onPresenceChanged: (ownerUserId, sessions) =>
+        notifyComputerPresence(realtime, resourceRevisions, ownerUserId, sessions),
       authorizer: store,
       stops: {
         clear: (runId) => store.clearComputerUseStops(runId),

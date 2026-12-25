@@ -1293,14 +1293,12 @@ export async function createWorld(
               readonly actingAppKeys: readonly string[];
               readonly sessionId: ComputerUseSessionId;
             }[],
-            quiet: boolean,
           ) =>
             notifyComputerPresence(
               options.realtime!,
               new ResourceRevisions(() => undefined),
               ownerUserId,
               sessions,
-              quiet,
             ),
         }
       : {}),

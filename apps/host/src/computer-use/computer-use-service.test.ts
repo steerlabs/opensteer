@@ -45,7 +45,6 @@ import type {
 import {
   ComputerUseError,
   ComputerUseService,
-  computerUseActingWindowMs,
   computerUseBusyNextStep,
   computerUseDeadlineMs,
   computerUseInputSeatHolderKey,
@@ -811,45 +810,6 @@ describe("ComputerUseService", () => {
 
     await test.service.releaseSession(context, runnerId);
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(2);
-  });
-
-  // Failure mode: one app runs out while an agent goes on in another, only the notice says so, and
-  // a list read before it keeps Watch on the app that was left.
-  it("tells which apps are still acted in as each goes quiet, and when all are", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const told: [number, boolean][] = [];
-      const several = harness({
-        onPresenceChanged: (_owner, [session], quiet) =>
-          told.push([session!.actingAppKeys.length, quiet]),
-      });
-      const pass = async (milliseconds: number) => {
-        several.now += milliseconds;
-        await vi.advanceTimersByTimeAsync(milliseconds);
-      };
-      const second = 1_000;
-      const other = { ...context, runId: createId("run"), threadId: createId("thread") };
-      const reminders = { bundleId: "com.apple.reminders", displayName: "Reminders", teamId: null };
-      await observe(several.service, callable, context);
-      await pass(second);
-      await observe(several.service, { ...callable, app: calendar }, context);
-      await pass(second);
-      await observe(several.service, { ...callable, app: reminders }, other);
-      expect(told.splice(0)).toEqual([
-        [1, false],
-        [2, false],
-        [1, false],
-      ]);
-      await pass(computerUseActingWindowMs - 2 * second);
-      expect(told.splice(0)).toEqual([[1, false]]);
-      // The first agent is quiet now, the other one is not.
-      await pass(second);
-      expect(told.splice(0)).toEqual([[0, false]]);
-      await pass(second);
-      expect(told.splice(0)).toEqual([[0, true]]);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   // Failure mode: a change of what the session holds waits for some later change to be seen, so a

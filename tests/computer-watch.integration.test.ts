@@ -78,10 +78,10 @@ function scriptedMac({ kind: _kind, ...frameRequest }: ComputerUseBridgeRequest)
 }
 
 /*
- * Failure mode: a list of the computers read before an agent went back to an app arrives after the
- * notice that says so, and Watch shows the app the agent left for as long as it goes on.
+ * Failure mode: a list of the computers arrives after a notice that is newer than it. Watch shows the
+ * app an agent left for as long as it goes on in another, or an agent as acting that is long quiet.
  */
-it("watches the app the agent is in though an older list of the computers lands late", async ({
+it("shows what the agent does now though an older list of the computers lands late", async ({
   onTestFinished,
 }) => {
   const database = await createMachineAccessDatabase(process.env.OPENSTEER_TEST_DATABASE_URL!);
@@ -183,7 +183,13 @@ it("watches the app the agent is in though an older list of the computers lands 
       owner: { kind: "task", threadId: run.threadId },
     });
 
+  const timers = vi.spyOn(globalThis, "setTimeout");
   await use(calendar, "observe");
+  // The Host's own look, that much later, at whether the agent still acts. No test waits for it.
+  const looksAgain = timers.mock.calls.filter(
+    ([look, delay]) => delay === computerUseActingWindowMs && String(look).includes("actingTimer"),
+  );
+  timers.mockRestore();
   await use(notes, "observe");
   await vi.waitFor(() =>
     expect(watched()).toMatchObject({
@@ -192,22 +198,40 @@ it("watches the app the agent is in though an older list of the computers lands 
     }),
   );
 
-  // Both apps go quiet, and the Host answers a list that says so.
+  /** Has the Host answer a list now, which lands only when the function it returns is called. */
+  const lateList = async () => {
+    const answered = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    hold = { answered: answered.resolve, until: released.promise };
+    const reading = client.refresh({ resources: ["machine"] });
+    await answered.promise;
+    return async () => {
+      released.resolve();
+      await reading;
+    };
+  };
   const now = Date.now;
-  vi.spyOn(Date, "now").mockImplementation(() => now() + computerUseActingWindowMs);
-  const answered = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
-  hold = { answered: answered.resolve, until: released.promise };
-  const reading = client.refresh({ resources: ["machine"] });
-  await answered.promise;
+  let later = 0;
+  vi.spyOn(Date, "now").mockImplementation(() => now() + later);
 
+  // Both apps go quiet, and the Host answers a list that says so.
+  later += computerUseActingWindowMs;
+  const quietList = await lateList();
   await use(calendar, "act");
   await vi.waitFor(() => expect(watched()?.lastUsed).toBe("com.apple.ical"));
-  released.resolve();
-  await reading;
+  await quietList();
   // The agent goes on in the same app, which is no change that would tell of it again.
   await use(calendar, "act");
   await vi.waitFor(() =>
     expect(watched()).toMatchObject({ lastUsed: "com.apple.ical", acting: true }),
   );
+
+  // The other way round: the list says it acts, and it is quiet before that list lands.
+  const actingList = await lateList();
+  later += computerUseActingWindowMs;
+  expect(looksAgain).toHaveLength(1);
+  looksAgain[0]![0]();
+  await vi.waitFor(() => expect(watched()?.acting).toBe(false));
+  await actingList();
+  expect(watched()?.acting).toBe(false);
 });
