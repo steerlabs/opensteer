@@ -45,6 +45,7 @@ import type {
 import {
   ComputerUseError,
   ComputerUseService,
+  computerUseActingWindowMs,
   computerUseBusyNextStep,
   computerUseDeadlineMs,
   computerUseInputSeatHolderKey,
@@ -207,6 +208,7 @@ function harness(
     readonly threadTitle?: (threadId: ThreadId, ownerUserId: UserId) => Promise<string | null>;
     readonly resolveActor?: ComputerUseServiceOptions["resolveActor"];
     readonly onPlaceActivity?: ComputerUseServiceOptions["onPlaceActivity"];
+    readonly onPresenceChanged?: ComputerUseServiceOptions["onPresenceChanged"];
     readonly findPlaceTab?: ComputerUseServiceOptions["findPlaceTab"];
   } = {},
 ): Harness {
@@ -228,6 +230,7 @@ function harness(
     ...(options.onError ? { onError: options.onError } : {}),
     ...(options.resolveActor ? { resolveActor: options.resolveActor } : {}),
     ...(options.onPlaceActivity ? { onPlaceActivity: options.onPlaceActivity } : {}),
+    ...(options.onPresenceChanged ? { onPresenceChanged: options.onPresenceChanged } : {}),
     ...(options.findPlaceTab ? { findPlaceTab: options.findPlaceTab } : {}),
     listMachines: async () =>
       machines.map(({ name, platform, runnerId, definitionId }) => ({
@@ -804,6 +807,38 @@ describe("ComputerUseService", () => {
 
     await test.service.releaseSession(context, runnerId);
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(2);
+  });
+
+  // Failure mode: an agent that acts every twenty seconds makes every app read the list twice for
+  // each act, once as it begins and once as it goes quiet.
+  it("tells an agent that begins in an app apart from one that only went quiet there", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const told: [readonly string[], boolean][] = [];
+      const slow = harness({
+        onPresenceChanged: (_owner, [session], began) => {
+          told.push([session!.actingAppKeys, began]);
+        },
+      });
+      const batch = { actions: [{ keys: "Escape", type: "key" as const }], snapshot: "obs-1" };
+      await observe(slow.service, callable, context);
+      const [[acting]] = told as [[readonly string[], boolean]];
+      expect(acting).toHaveLength(1);
+      for (let acts = 0; acts < 2; acts += 1) {
+        slow.now += computerUseActingWindowMs;
+        await vi.advanceTimersByTimeAsync(computerUseActingWindowMs);
+        await act(slow.service, callable, batch, context);
+      }
+      expect(told).toEqual([
+        [acting, true],
+        [[], false],
+        [acting, true],
+        [[], false],
+        [acting, true],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // Failure mode: a change of what the session holds waits for some later change to be seen, so a

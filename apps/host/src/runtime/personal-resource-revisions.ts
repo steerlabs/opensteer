@@ -46,8 +46,16 @@ export class ResourceRevisions {
     if (changed.size) this.#changed(changed);
   }
 
+  /**
+   * Moves a kind without waking anyone, for a change that connected clients are told in a notice
+   * of its own: one that was away finds the kind moved when it attaches, and reads it.
+   */
+  advance(kind: PersonalResourceKind) {
+    this.#runtime.set(kind, (this.#runtime.get(kind) ?? 0) + 1);
+  }
+
   bump(...kinds: PersonalResourceKind[]) {
-    for (const kind of kinds) this.#runtime.set(kind, (this.#runtime.get(kind) ?? 0) + 1);
+    for (const kind of kinds) this.advance(kind);
     if (kinds.length) this.#changed(new Set(kinds));
   }
 

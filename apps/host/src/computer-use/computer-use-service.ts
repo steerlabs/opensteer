@@ -511,7 +511,8 @@ export interface ComputerUseServiceOptions {
   /**
    * Which apps an agent is acting in now changed for some of a Mac owner's
    * sessions. It is that person's to know, and to see at once. Acting on in the
-   * same apps changes nothing.
+   * same apps changes nothing. `began` when an agent started in one, not when it
+   * has only been quiet for a while.
    */
   readonly onPresenceChanged?: (
     ownerUserId: UserId,
@@ -520,6 +521,7 @@ export interface ComputerUseServiceOptions {
       readonly actingDisplay?: boolean;
       readonly sessionId: ComputerUseSessionId;
     }[],
+    began: boolean,
   ) => void;
   readonly actingWindowMs?: number;
   /** Who a Run's work acts for: its task, while the Run is still attached and live. */
@@ -2733,7 +2735,7 @@ export class ComputerUseService {
   #noteActing(session: Session, appKey: string): void {
     session.actedAt.set(appKey, this.#now());
     if (!session.actingTimer) this.#scheduleActingEnd(session, this.#actingWindowMs);
-    this.#announceActing(session);
+    this.#announceActing(session, true);
   }
 
   /**
@@ -2862,7 +2864,7 @@ export class ComputerUseService {
         for (const [appKey, at] of session.actedAt) {
           if (now - at >= this.#actingWindowMs) session.actedAt.delete(appKey);
         }
-        this.#announceActing(session);
+        this.#announceActing(session, false);
         if (session.actedAt.size > 0) {
           const oldest = Math.min(...session.actedAt.values());
           this.#scheduleActingEnd(session, this.#actingWindowMs - (now - oldest));
@@ -2878,7 +2880,7 @@ export class ComputerUseService {
    * session nobody can see yet is announced whole by the machines list once
    * the Mac confirms it, so only a confirmed one is announced here.
    */
-  #announceActing(session: Session): void {
+  #announceActing(session: Session, began: boolean): void {
     if (!session.confirmed || !holdsAnything(session)) return;
     const actingAppKeys = this.#actingAppKeys(session);
     const actingDisplay =
@@ -2887,13 +2889,12 @@ export class ComputerUseService {
     const announced = JSON.stringify([actingAppKeys, actingDisplay]);
     if (announced === session.announcedActing) return;
     session.announcedActing = announced;
-    this.#onPresenceChanged(session.ownerUserId, [
-      {
-        actingAppKeys,
-        ...(session.display === null ? {} : { actingDisplay }),
-        sessionId: session.sessionId,
-      },
-    ]);
+    const change = {
+      actingAppKeys,
+      ...(session.display === null ? {} : { actingDisplay }),
+      sessionId: session.sessionId,
+    };
+    this.#onPresenceChanged(session.ownerUserId, [change], began);
   }
 
   /**
