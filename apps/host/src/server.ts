@@ -836,6 +836,7 @@ export async function createHostServer(
             path.startsWith("/media/") ||
             path.startsWith(standardCdpConnectPrefix) ||
             path.startsWith("/hooks/v1/") ||
+            path.startsWith("/v1/plugin-pages/") ||
             path.startsWith("/v1/integration-authorizations/") ||
             path === "/v1/plugin-oauth/callback"
           );
