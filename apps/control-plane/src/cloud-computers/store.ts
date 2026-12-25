@@ -234,6 +234,11 @@ export class CloudComputerStore {
     return this.invitations.open ? this.#sellable : null;
   }
 
+  /** Whether nobody can buy, invited or not: an operator may still give one. */
+  get salesClosed() {
+    return this.#options.config.sales === "closed";
+  }
+
   /** The plan a checkout would sell to this person now. */
   async offerFor(accountId: ControlPlaneAccountId) {
     const plan = this.#sellable;
@@ -330,7 +335,7 @@ export class CloudComputerStore {
 
   async checkOffer(): Promise<void> {
     // Nothing is for sale: there is nothing to confirm with Stripe, and nobody can check out.
-    if (this.#options.config.sales === "closed") return;
+    if (this.salesClosed) return;
     try {
       // Snapshot-backed Homes never issue a repository encryption key.
       if (this.#options.config.snapshotCapacity === undefined) this.#vault();
@@ -1399,7 +1404,7 @@ export class CloudComputerStore {
           minutes: minutesSince(new Date(+billingLapsedAt! + billingLapseKeptMilliseconds)),
         });
     // Room is counted for the next buyer. With nothing for sale there is none.
-    if (this.#options.config.sales === "closed") return findings;
+    if (this.salesClosed) return findings;
     const capacity = this.#options.config.snapshotCapacity;
     const backup =
       capacity === undefined
