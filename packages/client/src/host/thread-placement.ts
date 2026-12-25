@@ -279,7 +279,7 @@ export function wakingWords({
   startsAnew,
 }: Pick<EnvironmentSummary, "name" | "startsAnew">): string {
   return startsAnew
-    ? `There was no room to wake ${name}, so it starts anew. Your files are there, programs that were open are not.`
+    ? `${name} starts anew this time. Your files are there, programs that were open are not.`
     : `Waking ${name}.`;
 }
 
