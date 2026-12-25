@@ -59,7 +59,7 @@ import {
 import { RestartPolicy } from "@opensteer/shared/restartPolicy";
 import { throwIfAborted } from "@opensteer/shared/throwIfAborted";
 import type { TransferCopyOffer } from "@opensteer/control-plane-protocol/main-computer-completion";
-import { clearArrivals } from "@opensteer/deployment-archive";
+import { removeArrival } from "@opensteer/deployment-archive";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { randomBytes, randomUUID, timingSafeEqual, type KeyObject } from "node:crypto";
 import { readDeviceSigningIdentity, runnerModules } from "./local-runner-service.js";
@@ -151,6 +151,9 @@ const defaultShutdownTimeoutMs = processStopTimeoutMs;
 const defaultRestartBackoffMs = 1_000;
 const defaultMaximumRestartBackoffMs = 30_000;
 const defaultRestartResetAfterMs = 5 * 60_000;
+/** Checks in a row PostgreSQL may fail: a busy or just-woken computer can cost it one. */
+const databaseCheckFailureLimit = 3;
+const databaseCheckTimeoutMs = 10_000;
 
 interface PersonalDeploymentSupervisorOptions {
   /** This app's version, which this computer's own Runner reports to its Home. */
@@ -241,6 +244,7 @@ interface PersonalDeploymentSupervisorOptions {
     readonly hostInstanceId: string;
   }) => void;
   readonly supersededPollMs?: number;
+  readonly databaseCheckMs?: number;
 }
 
 export interface PersonalLoopbackPortPort {
@@ -416,6 +420,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   readonly #moveHoldsHome: (() => Promise<boolean>) | undefined;
   readonly #onSuperseded: PersonalDeploymentSupervisorOptions["onSuperseded"];
   readonly #supersededPollMs: number;
+  readonly #databaseCheckMs: number;
   #supersededWatch: (() => void) | null = null;
   #askSuperseded: (() => void) | null = null;
 
@@ -502,6 +507,10 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     this.#supersededPollMs = boundedDuration(
       options.supersededPollMs ?? 60_000,
       "Moved-away check interval",
+    );
+    this.#databaseCheckMs = boundedDuration(
+      options.databaseCheckMs ?? 10_000,
+      "Database check interval",
     );
   }
 
@@ -902,9 +911,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     }
   }
 
-  /** Removes what travelled ahead of a move that is over and lies beside Agent home. */
-  async forgetArriving(): Promise<void> {
-    if (this.#shelf) await clearArrivals(this.#shelf.agentHome);
+  /** Removes the Agent home that this archive's files brought beside the one here, and only that. */
+  async forgetArriving(archiveId: string): Promise<void> {
+    if (this.#shelf) await removeArrival(this.#shelf.agentHome, archiveId);
   }
 
   /**
@@ -914,6 +923,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
    * never deleted (`PersonalHomeShelf`). Repeating it for the same attempt starts the adoption
    * over on an empty Home. The new Home is made with `input.hostInstanceId`, and with this Mac's
    * device Runner (its id, environment and identity) when that Runner becomes the main one.
+   * With `input.kept` there is no archive: it is made from a copy of that Home, kept here since it
+   * moved away, and waits for the person's Resume like any restored one.
    */
   adopt(input: PersonalAdoption): Promise<void> {
     const shelf = this.#shelf;
@@ -930,9 +941,19 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       try {
         if (this.#children.size || this.#browser) await this.#stopChildren();
         const release = await this.#release();
-        await shelf.clearForAdoption(input.deploymentId, input.hostInstanceId);
+        const { kept } = input;
+        if (kept)
+          await shelf.copyKept(
+            { deploymentId: input.deploymentId, hostInstanceId: kept },
+            input.hostInstanceId,
+          );
+        else await shelf.clearForAdoption(input.deploymentId, input.hostInstanceId);
         this.#configuredManifestLookup = undefined;
-        let manifest = await this.#createAdoptedManifest(release, input);
+        let manifest = kept
+          ? await this.#loadOrCreateManifest(release)
+          : await this.#createAdoptedManifest(release, input);
+        if (manifest.release.postgresMajor !== release.identity.postgresMajor)
+          throw new Error("The Opensteer kept on this Mac needs an older version of the app.");
         this.#setStatus({
           components: componentsWithVersions(release),
           deploymentId: manifest.deploymentId,
@@ -955,19 +976,13 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           secrets,
           abort.signal,
         );
-        const postgres = this.#spawn(postgresSpec(release, manifest, paths));
         try {
-          await this.#raceChild(
-            postgres,
-            this.#waitForPostgres(release, manifest, paths, abort.signal),
-            abort.signal,
-            "PostgreSQL",
-          );
+          await this.#startPostgres(release, manifest, paths, abort.signal);
           const keyOut = path.join(paths.temporaryDirectory, "adopted-credential-key");
           await rm(keyOut, { force: true });
           try {
             const result = await this.#processes.run(
-              adoptSpec(
+              (kept ? reclaimSpec : adoptSpec)(
                 hostSpec(
                   release,
                   manifest,
@@ -998,11 +1013,13 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
                   result.stderr || `exit ${result.code ?? result.signal}`,
                 )}`,
               );
-            const key = (await readFile(keyOut, "utf8")).trim();
-            if (!key) throw new Error("The adopted archive did not provide a credential key.");
-            if (!this.#credentials.adoptCredentialKey)
-              throw new Error("This Mac can't keep the moved Host credential key.");
-            await this.#credentials.adoptCredentialKey(manifest, paths, key);
+            if (!kept) {
+              const key = (await readFile(keyOut, "utf8")).trim();
+              if (!key) throw new Error("The adopted archive did not provide a credential key.");
+              if (!this.#credentials.adoptCredentialKey)
+                throw new Error("This Mac can't keep the moved Host credential key.");
+              await this.#credentials.adoptCredentialKey(manifest, paths, key);
+            }
           } finally {
             await rm(keyOut, { force: true }).catch(() => undefined);
           }
@@ -1073,7 +1090,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
    * Stops the Home adopted as `hostInstanceId` and keeps it aside, never deleted, when the move
    * ended without it, and puts back whatever adopting set aside. Any other Home is left as it is.
    */
-  parkAdopted(hostInstanceId: string): Promise<void> {
+  parkAdopted(hostInstanceId: string, kept = false): Promise<void> {
     const shelf = this.#shelf;
     if (!shelf) return Promise.reject(new Error("Moving Opensteer isn't available."));
     const observedStartupIntentEpoch = this.#startupIntentEpoch;
@@ -1089,7 +1106,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         this.#desiredRunning = false;
         await this.#stopChildren();
       }
-      await shelf.parkAdopted(hostInstanceId);
+      await shelf.parkAdopted(hostInstanceId, { agentHomeStays: kept });
       this.#configuredManifestLookup = undefined;
       // Any other Home that runs here (one put back earlier, before a crash) runs on.
       if (adopted || this.#children.size === 0)
@@ -1521,14 +1538,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       // Database inspection and initialization suspend. A Park or newer Start
       // must be able to cancel this lifetime before it creates any process.
       assertStartupCurrent();
-      const postgres = this.#spawn(postgresSpec(release, manifest, paths));
       await this.#startupStep("postgresql", () =>
-        this.#raceChild(
-          postgres,
-          this.#waitForPostgres(release, manifest, paths, signal),
-          signal,
-          "PostgreSQL",
-        ),
+        this.#startPostgres(release, manifest, paths, signal),
       );
       this.#setStatus({
         components: componentState(this.#status.components, "postgresql", "ready"),
@@ -1922,12 +1933,13 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   }
 
   /**
-   * Replaces a crashed Host process and nothing else. The Runner keeps
-   * executing while its Host connection is down and re-attaches its Runs to the
-   * next Host at the same origin, so restarting it too would turn a Host crash
-   * into lost Runs. Missing required siblings need a whole-stack restart.
+   * Replaces a crashed Host, with the PostgreSQL under it when that is gone, and
+   * nothing else. The Runner keeps executing while its Host connection is down
+   * and re-attaches its Runs to the next Host at the same origin, so restarting
+   * it too would turn a Host or database crash into lost Runs. A missing Runner,
+   * or a PostgreSQL that does not come back, needs a whole-stack restart.
    */
-  async #restartHostAlone(): Promise<boolean> {
+  async #restartBackend(): Promise<boolean> {
     const launch = this.#hostLaunch;
     const runner = this.#children.get("runner");
     if (
@@ -1935,8 +1947,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       !runner ||
       !runner.runnerReady ||
       !runner.runnerBootContained ||
-      !this.#children.has("postgresql") ||
-      this.#children.has("host")
+      (this.#children.has("postgresql") && this.#children.has("host"))
     ) {
       return false;
     }
@@ -1956,6 +1967,24 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       const manifest = await this.#files.load();
       if (!manifest || !sameRunningIdentity(manifest, launch.manifest)) {
         throw new PersonalHostAuthorityMismatchError();
+      }
+      if (!this.#children.has("postgresql")) {
+        // Should PostgreSQL not come back, the next try is a whole-stack restart.
+        this.#hostLaunch = null;
+        // The Host cannot outlive the sessions it had.
+        const errors: unknown[] = [];
+        await this.#stopProcesses(["host"], errors);
+        if (errors.length) throw new AggregateError(errors, "The Host could not stop.");
+        await this.#loopbackPorts.assertAvailable(manifest.postgresPort, "postgresql");
+        await this.#startPostgres(launch.release, manifest, launch.paths, abort.signal);
+        this.#hostLaunch = launch;
+        this.#setStatus({
+          components: componentState(
+            componentState(this.#status.components, "postgresql", "ready"),
+            "host",
+            "starting",
+          ),
+        });
       }
       await this.#loopbackPorts.assertAvailable(manifest.hostPort, "host");
       const { origin } = await this.#launchHost(
@@ -2328,6 +2357,87 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     return manifest;
   }
 
+  /** Starts PostgreSQL and, once it takes connections, watches that it goes on doing so. */
+  async #startPostgres(
+    release: VerifiedPersonalRuntimeRelease,
+    manifest: PersonalDeploymentManifest,
+    paths: PersonalDeploymentPreparedPaths,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const postgres = this.#spawn(postgresSpec(release, manifest, paths));
+    await this.#raceChild(
+      postgres,
+      this.#waitForPostgres(release, manifest, paths, signal),
+      signal,
+      "PostgreSQL",
+    );
+    const ended = new AbortController();
+    void postgres.exit.then(() => ended.abort());
+    void this.#endUnusablePostgres(postgres, () =>
+      this.#postgresAccepts(release, manifest, paths, ended.signal),
+    ).catch(() => undefined);
+  }
+
+  /**
+   * PostgreSQL can run and serve nobody. Told to stop by a stray SIGTERM it refuses every new
+   * connection and waits, without end, for the Host to leave; hung, it answers nothing. It does not
+   * exit then, and the Host does not either, so nothing would restart them. Whether it takes
+   * connections is therefore what counts: one that does not is ended, and recovered like any other
+   * that exited.
+   */
+  async #endUnusablePostgres(
+    postgres: RunningChild,
+    accepts: () => Promise<boolean>,
+  ): Promise<void> {
+    const isCurrent = () => this.#children.get("postgresql") === postgres && !postgres.expectedExit;
+    for (let failures = 0; failures < databaseCheckFailureLimit;) {
+      await delay(this.#databaseCheckMs);
+      if (!isCurrent()) return;
+      failures = (await accepts().catch(() => false)) ? 0 : failures + 1;
+    }
+    if (!isCurrent()) return;
+    this.#log("personal-postgres-unusable", {});
+    await postgres.child.terminate("graceful");
+    await waitForExit(postgres, this.#shutdownTimeoutMs).catch(() =>
+      postgres.child.terminate("force"),
+    );
+  }
+
+  /**
+   * One check: whether PostgreSQL takes new connections, not merely whether it runs. On a computer
+   * at its limit the check itself can take seconds, so one that is late is a "not now", no error.
+   */
+  async #postgresAccepts(
+    release: VerifiedPersonalRuntimeRelease,
+    manifest: PersonalDeploymentManifest,
+    paths: PersonalDeploymentPreparedPaths,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    try {
+      const { code } = await this.#processes.run(
+        {
+          arguments: [
+            "--host=127.0.0.1",
+            `--port=${manifest.postgresPort}`,
+            "--username=opensteer",
+            "--dbname=postgres",
+            `--timeout=${databaseCheckTimeoutMs / 1_000}`,
+            "--quiet",
+          ],
+          component: "postgresql",
+          cwd: paths.rootDirectory,
+          environment: postgresEnvironment(this.#baseEnvironment),
+          executable: release.entrypoints.pgIsReady,
+        },
+        { signal, timeoutMs: Math.min(this.#startupTimeoutMs, databaseCheckTimeoutMs) },
+      );
+      return code === 0;
+    } catch (error) {
+      if (error instanceof PersonalProcessTimeoutError) return false;
+      throw error;
+    }
+  }
+
   async #waitForPostgres(
     release: VerifiedPersonalRuntimeRelease,
     manifest: PersonalDeploymentManifest,
@@ -2338,23 +2448,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       let pollMs = 25;
       while (true) {
         throwIfAborted(signal, "Personal setup was cancelled.");
-        const result = await this.#processes.run(
-          {
-            arguments: [
-              "--host=127.0.0.1",
-              `--port=${manifest.postgresPort}`,
-              "--username=opensteer",
-              "--dbname=postgres",
-              "--quiet",
-            ],
-            component: "postgresql",
-            cwd: paths.rootDirectory,
-            environment: postgresEnvironment(this.#baseEnvironment),
-            executable: release.entrypoints.pgIsReady,
-          },
-          { signal, timeoutMs: Math.min(this.#startupTimeoutMs, 2_000) },
-        );
-        if (result.code === 0) return;
+        if (await this.#postgresAccepts(release, manifest, paths, signal)) return;
         await delay(pollMs, signal);
         pollMs = Math.min(200, pollMs * 2);
       }
@@ -2917,8 +3011,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       if (this.#restartWait === wait) this.#restartWait = undefined;
       if (!intentIsCurrent()) return;
       try {
-        if (component === "host" && this.#hostLaunch) {
-          const restarted = await this.#restartHostAlone();
+        if ((component === "host" || component === "postgresql") && this.#hostLaunch) {
+          const restarted = await this.#restartBackend();
           if (!intentIsCurrent()) return;
           if (restarted) {
             this.#assertCompleteStack();
@@ -3704,6 +3798,8 @@ function postgresSpec(
     cwd: paths.rootDirectory,
     environment: postgresEnvironment({}),
     executable: release.entrypoints.postgres,
+    // Its fast shutdown: on SIGTERM it would wait, without end, for every client to leave.
+    gracefulInterrupt: true,
   };
 }
 
@@ -4390,6 +4486,10 @@ export interface PersonalAdoption {
   readonly completionTokenPath: string;
   /** The epoch the claim moves from; the adopted Home takes the next one. */
   readonly fromEpoch: number;
+  /** A Home kept here since it moved away, by its Host instance: adopted instead of an archive. */
+  readonly kept?: string | undefined;
+  /** With `kept`: the number of the last route the Account knows. */
+  readonly connectGeneration?: number | undefined;
   /** This Mac's device Runner of that Opensteer, which becomes its main one (a Change here). */
   readonly runner: {
     readonly runnerId: string;
@@ -4418,12 +4518,12 @@ export class PersonalAdoptionArchiveRefusedError extends Error {
 const adoptNeedsUpdateExitCode = 3;
 /** ...and 4 when the archive didn't authenticate. */
 const adoptArchiveRefusedExitCode = 4;
-/** `deployment-transfer receive`: the old main computer offers the copies no longer. */
-const copiesEndedExitCode = 5;
-/** ...and the disk is full. */
+/** `deployment-transfer receive`: the disk is full. */
 const diskFullExitCode = 6;
 /** ...and Agent home has no place now: the disk it is on is not connected. */
 const agentHomeAwayExitCode = 7;
+/** ...and nobody offers the copies at the old main computer's address now. */
+const copiesEndedExitCode = 8;
 /** The longest one adoption may take: the process port's own ceiling for a one-shot. */
 const oneCommandMs = 10 * 60_000;
 
@@ -4459,6 +4559,31 @@ function adoptSpec(
       "--credential-key-out",
       credentialKeyOut,
       ...(input.runner ? ["--promote-runner", input.runner.runnerId] : []),
+    ],
+    executable: release.entrypoints.node,
+  };
+}
+
+/** Readies the copy of a Home kept here as a restored one, which completes `input`'s transfer. */
+function reclaimSpec(
+  host: PersonalProcessSpec,
+  release: VerifiedPersonalRuntimeRelease,
+  input: PersonalAdoption,
+): PersonalProcessSpec {
+  const { secretInput: _secretInput, ...spec } = host;
+  return {
+    ...spec,
+    arguments: [
+      path.join(release.directory, "services", "deployment-transfer.mjs"),
+      "restored",
+      "--transfer-id",
+      input.transferId,
+      "--completion-token-file",
+      input.completionTokenPath,
+      "--from-epoch",
+      String(input.fromEpoch),
+      "--connect-generation",
+      String(input.connectGeneration ?? 0),
     ],
     executable: release.entrypoints.node,
   };

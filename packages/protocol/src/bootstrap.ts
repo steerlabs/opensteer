@@ -87,6 +87,8 @@ export const HostBootstrapHarnessSchema = z.object({
   automaticEligible: z.boolean().optional(),
   /** The provider refused a Run and the Home has not seen the account recover. */
   reportedSignedOut: z.boolean().optional(),
+  /** The address it was signed in with on the computer it came from. For the person alone. */
+  wasSignedInAs: z.string().optional(),
 });
 export type HostBootstrapHarness = z.infer<typeof HostBootstrapHarnessSchema>;
 

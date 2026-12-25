@@ -2867,6 +2867,9 @@ export class LocalRunnerService {
         });
         await syncDirectory(path.dirname(directory));
       }
+      // A session left from an earlier time as its device is worth nothing at the new Home. Kept,
+      // its refusal would read as a session lost, and ask the person to sign in again.
+      await this.#clearSession(deploymentId);
       carried = true;
       return {
         ...preference,

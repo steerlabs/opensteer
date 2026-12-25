@@ -371,6 +371,10 @@ export async function runIntegrationTests(options: IntegrationTestOptions = {}):
                 // each object a lock: the default table (64 a transaction) no longer holds them.
                 "-c",
                 "max_locks_per_transaction=512",
+                // PostgreSQL turns to one plan for any values only after some sends of a kept
+                // statement. A statement that such a plan does not fit fails here at its first.
+                "-c",
+                "plan_cache_mode=force_generic_plan",
               ],
               { cwd: repositoryRoot },
             )

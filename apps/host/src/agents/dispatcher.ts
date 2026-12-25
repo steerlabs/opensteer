@@ -7,6 +7,7 @@ import {
   environmentAgentsOff,
   assertHomeMayStartWork,
   connectionIsWaiting,
+  isDatabaseUnavailable,
   isHomeWorkWaiting,
   triggerAnchorStopIsHeld,
   triggerChatIsWaiting,
@@ -537,6 +538,8 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       // A chat that is only paused holds its Run until it is back; only an end fails it. The
       // read that refused it said which.
       if (runConnectionId !== null && connectionIsWaiting(error)) throw chatRunHeld();
+      // Nobody answered whether this access still stands, so nobody said that it ended.
+      if (isDatabaseUnavailable(error)) throw error;
       throw new CommandDispatchError(
         error instanceof OpensteerError ? error.message : "This task's access ended.",
         "failed",
@@ -970,6 +973,11 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         if (isHomeWorkWaiting(error)) throw homeWorkWaitingHeld();
         if (triggerChatIsWaiting(error)) throw chatRunHeld();
         if (triggerAnchorStopIsHeld(error)) throw anchorStopHeld();
+        if (isDatabaseUnavailable(error))
+          throw new CommandDispatchError("The Host has no database connection.", "retry", {
+            cause: error,
+            provenNotStarted: true,
+          });
         throw error;
       }
     };

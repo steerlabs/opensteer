@@ -726,7 +726,7 @@ export class CommandTools {
             }),
           ),
         );
-        const harnesses = accounts.map(({ config: _config, ...harness }) => {
+        const harnesses = accounts.map(({ config: _config, wasSignedInAs: _was, ...harness }) => {
           const environment = environments.find(({ id }) => id === harness.environmentId);
           const record = catalogs.find(
             (item) =>

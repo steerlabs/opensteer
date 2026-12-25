@@ -256,6 +256,14 @@ export class MainComputerLeaseStore {
         });
       const transfer = await this.#openTransfer(transaction, deployment.id, deployment.epoch);
       const now = this.#now();
+      // The main computer answers again, so no Mac takes it back from an older copy.
+      await transaction
+        .updateTable("deploymentTransfers")
+        .set({ state: "cancelled", cancelledAt: now })
+        .where("deploymentId", "=", deployment.id)
+        .where("kind", "=", "restore")
+        .where("state", "in", ["preparing", "ready"])
+        .execute();
       const granted = await transaction
         .updateTable("deployments")
         .set({

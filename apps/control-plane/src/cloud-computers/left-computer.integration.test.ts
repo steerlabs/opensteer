@@ -177,7 +177,7 @@ for (const snapshotCapacity of [3, undefined])
       const person = await f.createAccount();
       const { host, credential } = await insertMacDeployment(database, person.id);
       const order = given ? undefined : await pay(person);
-      if (given) await cloud.give(person.id);
+      if (given) await cloud.give(person.id, { forTheirOpensteer: true });
       const { id } = (await cloud.listForAccount(person.id))[0]!;
       const home = await moveOnto(id, { host, credential, epoch: 1 });
       const { deploymentId } = host;
@@ -390,7 +390,11 @@ for (const snapshotCapacity of [3, undefined])
         expect(left).toMatchObject({ given: true, left: true, lapseDeletesAt: kept });
         expect(left).not.toHaveProperty("canResubscribe");
 
-        expect(await cloud.give(person.id)).toEqual({ id, given: true });
+        await expect(cloud.give(person.id)).rejects.toMatchObject({ code: "conflict" });
+        expect(await cloud.give(person.id, { forTheirOpensteer: true })).toEqual({
+          id,
+          given: true,
+        });
         expect(await row(id)).toMatchObject({
           state: "active",
           billingStatus: "active",
