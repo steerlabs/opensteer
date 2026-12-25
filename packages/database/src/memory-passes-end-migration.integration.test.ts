@@ -11,7 +11,11 @@ import { sql, type Kysely } from "kysely";
 import { expect, it } from "vitest";
 import { createDatabase } from "./connection.js";
 import { memoryPassesEndMigrationName } from "./memory-passes-end-migration.js";
-import { migrateToLatest, migrationProvider } from "./migrations.js";
+import {
+  migrateToLatest,
+  migrationProvider,
+  retainedChangeBytesMigrationName,
+} from "./migrations.js";
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { refreshRequestState, requestInsert } from "./request-persistence.js";
@@ -22,12 +26,13 @@ import { cloneTestDatabase } from "./test-database.test-support.js";
 import { createThread, enqueueThreadInput } from "./thread-store.js";
 import { TriggerStore } from "./trigger-store.js";
 
-/** The schema of the Home just before memory passes ended. */
+/** The schema of the Home just before memory passes ended, with the column today's commits write. */
 const before = {
   async getMigrations() {
     return Object.fromEntries(
       Object.entries(await migrationProvider().getMigrations()).filter(
-        ([name]) => name < memoryPassesEndMigrationName,
+        ([name]) =>
+          name < memoryPassesEndMigrationName || name === retainedChangeBytesMigrationName,
       ),
     );
   },
