@@ -200,6 +200,16 @@ function archiveRefusalLasts(error: unknown): boolean {
 }
 
 /** Why the move ended, as the person reads it in this Home's log. */
+function copiesNeverFetched() {
+  return new OpensteerError({
+    code: "conflict",
+    message:
+      "Your Cloud Computer never fetched Opensteer's files, so Opensteer stays here. Start the move again.",
+    retryable: false,
+  });
+}
+
+/** Why the move ended, as the person reads it in this Home's log. */
 function accountRefusedArchive(cause: unknown) {
   return new OpensteerError({
     code: "conflict",
@@ -571,8 +581,14 @@ export class MainComputerChange {
           await this.#transition(change, { step: "sealing", copied: false });
           return;
         }
-        const copied = await this.#untilCopied(change, signal);
-        await this.#transition(change, { step: "sealing", fraction: 0, copied });
+        if (!(await this.#untilCopied(change, signal))) {
+          // Nothing paused yet, and nothing does: all of it in the archive would keep the agents
+          // waiting for as long as it travels, for a computer that may not work at all.
+          this.#ports.onError?.(copiesNeverFetched());
+          await this.#endAfterFailure(change, "write-failed");
+          return;
+        }
+        await this.#transition(change, { step: "sealing", fraction: 0, copied: true });
         return;
       }
       case "sealing":
@@ -698,14 +714,17 @@ export class MainComputerChange {
 
   /**
    * Waits until the target's computers have all but a little of the files, however long that takes.
-   * False when a Cloud Computer's never asks: this target takes everything in the archive.
+   * False when a Cloud Computer's never asked for any of them: it does not work.
    */
   async #untilCopied(change: StoredChange, signal: AbortSignal): Promise<boolean> {
     const copies = this.#ports.copies!;
     copies.begin();
     const since = this.#now();
     const late = () =>
-      change.target.kind === "cloud-computer" && this.#now() - since > firstPartsAskedMs;
+      change.target.kind === "cloud-computer" &&
+      // One that has files of this move did ask, before this Home last started.
+      change.fraction === 0 &&
+      this.#now() - since > firstPartsAskedMs;
     let reported = change.fraction;
     for (;;) {
       signal.throwIfAborted();
