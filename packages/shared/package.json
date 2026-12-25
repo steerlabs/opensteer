@@ -76,6 +76,7 @@
     "./test-support/httpServer": "./src/httpServer.test-support.ts",
     "./processControl": "./src/processControl.ts",
     "./processGroup": "./src/processGroup.ts",
+    "./processNamespace": "./src/processNamespace.ts",
     "./test-support/serverProbes": "./src/serverProbes.test-support.ts",
     "./test-support/loopbackPort": "./src/loopbackPort.test-support.ts",
     "./test-support/tcpServer": "./src/tcpServer.test-support.ts",

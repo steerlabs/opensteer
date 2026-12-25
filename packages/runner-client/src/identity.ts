@@ -5,6 +5,7 @@ import {
   securePrivateDirectory,
 } from "@opensteer/shared/atomicPrivateFile";
 import { isNodeError } from "@opensteer/shared/nodeError";
+import { processNamespace } from "@opensteer/shared/processNamespace";
 import {
   createHash,
   createPrivateKey,
@@ -276,12 +277,14 @@ export interface RunnerDataDirectoryLockTimings {
 /**
  * Exclusive ownership of a Runner data directory, held as a renewed lease.
  *
- * The recorded pid is informational only. Process liveness cannot decide
- * ownership here: every container restart is a fresh PID namespace, so a
- * successor lands on the same low pid its dead predecessor wrote and would read
- * its own abandoned lock as held by a living process. What a successor can
- * trust is that nobody has touched the file — a lease nothing has renewed for a
- * whole staleness window has no owner, whatever it claims about itself.
+ * The recorded pid proves one thing only: an owner of this same process
+ * namespace whose pid is gone is dead, and its successor starts at once. A pid
+ * that is there proves nothing: every container restart is a fresh PID
+ * namespace, so a successor lands on the same low pid its dead predecessor wrote
+ * and would read its own abandoned lock as held by a living process. There a
+ * successor can trust only that nobody has touched the file — a lease nothing
+ * has renewed for a whole staleness window has no owner, whatever it claims
+ * about itself.
  */
 export class RunnerDataDirectoryLock {
   readonly #directory: string;
@@ -310,6 +313,7 @@ export class RunnerDataDirectoryLock {
     const directory = resolve(runtimeDirectory);
     await securePrivateDirectory(directory);
     const path = join(directory, ".runner.lock");
+    const namespace = await processNamespace();
     const held = (): Error => new Error(`Another Opensteer Runner is already using ${directory}`);
     // The whole contest is bounded: one window to prove the lease is dead, plus
     // a renewal interval of slack for the owner's next tick to land.
@@ -318,7 +322,12 @@ export class RunnerDataDirectoryLock {
     let firstSeenMtimeMs: number | undefined;
 
     for (;;) {
-      const lock = await RunnerDataDirectoryLock.#create(directory, path, renewalIntervalMs);
+      const lock = await RunnerDataDirectoryLock.#create(
+        directory,
+        path,
+        renewalIntervalMs,
+        namespace,
+      );
       if (lock) return lock;
 
       const now = Date.now();
@@ -326,6 +335,10 @@ export class RunnerDataDirectoryLock {
       const existing = await stat(path).catch(() => undefined);
       // The owner released it between our create and our stat; race again.
       if (!existing) continue;
+      if (await ownerIsDead(path, namespace)) {
+        await rm(path, { force: true });
+        continue;
+      }
 
       if (firstSeenMtimeMs === undefined) {
         firstSeenAt = now;
@@ -389,13 +402,14 @@ export class RunnerDataDirectoryLock {
     directory: string,
     path: string,
     renewalIntervalMs: number,
+    namespace: string | null,
   ): Promise<RunnerDataDirectoryLock | undefined> {
     const nonce = randomUUID();
     const lock = new RunnerDataDirectoryLock(directory, path, nonce, renewalIntervalMs);
     try {
       lock.#handle = await open(path, "wx", 0o600);
       await lock.#handle.writeFile(
-        `${JSON.stringify({ nonce, pid: process.pid, startedAt: new Date().toISOString() })}\n`,
+        `${JSON.stringify({ namespace, nonce, pid: process.pid, startedAt: new Date().toISOString() })}\n`,
         "utf8",
       );
       await lock.#handle.sync();
@@ -456,6 +470,20 @@ export class RunnerDataDirectoryLock {
       `Another process took the Opensteer Runner lock on ${this.#directory}`,
     );
     this.#onLost?.(this.#lostReason);
+  }
+}
+
+const LockOwnerSchema = z.object({ namespace: z.string(), pid: z.number().int().positive() });
+
+/** Whether the lock names a process of this namespace that is gone. Anything unclear is no. */
+async function ownerIsDead(path: string, namespace: string | null): Promise<boolean> {
+  const content = await readIdentityFile(path).catch(() => undefined);
+  try {
+    const owner = LockOwnerSchema.parse(JSON.parse(content ?? ""));
+    if (owner.namespace === namespace) process.kill(owner.pid, 0);
+    return false;
+  } catch (error) {
+    return isNodeError(error) && error.code === "ESRCH";
   }
 }
 

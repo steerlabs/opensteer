@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -342,6 +344,37 @@ describe("Runner data directory lease", () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(timings.staleAfterMs - 50);
     await lock.release();
   });
+
+  // Windows has no process namespace to compare, so there every lease is waited out.
+  it.skipIf(process.platform === "win32")(
+    "starts at once after an owner that died here, and waits for one it cannot see",
+    async () => {
+      const window = { ...timings, staleAfterMs: 2_000 };
+      const child = spawn(process.execPath, ["-e", ""]);
+      await once(child, "exit");
+      const waited = async (change: object) => {
+        const directory = await temporaryDirectory();
+        const path = lockPath(directory);
+        const own = await RunnerDataDirectoryLock.acquire(directory, window);
+        const record = JSON.parse(await readFile(path, "utf8")) as object;
+        await own.release();
+        await writeFile(path, JSON.stringify({ ...record, nonce: "gone", ...change }), {
+          mode: 0o600,
+        });
+        const started = Date.now();
+        await (await RunnerDataDirectoryLock.acquire(directory, window)).release();
+        return Date.now() - started;
+      };
+      const [dead, elsewhere, reused] = await Promise.all([
+        waited({ pid: child.pid }),
+        waited({ pid: child.pid, namespace: "another container" }),
+        waited({}),
+      ]);
+      expect(dead).toBeLessThan(window.staleAfterMs / 2);
+      expect(elsewhere).toBeGreaterThanOrEqual(window.staleAfterMs - 50);
+      expect(reused).toBeGreaterThanOrEqual(window.staleAfterMs - 50);
+    },
+  );
 
   it("reclaims an unreadable lock on exactly the same terms", async () => {
     const directory = await temporaryDirectory();

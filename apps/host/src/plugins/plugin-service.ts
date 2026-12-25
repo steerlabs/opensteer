@@ -27,10 +27,10 @@ import {
 import {
   engineProcessGroupGone,
   engineProcessMachineId,
-  engineProcessNamespace,
   superviseEngine,
   type EngineProcess,
 } from "./engine-process.js";
+import { processNamespace } from "@opensteer/shared/processNamespace";
 import {
   EngineMessageSchema,
   HostMessageSchema,
@@ -469,7 +469,7 @@ export class PluginService {
       throw new PluginServiceError("unavailable", "Resume this restored Home to start plugins.");
     await this.#cleaning;
     const [namespace, machineId] = await Promise.all([
-      (this.#namespace ??= engineProcessNamespace()),
+      (this.#namespace ??= processNamespace()),
       (this.#machineId ??= engineProcessMachineId()),
     ]);
     if (this.#closed) return;
@@ -769,7 +769,7 @@ export class PluginService {
   async executionContactLost(id: string, engine: EngineProcess): Promise<boolean> {
     if (engine.launchId === this.#engine?.launchId) return false;
     const [namespace, machineId] = await Promise.all([
-      (this.#namespace ??= engineProcessNamespace()),
+      (this.#namespace ??= processNamespace()),
       (this.#machineId ??= engineProcessMachineId()),
     ]);
     if (!engineProcessGroupGone(engine, namespace, machineId)) return false;
