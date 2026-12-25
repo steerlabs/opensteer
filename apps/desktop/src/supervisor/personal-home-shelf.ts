@@ -8,7 +8,11 @@ import {
 } from "@opensteer/shared/atomicPrivateFile";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { syncDirectory } from "@opensteer/shared/privateFiles";
-import { desktopDeploymentPaths } from "../app/application-paths.js";
+import {
+  desktopConnectSecretsPath,
+  desktopDeploymentPaths,
+  desktopPersonalAccountLinkSecretsPath,
+} from "../app/application-paths.js";
 
 const manifestName = "personal-deployment.v1.json";
 const handoffName = "main-computer-handoff.v1.json";
@@ -146,8 +150,21 @@ export class PersonalHomeShelf {
     const label = `.moved-${home.hostInstanceId}`;
     const copying = `${root}.copying-${hostInstanceId}`;
     await rm(copying, { force: true, recursive: true });
+    // The copy is another Host instance, which its first program writes down. What the Account gave
+    // the instance before, to be reached from outside or linked, is that one's alone: it was
+    // withdrawn when Opensteer moved away, and this one asks for its own.
+    const paths = desktopDeploymentPaths(this.#dataDirectory, home.deploymentId);
+    const stays = new Set(
+      [
+        path.join(paths.hostDataDirectory, "host-instance.json"),
+        desktopConnectSecretsPath(this.#dataDirectory, home.deploymentId),
+        desktopPersonalAccountLinkSecretsPath(this.#dataDirectory, home.deploymentId),
+        paths.runtimeDirectory,
+      ].map((file) => path.join(`${root}${label}`, path.relative(root, file))),
+    );
     await cp(`${root}${label}`, copying, {
       filter: async (source) => {
+        if (stays.has(source)) return false;
         const entry = await lstat(source);
         return !entry.isSocket() && !entry.isFIFO();
       },
@@ -155,11 +172,6 @@ export class PersonalHomeShelf {
       preserveTimestamps: true,
       recursive: true,
       verbatimSymlinks: true,
-    });
-    // The copy is another Host instance, which its first program writes down.
-    const { hostDataDirectory } = desktopDeploymentPaths(this.#dataDirectory, home.deploymentId);
-    await rm(path.join(copying, path.relative(root, hostDataDirectory), "host-instance.json"), {
-      force: true,
     });
     await rename(copying, root);
     const record = JSON.parse(await readFile(`${this.manifestPath}${label}`, "utf8")) as object;
