@@ -139,12 +139,12 @@ integration("the pass over browsers each second", () => {
     return told.mock.calls.splice(0).map(([call]) => call);
   }
 
-  it("asks once and calls nobody while nothing is owed", async () => {
+  it("asks twice, and calls nobody, while nothing is owed", async () => {
     const { browser } = await signedIn();
     await devices(browser, 2);
     const sent = await statementsSent(async () => expect(await tick()).toEqual([]));
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatch(/^select /);
+    expect(sent).toHaveLength(2);
+    expect(sent.every((statement) => /^select /u.test(statement))).toBe(true);
   });
 
   it("ends in one replica, at its next tick, a sign-in another replica revoked", async () => {
@@ -167,7 +167,7 @@ integration("the pass over browsers each second", () => {
     commit.resolve();
     await revoking;
     expect(await tick()).toMatchObject([{ path: "/end", body: { browser, who } }]);
-    expect(await statementsSent(tick)).toHaveLength(1);
+    expect(await statementsSent(tick)).toHaveLength(2);
   });
 
   it("tells the browser service of a stop once though both replicas look at the same moment", async () => {

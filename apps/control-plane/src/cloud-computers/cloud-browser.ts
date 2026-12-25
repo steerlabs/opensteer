@@ -866,20 +866,19 @@ export class CloudBrowsers {
   }
   /**
    * Every second, in every replica: a sign-out committed through another one, or a grant that just
-   * ran out, tells nobody here, and must close its connections within that second. Most seconds
-   * nothing is owed, and one statement says so.
+   * ran out, tells nobody here, and must close its connections within that second.
    */
   async poll(report: () => void) {
     const queue: BrowserJob[] = [];
     const now = this.options.now();
+    await this.#endSignIns(now);
     if (await this.#owed(now)) {
-      await this.#endSignIns(now);
       await this.#jobs(queue, now);
       await this.devices?.jobs(queue);
     }
     this.#operations.schedule(queue, report);
   }
-  /** Whether any of the reads below would find something: the same conditions, in one statement. */
+  /** Whether any read for jobs would find one: the same conditions, in one statement. */
   async #owed(now: Date) {
     const { owed } = await this.db
       .selectNoFrom((eb) =>
@@ -888,9 +887,6 @@ export class CloudBrowsers {
             eb.exists(this.#closing(this.db, now).select("browser")),
             eb.exists(this.#ending(this.db, now).select("s.browser")),
             ...(this.devices?.owed().map((work) => eb.exists(work)) ?? []),
-            // Last, for it asks about every sign-in. Counted, for PostgreSQL plans `exists` as if
-            // a row were soon found, and there is mostly none: this keeps the plan of `#over`.
-            eb(this.#over(this.db, now).select(eb.fn.countAll().as("over")), ">", 0),
           ])
           .as("owed"),
       )
@@ -909,32 +905,30 @@ export class CloudBrowsers {
       .where("b.state", "in", ["open", "first"])
       .where("s.endDueAt", "<=", now);
   }
-  /** Sign-ins that ran out or lost their grant. */
-  #over(db: Db, now: Date) {
-    return db
-      .selectFrom("cloudBrowserSignIns as s")
-      .innerJoin("cloudComputerBrowsers as b", "b.browser", "s.browser")
-      .innerJoin("cloudComputers as c", "c.id", "b.computerId")
-      .where("b.state", "in", ["first", "open"])
-      .where("s.revokedAt", "is", null)
-      .where((eb) =>
-        eb.or([
-          eb("s.expiresAt", "<=", now),
-          sql<boolean>`(s.grant_id is not null and not ${activeGrant})`,
-        ]),
-      );
-  }
   /** Ends the sign-ins that ran out or lost their grant. One browser at a time: its sign-ins in key
    * order, then the browser, whose stop number they take. What a sign-out holds, it ends itself. */
   async #endSignIns(now: Date) {
-    const browsers = await this.#over(this.db, now)
+    const over = (db: Db) =>
+      db
+        .selectFrom("cloudBrowserSignIns as s")
+        .innerJoin("cloudComputerBrowsers as b", "b.browser", "s.browser")
+        .innerJoin("cloudComputers as c", "c.id", "b.computerId")
+        .where("b.state", "in", ["first", "open"])
+        .where("s.revokedAt", "is", null)
+        .where((eb) =>
+          eb.or([
+            eb("s.expiresAt", "<=", now),
+            sql<boolean>`(s.grant_id is not null and not ${activeGrant})`,
+          ]),
+        );
+    const browsers = await over(this.db)
       .select("b.browser")
       .distinct()
       .orderBy("b.browser")
       .execute();
     for (const { browser } of browsers)
       await this.db.transaction().execute(async (tx) => {
-        const ending = await this.#over(tx, now)
+        const ending = await over(tx)
           .where("s.browser", "=", browser)
           .select("s.who")
           .orderBy("s.browser")

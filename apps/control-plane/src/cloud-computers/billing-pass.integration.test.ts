@@ -65,7 +65,7 @@ integration("the billing pass", () => {
         await sql`select pg_advisory_unlock(${key})`.execute(connection);
       }
     });
-  it("reads every live subscription each pass, so a change without an event lasts one minute", async () => {
+  it("reads every live subscription each pass, so the next one mends a change without an event", async () => {
     const [changed, same] = [await buy(), await buy()];
     await cloud.reconcileBilling(failed);
     says(changed.order, "past_due");
