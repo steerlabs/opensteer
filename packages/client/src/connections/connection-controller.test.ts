@@ -286,6 +286,43 @@ describe("session recovery owner", () => {
     }
   });
 
+  it("does not apply an unreadable-frame lockout after a network switch shortly after recovering", async () => {
+    vi.useFakeTimers();
+    const life = lifecycle();
+    const unreadable = classifyClientFailure(
+      new HostTransportError("unreachable", { reason: "unreadable-frame" }),
+    );
+    let mode: "unreadable" | "ready" | "offline" = "unreadable";
+    const connect = vi.fn(async (): Promise<ConnectionLease> => {
+      if (mode === "offline") throw new HostTransportError("unreachable");
+      return mode === "ready" ? lease() : { ...lease(), closed: Promise.resolve(unreadable) };
+    });
+    const connection = createConnectionController({
+      lifecycle: life.port,
+      driver: { connect },
+      idleProbes: false,
+      random: () => 1,
+    });
+    try {
+      connection.start();
+      await vi.advanceTimersByTimeAsync(306_901);
+      mode = "ready";
+      connection.retry();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(connection.getSnapshot().phase).toBe("ready");
+      // The phone changes to another network, which takes a second to let anything through.
+      mode = "offline";
+      life.network("online", "changed");
+      await vi.advanceTimersByTimeAsync(1_000);
+      mode = "ready";
+      life.network("online", "reachable");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connection.getSnapshot().phase).toBe("ready");
+    } finally {
+      connection.dispose();
+    }
+  });
+
   it("uses the active lease's urgent deadline for a same-path probe", async () => {
     vi.useFakeTimers();
     const life = lifecycle();

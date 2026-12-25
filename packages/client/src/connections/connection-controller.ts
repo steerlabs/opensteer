@@ -145,7 +145,6 @@ class SessionConnectionController implements ConnectionController {
   #retry: ReturnType<typeof setTimeout> | null = null;
   #hold: ReturnType<typeof setTimeout> | null = null;
   #idle: ReturnType<typeof setTimeout> | null = null;
-  #stable: ReturnType<typeof setTimeout> | null = null;
   #probe: Promise<void> | null = null;
   #probeAbort: AbortController | null = null;
   #probeFollowsNetwork = false;
@@ -332,13 +331,19 @@ class SessionConnectionController implements ConnectionController {
   #suspended(): boolean {
     return this.#state.visibility === "background" && !this.#keepsAlive();
   }
-  #cancel(clearScope = false): void {
+  #cancel(clearScope = false, unreadable = false): void {
+    if (this.#lease) {
+      // Only a connection that lasted ends the slowing down. One that synced and failed at once, on a
+      // frame this app cannot read, would otherwise be made again every fraction of a second. One that
+      // ended any other way was no such failure.
+      const lasted = Date.now() - (this.#state.lastConnectedAt ?? 0) >= 10_000;
+      if (lasted) this.#attempt = 0;
+      if (lasted || !unreadable) this.#unreadable = 0;
+    }
     if (this.#retry) clearTimeout(this.#retry);
     if (this.#idle) clearTimeout(this.#idle);
-    if (this.#stable) clearTimeout(this.#stable);
     this.#retry = null;
     this.#idle = null;
-    this.#stable = null;
     const controller = this.#controller,
       lease = this.#lease;
     this.#controller = null;
@@ -416,16 +421,6 @@ class SessionConnectionController implements ConnectionController {
         lastConnectedAt: Date.now(),
       });
       this.#scheduleIdleProbe();
-      if (this.#attempt > 0 || this.#unreadable > 0) {
-        const stable = setTimeout(() => {
-          if (this.#stable !== stable) return;
-          this.#stable = null;
-          this.#attempt = 0;
-          this.#unreadable = 0;
-        }, 10_000);
-        this.#stable = stable;
-        unrefTimer(stable);
-      }
       void lease.closed.then(
         (failure) => {
           if (current()) this.#failed(failure);
@@ -512,27 +507,13 @@ class SessionConnectionController implements ConnectionController {
     };
   }
   #failed(failure: ClientFailure, explicit = false): void {
-    // Only a connection that lasted ends the slowing down. One that synced and failed at once, on a
-    // frame this app cannot read, would otherwise be made again every fraction of a second.
-    if (
-      this.#state.phase === "ready" &&
-      this.#state.lastConnectedAt !== null &&
-      Date.now() - this.#state.lastConnectedAt >= 10_000
-    ) {
-      this.#attempt = 0;
-      this.#unreadable = 0;
-    } else if (this.#state.phase === "ready" && failure.reason !== "unreadable-frame") {
-      // An ordinary drop or Home restart after syncing is not an unreadable-frame loop: keep
-      // #attempt until the connection lasts 10s, without keeping a 5-minute unreadable lockout.
-      this.#unreadable = 0;
-    }
     const accessLost =
       failure.code === "unauthorized" ||
       (!failure.retryable &&
         ((failure.provenance === "host" && ["forbidden", "not_found"].includes(failure.code)) ||
           failure.reason === "identity-mismatch"));
     const epoch = this.#state.epoch + 1;
-    this.#cancel(accessLost);
+    this.#cancel(accessLost, failure.reason === "unreadable-frame");
     if (!this.#desired || this.#state.epoch !== epoch) return;
     if (!failure.retryable && failure.kind !== "cancelled") {
       this.#clearHold();

@@ -124,6 +124,44 @@ describe("TabStore", () => {
     expect(store.layout.revision).toBe(1);
   });
 
+  it.each([
+    { now: 2, what: "let go of its page", sent: [1, 2] },
+    { now: 3, what: "was opened again elsewhere", sent: [1] },
+  ])(
+    "tells a Home up to 0.2.186 once more of closing a pinned tab only when it let go of its page (it $what)",
+    async ({ now, sent }) => {
+      const store = new TabStore();
+      const runnerId = createId("runner");
+      const pin = tab("pin", "Saved", { generation: 1 });
+      store.seed({ tabs: [pin], layout: layout(1, "pin"), complete: true });
+      store.markLocalClosed(pin.tabId);
+      store.replaceRows([{ ...pin, generation: now }], true);
+      const told: number[] = [];
+      const client = createTabsClient({
+        store,
+        dispatch: async (command) => {
+          if (command.type !== "tab.syncLocal") throw new Error(command.type);
+          const { generation } = command.closedTabs![0]!;
+          told.push(generation);
+          // It closed only a generation at least as new as its own.
+          const ids = generation >= now ? [] : ["pin"];
+          return {
+            type: "tab.syncLocal",
+            tabs: [],
+            layout: layout(1 + told.length, ...ids),
+            closeTabIds: [],
+          };
+        },
+      });
+      await client.syncLocalTabs({
+        runnerId,
+        tabs: [],
+        closedTabs: [{ tabId: pin.tabId, generation: 1 }],
+      });
+      expect(told).toEqual(sent);
+    },
+  );
+
   it("completes the bootstrap prefix from the stream and then patches one row in place", () => {
     const store = new TabStore();
     const a = tab("a");
