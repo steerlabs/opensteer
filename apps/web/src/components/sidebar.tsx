@@ -44,6 +44,8 @@ import {
   pinRefusal,
   stripOf,
   devicesElsewhere,
+  heldChat,
+  hostMessageOutbox,
   placeDeviceLabels,
   sameDevicesElsewhere,
   tabListHomeId,
@@ -87,6 +89,7 @@ import {
   useTaskUsageLimitLabel,
   useTabDeviceChoice,
   useTabFilterMatches,
+  useTaskStarts,
 } from "@opensteer/client/react";
 import { LoadingRows } from "./loading-rows.js";
 import { useWindowedRows } from "./workspace/windowed-rows.js";
@@ -475,6 +478,9 @@ export function Sidebar({
     offersManager(directory.snapshot, list),
     list.chats,
   );
+  // Sent, it has a chat of its own already, though the list does not name it yet.
+  const { rows: heldStarts } = useTaskStarts(hostMessageOutbox(hostClient));
+  const sentManager = heldChat(heldStarts)?.command.threadId ?? null;
   const draftShown = writing !== null && !settingUpManager && !arranging;
   // A group keeps a Done task while it is unread, or open here; once Done lists it, it is there.
   const inDone = useMemo(
@@ -1170,10 +1176,15 @@ export function Sidebar({
                     offer={managerOffer}
                     onOpen={() => {
                       onCloseMobile();
-                      // What this device still holds of it is there too, to see and take back.
-                      nav.openConversation("/", { draftId: managerDraftId });
+                      // What this device still holds of it is there, to see and take back.
+                      if (sentManager) nav.openConversation(nav.threadPath(sentManager));
+                      else nav.openConversation("/", { draftId: managerDraftId });
                     }}
-                    openTone={settingUpManager ? openTone : null}
+                    openTone={
+                      settingUpManager || (sentManager && sentManager === openThreadId)
+                        ? openTone
+                        : null
+                    }
                   />
                 ) : (
                   list.chats.map((row) => taskRow(row))

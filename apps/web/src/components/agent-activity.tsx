@@ -397,6 +397,7 @@ export const AgentTranscript = memo(function AgentTranscript({
   inputQueuePaused = false,
   queued = null,
   afterQueue = noLocalMessages,
+  onTakenBack,
   renderPasswordsSuggestion,
   subagentReader = null,
   viewerUserId = null,
@@ -460,6 +461,8 @@ export const AgentTranscript = memo(function AgentTranscript({
   queued?: ReactNode;
   /** Local sends drawn by the queue, with status grouped with the transcript. */
   afterQueue?: readonly MessageEntry[];
+  /** Told that a message still on this device was edited or deleted, and is no longer here. */
+  onTakenBack?: (() => void) | undefined;
   /** Draws an offer of Opensteer Passwords; a screen that has none shows no offer. */
   renderPasswordsSuggestion?: (offer: PasswordsSetupOffer) => ReactNode;
   /**
@@ -531,8 +534,13 @@ export const AgentTranscript = memo(function AgentTranscript({
     });
   }, []);
   const deliveryFeedback = useMemo(
-    () => ({ shown: deliveryStatus, notes: deliveryNotes, note: noteDelivery }),
-    [deliveryStatus, deliveryNotes, noteDelivery],
+    () => ({
+      shown: deliveryStatus,
+      notes: deliveryNotes,
+      note: noteDelivery,
+      takenBack: onTakenBack,
+    }),
+    [deliveryStatus, deliveryNotes, noteDelivery, onTakenBack],
   );
   const activities = useMemo(() => {
     if (!conversation) return noActivities;
@@ -2361,8 +2369,8 @@ const DeliveryFeedback = createContext<{
   readonly shown: ReadonlySet<string>;
   readonly notes: ReadonlyMap<string, string>;
   readonly note: (key: string, words: string | null) => void;
-  /** Hears that a message's words are back in the draft it was written in. */
-  readonly restored?: (key: string) => void;
+  /** Hears that a message is gone from here, and whether its words are back in their draft. */
+  readonly takenBack?: ((key: string, restored: boolean) => void) | undefined;
 } | null>(null);
 
 /** New tasks this device still holds, each drawn as the message its task will open with. */
@@ -2387,7 +2395,9 @@ export function HeldStarts({
         return next;
       }),
     notes,
-    restored: onRestored,
+    takenBack: (key: string, restored: boolean) => {
+      if (restored) onRestored(key);
+    },
     shown: new Set(entries.map((entry) => entry.id)),
   };
   if (entries.length === 0) return null;
@@ -2505,18 +2515,21 @@ function OwnMessage({
                   ...(computer ? { name: computer } : {}),
                 }).title,
               );
+            deliveryFeedback?.takenBack?.(sendKey, false);
             return;
           }
-          const takenBack = action === "edit" ? await outbox.restoreDraft(sendKey) : null;
-          if (takenBack === "restored") deliveryFeedback?.restored?.(sendKey);
-          words =
-            takenBack !== null
-              ? presentMessageTakeBack(takenBack)
-              : action === "retry"
-                ? (await outbox.retry(sendKey)) === "settled"
-                  ? presentMessageTakeBack("sent")
-                  : null
-                : (await outbox.discard(sendKey), null);
+          if (action === "edit") {
+            const takenBack = await outbox.restoreDraft(sendKey);
+            if (takenBack === "restored") deliveryFeedback?.takenBack?.(sendKey, true);
+            words = presentMessageTakeBack(takenBack);
+          } else if (action === "retry") {
+            words =
+              (await outbox.retry(sendKey)) === "settled" ? presentMessageTakeBack("sent") : null;
+          } else {
+            await outbox.discard(sendKey);
+            deliveryFeedback?.takenBack?.(sendKey, false);
+            words = null;
+          }
         } catch (error) {
           words = presentMessageActionFailure(error);
         }

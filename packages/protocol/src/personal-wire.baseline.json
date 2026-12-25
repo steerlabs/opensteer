@@ -8576,6 +8576,10 @@
      "minLength": 1,
      "maxLength": 255
     },
+    "threadId": {
+     "type": "string",
+     "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
     "content": {
      "minItems": 1,
      "maxItems": 64,

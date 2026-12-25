@@ -4,11 +4,13 @@ import { normalizeThreadFolder, type TaskGroupView } from "@opensteer/core";
 import {
   assertMessageLogin,
   blockedChoiceReason,
+  draftSendKey,
   enqueueDraft,
   localRow,
   managerStart,
   managerWords,
   placementForSelection,
+  startUnderWay,
   writtenForChat,
   type NewTaskExecution,
 } from "@opensteer/client/host";
@@ -258,7 +260,7 @@ function NewTaskComposer({
   const { hostClient, snapshot } = shell;
   const { deploymentId } = snapshot;
   const userId = snapshot.user?.id ?? null;
-  const { scope } = useClientConnection(hostClient.connection);
+  const { phase, scope } = useClientConnection(hostClient.connection);
   const scopeKey = clientScopeKey(scope);
   const outbox = hostMessageOutbox(hostClient);
   const starts = useTaskStarts(outbox);
@@ -354,15 +356,17 @@ function NewTaskComposer({
     };
   }, [draftKey, suggestion]);
 
-  // The task just sent opens once the Home has made it, unless the person is writing another.
+  // A Home without `task-id-v1` names the task itself: it opens once the Home has made it, unless
+  // the person is writing another by then.
   const [sentKey, setSentKey] = useState<string | null>(null);
   const startedId = sentKey === null ? undefined : starts.started.get(sentKey)?.threadId;
+  // A manager is set up once: Back goes past where it was, not to another.
+  const openTask = (threadId: string) =>
+    nav.openConversation(nav.threadPath(threadId), manager ? { replace: true } : undefined);
   const openStarted = useEffectEvent((threadId: string) => {
     setSentKey(null);
     const written = draftKey ? composerDrafts.read(draftKey) : null;
-    if (!written || !holdsContent(written))
-      // A manager is set up once: Back goes past where it was, not to another.
-      nav.openConversation(nav.threadPath(threadId), manager ? { replace: true } : undefined);
+    if (!written || !holdsContent(written)) openTask(threadId);
   });
   useEffect(() => {
     if (startedId !== undefined) openStarted(startedId);
@@ -384,7 +388,9 @@ function NewTaskComposer({
     if (!outbox || !draftKey || !draftRevision || !submittingScope) throw storageUnavailable();
     const assertLogin = () =>
       assertMessageLogin(submittingScope, hostClient.connection.getSnapshot().scope);
-    const key = await enqueueDraft(
+    const key = draftSendKey(submittingScope, draftKey, draftRevision);
+    setSentKey(key);
+    await enqueueDraft(
       outbox,
       submittingScope,
       startTaskCommand(
@@ -407,18 +413,31 @@ function NewTaskComposer({
         },
       },
     );
+    // Saved here, the task opens at once: its view draws it until the Home has made it.
+    const threadId = outbox.getSnapshot().messages.find(({ localId }) => localId === key)
+      ?.command.threadId;
+    if (threadId) openTask(threadId);
     rememberFreePick(hostClient, startingSelection);
     const cleared = await composerDrafts.consume(draftKey, draftRevision, assertLogin, sentPick);
     if (cleared) {
-      setSentKey(key);
       releaseWorkspace();
       void outbox.forgetHandoff(submittingScope, key).catch(() => {});
     }
     return cleared;
   };
+  // One just sent is drawn in the task it opens; here stand those that wait or were refused.
   const startEntries = useMemo(
-    () => (userId ? starts.rows.map((row) => localRow(row, userId)) : []),
-    [starts.rows, userId],
+    () =>
+      userId
+        ? starts.rows
+            .filter(
+              (row) =>
+                !row.command.threadId ||
+                (row.localId !== sentKey && (manager || !startUnderWay(row, phase))),
+            )
+            .map((row) => localRow(row, userId))
+        : [],
+    [manager, phase, sentKey, starts.rows, userId],
   );
   return (
     <>

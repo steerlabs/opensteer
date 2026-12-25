@@ -288,6 +288,14 @@ export class ScopedPersonalStream {
     };
   }
 
+  /** Asks again for a task the Host has just made: a view open before then was told there is none. */
+  reread(scope: DetailScope) {
+    const detail = this.peekDetail(scope);
+    if (!detail || detail.transcript.getSnapshot().synchronized) return;
+    if (detail.slot) this.#subscribe(detail, false, true);
+    else this.#reconcile();
+  }
+
   /** The watched kinds changed; tell the Host once this task settles. */
   watchResources() {
     if (!this.#send || this.#watchPending) return;

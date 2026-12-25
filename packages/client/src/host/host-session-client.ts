@@ -1554,6 +1554,8 @@ export class HttpHostClient {
       );
       this.#update({ ...this.#snapshot, threads: upsertThread(this.#snapshot.threads, thread) });
     }
+    if (result.type === "thread.start")
+      this.#stream.reread({ kind: "thread", threadId: result.thread.id });
     if (result.type === "execution.preferences.remember")
       this.#update({ ...this.#snapshot, executionPreferences: result.preferences });
     if (result.type === "assignment.cancel") {
@@ -6559,6 +6561,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       taskMarksAvailable: available.has("task-marks-v1"),
       chatTasksAvailable: available.has("chat-tasks-v1"),
       messageExecutionAvailable: available.has("message-execution-v1"),
+      taskIdAvailable: available.has("task-id-v1"),
       integrationAppFinishAvailable: available.has("integration-app-finish-v1"),
       integrationAppReturnPortAvailable: available.has("integration-app-return-port-v1"),
 

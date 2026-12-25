@@ -146,7 +146,71 @@ describe("what a person has written and not sent", () => {
     expect(composerText(field())).toBe("Plan the workshop");
   });
 
-  it("keeps a refused new task on Home with its reason, and Edit brings all of it back", async () => {
+  it("opens a new task before the Home has made it, and keeps it open once it has", async () => {
+    await mounted("/");
+    const made = deferred<void>();
+    const dispatch = client.dispatch.bind(client);
+    const start = vi.spyOn(client, "dispatch").mockImplementation(async (...args) => {
+      if (args[0].type === "thread.start") await made.promise;
+      return dispatch(...args);
+    });
+    await write(field(), "Start this one\nwith care");
+    await click(element(".composer__send"));
+
+    const { path } = await until("The task never opened", () => {
+      expect(place().path).toMatch(/^\/tasks\/thr_/u);
+      expect(element('[role="log"]').textContent).toContain("with care");
+      return place();
+    });
+    const threadId = path.slice("/tasks/".length);
+    expect(client.getSnapshot().threads.some(({ id }) => id === threadId)).toBe(false);
+    // Named as the Home will name it, so its head does not change once it answers.
+    expect(element(".conv-header__title").textContent).toContain("Start this one");
+    const [bubble, composer] = [element(".msg--user"), field()];
+
+    // A reply written meanwhile goes once the task is there.
+    await write(field(), "And this");
+    await click(element(".composer__send"));
+    const sent = () =>
+      start.mock.calls.flatMap(([{ type }]) => (type.startsWith("thread.s") ? [type] : []));
+    expect(sent()).toEqual(["thread.start"]);
+
+    await act(async () => made.resolve());
+    await until("The reply never followed the task", () =>
+      expect(sent()).toEqual(["thread.start", "thread.sendMessage"]),
+    );
+    expect(place().path).toBe(path);
+    expect(client.getSnapshot().threads.some(({ id }) => id === threadId)).toBe(true);
+    expect(bubble.isConnected).toBe(true);
+    expect(field()).toBe(composer);
+  });
+
+  it("waits on Home for the task's address where the Home picks it", async () => {
+    await mounted("/");
+    const snapshot = client.getSnapshot.bind(client);
+    vi.spyOn(client, "getSnapshot").mockImplementation(() =>
+      Object.assign(snapshot(), { taskIdAvailable: false }),
+    );
+    const made = deferred<void>();
+    const dispatch = client.dispatch.bind(client);
+    vi.spyOn(client, "dispatch").mockImplementation(async (...args) => {
+      if (args[0].type === "thread.start") {
+        expect(args[0]).not.toHaveProperty("threadId");
+        await made.promise;
+      }
+      return dispatch(...args);
+    });
+    await write(field(), "Start this one");
+    await click(element(".composer__send"));
+    await until("The task never stood on Home", () =>
+      expect(element(".tasks-home__starts").textContent).toContain("Start this one"),
+    );
+    expect(place().path).toBe("/");
+    await act(async () => made.resolve());
+    await until("The task never opened", () => expect(place().path).toMatch(/^\/tasks\//u));
+  });
+
+  it("keeps a refused new task open with its reason, and Edit brings all of it back", async () => {
     await mounted("/?folder=/Users/person/Clients/acme");
     const create = watchStarts(async () => {
       throw new HostClientRequestError({
@@ -158,18 +222,25 @@ describe("what a person has written and not sent", () => {
     await write(field(), "Start over there");
     await click(element(".composer__send"));
 
-    const held = await until("The refused task never stood on Home", () => {
-      const starts = element(".tasks-home__starts");
-      expect(starts.textContent).toContain("Start over there");
-      expect(starts.textContent).toContain("You don't have access.");
-      return starts;
-    });
+    const refused = () =>
+      until("The refused task never said so", () => {
+        const log = element('[role="log"]');
+        expect(log.textContent).toContain("Start over there");
+        expect(log.textContent).toContain("You don't have access.");
+        return log;
+      });
+    await refused();
     // The composer is free for the next one, and nothing asks twice.
+    expect(place().path).toMatch(/^\/tasks\//u);
     expect(composerText(field())).toBe("");
     expect(create).toHaveBeenCalledOnce();
+    // A reload finds it at the same address.
+    await remount(place().path, true);
+    const held = await refused();
 
     await click([...held.querySelectorAll("button")].find((b) => b.textContent === "Edit")!);
     await until("Edit never brought the words back", () => {
+      expect(place().path).toBe("/");
       expect(composerText(field())).toBe("Start over there");
       // The row goes once the draft that took its words is saved.
       expect(document.querySelector(".tasks-home__starts")).toBeNull();
@@ -232,7 +303,7 @@ describe("what a person has written and not sent", () => {
     await write(field(), "Do the thing");
     await click(element(".composer__send"));
     await openTask(firstTaskId());
-    await back();
+    await newTask();
     await write(field(), "Something else");
     await act(async () => refused.resolve());
     await until("The refusal was never said", () =>

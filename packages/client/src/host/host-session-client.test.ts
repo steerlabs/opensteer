@@ -908,6 +908,46 @@ it("holds that a task has no automation once that was read, and nothing while it
   }
 });
 
+it("reads a task once the Home has made it, for a view that was open before", async () => {
+  const host = new MockPersonalHost();
+  const client = new HttpHostClient({
+    baseUrl: "http://scoped-host",
+    fetch: host.fetch,
+    webSocketFactory: host.connect,
+  });
+  try {
+    await client.load();
+    const threadId = createId("thread");
+    client.activateThread(threadId);
+    await vi.waitFor(() => expect(client.getSnapshot().threadLookups[threadId]).toBe("missing"));
+    const seed = host.client.getSnapshot();
+    const harness = seed.harnesses[0]!;
+    const started = await client.dispatch({
+      type: "thread.start",
+      threadId,
+      content: [{ type: "text", text: "Start task" }],
+      idempotencyKey: crypto.randomUUID(),
+      environmentId: harness.environmentId,
+      execution: {
+        harnessInstanceId: harness.id,
+        modelSelection: seed.threads[0]!.modelSelection,
+      },
+    });
+    expect(started).toMatchObject({ type: "thread.start", thread: { id: threadId } });
+    await vi.waitFor(() =>
+      expect(client.getThreadTranscript(threadId)?.getSnapshot()).toMatchObject({
+        synchronized: true,
+        entries: expect.arrayContaining([
+          expect.objectContaining({ kind: "message", body: "Start task" }),
+        ]),
+      }),
+    );
+  } finally {
+    client.dispose();
+    host.dispose();
+  }
+});
+
 describe("mutation session fencing", () => {
   it("sends the Host AuthSessionId rather than a mobile viewLoginId in x-opensteer-expected-session", async () => {
     const host = new MockPersonalHost();

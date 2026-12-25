@@ -237,6 +237,7 @@ describe("the draft's places", () => {
           { timeout: 1000 },
         );
         // Home's next draft follows the page afresh.
+        await click(element('[aria-label="New task"]'));
         expected = place.title;
       }
       if (expected !== null)
@@ -393,7 +394,7 @@ describe("the draft's places", () => {
           () => expect(sendEnabled(), "The explicit place read never released Send").toBe(true),
           { timeout: 1000 },
         );
-        // Refused, the task stands on Home, and Edit hands the draft back with both places.
+        // Refused, the task says so, and Edit hands the draft back with both places.
         const refused = vi
           .spyOn(client, "dispatch")
           .mockRejectedValueOnce(
@@ -412,7 +413,7 @@ describe("the draft's places", () => {
           await expect(refused.mock.results[0]!.value).rejects.toMatchObject({ code: "forbidden" });
         });
         const edit = await until("The refused task never offered Edit", () =>
-          element("button", element(".tasks-home__starts [role=status]")),
+          element("button", element(".delivery [role=status]")),
         );
         await click(edit);
         await until("Edit never brought both places back", () =>
@@ -481,9 +482,11 @@ describe("the draft's places", () => {
     });
     await write(element("[data-composer-input]"), "First message");
     await click(element(".composer__send"));
+    await until("The first message never went out", () => expect(sends(dispatch)).toHaveLength(1));
     // The message is out, waiting on the Host, and the next draft has begun.
-    const field = await until("The first message never went out", () => {
-      expect(sends(dispatch)).toHaveLength(1);
+    await click(element('[aria-label="New task"]'));
+    const field = await until("The next draft never opened", () => {
+      expect(history.at(-1)!.path).toBe("/");
       const next = element<HTMLElement>("[data-composer-input]");
       expect(composerText(next)).toBe("");
       return next;

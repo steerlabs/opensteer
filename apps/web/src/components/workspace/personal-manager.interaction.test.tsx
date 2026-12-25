@@ -103,12 +103,14 @@ it("offers a manager, and one Send starts it as a chat in its own folder", async
   await until("The new task never opened", () =>
     expect(element(".hero__title").textContent).not.toBe(managerWords.name),
   );
-  // It leads to what was sent, on the page it was set up on, which has no first words to send again.
+  // It leads to what was sent, in the chat that makes, which has no first words to send again.
   await click(offer()!.querySelector("button")!);
-  await until("The setup page never opened", () =>
-    expect(element(".hero__title").textContent).toBe(managerWords.name),
-  );
-  expect(element(".tasks-home__starts").textContent).toContain(managerWords.hello);
+  await until("The chat never opened", () => {
+    expect(history.at(-1)!.path).toMatch(/^\/tasks\//u);
+    expect(element('[role="log"]').textContent).toContain(managerWords.hello);
+  });
+  expect(offer()?.querySelector("button")?.getAttribute("aria-current")).toBe("page");
+  expect(element(".conv-header .contact-avatar").textContent).toBe("P");
   expect(composerText(composerField(document.body))).toBe("");
 });
 
@@ -124,6 +126,10 @@ it("takes what is written while the first is on its way to the chat it makes, an
   await readyToSend();
   await click(sendButton());
   await until("It was never asked for", () => expect(started).toHaveBeenCalledOnce());
+  // Its chat is open by now. Where it was set up still starts no other.
+  await until("The chat never opened", () => expect(history.at(-1)!.path).toMatch(/^\/tasks\//u));
+  await act(async () => void goTo!("/?draft=manager"));
+  await until("The setup page never opened", () => expect(history.at(-1)!.path).toBe("/"));
   await until("The field never emptied", () => expect(composerText(field())).toBe(""));
   expect(page()).not.toContain(managerWords.onItsWay);
   await write(field(), "And my hiring");
@@ -168,6 +174,26 @@ it("opens in place of where it was set up, so Back never starts another", async 
   expect(history.at(-1)!.path).toBe("/");
   expect(element(".hero__title").textContent).not.toBe(managerWords.name);
   expect(offer()).toBeNull();
+});
+
+it("goes back to where it was set up for words taken back from a refused one", async () => {
+  await mount("/");
+  watchStarts(async () => {
+    throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
+  });
+  await setUp();
+  await readyToSend();
+  await write(field(), "Run my hiring");
+  await click(sendButton());
+  const edit = await until("The refusal was never said", () =>
+    element("button", element('[role="log"] .delivery [role=status]')),
+  );
+  expect(history.at(-1)!.path).toMatch(/^\/tasks\//u);
+  await click(edit);
+  await until("The words never came back", () => {
+    expect(history.at(-1)!.search).toContain("draft=manager");
+    expect(composerText(field())).toContain("Run my hiring");
+  });
 });
 
 it("goes back to the new task for words taken back while a manager is set up", async () => {

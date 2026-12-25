@@ -4808,6 +4808,7 @@
     "thread.start execution.modelSelection.nativeModelId": "same class; omitted: use newTaskSelection (thread-service.ts)",
     "thread.start environmentId": "same class; omitted: Home chooses (thread-service.ts)",
     "thread.start title": "same class; omitted: Home chooses (thread-service.ts)",
+    "thread.start threadId": "person only; omitted: Home chooses (thread-service.ts start)",
     "thread.start folder": "same class; omitted: runs in Agent home; absolute paths outside Agent home require the person or full-access (thread-service.ts start)",
     "thread.start parentThreadId": "same class; omitted: a new top-level task (thread-service.ts start)",
     "thread.start groupId": "same class; omitted: the task is in no group (thread-service.ts start)",

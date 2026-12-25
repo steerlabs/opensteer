@@ -1,13 +1,15 @@
-import { useCallback, useRef, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import type { UserId } from "@opensteer/core";
-import type { TranscriptEntry } from "../host/client.js";
+import type { HostSnapshot, ThreadSummary, TranscriptEntry } from "../host/client.js";
 import {
   projectMessageOutbox,
   sameTranscript,
+  taskStart,
   type MessageOutbox,
   type MessageOutboxSnapshot,
   type StoredMessage,
 } from "../host/message-outbox.js";
+import { startingThread } from "../host/starting-thread.js";
 
 const noSubscribe = () => () => {};
 const noStarts: Pick<MessageOutboxSnapshot, "started"> & {
@@ -32,6 +34,29 @@ export function useTaskStarts(outbox: MessageOutbox | null): typeof noStarts {
       : (last.current = { rows, started });
   }, [outbox]);
   return useSyncExternalStore(outbox?.subscribe ?? noSubscribe, read, read);
+}
+
+/**
+ * A task this device is starting, for its open view to draw until `row`, the Home's own, is there.
+ * It is kept for as long as that takes: the outbox can let go of the start a moment earlier.
+ */
+export function useStartingThread(
+  outbox: MessageOutbox | null,
+  threadId: string | null,
+  row: ThreadSummary | null,
+  { environments, harnesses }: Pick<HostSnapshot, "environments" | "harnesses">,
+): ThreadSummary | null {
+  const last = useRef<StoredMessage | null>(null);
+  const read = useCallback(() => {
+    if (row !== null || threadId === null || !outbox) return (last.current = null);
+    const held = last.current?.command.threadId === threadId ? last.current : null;
+    return (last.current = taskStart(outbox.getSnapshot(), threadId) ?? held);
+  }, [outbox, row, threadId]);
+  const start = useSyncExternalStore(outbox?.subscribe ?? noSubscribe, read, read);
+  return useMemo(
+    () => start && startingThread(start, { environments, harnesses }),
+    [environments, harnesses, start],
+  );
 }
 
 /**
