@@ -504,6 +504,7 @@
     "apps/host/src/plugins/engine-backend.ts",
     "apps/host/src/plugins/engine-feature-schemas.ts",
     "apps/host/src/plugins/engine-process.ts",
+    "apps/host/src/plugins/engine-process.windows.test.ts",
     "apps/host/src/plugins/engine-protocol.ts",
     "apps/host/src/plugins/engine-resources.ts",
     "apps/host/src/plugins/engine-storage.ts",

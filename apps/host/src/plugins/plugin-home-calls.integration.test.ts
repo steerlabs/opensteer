@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
@@ -1504,16 +1503,13 @@ export default defineApp({ user: { accounts: { service } } }, { tools: router({
         },
         { timeout: 30_000 },
       );
-      const pid = napping.engineProcess!.pid;
-      // Stops only this Host's own engine, a child of this test process, without its shutdown.
-      expect(
-        Number(
-          execFileSync("ps", ["-o", "ppid=", "-p", String(pid)])
-            .toString()
-            .trim(),
-        ),
-      ).toBe(process.pid);
-      process.kill(pid, "SIGUSR2");
+      // Stops only this Host's own engine, without its shutdown. Windows knows no such signal:
+      // there an engine that was ended just exits.
+      expect(napping.engineProcess).toEqual(host.runtime.plugins.currentEngine());
+      process.kill(
+        napping.engineProcess!.pid,
+        process.platform === "win32" ? "SIGKILL" : "SIGUSR2",
+      );
       await first;
       // The owner's call and the call it made through the plugin's connection both read unknown.
       await vi.waitFor(

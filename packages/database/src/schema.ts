@@ -2358,6 +2358,8 @@ export interface DatabaseSchema {
       namespace: string;
       pid: number;
       machineId?: string;
+      /** On Windows: the engine and its supervisor, each with when it started. */
+      tree?: string;
     }> | null>;
     engineUnsent: Generated<boolean | null>;
     connectionId: Generated<string | null>;
