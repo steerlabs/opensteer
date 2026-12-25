@@ -399,13 +399,15 @@ export class PasswordSignInService {
     ownerId: UserId,
     vaultRunnerId: RunnerId,
     site: string,
+    priority: "interactive" | "background" = "interactive",
   ): Promise<PasswordSignInAvailability | "unsupported"> {
     const target = await this.#resolveVault(ownerId, vaultRunnerId);
     if (!target || !this.#authority.passwordSignInSupported(target.runnerId)) return "unsupported";
-    const result = await this.#authority.sendPasswordSignIn(target.runnerId, {
-      type: "signin.probe",
-      site,
-    });
+    const result = await this.#authority.sendPasswordSignIn(
+      target.runnerId,
+      { type: "signin.probe", site },
+      priority,
+    );
     return result.type === "signin.probe.result" ? result.passwords : "unavailable";
   }
 

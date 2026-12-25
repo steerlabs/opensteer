@@ -109,7 +109,8 @@ export class SavedLoginService {
     this.#offers = new PasswordsOffers({
       now: this.#now,
       onError: options.onError ?? (() => {}),
-      probe: (offer) => this.#passwords.probe(offer.ownerId, offer.vaultRunnerId, offer.site),
+      probe: (offer) =>
+        this.#passwords.probe(offer.ownerId, offer.vaultRunnerId, offer.site, "background"),
       wake: (offer) => this.#wake(offer),
     });
   }
