@@ -8,13 +8,18 @@ import Foundation
 /// sent, and the agent is told how much was and where the focus is now.
 ///
 /// An app takes a key a moment after it is sent, and nothing can call a sent key back: a focus that
-/// moves in that moment takes what is already on its way. The message says so.
+/// moves in that moment takes what is already on its way. The message says so. Chromium also tells
+/// late where its focus went, together with what its last keys did, so there, and for a password,
+/// a key has to show in the field before the next one goes out. In Electron that is one character
+/// in the wrong field at most, and three to six without it.
 @WorkActor
 struct TextReceiver {
   /// How long an app gets to show where a click, a Tab or a Return left its focus.
   static let arrival: TimeInterval = 0.25
   static let departure: TimeInterval = 0.06
   static let poll: TimeInterval = 0.01
+  /// How long the last keys get to show in the field.
+  static let showing: TimeInterval = 0.15
 
   let calls: AccessibilityCalls
   let application: AXUIElement
@@ -25,6 +30,10 @@ struct TextReceiver {
   /// What the keys go to. Nil until the app names its focus. For text without a target it may
   /// never do so; for a named field no key goes out before.
   private(set) var element: AXUIElement?
+  /// Where the caret is once every key sent has shown; nil before the first look.
+  private var expected: Int?
+  /// Keys that did not show, in a row. An editor whose caret says nothing is not waited for.
+  private var unseen = 0
   /// A Tab or Return in the text led on to another element.
   private(set) var movedOn = false
 
@@ -88,8 +97,11 @@ struct TextReceiver {
     element = now
   }
 
-  /// Immediately before a key. `progress` says what was sent so far.
-  mutating func hold(_ progress: Progress) async throws {
+  /// Immediately before a key. `progress` says what was sent so far. With `confirming`, the keys
+  /// before it have to show in the field first.
+  mutating func hold(_ progress: Progress, confirming: Bool = false) async throws {
+    if confirming { await arrive() }
+    defer { if confirming { expected = element.flatMap(calls.caret) } }
     guard let element else {
       guard let field else {
         if let now = calls.focusedElement(application) { try adopt(now, progress) }
@@ -107,6 +119,22 @@ struct TextReceiver {
     // One read that gets no answer, from an app busy with the last key, is not a moved focus.
     let now = await focus(within: Self.departure) { $0 != nil }
     guard let now, CFEqual(now, element) else { throw lost(to: now, progress) }
+  }
+
+  /// A key went out, which moves the caret by `units` once the field has taken it.
+  mutating func sent(_ units: Int) { expected = expected.map { $0 + units } }
+
+  private mutating func arrive() async {
+    guard let element, let expected, unseen < 2 else { return }
+    let end = Date().addingTimeInterval(Self.showing)
+    while let caret = calls.caret(element), caret < expected {
+      guard Date() < end, !Task.isCancelled else {
+        unseen += 1
+        return
+      }
+      try? await Task.sleep(nanoseconds: 2_000_000)
+    }
+    unseen = 0
   }
 
   /// After a Tab or Return with more text behind it. The app moves its focus a moment after the

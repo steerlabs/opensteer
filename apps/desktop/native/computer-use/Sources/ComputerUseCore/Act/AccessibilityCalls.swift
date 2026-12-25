@@ -19,6 +19,18 @@ struct AccessibilityCalls {
   var attributes: (AXUIElement) -> ElementAttributes
   var press: (AXUIElement) -> AXError
   var setAttribute: (AXUIElement, String, CFTypeRef) -> AXError
+  /// How far text has come in a field: where its caret is, else how much it holds.
+  var caret: (AXUIElement) -> Int? = { element in
+    if let value = AXValueReader.copy(element, kAXSelectedTextRangeAttribute),
+      CFGetTypeID(value) == AXValueGetTypeID()
+    {
+      var range = CFRange()
+      if AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cfRange, &range) {
+        return range.location + range.length
+      }
+    }
+    return AXValueReader.copyString(element, kAXValueAttribute)?.utf16.count
+  }
   /// The element one is inside, by the app's own tree.
   var parent: (AXUIElement) -> AXUIElement? = {
     AXValueReader.copyElement($0, kAXParentAttribute)

@@ -26,6 +26,17 @@ final class TextReceiverTests: XCTestCase {
     var focusFollows = true
     var keys: [String] = []
     var writes: [String] = []
+    var bundleId = "fixture"
+    /// What the keys did, not told yet: a Chromium app tells it a few questions later.
+    var untold: [() -> Void] = []
+    var questions = 0
+    var carets: [String: Int] = [:]
+    func tell() {
+      questions += 1
+      guard questions % 4 == 0 else { return }
+      untold.forEach { $0() }
+      untold = []
+    }
     var prepared: (App) -> Void = { _ in }
     var afterKey: (App, String) -> Void = { _, _ in }
 
@@ -60,7 +71,7 @@ final class TextReceiverTests: XCTestCase {
   ) async -> Result<String, HelperError> {
     let focus = FocusSlot(make: { FakeFocusGuard(pid: $0, onGuard: { fake.prepared(fake) }) })
     let app = hostApp(
-      identity: AppIdentity(bundleId: "fixture", displayName: "Fixture", teamId: nil),
+      identity: AppIdentity(bundleId: fake.bundleId, displayName: "Fixture", teamId: nil),
       path: "/tmp/Fixture.app", focus: focus)
     defer { app.focus.stop() }
     let frame = CGRect(x: 0, y: 0, width: 200, height: 200)
@@ -76,6 +87,10 @@ final class TextReceiverTests: XCTestCase {
       } ?? [], takenAt: Date())
     var calls = hostAccessibility()
     calls.focusedElement = { _ in fake.focus.flatMap { fake.elements[$0]?.ref } }
+    calls.caret = { ref in
+      fake.tell()
+      return fake.name(ref).flatMap { fake.carets[$0] }
+    }
     calls.window = { _ in 1 }
     calls.attributes = { ref in
       fake.name(ref).flatMap { fake.elements[$0]?.attributes }
@@ -285,6 +300,40 @@ final class TextReceiverTests: XCTestCase {
     let silent = app(focus: nil)
     let unnamed = try await type("hi", into: nil, of: silent).get()
     XCTAssertEqual(unnamed, "Typed 2 characters; what had the keyboard focus is not known")
+  }
+
+  /// Chromium names the new focus only with what the last keys did. Without waiting for that,
+  /// three to six characters of a real Electron app's text went into the next field.
+  func testAChromiumAppGetsTheNextKeyOnlyOnceTheLastOneShows() async {
+    let fake = app(focus: "Message")
+    fake.bundleId = "com.google.Chrome"
+    fake.carets = ["Search": 0]
+    var typing = "Search"
+    fake.afterKey = { app, _ in
+      // Where the key really went, before the app tells anyone.
+      app.keys[app.keys.count - 1] = "\(typing):\(app.keys.last!.suffix(1))"
+      let into = typing
+      if app.keys.count == 3 { typing = "Message" }
+      let focus = typing
+      app.untold.append {
+        app.carets[into, default: 0] += 1
+        app.focus = focus
+      }
+    }
+    refused(
+      await type("Umma, call me", into: "Search", of: fake), .staleObservation,
+      says: "The first 3 of 13", #"moved to "Message""#)
+    XCTAssertEqual(fake.keys, ["Search:U", "Search:m", "Search:m"])
+  }
+
+  func testAnEditorWhoseCaretSaysNothingIsStillTypedInto() async throws {
+    let fake = app(focus: "Message")
+    fake.bundleId = "com.google.Chrome"
+    fake.carets = ["Search": 0]
+    let start = Date()
+    _ = try await type("abcdefghijklmnopqrstuvwxyz", into: "Search", of: fake).get()
+    XCTAssertEqual(fake.keys.count, 26)
+    XCTAssertLessThan(Date().timeIntervalSince(start), 26 * TextReceiver.showing / 2)
   }
 
   // MARK: - c. A single key

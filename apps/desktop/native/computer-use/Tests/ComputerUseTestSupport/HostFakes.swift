@@ -118,7 +118,7 @@ func hostAccessibility() -> AccessibilityCalls {
       XCTFail("Unexpected AX write")
       return .failure
     },
-    parent: { _ in nil },
+    caret: { _ in nil }, parent: { _ in nil },
     offersPress: { _ in false })
 }
 

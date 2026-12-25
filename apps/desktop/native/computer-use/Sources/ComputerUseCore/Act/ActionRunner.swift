@@ -1223,6 +1223,10 @@ public enum ActionRunner {
       try proceed()
       let gate = context.keyboardGate(binding, restarted: restarted)
       var progress = TextReceiver.Progress(total: text.count, saved: saved)
+      let confirms =
+        exact
+        || ChromiumDetection.isChromiumLike(
+          bundlePath: context.app.path, bundleId: context.app.identity.bundleId)
       for (index, part) in parts.enumerated() {
         if index > 0, exact || index % keysBetweenChecks == 0 {
           try await context.deliveryStep(binding, restarted: restarted, showing: .pulse)
@@ -1232,8 +1236,15 @@ public enum ActionRunner {
         if exact, let element {
           try context.validateElement(element, binding, restarted: restarted)
         }
+        // A long document would run out of the act's time key by key; what is on its way stays
+        // few, and a Return or Tab is never sent before what precedes it has shown.
+        let leaves = {
+          if case .press(let press) = part { "\t\r".contains(press.characters) } else { false }
+        }()
         // Last before the key: nothing between this and the post waits on the app.
-        try await receiver.hold(progress)
+        try await receiver.hold(
+          progress,
+          confirming: confirms && (exact || parts.count <= 500 || index % 4 == 0 || leaves))
         context.monitor.noteHelperInput(processIdentifier: binding.processIdentifier)
         let send: @Sendable () throws -> Void = {
           try proceed()
@@ -1243,11 +1254,13 @@ public enum ActionRunner {
         case .chunk(let chunk):
           try await context.input.unicode(chunk, destination, pacing, send)
           progress.sent += chunk.count
+          receiver.sent(chunk.utf16.count)
         case .press(let press):
           try await context.input.press(
             press.virtualKey, press.flags, press.characters, destination, pacing, send)
           progress.sent += 1
-          if index + 1 < parts.count, press.characters == "\t" || press.characters == "\r" {
+          receiver.sent(press.characters.utf16.count)
+          if leaves, index + 1 < parts.count {
             try await receiver.follow(progress)
           }
         }
