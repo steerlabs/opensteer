@@ -7,12 +7,13 @@ import {
 } from "@opensteer/core";
 import { isOfflineSettlement } from "./personal-transaction.js";
 import { sql, type Transaction } from "kysely";
+import { handAccountAsksOnAfterCommit } from "./home-auth-waiting.js";
 import { lockRequestThreads, refreshRequestState } from "./request-persistence.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
-interface Cancellation {
 import { assignmentsAbove } from "./work-predicates.js";
+interface Cancellation {
   readonly reason: RequestCancellationReason;
   readonly resolvedAt: Date;
   readonly runId?: RunId;
@@ -136,7 +137,6 @@ async function cancelInTransaction(
     .map(({ responseCommandId }) => responseCommandId)
     .filter((id): id is NonNullable<typeof id> => id !== null);
   if (responseCommandIds.length > 0) {
-    await transaction
     const threadIds = locked.flatMap(({ originatingThreadId }) => originatingThreadId ?? []);
     if (refresh && threadIds.length)
       await transaction
@@ -147,6 +147,7 @@ async function cancelInTransaction(
         .orderBy("id")
         .forNoKeyUpdate()
         .execute();
+    await transaction
       .selectFrom("commands")
       .select("id")
       .where("id", "in", responseCommandIds)
@@ -188,6 +189,9 @@ async function cancelInTransaction(
     .returningAll()
     .execute();
   const ids = rows.map((row) => row.id).sort();
-  if (refresh) for (const id of ids) await refreshRequestState(transaction, id);
+  if (refresh) {
+    for (const id of ids) await refreshRequestState(transaction, id);
+    handAccountAsksOnAfterCommit(transaction, rows);
+  }
   return ids;
 }

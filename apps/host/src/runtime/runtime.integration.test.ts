@@ -1587,7 +1587,7 @@ integration("Host vertical slice", () => {
     stopCatalogResponder();
   });
 
-  it("asks the person to sign in when this Home refuses a Run because its account is signed out", async () => {
+  it("asks once to sign in when this Home refuses the Runs of a signed-out account, and all go on", async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-signed-out-integration-"));
     const hostPort = await freePort();
     runtime = await createHostRuntime(
@@ -1600,16 +1600,28 @@ integration("Host vertical slice", () => {
     runnerSocket = connection.socket;
     // Words no rule knows: that the account is signed out is what the catalog's status says.
     const detail = "Choose who is working today";
+    let signedIn = false;
     const stopCatalogResponder = respondToHarnessInspections(runnerSocket, (harness) =>
-      HarnessInstanceCatalogSchema.parse({
-        detail,
-        driverKind: harness.driverKind,
-        harnessInstanceId: harness.id,
-        models: [],
-        setupMethods: [],
-        status: "authentication-required",
-      }),
+      signedIn
+        ? readyCodexCatalog(harness)
+        : HarnessInstanceCatalogSchema.parse({
+            detail,
+            driverKind: harness.driverKind,
+            harnessInstanceId: harness.id,
+            models: [],
+            setupMethods: [],
+            status: "authentication-required",
+          }),
     );
+    let fence: ReturnType<typeof runnerFence> | undefined;
+    const started: string[] = [];
+    runnerSocket.on("message", (frame) => {
+      const message = JSON.parse(frame.toString()) as HostToRunnerMessage;
+      if (message.type === "host.reconcile-harnesses" || message.type === "host.inspect-harnesses")
+        fence = runnerFence(message);
+      if (message.type === "host.command" && message.command.type === "run.execute")
+        started.push(message.command.context.threadId);
+    });
     await enrollRunnerSocket(
       runnerSocket,
       agentsRunnerDescriptor({
@@ -1642,53 +1654,68 @@ integration("Host vertical slice", () => {
       .toBe("authentication-required");
     const ownerId = await administratorId(store);
     const harness = await seededHarness(store, environmentId);
-    const { thread } = await store.createThread({
-      createdBy: ownerId,
-      environmentId,
-      harnessInstanceId: harness.id,
-      idempotencyKey: "signed-out-thread",
-      modelSelection: testModelSelection,
-      title: "Work on a signed-out account",
-    });
-    const { run } = await store.enqueueThreadInput({
-      content: [{ text: "Check the mail", type: "text" }],
-      idempotencyKey: "signed-out-turn",
-      policy: "queue",
-      requestedBy: ownerId,
-      source: { kind: "human" },
-      threadId: thread.id,
-    });
-    await expect
-      .poll(
-        () =>
-          store.database
-            .selectFrom("requests")
-            .select(["status", "settlement"])
-            .where("originatingThreadId", "=", thread.id)
-            .execute(),
-        { timeout: 10_000 },
-      )
-      .toEqual([
-        {
-          status: "pending",
-          settlement: expect.objectContaining({
-            subjectKind: "home-auth",
-            authReason: "signed-out",
-            harnessInstanceId: harness.id,
-            sourceRunId: run!.id,
-          }),
-        },
-      ]);
-    expect(
-      await store.database
+    const tasks = await Promise.all(
+      ["mail", "calendar"].map(async (name) => {
+        const { thread } = await store.createThread({
+          createdBy: ownerId,
+          environmentId,
+          harnessInstanceId: harness.id,
+          idempotencyKey: `signed-out-${name}`,
+          modelSelection: testModelSelection,
+          title: `Check the ${name}`,
+        });
+        const { run } = await store.enqueueThreadInput({
+          content: [{ text: `Check the ${name}`, type: "text" }],
+          idempotencyKey: `signed-out-turn-${name}`,
+          policy: "queue",
+          requestedBy: ownerId,
+          source: { kind: "human" },
+          threadId: thread.id,
+        });
+        return { runId: run!.id, threadId: thread.id };
+      }),
+    );
+    const runs = () =>
+      store.database
         .selectFrom("runs")
         .select(["status", "failure"])
-        .where("id", "=", run!.id)
-        .executeTakeFirstOrThrow(),
-    ).toMatchObject({
+        .where(
+          "id",
+          "in",
+          tasks.map(({ runId }) => runId),
+        )
+        .execute();
+    const refused = {
       status: "failed",
-      failure: { code: "authentication_required", message: detail },
-    });
+      failure: expect.objectContaining({ code: "authentication_required", message: detail }),
+    };
+    await expect.poll(runs, { timeout: 10_000 }).toEqual([refused, refused]);
+    const asked = () =>
+      store.database.selectFrom("requests").select(["status", "settlement"]).execute();
+    // One account, one question, whichever task was refused first.
+    await expect.poll(asked, { timeout: 10_000 }).toEqual([
+      {
+        status: "pending",
+        settlement: expect.objectContaining({
+          subjectKind: "home-auth",
+          authReason: "signed-out",
+          harnessInstanceId: harness.id,
+          waitingRunIds: [expect.any(String)],
+        }),
+      },
+    ]);
+    signedIn = true;
+    runnerSocket.send(
+      JSON.stringify({
+        ...fence!,
+        harnessInstanceId: harness.id,
+        type: "runner.harness-catalog-invalidated",
+      }),
+    );
+    await expect
+      .poll(() => started.toSorted(), { timeout: 15_000 })
+      .toEqual(tasks.map(({ threadId }) => threadId).toSorted());
+    expect((await asked()).map(({ status }) => status)).toEqual(["fulfilled", "fulfilled"]);
     stopCatalogResponder();
   });
 

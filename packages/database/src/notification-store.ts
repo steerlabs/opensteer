@@ -468,27 +468,6 @@ async function requestCandidates(
   if (!found) return [];
   const { lineageConnectionId, ...row } = found;
   const request = requestFromRow(row);
-  // One lost AI sign-in stops every task on that account. Each shows its own question, and signing
-  // in answers them all, so only the first alerts.
-  if (request.settlement?.subjectKind === "home-auth" && request.settlement.harnessInstanceId) {
-    const alerted = await transaction
-      .selectFrom("requests")
-      .select("id")
-      .where("status", "=", "pending")
-      // Two asked in one instant still have a first.
-      .where(
-        sql<boolean>`(created_at, id) < (select this.created_at, this.id from requests this where this.id = ${row.id})`,
-      )
-      .where(sql<string>`settlement->>'subjectKind'`, "=", "home-auth")
-      .where(
-        sql<string>`settlement->>'harnessInstanceId'`,
-        "=",
-        request.settlement.harnessInstanceId,
-      )
-      .limit(1)
-      .executeTakeFirst();
-    if (alerted) return [];
-  }
   const ownerId = await personalDeploymentOwner(transaction);
   // Nobody hears of it while the Home has no owner who may act.
   if (!ownerId) return [];

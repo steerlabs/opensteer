@@ -84,6 +84,14 @@ import {
   requestFromRow,
   requestInsert,
 } from "./request-persistence.js";
+import {
+  askInWaitingTask,
+  handClosedAccountAsksOn,
+  passAccountAsksOn,
+  runsWaitingOn,
+  waitOnAccountAsk,
+  type WaitingRun,
+} from "./home-auth-waiting.js";
 import { insertBrowserProfileOnLockedHome } from "./browser-session-store.js";
 import { runHasActiveGrant } from "./run-grants.js";
 import type { DatabaseSchema, RequestRow } from "./schema.js";
@@ -231,6 +239,7 @@ export class RequestStore {
    * A person can dismiss the task's warning without signing the account in.
    */
   async seedPendingUnifiedAsks(): Promise<void> {
+    await handClosedAccountAsksOn(this.#database);
     const rows = await this.#database
       .selectFrom("requests")
       .select([
@@ -1382,30 +1391,60 @@ export class RequestStore {
           }
         }
       }
-      let pending = transaction
+      const accountRequests = transaction
         .selectFrom("requests")
         .selectAll()
         .where("status", "=", "pending")
         .where(sql<string>`settlement->>'subjectKind'`, "=", "home-auth")
         .where(sql<string>`settlement->>'harnessInstanceId'`, "=", harnessInstanceId);
+      let pending = accountRequests;
       if (onlyTask) {
         pending = pending.where("originatingThreadId", "=", onlyTask);
       }
       if (options?.requestIds) {
         pending = pending.where("id", "in", options.requestIds);
       }
-      const parents = await pending
-        .clearSelect()
-        .select("originatingThreadId")
-        .distinct()
-        .execute();
-      if (parents.length === 0) return { requests: [] };
-      await lockRequestThreads(
-        transaction,
-        parents.map(({ originatingThreadId }) => originatingThreadId),
-      );
+      const observed = await pending.execute();
+      // A task that moved off the account goes on by itself; the others still wait for it.
+      const [accountAsk] =
+        onlyTask && options?.switchedToHarnessLabel
+          ? await accountRequests
+              .where(sql<string>`settlement->>'authReason'`, "=", "signed-out")
+              .execute()
+          : [];
+      const movedRuns = accountAsk ? await runsWaitingOn(transaction, [accountAsk], onlyTask) : [];
+      if (observed.length === 0 && movedRuns.length === 0) return { requests: [] };
+      const waiting = [...(await runsWaitingOn(transaction, observed)), ...movedRuns];
+      await lockRequestThreads(transaction, [
+        ...observed.map(({ originatingThreadId }) => originatingThreadId),
+        ...waiting.map(({ threadId }) => threadId),
+      ]);
       const rows = await pending.orderBy("id").forNoKeyUpdate().execute();
       const requests: Request[] = [];
+      const response = {
+        kind: "external" as const,
+        value: {
+          decision: "fulfilled",
+          harnessInstanceId,
+          ...(options?.switchedToHarnessLabel
+            ? { switchedTo: options.switchedToHarnessLabel }
+            : {}),
+        },
+      };
+      const answerWaiting = async (ask: (typeof rows)[number], runs: readonly WaitingRun[]) => {
+        const now = new Date();
+        for (const run of runs) {
+          const answered = await askInWaitingTask(
+            transaction,
+            { ...ask, status: "fulfilled", resolvedAt: now, resolvedBy: ask.requestedBy, response },
+            run,
+          );
+          if (!answered) continue;
+          await enqueueContinuation(transaction, answered, now);
+          requests.push(answered);
+        }
+      };
+      if (accountAsk) await answerWaiting(accountAsk, movedRuns);
       for (const row of rows) {
         const parsedSettlement = RequestSettlementSchema.safeParse(row.settlement);
         const authReason = parsedSettlement.success ? parsedSettlement.data.authReason : undefined;
@@ -1440,16 +1479,7 @@ export class RequestStore {
             status: "fulfilled",
             resolvedAt: now,
             resolvedBy: row.requestedBy,
-            response: jsonValue({
-              kind: "external",
-              value: {
-                decision: "fulfilled",
-                harnessInstanceId,
-                ...(options?.switchedToHarnessLabel
-                  ? { switchedTo: options.switchedToHarnessLabel }
-                  : {}),
-              },
-            }),
+            response: jsonValue(response),
           })
           .where("id", "=", row.id)
           .where("status", "=", "pending")
@@ -1462,6 +1492,9 @@ export class RequestStore {
         }
         await refreshRequestState(transaction, request.id);
         requests.push(request);
+        // One task's own way out answers for nobody else.
+        if (onlyTask) await passAccountAsksOn(transaction, [row]);
+        else await answerWaiting(row, await runsWaitingOn(transaction, [row]));
       }
       return { requests };
     });
@@ -2803,7 +2836,6 @@ async function createRequestInTransaction(
         .where("kind", "=", "person.question")
         .where("status", "=", "pending")
         .where("requestedBy", "=", input.requestedBy)
-        .where("originatingThreadId", "=", input.originatingThreadId)
         .where(sql<string>`settlement->>'subjectKind'`, "=", "home-auth")
         .where(
           sql<string>`settlement->>'harnessInstanceId'`,
@@ -2817,12 +2849,24 @@ async function createRequestInTransaction(
           input.settlement.authReason,
         );
       }
+      // A usage limit is each task's own; a lost sign-in is the account's.
+      if (input.settlement.authReason !== "signed-out")
+        duplicateQuery = duplicateQuery.where(
+          "originatingThreadId",
+          "=",
+          input.originatingThreadId,
+        );
       const duplicate = await duplicateQuery
         .orderBy("createdAt", "asc")
         .orderBy("id", "asc")
         .limit(1)
         .executeTakeFirst();
-      if (duplicate) return { replayed: true, request: requestFromRow(duplicate) };
+      if (duplicate) {
+        const { sourceRunId } = input.settlement;
+        if (sourceRunId && duplicate.originatingThreadId !== input.originatingThreadId)
+          await waitOnAccountAsk(transaction, duplicate, sourceRunId);
+        return { replayed: true, request: requestFromRow(duplicate) };
+      }
     } else {
       // Asking the same thing again while it waits is the same question, whatever
       // Run asks it, so a background pass that wakes twice raises one card.
