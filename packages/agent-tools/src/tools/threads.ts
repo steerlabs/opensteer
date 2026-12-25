@@ -166,7 +166,7 @@ export const opensteer_task_delegate = defineAgentTool({
         "Finished task to continue; it keeps its computer, AI account, model and folder.",
       ),
       accessMode: ThreadAccessModeSchema.optional().describe(
-        "New tasks inherit your access mode. You can narrow it.",
+        "New tasks inherit your access mode. You can narrow it; below full access the task may stop and wait for the person's approval. For advice only, say so in message instead.",
       ),
       topLevel: z
         .boolean()
