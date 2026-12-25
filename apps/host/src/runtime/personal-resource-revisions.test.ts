@@ -34,3 +34,14 @@ test("a restarted Host keeps durable revisions and never repeats a runtime one",
   second.committed(new Set(["settings"]), "11");
   expect(second.get("settings")).toBe("12");
 });
+
+test("an advanced kind reads as moved to a client that attaches, and wakes nobody", () => {
+  const changed = vi.fn();
+  const revisions = new ResourceRevisions(changed);
+  revisions.bump("machine");
+  const installed = revisions.get("machine");
+  changed.mockClear();
+  revisions.advance("machine");
+  expect(changed).not.toHaveBeenCalled();
+  expect(revisions.get("machine")).not.toBe(installed);
+});

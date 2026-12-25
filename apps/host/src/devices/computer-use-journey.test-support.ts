@@ -85,6 +85,7 @@ import { NativeTabTargets } from "../computer-use/native-tab-targets.js";
 import { ComputerViewService } from "../computer-use/computer-view-service.js";
 import { TabService } from "../tabs/tab-service.js";
 import { authorizeTabActor, canReadTab, tabComputer } from "../tabs/tab-authority.js";
+import { ResourceRevisions } from "../runtime/personal-resource-revisions.js";
 import { notifyComputerPresence } from "../shell/machine-access-events.js";
 import { mcp, type ToolResult } from "./computer-use-mcp.test-support.js";
 
@@ -1075,6 +1076,8 @@ export async function createWorld(
     readonly now?: () => number;
     /** Where acting apps are announced, exactly as the runtime wires it. */
     readonly realtime?: Pick<RealtimeHub, "sendToUsers">;
+    /** What a client that attaches compares with what it holds; its own when absent. */
+    readonly revisions?: ResourceRevisions;
     /**
      * Adds the owner's Android phone, attached, and the phone definition to
      * the catalog. Phone access is allowed by the owner from any client.
@@ -1219,6 +1222,7 @@ export async function createWorld(
 
   const definitions = options.phone ? [definition, phoneDefinition] : [definition];
   let computerUse!: ComputerUseService;
+  const revisions = options.revisions ?? new ResourceRevisions(() => undefined);
   const drivers = options.connectedWork ? new DeviceDriverResolver({ store }) : undefined;
   await drivers?.refresh();
   const outdatedRunners: { runnerId: RunnerId; connectionGeneration: number }[] = [];
@@ -1292,7 +1296,7 @@ export async function createWorld(
               readonly actingAppKeys: readonly string[];
               readonly sessionId: ComputerUseSessionId;
             }[],
-          ) => notifyComputerPresence(options.realtime!, ownerUserId, sessions),
+          ) => notifyComputerPresence(options.realtime!, revisions, ownerUserId, sessions),
         }
       : {}),
     authorizer: store,

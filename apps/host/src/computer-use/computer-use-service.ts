@@ -158,7 +158,7 @@ const closeTimeoutMs = 15_000;
  */
 const defaultIdleMs = { app: 10 * 60 * 1_000, display: 3 * 60 * 1_000 } as const;
 const defaultSweepIntervalMs = 60 * 1_000;
-/** How often one session's action count may move the machines list by itself. */
+/** How often a phone session's action count may move the machines list by itself. */
 const defaultActivityNotifyIntervalMs = 2_000;
 /** How long after its latest observe or act an agent still counts as acting in an app. */
 export const computerUseActingWindowMs = 15_000;
@@ -503,7 +503,10 @@ export interface ComputerUseServiceOptions {
   >;
   readonly machineOwners: (deviceIds: readonly ComputerTargetId[]) => Promise<MachineOwners>;
   readonly authorizer: RunCapabilityBindingAuthorizer;
-  /** What a session opening, closing, gaining an app or acting makes stale. */
+  /**
+   * What a session opening, closing, or changing what it holds makes stale, and a phone's action
+   * count, which its owner watches. A Mac's, Windows' or Linux app's count moves nothing by itself.
+   */
   readonly onSessionsChanged: () => void;
   /**
    * Which apps an agent is acting in now changed for some of a Mac owner's
@@ -1351,8 +1354,9 @@ export class ComputerUseService {
           this.#publishPlaceActivity(session, computerAppIdentityKey(target.app), false);
         }
         if (requested > 0 && this.#sessions.get(key) === session) {
-          session.actionCount += Math.min(requested, result.performed?.length ?? 0);
-          this.#notifyActivity(session);
+          const performed = Math.min(requested, result.performed?.length ?? 0);
+          session.actionCount += performed;
+          if (performed > 0 && session.display !== null) this.#notifyActivity(session);
         }
         return result;
       },
@@ -1379,6 +1383,8 @@ export class ComputerUseService {
       session.windows.delete(appKey);
       session.acquiredWindows.delete(appKey);
       session.apps = session.apps.filter((app) => computerAppIdentityKey(app) !== appKey);
+      // A list read while the call was out may already show it.
+      if (session.confirmed) this.#onSessionsChanged();
     };
     if (outcome.kind === "error") {
       if (outcome.abandoned) {
@@ -1465,6 +1471,8 @@ export class ComputerUseService {
       if (window) {
         if (operation === "bind" || operation === "observe") {
           const heldWindows = session.acquiredWindows.get(appKey) ?? new Set<WindowId>();
+          // An act may have made it current before it was held, which its tab and Watch wait for.
+          windowChanged = !heldWindows.has(window.windowId);
           heldWindows.add(window.windowId);
           session.acquiredWindows.set(appKey, heldWindows);
         }
@@ -1479,11 +1487,11 @@ export class ComputerUseService {
           windowId: window.windowId,
           title: window.title,
         });
-        windowChanged = previous?.ref !== window.ref || previous.title !== window.title;
+        windowChanged ||= previous?.ref !== window.ref || previous.title !== window.title;
       } else if (operation === "act" && typeof params.window === "string") {
         // The ref has been bound already. It stays current across input calls.
         const previous = session.windows.get(appKey);
-        if (previous?.ref !== params.window) session.windows.delete(appKey);
+        if (previous?.ref !== params.window) windowChanged = session.windows.delete(appKey);
       }
     }
     const wasUnconfirmed = !session.confirmed;
@@ -2888,7 +2896,7 @@ export class ComputerUseService {
   }
 
   /**
-   * One session's action count may move the machines list only so often: a
+   * A phone session's action count may move the machines list only so often: a
    * batch of thirty actions is one visible change to a person watching, not
    * thirty, and everything structural is published the moment it happens.
    */

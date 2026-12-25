@@ -6,15 +6,19 @@ import type {
   ShellCloseReason,
   ShellSessionSummary,
 } from "@opensteer/protocol";
+import type { ResourceRevisions } from "../runtime/personal-resource-revisions.js";
 
 /**
  * Which apps on a Mac an agent is acting in now, for each changed session.
  * Unlike the list notice, it carries facts about one machine, so it goes only
  * to the Mac's owner, whose machines list is where those sessions are shown;
- * the client patches the session in place rather than rereading the list.
+ * the client patches the session in place rather than rereading the list. One
+ * that is away misses it, so the list's revision moves too: it rereads the
+ * list when it attaches again.
  */
 export function notifyComputerPresence(
   realtime: Pick<RealtimeHub, "sendToUsers">,
+  revisions: Pick<ResourceRevisions, "advance">,
   ownerUserId: UserId,
   sessions: readonly {
     readonly actingAppKeys: readonly string[];
@@ -23,6 +27,7 @@ export function notifyComputerPresence(
   }[],
 ): void {
   if (sessions.length === 0) return;
+  revisions.advance("machine");
   realtime.sendToUsers([ownerUserId], {
     sessions: sessions.map((session) => ({
       actingAppKeys: [...session.actingAppKeys],

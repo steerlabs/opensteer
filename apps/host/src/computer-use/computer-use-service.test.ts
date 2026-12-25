@@ -789,18 +789,86 @@ describe("ComputerUseService", () => {
     expect(events).toEqual(["recorded", "shutdown"]);
   });
 
-  it("publishes a change when a session opens and throttles action counts", async () => {
+  it("publishes a Mac session's opening and close, and none of the actions between", async () => {
     await observe(test.service, callable, context);
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(1);
 
     const batch = { actions: [{ keys: "Escape", type: "key" as const }], snapshot: "obs-1" };
-    await act(test.service, callable, batch, context);
-    await act(test.service, callable, batch, context);
-    // Two batches inside the same two seconds are one change a person sees.
+    for (let second = 0; second < 60; second += 1) {
+      test.now += 1_000;
+      await act(test.service, callable, batch, context);
+    }
+    expect(test.onSessionsChanged).toHaveBeenCalledTimes(1);
+    // Whoever reads the list still reads the count as it is.
+    expect(test.service.sessionsForRunner(runnerId)[0]?.actionCount).toBe(60);
+
+    await test.service.releaseSession(context, runnerId);
+    expect(test.onSessionsChanged).toHaveBeenCalledTimes(2);
+  });
+
+  // Failure mode: a change of what the session holds waits for some later change to be seen, so a
+  // window's tab and Watch stay asleep, or an app it never got stays on its card.
+  it("publishes at once a window it comes to hold, leaves, or an app it was refused", async () => {
+    const { service } = test;
+    const windowId = WindowIdSchema.parse("win_00000000-0000-4000-8000-000000000008");
+    const next = {
+      ref: "window-2",
+      windowId,
+      title: "Recipes",
+      frame: { x: 0, y: 0, width: 800, height: 600 },
+    };
+    const batch = { actions: [{ keys: "Escape", type: "key" as const }], snapshot: "obs-1" };
+    const source = () =>
+      service.currentDisplaySourceForTab(ownerUserId, runnerId, windowId)?.sessionId;
+    await observe(service, callable, context);
+
+    test.outcomes.push({
+      kind: "ok",
+      value: {
+        windows: [
+          {
+            ...next,
+            current: false,
+            focused: false,
+            main: false,
+            minimized: false,
+            modal: false,
+            onScreen: true,
+          },
+        ],
+      },
+    });
+    const lease = await service.prepare(callable, context);
+    await (await service.sendWindowOperation(lease, callable, "windows", {})).settle();
+    service.release(lease);
+    await act(service, callable, { ...batch, window: next.ref }, context);
+    expect(source()).toBeUndefined();
+
+    test.onSessionsChanged.mockClear();
+    test.outcomes.push({
+      kind: "ok",
+      value: { observation: observation({ window: { ...next, scale: 1 } }) },
+    });
+    await observe(service, callable, context);
+    expect(source()).toBe(service.sessionsForRunner(runnerId)[0]?.sessionId);
+    expect(test.onSessionsChanged).toHaveBeenCalledTimes(1);
+
+    await act(service, callable, { ...batch, window: "window-unknown" }, context);
+    expect(source()).toBeUndefined();
+    expect(test.onSessionsChanged).toHaveBeenCalledTimes(2);
+    await act(service, callable, { ...batch, window: "window-unknown" }, context);
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(2);
 
-    test.now += 3_000;
-    await act(test.service, callable, batch, context);
+    test.outcomes.push({
+      code: "busy",
+      kind: "error",
+      message: "This app is already being used by another task.",
+      retryable: false,
+    });
+    await expect(observe(service, { ...callable, app: calendar }, context)).rejects.toMatchObject({
+      code: "busy",
+    });
+    expect(service.sessionsForRunner(runnerId)[0]?.apps).toEqual([notes]);
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(3);
   });
 
@@ -1785,6 +1853,51 @@ describe("display sessions on an Android phone", () => {
     expect(test.service.nativeTargetUsers(context.requestedBy, phoneId)).toEqual([
       { taskId: context.threadId },
     ]);
+  });
+
+  // Failure mode: "12 actions so far" on the phone's page stops while the agent goes on.
+  it("keeps the count its owner watches moving, at most once in two seconds", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const test = harness();
+      const tap = async () => {
+        const sent = await actOnPhone(test.service, {
+          actions: [{ type: "wait", ms: 10 }],
+          observationId: "phone-obs-1",
+        });
+        return sent.settle();
+      };
+      await observePhone(test.service, context);
+      test.onSessionsChanged.mockClear();
+      const published: (number | undefined)[] = [];
+      test.onSessionsChanged.mockImplementation(() => {
+        published.push(test.service.sessionsForRunner(phoneId)[0]?.actionCount);
+      });
+
+      test.outcomes.push({
+        kind: "ok",
+        value: {
+          error: { code: "stale-observation", message: "Observe the phone again." },
+          observation: phoneObservation(),
+          performed: [],
+        },
+      });
+      expect((await tap()).error?.code).toBe("stale-observation");
+      expect(published).toEqual([]);
+
+      await tap();
+      await tap();
+      await tap();
+      expect(published).toEqual([1]);
+      // The last of a burst is said too, though nothing follows it.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(published).toEqual([1, 3]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(published).toEqual([1, 3]);
+      await test.service.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("lets the phone go when the first Run's frame never reached it", async () => {
