@@ -554,7 +554,7 @@ describe("desktop bridge", () => {
       report({
         ...record,
         category: "apply",
-        errorFrames: ["at apply (app.js:1:2)", "at receive (app.js:3:4)"],
+        errorFrames: ["app-DQlB0Nxi.js:1:2", "client-C8WB-QOh.js:3:4"],
         errorName: "TypeError",
         issuePaths: [],
       });
@@ -562,7 +562,7 @@ describe("desktop bridge", () => {
         "host.realtime.frame-rejected",
         expect.objectContaining({
           category: "apply",
-          errorFrames: "at apply (app.js:1:2);at receive (app.js:3:4)",
+          errorFrames: "app-DQlB0Nxi.js:1:2;client-C8WB-QOh.js:3:4",
           errorName: "TypeError",
         }),
       );
@@ -603,21 +603,23 @@ describe("desktop bridge", () => {
         { bridgeToken: "b".repeat(43), input },
       );
     const record = {
-      componentFrames: ["at VoiceAsk (app://opensteer/assets/app.js:1:2)"],
-      errorFrames: ["at Island (app://opensteer/assets/app.js:3:4)", "at render (app.js:5:6)"],
+      componentFrames: ["app-DQlB0Nxi.js:1:2"],
+      errorFrames: ["app-DQlB0Nxi.js:3:4", "client-C8WB-QOh.js:5:6"],
       errorName: "TypeError",
     };
     try {
       report(record);
       expect(log).toHaveBeenCalledExactlyOnceWith("desktop.renderer.failed", {
-        componentFrames: "at VoiceAsk (app://opensteer/assets/app.js:1:2)",
-        errorFrames: "at Island (app://opensteer/assets/app.js:3:4);at render (app.js:5:6)",
+        componentFrames: "app-DQlB0Nxi.js:1:2",
+        errorFrames: "app-DQlB0Nxi.js:3:4;client-C8WB-QOh.js:5:6",
         errorName: "TypeError",
         suppressed: 0,
       });
       for (const smuggled of [
         { ...record, message: "os_secret_PRIVATE" },
         { ...record, errorName: "os_secret PRIVATE" },
+        { ...record, errorFrames: ["at os_secret PRIVATE"] },
+        { ...record, componentFrames: ["at PRIVATE (app://opensteer/assets/app-DQlB0Nxi.js:1:2)"] },
       ])
         expect(() => report(smuggled)).toThrow();
       expect(log).toHaveBeenCalledOnce();
@@ -805,8 +807,8 @@ describe("desktop bridge", () => {
       handlers.invoke(desktopBridgeChannels.reportRendererFailure, event, {
         bridgeToken: token,
         input: {
-          componentFrames: ["at Setup (app://opensteer/assets/app.js:1:2)"],
-          errorFrames: ["at render (app.js:3:4)"],
+          componentFrames: ["app-DQlB0Nxi.js:1:2"],
+          errorFrames: ["app-DQlB0Nxi.js:3:4"],
           errorName: "TypeError",
         },
       });

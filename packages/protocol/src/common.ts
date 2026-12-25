@@ -31,29 +31,41 @@ export const ProtocolErrorSchema = z.strictObject({
 });
 export type ProtocolError = z.infer<typeof ProtocolErrorSchema>;
 
-const CodeFramesSchema = z.array(z.string().min(1).max(512)).max(32);
+/** A place in one of our own bundles: the file Vite built, named with its hash, its line and column. */
+const bundlePlace = /^[\w.-]{1,64}-[\w-]{8}\.js:\d{1,7}:\d{1,7}$/;
+const CodeFramesSchema = z.array(z.string().regex(bundlePlace)).max(32);
 const ErrorNameSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/);
 
-/** Where in the code an error came from, never its words: they can carry what no log may keep. */
+/** Where in our code an error came from, never its words: they can carry what no log may keep. */
 export function errorOrigin(error: unknown): {
   readonly errorFrames: string[];
   readonly errorName: string;
 } {
-  const name = error instanceof Error ? error.name : "";
+  if (!(error instanceof Error)) return { errorFrames: [], errorName: "Error" };
+  const stack = typeof error.stack === "string" ? error.stack : "";
+  // The name and the words stand before the stack, and a line of the words can look just like it.
+  // Only what follows exactly these words is the stack; where they differ, nothing is.
+  const name = /^[A-Za-z0-9]*/.exec(stack)![0];
+  const words = error.message === "" ? "\n" : `: ${error.message}\n`;
   return {
-    errorFrames: codeFrames(error instanceof Error ? error.stack : null),
-    errorName: ErrorNameSchema.safeParse(name).success ? name : "Error",
+    errorFrames: stack.startsWith(words, name.length)
+      ? codeFrames(stack.slice(name.length + words.length))
+      : [],
+    errorName: ErrorNameSchema.safeParse(error.name).success ? error.name : "Error",
   };
 }
 
-/** A stack's lines only. */
+/** The places in our own bundles that a stack names. Every other part of it is left out. */
 export function codeFrames(stack: string | null | undefined): string[] {
   return (stack ?? "")
     .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("at "))
-    .slice(0, 32)
-    .map((line) => line.slice(0, 512));
+    .flatMap((line) => {
+      const place = /^ {4}at (?:async |.* \()?\w+:\/\/[^\s()]+\/assets\/([^\s()/]+)\)?$/.exec(
+        line,
+      )?.[1];
+      return place !== undefined && bundlePlace.test(place) ? [place] : [];
+    })
+    .slice(0, 32);
 }
 
 /** All a client may record of a realtime frame it dropped its connection over: never its contents. */
