@@ -37,7 +37,7 @@ export function continueOnMainOffer(input: {
   if (!here || !main || here.id === main.id || environmentWakesForTask(here)) return null;
   const wait = threadStartWait(input);
   const waiting =
-    wait && wait.kind !== "account-preparing"
+    wait && wait.kind !== "account-preparing" && wait.kind !== "account-signed-out"
       ? wait.label
       : here.connected
         ? null

@@ -482,6 +482,10 @@ export class MobileClient {
         remove: async (key) => {
           await options.privateFiles.removeFile(`${outboxDirectory}/${key}.json`);
         },
+        keys: async () =>
+          (await options.privateFiles.listFiles(outboxDirectory)).flatMap((name) =>
+            name.endsWith(".json") ? [name.slice(0, -".json".length)] : [],
+          ),
       },
       options.currentCopy,
     );
