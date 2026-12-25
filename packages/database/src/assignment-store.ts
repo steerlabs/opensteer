@@ -17,6 +17,7 @@ import {
   assignmentResultMaxBytes,
   createId,
   nonTerminalRunStatuses,
+  runTerminationUnprovenCode,
   utf8Prefix,
   type AssignmentId,
   type AssignmentSummary,
@@ -36,7 +37,7 @@ import {
 } from "./store-primitives.js";
 import { isDeepStrictEqual } from "node:util";
 import { cancelPending } from "./request-store.js";
-import { finalizeRunTransaction } from "./run-finalization.js";
+import { failureSummary, finalizeRunTransaction } from "./run-finalization.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
 import { endedWithoutFinalReply, runAnswers, runReply } from "./run-reply.js";
 import {
@@ -45,9 +46,9 @@ import {
   runHoldsCompletion,
 } from "./work-predicates.js";
 const assignmentResultPreviewMaxBytes = 8 * 1_024;
-const truncatedReplyNote = "\n\n[Reply truncated. The full reply is in the task.]";
 const noFinalReplyNote =
   "The task ended without a final reply, so its work may not be done. The last it wrote:";
+const truncatedReplyNote = "\n\n[Reply truncated. The full reply is in the task.]";
 interface AssignmentSummaryOptions {
   readonly connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
   readonly ownerVerified?: boolean;
@@ -326,7 +327,8 @@ export async function refreshAssignmentWorkerSummaries(
     .limit(128)
     .forNoKeyUpdate()
     .execute();
-  for (const { id } of assignments) await touchAssignment(tx, id);
+  for (const { id } of assignments)
+    if (!(await settleIdleAssignment(tx, id))) await touchAssignment(tx, id);
 }
 
 /** A Run's progress changes what its Assignment's card shows. */
@@ -627,6 +629,44 @@ export async function settleAssignmentAfterRun(
     .executeTakeFirstOrThrow();
   markDelegationTaskWorkChanged(transaction, finished);
   await publishAssignmentSummaries(transaction, finished, true);
+}
+
+/**
+ * An open Assignment with nothing left to run or wait for settles as its last Run ended. Asked by
+ * whatever takes away work without starting a Run (a child task cancelled, a message withdrawn, a
+ * Request closed): no Run is left to end and settle it, and its assigner would wait for good.
+ */
+export async function settleIdleAssignment(
+  transaction: Transaction<DatabaseSchema>,
+  assignmentId: AssignmentId,
+): Promise<boolean> {
+  const last = await transaction
+    .selectFrom("runs")
+    .innerJoin("delegations", "delegations.id", "runs.assignmentId")
+    .innerJoin("threads", "threads.id", "runs.threadId")
+    .select(["runs.id", "runs.threadId", "runs.status", "runs.failure", "threads.limitRecovery"])
+    .where("runs.assignmentId", "=", assignmentId)
+    .where("delegations.status", "=", "open")
+    .orderBy("runs.runOrdinal", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  if (
+    !last ||
+    (last.status !== "completed" && last.status !== "failed" && last.status !== "interrupted") ||
+    last.failure?.code === runTerminationUnprovenCode ||
+    // It goes on by itself when its account's limit resets.
+    last.limitRecovery?.autoResume ||
+    (await threadOrAssignmentHasPendingWork(transaction, { assignmentId }))
+  )
+    return false;
+  await settleAssignmentAfterRun(transaction, {
+    assignmentId,
+    failureSummary: failureSummary(last.failure ?? undefined) || null,
+    finishedAt: new Date(),
+    run: { id: last.id, threadId: last.threadId },
+    status: last.status,
+  });
+  return true;
 }
 export interface AssignmentMutationResult {
   readonly assignment: AssignmentSummary;
@@ -984,5 +1024,7 @@ export async function cancelAssignmentRowsInTransaction(
     .returningAll()
     .execute();
   for (const edge of cancelled) markDelegationTaskWorkChanged(transaction, edge);
+  const parents = new Set(cancelled.flatMap((row) => row.parentAssignmentId ?? []));
+  for (const id of [...parents].sort()) await settleIdleAssignment(transaction, id);
   return cancelled;
 }

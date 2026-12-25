@@ -1045,7 +1045,7 @@ async function reportFailedWake(
 }
 
 /** One sentence a person can act on, never a stack trace. */
-function failureSummary(failure: RunFailure | undefined): string {
+export function failureSummary(failure: RunFailure | undefined): string {
   const message = failure?.message.trim() ?? "";
   if (message.length === 0) return "";
   const sentence = message.length > 240 ? `${message.slice(0, 239).trimEnd()}\u2026` : message;

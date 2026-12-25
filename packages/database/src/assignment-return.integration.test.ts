@@ -2,6 +2,7 @@ import { recoverLostRunTransaction } from "./run-recovery.js";
 import { setThreadLimitRecovery, admitUsageLimitResume } from "./usage-limit-recovery-store.js";
 import { threadPathLinks, jsonValue } from "./store-primitives.js";
 import { cancelAssignmentInTransaction } from "./assignment-store.js";
+import { cancelPending } from "./request-cancellation.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js";
 import { lockPersonalSyncState } from "./personal-transaction.js";
@@ -897,6 +898,115 @@ describeStore("Assignment result delivery", (it) => {
         .executeTakeFirstOrThrow(),
     ).toEqual({ runId: s.f.run.id, steerCommandId: expect.any(String) });
   });
+
+  for (const cleared of ["child", "message", "request"] as const)
+    it(`ends an idle delegation once the ${cleared} it still waited on goes away`, async ({
+      storeFixture,
+    }) => {
+      const s = await deliveryFixture(storeFixture, `return-idle-${cleared}`);
+      const { f, store, database } = s;
+      const worker = await s.delegate("Plan the release");
+      const workerId = worker.thread.id;
+      const row = () =>
+        database
+          .selectFrom("delegations")
+          .select(["status", "resultText", "resultRunId"])
+          .where("id", "=", worker.assignment.id)
+          .executeTakeFirstOrThrow();
+      const open = { status: "open", resultText: null, resultRunId: null };
+
+      if (cleared === "message") {
+        const queued = await store.enqueueThreadInput({
+          requestedBy: f.userId,
+          threadId: workerId,
+          idempotencyKey: "idle-follow-up",
+          policy: "queue",
+          source: { kind: "human" },
+          content: [{ type: "text", text: "Then tell the team" }],
+        });
+        const stop = {
+          type: "thread.stop",
+          idempotencyKey: "idle-stop",
+          threadId: workerId,
+          requestedBy: f.userId,
+          subject: { kind: "person" },
+          authoritySource: { kind: "user-session", userId: f.userId },
+        } as const;
+        const scope = await store.taskStopScope(stop);
+        await store.stopTask(stop, new Set(scope.threadIds));
+        await worker.emit({ ordinal: 1, type: "run.interrupted", data: { status: "interrupted" } });
+        expect(await row()).toEqual(open);
+        await store.cancelThreadInput({
+          idempotencyKey: "idle-withdraw",
+          messageId: queued.message.id,
+          requestedBy: f.userId,
+          threadId: workerId,
+        });
+        expect(await row()).toEqual({
+          status: "cancelled",
+          resultText: "The task was stopped.",
+          resultRunId: worker.run.id,
+        });
+      } else {
+        const child =
+          cleared === "child"
+            ? await s.delegate("Check the notes", {
+                kind: "run",
+                parentRunId: worker.run.id,
+                parentThreadId: workerId,
+              })
+            : null;
+        const asked = child
+          ? null
+          : await store.requests.create({
+              callId: "idle-question",
+              kind: "person.question",
+              mode: "durable",
+              originatingRunId: worker.run.id,
+              originatingThreadId: workerId,
+              requestedBy: f.userId,
+              requiredActor: "requester",
+              payload: { kind: "person.question" },
+              presentation: {
+                kind: "form",
+                title: "Continue?",
+                fields: [
+                  {
+                    id: "answer",
+                    prompt: "Ready?",
+                    secret: false,
+                    custom: true,
+                    multiSelect: false,
+                  },
+                ],
+              },
+            });
+        await worker.settle("The plan is ready.");
+        expect(await row()).toEqual(open);
+        if (child)
+          await store.cancelAssignment({
+            assignmentId: child.assignment.id,
+            idempotencyKey: "idle-cancel",
+            requestedBy: f.userId,
+          });
+        else
+          await commitPersonalMutation(database, (tx) =>
+            cancelPending(tx, {
+              reason: "run-ended",
+              requestIds: [asked!.request.id],
+              resolvedAt: new Date(),
+            }),
+          );
+        expect(await row()).toEqual({
+          status: "completed",
+          resultText: "The plan is ready.",
+          resultRunId: worker.run.id,
+        });
+      }
+
+      await store.drainAssignmentReturn(worker.assignment.id);
+      expect(await s.returns()).toHaveLength(1);
+    });
 
   it("says that a child ended without a final reply instead of passing on its last remark", async ({
     storeFixture,
