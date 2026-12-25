@@ -510,6 +510,34 @@ describe("TabStore", () => {
     expect(store.pendingLocalCloseCount).toBe(0);
   });
 
+  it("shows a tab opened again elsewhere, though this device's close or old page of it came first", () => {
+    const store = new TabStore();
+    const first = tab("first");
+    const was = tab("again", "Before", { generation: 1 });
+    const again = tab("again", "Again", { generation: 3 });
+    const list = (revision: number, row: Tab) => ({
+      tabs: [first, row],
+      layout: layout(revision, "first", "again"),
+      complete: true,
+    });
+    store.seed(list(5, was));
+    store.markLocalClosed(was.tabId);
+    // The list from before the close still has it.
+    store.replaceCurrent(list(5, was));
+    expect(store.strip.ordered).toEqual(["first"]);
+    store.replaceCurrent(list(7, again));
+    expect(store.get(again.tabId)?.title).toBe("Again");
+    expect(store.pendingLocalCloseCount).toBe(0);
+    // The Home refused the first generation. Its answer, or a replay of it, carries today's list.
+    store.applyLocalSync(
+      { layout: layout(7, "first", "again"), tabs: [], closeTabIds: [again.tabId] },
+      [],
+      [{ tabId: again.tabId, generation: 1 }],
+    );
+    expect(store.strip.ordered).toEqual(["first", "again"]);
+    expect(store.pendingLocalCloseCount).toBe(0);
+  });
+
   it("keeps place snapshots stable across navigation patches and reprojects display changes", () => {
     const tabs = new TabStore();
     const row = tab("place");
