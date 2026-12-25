@@ -1,5 +1,26 @@
-import { isLoopbackHostname } from "@opensteer/core";
+import { isLoopbackHostname, OpensteerError } from "@opensteer/core";
 import { ThisHomeAddressSet } from "@opensteer/shared/homeAddress";
+
+/**
+ * Addresses a client can dial, in order. Only a Mac and a Cloud Computer have
+ * Personal remote access. A Mac also answers on loopback. A Cloud Computer's
+ * canonical origin identifies it in signed documents but never accepts clients.
+ */
+export function homeConnectionOrigins(
+  canonicalOrigin: string,
+  personalRemoteAccess: boolean,
+  route: string | null,
+): [string, ...string[]] {
+  if (!personalRemoteAccess) return [canonicalOrigin];
+  if (isLoopbackHostname(new URL(canonicalOrigin).hostname))
+    return route ? [canonicalOrigin, route] : [canonicalOrigin];
+  if (route) return [route];
+  throw new OpensteerError({
+    code: "conflict",
+    message: "The Cloud Computer’s Connect address is not ready yet.",
+    retryable: true,
+  });
+}
 
 /**
  * The addresses of this Home, which the Host alone decides: its canonical origin, its current
@@ -14,6 +35,7 @@ import { ThisHomeAddressSet } from "@opensteer/shared/homeAddress";
  */
 export class HomeAddressBook {
   readonly #canonicalOrigin: string;
+  readonly #personalRemoteAccess: boolean;
   readonly #loopbackPorts: readonly number[];
   readonly #appHostSuffix: string | undefined;
   readonly #readRoute: () => Promise<string | null>;
@@ -22,12 +44,14 @@ export class HomeAddressBook {
 
   constructor(options: {
     readonly canonicalOrigin: URL;
+    readonly personalRemoteAccess: boolean;
     readonly listenPort: number;
     readonly readRoute: () => Promise<string | null>;
     /** A networked Home's app host suffix: its apps' names are its addresses too. */
     readonly appHostSuffix?: string;
   }) {
     this.#canonicalOrigin = options.canonicalOrigin.origin;
+    this.#personalRemoteAccess = options.personalRemoteAccess;
     this.#appHostSuffix = options.appHostSuffix;
     const ports = new Set([options.listenPort]);
     if (isLoopbackHostname(options.canonicalOrigin.hostname))
@@ -48,10 +72,14 @@ export class HomeAddressBook {
   /**
    * The address a link to this Home names (a task in a channel message): its Opensteer's one
    * stable address while the Home holds a route, so the link outlives a move to another computer;
-   * its canonical origin otherwise.
+   * otherwise the address clients can use directly.
    */
   linkOrigin(): string {
-    return this.#route ?? this.#canonicalOrigin;
+    return this.#route ?? this.connectionOrigin();
+  }
+
+  connectionOrigin(): string {
+    return homeConnectionOrigins(this.#canonicalOrigin, this.#personalRemoteAccess, this.#route)[0];
   }
 
   /** Reads the route now and keeps the set it gives: at startup, when nothing else has it. */

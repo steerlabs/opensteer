@@ -1244,6 +1244,7 @@ export async function createHostRuntime(
       : undefined;
     // This Home's addresses (rule 1's page rule): held in memory, read again when the route changes.
     const homeAddresses = new HomeAddressBook({
+      personalRemoteAccess: exposurePolicy.personalRemoteAccess,
       canonicalOrigin: config.canonicalOrigin,
       listenPort: config.port,
       readRoute: async () => (await personalRemoteAccess?.routeOrigin()) ?? null,
@@ -2217,9 +2218,10 @@ export async function createHostRuntime(
       },
       credentialKey,
       webhookOrigin: async () => {
-        const status = await personalRemoteAccess?.status();
-        if (status?.mode === "connect") return status.route?.document.route.origin;
-        if (config.exposure === "loopback") return undefined;
+        if (exposurePolicy.personalRemoteAccess) {
+          const status = await personalRemoteAccess?.status();
+          return status?.mode === "connect" ? status.route?.document.route.origin : undefined;
+        }
         return resolvePublicAddress(config.canonicalOrigin.hostname).then(
           () => config.canonicalOrigin.origin,
           () => undefined,
@@ -5312,7 +5314,9 @@ export async function createHostRuntime(
       plugins: pluginService,
       store: new PluginOAuthStore(database, integrationVault),
       attempts: integrationAuthAttempts,
-      origin: config.canonicalOrigin.origin,
+      get origin() {
+        return homeAddresses.connectionOrigin();
+      },
       owner: () => personalOwnerId(database),
       ...(hostedOAuthBroker
         ? {
@@ -5496,7 +5500,9 @@ export async function createHostRuntime(
             return deviceId;
           },
           issueTicket: (input) => browser.issueStandardCdpTicket(input),
-          origin: config.canonicalOrigin,
+          get origin() {
+            return new URL(homeAddresses.connectionOrigin());
+          },
         }),
         agentPerson: new AgentPersonTools({
           agentWork,
