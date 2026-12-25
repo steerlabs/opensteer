@@ -16,14 +16,15 @@ import { ToolbarDock } from "./place-dock.js";
 const railEasing = Easing.out(Easing.cubic);
 
 /**
- * A page's controls in iPhone Duo's vertical-bar column, beside the page and never over it: its
- * history, over chat and Tabs in `TabDock`'s exact thumb spot across Home, Tabs and browser
- * pages. Stays standing while the address bar collapses on scroll and yields smoothly when a
- * keyboard or address editor comes up.
+ * A place's controls in iPhone Duo's vertical-bar column, beside the place and never over it: a
+ * page's history, over chat and Tabs in `TabDock`'s exact thumb spot across Home, Tabs, pages, Mac
+ * apps and phones. Stays standing while the address bar collapses on scroll and yields smoothly
+ * when a keyboard or address editor comes up.
  */
-export function PageRail(props: {
+export function PlaceRail(props: {
   readonly here: RankedPlaceAgents;
-  readonly history: ReactNode;
+  /** A page's own; over a Mac app or a phone the system's bar holds the way back. */
+  readonly history?: ReactNode;
   readonly rail: RailDock;
   readonly shown: boolean;
 }): ReactNode {
@@ -47,7 +48,7 @@ export function PageRail(props: {
       importantForAccessibility={props.shown ? "auto" : "no-hide-descendants"}
       pointerEvents={props.shown ? "box-none" : "none"}
       style={[styles.rail, place, animated]}
-      testID="page-rail"
+      testID="place-rail"
     >
       {props.history}
       <ToolbarDock axis="vertical" here={props.here} wide={false} />

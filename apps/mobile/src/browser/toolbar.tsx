@@ -81,7 +81,7 @@ const ToolbarGroupContext = createContext(false);
  *
  * Top bars rely on `TopBandRow` for their vertical gaps so they sit flush inside
  * iPhone Duo's 82pt top band; bottom bars align their capsule centerline to
- * `bottomBarHeight` (matching `TabDock`, `PageRail` and Home's composer).
+ * `bottomBarHeight` (matching `TabDock`, `PlaceRail` and Home's composer).
  */
 export function Toolbar(props: {
   readonly children: ReactNode;
@@ -575,7 +575,7 @@ const styles = StyleSheet.create({
     gap: space[8],
     paddingHorizontal: space[12],
   },
-  // Aligned to `bottomBarHeight` so the capsule center matches `PageRail`, `TabDock` and Home's composer.
+  // Aligned to `bottomBarHeight` so the capsule center matches `PlaceRail`, `TabDock` and Home's composer.
   bottom: {
     minHeight: bottomToolbarHeight,
     paddingBottom: 0,

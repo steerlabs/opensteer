@@ -3,7 +3,7 @@ import { space, touchTarget } from "../theme.js";
 
 /**
  * Shared dimensional constants for the bottom chrome row and upright rail capsules
- * (`TabDock`, `PageRail`, `Toolbar`, search's field). Kept apart from hook modules so
+ * (`TabDock`, `PlaceRail`, `Toolbar`, search's field). Kept apart from hook modules so
  * toolbar primitives do not transitively pull in safe-area or screen-layout hooks.
  */
 
