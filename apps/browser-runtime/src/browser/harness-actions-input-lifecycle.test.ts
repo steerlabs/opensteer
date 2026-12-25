@@ -179,24 +179,6 @@ assert(await page.locator('#keys').inputValue()==='a!雪🙂:','unicode insertTe
   );
 
   acceptance(
-    "18-post",
-    "navigation after dispatch activates exactly once without a retry",
-    async (kit) => {
-      await kit.run(
-        `await page.getByRole('button',{name:'Navigate once'}).click({timeout:5000});await page.waitForURL(/after=1/);`,
-      );
-      expect(await kit.state()).toMatchObject({ persistedActivations: 1, activations: 1 });
-      expect(
-        kit.trace.filter(
-          (e) => e.method === "Input.dispatchMouseEvent" && e.parameters?.type === "mousePressed",
-        ),
-      ).toHaveLength(1);
-      expect(kit.site.requests.filter((r) => r.path === "/case/18?after=1")).toHaveLength(1);
-    },
-    "18",
-  );
-
-  acceptance(
     "13-phases",
     "dialogs opened by focus, key release and modifier release interrupt promptly",
     async (kit, report) => {

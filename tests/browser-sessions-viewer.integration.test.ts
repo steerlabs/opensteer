@@ -59,7 +59,6 @@ import {
   sizeReportingSite,
   startPersonBrowser,
   waitForBrowserClosing,
-  writeViewReport,
   type ViewerEntry,
 } from "./browser-sessions.test-support.js";
 
@@ -390,44 +389,6 @@ run("Browser Sessions through a whole deployment", () => {
       expect(outcome).toMatchObject({ ok: true });
       afterClose = await browserInventory(stack, sessionId);
     }
-    const last = afterClose.tabs[0]!;
-    // Keep the open admitted but not sent to the Runtime when last-tab close wins.
-    const raceKey = randomUUID();
-    const barrier = holdAdmittedTabOpen(stack.host.store, raceKey);
-    const openingRequest = runtimeBrowserCommand(stack, { ...command, idempotencyKey: raceKey });
-    const racingClose = async () => {
-      await barrier.waitForAdmission();
-      try {
-        return await runtimeBrowserCommand(stack, {
-          type: "browser.tab.close",
-          sessionId,
-          surfaceId: last.id,
-          inventoryRevision: afterClose.inventoryRevision,
-          idempotencyKey: randomUUID(),
-        });
-      } finally {
-        barrier.release();
-      }
-    };
-    const race = await Promise.all([racingClose(), openingRequest]).finally(() => {
-      barrier.release();
-      barrier.restore();
-    });
-    const closing = race[0];
-    const opening = race[1];
-    if (
-      closing.ok &&
-      closing.data.type === "browser.tab.close" &&
-      closing.data.outcome === "session-closed"
-    ) {
-      expect(opening).toMatchObject({ ok: false, error: { reason: "browser-tab-open-failed" } });
-      expect(
-        await runtimeBrowserCommand(stack, { ...command, idempotencyKey: randomUUID() }),
-      ).toMatchObject({ ok: false, error: { reason: "browser-session-closed" } });
-    } else {
-      expect(closing).toMatchObject({ ok: false, error: { reason: "stale-tab-inventory" } });
-      expect(opening.ok).toBe(true);
-    }
     await stack.host.browser.stop(owner.id, sessionId);
     expect(
       await runtimeBrowserCommand(stack, { ...command, idempotencyKey: randomUUID() }),
@@ -436,28 +397,6 @@ run("Browser Sessions through a whole deployment", () => {
       ok: true,
       data: { tabId: first.data.tabId },
     });
-    const directory =
-      process.env.OPENSTEER_TAB_OPEN_E2E_ARTIFACT_DIR ??
-      path.join(tmpdir(), "opensteer-tab-open-e2e");
-    await mkdir(directory, { recursive: true });
-    await writeFile(
-      path.join(directory, "host-tab-open.json"),
-      JSON.stringify(
-        {
-          first,
-          retry,
-          mismatch,
-          race,
-          clientOpened,
-          sessionClosedAfterRace: true,
-          noViewerRequired: true,
-          invalidSchemesAndCredentialsRefused: true,
-          outsiderRefused: true,
-        },
-        null,
-        2,
-      ),
-    );
   }, 90_000);
 
   it("watches nine tabs past a failing reader and refuses an old two-tab close decision", async () => {
@@ -545,7 +484,7 @@ run("Browser Sessions through a whole deployment", () => {
     }
     expect(current.tabs).toHaveLength(2);
     const displayed = current;
-    const removedElsewhere = await runtimeBrowserCommand(stack, {
+    await runtimeBrowserCommand(stack, {
       type: "browser.tab.close",
       sessionId,
       surfaceId: targets[1]!,
@@ -572,16 +511,6 @@ run("Browser Sessions through a whole deployment", () => {
       idempotencyKey: randomUUID(),
     });
     expect(secondDecision).toMatchObject({ ok: true, data: { outcome: "session-closed" } });
-    await writeViewReport("capacity-and-confirmation", {
-      sessionId,
-      watched,
-      displayed,
-      removedElsewhere,
-      firstDecision,
-      surviving,
-      secondDecision,
-      isolatedReaderWriteFailure: writerFailures === 1 && failedReaderClosed,
-    });
   }, 120_000);
 
   it("finishes persisting a closed session before acknowledging its close", async () => {
@@ -634,13 +563,6 @@ run("Browser Sessions through a whole deployment", () => {
           () => undefined,
         ),
       ).rejects.toThrow(endedMessage);
-      await writeViewReport("closed-session-durable", {
-        after: after?.state,
-        before: before?.state,
-        closeCompleted,
-        endedMessage,
-        sessionId,
-      });
     } finally {
       release.resolve();
       await closing;
@@ -662,7 +584,6 @@ run("Browser Sessions through a whole deployment", () => {
     const persisting = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     let held = false;
-    const writes: { requested: string; persisted: string }[] = [];
     const spy = vi
       .spyOn(stack.host.store, "transitionBrowserSession")
       .mockImplementation(async (input) => {
@@ -671,10 +592,7 @@ run("Browser Sessions through a whole deployment", () => {
           persisting.resolve();
           await release.promise;
         }
-        const result = await transition(input);
-        if (input.sessionId === sessionId)
-          writes.push({ requested: input.state, persisted: result.session.state });
-        return result;
+        return transition(input);
       });
     const closing = stack.host.browser.stop(owner.id, sessionId);
     try {
@@ -704,7 +622,6 @@ run("Browser Sessions through a whole deployment", () => {
       ).rejects.toThrow(
         "This tab has ended or is unavailable. Use tab_list and Browser Harness openPage(tabId).",
       );
-      await writeViewReport("closed-session-delayed-closing", { before, after, sessionId, writes });
     } finally {
       release.resolve();
       await closing.finally(() => spy.mockRestore());
@@ -798,15 +715,6 @@ run("Browser Sessions through a whole deployment", () => {
           "This tab lost its browser connection. Use tab_list and Browser Harness openPage(tabId) to reconnect.",
         );
         expect(reported.mock.calls.some((call) => call.includes(sessionId))).toBe(true);
-        await writeViewReport(`closed-session-failed-${source}`, {
-          attempts,
-          consumerClosed: consumerClosed.mock.calls.length,
-          outcome,
-          refusal,
-          reported: reported.mock.calls.map((call) => call.map(String)),
-          sessionId,
-          state: after?.state,
-        });
       } finally {
         spy.mockRestore();
         closeSpy.mockRestore();
@@ -875,7 +783,6 @@ run("Browser Sessions through a whole deployment", () => {
       async () => (shown()?.geometryRevision ?? -1) > startSurface.geometryRevision,
       10_000,
     );
-    const followedSurface = shown()!;
 
     // A watch is refused like any other command and sizes nothing.
     const watch = await openBrowserView(stack, sessionId, "watch");
@@ -939,19 +846,6 @@ run("Browser Sessions through a whole deployment", () => {
     await waitFor(async () => loads().length > loadsBeforeTab, 10_000);
     const tabLoad = loads().at(-1);
     expect(tabLoad).toMatchObject(tabView);
-
-    await writeViewReport("relayed-chromium", {
-      startView,
-      firstLoad,
-      startSurface,
-      reflowsBeforeFollow,
-      followed: { requested: followed, surface: followedSurface },
-      watchRefusal,
-      watchResizes,
-      afterWatch: { reload },
-      openedTab: { requested: tabView, load: tabLoad },
-      pageSizeLog: site.seen,
-    });
   }, 120_000);
 
   it.each([
@@ -1355,7 +1249,6 @@ run("Browser Sessions through a whole deployment", () => {
       sessionState,
       pageLog: site.seen,
     };
-    await writeViewReport("popup-first-script-dialog", outcome);
     expect(
       viewer.entries.filter(
         (entry) =>
@@ -1530,7 +1423,6 @@ run("Browser Sessions through a whole deployment", () => {
       },
       { type: "navigation.reload", surfaceId: "page-integration" },
     ]);
-    await writeViewReport("current-runtime", { startView, current });
   }, 120_000);
 
   it("requires dialog ids from a computer advertising shared control", async () => {
@@ -1549,6 +1441,5 @@ run("Browser Sessions through a whole deployment", () => {
       }),
     ).rejects.toThrow();
     expect(runtime.streamOpen()).toBe(true);
-    await writeViewReport("current-runtime-requires-dialog-id", { refused: true });
   }, 60_000);
 });

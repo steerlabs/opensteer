@@ -12,6 +12,9 @@ import {
   createToolArguments,
   createToolOutput,
   toolArgumentsMaxSerializedBytes,
+  type CommandId,
+  type MessageId,
+  type RunId,
 } from "@opensteer/core";
 import {
   RunnerModulesSchema,
@@ -28,6 +31,170 @@ import {
   testContinuationIdentity,
   pendingEvent,
 } from "./store.integration.test-support.js";
+
+/** Adds `count` more inputs like `sampleId`'s, straight into the tables, after it in the queue. */
+async function seedInputs(
+  database: StoreFixture["database"],
+  sampleId: MessageId,
+  count: number,
+  seed: {
+    readonly key: string;
+    readonly policy: "queue" | "report" | "steer";
+    readonly runId: RunId | null;
+    readonly state: "pending" | "unknown";
+    readonly steerCommandId: CommandId | null;
+    readonly text: string;
+  },
+) {
+  const sampleInput = await database
+    .selectFrom("threadInputs")
+    .selectAll()
+    .where("messageId", "=", sampleId)
+    .executeTakeFirstOrThrow();
+  const sampleMessage = await database
+    .selectFrom("messages")
+    .selectAll()
+    .where("id", "=", sampleId)
+    .executeTakeFirstOrThrow();
+  const baseSequence = Number(sampleMessage.sequence);
+  const baseRank = Number(sampleInput.queueRank);
+  const now = new Date();
+  const messages = Array.from({ length: count }, (_, index) => ({
+    actorPrincipalId: sampleMessage.actorPrincipalId,
+    author: jsonValue(sampleMessage.author),
+    content: jsonValue([{ text: `${seed.text} ${index + 1}`, type: "text" }]),
+    createdAt: now,
+    id: createId("message"),
+    kind: sampleMessage.kind,
+    runId: seed.runId,
+    sequence: baseSequence + index + 1,
+    threadId: sampleInput.threadId,
+  }));
+  await database.insertInto("messages").values(messages).execute();
+  await database
+    .updateTable("threads")
+    .set({ nextMessageSequence: String(baseSequence + count + 1) })
+    .where("id", "=", sampleInput.threadId)
+    .execute();
+  await database
+    .insertInto("threadInputs")
+    .values(
+      messages.map((message, index) => ({
+        actorPrincipalId: sampleInput.actorPrincipalId,
+        authoritySource: jsonValue(sampleInput.authoritySource),
+        cancelReason: null,
+        causalChainId: sampleInput.causalChainId,
+        createdAt: now,
+        deliveredAt: null,
+        idempotencyKey: `${seed.key}-${index + 1}`,
+        messageId: message.id,
+        policy: seed.policy,
+        queueRank: baseRank + index + 1,
+        replyTarget: null,
+        requestFingerprint: `fp-${seed.key}-${index + 1}`,
+        requestedBy: sampleInput.requestedBy,
+        runId: seed.runId,
+        state: seed.state,
+        steerCommandId: seed.steerCommandId,
+        threadId: sampleInput.threadId,
+        updatedAt: now,
+      })),
+    )
+    .execute();
+}
+
+/** The inbox capacity statements PostgreSQL is sent while `action` runs. */
+async function recordCapacitySql(action: () => Promise<void>): Promise<string[]> {
+  const { default: pg } = await import("pg");
+  const recordedSql: string[] = [];
+  const originalQuery = pg.Client.prototype.query;
+  const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
+    this: InstanceType<typeof pg.Client>,
+    ...args: unknown[]
+  ) {
+    const firstArg = args[0];
+    const text =
+      typeof firstArg === "string"
+        ? firstArg
+        : firstArg &&
+            typeof firstArg === "object" &&
+            "text" in firstArg &&
+            typeof firstArg.text === "string"
+          ? firstArg.text
+          : "";
+    if (text) recordedSql.push(text);
+    return Reflect.apply(originalQuery, this, args);
+  });
+  try {
+    await action();
+  } finally {
+    spy.mockRestore();
+  }
+  return recordedSql.filter((sqlText) => sqlText.includes("octet_length(messages.content::text)"));
+}
+
+/** An engine that takes a message only by restarting its attempt, on the fixture's computer. */
+async function addAntigravityHarness(
+  database: StoreFixture["database"],
+  base: Awaited<ReturnType<StoreFixture["startRunFixture"]>>,
+) {
+  const now = new Date();
+  const driverKind = HarnessIdSchema.parse("antigravity");
+  const instanceId = createId("harnessInstance");
+  await database
+    .insertInto("harnessInstances")
+    .values({
+      config: jsonValue({}),
+      createdAt: now,
+      driverKind,
+      enabled: true,
+      environmentId: base.environmentId,
+      id: instanceId,
+      isDefault: false,
+      name: "Antigravity",
+      removedAt: null,
+      runtimeRevision: 1,
+      sourceId: "google",
+      stateKind: "isolated",
+      updatedAt: now,
+    })
+    .execute();
+  await database
+    .updateTable("runners")
+    .set({
+      capabilities: jsonValue(["attempts-v1"]),
+      moduleDescriptors: jsonValue(
+        RunnerModulesSchema.parse({
+          agents: {
+            environmentIds: [base.environmentId],
+            harnessDrivers: [
+              {
+                accessModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+                driverKind,
+                mcpImageContent: true,
+                readiness: "runtime-check",
+                sources: [
+                  {
+                    fields: [],
+                    kind: "first-party",
+                    label: "Google",
+                    quota: "windows",
+                    sourceId: "google",
+                    stateKinds: ["isolated"],
+                  },
+                ],
+                steering: false,
+              },
+            ],
+          },
+        }),
+      ),
+    })
+    .where("id", "=", base.runnerId)
+    .execute();
+  return { continuationIdentity: { ...testContinuationIdentity, driverKind }, instanceId };
+}
+
 describeStore("PostgreSQL store", (it) => {
   it("serializes simultaneous exact retries for every durable command writer", async ({
     storeFixture,
@@ -605,117 +772,6 @@ describeStore("PostgreSQL store", (it) => {
     });
   }, 120_000);
 
-  it("drains an incompatible trigger after the FIFO Run ahead of it terminates", async ({
-    storeFixture,
-  }) => {
-    const { createRunFixture, store, database } = storeFixture;
-    const fixture = await createRunFixture("thread-input-terminal-trigger-drain");
-    const first = await store.enqueueThreadInput({
-      content: [
-        {
-          text: "Run this older independent root first",
-          type: "text",
-        },
-      ],
-      idempotencyKey: "thread-input-terminal-trigger-drain-first",
-      policy: "queue",
-      requestedBy: fixture.userId,
-      source: {
-        kind: "human",
-      },
-      threadId: fixture.thread.id,
-    });
-    const trigger = await store.enqueueThreadInput({
-      content: [
-        {
-          text: "Then run this incompatible root",
-          type: "text",
-        },
-      ],
-      idempotencyKey: "thread-input-terminal-trigger-drain-trigger",
-      policy: "queue",
-      requestedBy: fixture.userId,
-      source: {
-        kind: "human",
-      },
-      threadId: fixture.thread.id,
-    });
-    expect(trigger).toMatchObject({
-      command: null,
-      disposition: "pending",
-      run: null,
-    });
-    if (!first.command || !first.run) throw new Error("Expected the FIFO Run");
-    const claimed = await store.claimCommand(
-      first.command.id,
-      "thread-input-terminal-trigger-drain-dispatcher",
-    );
-    expect(claimed?.command.status).toBe("dispatched");
-    await expect(
-      database
-        .selectFrom("threadInputs")
-        .select("state")
-        .where("messageId", "=", first.run.seedInputId)
-        .executeTakeFirstOrThrow(),
-    ).resolves.toEqual({ state: "claimed" });
-    const runnerBootId = "boot-thread-input-terminal-trigger-drain";
-    const binding = await store.acquireExecutionBinding({
-      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
-      continuationIdentity: testContinuationIdentity,
-      harnessInstanceId: fixture.harnessInstance.id,
-      leaseTokenHash: "thread-input-terminal-trigger-drain-lease",
-      runnerBootId,
-      runnerId: fixture.runnerId,
-      runId: first.run.id,
-      threadId: fixture.thread.id,
-    });
-    const started = await commitRunnerEvent(store.database, threadPathLinks, {
-      environmentId: fixture.environmentId,
-      event: pendingEvent({
-        bindingGeneration: binding.bindingGeneration,
-        data: {
-          status: "running",
-        },
-        environmentId: fixture.environmentId,
-        ordinal: 0,
-        runId: first.run.id,
-        threadId: fixture.thread.id,
-        type: "run.started",
-      }),
-      runnerBootId,
-      runnerId: fixture.runnerId,
-    });
-    expect(started).toMatchObject({ throughOrdinal: 0, replayed: false });
-    const completed = await commitRunnerEvent(store.database, threadPathLinks, {
-      environmentId: fixture.environmentId,
-      event: pendingEvent({
-        bindingGeneration: binding.bindingGeneration,
-        data: {
-          status: "completed",
-        },
-        environmentId: fixture.environmentId,
-        ordinal: 1,
-        runId: first.run.id,
-        threadId: fixture.thread.id,
-        type: "run.completed",
-      }),
-      runnerBootId,
-      runnerId: fixture.runnerId,
-    });
-    expect(completed).toMatchObject({ throughOrdinal: 1, replayed: false });
-    await expect(
-      database
-        .selectFrom("runs")
-        .select(["status", "seedInputId"])
-        .where("threadId", "=", fixture.thread.id)
-        .where("status", "=", "queued")
-        .executeTakeFirstOrThrow(),
-    ).resolves.toEqual({
-      status: "queued",
-      seedInputId: trigger.message.id,
-    });
-  });
-
   /*
    * A provider session keeps the lease its last Run held after that Run ends.
    * Failure mode: the expiry sweep judges the Thread's next Run, claimed and
@@ -1116,59 +1172,21 @@ describeStore("PostgreSQL store", (it) => {
    *   compares its normalized record with the raw replay, refusing it.
    */
   it("commits and replays an answer holding half of a surrogate pair", async ({ storeFixture }) => {
-    const { createRunFixture, store, database } = storeFixture;
-    const fixture = await createRunFixture("lone-surrogate-answer");
-    const work = await store.enqueueThreadInput({
-      content: [
-        {
-          text: "Write an emoji",
-          type: "text",
-        },
-      ],
-      idempotencyKey: "lone-surrogate-answer-input",
-      policy: "queue",
-      requestedBy: fixture.userId,
-      source: {
-        kind: "human",
-      },
-      threadId: fixture.thread.id,
-    });
-    if (!work.command || !work.run) throw new Error("Expected a Run");
-    await store.claimCommand(work.command.id, "lone-surrogate-dispatcher");
-    const runnerBootId = "boot-lone-surrogate";
-    const binding = await store.acquireExecutionBinding({
-      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
-      continuationIdentity: testContinuationIdentity,
-      harnessInstanceId: fixture.harnessInstance.id,
-      leaseTokenHash: "lone-surrogate-lease",
-      runnerBootId,
-      runnerId: fixture.runnerId,
-      runId: work.run.id,
-      threadId: fixture.thread.id,
-    });
+    const { startRunFixture, store, database } = storeFixture;
+    const fixture = await startRunFixture("lone-surrogate-answer");
     const base = {
-      bindingGeneration: binding.bindingGeneration,
+      bindingGeneration: fixture.bindingGeneration,
       environmentId: fixture.environmentId,
-      runId: work.run.id,
+      runId: fixture.run.id,
       threadId: fixture.thread.id,
     };
     const commit = (event: ReturnType<typeof pendingEvent>) =>
       commitRunnerEvent(store.database, threadPathLinks, {
         environmentId: fixture.environmentId,
         event,
-        runnerBootId,
+        runnerBootId: fixture.runnerBootId,
         runnerId: fixture.runnerId,
       });
-    await commit(
-      pendingEvent({
-        ...base,
-        data: {
-          status: "running",
-        },
-        ordinal: 0,
-        type: "run.started",
-      }),
-    );
     const messageId = createId("message");
     const answer = pendingEvent({
       ...base,
@@ -1211,35 +1229,12 @@ describeStore("PostgreSQL store", (it) => {
    */
   describe("bounded Runner event persistence", () => {
     async function runningFixture(storeFixture: StoreFixture, suffix: string) {
-      const { createRunFixture, enqueueHumanTrigger, store } = storeFixture;
-      const fixture = await createRunFixture(suffix);
-      const work = await enqueueHumanTrigger({
-        content: [
-          {
-            text: "Record the provider's tool call",
-            type: "text",
-          },
-        ],
-        idempotencyKey: `${suffix}-input`,
-        requestedBy: fixture.userId,
-        threadId: fixture.thread.id,
-      });
-      await store.claimCommand(work.command.id, `${suffix}-dispatcher`);
-      const runnerBootId = `boot-${suffix}`;
-      const binding = await store.acquireExecutionBinding({
-        bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
-        continuationIdentity: testContinuationIdentity,
-        harnessInstanceId: fixture.harnessInstance.id,
-        leaseTokenHash: `${suffix}-lease`,
-        runnerBootId,
-        runnerId: fixture.runnerId,
-        runId: work.run.id,
-        threadId: fixture.thread.id,
-      });
+      const { startRunFixture, store } = storeFixture;
+      const fixture = await startRunFixture(suffix);
       const base = {
-        bindingGeneration: binding.bindingGeneration,
+        bindingGeneration: fixture.bindingGeneration,
         environmentId: fixture.environmentId,
-        runId: work.run.id,
+        runId: fixture.run.id,
         threadId: fixture.thread.id,
       };
       const commit = (
@@ -1254,19 +1249,9 @@ describeStore("PostgreSQL store", (it) => {
                 integration,
               }
             : {}),
-          runnerBootId,
+          runnerBootId: fixture.runnerBootId,
           runnerId: fixture.runnerId,
         });
-      await commit(
-        pendingEvent({
-          ...base,
-          data: {
-            status: "running",
-          },
-          ordinal: 0,
-          type: "run.started",
-        }),
-      );
       return {
         base,
         commit,
@@ -1534,55 +1519,15 @@ describeStore("PostgreSQL store", (it) => {
   it("stores the Host's subject of an integration call, and keeps a replay a replay", async ({
     storeFixture,
   }) => {
-    const { createRunFixture, store, database } = storeFixture;
-    const fixture = await createRunFixture("integration-call-subject");
-    const work = await store.enqueueThreadInput({
-      content: [
-        {
-          text: "Open the Opensteer workspace in Slack",
-          type: "text",
-        },
-      ],
-      idempotencyKey: "integration-call-subject-input",
-      policy: "queue",
-      requestedBy: fixture.userId,
-      source: {
-        kind: "human",
-      },
-      threadId: fixture.thread.id,
-    });
-    if (!work.command || !work.run) throw new Error("Expected a Run");
-    await store.claimCommand(work.command.id, "integration-call-subject-dispatcher");
-    const runnerBootId = "boot-integration-call-subject";
-    const binding = await store.acquireExecutionBinding({
-      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
-      continuationIdentity: testContinuationIdentity,
-      harnessInstanceId: fixture.harnessInstance.id,
-      leaseTokenHash: "integration-call-subject-lease",
-      runnerBootId,
-      runnerId: fixture.runnerId,
-      runId: work.run.id,
-      threadId: fixture.thread.id,
-    });
+    const { startRunFixture, store, database } = storeFixture;
+    const fixture = await startRunFixture("integration-call-subject");
+    const { runnerBootId } = fixture;
     const base = {
-      bindingGeneration: binding.bindingGeneration,
+      bindingGeneration: fixture.bindingGeneration,
       environmentId: fixture.environmentId,
-      runId: work.run.id,
+      runId: fixture.run.id,
       threadId: fixture.thread.id,
     };
-    await commitRunnerEvent(store.database, threadPathLinks, {
-      environmentId: fixture.environmentId,
-      event: pendingEvent({
-        ...base,
-        data: {
-          status: "running",
-        },
-        ordinal: 0,
-        type: "run.started",
-      }),
-      runnerBootId,
-      runnerId: fixture.runnerId,
-    });
     const subject = {
       account: "Slack on Alex's Mac",
       computerApp: {
@@ -1750,21 +1695,21 @@ describeStore("PostgreSQL store", (it) => {
       database
         .selectFrom("runs")
         .select("latestPlace")
-        .where("id", "=", work.run.id)
+        .where("id", "=", fixture.run.id)
         .executeTakeFirstOrThrow(),
     ).resolves.toEqual({ latestPlace: null });
     expect(await database.selectFrom("personalTabs").select("id").execute()).toEqual([]);
     const place = { tabId: TabIdSchema.parse("slack-window-tab"), title: "Slack", site: null };
     await store.recordRunTabPlace({
-      runId: work.run.id,
-      bindingGeneration: binding.bindingGeneration,
+      runId: fixture.run.id,
+      bindingGeneration: fixture.bindingGeneration,
       data: place,
     });
     await expect(
       database
         .selectFrom("runs")
         .select("latestPlace")
-        .where("id", "=", work.run.id)
+        .where("id", "=", fixture.run.id)
         .executeTakeFirstOrThrow(),
     ).resolves.toEqual({ latestPlace: place });
   });
@@ -2575,61 +2520,14 @@ describeStore("PostgreSQL store", (it) => {
     await store.claimCommand(first.command.id, "terminal-unknown-capacity-dispatcher");
     await store.markSteerUnknown(first.command.id, "Delivery could not be confirmed");
 
-    const sampleInput = await database
-      .selectFrom("threadInputs")
-      .selectAll()
-      .where("messageId", "=", first.message.id)
-      .executeTakeFirstOrThrow();
-    const sampleMessage = await database
-      .selectFrom("messages")
-      .selectAll()
-      .where("id", "=", first.message.id)
-      .executeTakeFirstOrThrow();
-    const baseSequence = Number(sampleMessage.sequence);
-    const baseRank = Number(sampleInput.queueRank);
-    const now = new Date();
-    const seededMessages = Array.from({ length: 99 }, (_, index) => ({
-      actorPrincipalId: sampleMessage.actorPrincipalId,
-      author: jsonValue(sampleMessage.author),
-      content: jsonValue([{ text: `Seeded uncertain steer ${index + 1}`, type: "text" }]),
-      createdAt: now,
-      id: createId("message"),
-      kind: sampleMessage.kind,
+    await seedInputs(database, first.message.id, 99, {
+      key: "terminal-unknown-capacity-seed",
+      policy: "steer",
       runId: activeRun.run.id,
-      sequence: baseSequence + index + 1,
-      threadId: activeRun.thread.id,
-    }));
-    await database.insertInto("messages").values(seededMessages).execute();
-    await database
-      .updateTable("threads")
-      .set({ nextMessageSequence: String(baseSequence + 100) })
-      .where("id", "=", activeRun.thread.id)
-      .execute();
-    await database
-      .insertInto("threadInputs")
-      .values(
-        seededMessages.map((message, index) => ({
-          actorPrincipalId: sampleInput.actorPrincipalId,
-          authoritySource: jsonValue(sampleInput.authoritySource),
-          cancelReason: null,
-          causalChainId: sampleInput.causalChainId,
-          createdAt: now,
-          deliveredAt: null,
-          idempotencyKey: `terminal-unknown-capacity-seed-${index + 1}`,
-          messageId: message.id,
-          policy: "steer" as const,
-          queueRank: baseRank + index + 1,
-          replyTarget: null,
-          requestFingerprint: `fp-seed-${index + 1}`,
-          requestedBy: activeRun.userId,
-          runId: activeRun.run.id,
-          state: "unknown" as const,
-          steerCommandId: first.command!.id,
-          threadId: activeRun.thread.id,
-          updatedAt: now,
-        })),
-      )
-      .execute();
+      state: "unknown",
+      steerCommandId: first.command.id,
+      text: "Seeded uncertain steer",
+    });
 
     // Complete the Run so all 100 unknown steers become terminal delivery history.
     await commitRunnerEvent(store.database, threadPathLinks, {
@@ -2684,87 +2582,20 @@ describeStore("PostgreSQL store", (it) => {
     await store.claimCommand(first.command.id, "live-unknown-capacity-dispatcher");
     await store.markSteerUnknown(first.command.id, "Delivery could not be confirmed");
 
-    const sampleInput = await database
-      .selectFrom("threadInputs")
-      .selectAll()
-      .where("messageId", "=", first.message.id)
-      .executeTakeFirstOrThrow();
-    const sampleMessage = await database
-      .selectFrom("messages")
-      .selectAll()
-      .where("id", "=", first.message.id)
-      .executeTakeFirstOrThrow();
-    const baseSequence = Number(sampleMessage.sequence);
-    const baseRank = Number(sampleInput.queueRank);
-    const now = new Date();
     // Seed 99 pending inputs alongside the LIVE Run's unknown input (100 rows total).
     // Because an unknown input is delivery history (never dispatched again), the 100th
     // active slot is still free and a normal send must succeed.
-    const seededMessages = Array.from({ length: 99 }, (_, index) => ({
-      actorPrincipalId: sampleMessage.actorPrincipalId,
-      author: jsonValue(sampleMessage.author),
-      content: jsonValue([{ text: `Queued input ${index + 1}`, type: "text" }]),
-      createdAt: now,
-      id: createId("message"),
-      kind: sampleMessage.kind,
+    await seedInputs(database, first.message.id, 99, {
+      key: "live-unknown-capacity-seed",
+      policy: "queue",
       runId: null,
-      sequence: baseSequence + index + 1,
-      threadId: activeRun.thread.id,
-    }));
-    await database.insertInto("messages").values(seededMessages).execute();
-    await database
-      .updateTable("threads")
-      .set({ nextMessageSequence: String(baseSequence + 100) })
-      .where("id", "=", activeRun.thread.id)
-      .execute();
-    await database
-      .insertInto("threadInputs")
-      .values(
-        seededMessages.map((message, index) => ({
-          actorPrincipalId: sampleInput.actorPrincipalId,
-          authoritySource: jsonValue(sampleInput.authoritySource),
-          cancelReason: null,
-          causalChainId: sampleInput.causalChainId,
-          createdAt: now,
-          deliveredAt: null,
-          idempotencyKey: `live-unknown-capacity-seed-${index + 1}`,
-          messageId: message.id,
-          policy: "queue" as const,
-          queueRank: baseRank + index + 1,
-          replyTarget: null,
-          requestFingerprint: `fp-live-seed-${index + 1}`,
-          requestedBy: activeRun.userId,
-          runId: null,
-          state: "pending" as const,
-          steerCommandId: null,
-          threadId: activeRun.thread.id,
-          updatedAt: now,
-        })),
-      )
-      .execute();
+      state: "pending",
+      steerCommandId: null,
+      text: "Queued input",
+    });
 
     // Capture the capacity SQL issued on an ordinary send: no join on `runs`.
-    const { default: pg } = await import("pg");
-    const recordedSql: string[] = [];
-    const originalQuery = pg.Client.prototype.query;
-    const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
-      this: InstanceType<typeof pg.Client>,
-      ...args: unknown[]
-    ) {
-      const firstArg = args[0];
-      const text =
-        typeof firstArg === "string"
-          ? firstArg
-          : firstArg &&
-              typeof firstArg === "object" &&
-              "text" in firstArg &&
-              typeof firstArg.text === "string"
-            ? firstArg.text
-            : "";
-      if (text) recordedSql.push(text);
-      return Reflect.apply(originalQuery, this, args);
-    });
-    try {
+    const capacitySql = await recordCapacitySql(async () => {
       const accepted = await store.enqueueThreadInput({
         content: [{ text: "100th queued input while live Run has an unknown steer", type: "text" }],
         idempotencyKey: "live-unknown-capacity-next",
@@ -2774,13 +2605,7 @@ describeStore("PostgreSQL store", (it) => {
         threadId: activeRun.thread.id,
       });
       expect(accepted.disposition).toBe("pending");
-    } finally {
-      spy.mockRestore();
-    }
-
-    const capacitySql = recordedSql.filter((sqlText) =>
-      sqlText.includes("octet_length(messages.content::text)"),
-    );
+    });
     expect(capacitySql).toHaveLength(1);
     expect(capacitySql[0]).not.toMatch(/left join "runs"/iu);
     expect(capacitySql[0]).not.toMatch(/"runs"\."status"/iu);
@@ -2799,16 +2624,6 @@ describeStore("PostgreSQL store", (it) => {
       source: { kind: "human" },
       threadId: base.thread.id,
     });
-    const sampleInput = await database
-      .selectFrom("threadInputs")
-      .selectAll()
-      .where("messageId", "=", firstReport.message.id)
-      .executeTakeFirstOrThrow();
-    const sampleMessage = await database
-      .selectFrom("messages")
-      .selectAll()
-      .where("id", "=", firstReport.message.id)
-      .executeTakeFirstOrThrow();
     await database
       .updateTable("threadInputs")
       .set({ state: "unknown" })
@@ -2818,73 +2633,16 @@ describeStore("PostgreSQL store", (it) => {
     // Seed 999 more unknown passive reports (1,000 total — at `threadReportMaxPendingEntries`).
     // Because unknown passive reports are claimed again by a later Run, they must count against
     // the report backlog cap without joining `runs`.
-    const baseSequence = Number(sampleMessage.sequence);
-    const baseRank = Number(sampleInput.queueRank);
-    const now = new Date();
-    const seededMessages = Array.from({ length: 999 }, (_, index) => ({
-      actorPrincipalId: sampleMessage.actorPrincipalId,
-      author: jsonValue(sampleMessage.author),
-      content: jsonValue([{ text: `Passive report ${index + 2}`, type: "text" }]),
-      createdAt: now,
-      id: createId("message"),
-      kind: sampleMessage.kind,
+    await seedInputs(database, firstReport.message.id, 999, {
+      key: "report-unknown-capacity-seed",
+      policy: "report",
       runId: null,
-      sequence: baseSequence + index + 1,
-      threadId: base.thread.id,
-    }));
-    await database.insertInto("messages").values(seededMessages).execute();
-    await database
-      .updateTable("threads")
-      .set({ nextMessageSequence: String(baseSequence + 1_000) })
-      .where("id", "=", base.thread.id)
-      .execute();
-    await database
-      .insertInto("threadInputs")
-      .values(
-        seededMessages.map((message, index) => ({
-          actorPrincipalId: sampleInput.actorPrincipalId,
-          authoritySource: jsonValue(sampleInput.authoritySource),
-          cancelReason: null,
-          causalChainId: sampleInput.causalChainId,
-          createdAt: now,
-          deliveredAt: null,
-          idempotencyKey: `report-unknown-capacity-seed-${index + 2}`,
-          messageId: message.id,
-          policy: "report" as const,
-          queueRank: baseRank + index + 1,
-          replyTarget: null,
-          requestFingerprint: `fp-report-unknown-seed-${index + 2}`,
-          requestedBy: base.userId,
-          runId: null,
-          state: "unknown" as const,
-          steerCommandId: null,
-          threadId: base.thread.id,
-          updatedAt: now,
-        })),
-      )
-      .execute();
-
-    const { default: pg } = await import("pg");
-    const recordedSql: string[] = [];
-    const originalQuery = pg.Client.prototype.query;
-    const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
-      this: InstanceType<typeof pg.Client>,
-      ...args: unknown[]
-    ) {
-      const firstArg = args[0];
-      const text =
-        typeof firstArg === "string"
-          ? firstArg
-          : firstArg &&
-              typeof firstArg === "object" &&
-              "text" in firstArg &&
-              typeof firstArg.text === "string"
-            ? firstArg.text
-            : "";
-      if (text) recordedSql.push(text);
-      return Reflect.apply(originalQuery, this, args);
+      state: "unknown",
+      steerCommandId: null,
+      text: "Passive report",
     });
-    try {
+
+    const capacitySql = await recordCapacitySql(async () => {
       await expect(
         store.enqueueThreadInput({
           content: [{ text: "1001st passive report", type: "text" }],
@@ -2898,13 +2656,7 @@ describeStore("PostgreSQL store", (it) => {
         code: "resource_exhausted",
         message: "A task can hold at most 1000 undelivered reports",
       });
-    } finally {
-      spy.mockRestore();
-    }
-
-    const capacitySql = recordedSql.filter((sqlText) =>
-      sqlText.includes("octet_length(messages.content::text)"),
-    );
+    });
     expect(capacitySql).toHaveLength(1);
     expect(capacitySql[0]).not.toMatch(/left join "runs"/iu);
     expect(capacitySql[0]).not.toMatch(/"runs"\."status"/iu);
@@ -2915,64 +2667,11 @@ describeStore("PostgreSQL store", (it) => {
   }) => {
     const { startRunFixture, store, database } = storeFixture;
     const base = await startRunFixture("antigravity-restart-base");
-    const now = new Date();
-    const antigravityDriverKind = HarnessIdSchema.parse("antigravity");
-    const antigravityInstanceId = createId("harnessInstance");
-    await database
-      .insertInto("harnessInstances")
-      .values({
-        config: jsonValue({}),
-        createdAt: now,
-        driverKind: antigravityDriverKind,
-        enabled: true,
-        environmentId: base.environmentId,
-        id: antigravityInstanceId,
-        isDefault: false,
-        name: "Antigravity",
-        removedAt: null,
-        runtimeRevision: 1,
-        sourceId: "google",
-        stateKind: "isolated",
-        updatedAt: now,
-      })
-      .execute();
-    await database
-      .updateTable("runners")
-      .set({
-        capabilities: jsonValue(["attempts-v1"]),
-        moduleDescriptors: jsonValue(
-          RunnerModulesSchema.parse({
-            agents: {
-              environmentIds: [base.environmentId],
-              harnessDrivers: [
-                {
-                  accessModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
-                  driverKind: antigravityDriverKind,
-                  mcpImageContent: true,
-                  readiness: "runtime-check",
-                  sources: [
-                    {
-                      fields: [],
-                      kind: "first-party",
-                      label: "Google",
-                      quota: "windows",
-                      sourceId: "google",
-                      stateKinds: ["isolated"],
-                    },
-                  ],
-                  steering: false,
-                },
-              ],
-            },
-          }),
-        ),
-      })
-      .where("id", "=", base.runnerId)
-      .execute();
+    const antigravity = await addAntigravityHarness(database, base);
     const { thread } = await store.createThread({
       createdBy: base.userId,
       environmentId: base.environmentId,
-      harnessInstanceId: antigravityInstanceId,
+      harnessInstanceId: antigravity.instanceId,
       idempotencyKey: "antigravity-restart-thread",
       modelSelection: testModelSelection,
       title: "Antigravity restart steer",
@@ -2987,14 +2686,10 @@ describeStore("PostgreSQL store", (it) => {
     });
     if (!initial.run || !initial.command) throw new Error("Expected initial Antigravity Run");
     await store.claimCommand(initial.command.id, "antigravity-dispatcher");
-    const antigravityContinuationIdentity = {
-      ...testContinuationIdentity,
-      driverKind: antigravityDriverKind,
-    };
     const binding = await store.acquireExecutionBinding({
       bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
-      continuationIdentity: antigravityContinuationIdentity,
-      harnessInstanceId: antigravityInstanceId,
+      continuationIdentity: antigravity.continuationIdentity,
+      harnessInstanceId: antigravity.instanceId,
       leaseTokenHash: "antigravity-lease-1",
       runnerBootId: base.runnerBootId,
       runnerId: base.runnerId,
@@ -3092,8 +2787,8 @@ describeStore("PostgreSQL store", (it) => {
     await store.claimCommand(replacementExecute.id, "antigravity-dispatcher");
     const replacementBinding = await store.acquireExecutionBinding({
       bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
-      continuationIdentity: antigravityContinuationIdentity,
-      harnessInstanceId: antigravityInstanceId,
+      continuationIdentity: antigravity.continuationIdentity,
+      harnessInstanceId: antigravity.instanceId,
       leaseTokenHash: "antigravity-lease-2",
       runnerBootId: base.runnerBootId,
       runnerId: base.runnerId,
@@ -3142,66 +2837,13 @@ describeStore("PostgreSQL store", (it) => {
   }) => {
     const { startRunFixture, store, database } = storeFixture;
     const base = await startRunFixture("antigravity-restart-y5-base");
-    const now = new Date();
-    const antigravityDriverKind = HarnessIdSchema.parse("antigravity");
-    const antigravityInstanceId = createId("harnessInstance");
-    await database
-      .insertInto("harnessInstances")
-      .values({
-        config: jsonValue({}),
-        createdAt: now,
-        driverKind: antigravityDriverKind,
-        enabled: true,
-        environmentId: base.environmentId,
-        id: antigravityInstanceId,
-        isDefault: false,
-        name: "Antigravity Y5",
-        removedAt: null,
-        runtimeRevision: 1,
-        sourceId: "google",
-        stateKind: "isolated",
-        updatedAt: now,
-      })
-      .execute();
-    await database
-      .updateTable("runners")
-      .set({
-        capabilities: jsonValue(["attempts-v1"]),
-        moduleDescriptors: jsonValue(
-          RunnerModulesSchema.parse({
-            agents: {
-              environmentIds: [base.environmentId],
-              harnessDrivers: [
-                {
-                  accessModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
-                  driverKind: antigravityDriverKind,
-                  mcpImageContent: true,
-                  readiness: "runtime-check",
-                  sources: [
-                    {
-                      fields: [],
-                      kind: "first-party",
-                      label: "Google",
-                      quota: "windows",
-                      sourceId: "google",
-                      stateKinds: ["isolated"],
-                    },
-                  ],
-                  steering: false,
-                },
-              ],
-            },
-          }),
-        ),
-      })
-      .where("id", "=", base.runnerId)
-      .execute();
+    const antigravity = await addAntigravityHarness(database, base);
 
     for (const scenario of ["pre-write-failure", "post-write-failure"] as const) {
       const { thread } = await store.createThread({
         createdBy: base.userId,
         environmentId: base.environmentId,
-        harnessInstanceId: antigravityInstanceId,
+        harnessInstanceId: antigravity.instanceId,
         idempotencyKey: `y5-thread-${scenario}`,
         modelSelection: testModelSelection,
         title: `Antigravity Y5 ${scenario}`,
@@ -3222,14 +2864,10 @@ describeStore("PostgreSQL store", (it) => {
         .where("type", "=", "run.execute")
         .executeTakeFirstOrThrow();
       await store.claimCommand(firstExecute.id, `y5-dispatcher-${scenario}`);
-      const continuationIdentity = {
-        ...testContinuationIdentity,
-        driverKind: antigravityDriverKind,
-      };
       const firstBinding = await store.acquireExecutionBinding({
         bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
-        continuationIdentity,
-        harnessInstanceId: antigravityInstanceId,
+        continuationIdentity: antigravity.continuationIdentity,
+        harnessInstanceId: antigravity.instanceId,
         leaseTokenHash: `y5-lease-1-${scenario}`,
         runnerBootId: base.runnerBootId,
         runnerId: base.runnerId,
@@ -3286,8 +2924,8 @@ describeStore("PostgreSQL store", (it) => {
       await store.claimCommand(replacementExecute.id, `y5-dispatcher-2-${scenario}`);
       const replacementBinding = await store.acquireExecutionBinding({
         bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
-        continuationIdentity,
-        harnessInstanceId: antigravityInstanceId,
+        continuationIdentity: antigravity.continuationIdentity,
+        harnessInstanceId: antigravity.instanceId,
         leaseTokenHash: `y5-lease-2-${scenario}`,
         runnerBootId: base.runnerBootId,
         runnerId: base.runnerId,

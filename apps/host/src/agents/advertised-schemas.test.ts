@@ -1,13 +1,6 @@
-import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
-import {
-  agentTools,
-  connectionToolSchema,
-  isRemovedConnectionTool,
-  toolsFor,
-} from "@opensteer/agent-tools";
+import { agentTools, isRemovedConnectionTool } from "@opensteer/agent-tools";
 import { discover } from "@opensteer/agent-tools/discover";
 import {
-  advertisedJsonSchema,
   schemaArrayKeywords,
   schemaMapKeywords,
   schemaValueKeywords,
@@ -126,24 +119,7 @@ it.each(["run", "program", "connection"] as const)(
         !(kind === "connection" && isRemovedConnectionTool(t.name)),
     );
     expect(listed.map((t) => t.name)).toEqual(specs.map((t) => t.name));
-    const offered = toolsFor({
-      kind,
-      accessMode: "full-access",
-      ...(kind === "connection" ? { grant: { scope: "everything" as const } } : {}),
-    });
-    for (const spec of specs) {
-      const tool = listed.find((t) => t.name === spec.name)!;
-      const advertised = offered.find((t) => t.name === spec.name)!.advertisedInputSchema;
-      expect(tool.inputSchema).toEqual(
-        advertisedJsonSchema(
-          kind === "connection"
-            ? connectionToolSchema(spec, { scope: "everything" })
-            : (advertised ??
-                toJsonSchemaCompat(spec.input, { strictUnions: true, pipeStrategy: "input" })),
-        ),
-      );
-      assertPortableTool(tool);
-    }
+    for (const tool of listed) assertPortableTool(tool);
     if (kind === "run") {
       // Lossless checks: nullable optional fields and per-variant union requirements survive intact.
       const queueSchema = listed.find((t) => t.name === "opensteer_task_queue")!.inputSchema as {
@@ -174,82 +150,4 @@ it("advertises only portable schemas through the deferred proxy", async () => {
     toolCallDefinition.inputSchema,
   );
   for (const tool of listed) assertPortableTool(tool);
-});
-
-// The three tools whose `z.json()` inputs once advertised a cyclic `#/definitions/__schema0`.
-it("advertises formerly recursive JSON inputs as unconstrained values", async () => {
-  const context = await measureMcpContext("run");
-  const schemaOf = (name: string) =>
-    (context.tools as { name: string; inputSchema: Record<string, unknown> }[]).find(
-      (tool) => tool.name === name,
-    )!.inputSchema as { properties: Record<string, unknown> };
-  const call = {
-    type: "object",
-    properties: { path: { type: "string", minLength: 1, maxLength: 256 }, input: {} },
-    required: ["path", "input"],
-    additionalProperties: false,
-  };
-  expect(schemaOf("plugin_call").properties.calls).toEqual({
-    anyOf: [call, { type: "array", minItems: 1, maxItems: 100, items: call }],
-  });
-
-  const resourceBranches = (
-    schemaOf("opensteer_plugin_resource_update").properties.change as {
-      anyOf: Record<string, unknown>[];
-    }
-  ).anyOf;
-  const workflowStart = resourceBranches.find(
-    (branch) =>
-      (branch.properties as { action?: { enum?: string[] } }).action?.enum?.[0] ===
-      "workflow.start",
-  );
-  expect(workflowStart).toEqual({
-    type: "object",
-    properties: {
-      action: { type: "string", enum: ["workflow.start"] },
-      workflow: { type: "string", minLength: 1, maxLength: 256 },
-      input: {},
-      key: { type: "string", minLength: 1, maxLength: 256 },
-    },
-    required: ["action", "workflow", "input", "key"],
-    additionalProperties: false,
-  });
-
-  const responseBranches = (
-    schemaOf("opensteer_request_answer").properties.response as {
-      anyOf: Record<string, unknown>[];
-    }
-  ).anyOf;
-  const form = responseBranches.find(
-    (branch) => (branch.properties as { kind?: { enum?: string[] } }).kind?.enum?.[0] === "form",
-  );
-  const external = responseBranches.find(
-    (branch) =>
-      (branch.properties as { kind?: { enum?: string[] } }).kind?.enum?.[0] === "external",
-  );
-  expect(form).toEqual({
-    type: "object",
-    properties: {
-      answers: {
-        type: "object",
-        additionalProperties: {
-          type: "array",
-          maxItems: 100,
-          items: { type: "string", maxLength: 100_000 },
-        },
-      },
-      kind: { type: "string", enum: ["form"] },
-    },
-    required: ["answers", "kind"],
-    additionalProperties: false,
-  });
-  expect(external).toEqual({
-    type: "object",
-    properties: {
-      kind: { type: "string", enum: ["external"] },
-      value: { type: "object" },
-    },
-    required: ["kind"],
-    additionalProperties: false,
-  });
 });

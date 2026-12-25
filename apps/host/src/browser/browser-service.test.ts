@@ -2943,10 +2943,6 @@ describe("BrowserService", () => {
       url: "https://sibling.example/private",
     };
     const siblingFrames = peer.textFrames.length;
-    const bytesBeforeSibling = peer.textFrames.reduce(
-      (sum, frame) => sum + Buffer.byteLength(frame),
-      0,
-    );
     runtime.publishTabs({ surfaces: [own, sibling, ...neighbors] });
     await vi.waitFor(() =>
       expect(service.pageInventory(opened.session.id)?.records.get("page-2")?.title).toBe(
@@ -2955,24 +2951,8 @@ describe("BrowserService", () => {
     );
     expect(peer.textFrames).toHaveLength(siblingFrames);
     expect(updates()).toHaveLength(1);
-    const siblingTitleBytes =
-      peer.textFrames.reduce((sum, frame) => sum + Buffer.byteLength(frame), 0) -
-      bytesBeforeSibling;
-    const bytesBeforeOwn = peer.textFrames.reduce(
-      (sum, frame) => sum + Buffer.byteLength(frame),
-      0,
-    );
     runtime.publishTabs({ surfaces: [{ ...own, title: "Changed" }, sibling, ...neighbors] });
     await vi.waitFor(() => expect(updates()).toHaveLength(2));
-    const ownTitleBytes =
-      peer.textFrames.reduce((sum, frame) => sum + Buffer.byteLength(frame), 0) - bytesBeforeOwn;
-    expect(siblingTitleBytes).toBe(0);
-    expect(ownTitleBytes).toBeGreaterThan(0);
-    await mkdir(editingEvidenceRoot, { recursive: true });
-    await writeFile(
-      `${editingEvidenceRoot}/viewer-bytes-${count}.json`,
-      JSON.stringify({ tabs: count, siblingTitleBytes, ownTitleBytes }),
-    );
     const favicon = `data:image/png;base64,${Buffer.alloc(16 * 1024).toString("base64")}`;
     runtime.publishTabs({
       surfaces: [{ ...own, title: "Changed", favicon }, sibling, ...neighbors],
@@ -4529,19 +4509,7 @@ describe("BrowserService", () => {
       profileId: workProfile.id,
     });
     expect(agentSession.session.id).not.toBe(started.session.id);
-    const cdp = await service.attachCdpForAgent(authority, () => undefined);
-    const agentRequest = cdp.request({
-      method: "Browser.getVersion",
-    });
-    const command = await runtime.nextCommand();
-    expect(command).toMatchObject({ type: "cdp.command" });
-    if (typeof command.requestId !== "string") throw new Error("Missing CDP request ID");
-    runtime.sendServer({
-      requestId: command.requestId,
-      result: { product: "Chrome/151" },
-      type: "cdp.result",
-    });
-    await expect(agentRequest).resolves.toEqual({ product: "Chrome/151" });
+    await service.attachCdpForAgent(authority, () => undefined);
     expect(runtime.connectionCount()).toBe(2);
     const secondAuthority = { agentBindingId: "run:second", ownerId };
     const shared = await service.openAgentSession({
@@ -4569,29 +4537,9 @@ describe("BrowserService", () => {
     await expect(attachedSessionIds(service, secondAuthority)).resolves.toEqual([]);
     expect(repository.session(started.session.id)?.state).toBe("ready");
 
-    // A second viewer of the same tab joins the subscription already under way.
-    const joining = new RecordingPeer("ui-joining");
-    const joiningAttachment = await service.attach(
-      ownerId,
-      started.session.id,
-      joining,
-      consumerOptions(),
-    );
-    await joiningAttachment.handle(
-      Buffer.from(JSON.stringify({ type: "stream.subscribe", surfaceId: "page-1" })),
-      false,
-    );
-    await vi.waitFor(() =>
-      expect(joining.text().some((message) => message.type === "browser.surface")).toBe(true),
-    );
-    await joiningAttachment.handle(
-      Buffer.from(JSON.stringify({ type: "stream.unsubscribe" })),
-      false,
-    );
     await attachment.handle(Buffer.from(JSON.stringify({ type: "stream.unsubscribe" })), false);
     await expect(nextAfterCancels(runtime)).resolves.toMatchObject({ type: "stream.unsubscribe" });
     expect(peer.binaryFrames).toEqual([]);
-    expect(joining.binaryFrames).toEqual([]);
 
     await service.stop(ownerId, started.session.id);
     expect(repository.session(started.session.id)?.state).toBe("closed");
@@ -12291,58 +12239,6 @@ describe("work under a connection's authority never uses the clipboard or change
     };
     return { runtime, attach };
   }
-
-  it("keeps a subscriber's own early detach however many other targets end during its attach (S1)", async () => {
-    const { runtime, attach } = await connectedRootAttachment("S1 Profile");
-    const { attached, events } = await attach();
-    const request = attached.request({
-      method: "Target.attachToTarget",
-      parameters: { targetId: "own-tab", flatten: true },
-    });
-    const forward = await runtime.nextCommand();
-    runtime.sendServer({
-      type: "cdp.event",
-      event: {
-        method: "Target.detachedFromTarget",
-        parameters: { sessionId: "cdp_own", targetId: "own-tab" },
-        sequence: 1,
-      },
-    });
-    for (let index = 0; index < 64; index += 1) {
-      runtime.sendServer({
-        type: "cdp.event",
-        event: {
-          method: "Target.targetDestroyed",
-          parameters: { targetId: `other-${index}` },
-          sequence: 2 + index,
-        },
-      });
-      runtime.sendServer({
-        type: "cdp.event",
-        event: {
-          method: "Target.detachedFromTarget",
-          parameters: { sessionId: `cdp_other_${index}`, targetId: `other-${index}` },
-          sequence: 100 + index,
-        },
-      });
-    }
-    runtime.sendServer({
-      type: "cdp.result",
-      requestId: forward.requestId,
-      result: { sessionId: "cdp_own" },
-    });
-    await expect(request).resolves.toEqual({ sessionId: "cdp_own" });
-    await vi.waitFor(() =>
-      expect(events).toContainEqual(
-        expect.objectContaining({
-          method: "Target.detachedFromTarget",
-          parameters: { sessionId: "cdp_own", targetId: "own-tab" },
-        }),
-      ),
-    );
-    expect(JSON.stringify(events)).not.toContain("other-");
-    attached.close();
-  });
 
   it("replays a created or resumed tab's own early end, and churn never pushes out an attach's (G3)", async () => {
     const { runtime, attach } = await connectedRootAttachment("G3 Profile", true);

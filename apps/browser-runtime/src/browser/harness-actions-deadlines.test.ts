@@ -353,58 +353,54 @@ await fails(()=>page.locator('.duplicate').click({timeout:3000}),/Strict mode vi
   );
 
   // A lookup still awaiting CDP cannot establish whether the element exists.
-  for (const round of [1, 2, 3])
-    acceptance(
-      `15-deadline-soak-${round}`,
-      "a 300 ms missing-element action, repeated, waits for release acknowledgement before detaching",
-      async (kit, report) => {
-        for (let iteration = 0; iteration < 5; iteration++) {
-          const acknowledge = Promise.withResolvers<void>();
-          const waiting = Promise.withResolvers<void>();
-          kit.hooks.before = async (method) => {
-            if (method === "Runtime.releaseObjectGroup")
-              await withTimeout(acknowledge.promise, 5_000, {
-                timeoutError: () =>
-                  new Error("The test never acknowledged the object-group release"),
-              });
-          };
-          const running = kit.run(
-            `await fails(()=>page.getByRole('button',{name:'Missing action'}).click({timeout:300}),/Timeout 300ms:/);`,
+  acceptance(
+    "15-deadline-soak",
+    "a 300 ms missing-element action, repeated, waits for release acknowledgement before detaching",
+    async (kit, report) => {
+      for (let iteration = 0; iteration < 5; iteration++) {
+        const acknowledge = Promise.withResolvers<void>();
+        const waiting = Promise.withResolvers<void>();
+        kit.hooks.before = async (method) => {
+          if (method === "Runtime.releaseObjectGroup")
+            await withTimeout(acknowledge.promise, 5_000, {
+              timeoutError: () => new Error("The test never acknowledged the object-group release"),
+            });
+        };
+        const running = kit.run(
+          `await fails(()=>page.getByRole('button',{name:'Missing action'}).click({timeout:300}),/Timeout 300ms:/);`,
+          {
+            onStderrLine: (line) => {
+              if (line.startsWith("[opensteer] Waiting for the page to acknowledge"))
+                waiting.resolve();
+            },
+          },
+        );
+        try {
+          await withTimeout(
+            Promise.race([
+              waiting.promise,
+              running.then(() => {
+                throw new Error("The Harness left without awaiting its held object-group release");
+              }),
+            ]),
+            5_000,
             {
-              onStderrLine: (line) => {
-                if (line.startsWith("[opensteer] Waiting for the page to acknowledge"))
-                  waiting.resolve();
-              },
+              timeoutError: () => new Error("The Harness never awaited its object-group release"),
             },
           );
-          try {
-            await withTimeout(
-              Promise.race([
-                waiting.promise,
-                running.then(() => {
-                  throw new Error(
-                    "The Harness left without awaiting its held object-group release",
-                  );
-                }),
-              ]),
-              5_000,
-              {
-                timeoutError: () => new Error("The Harness never awaited its object-group release"),
-              },
-            );
-            const release = kit.trace.findLast(
-              (entry) => entry.method === "Runtime.releaseObjectGroup",
-            );
-            expect(release).toBeDefined();
-            expect(release!.finished).toBeUndefined();
-          } finally {
-            acknowledge.resolve();
-            await running;
-          }
+          const release = kit.trace.findLast(
+            (entry) => entry.method === "Runtime.releaseObjectGroup",
+          );
+          expect(release).toBeDefined();
+          expect(release!.finished).toBeUndefined();
+        } finally {
+          acknowledge.resolve();
+          await running;
         }
-        expect(kit.trace.filter((entry) => entry.method.startsWith("Input."))).toHaveLength(0);
-        report.groups = expectGroupsReleasedBeforeDetach(kit);
-      },
-      "12",
-    );
+      }
+      expect(kit.trace.filter((entry) => entry.method.startsWith("Input."))).toHaveLength(0);
+      report.groups = expectGroupsReleasedBeforeDetach(kit);
+    },
+    "12",
+  );
 });

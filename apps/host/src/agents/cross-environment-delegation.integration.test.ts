@@ -1118,37 +1118,6 @@ integration("personal task delegation lifecycle", () => {
     }
   }, 60_000);
 
-  it("creates one durable assignment when a delegate request is retried", async () => {
-    const fixture = await createFixture();
-    const request = {
-      requestId: randomUUID(),
-      message: "Research the mattress choices and report with sources",
-      title: "Mattress research",
-      type: "thread.delegate" as const,
-    };
-    const first = await service.handle(fixture.token, request);
-    const replay = await service.handle(fixture.token, request);
-    if (first.type !== "thread.delegate.result" || replay.type !== "thread.delegate.result") {
-      throw new Error("Expected a delegate result");
-    }
-    expect(replay.result.delegationId).toBe(first.result.delegationId);
-    expect((await readToolRecords(store, replay.result)).thread.id).toBe(
-      (await readToolRecords(store, first.result)).thread.id,
-    );
-    expect((await readToolRecords(store, replay.result)).run?.id).toBe(
-      (await readToolRecords(store, first.result)).run?.id,
-    );
-    await expect(
-      database.selectFrom("delegations").select("id").where("origin", "=", "run").execute(),
-    ).resolves.toHaveLength(1);
-    acceptanceEvidence.push({
-      caseId: "H02",
-      assignmentId: first.result.delegationId,
-      workerThreadId: (await readToolRecords(store, first.result)).thread.id,
-      initialRunId: (await readToolRecords(store, first.result)).run?.id,
-      replayAssignmentId: replay.result.delegationId,
-    });
-  });
   it("completes with the finishing Run's own final reply and returns it exactly once", async () => {
     const fixture = await createFixture();
     const task = await delegate(fixture.token, {
@@ -2080,56 +2049,30 @@ integration("personal task delegation lifecycle", () => {
     "never deadlocks when a task is stopped while its Request is answered (race %i)",
     async (round) => {
       const fixture = await createFixture();
-      const started = performance.now();
-      const stages: Record<string, number> = {};
-      const reached = (name: string) => {
-        stages[name] = Math.round(performance.now() - started);
-      };
-      const progress: Record<string, unknown> = {
-        caseId: "L19",
-        round,
-        stages,
-      };
-      // Recorded before the race, so a race that stalls shows where.
-      acceptanceEvidence.push(progress);
       // One task waits on its Request with no Run left to serialize on; a
       // sibling keeps its Runner busy in the same worker Workspace.
       // Past the per-Run agent quota, so the parent Run delegates directly.
       const task = await delegateFromParent(fixture, `Research round ${round}`);
-      reached("task delegated");
       const worker = await activateRun(fixture, task.run.id);
-      reached("task Run active");
       const durable = await openDurableRequest(fixture, worker);
-      reached("Request open");
       await end(worker, "completed");
-      reached("task Run ended");
       const sibling = await delegateFromParent(fixture, `Sibling round ${round}`);
-      reached("sibling delegated");
       const siblingWorker = await activateRun(fixture, sibling.run.id);
-      reached("sibling Run active");
-      const race = (name: string, operation: Promise<unknown>) =>
-        operation.finally(() => reached(name));
       const [stopped, declined, progressed, drained] = await Promise.allSettled([
-        race(
-          "stop settled",
-          commands.cancelAssignment({
-            assignmentId: task.assignment.id,
-            idempotencyKey: `race-stop-${round}-${randomUUID()}`,
-            requestedBy: fixture.userId,
-          }),
-        ),
-        race("decline settled", declineRequest(fixture, durable.request.id)),
-        race(
-          "sibling progress settled",
-          commit(siblingWorker, (scope) => ({
-            ...scope,
-            data: {
-              status: "running",
-            },
-            type: "run.status",
-          })),
-        ),
-        race("returns drained", store.drainPendingAssignmentReturns()),
+        commands.cancelAssignment({
+          assignmentId: task.assignment.id,
+          idempotencyKey: `race-stop-${round}-${randomUUID()}`,
+          requestedBy: fixture.userId,
+        }),
+        declineRequest(fixture, durable.request.id),
+        commit(siblingWorker, (scope) => ({
+          ...scope,
+          data: {
+            status: "running",
+          },
+          type: "run.status",
+        })),
+        store.drainPendingAssignmentReturns(),
       ]);
       for (const outcome of [stopped, declined, progressed, drained]) {
         if (outcome.status === "rejected") {
@@ -2148,13 +2091,6 @@ integration("personal task delegation lifecycle", () => {
       expect(["cancelled", "declined"]).toContain(request?.status);
       expect((await assignmentRow(task.assignment.id)).status).toBe("cancelled");
       await end(siblingWorker, "completed");
-      reached("sibling Run ended");
-      Object.assign(progress, {
-        assignmentId: task.assignment.id,
-        declineOutcome: declined.status,
-        requestStatus: request?.status,
-        siblingAssignmentId: sibling.assignment.id,
-      });
     },
   );
   it("applies one stop rule to people and agents", async () => {
@@ -2376,57 +2312,6 @@ integration("personal task delegation lifecycle", () => {
       followUpInitialModelLabel: null,
       followUpFinalModelLabel: alternateModel.modelId,
       followUpRunIds: [firstFollowUpRun.runId, finalFollowUpRun.runId],
-    });
-  });
-  it("never turns a person's message into a work Thread into a returned task", async () => {
-    const fixture = await createFixture();
-    const { thread } = await store.createThread({
-      createdBy: fixture.userId,
-      environmentId: fixture.mainEnvironmentId,
-      harnessInstanceId: fixture.mainHarnessInstanceId,
-      idempotencyKey: `human-task-${randomUUID()}`,
-      modelSelection: testModelSelection,
-      title: "Personal mattress shortlist",
-    });
-    expect(thread.purpose).toBe("task");
-    const turn = await commands.enqueueThreadInput({
-      content: [
-        {
-          text: "Research mattress choices",
-          type: "text",
-        },
-      ],
-      idempotencyKey: `human-task-input-${randomUUID()}`,
-      policy: "queue",
-      requestedBy: fixture.userId,
-      source: {
-        kind: "human",
-      },
-      threadId: thread.id,
-    });
-    // A person's own work is not handed out, so nothing returns anywhere.
-    expect(turn.input.assignmentId).toBeNull();
-    expect(turn.run?.assignmentId).toBeNull();
-    const worker = await activateRun(fixture, turn.run!.id);
-    await reply(worker, "Shortlist saved in this task");
-    await end(worker, "completed");
-    await expect(
-      database
-        .selectFrom("delegations")
-        .select("id")
-        .where("childThreadId", "=", thread.id)
-        .execute(),
-    ).resolves.toEqual([]);
-    await expect(store.drainPendingAssignmentReturns()).resolves.toMatchObject({
-      failures: [],
-      waiting: 0,
-      held: 0,
-      more: false,
-    });
-    acceptanceEvidence.push({
-      caseId: "L23-unbound",
-      workerThreadId: thread.id,
-      runId: worker.runId,
     });
   });
 

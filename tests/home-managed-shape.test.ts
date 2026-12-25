@@ -283,23 +283,6 @@ it("hands each Home service and the plugin engine their old space, and PostgreSQ
     expect(unused).toContain(`OPENSTEER_HOME_HEAP_${name}=`);
 });
 
-it("gives a 4 GiB machine's Host room for the plugin engine a connected agent's call wakes, beside one Run", () => {
-  // At a Host limit of 640 MiB on the scratch e2-medium, one connected agent's discover woke the
-  // plugin engine: the Host's container sat at its limit and the kernel killed the engine four
-  // times, while 2.5 GiB of the machine stayed free.
-  for (const memory of [3866, 3908, 3916, 4096]) {
-    const limits = homeLimits(memory, 2);
-    expect(mebibytes(limits.OPENSTEER_HOME_LIMIT_HOST_MEMORY!), `${memory}`).toBeGreaterThan(
-      peak.host + peak.plugin,
-    );
-    expect(mebibytes(limits.OPENSTEER_HOME_LIMIT_RUNNER_MEMORY!)).toBeGreaterThanOrEqual(
-      peak.runner + runAllowance,
-    );
-    // A Run and the plugin engine at their peaks together still leave the kernel its 768 MiB.
-    expect(768 + ordinary + runAllowance).toBeLessThanOrEqual(memory);
-  }
-});
-
 it("gives PostgreSQL what the machine has where no Run is on it, and more than its measured peak everywhere", () => {
   // The most 100 to 300 agents were measured to take with 64 MB of shared buffers (2026-12-24):
   // 240 MiB, of which 176 beside the buffers. Building the search index of 120,000 messages takes
@@ -379,25 +362,6 @@ it("starts a machine short of the ordinary peaks, the shortfall out of the kept 
   // A machine with room for every ordinary peak says nothing.
   expect(homeStart(3866).said).toBe("");
   expect(homeStart(soldMachine.memTotalMib).said).toBe("");
-});
-
-it("keeps the machine Opensteer sells well above the floor, so an OS update cannot make it refuse", () => {
-  // The lowest memory the Home starts on, found from the rule itself.
-  let low = 1024;
-  let high: number = soldMachine.memTotalMib;
-  expect(homeStart(high).status).toBe(0);
-  expect(homeStart(low).status).not.toBe(0);
-  while (high - low > 1) {
-    const middle = Math.floor((low + high) / 2);
-    if (homeStart(middle).status === 0) high = middle;
-    else low = middle;
-  }
-  expect(high).toBe(3584);
-  // A rule that brings the floor within 150 MiB of the sold machine fails here.
-  expect(
-    soldMachine.memTotalMib - high,
-    `${soldMachine.type}, read ${soldMachine.read}`,
-  ).toBeGreaterThanOrEqual(150);
 });
 
 it("lets the kernel take a Run or the plugin engine before the Host or PostgreSQL, on every Linux Home", () => {

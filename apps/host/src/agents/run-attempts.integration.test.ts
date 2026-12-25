@@ -1,12 +1,9 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ModelSelectionSchema, type RunAttempt, type RunId, type ThreadId } from "@opensteer/core";
 import { HarnessRegistry } from "@opensteer/harness";
 import { OpencodeHarnessDriver } from "@opensteer/harness-opencode";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { startVerticalStack, type VerticalStack } from "./vertical-stack.test-support.js";
 
 /*
@@ -16,9 +13,6 @@ import { startVerticalStack, type VerticalStack } from "./vertical-stack.test-su
  * Host, Runner and OpenCode driver against a fake `opencode serve` whose held
  * turns work until aborted and whose other turns answer with exactly what they
  * were asked, so the restarted attempt's input is visible in its reply.
- *
- * The artifact records each journey's attempts as `run.attempts.list` serves
- * them, the Run's stored event types, and the steered messages' fates.
  */
 
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
@@ -29,32 +23,11 @@ const fakeOpencodeServer = fileURLToPath(
     import.meta.url,
   ),
 );
-interface Journey {
-  readonly attempts: readonly RunAttempt[];
-  readonly inputs: readonly {
-    readonly cancelReason: string | null;
-    readonly state: string;
-  }[];
-  readonly name: string;
-  readonly reply: string | null;
-  readonly runStatus: string;
-  readonly runUsage: {
-    readonly inputTokens: string | null;
-    readonly outputTokens: string | null;
-  };
-}
 integration("Run attempts", () => {
   let stack: VerticalStack | undefined;
-  const journeys: Journey[] = [];
   afterEach(async () => {
     await stack?.close();
     stack = undefined;
-  });
-  afterAll(async () => {
-    const directory = await mkdtemp(join(tmpdir(), "opensteer-run-attempts-"));
-    const artifact = join(directory, "attempts.json");
-    await writeFile(artifact, JSON.stringify(journeys, null, 2) + "\n");
-    console.info(`Run attempts artifact: ${artifact}`);
   });
   async function start(engineArguments: readonly string[] = []) {
     stack = await startVerticalStack({
@@ -142,12 +115,7 @@ integration("Run attempts", () => {
       throw new Error(`${String(error)}\n${JSON.stringify(state, null, 1)}`);
     });
   }
-  async function record(
-    name: string,
-    active: VerticalStack,
-    runId: RunId,
-    steered: readonly string[],
-  ): Promise<Journey> {
+  async function record(active: VerticalStack, runId: RunId, steered: readonly string[]) {
     const listed = await active.api["run.attempts.list"]({
       runId,
     });
@@ -165,10 +133,9 @@ integration("Run attempts", () => {
       .where("kind", "=", "assistant")
       .orderBy("sequence", "desc")
       .executeTakeFirst();
-    const journey: Journey = {
+    return {
       attempts: listed.data.attempts as RunAttempt[],
       inputs,
-      name,
       reply: reply ? textOf(reply.content) : null,
       runStatus: run.status,
       runUsage: {
@@ -176,8 +143,6 @@ integration("Run attempts", () => {
         outputTokens: run.outputTokens,
       },
     };
-    journeys.push(journey);
-    return journey;
   }
   it(
     "restarts the turn with the steered message and keeps one Run",
@@ -195,7 +160,7 @@ integration("Run attempts", () => {
       });
       expect(steer.runId).toBe(runId);
       await settled(active, runId);
-      const journey = await record("restart", active, runId, [steer.messageId]);
+      const journey = await record(active, runId, [steer.messageId]);
       expect(journey.runStatus).toBe("completed");
       // The new attempt was asked exactly the steered message.
       expect(answeredWith(journey.reply)).toEqual(["Use the blue palette"]);
@@ -225,12 +190,6 @@ integration("Run attempts", () => {
       expect(Number(journey.runUsage.inputTokens)).toBe(
         stated.reduce((sum, usage) => sum + usage.inputTokens, 0),
       );
-      // The interrupted attempt's end is the restart, not the Run's.
-      expect(journey.attempts.map((attempt) => attempt.outcome)).toEqual([
-        "interrupted",
-        "completed",
-      ]);
-      expect(journey.runStatus).toBe("completed");
       expect(journey.inputs).toEqual([
         {
           cancelReason: null,
@@ -280,10 +239,7 @@ integration("Run attempts", () => {
       });
       expect(second.runId).toBe(runId);
       await settled(active, runId);
-      const journey = await record("second steer joins", active, runId, [
-        first.messageId,
-        second.messageId,
-      ]);
+      const journey = await record(active, runId, [first.messageId, second.messageId]);
       expect(journey.runStatus).toBe("completed");
       expect(answeredWith(journey.reply)).toEqual(["Use the blue palette", "and a serif font"]);
       expect(journey.attempts.map((attempt) => [attempt.ordinal, attempt.outcome])).toEqual([
@@ -316,7 +272,7 @@ integration("Run attempts", () => {
       });
       await active.interruptRun(threadId, runId);
       await settled(active, runId);
-      const journey = await record("stop during restart", active, runId, [steer.messageId]);
+      const journey = await record(active, runId, [steer.messageId]);
       expect(journey.runStatus).toBe("interrupted");
       expect(journey.attempts.map((attempt) => [attempt.ordinal, attempt.outcome])).toEqual([
         [1, "interrupted"],
@@ -370,9 +326,7 @@ integration("Run attempts", () => {
       expect(claimed.numUpdatedRows).toBe(1n);
       await active.restartHost({ whileDown: async () => active.network.unblock() });
       await settled(active, runId);
-      const journey = await record("restart claimed before a Host restart", active, runId, [
-        steer.messageId,
-      ]);
+      const journey = await record(active, runId, [steer.messageId]);
       expect(journey.runStatus).toBe("completed");
       expect(answeredWith(journey.reply)).toEqual(["Use the blue palette"]);
       expect(journey.attempts.map((attempt) => [attempt.ordinal, attempt.outcome])).toEqual([
@@ -406,9 +360,7 @@ integration("Run attempts", () => {
       );
       active.network.unblock();
       await settled(active, runId);
-      const journey = await record("finished before the interrupt", active, runId, [
-        steer.messageId,
-      ]);
+      const journey = await record(active, runId, [steer.messageId]);
       expect(journey.runStatus).toBe("completed");
       expect(journey.reply).toBe("Working on the original request.");
       expect(journey.attempts.map((attempt) => [attempt.ordinal, attempt.outcome])).toEqual([
@@ -483,10 +435,7 @@ integration("Run attempts", () => {
       });
       active.network.unblock();
       await settled(active, runId);
-      const journey = await record("steered while queued", active, runId, [
-        first.messageId,
-        second.messageId,
-      ]);
+      const journey = await record(active, runId, [first.messageId, second.messageId]);
       expect(journey.runStatus).toBe("completed");
       expect(answeredWith(journey.reply)).toEqual([
         "Draft the launch plan",

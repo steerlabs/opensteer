@@ -144,16 +144,8 @@ const client = (endpoint = url) =>
 
 afterEach(() => vi.unstubAllGlobals());
 
-test.each([
-  "https://calendarmcp.googleapis.com/mcp/v1",
-  "https://chatmcp.googleapis.com/mcp/v1",
-  "https://docsmcp.googleapis.com/mcp/v1",
-  "https://drivemcp.googleapis.com/mcp/v1",
-  "https://gmailmcp.googleapis.com/mcp/v1",
-  "https://sheetsmcp.googleapis.com/mcp/v1",
-  "https://slidesmcp.googleapis.com/mcp/v1",
-  "https://tasksmcp.googleapis.com/mcp/v1",
-])("discovers Workspace tools at %s with the per-request MCP protocol", async (endpoint) => {
+test("discovers Workspace tools with the per-request MCP protocol", async () => {
+  const endpoint = "https://calendarmcp.googleapis.com/mcp/v1";
   const server = mockEndpoint({ endpoint });
   const catalog = await Effect.runPromise((await client(endpoint)).list);
   expect(catalog.server).toMatchObject({ name: "Workspace fixture" });

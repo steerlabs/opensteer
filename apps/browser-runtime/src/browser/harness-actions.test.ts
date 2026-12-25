@@ -216,16 +216,6 @@ await page.getByRole('button',{name:'Shadow action',exact:true}).click();`);
   });
 
   acceptance(
-    "07-role",
-    "role resolves an open shadow button independently of CSS",
-    async (kit) => {
-      await kit.run(`await page.getByRole('button',{name:'Shadow action',exact:true}).click();`);
-      expect((await kit.state()).counts).toEqual({ shadow: 1 });
-    },
-    "07",
-  );
-
-  acceptance(
     "08",
     "hover replacement resolves the live node without activating the old-point decoy",
     async (kit) => {

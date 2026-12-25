@@ -194,7 +194,7 @@ integration("Host vertical slice", () => {
   it("runs in Agent home and carries a Runner turn through durable projection", async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-host-integration-"));
     const hostPort = await freePort();
-    const config = testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9"));
+    const config = testHostConfig(hostPort, dataDirectory);
     runtime = await createHostRuntime(config, {});
     await runtime.listen();
     const origin = config.canonicalOrigin.origin;
@@ -231,8 +231,6 @@ integration("Host vertical slice", () => {
         runnerId,
         runnerKind: "main",
         runtimeVersion: "integration",
-        workspaceBackings: ["local-directory"],
-        localStorage: null,
       }),
       runnerToken,
       runnerConnection.challenge,
@@ -256,7 +254,7 @@ integration("Host vertical slice", () => {
       "personal.shell.get",
       {},
       {
-        headers: authorization(accessToken),
+        headers: authorization(),
       },
     );
     expect(bootstrap.session.user.displayName).toBe("You");
@@ -264,7 +262,7 @@ integration("Host vertical slice", () => {
     // reports none and the web UI renders no way "up" out of a self-hosted
     // Deployment.
     const identity = await testResourceData(origin, "identity", {
-      headers: authorization(accessToken),
+      headers: authorization(),
     });
     expect(identity.identity).toMatchObject({
       deployment: { kind: "personal", name: null },
@@ -305,13 +303,13 @@ integration("Host vertical slice", () => {
         threadId,
         type: "thread.access.update",
       },
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     if (accessModeUpdate.type !== "thread.access.update")
       throw new Error("Access command mismatch.");
     expect(accessModeUpdate.thread.accessMode).toBe("auto");
 
-    realtimeSocket = await openWebSocket(`ws://127.0.0.1:${hostPort}/v1/realtime`, accessToken);
+    realtimeSocket = await openWebSocket(`ws://127.0.0.1:${hostPort}/v1/realtime`);
     await attachThreadSocket(realtimeSocket, threadId);
     const terminal = waitForRunItem(realtimeSocket, "completed");
     void terminal.catch(() => undefined);
@@ -393,7 +391,7 @@ integration("Host vertical slice", () => {
         threadId,
         type: "thread.sendMessage",
       },
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     if (turn.type !== "thread.sendMessage" || !turn.run)
       throw new Error("Message command mismatch.");
@@ -415,7 +413,7 @@ integration("Host vertical slice", () => {
       origin,
       "thread.messages.list",
       { threadId },
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     expect(history.messages.at(-1)?.content).toEqual([
       { text: "Finished through the Runner.", type: "text" },
@@ -438,12 +436,7 @@ integration("Host vertical slice", () => {
         .where("id", "=", turn.run.id)
         .executeTakeFirstOrThrow(),
     ).toEqual({ nextRunnerOrdinal: 3 });
-    const inventory = await testRpcData(
-      origin,
-      "machines.list",
-      {},
-      { headers: authorization(accessToken) },
-    );
+    const inventory = await testRpcData(origin, "machines.list", {}, { headers: authorization() });
     expect(inventory.machines).toContainEqual(
       expect.objectContaining({
         // A Machine is the Runner: no prefix, no kind, and its modules carry
@@ -459,7 +452,7 @@ integration("Host vertical slice", () => {
       origin,
       "commands.dispatch",
       { idempotencyKey: "revoke-hosting-runner", machineId: runnerId, type: "machine.revoke" },
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     expect(revoked.status).toBe(403);
     expect(runnerConnection.socket.readyState).toBe(WebSocket.OPEN);
@@ -477,7 +470,7 @@ integration("Host vertical slice", () => {
     const hostPort = await freePort();
 
     runtime = await createHostRuntime({
-      ...testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
+      ...testHostConfig(hostPort, dataDirectory),
     });
     await runtime.listen();
     await initializeOwnerSession(`http://127.0.0.1:${hostPort}`);
@@ -487,10 +480,10 @@ integration("Host vertical slice", () => {
       "personal.shell.get",
       {},
       {
-        headers: authorization(accessToken),
+        headers: authorization(),
       },
     );
-    const noHome = { headers: authorization(accessToken) };
+    const noHome = { headers: authorization() };
     const origin = `http://127.0.0.1:${hostPort}`;
     const { tabs } = await testResourceData(origin, "tab", noHome);
     expect(tabs).toEqual({ tabs: [], layout: { revision: 0, items: [] }, complete: true });
@@ -502,7 +495,7 @@ integration("Host vertical slice", () => {
 
   it("starts before Personal setup and sweeps expired Workspace Requests after setup", async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-retention-bootstrap-"));
-    const config = testHostConfig(await freePort(), dataDirectory, new URL("http://127.0.0.1:9"));
+    const config = testHostConfig(await freePort(), dataDirectory);
     const intervals = vi.spyOn(globalThis, "setInterval");
     const hourlyTicks = await createHostRuntime(config)
       .then((host) => {
@@ -575,7 +568,7 @@ integration("Host vertical slice", () => {
   it("settles already-revoked Run and retired Trigger attempts with contact loss on a different Runner boot", async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-disconnect-boot-"));
     const port = await freePort();
-    const config = testHostConfig(port, dataDirectory, new URL("http://127.0.0.1:9"));
+    const config = testHostConfig(port, dataDirectory);
     runtime = await createHostRuntime(config);
     await runtime.listen();
     const origin = config.canonicalOrigin.origin;
@@ -731,7 +724,7 @@ integration("Host vertical slice", () => {
         connectionId: witness.connectionId,
         idempotencyKey: "resume-disconnect-boot",
       },
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     expect(receipt).toMatchObject({ type: "connection.revoke" });
     const liveDatabase = runtime.store.database;
@@ -782,9 +775,7 @@ integration("Host vertical slice", () => {
     });
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-runner-token-removal-"));
     const firstPort = await freePort();
-    runtime = await createHostRuntime(
-      testHostConfig(firstPort, dataDirectory, new URL("http://127.0.0.1:9")),
-    );
+    runtime = await createHostRuntime(testHostConfig(firstPort, dataDirectory));
     await runtime.listen();
     await initializeOwnerSession(`http://127.0.0.1:${firstPort}`);
     const runnerId = createId("runner");
@@ -807,9 +798,6 @@ integration("Host vertical slice", () => {
       runnerId,
       runnerKind: "main",
       runtimeVersion: "integration",
-
-      workspaceBackings: ["local-directory"],
-      localStorage: null,
     });
     const runnerKeys = await enrollRunnerSocket(
       connection.socket,
@@ -826,7 +814,7 @@ integration("Host vertical slice", () => {
 
     const secondPort = firstPort;
     runtime = await createHostRuntime(
-      withoutInitialOwner(testHostConfig(secondPort, dataDirectory, new URL("http://127.0.0.1:9"))),
+      withoutInitialOwner(testHostConfig(secondPort, dataDirectory)),
     );
     await runtime.listen();
     await expect(runtime.store.runnerForAuthentication(runnerId)).resolves.toMatchObject({
@@ -866,9 +854,7 @@ integration("Host vertical slice", () => {
   it("lets the task that woke a computer start before it asks every engine again, but not a person who opens the models", async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-slept-in-memory-"));
     const hostPort = await freePort();
-    runtime = await createHostRuntime(
-      testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
-    );
+    runtime = await createHostRuntime(testHostConfig(hostPort, dataDirectory));
     await runtime.listen();
     await initializeOwnerSession(`http://127.0.0.1:${hostPort}`);
     const environmentId = hostingEnvironmentId;
@@ -889,8 +875,6 @@ integration("Host vertical slice", () => {
       runnerId: createId("runner"),
       runnerKind: "main",
       runtimeVersion: "integration",
-      workspaceBackings: ["local-directory"],
-      localStorage: null,
     });
     descriptor.modules.agents!.reconcileHarnessInspection = 1;
     /** What the Home asked an engine itself, not only which engines it wants. */
@@ -976,7 +960,7 @@ integration("Host vertical slice", () => {
       `http://127.0.0.1:${hostPort}`,
       "harness.catalog.refresh",
       { environmentId },
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     expect(asked).not.toHaveLength(0);
     // Another process knows nothing of what this one had confirmed.
@@ -988,9 +972,7 @@ integration("Host vertical slice", () => {
   it("refreshes a catalog after Runner invalidation's first recapture fails", async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-invalidation-recovery-"));
     const hostPort = await freePort();
-    runtime = await createHostRuntime(
-      testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
-    );
+    runtime = await createHostRuntime(testHostConfig(hostPort, dataDirectory));
     await runtime.listen();
     await initializeOwnerSession(`http://127.0.0.1:${hostPort}`);
     const environmentId = hostingEnvironmentId;
@@ -1047,8 +1029,6 @@ integration("Host vertical slice", () => {
         runnerId: createId("runner"),
         runnerKind: "main",
         runtimeVersion: "integration",
-        workspaceBackings: ["local-directory"],
-        localStorage: null,
       }),
       runnerToken,
       connection.challenge,
@@ -1095,7 +1075,7 @@ integration("Host vertical slice", () => {
         `http://127.0.0.1:${hostPort}`,
         "harness.catalog.refresh",
         { environmentId, harnessInstanceId: stored.harnessInstanceId },
-        { headers: authorization(accessToken) },
+        { headers: authorization() },
       );
       expect((await catalogs())[0]?.catalog.status).toBe("ready");
     } finally {
@@ -1122,9 +1102,7 @@ integration("Host vertical slice", () => {
   it("returns a structured authentication rejection before closing a Runner socket", async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-runner-auth-rejection-"));
     const hostPort = await freePort();
-    runtime = await createHostRuntime(
-      testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
-    );
+    runtime = await createHostRuntime(testHostConfig(hostPort, dataDirectory));
     await runtime.listen();
 
     const connection = await openRunnerSocket(`ws://127.0.0.1:${hostPort}/internal/v1/runners`);
@@ -1146,9 +1124,6 @@ integration("Host vertical slice", () => {
       runnerId: createId("runner"),
       runnerKind: "main",
       runtimeVersion: "integration",
-
-      workspaceBackings: ["local-directory"],
-      localStorage: null,
     });
     const pair = generateKeyPairSync("ed25519");
     const rejected = waitForMessage(connection.socket, (message) => message.type === "host.error");
@@ -1178,9 +1153,7 @@ integration("Host vertical slice", () => {
   it("advertises AI-engine readiness and admits only compatible new Thread placements", async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-placement-integration-"));
     const hostPort = await freePort();
-    runtime = await createHostRuntime(
-      testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
-    );
+    runtime = await createHostRuntime(testHostConfig(hostPort, dataDirectory));
     await runtime.listen();
     const origin = `http://127.0.0.1:${hostPort}`;
     await initializeOwnerSession(origin);
@@ -1249,9 +1222,6 @@ integration("Host vertical slice", () => {
         runnerId,
         runnerKind: "main",
         runtimeVersion: "integration",
-
-        workspaceBackings: ["local-directory"],
-        localStorage: null,
       }),
       runnerToken,
       runnerConnection.challenge,
@@ -1289,7 +1259,7 @@ integration("Host vertical slice", () => {
         stateKind: "ambient",
         type: "harness.create",
       },
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     expect(refused.status).toBe(409);
     const codexHarness = await runtime.store.createHarnessInstance({
@@ -1303,7 +1273,7 @@ integration("Host vertical slice", () => {
 
     await waitForCondition(async () => {
       const candidate = await testResourceData(origin, "harness-catalog", {
-        headers: authorization(accessToken),
+        headers: authorization(),
       });
       // The Codex account may have one too: the Host asks for it as well when it lists the
       // accounts of a Runner that just connected only after this one was added.
@@ -1316,7 +1286,7 @@ integration("Host vertical slice", () => {
       );
     });
     const bootstrap = await testResourceData(origin, "harness-catalog", {
-      headers: authorization(accessToken),
+      headers: authorization(),
     });
     expect(bootstrap.environments).toEqual(
       expect.arrayContaining([
@@ -1351,7 +1321,7 @@ integration("Host vertical slice", () => {
         methodId: "codex-subscription",
         type: "harness.authentication.begin",
       },
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     expect(selfHostedAuthentication.status).toBe(409);
 
@@ -1366,7 +1336,7 @@ integration("Host vertical slice", () => {
         content: [{ type: "text" as const, text: "Start task" }],
         execution: { harnessInstanceId: codexHarness.id, modelSelection: testModelSelection },
       },
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     expect(unavailableResponse.status).toBe(409);
     await expect(unavailableResponse.json()).resolves.toMatchObject({
@@ -1412,7 +1382,7 @@ integration("Host vertical slice", () => {
       origin,
       "commands.dispatch",
       startCommand(hiddenBrowserId),
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     expect(hiddenPage.status).toBe(403);
     await expect(hiddenPage.json()).resolves.toMatchObject({
@@ -1423,7 +1393,7 @@ integration("Host vertical slice", () => {
       origin,
       "commands.dispatch",
       startCommand(selectedBrowserId),
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     if (created.type !== "thread.start") throw new Error("Thread command mismatch.");
     expect(created).toMatchObject({
@@ -1438,7 +1408,7 @@ integration("Host vertical slice", () => {
         threadId: created.thread.id,
         runIds: [],
       },
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     // The first message credits the new conversation with that exact page and
     // what it showed, keeping only the page's site.
@@ -1459,7 +1429,7 @@ integration("Host vertical slice", () => {
       }),
     ]);
 
-    realtimeSocket = await openWebSocket(`ws://127.0.0.1:${hostPort}/v1/realtime`, accessToken);
+    realtimeSocket = await openWebSocket(`ws://127.0.0.1:${hostPort}/v1/realtime`);
     const { connected, disconnected } = observeRunnerDisconnect(
       realtimeSocket,
       environmentId,
@@ -1472,7 +1442,7 @@ integration("Host vertical slice", () => {
       origin,
       "commands.dispatch",
       startCommand(selectedBrowserId),
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     expect(exactRetry.status).toBe(200);
     await expect(exactRetry.json()).resolves.toMatchObject({
@@ -1506,9 +1476,7 @@ integration("Host vertical slice", () => {
   it("keeps a removed existing-CLI profile removed across the next Runner connect", async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-ambient-removal-integration-"));
     const hostPort = await freePort();
-    runtime = await createHostRuntime(
-      testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
-    );
+    runtime = await createHostRuntime(testHostConfig(hostPort, dataDirectory));
     await runtime.listen();
     const origin = `http://127.0.0.1:${hostPort}`;
     await initializeOwnerSession(origin);
@@ -1538,8 +1506,6 @@ integration("Host vertical slice", () => {
         runnerId: createId("runner"),
         runnerKind: "main",
         runtimeVersion: "integration",
-        workspaceBackings: ["local-directory"],
-        localStorage: null,
       }),
       runnerToken,
       runnerConnection.challenge,
@@ -1565,7 +1531,7 @@ integration("Host vertical slice", () => {
         idempotencyKey: "ambient-removal",
         type: "harness.delete",
       },
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     expect(removed.status).toBe(200);
     expect(await runtime.store.listHarnessInstances({ environmentIds: [environmentId] })).toEqual(
@@ -1596,22 +1562,19 @@ integration("Host vertical slice", () => {
     const bootId = `rbt_${randomUUID()}`;
     const committed = new EventEmitter();
     let snapshot: RunnerReadinessSnapshot | undefined;
-    runtime = await createHostRuntime(
-      testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
-      {
-        onRunnerCatalogsCommitted: (identity, environmentId, catalogs) => {
-          snapshot = {
-            bootId: identity.bootId,
-            connectionId: identity.connectionId,
-            currentConnectionId: identity.connectionId,
-            environmentId,
-            connected: true,
-            catalogs,
-          };
-          committed.emit("update");
-        },
+    runtime = await createHostRuntime(testHostConfig(hostPort, dataDirectory), {
+      onRunnerCatalogsCommitted: (identity, environmentId, catalogs) => {
+        snapshot = {
+          bootId: identity.bootId,
+          connectionId: identity.connectionId,
+          currentConnectionId: identity.connectionId,
+          environmentId,
+          connected: true,
+          catalogs,
+        };
+        committed.emit("update");
       },
-    );
+    });
     await runtime.listen();
     await initializeOwnerSession(`http://127.0.0.1:${hostPort}`);
 
@@ -1639,9 +1602,6 @@ integration("Host vertical slice", () => {
         runnerId,
         runnerKind: "main",
         runtimeVersion: "integration",
-
-        workspaceBackings: ["local-directory"],
-        localStorage: null,
       }),
       runnerToken,
       runnerConnection.challenge,
@@ -1712,7 +1672,7 @@ integration("Host vertical slice", () => {
         title: "Reject this dispatch",
       });
 
-      realtimeSocket = await openWebSocket(`ws://127.0.0.1:${hostPort}/v1/realtime`, accessToken);
+      realtimeSocket = await openWebSocket(`ws://127.0.0.1:${hostPort}/v1/realtime`);
       await attachThreadSocket(realtimeSocket, thread.id);
       const terminalItem = waitForRunItem(realtimeSocket, "failed");
       const commandPromise = waitForRunnerExecution(runnerSocket);
@@ -1830,7 +1790,7 @@ integration("Host vertical slice", () => {
     const hostPort = await freePort();
     runtime = await createHostRuntime(
       {
-        ...testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
+        ...testHostConfig(hostPort, dataDirectory),
         executionLeaseMs: 10_000,
       },
       { executionClock: clock },
@@ -1863,9 +1823,6 @@ integration("Host vertical slice", () => {
         runnerId,
         runnerKind: "main",
         runtimeVersion: "integration",
-
-        workspaceBackings: ["local-directory"],
-        localStorage: null,
       }),
       runnerToken,
       runnerConnection.challenge,
@@ -1936,7 +1893,7 @@ integration("Host vertical slice", () => {
 
     const disconnectRecovery = vi.spyOn(runtime.store, "failActiveRunsForRunnerDisconnect");
     stopCatalogResponder();
-    realtimeSocket = await openWebSocket(`ws://127.0.0.1:${hostPort}/v1/realtime`, accessToken);
+    realtimeSocket = await openWebSocket(`ws://127.0.0.1:${hostPort}/v1/realtime`);
     const { connected, disconnected } = observeRunnerDisconnect(
       realtimeSocket,
       environmentId,
@@ -2080,9 +2037,6 @@ integration("Host vertical slice", () => {
         runnerId,
         runnerKind: "main",
         runtimeVersion: "integration",
-
-        workspaceBackings: ["local-directory"],
-        localStorage: null,
       }),
       enrollmentTokenHash: seedEnrollmentTokenHash,
       publicKeyFingerprint: runnerPublicKeyFingerprint(seedKeys.publicKey),
@@ -2165,9 +2119,7 @@ integration("Host vertical slice", () => {
     });
     await seedDatabase.destroy();
 
-    runtime = await createHostRuntime(
-      testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
-    );
+    runtime = await createHostRuntime(testHostConfig(hostPort, dataDirectory));
     await expect(runtime.store.getThreadForOwner(idleThread.id, ownerId)).resolves.toMatchObject({
       pendingRequests: 0,
     });
@@ -2202,7 +2154,7 @@ integration("Host vertical slice", () => {
   it("opens a browser module stream beside the primary connection, once per ticket", async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-runner-browser-module-"));
     const hostPort = await freePort();
-    const config = testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9"));
+    const config = testHostConfig(hostPort, dataDirectory);
     runtime = await createHostRuntime(config);
     await runtime.listen();
     const origin = config.canonicalOrigin.origin;
@@ -2218,7 +2170,7 @@ integration("Host vertical slice", () => {
         name: "Browser computer",
         type: "runner.enrollment.createLocal",
       },
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     if (enrollment.type !== "runner.enrollment.createLocal") {
       throw new Error("Runner enrollment command mismatch.");
@@ -2327,12 +2279,7 @@ integration("Host vertical slice", () => {
     });
     await waitForClose(replay.socket);
 
-    const inventory = await testRpcData(
-      origin,
-      "machines.list",
-      {},
-      { headers: authorization(accessToken) },
-    );
+    const inventory = await testRpcData(origin, "machines.list", {}, { headers: authorization() });
     expect(inventory.machines).toContainEqual(
       expect.objectContaining({ id: runnerId, modules: { browser: expect.any(Object) } }),
     );
@@ -2349,7 +2296,7 @@ integration("Host vertical slice", () => {
         machineId: runnerId,
         type: "machine.revoke",
       },
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     expect(await primaryClosed).toMatchObject({ code: 4010 });
     await auxiliaryClosed;
@@ -2441,7 +2388,7 @@ integration("Host vertical slice", () => {
       }
       throw new Error(`Unexpected Personal Account request: ${url.href}`);
     });
-    const baseConfig = testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9"));
+    const baseConfig = testHostConfig(hostPort, dataDirectory);
     const config: HostConfig = {
       ...baseConfig,
       // A Personal Deployment is single-user and loopback-only: nobody lends it
@@ -3522,7 +3469,7 @@ integration("Host vertical slice", () => {
       }
       throw new Error(`Unexpected Personal Account request: ${url.href}`);
     });
-    const baseConfig = testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9"));
+    const baseConfig = testHostConfig(hostPort, dataDirectory);
     const config: HostConfig = {
       ...baseConfig,
       // A Personal Deployment is single-user and loopback-only: nobody lends it
@@ -3797,17 +3744,6 @@ integration("Host vertical slice", () => {
     ).toMatchObject({ accountLink: null });
     expect(accountCalls).toContain("/v1/host/personal-account-link");
   });
-
-  it("does not expose the local bootstrap route on a reachable Host", async () => {
-    dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-hosted-bootstrap-"));
-    const hostPort = await freePort();
-    const config = testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9"));
-    runtime = await createHostRuntime(config);
-    await runtime.listen();
-
-    const response = await fetch(`${config.canonicalOrigin.origin}/v1/local-bootstrap`);
-    expect(response.status).toBe(404);
-  });
 });
 
 async function seedExistingPrivateSession(
@@ -3855,7 +3791,7 @@ async function seedExistingPrivateSession(
   return `${token}.${createHmac("sha256", input.authSecret).update(token).digest("base64")}`;
 }
 
-function testHostConfig(hostPort: number, hostDataDirectory: string, _storageUrl: URL): HostConfig {
+function testHostConfig(hostPort: number, hostDataDirectory: string): HostConfig {
   return parseHostConfig({
     OPENSTEER_MODE: "development",
     OPENSTEER_DEPLOYMENT_KIND: "personal",
@@ -4071,7 +4007,7 @@ function observeRunnerDisconnect(socket: WebSocket, environmentId: EnvironmentId
       origin,
       "resources.detail.get",
       { kind: "environment" },
-      { headers: authorization(accessToken) },
+      { headers: authorization() },
     );
     const status =
       data.kind === "environment"
@@ -4172,12 +4108,9 @@ async function seededHarness(store: PersonalHostRuntime["store"], environmentId:
   return harness;
 }
 
-function authorization(token: string): Record<string, string> {
-  if (token === accessToken) {
-    if (!ownerSessionHeaders) throw new Error("Test owner session has not been initialized");
-    return ownerSessionHeaders;
-  }
-  return { authorization: `Bearer ${token}` };
+function authorization(): Record<string, string> {
+  if (!ownerSessionHeaders) throw new Error("Test owner session has not been initialized");
+  return ownerSessionHeaders;
 }
 
 function httpsIngress(origin: string) {
@@ -4198,11 +4131,11 @@ async function jsonFetch(url: string, init?: RequestInit): Promise<any> {
   return body;
 }
 
-function openWebSocket(url: string, token?: string): Promise<WebSocket> {
+function openWebSocket(url: string): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(
       url + (url.includes("?") ? "&" : "?") + "opensteer_api_version=" + hostApiVersion,
-      token ? { headers: authorization(token) } : undefined,
+      { headers: authorization() },
     );
     socket.once("open", () => resolve(socket));
     socket.once("error", reject);
@@ -4220,13 +4153,10 @@ function agentsRunnerDescriptor(input: {
   readonly device?: unknown;
   readonly environmentIds: readonly string[];
   readonly harnessDrivers: readonly unknown[];
-  readonly localStorage?: unknown;
   readonly name: string;
   readonly runnerId: string;
   readonly runnerKind: string;
   readonly runtimeVersion: string;
-  readonly workspaceBackings?: readonly string[];
-  readonly workspaceMounts?: readonly unknown[];
 }): RunnerDescriptor {
   const descriptor = RunnerDescriptorSchema.parse({
     bootId: input.bootId,
@@ -4243,8 +4173,6 @@ function agentsRunnerDescriptor(input: {
       agents: {
         environmentIds: input.environmentIds,
         harnessDrivers: input.harnessDrivers,
-        workspaceBackings: input.workspaceBackings ?? ["local-directory"],
-        workspaceMounts: input.workspaceMounts ?? [],
       },
     },
     name: input.name,

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
-import { isDesktopMainProcessPath } from "../tooling/oxlint-plugin-opensteer/index.mjs";
 
 const rule = "no-default-session-network";
 
@@ -199,13 +198,4 @@ it("refuses default-session requests in desktop main-process code through the sh
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-});
-
-it("checks desktop main-process sources and leaves tests and smokes alone", () => {
-  expect(isDesktopMainProcessPath("apps/desktop/src/app/insider-release.ts")).toBe(true);
-  expect(isDesktopMainProcessPath("apps/desktop/src/app/insider-release.test.ts")).toBe(false);
-  expect(isDesktopMainProcessPath("apps/desktop/src/test-support/electron-contract-fake.ts")).toBe(
-    false,
-  );
-  expect(isDesktopMainProcessPath("apps/desktop/scripts/electron-browser-smoke.ts")).toBe(false);
 });

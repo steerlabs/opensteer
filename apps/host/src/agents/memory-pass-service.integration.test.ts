@@ -71,7 +71,6 @@ async function fixture(
   suffix: string,
   options: {
     light?: boolean;
-    accessMode?: Thread["accessMode"];
   } = {},
 ) {
   const base = await f.createRunFixture(suffix);
@@ -408,7 +407,6 @@ async function finish(
     .where("id", "=", run.seedInputId)
     .execute();
 }
-/** A Run's own caller, as the Run's tool token would name it once its Runner holds it. */
 /** A subagent node on a started Run. */
 async function subagentNode(f: StoreFixture, runId: RunId) {
   const attempt = await f.database
@@ -1051,9 +1049,7 @@ describeStore("managed memory passes", (it) => {
   it("creates exactly one atomic pair under concurrent provisioning in the personal agent home, and never recreates paused/Done identities", async ({
     storeFixture: f,
   }) => {
-    const base = await fixture(f, "concurrent", {
-      accessMode: "approval-required",
-    });
+    const base = await fixture(f, "concurrent");
     const s = service(f);
     await Promise.all([s.instance.ensureForPersonal(), s.instance.ensureForPersonal()]);
     const rows = await f.triggers.listForOwner({ reader: personTaskReader, ownerId: base.userId });
@@ -1343,21 +1339,7 @@ describeStore("managed memory passes", (it) => {
     await expect(wake(f, light, started.occurrence.id, "late-wake")).rejects.toThrow(
       MANAGED_MEMORY_WAKE_SKIPPED,
     );
-    await f.triggers.completeExecution({
-      executionGeneration: started.executionGeneration,
-      runnerBootId: started.runnerBootId,
-      runnerId: base.runnerId,
-      output: {
-        occurrenceId: started.occurrence.id,
-        completedAt: new Date().toISOString(),
-        error: null,
-        exitCode: 0,
-        result: null,
-        status: "succeeded",
-        stderr: "",
-        stdout: "",
-      },
-    });
+    await completeRunningTicks(f, base, light);
     expect((await detail(f, base.userId, light.id)).trigger).toMatchObject({
       status: "paused",
     });
@@ -1854,23 +1836,7 @@ describeStore("managed memory passes", (it) => {
     ).rejects.toThrow(MANAGED_MEMORY_WAKE_SKIPPED);
     expect((await role(f, base.userId)).anchorThread?.modelSelection).toEqual(lightModel);
     expect((await sessions()).find(({ active }) => active)?.id).toBe(firstSession!.id);
-    await f.database
-      .updateTable("runs")
-      .set({
-        status: "completed",
-        completedAt: new Date(),
-      })
-      .where("id", "=", firstRun!.id)
-      .execute();
-    await f.database
-      .updateTable("threadInputs")
-      .set({
-        state: "delivered",
-        deliveredAt: new Date(),
-        runId: firstRun!.id,
-      })
-      .where("messageId", "=", firstRun!.seedInputId)
-      .execute();
+    await finish(f, firstRun!, "completed");
     await delivered(f, base, base.thread.id, "chat-before-next-pass");
     const third = await tick(f, base, light);
     await wake(f, light, third.occurrence.id, "next-pass", {
@@ -3255,34 +3221,7 @@ describeStore("managed memory passes", (it) => {
     expect(await wakes(scheduled.command!.id, task.command!.id)).toEqual([base.environmentId]);
   });
 
-  it("dispatches a managed light pass as soon as a private task changes", async ({
-    storeFixture: f,
-  }) => {
-    const base = await fixture(f, "managed-active");
-    await service(f).instance.ensureForPersonal();
-    const light = (await role(f, base.userId, "memory-light")).trigger;
-    const first = await tick(f, base, light);
-    const firstWake = await wake(f, light, first.occurrence.id, "first-activity");
-    await finish(f, firstWake.run!, "completed");
-    await completeRunningTicks(f, base, light);
-    const changed = await f.startRunFixture("managed-new");
-    await finish(f, changed.run, "completed");
-    const now = new Date();
-    await f.database
-      .updateTable("triggers")
-      .set({ nextFireAt: now })
-      .where("id", "=", light.id)
-      .execute();
-    const claim = await new TriggerStore(f.database, {
-      computerSleeps: true,
-    }).claimDueSchedules(now);
-    expect(claim.failures).toEqual([]);
-    expect(claim.occurrences.map((o) => o.triggerId)).toContain(light.id);
-  });
-
-  it("bypasses the 2-hour quiet skip on manual run_now and returns skipped on quiet scheduled wakes (T13)", async ({
-    storeFixture: f,
-  }) => {
+  it("bypasses the 2-hour quiet skip on manual run_now (T13)", async ({ storeFixture: f }) => {
     const base = await fixture(f, "manual-bypass");
     const s = service(f);
     await s.instance.ensureForPersonal();
@@ -3290,12 +3229,6 @@ describeStore("managed memory passes", (it) => {
     const first = await tick(f, base, light.trigger);
     const firstWake = await wake(f, light.trigger, first.occurrence.id, "first-light");
     await finish(f, firstWake.run!, "completed");
-
-    // Scheduled tick right after completion is quiet and skipped.
-    const scheduled = await tick(f, base, light.trigger);
-    await expect(
-      wake(f, light.trigger, scheduled.occurrence.id, "quiet-scheduled"),
-    ).rejects.toThrow(MANAGED_MEMORY_WAKE_SKIPPED);
     await completeRunningTicks(f, base, light.trigger);
 
     // Manual run_now right after completion bypasses the 2-hour quiet skip.

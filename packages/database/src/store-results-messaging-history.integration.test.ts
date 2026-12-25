@@ -1088,19 +1088,13 @@ describeStore("PostgreSQL store", (it) => {
     });
     expect(oldest?.messages.map(({ id }) => id)).toEqual([first.message.id]);
     expect(oldest?.window.hasMore).toBe(false);
-    const largestMessagePage = await store.threadMessagePageForOwner({
-      maxItems: 1,
-      ownerId: userId,
-      threadId: thread.id,
-    });
-    expect(largestMessagePage?.messages[0]?.content).toEqual([
+    expect(newestHistory?.messages[0]?.content).toEqual([
       {
         text: largestPageMessage,
         type: "text",
       },
     ]);
-    expect(largestMessagePage?.window.itemCount).toBe(1);
-    expect(largestMessagePage?.window.nextBefore).not.toBeNull();
+    expect(newestHistory?.window.itemCount).toBe(1);
   });
   it("pages durable Thread event history without delta events", async ({ storeFixture }) => {
     const { createRunFixture, enqueueHumanTrigger, store } = storeFixture;

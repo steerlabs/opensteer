@@ -2369,20 +2369,14 @@ describe("durable harness catalogs", () => {
     readonly accessModes?: readonly ThreadAccessMode[];
     readonly catalog?: HarnessInstanceCatalog;
     readonly connected: boolean;
-    readonly environmentKind: "main" | "local" | "managed";
     readonly inspectHarnesses?: () => Promise<readonly unknown[]>;
     readonly reconcileHarnesses?: () => Promise<readonly HarnessInstanceCatalog[]>;
     readonly harnessDrivers?: readonly TestRunnerHarnessDriver[];
     /** What the Runner advertises; defaults to a current Runner. */
     readonly runnerCapabilities?: readonly string[];
     readonly resourcePlace?: typeof hostingPlace;
-    /** Defaults to the Deployment administrator the older cases assume. */
-    readonly instanceRole?: "administrator" | "user";
     /** A managed Runner outside this person's listing is not disclosed. */
     readonly visibleToUser?: boolean;
-    /** Who the work location's Runner is bound to. Absent is an unbound managed
-     * Runner — what a self-hosted Deployment's administrator enrolls. */
-    readonly runnerOwner?: UserId;
     /** An existing-CLI profile belongs to the machine; a private one does not. */
     readonly stateKind?: "ambient" | "isolated";
   }) {
@@ -2390,7 +2384,7 @@ describe("durable harness catalogs", () => {
     const environment = {
       capabilities: [],
       id: environmentId,
-      kind: options.environmentKind,
+      kind: "main",
       name: "Work location",
       runnerId,
     };
@@ -2586,7 +2580,7 @@ describe("durable harness catalogs", () => {
       discardHarnessCatalog,
       // The enrollment creator is the person a user-owned Runner belongs to;
       // a Deployment-owned Runner names nobody.
-      environmentRunnerOwner: async () => options.runnerOwner ?? null,
+      environmentRunnerOwner: async () => ownerId,
       listEnvironments: async () => [environment],
       getEnvironment: async () => environment,
       getExecutionPreferences: async () => executionPreferences,
@@ -2627,7 +2621,7 @@ describe("durable harness catalogs", () => {
             environmentIds: [environmentId],
             id: runnerId,
             moduleDescriptors: {},
-            ownerUserId: options.runnerOwner ?? null,
+            ownerUserId: ownerId,
           },
         ],
       }),
@@ -2773,7 +2767,6 @@ describe("durable harness catalogs", () => {
     const fixture = harnessCatalogServer({
       catalog: readyCatalog,
       connected: true,
-      environmentKind: "main",
       inspectHarnesses: async () => [gatewayCatalog],
     });
     const app = await fixture.server;
@@ -2819,7 +2812,6 @@ describe("durable harness catalogs", () => {
     const fixture = harnessCatalogServer({
       ...scenario,
       catalog: readyCatalog,
-      environmentKind: "main",
     });
     const app = await fixture.server;
     try {
@@ -2839,7 +2831,6 @@ describe("durable harness catalogs", () => {
     const fixture = harnessCatalogServer({
       catalog: readyCatalog,
       connected: true,
-      environmentKind: "main",
       inspectHarnesses: async () => {
         throw new Error("Runner stopped");
       },
@@ -2862,7 +2853,6 @@ describe("durable harness catalogs", () => {
       accessModes: ["approval-required", "full-access"],
       catalog: readyCatalog,
       connected: true,
-      environmentKind: "main",
     });
     const app = await server;
     try {
@@ -2893,7 +2883,6 @@ describe("durable harness catalogs", () => {
       accessModes: ["approval-required", "full-access"],
       catalog: readyCatalog,
       connected: true,
-      environmentKind: "main",
     });
     const app = await server;
     try {
@@ -2922,7 +2911,6 @@ describe("durable harness catalogs", () => {
       accessModes: ["approval-required", "full-access"],
       catalog: readyCatalog,
       connected: true,
-      environmentKind: "main",
     });
     const app = await server;
     try {
@@ -2953,7 +2941,6 @@ describe("durable harness catalogs", () => {
       accessModes: ["approval-required"],
       catalog: readyCatalog,
       connected: true,
-      environmentKind: "main",
     });
     const app = await server;
     try {
@@ -2984,7 +2971,6 @@ describe("durable harness catalogs", () => {
     const { server, updateThreadAccessMode, lowerStandardCdpTaskMode } = harnessCatalogServer({
       catalog: readyCatalog,
       connected: false,
-      environmentKind: "main",
     });
     const app = await server;
     try {
@@ -3009,7 +2995,6 @@ describe("durable harness catalogs", () => {
     const { startThread, server } = harnessCatalogServer({
       catalog: readyCatalog,
       connected: false,
-      environmentKind: "main",
     });
     const app = await server;
     try {
@@ -3031,7 +3016,6 @@ describe("durable harness catalogs", () => {
   it("refuses a hosting computer that has never reported a catalog", async () => {
     const { startThread, server } = harnessCatalogServer({
       connected: false,
-      environmentKind: "main",
     });
     const app = await server;
     try {
@@ -3054,7 +3038,6 @@ describe("durable harness catalogs", () => {
     const { startThread, server } = harnessCatalogServer({
       catalog: readyCatalog,
       connected: false,
-      environmentKind: "main",
     });
     const app = await server;
     try {
@@ -3078,7 +3061,6 @@ describe("durable harness catalogs", () => {
     const harness = await createCatalogResourceHarness("Committed catalog");
     const { inspectHarnesses, reconcileHarnesses, server } = harnessCatalogServer({
       connected: false,
-      environmentKind: "main",
     });
     const app = await server;
     const settings = personalFixture.store.notificationState;
@@ -3110,7 +3092,6 @@ describe("durable harness catalogs", () => {
     const harness = await createCatalogResourceHarness("Unavailable engine");
     const fixture = harnessCatalogServer({
       connected: true,
-      environmentKind: "main",
       resourcePlace: hostingPlace,
       harnessDrivers: [
         {
@@ -3130,7 +3111,6 @@ describe("durable harness catalogs", () => {
         },
       ],
       runnerCapabilities: [],
-      runnerOwner: ownerId,
     });
     const app = await fixture.server;
     try {
@@ -3178,9 +3158,7 @@ describe("durable harness catalogs", () => {
       const textOnly = { ...legacyCodex, driverKind: "claude" };
       const app = await harnessCatalogServer({
         connected: true,
-        environmentKind: "main",
         resourcePlace: hostingPlace,
-        runnerOwner: ownerId,
         runnerCapabilities: ["agent-tools-plan-v1", ...(canRelay ? ["voice-run-v1"] : [])],
         harnessDrivers: [legacyCodex, realtime, textOnly],
       }).server;
@@ -3235,7 +3213,6 @@ describe("durable harness catalogs", () => {
     const away = await harnessCatalogServer({
       catalog: readyCatalog,
       connected: false,
-      environmentKind: "main",
     }).server;
     try {
       expect(await injectTestResource(away, "environment")).toMatchObject({
@@ -3244,27 +3221,12 @@ describe("durable harness catalogs", () => {
     } finally {
       await away.close();
     }
-
-    // A managed work location on a self-hosted Deployment is read the same way.
-    const unmanaged = await harnessCatalogServer({
-      catalog: readyCatalog,
-      connected: false,
-      environmentKind: "main",
-    }).server;
-    try {
-      expect(await injectTestResource(unmanaged, "environment")).toMatchObject({
-        environments: [{ connected: false, status: "disconnected" }],
-      });
-    } finally {
-      await unmanaged.close();
-    }
   });
 
   it("keeps all auth routes safe on a Host with a lifecycle-less managed work location", async () => {
     const fixture = harnessCatalogServer({
       catalog: authenticationRequiredCatalog,
       connected: false,
-      environmentKind: "main",
     });
     const app = await fixture.server;
     try {
@@ -3321,8 +3283,6 @@ describe("durable harness catalogs", () => {
       activeRun: true,
       catalog: readyCatalog,
       connected: true,
-      environmentKind: "main",
-      runnerOwner: ownerId,
     });
     const app = await fixture.server;
     try {
@@ -3349,8 +3309,6 @@ describe("durable harness catalogs", () => {
     const fixture = harnessCatalogServer({
       catalog: readyCatalog,
       connected: true,
-      environmentKind: "main",
-      runnerOwner: ownerId,
     });
     const app = await fixture.server;
     try {
@@ -3372,7 +3330,6 @@ describe("durable harness catalogs", () => {
   it("admits an account only against the source its engine declared", async () => {
     const fixture = harnessCatalogServer({
       connected: true,
-      environmentKind: "main",
       harnessDrivers: [
         {
           accessModes: [...ThreadAccessModeSchema.options],
@@ -3398,7 +3355,6 @@ describe("durable harness catalogs", () => {
           ],
         },
       ],
-      runnerOwner: ownerId,
     });
     const app = await fixture.server;
     const create = (
@@ -3528,9 +3484,7 @@ describe("durable harness catalogs", () => {
     };
     const idle = harnessCatalogServer({
       connected: true,
-      environmentKind: "main",
       harnessDrivers: [driver],
-      runnerOwner: ownerId,
     });
     const idleApp = await idle.server;
     try {
@@ -3571,11 +3525,9 @@ describe("durable harness catalogs", () => {
     const busy = harnessCatalogServer({
       activeRun: true,
       connected: true,
-      environmentKind: "main",
       harnessDrivers: [
         { ...driver, installation: { ...driver.installation!, automaticUpdates: false } },
       ],
-      runnerOwner: ownerId,
     });
     const busyApp = await busy.server;
     try {
@@ -3637,9 +3589,7 @@ describe("durable harness catalogs", () => {
     // An older Runner's strict commands would refuse this one, so it never reaches it.
     const older = harnessCatalogServer({
       connected: true,
-      environmentKind: "main",
       harnessDrivers: [driver],
-      runnerOwner: ownerId,
     });
     const olderApp = await older.server;
     try {
@@ -3656,10 +3606,8 @@ describe("durable harness catalogs", () => {
     const current = harnessCatalogServer({
       activeRun: true,
       connected: true,
-      environmentKind: "main",
       harnessDrivers: [driver],
       runnerCapabilities: ["agent-tools-plan-v1", "automatic-engine-updates-v1"],
-      runnerOwner: ownerId,
     });
     const currentApp = await current.server;
     try {
@@ -3693,7 +3641,6 @@ describe("durable harness catalogs", () => {
     const coldCatalog = Promise.withResolvers<readonly HarnessInstanceCatalog[]>();
     const fixture = harnessCatalogServer({
       connected: true,
-      environmentKind: "main",
       harnessDrivers: [
         {
           accessModes: [...ThreadAccessModeSchema.options],
@@ -3712,7 +3659,6 @@ describe("durable harness catalogs", () => {
         },
       ],
       reconcileHarnesses: async () => await coldCatalog.promise,
-      runnerOwner: ownerId,
     });
     const app = await fixture.server;
     try {
@@ -3743,8 +3689,6 @@ describe("durable harness catalogs", () => {
     const fixture = harnessCatalogServer({
       catalog: readyCatalog,
       connected: true,
-      environmentKind: "main",
-      runnerOwner: ownerId,
     });
     const app = await fixture.server;
     try {
@@ -3771,8 +3715,6 @@ describe("durable harness catalogs", () => {
       activeRun: true,
       catalog: signedInCatalog,
       connected: true,
-      environmentKind: "main",
-      runnerOwner: ownerId,
     });
     const app = await fixture.server;
     try {
@@ -3794,11 +3736,9 @@ describe("durable harness catalogs", () => {
     const fixture = harnessCatalogServer({
       catalog: signedInCatalog,
       connected: true,
-      environmentKind: "main",
       reconcileHarnesses: async () => {
         throw new Error("Runner went away");
       },
-      runnerOwner: ownerId,
     });
     const app = await fixture.server;
     try {
@@ -3821,8 +3761,6 @@ describe("durable harness catalogs", () => {
     const fixture = harnessCatalogServer({
       catalog: readyCatalog,
       connected: true,
-      environmentKind: "main",
-      runnerOwner: ownerId,
       stateKind: "ambient",
     });
     const app = await fixture.server;
@@ -3849,7 +3787,6 @@ describe("durable harness catalogs", () => {
       const fixture = harnessCatalogServer({
         catalog,
         connected: true,
-        environmentKind: "main",
       });
       const app = await fixture.server;
       try {
@@ -3885,7 +3822,6 @@ describe("durable harness catalogs", () => {
             : { status: "not-started" },
       catalog: authenticationRequiredCatalog,
       connected: true,
-      environmentKind: "main",
       reconcileHarnesses: async () => [readyCatalog],
     });
     const app = await fixture.server;
@@ -3960,7 +3896,6 @@ describe("durable harness catalogs", () => {
       // An account whose own sign-in needs nothing, and offers no way to do it here.
       catalog: { ...readyCatalog, setupMethods: [] },
       connected: true,
-      environmentKind: "main",
     });
     const app = await fixture.server;
     const account = { environmentId, harnessInstanceId };
@@ -4019,7 +3954,6 @@ describe("durable harness catalogs", () => {
     const app = await harnessCatalogServer({
       catalog: readyCatalog,
       connected: false,
-      environmentKind: "main",
     }).server;
     try {
       expect(await injectTestResource(app, "environment")).toMatchObject({
@@ -4036,7 +3970,6 @@ describe("durable harness catalogs", () => {
     const fixture = harnessCatalogServer({
       catalog: readyCatalog,
       connected: true,
-      environmentKind: "main",
     });
     const app = await fixture.server;
     try {
@@ -4062,14 +3995,11 @@ describe("durable harness catalogs", () => {
 });
 
 async function requestRouteServer(options: {
-  readonly browser?: object;
-  readonly continuations?: object;
   readonly ownerId: UserId;
   readonly request: OpensteerRequest;
   readonly requestResponseVault?: NonNullable<HostServerTestOverrides["requestResponseVault"]>;
   readonly sendControl?: (...args: never[]) => Promise<unknown>;
   readonly store?: {
-    readonly getThreadForOwner?: (...args: never[]) => Promise<unknown>;
     readonly requests?: Record<string, unknown>;
   };
 }) {
@@ -4094,12 +4024,9 @@ async function requestRouteServer(options: {
 
     agentTools: {} as never,
     authenticator: { authenticateUser: async () => options.ownerId } as never,
-    browser: { ...options.browser } as never,
+    browser: {} as never,
     commands: { sendControl: options.sendControl ?? vi.fn() } as never,
-    integrations: {
-      ...hostServerTestDependencies().integrations,
-      ...(options.continuations ? { continuations: options.continuations as never } : {}),
-    },
+    integrations: hostServerTestDependencies().integrations,
     credentials: {} as never,
     discovery: testDiscovery,
     realtime: testRealtime(),

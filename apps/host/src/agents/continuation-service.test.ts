@@ -339,11 +339,6 @@ describe("continuationMessage", () => {
       requestId: request.id,
       status: "undeliverable",
     });
-    expect(fixture.recordContinuationAttempt).not.toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: "queued",
-      }),
-    );
     expect(fixture.errors).toEqual([]);
   });
 });

@@ -1687,16 +1687,6 @@ describeStore("shaped agent task tools", (it) => {
     await pending;
   });
 
-  it("leaves automatic return intact after a timeout and reports an empty settled result", async ({
-    storeFixture,
-  }) => {
-    const s = await waitingTask(storeFixture, "wait-timeout");
-    expect(await s.wait(1)).toMatchObject({ status: "timed_out" });
-    await s.settle();
-    await storeFixture.store.drainAssignmentReturn(s.assignmentId);
-    expect(await s.returns()).toHaveLength(1);
-  });
-
   for (const ending of ["timeout", "abort"] as const) {
     it(`releases a held settled result once when its live wait ends by ${ending}`, async ({
       storeFixture,

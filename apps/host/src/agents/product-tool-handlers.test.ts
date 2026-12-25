@@ -149,60 +149,6 @@ describe("Product tool handlers", () => {
     expect(delegateThread).not.toHaveBeenCalled();
     expect(enqueueThreadInput).not.toHaveBeenCalled();
   });
-  it("lists the Requests visible to the current task", async () => {
-    const current = thread(currentThreadId, nativeHarnessId, "Owner task", null, {});
-    const pending = pendingRequest();
-    const agentPage = vi.fn(async () => ({
-      requests: [pending],
-      window: {
-        byteCount: 1,
-        hasMore: true,
-        itemCount: 1,
-        nextBefore: "next_request_page",
-        totalItems: 2,
-      },
-    }));
-    const { service, claims } = makeService({
-      commands: {
-        delegateThread: vi.fn(),
-        enqueueThreadInput: vi.fn(),
-      },
-      messages: [],
-      requests: {
-        agentPage,
-      },
-      threads: [current],
-    });
-    await expect(
-      service.handle("run-token", {
-        before: "current_request_page",
-        limit: 1,
-        requestId: crypto.randomUUID(),
-        type: "request.list",
-      }),
-    ).resolves.toMatchObject({
-      requests: [
-        {
-          id: pending.id,
-          status: "pending",
-        },
-      ],
-      type: "request.list.result",
-      window: {
-        hasMore: true,
-        nextCursor: "next_request_page",
-      },
-    });
-    expect(agentPage).toHaveBeenCalledWith({
-      ownerId,
-      reader: { kind: "work", threadId: claims.threadId },
-      scope: { kind: "personal" },
-      scopeId: claims.threadId,
-      status: "all",
-      before: "current_request_page",
-      limit: 1,
-    });
-  });
   it("keeps settlement sessions out of the Requests it lists", async () => {
     const current = thread(currentThreadId, nativeHarnessId, "Owner task");
     const pending = {

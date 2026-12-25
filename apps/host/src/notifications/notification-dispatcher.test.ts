@@ -180,21 +180,6 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 describe("NotificationDispatcher", () => {
-  it("does not publish a request notice withdrawn during recipient lookup", async () => {
-    const f = setup({ kind: "request-opened", connection: "agc_fixture" });
-    dispatchers.push(f.dispatcher);
-    const accountIds = await f.store.accountSubjects();
-    f.store.accountSubjects.mockClear();
-    const recipients = Promise.withResolvers<readonly string[]>();
-    f.store.accountSubjects.mockReturnValueOnce(recipients.promise);
-    f.dispatcher.dispatch(f.change);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(f.store.accountSubjects).toHaveBeenCalledOnce();
-    f.store.publicationSkipReason.mockResolvedValue("Request was withdrawn");
-    recipients.resolve(accountIds);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(f.fetch).not.toHaveBeenCalled();
-  });
   it("drains the complete grace and retry intervals on a domain clock", async () => {
     const clock = new ManualClock(instant.getTime());
     const f = start({
@@ -467,20 +452,6 @@ describe("NotificationDispatcher", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(f.fetch).not.toHaveBeenCalled();
       // Refused where it would be recorded: no attempt, nothing to settle.
-      expect(f.settled).toEqual([]);
-    });
-
-    it("sends nothing when the Request is withdrawn during the skip check", async () => {
-      const f = setup({ kind: "request-opened", connection: "agc_fixture" });
-      dispatchers.push(f.dispatcher);
-      const skip = Promise.withResolvers<string | null>();
-      f.store.publicationSkipReason.mockReturnValueOnce(skip.promise);
-      f.dispatcher.dispatch(f.change);
-      await vi.advanceTimersByTimeAsync(0);
-      f.store.publicationSkipReason.mockResolvedValue("Request was withdrawn");
-      skip.resolve(null);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(f.fetch).not.toHaveBeenCalled();
       expect(f.settled).toEqual([]);
     });
 

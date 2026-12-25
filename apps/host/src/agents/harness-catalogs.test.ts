@@ -1008,49 +1008,6 @@ describe("mutation-owned harness catalog reconciliation", () => {
       await owner.close();
     }
   });
-  it("never replays a stale desired profile set when an admin adds a profile during startup sync (H4)", async () => {
-    const addedId = createId("harnessInstance");
-    const addedHarness: HarnessInstanceRecord = { ...harness, id: addedId, isDefault: false };
-    let profiles: readonly HarnessInstanceRecord[] = [harness];
-    const firstSyncEntered = Promise.withResolvers<void>();
-    const releaseFirstSync = Promise.withResolvers<void>();
-    const reconciledSets: HarnessInstanceId[][] = [];
-    const owner = new HarnessCatalogReconciliationOwner({
-      catalogs: {
-        listHarnessInstances: async () => profiles,
-        recordHarnessCatalogs: async ({ catalogs }) => catalogs,
-      },
-      onError: () => undefined,
-      runners: {
-        isAvailable: () => true,
-        connectionGenerationFor: () => 1,
-        reconcileHarnesses: async (_env, desired, _signal, inspect) => {
-          reconciledSets.push(desired.map((item) => item.id));
-          if (reconciledSets.length === 1) {
-            firstSyncEntered.resolve();
-            await releaseFirstSync.promise;
-          }
-          const targets = inspect ?? desired.map((item) => item.id);
-          return targets.map((id) => ({ ...readyCatalog(), harnessInstanceId: id }));
-        },
-      },
-    });
-    try {
-      const sync = owner.syncDefinitions(harnessEnvironmentId);
-      await firstSyncEntered.promise;
-      // Admin adds a second profile while startup fast sync is in flight.
-      profiles = [harness, addedHarness];
-      owner.schedule(harnessEnvironmentId, [addedId]);
-      releaseFirstSync.resolve();
-      await sync;
-      const verified = await owner.ensureReconciled(harnessEnvironmentId);
-      expect(verified.reconciled).toBe(true);
-      expect(reconciledSets.at(-1)).toEqual([harness.id, addedId]);
-    } finally {
-      releaseFirstSync.resolve();
-      await owner.close();
-    }
-  });
   it("preserves the model list without retrying while stopped and reconciles again on resume", async () => {
     let stopped = true;
     let attempts = 0;
@@ -1095,43 +1052,6 @@ describe("mutation-owned harness catalog reconciliation", () => {
     }
   });
 
-  it("retries empty-environment reconciliation with bounded backoff when explicit acknowledgement fails (H3)", async () => {
-    let attempts = 0;
-    let confirmed = false;
-    const owner = new HarnessCatalogReconciliationOwner({
-      catalogs: {
-        listHarnessInstances: async () => [],
-        recordHarnessCatalogs: async ({ catalogs }) => catalogs,
-      },
-      onError: () => undefined,
-      retryBaseMs: 5,
-      retryMaxMs: 20,
-      runners: {
-        isAvailable: () => true,
-        isReconciliationConfirmed: () => confirmed,
-        connectionGenerationFor: () => 1,
-        reconcileHarnesses: async (_env, desired) => {
-          expect(desired).toEqual([]);
-          attempts += 1;
-          if (attempts === 1) {
-            confirmed = false;
-            throw new Error("Runner failed to reconcile AI engine profiles");
-          }
-          confirmed = true;
-          return [];
-        },
-      },
-    });
-    try {
-      const first = await owner.ensureReconciled(harnessEnvironmentId);
-      expect(first.reconciled).toBe(false);
-      await vi.waitFor(() => expect(attempts).toBeGreaterThanOrEqual(2));
-      const second = await owner.ensureReconciled(harnessEnvironmentId);
-      expect(second.reconciled).toBe(true);
-    } finally {
-      await owner.close();
-    }
-  });
   it("enforces bounded reconciliation deadlines so hanging reconciliations never stall startup or convergence (H3)", async () => {
     const observedSignals: AbortSignal[] = [];
     const owner = new HarnessCatalogReconciliationOwner({

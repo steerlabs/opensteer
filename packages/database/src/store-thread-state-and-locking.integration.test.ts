@@ -446,7 +446,10 @@ describeStore("PostgreSQL store", (it) => {
         pendingRequests: 0,
         latestRunCompletedAt: null,
       });
-      await store.retryCommand(turn.command.id, new Error("Not dispatched"));
+      // A dispatch retry finds nothing to put back.
+      expect(
+        await store.retryCommand(turn.command.id, new Error("Not dispatched")),
+      ).toBeUndefined();
       const later = await store.enqueueThreadInput({
         content: [
           {
@@ -465,6 +468,18 @@ describeStore("PostgreSQL store", (it) => {
       // The person writing again is the go-ahead: their message starts the next Run.
       expect(later.run?.seedInputId).toBe(later.message.id);
       await expect(read()).resolves.toMatchObject({ status: "running", inputQueuePaused: false });
+      // The stopped Run stays ended: only the later work is queued.
+      expect(
+        await database
+          .selectFrom("runs")
+          .select(["id", "status"])
+          .where("threadId", "=", fixture.thread.id)
+          .orderBy("runOrdinal")
+          .execute(),
+      ).toEqual([
+        { id: turn.run.id, status: "interrupted" },
+        { id: later.run!.id, status: "queued" },
+      ]);
       // Resume then has nothing to release, and answers with the state as it is.
       const resumed = await store.resumeThreadInputQueue({
         idempotencyKey: "status-events-resume",
@@ -626,85 +641,6 @@ describeStore("PostgreSQL store", (it) => {
       expect((await store.getThreadForOwner(fixture.thread.id, fixture.userId))?.status).toBe(
         "running",
       );
-    });
-    it("ends a stopped unbound Run for good, so the next message runs only later work", async ({
-      storeFixture,
-    }) => {
-      const { createRunFixture, enqueueHumanTrigger, store, database } = storeFixture;
-      const fixture = await createRunFixture("status-paused");
-      const turn = await enqueueHumanTrigger({
-        content: [
-          {
-            type: "text",
-            text: "Start",
-          },
-        ],
-        idempotencyKey: "status-paused",
-        requestedBy: fixture.userId,
-        threadId: fixture.thread.id,
-      });
-      await store.claimCommand(turn.command.id, "status-paused");
-      await store.enqueueRunnerControl({
-        idempotencyKey: "status-pause",
-        requestedBy: fixture.userId,
-        runId: turn.run.id,
-        threadId: fixture.thread.id,
-        type: "run.interrupt",
-      });
-      expect(
-        (
-          await database
-            .selectFrom("runs")
-            .select("status")
-            .where("id", "=", turn.run.id)
-            .executeTakeFirstOrThrow()
-        ).status,
-      ).toBe("interrupted");
-      expect((await store.getThreadForOwner(fixture.thread.id, fixture.userId))?.status).toBe(
-        "idle",
-      );
-      // A dispatch retry finds nothing to put back.
-      expect(
-        await store.retryCommand(turn.command.id, new Error("Not dispatched")),
-      ).toBeUndefined();
-      // Sent after the Stop, the person's message starts the next Run itself: no Resume.
-      const later = await store.enqueueThreadInput({
-        content: [
-          {
-            type: "text",
-            text: "Next",
-          },
-        ],
-        idempotencyKey: "status-paused-next",
-        policy: "queue",
-        requestedBy: fixture.userId,
-        source: {
-          kind: "human",
-        },
-        threadId: fixture.thread.id,
-      });
-      expect(later.disposition).toBe("run-queued");
-      expect(await store.getThreadForOwner(fixture.thread.id, fixture.userId)).toMatchObject({
-        status: "running",
-        inputQueuePaused: false,
-      });
-      expect(
-        await database
-          .selectFrom("runs")
-          .select("status")
-          .where("threadId", "=", fixture.thread.id)
-          .where("status", "=", "queued")
-          .execute(),
-      ).toHaveLength(1);
-      expect(
-        (
-          await database
-            .selectFrom("runs")
-            .select("status")
-            .where("id", "=", turn.run.id)
-            .executeTakeFirstOrThrow()
-        ).status,
-      ).toBe("interrupted");
     });
     it("repairs a stale waiting projection when resuming an existing queued Run", async ({
       storeFixture,

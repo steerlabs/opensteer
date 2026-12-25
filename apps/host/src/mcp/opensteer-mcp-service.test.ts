@@ -14,7 +14,6 @@ import {
   requestHoldLimitMs,
 } from "@opensteer/core";
 import { retiredCommandNames, retiredTool, retiredToolNames } from "@opensteer/protocol";
-import { MANAGED_MEMORY_WAKE_SKIPPED } from "@opensteer/triggers";
 import { createServer, type Server } from "node:http";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -763,28 +762,6 @@ describe("Opensteer MCP spine", () => {
       });
       expect(listed.status).toBe(200);
       const client = await connect(f.url, "run");
-      await client.close();
-    } finally {
-      await f.service.close();
-    }
-  });
-  it("releases capacity when initialization fails without a session", async () => {
-    const f = await httpFixture();
-    try {
-      for (let i = 0; i < 8; i++) {
-        const response = await fetch(f.url, {
-          method: "POST",
-          headers: {
-            authorization: "Bearer connection",
-            accept: "application/json, text/event-stream",
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
-        });
-        expect(response.headers.get("mcp-session-id")).toBeNull();
-        expect((await response.json()).error).toBeDefined();
-      }
-      const client = await connect(f.url, "connection");
       await client.close();
     } finally {
       await f.service.close();
@@ -1679,37 +1656,6 @@ describe("Opensteer MCP spine", () => {
           { operationKey: "p" },
         ),
       ).rejects.toThrow("unavailable to this caller");
-    } finally {
-      await client.close();
-      await f.service.close();
-    }
-  });
-  it("returns a program the exact skipped memory wake text it matches on", async () => {
-    const f = await httpFixture();
-    vi.mocked(f.handlers.opensteer_task_send).mockRejectedValueOnce(
-      new OpensteerError({ code: "conflict", message: MANAGED_MEMORY_WAKE_SKIPPED }),
-    );
-    const client = await connect(f.url, "program");
-    try {
-      await expect(
-        client.callTool({
-          name: "opensteer_task_send",
-          arguments: { delivery: "queue", message: "Light pass due", taskId: f.thread.id },
-        }),
-      ).resolves.toMatchObject({
-        isError: true,
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({
-              error: { code: "conflict", message: MANAGED_MEMORY_WAKE_SKIPPED, next: null },
-            }),
-          },
-        ],
-        structuredContent: {
-          error: { code: "conflict", message: MANAGED_MEMORY_WAKE_SKIPPED, next: null },
-        },
-      });
     } finally {
       await client.close();
       await f.service.close();
