@@ -610,10 +610,7 @@ export class ControlPlaneStore {
         existing.activeHostInstanceId !== input.authority.hostInstanceId ||
         existing.hostKeyFingerprint !== input.authority.hostKeyFingerprint)
     )
-      throw new ControlPlaneError(
-        "conflict",
-        "Account adoption authority is no longer current",
-      );
+      throw new ControlPlaneError("conflict", "Account adoption authority is no longer current");
     const owner = await requireAccount(transaction, ownerAccountId);
     if (!existing) {
       await requireDeploymentAuthorityAvailable(transaction, input.authority);

@@ -405,12 +405,8 @@ integration("control-plane PostgreSQL boundary", () => {
         adoptionOperationCipher: new AdoptionOperationCipher(config.adoptionOperationKey),
         adoptionProofVerifier: {
           verify: async (input) => {
-            await expect(
-              Promise.race([
-                adoptionStore.listDeployments(ownerId),
-                new Promise((resolve) => setTimeout(resolve, 2_000, "still waiting")),
-              ]),
-            ).resolves.toEqual([]);
+            // Needs the one connection there is: refused by the pool if the adoption still holds it.
+            await expect(adoptionStore.listDeployments(ownerId)).resolves.toEqual([]);
             return {
               account: input.account,
               authority: input.authority,

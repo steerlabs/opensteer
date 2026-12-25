@@ -217,8 +217,10 @@ const publishedSettings: Readonly<Record<string, string>> = {
   "google-chat-restricted-mcp": "e01b98c22ff48b48a17a514007b36eb24503fb1079d0ab2e069c7125dbb0fb87",
   "google-docs-mcp": "7fbad71700aeedc434a06e0e8ea56f2d3ebaddcd2dd1179dae118adfb1aa0a38",
   "google-drive-mcp": "2c210b13e5cb0b127694aed11a1e48dca5494ed87a0e88ac1d043f81b0d3e9c4",
-  "google-drive-restricted-read-mcp": "b66cca1ec4bbc78099ca3c77b9328eb2003230a1728c66bda74672bab6595a25",
-  "google-drive-restricted-write-mcp": "555dced48e44edbbc3089a723f6470f666660cdeee41821f7ee45ea4d4684e06",
+  "google-drive-restricted-read-mcp":
+    "b66cca1ec4bbc78099ca3c77b9328eb2003230a1728c66bda74672bab6595a25",
+  "google-drive-restricted-write-mcp":
+    "555dced48e44edbbc3089a723f6470f666660cdeee41821f7ee45ea4d4684e06",
   "google-gmail-mcp": "bd241bcc2d6c2ded0b4652ac73139e70b1b8f4ce45f7d60a8f2dd0a94fdc7520",
   "google-gmail-restricted-mcp": "dc91109c2549973db492c1a6b30c24531d562ebeb44f86f39c0761a7c20fc327",
   "google-people-mcp": "fd945cfcf8ae0f25a3cb06d6beccecb28f93fd2745b19b51a65067e7330bedad",
