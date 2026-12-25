@@ -96,16 +96,27 @@ export function shortenDirectResult(result: unknown, limit: number): unknown {
   const { value } = parsed.data.execution;
   const calls: Outcome[] = Array.isArray(value) ? value : [value];
   const texts = calls.map((call) => (call.ok ? JSON.stringify(call.value ?? null) : ""));
-  // Short answers stay whole, and the longest are cut further until all of them fit.
-  for (let length = longestPreview; length > 0; length = Math.floor(length / 2)) {
+  // As many answers as fit stay whole: the longest are cut first, then more of them, and only when
+  // all long ones are cut do their starts get shorter.
+  const whole = [...new Set(texts.map((text) => text.length))]
+    .filter((length) => length > longestPreview && length <= limit)
+    .sort((left, right) => right - left);
+  const lengths = [...whole, ...previewLengths];
+  for (const longest of lengths) {
+    const start = Math.min(longest, longestPreview);
+    const least = texts.reduce(
+      (sum, text) => sum + (text.length <= longest ? text.length : start),
+      0,
+    );
+    if (least > limit) continue;
     const shortened = calls.map((call, index) => {
       const text = texts[index]!;
-      return text.length <= length
+      return text.length <= longest
         ? call
         : {
             ...call,
             value: {
-              start: text.slice(0, surrogateSafeCut(text, length)),
+              start: text.slice(0, surrogateSafeCut(text, start)),
               bytes: Buffer.byteLength(text),
             },
             shortened: true,
@@ -125,6 +136,7 @@ export function shortenDirectResult(result: unknown, limit: number): unknown {
 }
 /** Enough to read a few records' shape. */
 const longestPreview = 4_000;
+const previewLengths = Array.from({ length: 12 }, (_, halved) => longestPreview >> halved);
 const shortenedNext =
   "Answers marked shortened are longer than a call returns, so only their start is here. The calls ran: never repeat a write to read the rest. For a read, ask for less, or filter it in a program.";
 

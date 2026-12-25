@@ -31,6 +31,23 @@ it("leaves the short answers of a batch whole", () => {
   expect(result.execution.value.slice(1)).toEqual([short, refused]);
 });
 
+it("cuts only the longest answers, as many as it takes", () => {
+  const sized = (bytes: number) => call(`mail.${bytes}`, "x".repeat(bytes));
+  const cut = (...sizes: number[]) => {
+    const result = shortenDirectResult(direct(sizes.map(sized)), executionResultBytes) as {
+      execution: { value: { shortened?: true }[] };
+    };
+    expect(jsonBytes(result)).toBeLessThanOrEqual(executionResultBytes);
+    return result.execution.value.map(({ shortened }) => shortened === true);
+  };
+  expect(cut(60_000, 20_000)).toEqual([true, false]);
+  expect(cut(20_000, 30_000, 15_000)).toEqual([false, true, false]);
+  // With the start of the longest, the other two would be just too much.
+  expect(cut(20_000, 30_000, 25_000)).toEqual([false, true, true]);
+  expect(cut(30_000, 30_000, 5_000)).toEqual([true, true, false]);
+  expect(cut(40_000, 39_000, 38_000, 3_000)).toEqual([true, true, false, false]);
+});
+
 it("fits a full batch as the engine reports it, and never cuts a character in two", () => {
   const path = `tools["local-messages-105bc746"].${"read_conversation_".repeat(4)}messages`;
   const calls = Array.from({ length: 100 }, () => call(path, '\u{1f4ec}"'.repeat(9_000)));
