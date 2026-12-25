@@ -307,7 +307,15 @@ integration("Start new: abandoning a lost Opensteer", () => {
   it("lets a lost Mac from before leases go once it was not heard for as long as a lease", async () => {
     const owner = await createSessionAccount();
     // Its app never learned of leases: all it ever said is that its Connect route is up.
-    const { host } = await insertMacDeployment(database, owner.id, undefined, { renewed: false });
+    const { host, credential } = await insertMacDeployment(database, owner.id, undefined, {
+      renewed: false,
+    });
+    const authority = await store.authenticateHostCredential(bearer(credential));
+    await connectLifecycle.provision(authority, host.deploymentId, {
+      hostInstanceId: host.hostInstanceId,
+      localOrigin: "http://127.0.0.1:4310",
+      operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
+    });
     const heard = (at: Date) =>
       database
         .updateTable("deploymentConnect")
@@ -331,7 +339,8 @@ integration("Start new: abandoning a lost Opensteer", () => {
       leaseEndsAt: new Date(clock.getTime() + hostLeaseAccountMilliseconds).toISOString(),
     });
 
-    // Gone quiet: the list names it, which is what lets the app offer Start new, and it goes ahead.
+    // Gone quiet: the list names it, which is what lets the app offer Start new, and it revokes
+    // Connect and removes the deployment in full.
     const lastHeard = new Date(clock.getTime() - hostLeaseAccountMilliseconds);
     await heard(lastHeard);
     expect(await listed()).toMatchObject({
@@ -339,7 +348,11 @@ integration("Start new: abandoning a lost Opensteer", () => {
       mainComputer: { kind: "mac", name: "This Mac", lastSeenAt: lastHeard.toISOString() },
     });
     expect((await startNew()).json()).toEqual({ status: "abandoned" });
+    expect(provider.calls).toContainEqual({ call: "delete", deploymentId: host.deploymentId });
     expect(await listed()).toBeUndefined();
+    await expect(store.authenticateHostCredential(bearer(credential))).rejects.toMatchObject({
+      code: "unauthorized",
+    });
   });
 
   it("decides in one locked step: a Mac that renews after the decision is refused, and Connect goes only then", async () => {
