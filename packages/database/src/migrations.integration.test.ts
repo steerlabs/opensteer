@@ -46,6 +46,7 @@ import {
   pluginFinalCutoverMigrationName,
   hostedBrowserTabsMigrationName,
   MigrationLineageError,
+  NewerDatabaseError,
   migrateToLatest,
   migrationProvider,
   personalTeamBaselineName,
@@ -559,7 +560,7 @@ describe("fresh personal/team lineage", () => {
     }
 
     await expect(migrateToLatest(database, migrationsBefore(name))).rejects.toMatchObject({
-      name: "MigrationLineageError",
+      name: "NewerDatabaseError",
       unknownMigrations: expect.arrayContaining([name]),
     });
     expect((await migrateToLatest(database)).results).toEqual([]);
@@ -1933,10 +1934,14 @@ describe("fresh personal/team lineage", () => {
       expect(await catalog()).toEqual(before);
     },
   );
-  it("refuses an unknown forward lineage before writing", async () => {
+  it("says a newer release updated the database, before writing, and keeps a mixed lineage apart", async () => {
     await useSnapshot(atLatest);
     await sql`insert into kysely_migration values('9999_future','future')`.execute(database);
     const before = await catalog();
+    await expect(migrateToLatest(database)).rejects.toBeInstanceOf(NewerDatabaseError);
+    expect(await catalog()).toEqual(before);
+    await sql`delete from kysely_migration where name = (
+      select max(name) from kysely_migration where name <> '9999_future')`.execute(database);
     await expect(migrateToLatest(database)).rejects.toBeInstanceOf(MigrationLineageError);
     expect(await catalog()).toEqual(before);
   });
@@ -4125,5 +4130,5 @@ it("keeps every causal chain, its Runs and what its budget cancelled, and drops 
   // The release before this one refuses the database before writing, as after any migration.
   await expect(
     migrateToLatest(database, migrationsBefore(causalChainsWithoutBudgetsMigrationName)),
-  ).rejects.toBeInstanceOf(MigrationLineageError);
+  ).rejects.toBeInstanceOf(NewerDatabaseError);
 });
