@@ -24,16 +24,23 @@ const candidates = (path) => {
     join(path, "index.js"),
   ];
 };
+const packageOf = (name) =>
+  name
+    .split("/")
+    .slice(0, name.startsWith("@") ? 2 : 1)
+    .join("/");
 export function importEdges(files, read) {
   const tracked = new Set(files);
-  const edges = { files: new Map(), packages: new Map() };
+  const edges = { files: new Map(), packages: new Map(), bare: new Map() };
   for (const file of files) {
     if (!code.test(file)) continue;
     const text = read(file);
     if (text === undefined) continue;
     const targets = new Set();
     const packages = new Set();
-    const found = [...text.matchAll(specifier)].map((m) => m[1]);
+    const bare = new Set();
+    // A bundler's query (`?url`, `?worker`) says how to import the file, not which.
+    const found = [...text.matchAll(specifier)].map((m) => m[1].replace(/\?.*$/u, ""));
     if (/(?:^|\/)vitest[^/]*\.config\.[cm]?[jt]s$/.test(file))
       found.push(...[...text.matchAll(configString)].map((m) => m[1]));
     for (const name of found) {
@@ -42,12 +49,13 @@ export function importEdges(files, read) {
         const hit = candidates(base).find((candidate) => tracked.has(candidate));
         if (hit && hit !== file) targets.add(hit);
       } else {
-        const parts = name.split("/");
-        packages.add(name.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]);
+        bare.add(name);
+        packages.add(packageOf(name));
       }
     }
     edges.files.set(file, [...targets]);
     edges.packages.set(file, [...packages]);
+    edges.bare.set(file, [...bare]);
   }
   return edges;
 }
@@ -72,6 +80,65 @@ export function importers(file, reverse) {
 export function reverseEdges(files) {
   const reverse = new Map();
   for (const [from, targets] of files)
-    for (const to of targets) reverse.set(to, [...(reverse.get(to) ?? []), from]);
+    for (const to of targets) {
+      const importing = reverse.get(to);
+      if (importing) importing.push(from);
+      else reverse.set(to, [from]);
+    }
   return reverse;
+}
+/** Every file an `exports` entry names, under any condition. */
+const exported = (entry) =>
+  typeof entry === "string" ? [entry] : entry ? Object.values(entry).flatMap(exported) : [];
+/**
+ * `edges.files` with imports across workspaces added: a bare import of a workspace package leads
+ * to the source files its manifest's `exports` names. One that names no tracked file (an asset, a
+ * built output) stands for its whole package and all that package depends on, listed in `whole`.
+ * @param {Set<string>} known every tracked file
+ * @param {{ name: string, dir: string }[]} workspaces
+ */
+export function workspaceEdges(edges, known, workspaces, read) {
+  const byName = new Map(
+    workspaces.map(({ name, dir }) => {
+      const manifest = JSON.parse(read(`${dir}/package.json`) ?? "{}");
+      return [name, { dir, exports: manifest.exports ?? { ".": manifest.main ?? "./index.ts" } }];
+    }),
+  );
+  const resolved = new Map();
+  const resolveBare = (name) => {
+    const owner = packageOf(name);
+    const workspace = byName.get(owner);
+    if (!workspace) return undefined;
+    const subpath = `.${name.slice(owner.length)}`;
+    const { exports } = workspace;
+    let targets =
+      typeof exports === "string"
+        ? [exports].filter(() => subpath === ".")
+        : exported(exports[subpath]);
+    for (const [pattern, entry] of targets.length ? [] : Object.entries(exports)) {
+      const [start, end] = pattern.split("*");
+      if (end !== undefined && subpath.startsWith(start) && subpath.endsWith(end))
+        targets = exported(entry).map((target) =>
+          target.replace("*", subpath.slice(start.length, subpath.length - end.length)),
+        );
+    }
+    const files = targets.flatMap(
+      (target) =>
+        candidates(join(workspace.dir, target)).find((candidate) => known.has(candidate)) ?? [],
+    );
+    return files.length ? { files } : { whole: owner };
+  };
+  const files = new Map();
+  const whole = new Map();
+  for (const [file, targets] of edges.files) {
+    const across = [];
+    for (const name of edges.bare.get(file)) {
+      if (!resolved.has(name)) resolved.set(name, resolveBare(name));
+      const found = resolved.get(name);
+      if (found?.files) across.push(...found.files);
+      else if (found) whole.set(file, [...(whole.get(file) ?? []), found.whole]);
+    }
+    files.set(file, [...targets, ...across]);
+  }
+  return { files, whole };
 }

@@ -1,75 +1,21 @@
 import { allNativeMacTasks, lanes } from "./ci-changes.mjs";
 import { reusableLanes } from "./ci-reuse.mjs";
+import { browserParts, browserShards } from "./ci-sharding.mjs";
 const events = new Set(["pull_request", "push", "schedule", "workflow_dispatch"]);
 
 /**
- * Dependency-free reader for the job metadata `scripts/ci-check.ts` needs from
- * `.github/workflows/ci.yml`: each job's numeric `timeout-minutes` and static
- * `strategy.matrix.shard` list. Verified against full YAML parsing in `ci-check.test.mjs`.
+ * Each job's numeric `timeout-minutes` in `.github/workflows/ci.yml`, read without dependencies.
+ * Verified against full YAML parsing in `ci-check.test.mjs`.
  */
-export function parseCiWorkflow(text) {
-  const jobs = {};
-  let inJobs = false;
-  let jobName;
-  let inStrategy = false;
-  let inMatrix = false;
-  let inShardBlock = false;
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.replace(/\s+#.*$/, "");
-    if (!line.trim()) continue;
-    const indent = line.length - line.trimStart().length;
-    const trimmed = line.trim();
-    if (indent === 0) {
-      inJobs = trimmed === "jobs:";
-      jobName = undefined;
-      inStrategy = inMatrix = inShardBlock = false;
-      continue;
-    }
-    if (!inJobs) continue;
-    if (indent === 2 && trimmed.endsWith(":")) {
-      jobName = trimmed.slice(0, -1).trim();
-      jobs[jobName] = {};
-      inStrategy = inMatrix = inShardBlock = false;
-      continue;
-    }
-    if (!jobName) continue;
-    if (indent === 4) {
-      inShardBlock = false;
-      inMatrix = false;
-      inStrategy = trimmed === "strategy:";
-      const timeout = /^timeout-minutes:\s*(\d+)$/.exec(trimmed);
-      if (timeout) jobs[jobName]["timeout-minutes"] = Number(timeout[1]);
-      continue;
-    }
-    if (inStrategy && indent === 6) {
-      inShardBlock = false;
-      inMatrix = trimmed === "matrix:";
-      continue;
-    }
-    if (inMatrix && indent === 8) {
-      const inline = /^shard:\s*\[([^\]]*)\]$/.exec(trimmed);
-      if (inline) {
-        const items = inline[1]
-          .split(",")
-          .map((item) => item.trim())
-          .filter(Boolean)
-          .map((item) => (/^\d+$/.test(item) ? Number(item) : item));
-        jobs[jobName].strategy = { matrix: { shard: items } };
-        inShardBlock = false;
-      } else if (trimmed === "shard:") {
-        jobs[jobName].strategy = { matrix: { shard: [] } };
-        inShardBlock = true;
-      } else {
-        inShardBlock = false;
-      }
-      continue;
-    }
-    if (inShardBlock && indent >= 10 && trimmed.startsWith("- ")) {
-      const value = trimmed.slice(2).trim();
-      jobs[jobName].strategy.matrix.shard.push(/^\d+$/.test(value) ? Number(value) : value);
-    }
+export function jobTimeouts(text) {
+  const limits = {};
+  let job;
+  for (const line of text.slice(text.search(/^jobs:/mu)).split(/\r?\n/u)) {
+    job = /^ {2}([\w-]+):\s*(?:#.*)?$/u.exec(line)?.[1] ?? job;
+    const minutes = /^ {4}timeout-minutes:\s*(\d+)\s*(?:#.*)?$/u.exec(line)?.[1];
+    if (minutes) limits[job] = Number(minutes);
   }
-  return { jobs };
+  return limits;
 }
 /**
  * GitHub reports a job that hit its `timeout-minutes` only as cancelled. A cancelled job
@@ -158,6 +104,22 @@ export function validateResults(
       reused.lanes.some((lane) => !reusableLanes.includes(lane) || plan.lanes?.[lane] !== false))
   )
     throw new Error("Only a main push may reuse a pull request run, and only its tree's lanes");
+  // The browser job's parts, and shards that follow from them.
+  const outputs = needs.changes.outputs ?? {};
+  const parts = plan.browser;
+  if (
+    browserParts.some(
+      (part) =>
+        typeof parts?.[part] !== "boolean" || outputs[`browser-${part}`] !== String(parts[part]),
+    ) ||
+    plan.shards?.["browser-journeys"] !== browserShards(parts) ||
+    plan.lanes?.["browser-journeys"] !== browserShards(parts) > 0 ||
+    outputs["browser-shards"] !==
+      JSON.stringify(Array.from({ length: browserShards(parts) }, (_, i) => i + 1))
+  )
+    throw new Error("Missing/invalid plan output: browser parts");
+  if (full && !browserParts.every((part) => parts[part]))
+    throw new Error("Scheduled/manual runs forbid partial suites");
   const failures = [];
   for (const lane of lanes) {
     const flag = plan.lanes?.[lane];
