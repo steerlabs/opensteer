@@ -12,14 +12,15 @@ import (
 const undrainedExitCode = 70
 
 type posixProcessContainment struct {
-	processGroupID int
+	processGroupID    int
+	gracefulInterrupt bool
 }
 
-func newProcessContainment() (processContainment, error) {
+func newProcessContainment(gracefulInterrupt bool) (processContainment, error) {
 	if err := enableChildSubreaper(); err != nil {
 		return nil, err
 	}
-	return &posixProcessContainment{}, nil
+	return &posixProcessContainment{gracefulInterrupt: gracefulInterrupt}, nil
 }
 
 // A POSIX owner proves its tree gone from the process group, not from this status.
@@ -55,7 +56,14 @@ func (containment *posixProcessContainment) wait(command *exec.Cmd) <-chan targe
 	return exited
 }
 
+// PostgreSQL reads SIGTERM as a smart shutdown: it refuses every new connection and waits, without
+// end, for the open ones to leave. SIGINT is its fast shutdown, which ends them itself, and turns a
+// smart shutdown somebody else began into a fast one. Only the postmaster may get it: its children
+// give SIGINT meanings of their own (the checkpointer would write the last checkpoint too early).
 func (containment *posixProcessContainment) graceful() error {
+	if containment.gracefulInterrupt {
+		return syscall.Kill(containment.processGroupID, syscall.SIGINT)
+	}
 	err := containment.signal(syscall.SIGTERM)
 	_ = signalSubreaperDescendants(containment.processGroupID, syscall.SIGTERM)
 	return err

@@ -37,6 +37,20 @@ interface DatabaseConnectionOptions {
 
 const databaseHolders = new WeakMap<object, () => string>();
 const databasePools = new WeakMap<object, Pool>();
+/** Errors that kept a statement from a connection, so that it never ran. */
+const refusedCheckouts = new WeakSet<object>();
+
+/**
+ * Whether an error is this process failing to get a database connection at all: PostgreSQL is
+ * stopping, starting or gone, or every connection of the pool stayed busy. Nothing the caller asked
+ * for ran, and what it asked for is not the reason. A connection lost under a statement is not
+ * this: that statement may be what ended it.
+ */
+export function isDatabaseUnavailable(error: unknown): boolean {
+  return (
+    error instanceof Error && (refusedCheckouts.has(error) || isDatabaseUnavailable(error.cause))
+  );
+}
 
 /** The name each statement of `executePrepared` is sent under, by its text. */
 const preparedNames = new Map<string, string>();
@@ -323,6 +337,7 @@ export function createDatabase<Schema = DatabaseSchema>(
             return naming;
           } catch (error) {
             holders.delete(token);
+            if (error instanceof Error) refusedCheckouts.add(error);
             throw error;
           }
         },
