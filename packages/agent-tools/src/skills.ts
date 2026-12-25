@@ -8,6 +8,7 @@ export const OpensteerAgentSkillNameSchema = z.enum([
   "opensteer:interface",
   "opensteer:automations",
   "opensteer:browser",
+  "opensteer:code",
   "opensteer:computers",
   "opensteer:devices",
   "opensteer:skills",
@@ -32,6 +33,7 @@ const skillNeeds: Record<OpensteerAgentSkillName, SkillNeeds> = {
   "opensteer:interface": { anyOf: ["opensteer_command"], capability: "ui" },
   "opensteer:automations": { anyOf: ["opensteer_automation_create"] },
   "opensteer:browser": { capability: "pages" },
+  "opensteer:code": { anyOf: ["opensteer_task_list"] },
   "opensteer:computers": { anyOf: ["computer_list", "computer_use"] },
   // Network devices are controlled through plugins the agent publishes as local servers.
   "opensteer:devices": { anyOf: ["opensteer_plugin_publish"] },

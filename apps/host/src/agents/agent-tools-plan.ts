@@ -29,6 +29,8 @@ export function agentToolsPlanForRun(input: {
   readonly settingsError?: AgentHomeSettingsError | undefined;
   /** The grant of the connection whose lineage this Run is in. */
   readonly grant?: AgentGrant;
+  /** The Runner is from before `codeSkillCapability`. */
+  readonly withoutCodeSkill?: boolean;
   /** How this Run's MCP server advertises its tools (e.g. `deferred-proxy` for Antigravity). */
   readonly toolExposure?: ToolExposureMode | undefined;
 }): RunAgentToolsPlan {
@@ -59,14 +61,12 @@ export function agentToolsPlanForRun(input: {
     (input.settingsError
       ? `\n\nsettings.json is invalid, so background models still use its last valid version: ${agentHomeSettingsErrorText(input.settingsError)}`
       : "");
-  const skills = [
-    ...opensteerAgentSkillsFor({
-      tools,
-      ui: !input.grant || connectionStateAreas(input.grant).includes("ui"),
-      personalContext: input.personalContext !== false,
-      capabilities: input.capabilities,
-    }),
-  ];
+  const skills = opensteerAgentSkillsFor({
+    tools,
+    ui: !input.grant || connectionStateAreas(input.grant).includes("ui"),
+    personalContext: input.personalContext !== false,
+    capabilities: input.capabilities,
+  }).filter((skill) => !input.withoutCodeSkill || skill !== "opensteer:code");
   const toolsRevision = createHash("sha256")
     .update(
       JSON.stringify({
