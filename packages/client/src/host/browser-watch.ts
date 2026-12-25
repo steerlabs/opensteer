@@ -734,6 +734,7 @@ export class BrowserWatchStore {
                 connection.confirmedRevision = connection.subscriptionRevision;
                 connection.confirmedSurfaceId = target.surfaceId;
                 connection.retiredSurfaces.clear();
+                target.attempt = 0;
                 if (wasUnadmitted || !target.state.admitted) {
                   this.#set(target, {
                     ...this.#kept(target),
@@ -754,6 +755,7 @@ export class BrowserWatchStore {
                     status: "connecting",
                   });
                 }
+                this.#askAgain(target);
               }
             } else {
               localSubscribed = true;
@@ -870,10 +872,27 @@ export class BrowserWatchStore {
     }
     const delay = this.retryDelay(target.attempt++, target.unreadableFrames);
     if (target.unreadableFrames > 0) target.unreadableRetryAt = Date.now() + delay;
+    if (target.timer) clearTimeout(target.timer);
     target.timer = setTimeout(() => {
       target.timer = null;
       this.#open(target);
     }, delay);
+  }
+  /**
+   * The Host says it has no such tab now, and keeps the socket. A tab that closed leaves the list,
+   * which ends this target; while the list still holds it, the answer was early, and nothing else
+   * would ask again: the view would take no input for as long as it is shown.
+   */
+  #askAgain(target: Watch): void {
+    if (target.timer) return;
+    target.timer = setTimeout(
+      () => {
+        target.timer = null;
+        if (target.connection && target.connection.confirmedSurfaceId === null)
+          this.#subscribeTarget(target);
+      },
+      this.retryDelay(target.attempt++, 0),
+    );
   }
   #subscribeTarget(target: Watch): void {
     const subscriptionRevision = target.connection

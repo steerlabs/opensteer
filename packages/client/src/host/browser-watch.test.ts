@@ -842,6 +842,67 @@ describe("BrowserWatchStore", () => {
     }
   });
 
+  it("asks again for a tab the Host did not have yet, as long as it is shown", () => {
+    vi.useFakeTimers();
+    const socket = new TargetSocket();
+    const store = new BrowserWatchStore(
+      () => socket,
+      "control",
+      undefined,
+      () => 100,
+      undefined,
+      undefined,
+      () => true,
+    );
+    const answer = (subscriptionRevision: number, known: boolean) =>
+      socket.receive({
+        type: "browser.surface",
+        surfaceId,
+        subscriptionRevision,
+        surface: known
+          ? {
+              id: surfaceId,
+              title: "Example",
+              url: "https://example.com/",
+              favicon: null,
+              state: "live",
+              documentId: "document",
+              geometryRevision: 1,
+              loading: false,
+              navigationFailed: false,
+              canGoBack: false,
+              canGoForward: false,
+              sizedByAgent: false,
+            }
+          : null,
+      });
+    const asked = () =>
+      socket.sent.filter((data) => JSON.parse(data).type === "stream.subscribe").length;
+    try {
+      const release = store.retain(sessionId, surfaceId);
+      socket.open();
+      socket.admit();
+      answer(1, false);
+      expect(store.status(sessionId, surfaceId).status).toBe("connecting");
+      vi.advanceTimersByTime(100);
+      expect(asked()).toBe(2);
+      answer(2, false);
+      vi.advanceTimersByTime(100);
+      answer(3, true);
+      expect(store.status(sessionId, surfaceId)).toMatchObject({ admitted: true, status: "live" });
+      vi.advanceTimersByTime(1_000);
+      expect(asked()).toBe(3);
+      // The tab goes from the Host again, and the person leaves it: nobody asks for it any more.
+      answer(3, false);
+      release();
+      vi.advanceTimersByTime(1_000);
+      expect(asked()).toBe(3);
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("is admitted at its snapshot and never waits for a picture: pictures come over the media link", () => {
     const socket = new TargetSocket();
     const store = new BrowserWatchStore(
