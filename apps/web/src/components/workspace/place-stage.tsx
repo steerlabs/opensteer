@@ -434,7 +434,10 @@ function SelectedPlace({
         if (delay !== undefined) {
           if (here) ended();
           open.current.waits += 1;
-          timer = setTimeout(() => setRetry((value) => value + 1), delay);
+          timer = setTimeout(() => {
+            timer = undefined;
+            setRetry((value) => value + 1);
+          }, delay);
           return;
         }
         setActivation({ tabId: placeKey, state: "failed", message: "This tab could not open." });
@@ -442,7 +445,10 @@ function SelectedPlace({
     );
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        ended();
+      }
     };
   }, [hostClient, needsActivation, placeKey, reconnect.getSnapshot, retry]);
   const activationError = opening?.failed
