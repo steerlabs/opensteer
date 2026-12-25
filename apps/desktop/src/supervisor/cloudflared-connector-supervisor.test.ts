@@ -280,6 +280,75 @@ describe("CloudflaredConnectorSupervisor", () => {
     );
   });
 
+  describe("while a connector would not end", () => {
+    /** Its processes never become healthy, and no signal ends them. */
+    async function stuck() {
+      const fixture = await supervisorFixture({ shutdownTimeoutMs: 5, startupTimeoutMs: 20 });
+      const configuration = connectorConfiguration(fixture.connection, 1, tunnelToken("stuck"));
+      const processes = () => fixture.spawn.calls.map(({ child }) => child);
+      return {
+        ...fixture,
+        configuration,
+        getStuck: () => {
+          fixture.health.ready = false;
+          fixture.spawn.exitOnSigkill = false;
+          fixture.spawn.exitOnSigterm = false;
+        },
+        processes,
+        recover: (ended: number) => {
+          fixture.health.ready = true;
+          fixture.spawn.exitOnSigkill = true;
+          fixture.spawn.exitOnSigterm = true;
+          processes()[ended]!.crash(null, "SIGKILL");
+        },
+      };
+    }
+
+    it("has not stopped after a failed start, and starts no other beside it", async () => {
+      const fixture = await stuck();
+      fixture.getStuck();
+      await expect(fixture.supervisor.start(fixture.configuration)).rejects.toThrow("did not stop");
+      await expect(fixture.supervisor.start(fixture.configuration)).rejects.toThrow("did not stop");
+      await expect(fixture.supervisor.stop()).rejects.toThrow("did not stop");
+      expect(fixture.processes()).toHaveLength(1);
+
+      fixture.recover(0);
+      await fixture.supervisor.stop();
+      await fixture.supervisor.start(fixture.configuration);
+      expect(fixture.supervisor.status.state).toBe("healthy");
+      expect(fixture.processes()).toHaveLength(2);
+      await fixture.supervisor.stop();
+    });
+
+    it("restarts by itself only once it has ended", async () => {
+      const fixture = await stuck();
+      await fixture.supervisor.start(fixture.configuration);
+      fixture.getStuck();
+      fixture.processes()[0]!.crash(0);
+      // The restarted one is asked to end again and again, and none is started over it.
+      await expect
+        .poll(() => fixture.processes()[1]?.signals.length, { timeout: 1_000 })
+        .toBeGreaterThanOrEqual(6);
+      expect(fixture.processes()).toHaveLength(2);
+
+      fixture.recover(1);
+      await expect.poll(() => fixture.supervisor.status.state, { timeout: 1_000 }).toBe("healthy");
+      expect(fixture.processes()).toHaveLength(3);
+      await fixture.supervisor.stop();
+    });
+
+    it("still says that its tunnel was rejected", async () => {
+      const fixture = await stuck();
+      await fixture.supervisor.start(fixture.configuration);
+      fixture.getStuck();
+      fixture.processes()[0]!.stderr.write("ERR Unauthorized: Tunnel not found\n");
+      await expect.poll(() => fixture.supervisor.status.state, { timeout: 1_000 }).toBe("rejected");
+      await expect(fixture.supervisor.stop()).rejects.toThrow("did not stop");
+      fixture.recover(0);
+      await fixture.supervisor.stop();
+    });
+  });
+
   it("escalates a graceful stop that does not exit", async () => {
     const fixture = await supervisorFixture({ shutdownTimeoutMs: 5 });
     fixture.spawn.exitOnSigterm = false;
@@ -449,6 +518,7 @@ function fakeSpawn(): SpawnCloudflared & {
     readonly executable: string;
     readonly options: Parameters<SpawnCloudflared>[2];
   }>;
+  exitOnSigkill: boolean;
   exitOnSigterm: boolean;
 } {
   const calls: Array<{
@@ -462,14 +532,18 @@ function fakeSpawn(): SpawnCloudflared & {
     arguments_: readonly string[],
     options: Parameters<SpawnCloudflared>[2],
   ) => {
-    const child = new FakeChild(() => spawn.exitOnSigterm);
+    const child = new FakeChild((signal) =>
+      signal === "SIGKILL" ? spawn.exitOnSigkill : spawn.exitOnSigterm,
+    );
     calls.push({ arguments: [...arguments_], child, executable, options });
     return child;
   }) as unknown as SpawnCloudflared & {
     calls: typeof calls;
+    exitOnSigkill: boolean;
     exitOnSigterm: boolean;
   };
   spawn.calls = calls;
+  spawn.exitOnSigkill = true;
   spawn.exitOnSigterm = true;
   return spawn;
 }
@@ -479,17 +553,17 @@ class FakeChild extends EventEmitter implements CloudflaredChildProcess {
   readonly signals: NodeJS.Signals[] = [];
   readonly stderr = new PassThrough();
   readonly stdout = new PassThrough();
-  readonly #exitOnSigterm: () => boolean;
+  readonly #exitsOn: (signal: NodeJS.Signals) => boolean;
   #exited = false;
 
-  constructor(exitOnSigterm: () => boolean) {
+  constructor(exitsOn: (signal: NodeJS.Signals) => boolean) {
     super();
-    this.#exitOnSigterm = exitOnSigterm;
+    this.#exitsOn = exitsOn;
   }
 
   kill(signal: NodeJS.Signals = "SIGTERM"): boolean {
     this.signals.push(signal);
-    if (signal === "SIGKILL" || this.#exitOnSigterm()) this.crash(null, signal);
+    if (this.#exitsOn(signal)) this.crash(null, signal);
     return true;
   }
 

@@ -18,15 +18,15 @@ import type { PersonalHostRuntimeSource } from "./personal-host-runtime.js";
 
 /** One cloudflared the supervisor started. `ready` is what its next local check hears. */
 export class TestConnectorProcess extends EventEmitter implements CloudflaredChildProcess {
-  /** Stops only when it is killed outright. */
-  ignoresTermination = false;
+  /** The mildest signal that ends it; null when none does. */
+  endsOn: "SIGTERM" | "SIGKILL" | null = "SIGTERM";
   ready = true;
   running = true;
   readonly stderr = null;
   readonly stdout = null;
 
   kill(signal: NodeJS.Signals = "SIGTERM"): boolean {
-    if (this.ignoresTermination && signal === "SIGTERM") return true;
+    if (this.endsOn !== signal && this.endsOn !== "SIGTERM") return true;
     this.running = false;
     queueMicrotask(() => this.emit("exit", null, signal));
     return true;
