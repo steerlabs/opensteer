@@ -5681,7 +5681,7 @@ export class BrowserService {
         throw new BrowserCdpConnectionEnded("Browser access ended.");
     };
     return {
-      grant: () => hosted.agent(),
+      grant: (signal: AbortSignal) => hosted.agent(signal),
       authorize: check,
       abandonedContexts: hosted.abandonedContexts,
       connection: !!facts?.agentConnectionId,
