@@ -23,12 +23,16 @@ export function agentToolsPlanForRun(input: {
   readonly voiceCall?: boolean;
   readonly capabilities: RunToolCapabilities;
   readonly purpose: TaskPurpose;
+  /** The task is a chat, where the person reads only what is said to them. */
+  readonly chat?: boolean | undefined;
   readonly accessMode: ThreadAccessMode;
   readonly personalContext?: boolean;
   /** Why settings.json in Agent home is invalid, for the agent that can fix it. */
   readonly settingsError?: AgentHomeSettingsError | undefined;
   /** The grant of the connection whose lineage this Run is in. */
   readonly grant?: AgentGrant;
+  /** False for a Runner without the skill (`managerSkillCapability`), which refuses its name. */
+  readonly managerSkill?: boolean;
   /** How this Run's MCP server advertises its tools (e.g. `deferred-proxy` for Antigravity). */
   readonly toolExposure?: ToolExposureMode | undefined;
 }): RunAgentToolsPlan {
@@ -50,6 +54,7 @@ export function agentToolsPlanForRun(input: {
   const instructions =
     platformGuideForRun({
       purpose: input.purpose,
+      chat: input.chat === true,
       voiceCall: input.voiceCall === true,
       capabilities: input.capabilities,
       personalContext: input.personalContext !== false,
@@ -59,14 +64,12 @@ export function agentToolsPlanForRun(input: {
     (input.settingsError
       ? `\n\nsettings.json is invalid, so background models still use its last valid version: ${agentHomeSettingsErrorText(input.settingsError)}`
       : "");
-  const skills = [
-    ...opensteerAgentSkillsFor({
-      tools,
-      ui: !input.grant || connectionStateAreas(input.grant).includes("ui"),
-      personalContext: input.personalContext !== false,
-      capabilities: input.capabilities,
-    }),
-  ];
+  const skills = opensteerAgentSkillsFor({
+    tools,
+    ui: !input.grant || connectionStateAreas(input.grant).includes("ui"),
+    personalContext: input.personalContext !== false,
+    capabilities: input.capabilities,
+  }).filter((name) => name !== "opensteer:manager" || input.managerSkill !== false);
   const toolsRevision = createHash("sha256")
     .update(
       JSON.stringify({

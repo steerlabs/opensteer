@@ -6,10 +6,8 @@ import type {
   CommandIdentity,
   OpensteerStore,
   RunningFiringRef,
-  TaskReader,
   TriggerStore,
 } from "@opensteer/database";
-import { personTaskReader } from "@opensteer/database";
 import {
   TriggerControlInputSchema,
   type TriggerControlInput,
@@ -95,11 +93,7 @@ export class TriggerService {
     commandIdentity?: Pick<CommandIdentity, "admit">,
     actorConnectionId?: string,
   ) {
-    await this.#assertScriptCompatible(
-      input.ownerId,
-      input.anchorThreadId,
-      actorReader(actorThreadId),
-    );
+    await this.#assertScriptCompatible(input.ownerId, input.anchorThreadId);
     const webhookRouteKey =
       input.source.kind === "webhook" ? `whk_${randomBytes(32).toString("base64url")}` : undefined;
     const { trigger, revision, wasDuplicate } = await this.#store.create({
@@ -132,24 +126,15 @@ export class TriggerService {
   async list(
     ownerId: UserId,
     input: {
-      readonly systemRole?: Parameters<TriggerStore["listForOwner"]>[0]["systemRole"];
       readonly limit?: number;
       readonly anchorThreadId?: Parameters<TriggerStore["listForOwner"]>[0]["anchorThreadId"];
       readonly originConnectionId?: string;
-      /** Who reads: a memory pass's lineage sees only automations with personal context. */
-      readonly reader: TaskReader;
     },
   ) {
     const triggers = await this.#store.listForOwner({
-      reader: input.reader,
       ...(input.originConnectionId === undefined
         ? {}
         : { originConnectionId: input.originConnectionId }),
-      ...(input.systemRole
-        ? {
-            systemRole: input.systemRole,
-          }
-        : {}),
       ...(input.anchorThreadId === undefined
         ? {}
         : {
@@ -181,14 +166,12 @@ export class TriggerService {
     ownerId: UserId,
     triggerId: TriggerId,
     occurrenceLimit: number,
-    reader: TaskReader,
     originConnectionId?: string,
   ) {
     const detail = await this.#store.getForOwner(
       triggerId,
       ownerId,
       occurrenceLimit,
-      reader,
       originConnectionId,
     );
     if (!detail) throw hiddenTarget("Automation not found", "not_found");
@@ -240,12 +223,8 @@ export class TriggerService {
     commandIdentity?: Pick<CommandIdentity, "admit">,
     actorConnectionId?: string,
   ) {
-    const current = await this.get(ownerId, input.triggerId, 1, actorReader(actorThreadId));
-    await this.#assertScriptCompatible(
-      ownerId,
-      current.trigger.anchorThreadId,
-      actorReader(actorThreadId),
-    );
+    const current = await this.get(ownerId, input.triggerId, 1);
+    await this.#assertScriptCompatible(ownerId, current.trigger.anchorThreadId);
     const updated = await this.#store.update({
       ...input,
       ownerId,
@@ -454,7 +433,6 @@ export class TriggerService {
         return {
           triggers: await this.list(ownerId, {
             ...input,
-            reader: actorReader(actorThreadId),
             ...(context?.originConnectionId
               ? { originConnectionId: context.originConnectionId }
               : {}),
@@ -465,7 +443,6 @@ export class TriggerService {
           ownerId,
           input.triggerId,
           input.occurrenceLimit,
-          actorReader(actorThreadId),
           context?.originConnectionId,
         );
       case "update":
@@ -542,12 +519,8 @@ export class TriggerService {
         );
     }
   }
-  async #assertScriptCompatible(
-    ownerId: UserId,
-    anchorThreadId: ThreadId,
-    reader: TaskReader,
-  ): Promise<void> {
-    const anchor = await this.#threads.readTask(reader, anchorThreadId, ownerId);
+  async #assertScriptCompatible(ownerId: UserId, anchorThreadId: ThreadId): Promise<void> {
+    const anchor = await this.#threads.readTask(anchorThreadId, ownerId);
     if (!anchor)
       throw new OpensteerError({
         code: "not_found",
@@ -624,9 +597,4 @@ export class TriggerScheduleLoop {
 function required(value: string | undefined): string {
   if (!value) throw new Error("Webhook identity is missing");
   return value;
-}
-
-/** Work acting from a task reads as that task; the person and a connected agent as themselves. */
-function actorReader(actorThreadId: ThreadId | null): TaskReader {
-  return actorThreadId === null ? personTaskReader : { kind: "work", threadId: actorThreadId };
 }

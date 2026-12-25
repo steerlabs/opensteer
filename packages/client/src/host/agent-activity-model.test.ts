@@ -3228,6 +3228,31 @@ it("shows only the tasks needing the reader from work nobody waited on", () => {
   );
 });
 
+it("says once that a chat's own Runs keep failing, by the latest while it stands", () => {
+  const own = (id: string, end: Partial<RunEntry>) =>
+    run({ id: `run:${id}`, runId: id, personWaiting: false, ...end });
+  const failed = (id: string, repeated?: true) =>
+    own(id, {
+      status: "failed",
+      error: {
+        code: "failed",
+        message: "It broke",
+        retryable: false,
+        ...(repeated && { repeated }),
+      },
+    });
+  const shown = (...entries: RunEntry[]) =>
+    conversationRows(groupTranscriptEntries(entries), {
+      atComputer: () => false,
+      chat: true,
+      live: true,
+    }).map(({ group }) => (group.kind === "turn" ? group.turn.runId : null));
+  const streak = [failed("one"), failed("two", true), failed("three", true)];
+  expect(shown(streak[0]!)).toEqual(["one"]);
+  expect(shown(...streak)).toEqual(["three"]);
+  expect(shown(...streak, own("four", { status: "completed" }))).toEqual(["one"]);
+});
+
 it("a human restart or steer keeps automatic work's outcomes, and a report is the agent's", () => {
   for (const status of ["completed", "failed", "interrupted", "running"] as const) {
     const automatic = run({
@@ -3487,6 +3512,39 @@ it("places a direct message between Run stretches and keeps it visible after the
   expect(drawn.map(({ key, group }) => [key, group.kind])).toEqual([
     ["direct", "message"],
     ["turn:after:direct", "turn"],
+  ]);
+});
+
+it("shows a turn's reply while its Run goes on, types again when it does, and ends on it", () => {
+  const asked = input({ id: "asked", body: "Book dinner" });
+  const note = message({ id: "note", body: "Let me look." });
+  const said = message({ id: "said", direct: true, body: "I'm on it." });
+  const last = message({ id: "last", body: "Table for two at 8." });
+  const shown = (state: Partial<RunEntry>, ...more: TranscriptEntry[]) =>
+    conversationRows(groupTranscriptEntries([run(state), asked, note, said, ...more]), {
+      atComputer: () => false,
+      chat: true,
+      live: true,
+    }).flatMap(({ group }) =>
+      group.kind === "message"
+        ? [group.entry.body]
+        : group.kind === "turn"
+          ? [
+              conversationTurn(group.turn).composing
+                ? "typing"
+                : (group.turn.reply?.body ?? "ended"),
+            ]
+          : [],
+    );
+  const active = { personWaiting: true, replyMessageId: null, status: "running" } as const;
+  expect(shown({ ...active, background: true })).toEqual(["Book dinner", "I'm on it."]);
+  expect(shown(active)).toEqual(["Book dinner", "I'm on it.", "typing"]);
+  const done = { personWaiting: true, status: "completed" } as const;
+  expect(shown({ ...done, replyMessageId: said.id })).toEqual(["Book dinner", "I'm on it."]);
+  expect(shown({ ...done, replyMessageId: last.id }, last)).toEqual([
+    "Book dinner",
+    "I'm on it.",
+    "Table for two at 8.",
   ]);
 });
 
@@ -3917,4 +3975,28 @@ describe("multi-answer retention on settled turns", () => {
     ]);
     expect(truncatedTurn?.kind === "turn" && (truncatedTurn.turn.answers ?? [])).toEqual([]);
   });
+});
+
+it("lets a chat's own automation, such as a reminder it set, speak as the chat does", () => {
+  const author: MessageEntry["author"] = {
+    kind: "trigger",
+    displayName: "Call mum",
+    occurrenceId: "toc_1",
+    source: "schedule",
+    triggerId: "trg_1",
+  } as Extract<MessageEntry["author"], { kind: "trigger" }>;
+  const reminder = input({ author, body: "Call your mum.", direct: true, runId: null });
+  const wake = input({ author, body: "Look around.", runId: null });
+  const groups = groupTranscriptEntries([reminder, wake]);
+  const said = () =>
+    conversationRows(groups, { atComputer: () => false, live: false, chat: true }).map(
+      ({ group }) => group.kind === "message" && group.entry,
+    );
+  // What wakes the chat is for its agent; what it sends the person is a message like any other.
+  expect(said()).toEqual([{ ...reminder, messageKind: "assistant" }]);
+  // The same words stay the same entry, so nothing on screen draws again.
+  expect(said()[0]).toBe(said()[0]);
+  // Elsewhere it still says which automation spoke.
+  const [row] = conversationRows(groups, { atComputer: () => false, live: false });
+  expect(row!.group.kind === "message" && row!.group.entry).toBe(reminder);
 });

@@ -1,5 +1,4 @@
 import { scheduleRanLateAfterMs } from "./trigger-store.js";
-import { personTaskReader } from "./task-reader.js";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
@@ -270,7 +269,7 @@ integration.sequential("Trigger failure auto-pause", () => {
       });
     }
     async function detail(triggerId: TriggerId, userId: ReturnType<typeof createId<"user">>) {
-      const value = await triggers.getForOwner(triggerId, userId, 25, personTaskReader);
+      const value = await triggers.getForOwner(triggerId, userId, 25);
       if (!value) throw new Error("Expected Trigger detail");
       return value;
     }
@@ -573,7 +572,6 @@ integration.sequential("Trigger failure auto-pause", () => {
       .execute();
     await create("Worker's", worker.id);
     const family = await triggers.listForOwner({
-      reader: personTaskReader,
       anchorThreadId: f.threadId,
       ownerId: f.userId,
     });
@@ -590,7 +588,6 @@ integration.sequential("Trigger failure auto-pause", () => {
     expect(
       (
         await triggers.listForOwner({
-          reader: personTaskReader,
           anchorThreadId: f.threadId,
           limit: 2,
           ownerId: f.userId,
@@ -2804,9 +2801,7 @@ integration.sequential("Trigger failure auto-pause", () => {
       expect(row.result).toBeNull();
       expect(row.webhookBody).toBeNull();
     }
-    const retainedDetail = await triggers.getForOwner(hook.trigger.id, fixture.userId, 100, {
-      kind: "person",
-    });
+    const retainedDetail = await triggers.getForOwner(hook.trigger.id, fixture.userId, 100);
     expect(retainedDetail?.occurrences).toHaveLength(100);
     for (const occ of retainedDetail!.occurrences) {
       expect(occ.outputPrunedAt).toBeNull();
@@ -2819,9 +2814,7 @@ integration.sequential("Trigger failure auto-pause", () => {
         retained.map(({ id }) => id),
       )
       .execute();
-    const prunedDetail = await triggers.getForOwner(hook.trigger.id, fixture.userId, 100, {
-      kind: "person",
-    });
+    const prunedDetail = await triggers.getForOwner(hook.trigger.id, fixture.userId, 100);
     expect(prunedDetail?.occurrences).toHaveLength(4);
     for (const occ of prunedDetail!.occurrences) {
       expect(occ.status).toBe("succeeded");
@@ -3520,18 +3513,12 @@ integration.sequential("Trigger failure auto-pause", () => {
 
     const listed = await triggers.listForOwner({
       ownerId: fixture.userId,
-      reader: personTaskReader,
     });
     const summary = listed.find((item) => item.id === created.trigger.id);
     expect(summary?.watch?.observed).toBe("running");
     expect(summary?.watch?.contactLostAt).toEqual(expect.any(String));
 
-    const detail = await triggers.getForOwner(
-      created.trigger.id,
-      fixture.userId,
-      5,
-      personTaskReader,
-    );
+    const detail = await triggers.getForOwner(created.trigger.id, fixture.userId, 5);
     expect(detail?.activation?.contactLostAt).toEqual(expect.any(String));
 
     // Reconnecting on the same boot clears contactLostAt so it returns to healthy Watching.
@@ -3543,12 +3530,7 @@ integration.sequential("Trigger failure auto-pause", () => {
       runnerConnectionGeneration: 2,
       runnerId: fixture.runnerId,
     });
-    const afterReconnect = await triggers.getForOwner(
-      created.trigger.id,
-      fixture.userId,
-      5,
-      personTaskReader,
-    );
+    const afterReconnect = await triggers.getForOwner(created.trigger.id, fixture.userId, 5);
     expect(afterReconnect?.activation?.contactLostAt).toBeNull();
   });
 
@@ -3641,18 +3623,12 @@ integration.sequential("Trigger failure auto-pause", () => {
       .where("id", "=", occurrence.id)
       .executeTakeFirstOrThrow();
     expect(row).toEqual({ status: "pending", executionGeneration: 0 });
-    const detail = await triggers.getForOwner(
-      created.trigger.id,
-      fixture.userId,
-      5,
-      personTaskReader,
-    );
+    const detail = await triggers.getForOwner(created.trigger.id, fixture.userId, 5);
     expect(detail?.trigger.waitingReason).toBe(
       "Waiting until Opensteer confirms its task stopped on that device.",
     );
     const listed = await triggers.listForOwner({
       ownerId: fixture.userId,
-      reader: personTaskReader,
     });
     expect(listed.find((item) => item.id === created.trigger.id)?.waitingReason).toBe(
       "Waiting until Opensteer confirms its task stopped on that device.",
@@ -3768,12 +3744,7 @@ integration.sequential("Trigger failure auto-pause", () => {
     expect(reactions).toContain("watchesChanged");
 
     // Waiting sentence clears.
-    const detailAfter = await triggers.getForOwner(
-      webhook.trigger.id,
-      fixture.userId,
-      5,
-      personTaskReader,
-    );
+    const detailAfter = await triggers.getForOwner(webhook.trigger.id, fixture.userId, 5);
     expect(detailAfter?.trigger.waitingReason).toBeNull();
 
     // Second firing is still blocked behind first (FIFO order kept).

@@ -19,6 +19,7 @@ import { SettingsPageLayout } from "./settings-page-layout.js";
 import { useDeploymentUpdate } from "./use-deployment-update.js";
 import { useSettingsHost } from "./use-settings-host.js";
 import { useInterfaceSetting } from "./settings-interface.js";
+import { useManagerSetting } from "./settings-manager.js";
 
 const selectHost = (state: MobileClientState) => state.selection.hostClient;
 const selectRow = (state: MobileClientState) => state.selection.row;
@@ -65,6 +66,7 @@ export function GeneralSettingsController(): ReactNode {
           },
         };
 
+  const manager = useManagerSetting(hostClient);
   const preferences = hostClient?.browserPreferences ?? null;
   const [suggesting, setSuggesting] = useState(preferences?.showSearchSuggestions ?? true);
   const searchSuggestions: SearchSuggestionsSetting | null =
@@ -130,6 +132,7 @@ export function GeneralSettingsController(): ReactNode {
           onPreferenceChange={onPreferenceChange}
           quietTasks={quietTasks}
           searchSuggestions={searchSuggestions}
+          manager={manager}
           interface={interfaceSetting}
           storageError={storageFailure?.message ?? null}
           version={

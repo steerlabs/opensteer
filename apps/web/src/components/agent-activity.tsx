@@ -89,7 +89,6 @@ import {
   CHATGPT_USAGE_URL,
   assistantByline,
   incomingMessageAction,
-  isPlatformNote,
   conversationActivities,
   conversationActivityTurn,
   conversationPlaces,
@@ -128,6 +127,7 @@ import {
   workSummary,
   folderMonogram,
   messageAuthorName,
+  noteAuthor,
   messageFoldLines,
   turnFolds,
   turnOpen,
@@ -377,6 +377,8 @@ export const AgentTranscript = memo(function AgentTranscript({
   workLine = null,
   attachmentReader = null,
   conversation = false,
+  chat = false,
+  log = false,
   computers = null,
   live = true,
   entries,
@@ -418,6 +420,10 @@ export const AgentTranscript = memo(function AgentTranscript({
    * and keeps everything else it did behind that message, until asked.
    */
   conversation?: boolean;
+  /** The conversation is a chat (`Thread.chat`): what its own Runs came to is not said in it. */
+  chat?: boolean;
+  /** The whole of a chat: what its own automations woke it with is a line, not a message to it. */
+  log?: boolean;
   computers?: TranscriptComputers | null;
   live?: boolean;
   entries: readonly TranscriptEntry[];
@@ -558,9 +564,10 @@ export const AgentTranscript = memo(function AgentTranscript({
               turnComputer(turn) !== null || (keptStop !== null && turn.runId === keptStop.runId),
             live,
             waitingRequests,
+            chat,
           })
         : groups.map((group) => ({ group, key: group.key })),
-    [conversation, groups, live, waitingRequests, keptStop],
+    [chat, conversation, groups, live, waitingRequests, keptStop],
   );
   const places = useMemo(
     () =>
@@ -577,7 +584,7 @@ export const AgentTranscript = memo(function AgentTranscript({
     live && (workLine !== null || !(requestShown && activity === "waiting_for_you"))
       ? threadActivityIndicator(activity, { conversation, groups, startHold, workLine })
       : null;
-  const speakers = useMemo(() => ({ threadId }), [threadId]);
+  const speakers = useMemo(() => ({ log, threadId }), [log, threadId]);
   const agents = useAgentSource(subagentReader, entries, threadId, live);
   const passwordsOffer = useMemo(
     () => (renderPasswordsSuggestion ? passwordsSetupOffer(groups) : null),
@@ -1786,7 +1793,7 @@ export const ConversationActivity = memo(function ConversationActivity({
 }) {
   const narrow = useMediaQuery("(max-width: 620px)");
   const agents = useAgentSource(subagentReader, entries, threadId, live);
-  const speakers = useMemo(() => ({ threadId }), [threadId]);
+  const speakers = useMemo(() => ({ log: false, threadId }), [threadId]);
   // Its own record of what the reader opened, so a step scrolled out of a long list stays open.
   const disclosures = useMemo(() => new Map<string, boolean>(), [threadId]);
   const titleId = useId();
@@ -2292,7 +2299,7 @@ export function TranscriptMessage({
   viewerUserId: string | null;
 }) {
   const conversation = useContext(ConversationMode);
-  const { threadId } = useContext(Speakers);
+  const { log, threadId } = useContext(Speakers);
   if (message.messageKind === "assistant") {
     const agent = assistantByline(message.author, threadId);
     return conversation ? (
@@ -2311,9 +2318,8 @@ export function TranscriptMessage({
     );
   }
 
-  if (isPlatformNote(message.author)) {
-    return <RecoveryNote author={message.author} message={message} reveal={reveal} />;
-  }
+  const noted = noteAuthor(message, log);
+  if (noted) return <MessageNote author={noted} message={message} reveal={reveal} />;
 
   if (message.author.kind === "human" && message.body === voiceCallSeed) {
     return (
@@ -2710,16 +2716,13 @@ function MessagePlaces({
 
 type UpdateAuthor = Exclude<MessageEntry["author"], { kind: "human" }>;
 
-/**
- * What Opensteer noted about the task, such as a recovered Run: one line naming it, opening in
- * place to what was said.
- */
-function RecoveryNote({
+/** What has a `noteAuthor`: one line naming who it is from, opening in place to what was said. */
+function MessageNote({
   author,
   message: previewMessage,
   reveal,
 }: {
-  author: Extract<MessageEntry["author"], { kind: "platform" }>;
+  author: UpdateAuthor;
   message: MessageEntry;
   reveal: { readonly id: string } | null;
 }) {
@@ -2732,20 +2735,32 @@ function RecoveryNote({
   }, [reveal]);
   const message = useTranscriptMessage(client, threadId, previewMessage, open);
   const bodyId = useId();
-  const name = messageAuthorName(author);
+  const { glyph, href, name } = updateSource(author);
+  const action = incomingMessageAction(message);
   return (
     <div className="update-line" data-message-id={message.id}>
       <div className="update-line__head">
-        <Icon className="update-line__glyph" name="message" />
-        <span className="update-line__source">{name}</span>
+        <Icon className="update-line__glyph" name={glyph} />
+        {href === null ? (
+          <span className="update-line__source">{name}</span>
+        ) : (
+          <AreaLink className="update-line__source" to={href}>
+            {name}
+          </AreaLink>
+        )}
         <button
           aria-controls={open ? bodyId : undefined}
           aria-expanded={open}
+          aria-label={
+            action === null
+              ? `What it was sent at ${formatClockTime(message.createdAt)}`
+              : undefined
+          }
           className="update-line__toggle"
           onClick={() => setOpen(!open)}
           type="button"
         >
-          {incomingMessageAction(message)}
+          {action}
           <time dateTime={message.createdAt}>{formatClockTime(message.createdAt)}</time>
           <Icon name={open ? "chevron-down" : "chevron-right"} />
         </button>

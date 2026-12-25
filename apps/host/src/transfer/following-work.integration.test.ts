@@ -529,14 +529,14 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
     // Background work never runs on the second one, and prefers the gateway.
     const homeSettings = JSON.stringify({
       backgroundModels: {
-        light: [{ engine: "codex", account: gateway!.id }],
+        naming: [{ engine: "codex", account: gateway!.id }],
         excludedAccounts: [second!.id],
       },
     });
     const forBackground = async (on: Store) => {
       const { settings } = await on.getAgentHomeSettings(ownerId);
       return {
-        prefers: settings.backgroundModels?.light?.map(({ account }) => account),
+        prefers: settings.backgroundModels?.naming?.map(({ account }) => account),
         without: settings.backgroundModels?.excludedAccounts,
       };
     };

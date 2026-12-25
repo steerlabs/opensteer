@@ -39,8 +39,6 @@ import { createId, HarnessIdSchema, tabLayoutIds } from "@opensteer/core";
 import {
   createDatabase,
   AgentConnectionStore,
-  createMemoryPass,
-  environmentsToWake,
   personalSettings,
   TabStore,
   TriggerStore,
@@ -63,7 +61,6 @@ import {
 } from "@opensteer/protocol";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { refuseManagedAccountUnlink } from "../access/personal-remote-administration.js";
-import { memoryPassScript } from "../agents/memory-pass-script.js";
 import { managedWorkspaceComputer } from "../identity/managed-workspace.js";
 import {
   connectionCredentialPrefix,
@@ -784,42 +781,6 @@ it.each([true, false])(
       ).toEqual({ runnerId: null, leaseExpiresAt: null });
       await setStatus("paused");
       if (primary) {
-        // The Home's own memory passes come due while the computer sleeps. They wait for it.
-        for (const systemRole of ["memory-light", "memory-nightly"] as const)
-          await createMemoryPass(db, {
-            ownerId,
-            execution: {
-              environmentId,
-              harnessInstanceId: harness.id,
-              modelSelection: testModelSelection,
-            },
-            systemRole,
-            script: memoryPassScript(systemRole),
-            source: {
-              kind: "schedule",
-              schedule: { kind: "cron", expression: "0 3 * * *", timezone: "UTC" },
-            },
-            pauseReason: null,
-          });
-        const listing = vi.spyOn(host.store, "listPendingCommands");
-        const due = new Date();
-        await db
-          .updateTable("triggers")
-          .set({ nextFireAt: due })
-          .where("systemRole", "is not", null)
-          .execute();
-        // The Home's own schedule loop may be first to claim them.
-        await watches.claimDueSchedules(due);
-        // The coordinator saw both, and its look at what may wake the computer has had its turn.
-        await vi.waitFor(async () => {
-          expect(await listing.mock.results.at(-1)?.value).toHaveLength(2);
-        });
-        listing.mockRestore();
-        const passes = (await host.store.listPendingCommands()).map((command) => command.id);
-        expect(passes).toHaveLength(2);
-        expect(await environmentsToWake(db, passes)).toEqual([]);
-        expect(wakes).toHaveLength(0);
-
         // An agent sees the computer asleep, and that it takes tasks. Looking wakes nothing.
         const agent = async (accessMode: "approval-required" | "full-access") => {
           const connections = new AgentConnectionStore(db);

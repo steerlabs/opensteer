@@ -1,6 +1,7 @@
 import { defaultTaskSymbol } from "@opensteer/core";
 import { memo, type CSSProperties } from "react";
 import {
+  contactInitial,
   markColorPaint,
   type HostSnapshot,
   type TaskMark as ResolvedTaskMark,
@@ -41,6 +42,27 @@ function TaskMarkTile({
 }
 
 export const TaskMark = memo(TaskMarkTile, sameTaskMarkProps);
+
+/**
+ * Whoever a chat is with, round where a task is a tile: the initial of its name, or the symbol
+ * someone gave it.
+ */
+export function ContactAvatar({
+  mark,
+  name,
+  size,
+}: {
+  readonly mark: ResolvedTaskMark;
+  readonly name: string;
+  readonly size: 16 | 20 | 26 | 30 | 72;
+}) {
+  const symbol = mark.icon === defaultTaskSymbol ? null : mark.icon;
+  return (
+    <span aria-hidden="true" className={`contact-avatar contact-avatar--${size}`}>
+      {symbol ? <IconGlyph icon={symbol} /> : contactInitial(name)}
+    </span>
+  );
+}
 
 /** Rows build their mark afresh each render; what it draws is its icon and colour. */
 function sameTaskMarkProps(

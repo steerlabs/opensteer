@@ -717,7 +717,7 @@ class Mutation {
     const at = new Date(Math.max(state.now.getTime(), state.lastCommitAt.getTime()));
     let floor = state.prunedThroughSequence;
     let count = state.retainedChangeCount;
-    // The schemas repaired by 0153 and 0156 predate the byte total, which 0266 counts afterwards.
+    // The schemas repaired by 0153 and 0156 predate the byte total, which 0268 counts afterwards.
     let bytes = schema === "current" ? state.retainedChangeBytes : 0;
     for (const write of this.#receipts) await write(head);
     for (const id of [...this.#attention.keys()].sort()) await this.#attention.get(id)!.write();

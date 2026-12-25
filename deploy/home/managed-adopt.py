@@ -366,6 +366,9 @@ class AdoptionController:
             urllib.request.HTTPSHandler(context=self.ssl_context),
             _NoRedirectHandler(),
         )
+        # Named, because Cloudflare, which stands before every Connect address, refuses Python's own
+        # name for its client (error 1010): the archive then never arrived.
+        self.claim_opener.addheaders = [("User-Agent", "opensteer-home")]
 
     def _basic_auth_header(self) -> str:
         raw = f"{self.oidc_client_id}:{self.oidc_client_secret}".encode("utf-8")
@@ -1231,17 +1234,20 @@ class AdoptionController:
                     self._save_state("downloaded", claim["transferId"])
                     log(f"Downloaded archive for transfer {claim['transferId']} ({claim['sizeBytes']} bytes).")
                     continue
-                if dl_outcome == "reclaim":
-                    log(f"Archive download requires a fresh claim ({reason}); re-claiming.")
-                    reclaim_outcome, _ = self._reclaim_for_current_attempt(claim)
-                    if reclaim_outcome == "called_off":
-                        return EXIT_CALLED_OFF
-                    continue
                 download_failures += 1
                 delay = min(
                     max(self.poll_interval, 1.0) * (2 ** min(download_failures - 1, 3)),
                     self.max_backoff,
                 )
+                if dl_outcome == "reclaim":
+                    log(f"Archive download requires a fresh claim ({reason}); re-claiming.")
+                    # A refused token is replaced at once; what a fresh one did not cure waits.
+                    if download_failures > 1:
+                        sleep_interruptible(delay)
+                    reclaim_outcome, _ = self._reclaim_for_current_attempt(claim)
+                    if reclaim_outcome == "called_off":
+                        return EXIT_CALLED_OFF
+                    continue
                 log(f"Archive download failed ({reason}); retrying in {delay:.1f}s.")
                 sleep_interruptible(delay)
                 continue

@@ -29,6 +29,7 @@ import { refreshAssignmentWorkerSummaries } from "./assignment-store.js";
 import { jsonValue } from "./store-primitives.js";
 import {
   taskPageThreadsFromRows,
+  threadPersonWaiting,
   threadProviderRetry,
   threadRunQueued,
 } from "./personal-task-store.js";
@@ -103,6 +104,7 @@ export async function publishThreadSummaryValues(
       threadVisitSelection,
     ])
     .select(threadRunQueued.as("runQueued"))
+    .select(threadPersonWaiting.as("personWaiting"))
     .select(threadProviderRetry.as("retry"))
     // Schemas before 0250 have no queued execution choice.
     .select((schema === "current" ? queuedExecutions : sql<null>`null`).as("queuedExecutions"))

@@ -435,6 +435,56 @@ elif [ -e "${back}" ]; then /bin/rm "${back}"; /bin/mv "${home}" "${theirs}"; /b
     }
   });
 
+  it("makes a task's folder in Agent home for a file brought to it, and only for that", async () => {
+    const base = await realpath(await mkdtemp(join(tmpdir(), "brought-new-folder-")));
+    const agentHome = join(base, "home");
+    await mkdir(agentHome);
+    await mkdir(join(base, "elsewhere"));
+    await symlink(join(base, "elsewhere"), join(agentHome, "linked"));
+    const handler = new HomeFilesHandler({
+      agentHomePath: agentHome,
+      dataDirectory: join(base, "runner"),
+      helperBinary,
+      transfers: { ...memoryTransfers().client, download: async () => Buffer.from("whole") },
+    });
+    const ask = (folder: string, request: object) =>
+      handler.handle(
+        {
+          ...fence,
+          requestId: randomUUID(),
+          root: { kind: "task", workspace: "home", folder },
+          ...request,
+        } as never,
+        new AbortController().signal,
+      );
+    const put = (folder: string) =>
+      ask(folder, {
+        type: "host.home-files.put",
+        name: "film.mov",
+        offset: 0,
+        sizeBytes: 5,
+        transfer: { id: randomUUID(), token: "t".repeat(32) },
+        uploadId: randomUUID(),
+      });
+    try {
+      for (const read of [
+        { type: "host.home-files.search", query: "film" },
+        { type: "host.home-files.list", limit: 5, offset: 0, pathSegmentsBase64: [] },
+      ])
+        await expect(ask("manager", read)).rejects.toBeInstanceOf(HomeFilesError);
+      expect(await readdir(agentHome)).toEqual(["linked"]);
+      expect(await put("manager")).toMatchObject({ path: "Uploads/film.mov", received: 5 });
+      expect(await readFile(join(agentHome, "manager/Uploads/film.mov"), "utf8")).toBe("whole");
+      // Never outside Agent home: through a link, or in a folder named by its whole path.
+      for (const outside of ["linked/new", join(base, "missing")])
+        await expect(put(outside)).rejects.toBeInstanceOf(HomeFilesError);
+      expect(await readdir(join(base, "elsewhere"))).toEqual([]);
+      expect(await readdir(base)).not.toContain("missing");
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
   it("says that the disk is full, and goes on once there is room", async () => {
     const base = await realpath(await mkdtemp(join(tmpdir(), "brought-full-")));
     let full = true;

@@ -1,6 +1,5 @@
 import {
   automationGlyph,
-  automationName,
   automationShape,
   conversationName,
   describeCadence,
@@ -89,7 +88,7 @@ export function AutomationsPage() {
                 <span className="automations-group__count">{section.items.length}</span>
               </h2>
               <div
-                className={`automations-list${section.id === "attention" ? " automations-list--attention" : ""}${section.id === "system" ? " automations-list--quiet" : ""}`}
+                className={`automations-list${section.id === "attention" ? " automations-list--attention" : ""}`}
               >
                 {section.items.map(({ item, problem }) => (
                   <AutomationRow
@@ -106,10 +105,6 @@ export function AutomationsPage() {
                 <p className="automations-group__hint">
                   Once a one-time automation has run, it leaves this list. What it said stays in its
                   conversation.
-                </p>
-              ) : section.id === "system" ? (
-                <p className="automations-group__hint">
-                  Opensteer’s own upkeep. What it learns goes into your agent’s memory.
                 </p>
               ) : null}
             </section>
@@ -171,18 +166,15 @@ function AutomationRow({
 }) {
   const shape = automationShape(summary.source);
   const paused = summary.status === "paused" && !problem;
-  const system = summary.systemRole != null;
   const run = latestRun(summary.latestOccurrence, now);
   const detail = problem
     ? (summary.watch?.lastError ?? summary.latestOccurrence?.error ?? null)
     : null;
   const glyph = problem
     ? " automation-row__glyph--attention"
-    : system
-      ? " automation-row__glyph--system"
-      : shape === "once" && !paused
-        ? " automation-row__glyph--once"
-        : "";
+    : shape === "once" && !paused
+      ? " automation-row__glyph--once"
+      : "";
   return (
     <AreaLink
       className={`automation-row${problem ? " automation-row--attention" : ""}${paused ? " automation-row--paused" : ""}`}
@@ -190,20 +182,10 @@ function AutomationRow({
       to={automationPath(summary.id)}
     >
       <span className={`automation-row__glyph${glyph}`}>
-        <Icon
-          name={
-            problem
-              ? "alert-circle"
-              : summary.systemRole === "memory-nightly"
-                ? "moon"
-                : system
-                  ? "sparkles"
-                  : automationGlyph[shape]
-          }
-        />
+        <Icon name={problem ? "alert-circle" : automationGlyph[shape]} />
       </span>
       <span className="automation-row__body">
-        <span className="automation-row__name">{automationName(summary)}</span>
+        <span className="automation-row__name">{summary.name}</span>
         <span className="automation-row__line">
           {problem ? (
             <span className="automation-row__problem">
@@ -219,7 +201,7 @@ function AutomationRow({
                   ? `Set for ${formatMoment(summary.source.schedule.at, now, true)}`
                   : describeCadence(summary.source, machine)}
               </span>
-              {system ? null : <Where snapshot={snapshot} summary={summary} />}
+              <Where snapshot={snapshot} summary={summary} />
               {run && !paused && (run.tone === "bad" || run.tone === "warn") ? (
                 <State text={run.text} tone={run.tone} />
               ) : null}

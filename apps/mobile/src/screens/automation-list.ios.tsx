@@ -53,7 +53,6 @@ const tileFill: Record<AutomationRowLook, string> = {
   once: color.emberWash,
   paused: color.surfaceRaised,
   plain: color.surfaceRaised,
-  system: color.surfaceRaised,
 };
 
 const tileTint: Record<AutomationRowLook, string> = {
@@ -61,7 +60,6 @@ const tileTint: Record<AutomationRowLook, string> = {
   once: color.ember,
   paused: color.textSoft,
   plain: color.textSoft,
-  system: color.muted,
 };
 
 /**

@@ -11,3 +11,10 @@
  * restores it on every return; anywhere else that starts a task writes here.
  */
 export const homeDraftId = "home";
+/** The personal manager being set up. It is written to someone else, so it is a draft apart. */
+export const managerDraftId = "manager";
+
+/** The draft a new task is written in, and goes back to: Home's own, or a manager's. */
+export function newTaskDraftId(manager: boolean | undefined): string {
+  return manager ? managerDraftId : homeDraftId;
+}

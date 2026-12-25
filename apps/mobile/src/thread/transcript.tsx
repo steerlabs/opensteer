@@ -25,7 +25,6 @@ import { useClientConnectionName, useMainComputerAway } from "@opensteer/client/
 import {
   assistantByline,
   incomingMessageAction,
-  isPlatformNote,
   conversationActivities,
   conversationTurn,
   formatClockTime,
@@ -42,6 +41,7 @@ import {
   silentRunLabel,
   incomingMessagePreview,
   messageAuthorName,
+  noteAuthor,
   messageFoldLines,
   pluginReceiptOutcome,
   thoughtTitle,
@@ -191,7 +191,8 @@ export const TranscriptGroupRow = memo(function TranscriptGroupRow(props: {
    * it across rows leaving the list's mounted window.
    */
   readonly open: boolean | null;
-  readonly onToggleOpen: (rowKey: string, open: boolean, kind?: "question") => void;
+  /** `inPlace`: what the reader opens grows below its first line, which stays where it is. */
+  readonly onToggleOpen: (rowKey: string, open: boolean, inPlace?: boolean) => void;
   readonly reveal?: string | null;
   readonly highlightRequestId: string | null;
   /** Opens one step's detail. */
@@ -249,7 +250,7 @@ export const TranscriptGroupRow = memo(function TranscriptGroupRow(props: {
         <AnsweredQuestionRow
           entry={group.entry}
           open={props.open === true}
-          onToggle={() => props.onToggleOpen(group.key, props.open === true, group.kind)}
+          onToggle={() => props.onToggleOpen(group.key, props.open === true, true)}
         />
       ) : props.voiceThread === true &&
         group.entry.messageKind !== "assistant" &&
@@ -262,7 +263,7 @@ export const TranscriptGroupRow = memo(function TranscriptGroupRow(props: {
           conversation={props.conversation === true}
           joinedRun={props.conversation !== true && group.joinedRun === true}
           onReply={props.onReply}
-          onToggle={() => props.onToggleOpen(group.key, props.open === true)}
+          onToggle={() => props.onToggleOpen(group.key, props.open === true, true)}
           open={props.open === true}
           message={group.entry}
           onOpenThread={props.onOpenThread}
@@ -1738,9 +1739,10 @@ export function Message(props: {
   }
 
   const author = message.author;
-  if (isPlatformNote(author)) {
+  const noted = noteAuthor(message, scope?.log === true);
+  if (noted) {
     return (
-      <RecoveryNote author={author} message={message} onToggle={props.onToggle} open={props.open} />
+      <MessageNote author={noted} message={message} onToggle={props.onToggle} open={props.open} />
     );
   }
   const mine = author.kind === "human" && author.userId === props.viewerUserId;
@@ -2041,6 +2043,9 @@ function AnsweredQuestionRow(props: {
   );
 }
 
+const sourceSymbol = (author: MessageEntry["author"]) =>
+  author.kind === "trigger" || author.kind === "watch" ? "bolt" : "bubble.left";
+
 /** Why Opensteer spoke unprompted: what woke the turn, above its reply. */
 function TurnSource(props: {
   readonly source: NonNullable<Turn["source"]>;
@@ -2051,11 +2056,7 @@ function TurnSource(props: {
   const threadId = task?.workerThread.id ?? (author.kind === "agent" ? author.threadId : null);
   const content = (
     <View style={styles.updateLineHead}>
-      <Symbol
-        name={author.kind === "trigger" || author.kind === "watch" ? "bolt" : "bubble.left"}
-        size={14}
-        tint={color.muted}
-      />
+      <Symbol name={sourceSymbol(author)} size={14} tint={color.muted} />
       <AppText role="caption" tone="muted" style={{ fontSize: 12 }}>
         {name} · {formatClockTime(createdAt)}
         {threadId ? " ›" : ""}
@@ -2072,9 +2073,9 @@ function TurnSource(props: {
   );
 }
 
-/** What Opensteer noted about the task: one line naming it, opening in place to what was said. */
-function RecoveryNote(props: {
-  readonly author: Extract<MessageEntry["author"], { readonly kind: "platform" }>;
+/** What has a `noteAuthor`: one line naming who it is from, opening in place to what was said. */
+function MessageNote(props: {
+  readonly author: Exclude<MessageEntry["author"], { readonly kind: "human" }>;
   readonly message: MessageEntry;
   /** Whether the reader opened it, which the pane keeps across scrolling. */
   readonly open: boolean;
@@ -2085,26 +2086,26 @@ function RecoveryNote(props: {
   const name = messageAuthorName(author);
   return (
     <View style={styles.updateLine}>
-      <View style={styles.updateLineHead}>
-        <Symbol name="bubble.left" size={13} tint={color.muted} />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={props.onToggle}
+        style={({ pressed }) => [trace.row, styles.statusButton, pressed && trace.pressed]}
+      >
+        <Symbol name={sourceSymbol(author)} size={13} tint={color.muted} />
         <AppText numberOfLines={1} role="caption" style={styles.updateLineSource} tone="soft">
           {name}
         </AppText>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded: open }}
-          onPress={props.onToggle}
-          style={styles.updateLineToggle}
-        >
+        {said === null ? null : (
           <AppText role="caption" tone="muted">
             {said}
           </AppText>
-          <AppText role="caption" style={trace.figures} tone="muted">
-            {formatClockTime(message.createdAt)}
-          </AppText>
-          <Symbol name={open ? "chevron.down" : "chevron.right"} size={11} tint={color.muted} />
-        </Pressable>
-      </View>
+        )}
+        <AppText role="caption" style={trace.figures} tone="muted">
+          {formatClockTime(message.createdAt)}
+        </AppText>
+        <Symbol name={open ? "chevron.down" : "chevron.right"} size={11} tint={color.muted} />
+      </Pressable>
       {message.delivery ? (
         <View accessibilityRole="alert" style={styles.failure}>
           <AppText role="secondaryMedium" tone="danger">
@@ -2530,7 +2531,8 @@ const styles = StyleSheet.create({
     paddingLeft: space[12],
   },
   updateBody: { alignSelf: "stretch" },
-  updateLine: { alignSelf: "stretch", gap: space[2] },
+  /** It leads into the work it began: the air inside its touch target is not added to the gap. */
+  updateLine: { alignSelf: "stretch", gap: space[2], marginBottom: -space[12] },
   updateLineBody: {
     borderLeftColor: color.lineStrong,
     borderLeftWidth: 1,
@@ -2540,13 +2542,6 @@ const styles = StyleSheet.create({
   },
   updateLineHead: { alignItems: "center", flexDirection: "row", gap: space[6] },
   updateLineSource: { flexShrink: 1 },
-  updateLineToggle: {
-    alignItems: "center",
-    flexDirection: "row",
-    flexShrink: 0,
-    gap: space[6],
-    minHeight: touchTarget,
-  },
   inputFrom: { alignItems: "center", flexDirection: "row", gap: space[6], minHeight: touchTarget },
   thoughtScroll: { paddingBottom: space[4], paddingTop: 2 },
   /** A task's turn: the air between a stretch of work and the prose around it. */
@@ -2572,6 +2567,7 @@ const styles = StyleSheet.create({
     maxWidth: "100%",
     paddingHorizontal: 0,
   },
+  /** A line of the trace that stands on its own and is pressed. */
   statusButton: { minHeight: touchTarget },
   /** A thought's own words, in the trace's quieter ink: the work, not the reply. */
   notice: {

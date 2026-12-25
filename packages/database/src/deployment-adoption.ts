@@ -46,7 +46,7 @@ import {
   threadPathLinks,
   type ChannelLinks,
 } from "./store-primitives.js";
-import { resumedScheduleFireAt, skippedMemoryAfterMove } from "./trigger-store.js";
+import { resumedScheduleFireAt } from "./trigger-store.js";
 
 /**
  * Present only while an adoption is unfinished. It is created before anything is restored and
@@ -238,7 +238,6 @@ export interface DeploymentAdoptionReport {
   readonly runsSettledUnknown: number;
   readonly commandsSettledUnknown: number;
   readonly occurrencesSettledUnknown: number;
-  readonly occurrencesCanceled: number;
   readonly operationsSettledUnknown: number;
   readonly commandAttemptsSettledUnknown: number;
   readonly shellSessionsEnded: number;
@@ -538,7 +537,7 @@ async function adoptedDeployment(
  * the new migration: can a row it adds make a Home start, send or repeat something by itself? If so,
  * settle it in `settleRestoredWork` (or `settleRestoredPluginWork`) first.
  */
-export const restoreReadThrough = "0267_hosted_browser_logout_notify";
+export const restoreReadThrough = "0269_hosted_browser_logout_notify";
 
 /** Under the offline authority lease, as at adoption. Finalizing each Run needs
  * its own transaction in lock order. The restored volumes stay unpublished until
@@ -1039,113 +1038,6 @@ export async function settleSealedHomeWork(
   );
 }
 
-/**
- * Pending user tasks follow the main computer (`following-work.ts`). A managed memory wake reads the
- * hosting computer's Agent home, so it cannot be dispatched there after a move.
- * Skip only work known never to have left. The next pass reads from the last
- * completed pass, including changes covered by this skipped wake.
- */
-async function settleUnsentMemoryAtMove(
-  database: Kysely<DatabaseSchema>,
-  step: ReturnType<typeof settlementStep>,
-  links: ChannelLinks,
-  now: Date,
-  adopting: boolean,
-) {
-  // A seal can be reversed. Leave queued work for adoption to skip.
-  const pending = adopting
-    ? await database
-        .selectFrom("triggerOccurrences")
-        .innerJoin("triggers", "triggers.id", "triggerOccurrences.triggerId")
-        .innerJoin("commands", "commands.id", "triggerOccurrences.commandId")
-        .select(["triggerOccurrences.id", "triggerOccurrences.commandId"])
-        .where("triggers.systemRole", "is not", null)
-        .where("triggerOccurrences.status", "=", "pending")
-        .where("commands.status", "=", "pending")
-        .orderBy("triggerOccurrences.id")
-        .execute()
-    : [];
-  for (const occurrence of pending)
-    await step(async (tx) => {
-      await tx
-        .updateTable("triggerOccurrences")
-        .set({
-          completedAt: now,
-          error: jsonValue(skippedMemoryAfterMove),
-          status: "canceled",
-          updatedAt: now,
-        })
-        .where("id", "=", occurrence.id)
-        .where("status", "=", "pending")
-        .returning("id")
-        .executeTakeFirstOrThrow();
-      await tx
-        .updateTable("commands")
-        .set({ lastError: jsonValue(skippedMemoryAfterMove), status: "failed", updatedAt: now })
-        .where("id", "=", occurrence.commandId)
-        .where("status", "=", "pending")
-        .returning("id")
-        .executeTakeFirstOrThrow();
-    });
-
-  // A Host claim can precede binding. Even on the original sealed Home, a
-  // memory turn that never had a binding cannot receive a Runner Stop proof.
-  // Check the actual seed, not just the task: owners can message a worker too.
-  const unsent = (db: Kysely<DatabaseSchema>) =>
-    db
-      .selectFrom("runs")
-      .innerJoin("threadInputs", "threadInputs.messageId", "runs.seedInputId")
-      .innerJoin("triggers", "triggers.anchorThreadId", "runs.threadId")
-      .innerJoin("triggerOccurrences", "triggerOccurrences.triggerId", "triggers.id")
-      .innerJoin("commands", "commands.runId", "runs.id")
-      .select("runs.id")
-      .where("runs.status", "in", adopting ? ["queued", "starting"] : ["starting"])
-      .where("runs.bindingGeneration", "is", null)
-      .where("runs.finishIntent", "is", null)
-      .where((eb) =>
-        eb.not(
-          eb.exists(
-            eb
-              .selectFrom("runAttempts")
-              .select("id")
-              .whereRef("runAttempts.runId", "=", "runs.id")
-              .where("runAttempts.bindingGeneration", "is not", null),
-          ),
-        ),
-      )
-      .where("triggers.systemRole", "is not", null)
-      .where("commands.type", "=", "run.execute")
-      .where("commands.status", "in", adopting ? ["pending", "dispatched"] : ["dispatched"])
-      .where(
-        sql<boolean>`thread_inputs.authority_source->>'kind' = 'trigger-occurrence'
-        and thread_inputs.authority_source->>'occurrenceId' = trigger_occurrences.id`,
-      );
-  const candidates = await unsent(database).orderBy("runs.id").execute();
-  for (const run of candidates)
-    await step(async (tx) => {
-      // Read the attempts in a new statement after taking the binding lock.
-      // Otherwise a binding committed while waiting could be absent from
-      // the join's snapshot. A bound claim needs an actual Stop proof.
-      await tx
-        .selectFrom("runs")
-        .select("id")
-        .where("id", "=", run.id)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      const current = await unsent(tx).where("runs.id", "=", run.id).executeTakeFirst();
-      if (!current) return;
-      await finalizeRunTransaction(tx, {
-        completedAt: now,
-        links,
-        runId: run.id,
-        source: "host",
-        queuedInputCancellation: "seed-input",
-        status: "interrupted",
-      });
-    });
-  return pending.length;
-}
-
 async function settleInFlightWork(
   database: Kysely<DatabaseSchema>,
   step: ReturnType<typeof settlementStep>,
@@ -1171,14 +1063,6 @@ async function settleInFlightWork(
   // Messages to chats, before anything below writes new ones. At a seal too: a send whose runtime
   // never answered the seal's drain may have left, and none is sent again by the next computer.
   await step((transaction) => settleChatDeliveries(transaction, now, movedMessage));
-
-  const occurrencesCanceled = await settleUnsentMemoryAtMove(
-    database,
-    step,
-    input.links,
-    now,
-    adoption !== undefined,
-  );
 
   // Commands the old Home sent and never heard back about: before the Runs below, so ending a Run
   // never turns one into a failure. A steer is settled the way a Host restart settles one; the
@@ -1312,7 +1196,6 @@ async function settleInFlightWork(
     runsSettledUnknown: runs.length,
     commandsSettledUnknown: commands.length,
     occurrencesSettledUnknown: firings.length,
-    occurrencesCanceled,
     operationsSettledUnknown,
     commandAttemptsSettledUnknown,
     shellSessionsEnded,

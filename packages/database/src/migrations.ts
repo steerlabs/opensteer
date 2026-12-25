@@ -10,6 +10,11 @@ import {
   applyDeviceAccessRules,
   deviceAccessRulesMigrationName,
 } from "./device-access-rules-migration.js";
+import { applyChatTasks, chatTasksMigrationName } from "./chat-tasks-migration.js";
+import {
+  applyMemoryPassesEnd,
+  memoryPassesEndMigrationName,
+} from "./memory-passes-end-migration.js";
 import { migratePluginRules } from "./plugin-rules-migration.js";
 import {
   applyHostedBrowserLogoutNotify,
@@ -2032,6 +2037,8 @@ export function migrationProvider(options?: {
               [mainComputerStayedMigrationName]: { up: applyMainComputerStayed },
               [historyIndexesMigrationName]: { up: applyHistoryIndexes },
               [accountOriginMigrationName]: { up: applyAccountOrigin },
+              [chatTasksMigrationName]: { up: applyChatTasks },
+              [memoryPassesEndMigrationName]: { up: applyMemoryPassesEnd },
               [retainedChangeBytesMigrationName]: { up: applyRetainedChangeBytes },
               [hostedBrowserLogoutNotifyMigrationName]: { up: applyHostedBrowserLogoutNotify },
             }

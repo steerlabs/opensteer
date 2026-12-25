@@ -1,10 +1,12 @@
 import { useDraftVersion } from "../thread/use-draft-version.js";
+import { withPlace } from "@opensteer/client/composer-shelf";
 import { clientScopeKey } from "@opensteer/client/connections";
 import { clientIssue, failureSentence, presentClientIssue } from "@opensteer/client/feedback";
 import {
   useClientConnection,
   useHostSelector,
   useHostSelectorWhen,
+  useManagerSetUp,
   useModelName,
   useNewTaskChoice,
   useTaskStarts,
@@ -13,6 +15,7 @@ import {
 } from "@opensteer/client/react";
 import { type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
+import { ContactAvatar } from "../ui/task-mark.js";
 import { notSentIssue } from "../ui/connection-live.js";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
 import { normalizeThreadFolder, type UserId } from "@opensteer/core";
@@ -21,6 +24,9 @@ import {
   engineAccessMode,
   enqueueDraft,
   hostMessageOutbox,
+  managerStart,
+  managerWords,
+  taskMark,
   mutationIdempotencyKey,
   newTaskExecution,
   newTaskPlace,
@@ -28,6 +34,8 @@ import {
   rememberFreePick,
   resolveExecutionSelection,
   sameWorkspaceTarget,
+  startsManager,
+  writtenForChat,
   type HostClient,
   type HostSnapshot,
   type ExecutionSelection,
@@ -59,13 +67,19 @@ import type { ComposerEditorHandle } from "@opensteer/client/references";
 import * as Haptics from "expo-haptics";
 import { ActivityIndicator, StyleSheet, View, type ScrollViewInstance } from "react-native";
 import { useReducedMotion } from "react-native-reanimated";
-import { newTaskDraftKey, threadDraftRevision } from "../client/thread-drafts.js";
+import {
+  draftHasContent,
+  newTaskDraftKey,
+  threadDraftRevision,
+  type ThreadDraftStore,
+} from "../client/thread-drafts.js";
 import type { FirstMessageAttachmentDraftScope } from "../platform/attachment-draft-files.js";
 import { color, space } from "../theme.js";
 import { NewGroupSheet } from "../threads/group-name.js";
 import {
   attachmentKey,
   draftAttachmentPart,
+  forgetDraftFiles,
   sameDraftAttachmentKeys,
   useDraftAttachments,
 } from "../thread/draft-attachments.js";
@@ -80,10 +94,12 @@ import { useDraftPlaces } from "../thread/shelf/use-composer-shelf.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { useMobileClient, useMobileSelector } from "../ui/mobile-client-context.js";
 import { bubbleSettleMs } from "../ui/motion.js";
-import { homeDraftId } from "../home/home-draft.js";
+import { newTaskDraftId } from "../home/home-draft.js";
 import { HomeContextLine, homeComputerStatus } from "../home/home-context-line.js";
 import { delay } from "@opensteer/shared/delay";
+import { AnswerPill } from "../thread/answer-pill.js";
 import { ComposerOutcome, ComposerNotice } from "../thread/composer-notice.js";
+import { AppText } from "../ui/primitives.js";
 
 const homeQuestion = "What do you want to get done?";
 
@@ -105,8 +121,10 @@ export interface HomeRoot {
 /**
  * A new task, before it exists: made by its first message, so looking and
  * leaving leaves nothing behind. Drawn as Home, or beside a page on a wider
- * window; both are views of the one Home draft. It mounts only once the
- * signed-in person is known, keyed by them, because its draft is theirs.
+ * window; both are views of the one Home draft. A personal manager being set
+ * up is drawn here too, from a draft of its own. It mounts only once the
+ * signed-in person is known, keyed by them and by the draft, because
+ * everything here belongs to that one draft.
  */
 interface NewTaskProps {
   readonly autoFocus: boolean;
@@ -117,6 +135,9 @@ interface NewTaskProps {
   readonly groupId: string | null;
   readonly onGroup: (groupId: string | null) => void;
   readonly hostClient: HostClient | null;
+  /** The task is a personal manager, being set up: a chat on the main computer. */
+  readonly manager?: boolean | undefined;
+  readonly onManager?: ((manager: boolean) => void) | undefined;
   /** The native editor can take focus without a touch, including from a keyboard. */
   readonly onEditorFocus?: (() => void) | undefined;
   /** Changes the drafted task folder; null starts the task in Agent home instead. */
@@ -147,7 +168,7 @@ export function NewTaskPane(props: NewTaskProps): ReactNode {
     <NewTask
       {...props}
       hostClient={props.hostClient}
-      key={`${props.deploymentId}:${userId}`}
+      key={`${props.deploymentId}:${userId}:${newTaskDraftId(props.manager)}`}
       userId={userId}
     />
   );
@@ -159,10 +180,11 @@ function NewTask(
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const client = useMobileClient();
   const drafts = client.drafts;
-  const { deploymentId, hostClient, onFolder, onGroup, onStarted, userId } = props;
+  const { deploymentId, hostClient, onFolder, onGroup, onManager, onStarted, userId } = props;
+  const manager = props.manager === true;
   const snapshot = useHostSelector(hostClient, selectNewTaskHost, sameNewTaskHost);
   const root = props.root ?? null;
-  const draftId = homeDraftId;
+  const draftId = newTaskDraftId(manager);
   const draftKey = newTaskDraftKey(draftId);
   useDraftVersion(drafts, deploymentId, userId, draftKey);
   const draft = drafts.readDraft(deploymentId, userId, draftKey);
@@ -227,6 +249,8 @@ function NewTask(
   const choice = useNewTaskChoice({
     draft: draftPick,
     home: snapshot,
+    // A manager works in Agent home.
+    main: manager,
     saved: draft?.workspaceTarget,
     scope: scopeKey,
   });
@@ -355,20 +379,25 @@ function NewTask(
         : live.keptAccessMode;
       if (accessMode === null) throw new NotStarted(live.accessReason ?? "Choose another AI.");
       const { harnessInstanceId, modelSelection } = chosen;
+      const content = [
+        ...(words ? [{ type: "text" as const, text: words }] : []),
+        ...carriedPlaces,
+        ...carried.flatMap((item) => draftAttachmentPart(item) ?? []),
+      ];
       const key = await enqueueDraft(
         outbox,
         scope,
         {
           type: "thread.start",
-          content: [
-            ...(words ? [{ type: "text" as const, text: words }] : []),
-            ...carriedPlaces,
-            ...carried.flatMap((item) => draftAttachmentPart(item) ?? []),
-          ],
           environmentId: chosen.environmentId,
           execution: { accessMode, harnessInstanceId, modelSelection },
-          ...(activeFolder ? { folder: activeFolder } : {}),
-          ...(groupId ? { groupId } : {}),
+          ...(manager
+            ? startsManager(content)
+            : {
+                content,
+                ...(activeFolder ? { folder: activeFolder } : {}),
+                ...(groupId ? { groupId } : {}),
+              }),
           idempotencyKey: mutationIdempotencyKey("message"),
         },
         {
@@ -400,8 +429,8 @@ function NewTask(
       }
       staged.release(carried.map(attachmentKey));
       releaseWorkspace();
-      if (activeFolder) onFolder?.(null);
-      if (groupId) onGroup(null);
+      if (!manager && activeFolder) onFolder?.(null);
+      if (!manager && groupId) onGroup(null);
     } catch (error) {
       if (!mounted.current) return;
       const key = `start:${Date.now()}`;
@@ -424,10 +453,28 @@ function NewTask(
     (sentRow !== null &&
       phase === "ready" &&
       (sentRow.phase === "sending" || (sentRow.phase === "waiting" && !sentRow.uncertain)));
+  // What was sent is no longer this screen, which is a new task again: a manager is set up once.
+  const settle = useEffectEvent(() => {
+    if (manager) onManager?.(false);
+    else setSentKey(null);
+  });
   useEffect(() => {
     if (sentKey !== null && !underWay) setSentKey(null);
   }, [sentKey, underWay]);
   const sent = underWay ? (started?.row ?? sentRow) : null;
+
+  // Whoever has a chat goes on in it, with what they wrote here: all of it, once its files are on
+  // the Home. What was just sent opens it by itself, below.
+  const { chatId, held } = useManagerSetUp(hostClient, manager);
+  const goOn = useEffectEvent((chatId: string) => {
+    void moveToChat(drafts, files, draftKey, chatId).catch(noop);
+    onStarted(chatId);
+    onManager?.(false);
+  });
+  const busy = sentKey !== null || sending || !staged.settled;
+  useEffect(() => {
+    if (chatId !== null && !busy) goOn(chatId);
+  }, [chatId, busy]);
 
   const openStarted = useEffectEvent((threadId: string) => {
     const active = client.getSnapshot().selection;
@@ -435,7 +482,7 @@ function NewTask(
       active.deploymentId === deploymentId &&
       active.hostClient === hostClient &&
       onStarted(threadId);
-    if (!opened) setSentKey(null);
+    if (!opened) settle();
   });
   const startedId = started?.threadId;
   useEffect(() => {
@@ -448,9 +495,8 @@ function NewTask(
       if (waiting) openStarted(startedId);
     });
     // Once the task has faded in over this screen, it is Home again underneath.
-    const settle = () => setSentKey(null);
-    const ended = navigation.addListener("transitionEnd", settle);
-    const back = navigation.addListener("focus", settle);
+    const ended = navigation.addListener("transitionEnd", () => settle());
+    const back = navigation.addListener("focus", () => settle());
     return () => {
       waiting = false;
       ended();
@@ -458,34 +504,66 @@ function NewTask(
     };
   }, [navigation, reduceMotion, startedId]);
 
-  // The words go back to the draft; where the task was to start goes with them.
+  // The words go back to the draft they were written in, which is then the one shown; where the
+  // task was to start goes with them.
   const onRestored = ({ command }: StoredMessage) => {
     if (command.type !== "thread.start") return;
+    onManager?.(command.chat === true);
+    if (command.chat) return;
     onFolder?.(command.folder ?? null);
     onGroup(command.groupId ?? null);
   };
   const status = homeComputerStatus(selectedComputer, phase === "ready" ? "ready" : "offline");
   const place = newTaskPlace({ computers, folder: activeFolder, group, groups });
-  const contextLine =
-    place.length > 0 || status ? (
-      <HomeContextLine
-        computers={computers}
-        disabledReason={sending ? "Wait for the current change to finish." : null}
-        fallbackName={computerName}
-        group={group}
-        groups={groups ?? []}
-        onClearFolder={onFolder && (() => onFolder(null))}
-        onGroup={onGroup}
-        onNewGroup={() => {
-          const request = {};
-          placing.current = request;
-          setNaming(request);
-        }}
-        onSelect={selectComputer}
-        place={place}
-        status={status}
-      />
-    ) : null;
+  const written = text.trim() !== "" || staged.items.length > 0 || places.chosen > 0;
+  const startManager = async (): Promise<void> => {
+    await drafts.writeDraft(deploymentId, userId, draftKey, managerWords.hello);
+    // Which AI is the one thing left to choose: the words wait in the field for it.
+    if (blocker !== null)
+      return navigation.navigate("NewThread", {
+        deploymentId,
+        ...(execution.environmentId === null ? {} : { environmentId: execution.environmentId }),
+        manager: true,
+      });
+    await send(null, managerWords.hello);
+  };
+  const contextLine = manager ? (
+    <View style={styles.manager}>
+      <AppText role="body" style={styles.managerWords} tone="soft">
+        {managerWords.intro}
+      </AppText>
+      <AppText role="secondary" style={styles.managerWords} tone="muted">
+        {managerWords.model}
+      </AppText>
+      {written || held !== null ? null : (
+        <AnswerPill
+          busy={sending}
+          disabled={blocker !== null && !blocker.choose}
+          label={managerWords.sayHi}
+          onPress={() => void startManager().catch(noop)}
+          tone="primary"
+        />
+      )}
+    </View>
+  ) : place.length > 0 || status ? (
+    <HomeContextLine
+      computers={computers}
+      disabledReason={sending ? "Wait for the current change to finish." : null}
+      fallbackName={computerName}
+      group={group}
+      groups={groups ?? []}
+      onClearFolder={onFolder && (() => onFolder(null))}
+      onGroup={onGroup}
+      onNewGroup={() => {
+        const request = {};
+        placing.current = request;
+        setNaming(request);
+      }}
+      onSelect={selectComputer}
+      place={place}
+      status={status}
+    />
+  ) : null;
   // What Send came to and what the draft carries, under that line.
   const notices = (
     <>
@@ -519,13 +597,27 @@ function NewTask(
       }
       autoFocus={props.autoFocus}
       avoidKeyboard={props.avoidKeyboard}
-      blocker={blocker}
-      invitation={{ title: homeQuestion, context: contextLine }}
+      blocker={
+        written && sent === null && !sending && held === "sending"
+          ? { choose: false, reason: managerWords.onItsWay }
+          : blocker
+      }
+      invitation={{
+        ...(manager
+          ? {
+              mark: (
+                <ContactAvatar mark={taskMark({ icon: null })} name={managerWords.name} size={72} />
+              ),
+            }
+          : {}),
+        title: manager ? managerWords.name : homeQuestion,
+        context: contextLine,
+      }}
       draft={{ drafts, key: draftKey }}
       voice={props.voice === true}
       onVoiceLine={setLine}
       execution={execution}
-      folder={activeFolder}
+      folder={manager ? managerStart.folder : activeFolder}
       hostClient={hostClient}
       inputRef={input}
       onChangeText={changeText}
@@ -540,16 +632,21 @@ function NewTask(
           ...(conversation ? { conversation: true } : {}),
           deploymentId,
           ...(execution.environmentId === null ? {} : { environmentId: execution.environmentId }),
+          ...(manager ? { manager } : {}),
           ...(pickerAttemptId === undefined ? {} : { pickerAttemptId }),
         })
       }
-      onPickStarter={(starter) => {
-        if (!starter.home) return;
-        const home = computers.options.find((computer) => computer.home);
-        if (home && home.environmentId !== execution.environmentId) {
-          selectComputer(home.environmentId);
-        }
-      }}
+      onPickStarter={
+        manager
+          ? undefined
+          : (starter) => {
+              if (!starter.home) return;
+              const home = computers.options.find((computer) => computer.home);
+              if (home && home.environmentId !== execution.environmentId) {
+                selectComputer(home.environmentId);
+              }
+            }
+      }
       onRemoveQuote={noop}
       onSend={(selection, committedText) => void send(selection, committedText)}
       reconnecting={phase === "connecting" || phase === "recovering"}
@@ -594,7 +691,7 @@ function NewTask(
       scrollRef={root?.scrollRef}
       tabDock={root !== null}
       places={places}
-      placeholder="Ask Opensteer to…"
+      placeholder={manager ? managerWords.placeholder : "Ask Opensteer to…"}
       usageScope={{ deploymentId, userId }}
       quote={null}
       savedAttachmentKeys={draft?.attachments?.map(attachmentKey) ?? []}
@@ -647,6 +744,37 @@ function DraftUnsaved(): ReactNode {
     <ComposerNotice tone="failed">
       {failureSentence(presentClientIssue({ code: "draft-unsaved" }))}
     </ComposerNotice>
+  );
+}
+
+/** Puts what was written to a manager being set up into the chat the person has. */
+async function moveToChat(
+  drafts: ThreadDraftStore,
+  files: FirstMessageAttachmentDraftScope,
+  draftKey: string,
+  chatId: string,
+): Promise<void> {
+  const { deploymentId, userId } = files;
+  const written = drafts.readDraft(deploymentId, userId, draftKey);
+  if (written === null || !draftHasContent(written)) return;
+  const { attachments = [], places = [], text } = written;
+  const moved = await drafts.completeEdit(
+    drafts.captureEdit(deploymentId, userId, chatId),
+    (chat) => ({
+      text: writtenForChat(chat?.text ?? "", text),
+      // The Home has them: this phone's copies are the set-up's.
+      attachments: [
+        ...(chat?.attachments ?? []),
+        ...attachments.map((file) => ({ ...file, localUri: null })),
+      ],
+      places: [...places.reduce(withPlace, chat?.places ?? [])],
+    }),
+  );
+  if (!moved) return;
+  await drafts.discardDraft(deploymentId, userId, draftKey);
+  forgetDraftFiles(
+    files,
+    attachments.map(({ localUri }) => localUri),
   );
 }
 
@@ -703,5 +831,7 @@ function sameNewTaskHost(
 const styles = StyleSheet.create({
   // The composer's content keeps its own gap between the invitation's parts.
   invitation: { gap: space[16] },
+  manager: { alignItems: "center", gap: space[12] },
+  managerWords: { textAlign: "center" },
   waiting: { alignItems: "center", flex: 1, justifyContent: "center" },
 });

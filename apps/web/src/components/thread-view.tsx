@@ -8,6 +8,7 @@ import {
   ActiveUsageLimitContext,
   useHostSelector,
   useSyncingPlaceholder,
+  useThreadHistory,
   useThreadRow,
   useThreadScope,
   useTabSource,
@@ -18,7 +19,12 @@ import {
 import { ContinueOnMainNotice } from "./continue-on-main-notice.js";
 import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
 import { useOutboxTranscript } from "@opensteer/client/react";
-import { hostMessageOutbox, splitLocalMessages } from "@opensteer/client/host";
+import {
+  chatRecipient,
+  hostMessageOutbox,
+  managerWords,
+  splitLocalMessages,
+} from "@opensteer/client/host";
 import { useThreadVisits, useWakeForPerson } from "@opensteer/client/react";
 import type { PasswordsSetupOffer } from "@opensteer/client/host";
 import { readTail, type TailReading } from "@opensteer/shared/tailFollow";
@@ -40,7 +46,6 @@ import { placeContentLabel, taskComputerRemovedSentence, type Request } from "@o
 import {
   type AssignmentEntry,
   type ConversationActivitySelection,
-  type EarlierPageState,
   canRespondToRequests,
   conversationActivityTurn,
   conversationTurnRevealing,
@@ -57,6 +62,7 @@ import {
   applyTaskExecution,
   lastOwnMessage,
   placementForSelection,
+  readsAsConversation,
   taskWorkView,
   threadActivity,
   threadComposerPlaceholder,
@@ -130,7 +136,7 @@ import { RunPlacePictureScope, useDisplayDecoding } from "./workspace/run-place-
 import { LivePlace, useRunPlaceView } from "./workspace/viewfinder.js";
 import { useWorkspace } from "./workspace/workspace-context.js";
 import { SheetHandle } from "./workspace/sheet-handle.js";
-import { TaskMark } from "./workspace/task-mark.js";
+import { ContactAvatar, TaskMark } from "./workspace/task-mark.js";
 import { useTaskMark, useTaskStanding } from "./workspace/task-directory.js";
 import { PersonalReferences } from "./references/reference-scope.js";
 import { Unavailable } from "./references/unavailable.js";
@@ -444,8 +450,6 @@ const ThreadView = memo(function ThreadView({
   const [atTail, setAtTail] = useState(true);
   const seenSequenceRef = useRef<string | null>(null);
   const [pendingUpdates, setPendingUpdates] = useState(0);
-  const [earlierState, setEarlierState] = useState<EarlierPageState>("idle");
-  const loadingEarlier = earlierState === "loading";
   const earlierAnchor = useRef<{
     readonly scroller: HTMLElement;
     readonly key: string | null;
@@ -569,7 +573,29 @@ const ThreadView = memo(function ThreadView({
     requests,
     thread.id,
   ]);
-  const conversational = thread.purpose === "voice";
+  const history = useThreadHistory(
+    hostClient,
+    thread,
+    { entries, hasMore: canLoadEarlier, synchronized: detailCurrent },
+    {
+      target: revealMessage,
+      // The foot keeps itself in view.
+      onFill: () => {
+        if (!tailRef.current.follows) holdPlace();
+      },
+      // The whole transcript took the place of the one the jump was made in.
+      onFound: () => {
+        if (revealMessage)
+          setPendingReveal({
+            messageId: revealMessage.id,
+            move: revealMessage.move ?? moves.current,
+            found: true,
+          });
+      },
+    },
+  );
+  const { chat, conversational, earlier: earlierState } = history;
+  const loadingEarlier = earlierState === "loading";
   // In work, a message waiting behind the current turn stands unsent at the
   // conversation's foot until a Run takes it. In a conversation the reply under
   // way takes it, so the reader's own waiting words are a sent bubble there.
@@ -606,8 +632,8 @@ const ThreadView = memo(function ThreadView({
     [conversational, hasQueuedInputs, startsRun, withOutbox],
   );
   const incomingMessages = useMemo(
-    () => incomingTranscriptMessages(conversation, userId, conversational),
-    [conversation, conversational, userId],
+    () => incomingTranscriptMessages(conversation, userId, conversational, chat),
+    [chat, conversation, conversational, userId],
   );
   const observed = useMemo(
     () => observedPosition(conversation, conversational),
@@ -624,7 +650,9 @@ const ThreadView = memo(function ThreadView({
   const activity = threadActivity({ entries, runQueue: runQueue, thread });
   const stopTarget = threadStopTarget({ runQueue: runQueue, thread });
   const workView = taskWorkView(thread);
-  const stoppable = stopTarget !== null || (!conversational && workView.stoppable);
+  // A Voice conversation stops the reply it is giving; anything else, all it has at work.
+  const stopsReply = thread.purpose === "voice";
+  const stoppable = stopTarget !== null || (!stopsReply && workView.stoppable);
 
   const draftPick = useDraftPick(
     composerDraftKeyFor(deploymentId, userId, { kind: "thread", threadId: thread.id }),
@@ -918,19 +946,12 @@ const ThreadView = memo(function ThreadView({
         Math.min(scroller.clientHeight * 0.6, newestEarlier.getBoundingClientRect().height + 16),
     );
     const distance = scroller.scrollTop - from;
-    const transcript = scroller.querySelector<HTMLElement>(".transcript");
-    if (!transcript || !distance || window.matchMedia("(prefers-reduced-motion: reduce)").matches)
-      return;
-    // Compensate the scroll with a brief slide in the app's existing motion.
-    const style = getComputedStyle(transcript);
-    earlierMotion.current =
-      transcript.animate?.(
-        [{ transform: `translateY(${distance}px)` }, { transform: "translateY(0)" }],
-        {
-          duration: Number.parseFloat(style.getPropertyValue("--duration-med")) || 220,
-          easing: style.getPropertyValue("--ease-out").trim() || "ease-out",
-        },
-      ) ?? null;
+    if (!distance) return;
+    // Compensate the scroll with a brief slide.
+    earlierMotion.current = animateBriefly(scroller.querySelector<HTMLElement>(".transcript"), [
+      { transform: `translateY(${distance}px)` },
+      { transform: "translateY(0)" },
+    ]);
   }, [conversation, earlierState, loadingEarlier]);
 
   useLayoutEffect(() => {
@@ -946,8 +967,8 @@ const ThreadView = memo(function ThreadView({
     }
   }, [loadingEarlier]);
 
-  const loadEarlier = async () => {
-    if (loadingEarlier) return;
+  /** Keeps what is on screen where it is while an earlier page lands above it. */
+  const holdPlace = () => {
     const scroller = currentScroller();
     const top = scroller?.getBoundingClientRect().top ?? 0;
     const visible = (element: HTMLElement) => element.getBoundingClientRect().bottom > top;
@@ -982,13 +1003,18 @@ const ThreadView = memo(function ThreadView({
     if (scroller && button && document.activeElement === button)
       earlierFocus.current = { button, scroller };
     setFollows(false);
-    setEarlierState("loading");
-    try {
-      await hostClient.loadEarlierTranscript(thread.id);
-      setEarlierState("idle");
-    } catch {
-      setEarlierState("failed");
-    }
+  };
+  const loadEarlier = () => {
+    if (loadingEarlier) return;
+    holdPlace();
+    history.loadEarlier();
+  };
+  const showWhole = (next: boolean) => {
+    setActivityView(null);
+    history.showWhole(next);
+    goToTail();
+    // Other rows in the same place: they fade in, as a list's do when it turns to others.
+    animateBriefly(scrollRef.current, [{ opacity: 0.2 }, { opacity: 1 }]);
   };
 
   /* ---- Reading position: exact jumps ---- */
@@ -1230,7 +1256,10 @@ const ThreadView = memo(function ThreadView({
       ? taskComputerRemovedSentence
       : null;
   // The field names whom it writes to: the task by its name.
-  const recipient = useMemo(() => ({ lead: "Reply to", name: thread.title }), [thread.title]);
+  const recipient = useMemo(
+    () => (thread.chat ? chatRecipient(thread.title) : { lead: "Reply to", name: thread.title }),
+    [thread.chat, thread.title],
+  );
   // A fact about this task's own computer, never about this app's connection.
   const removedDevice = useHostSelector(
     hostClient,
@@ -1278,8 +1307,12 @@ const ThreadView = memo(function ThreadView({
   );
   // Before its first cut a task's transcript is unknown, not empty: nothing is drawn, and only a
   // slow first read says so, so a quick one never flashes a notice or the empty task's welcome.
-  const transcriptUnknown = !detailCurrent && cuts === 0;
-  const loadingTranscript = useSyncingPlaceholder(transcriptUnknown, withOutbox.length);
+  const transcriptUnknown = !detailCurrent && (cuts === 0 || (history.silent && history.opening));
+  // A chat can hold work of its own and still have nothing to show, till this device sends to it.
+  const nothingShown = chat
+    ? history.silent && projected.length === entries.length
+    : withOutbox.length === 0;
+  const loadingTranscript = useSyncingPlaceholder(transcriptUnknown && nothingShown, 0);
   const historyStatus =
     (historyState === "loading" && live) || loadingTranscript ? (
       <span className="thread__connection" role="status">
@@ -1342,8 +1375,9 @@ const ThreadView = memo(function ThreadView({
     ],
   );
   const heldByLimit = usageLimit?.model.holdsMessages === true;
+  // A conversation goes on with the next message. Only what a chat's queue holds needs Resume.
   const resume =
-    voiceThread || conversational
+    voiceThread || (conversational && !(chat && held))
       ? null
       : threadResume({
           entries,
@@ -1553,12 +1587,12 @@ const ThreadView = memo(function ThreadView({
   const stop = async () => {
     setStopFailure(null);
     try {
-      if (conversational) await hostClient.stopRun(thread.id);
+      if (stopsReply) await hostClient.stopRun(thread.id);
       else await hostClient.stopTask(thread.id);
     } catch (error) {
       const issue = clientIssue(error, {
         operation: "action",
-        label: conversational ? "stop this reply" : "stop this task",
+        label: stopsReply ? "stop this reply" : "stop this task",
       });
       setStopFailure(issue && presentClientIssue(issue));
     }
@@ -1643,6 +1677,7 @@ const ThreadView = memo(function ThreadView({
             >
               {phoneStage ? (
                 <ConversationSheetHandle
+                  chat={thread.chat === true}
                   hostClient={hostClient}
                   onToggle={setSheetOpen}
                   open={sheetOpen}
@@ -1654,6 +1689,7 @@ const ThreadView = memo(function ThreadView({
               <ConversationHeader
                 key={thread.id}
                 cause={cause}
+                chat={thread.chat ? { whole: history.whole, show: showWhole } : null}
                 computer={voiceThread ? null : taskComputer}
                 hostClient={hostClient}
                 onFind={() => setFinding(true)}
@@ -1722,15 +1758,21 @@ const ThreadView = memo(function ThreadView({
                       role="log"
                     >
                       {canLoadEarlier || loadingEarlier ? (
-                        <EarlierMessages state={earlierState} onClick={() => void loadEarlier()} />
+                        <EarlierMessages state={earlierState} onClick={loadEarlier} />
                       ) : null}
                       {/* Gone with the first message, this device's waiting ones too, so
                           their bubbles never jump when the Host takes them. */}
-                      {withOutbox.length === 0 &&
+                      {nothingShown &&
                       historyState === undefined &&
+                      !history.opening &&
+                      !(chat && earlierState === "failed") &&
                       !transcriptUnknown &&
                       !waiting?.length ? (
-                        <EmptyThread voice={voiceThread} />
+                        chat ? (
+                          <SilentChat hasMore={canLoadEarlier} />
+                        ) : (
+                          <EmptyThread voice={voiceThread} />
+                        )
                       ) : null}
                       {thread.forkedFrom ? (
                         <button
@@ -1743,7 +1785,9 @@ const ThreadView = memo(function ThreadView({
                           Forked from {thread.forkedFrom.title}
                         </button>
                       ) : null}
-                      <TaskHistoryContext value={voiceThread ? null : historyActions}>
+                      {/* Cutting back or copying what was said is for a transcript, as a chat's
+                          whole one is. */}
+                      <TaskHistoryContext value={voiceThread || chat ? null : historyActions}>
                         <ActiveUsageLimitContext value={usageLimit}>
                           <AgentTranscript
                             rowItemsRef={drawnRows}
@@ -1765,6 +1809,8 @@ const ThreadView = memo(function ThreadView({
                             // A conversation (Opensteer, a direct message) reads as messages, each
                             // turn's steps behind its reply; work keeps its whole trace in view.
                             conversation={conversational}
+                            chat={chat}
+                            log={history.whole}
                             live={live}
                             computers={computers}
                             entries={local.transcript}
@@ -1986,7 +2032,8 @@ const ThreadView = memo(function ThreadView({
                     }}
                     lastMessage={lastMessage}
                     voice={false}
-                    variant={conversational ? "conversation" : "work"}
+                    // One field for a chat and its log, so turning to either leaves it as it is.
+                    variant={readsAsConversation(thread) ? "conversation" : "work"}
                     key={composerKey}
                     composerHidden={dock.composerHidden}
                     voiceHidden={phoneStage && !sheetOpen}
@@ -2014,7 +2061,9 @@ const ThreadView = memo(function ThreadView({
                           }
                         : undefined
                     }
-                    stopLabel={conversational ? "Stop the reply" : "Stop the task"}
+                    stopLabel={
+                      stopsReply ? "Stop the reply" : thread.chat ? "Stop" : "Stop the task"
+                    }
                     running={stoppable}
                     sendBlocked={updatingExecution ? "Updating task settings…" : null}
                     stopping={activity === "stopping"}
@@ -2125,9 +2174,17 @@ function quoteFromMessage(message: MessageEntry): ComposerQuote {
   };
 }
 
+/** One short move at `--duration-med` and `--ease-out`; none for someone who asked for less motion. */
+function animateBriefly(element: HTMLElement | null, keyframes: Keyframe[]): Animation | null {
+  if (!element?.animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+    return null;
+  return element.animate(keyframes, { duration: 220, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+}
+
 /* ---- The conversation under a page, on a phone ---- */
 
 function ConversationSheetHandle({
+  chat,
   hostClient,
   onToggle,
   open,
@@ -2135,6 +2192,7 @@ function ConversationSheetHandle({
   threadId,
   title,
 }: {
+  readonly chat: boolean;
   readonly hostClient: HostClient;
   readonly onToggle: (open: boolean) => void;
   readonly open: boolean;
@@ -2147,7 +2205,13 @@ function ConversationSheetHandle({
   const mark = useTaskMark(hostClient, threadId);
   return (
     <SheetHandle
-      mark={<TaskMark size={20} mark={mark} />}
+      mark={
+        chat ? (
+          <ContactAvatar size={26} mark={mark} name={title} />
+        ) : (
+          <TaskMark size={20} mark={mark} />
+        )
+      }
       onToggle={onToggle}
       open={open}
       picture={
@@ -2162,6 +2226,15 @@ function ConversationSheetHandle({
 }
 
 /* ---- Empty state ---- */
+
+function SilentChat({ hasMore }: { readonly hasMore: boolean }) {
+  return (
+    <div className="hero__inner">
+      <h2 className="hero__title">{hasMore ? managerWords.silentLately : managerWords.silent}</h2>
+      <p className="hero__subtitle">{managerWords.intro}</p>
+    </div>
+  );
+}
 
 function EmptyThread({ voice = false }: { readonly voice?: boolean }) {
   return (

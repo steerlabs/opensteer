@@ -171,6 +171,7 @@ const harness = vi.hoisted(() => ({
       viewableItems: readonly { item: unknown }[];
     }) => void;
     readonly data?: readonly unknown[];
+    readonly initialNumToRender?: number;
     readonly renderScrollComponent?: (props: object) => ReactElement<{
       readonly onContentInsetChange?: (insets: { bottom: number; top: number }) => void;
     }>;
@@ -426,6 +427,7 @@ vi.mock("react-native-reanimated", () => {
     readonly onLayout?: (event: {
       nativeEvent: { layout: { height: number; width: number } };
     }) => void;
+    readonly onTouchStart?: () => void;
     readonly testID?: string;
     readonly style?: unknown;
   }) => {
@@ -434,6 +436,7 @@ vi.mock("react-native-reanimated", () => {
     return (
       <div
         aria-label={props.accessibilityLabel}
+        onTouchStart={props.onTouchStart}
         data-testid={props.testID}
         data-bubble-rise={props.entering === "bubbleRise" ? "yes" : undefined}
         data-style={props.testID ? JSON.stringify(flatten(props.style)) : undefined}
@@ -1431,7 +1434,10 @@ function fakeHost(initial: FixtureHostSnapshot) {
   const stopTask = vi.fn(async (_threadId: string) => undefined);
   const resumeThreadInputQueue = vi.fn(async (_threadId: string) => undefined);
   const loadEarlierTranscript = vi.fn(
-    async (_threadId: string, _options?: { readonly throughItemId?: string }) => {
+    async (
+      _threadId: string,
+      _options?: { readonly throughItemId?: string; readonly chat?: boolean },
+    ) => {
       if (earlierPage !== null) {
         snapshot = { ...earlierPage, deploymentId };
         earlierPage = null;
@@ -1442,6 +1448,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     },
   );
   const loadDeferredWork = vi.fn(async (_threadId: string, _anchorId: string) => true);
+  const showWholeTranscript = vi.fn((_threadId: string) => undefined);
   // The whole of a waiting message, read at the version the tray shows.
   const revisions = vi.fn(
     async (input: { threadId: string; messageId: string; expectedRevision?: number }) => {
@@ -1607,6 +1614,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     load: vi.fn(async () => undefined),
     loadEarlierTranscript,
     loadDeferredWork,
+    showWholeTranscript,
     readAttachment: vi.fn(async () => new Blob()),
     discardAttachment: vi.fn(async () => undefined),
     visitThread: vi.fn(async () => undefined),
@@ -1689,6 +1697,7 @@ function fakeHost(initial: FixtureHostSnapshot) {
     },
     loadEarlierTranscript,
     loadDeferredWork,
+    showWholeTranscript,
     publishTranscript,
     move(next: FixtureHostSnapshot) {
       snapshot = { ...next, deploymentId } as TranscriptFixtureSnapshot;
@@ -2652,6 +2661,267 @@ describe("a voice conversation while Opensteer is replying", () => {
       content: [{ text: "Try Friday instead", type: "text" }],
       delivery: "auto",
     });
+  });
+});
+
+/*
+ * A chat (`Thread.chat`). What can go wrong: its own work's report is shown as if said to the
+ * person, or what it sent them is not; its approvals or composer go missing; it opens empty over
+ * history that is mostly its own work, or reads back for ever; the whole transcript leaves out
+ * what the chat passed over.
+ */
+describe("a chat", () => {
+  const chatId = workId;
+  type Input = Omit<Parameters<typeof snapshotFor>[0], "threadId">;
+  const chatFor = (input: Input): TranscriptFixtureSnapshot => {
+    const snapshot = snapshotFor({ ...input, threadId: chatId });
+    return {
+      ...snapshot,
+      threads: snapshot.threads.map((thread) =>
+        thread.id === chatId ? { ...thread, chat: true } : thread,
+      ),
+    };
+  };
+  const woken = (body: string, runId: string): MessageEntry => ({
+    ...said(body, runId),
+    author: {
+      displayName: "Manager wake",
+      kind: "trigger",
+      occurrenceId: createId("triggerOccurrence"),
+      source: "schedule",
+    } as MessageEntry["author"],
+  });
+  /** A Run nobody wrote in, which may have sent the person something. */
+  const ownRun = (report: string, sends?: string) => {
+    const run = createId("run");
+    const reply = wrote(report, run, chatId);
+    return [
+      woken("Look around", run),
+      ran(run, { personWaiting: false, replyMessageId: reply.id, status: "completed" }),
+      ...(sends === undefined ? [] : [{ ...wrote(sends, run, chatId), direct: true as const }]),
+      reply,
+    ] satisfies TranscriptEntry[];
+  };
+  const answeredAsk = (question: string, answer: string) => {
+    const run = createId("run");
+    const reply = wrote(answer, run, chatId);
+    return [
+      said(question, run),
+      ran(run, { personWaiting: true, replyMessageId: reply.id, status: "completed" }),
+      command(run, "look it up"),
+      reply,
+    ] satisfies TranscriptEntry[];
+  };
+
+  it("shows what is said to the person, not what its own Runs came to, over an ordinary composer", async () => {
+    const host = fakeHost(
+      chatFor({
+        entries: [
+          ...answeredAsk("When is the flight?", "Friday at 9."),
+          ...ownRun("Checked everything, nothing new.", "Your flight moved to 10."),
+          ...ownRun("Quiet hour."),
+        ],
+        run: null,
+      }),
+    );
+    const { container, headers } = await mount(host, chatId);
+    for (const shown of ["When is the flight?", "Friday at 9.", "Your flight moved to 10."])
+      expect(occurrences(container, shown)).toBe(1);
+    for (const hidden of ["Checked everything", "Quiet hour", "Look around", "look it up"])
+      expect(text(container)).not.toContain(hidden);
+    expect(container.querySelector('textarea[aria-label="Message"]')).not.toBeNull();
+    expect(headers.at(-1)).toMatchObject({ chat: { whole: false }, isVoice: false });
+    expect(host.loadEarlierTranscript).not.toHaveBeenCalled();
+  });
+
+  it("docks its approvals, and says when a Run of its own fails", async () => {
+    const run = createId("run");
+    const failed = createId("run");
+    const host = fakeHost(
+      chatFor({
+        entries: [
+          woken("Look around", failed),
+          ran(failed, {
+            personWaiting: false,
+            status: "failed",
+            error: { code: "engine", message: "The account is signed out.", retryable: false },
+          }),
+          woken("Look around", run),
+          ran(run, { personWaiting: false, status: "waiting" }),
+        ],
+        requests: [{ ...approval(run, "Send the note to Maya?"), originatingThreadId: chatId }],
+        run: { id: run, status: "waiting" },
+      }),
+    );
+    const { container } = await mount(host, chatId);
+    expect(container.querySelector('[aria-label="Docked request"]')?.textContent).toBe(
+      "Send the note to Maya?",
+    );
+    expect(text(container)).toContain("The account is signed out.");
+  });
+
+  it("shows the whole transcript when asked, without the chat's gaps, and the chat again", async () => {
+    const host = fakeHost(
+      chatFor({
+        entries: [
+          ...answeredAsk("When is the flight?", "Friday at 9."),
+          ...ownRun("Checked everything.", "Your flight moved."),
+        ],
+        run: null,
+      }),
+    );
+    const { container, headers } = await mount(host, chatId);
+    expect(text(container)).not.toContain("Checked everything.");
+    // One cuts back or copies a transcript, not what was texted.
+    expect(text(container)).not.toMatch(/(Edit|Fork) from here/u);
+    expect(hasButton(container, "Back to chat")).toBe(false);
+    await act(async () => headers.at(-1)!.chat!.show(true));
+    // Drawn to its end at once: the reader is never run through what the chat left out.
+    expect(harness.list!.initialNumToRender).toBe(harness.list!.data!.length);
+    await settle();
+    expect(host.showWholeTranscript).toHaveBeenCalledExactlyOnceWith(chatId);
+    expect(text(container)).toContain("Checked everything.");
+    expect(text(container)).toContain("Edit from here");
+    expect(headers.at(-1)?.chat?.whole).toBe(true);
+    // What woke it is one line, all of it the button that opens it where it stands.
+    const wake = [...container.querySelectorAll("button")].find(({ textContent }) =>
+      textContent?.startsWith("Manager wake"),
+    )!;
+    expect(text(container)).not.toContain("Look around");
+    harness.scrollToOffset.mockReset();
+    act(() => {
+      harness.list!.onLayout?.({ nativeEvent: { layout: { height: 600, width: 390 } } });
+      harness.list!.onContentSizeChange?.(390, 1000);
+    });
+    expect(harness.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 400 });
+    harness.scrollToOffset.mockReset();
+    await act(async () => wake.click());
+    expect(wake.getAttribute("aria-expanded")).toBe("true");
+    expect(text(container)).toContain("Look around");
+    act(() => harness.list!.onContentSizeChange?.(390, 1100));
+    expect(harness.scrollToOffset).not.toHaveBeenCalled();
+    await press(container, "Back to chat");
+    // The newest end is in view again, wherever the reader was in the log.
+    act(() => harness.list!.onContentSizeChange?.(390, 900));
+    expect(harness.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 300 });
+    expect(hasButton(container, "Back to chat")).toBe(false);
+    expect(host.showWholeTranscript).toHaveBeenCalledOnce();
+    expect(text(container)).not.toContain("Checked everything.");
+    expect(text(container)).toContain("Your flight moved.");
+  });
+
+  it("reads back by itself until it has something to open on, never calling itself empty", async () => {
+    const quiet = ownRun("Quiet hour.");
+    const older = ownRun("Quieter still.");
+    const talk = Array.from({ length: 7 }, (_, index) =>
+      answeredAsk(`Question ${index}`, `Answer ${index}`),
+    ).flat();
+    const host = fakeHost(chatFor({ earlier: true, entries: quiet, run: null }));
+    const pages = [
+      chatFor({ earlier: true, entries: [...older, ...quiet], run: null }),
+      chatFor({ earlier: true, entries: [...talk, ...older, ...quiet], run: null }),
+    ];
+    let empty = false;
+    host.loadEarlierTranscript.mockImplementation(async () => {
+      empty ||= text(document.body).includes("What would you like to do?");
+      const next = pages.shift();
+      if (next) host.move(next);
+      return next !== undefined;
+    });
+    const { container } = await mount(host, chatId);
+    await settle();
+    expect(empty).toBe(false);
+    expect(host.loadEarlierTranscript.mock.calls).toEqual([
+      [chatId, { chat: true }],
+      [chatId, { chat: true }],
+    ]);
+    expect(text(container)).toContain("Answer 0");
+  });
+
+  it.each([
+    ["fails", () => Promise.reject(new TypeError("The connection was lost.")), "Try again"],
+    ["brings nothing", () => Promise.resolve(false), "Nothing said lately"],
+  ])("asks once when a page %s, and leaves the next to the reader", async (_case, answer, end) => {
+    const host = fakeHost(chatFor({ earlier: true, entries: ownRun("Quiet hour."), run: null }));
+    let settlePage = (): void => undefined;
+    host.loadEarlierTranscript.mockImplementation(async () => {
+      await new Promise<void>((resolve) => (settlePage = resolve));
+      return answer();
+    });
+    const { container } = await mount(host, chatId);
+    expect(text(container)).toContain("Loading messages…");
+    const land = async () => {
+      await act(async () => settlePage());
+      await settle();
+      expect(text(container)).not.toContain("Loading messages…");
+      expect(text(container)).toContain(end);
+      expect(text(container)).not.toContain("What would you like to do?");
+    };
+    await land();
+    expect(host.loadEarlierTranscript).toHaveBeenCalledOnce();
+    // Cut again to the very same rows, as a reconnect can: that is history not asked for yet.
+    harness.cuts += 1;
+    act(host.publishTranscript);
+    expect(host.loadEarlierTranscript).toHaveBeenCalledTimes(2);
+    expect(text(container)).toContain("Loading messages…");
+    await land();
+    expect(host.loadEarlierTranscript).toHaveBeenCalledTimes(2);
+  });
+
+  it("says nothing was said yet at the start of its history", async () => {
+    const host = fakeHost(chatFor({ entries: ownRun("Quiet hour."), run: null }));
+    const { container } = await mount(host, chatId);
+    expect(text(container)).toContain("Nothing said yet");
+    expect(host.loadEarlierTranscript).not.toHaveBeenCalled();
+  });
+
+  it("opens on what a link names in its own work, and goes back to the chat for good", async () => {
+    const [woke, run, report] = ownRun("Checked everything.");
+    const host = fakeHost(
+      chatFor({
+        entries: [...answeredAsk("When is the flight?", "Friday at 9."), woke!, run!, report!],
+        run: null,
+      }),
+    );
+    host.loadEarlierTranscript.mockResolvedValue(true);
+    const { container, headers } = await mount(host, chatId, { messageId: report!.id });
+    await settle();
+    expect(text(container)).toContain("Checked everything.");
+    expect(headers.at(-1)?.chat?.whole).toBe(true);
+    expect(harness.scrollToIndex).toHaveBeenCalled();
+    await act(async () => headers.at(-1)!.chat!.show(false));
+    await settle();
+    expect(headers.at(-1)?.chat?.whole).toBe(false);
+    expect(text(container)).not.toContain("Checked everything.");
+  });
+
+  it("goes to what a link names in its own work only once all of it is drawn", async () => {
+    const [woke, run, report] = ownRun("Checked everything.");
+    const talk = answeredAsk("When is the flight?", "Friday at 9.");
+    const host = fakeHost(chatFor({ earlier: true, entries: talk, run: null }));
+    const reads: ((landed: boolean) => void)[] = [];
+    host.loadEarlierTranscript.mockImplementation((_threadId, options) =>
+      options?.throughItemId
+        ? new Promise((resolve) => reads.push(resolve))
+        : Promise.resolve(false),
+    );
+    const { container } = await mount(host, chatId, { messageId: report!.id });
+    expect(harness.scrollToIndex).not.toHaveBeenCalled();
+    act(() =>
+      host.move(chatFor({ earlier: true, entries: [woke!, run!, report!, ...talk], run: null })),
+    );
+    await settle();
+    // The chat asked for the whole, and read again for it: the first read then brings nothing.
+    expect(reads).toHaveLength(2);
+    await act(async () => {
+      reads[0]!(false);
+      reads[1]!(true);
+    });
+    await settle();
+    expect(text(container)).toContain("Checked everything.");
+    expect(harness.scrollToIndex).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ index: 1 }),
+    );
   });
 });
 

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   assignmentPresentation,
   assignmentRequester,
+  managerWords,
   placeList,
   sameFields,
   stopTaskLabel,
@@ -11,6 +12,7 @@ import {
   threadRequester,
   threadStopTarget,
   workerAssignment,
+  type ChatShown,
   type ExecutionComputer,
   type HostClient,
   type HostSnapshot,
@@ -25,7 +27,7 @@ import { Popover } from "../popover.js";
 import { SidebarRestoreButton } from "../sidebar-chrome.js";
 import { TaskFamilyButton } from "./task-family.js";
 import { sameTaskFamilyGlance, taskFamilyGlance } from "@opensteer/client/host";
-import { TaskBadge, TaskMark, WorkingRing, taskStateWords } from "./task-mark.js";
+import { ContactAvatar, TaskBadge, TaskMark, WorkingRing, taskStateWords } from "./task-mark.js";
 import { AreaLink } from "./area-link.js";
 import { destinationPlaceKey, type WorkspaceNavigation } from "./navigation.js";
 import { DrawerButton } from "./place-stage.js";
@@ -47,6 +49,7 @@ import { useWorkspace } from "./workspace-context.js";
  */
 export function ConversationHeader({
   cause,
+  chat = null,
   computer,
   hostClient,
   onFind,
@@ -60,6 +63,8 @@ export function ConversationHeader({
 }: {
   /** One muted line: a real reason it waits, the failure, or why it cannot be reached. */
   readonly cause: ReactNode;
+  /** What a chat shows here, its work log or what is said in it, and the way to the other. */
+  readonly chat?: ChatShown | null;
   readonly computer: ExecutionComputer | null;
   readonly hostClient: HostClient;
   readonly onFind: () => void;
@@ -102,7 +107,11 @@ export function ConversationHeader({
   );
   const runId = useHostSelector(hostClient, selectRunId);
   const selectFolder = useCallback(
-    (snapshot: HostSnapshot) => snapshot.threads.find(({ id }) => id === threadId)?.folder ?? null,
+    (snapshot: HostSnapshot) => {
+      const thread = snapshot.threads.find(({ id }) => id === threadId);
+      // Where a chat keeps its files is nothing to say over it.
+      return (!thread?.chat && thread?.folder) || null;
+    },
     [threadId],
   );
   const threadFolder = useHostSelector(hostClient, selectFolder);
@@ -110,7 +119,7 @@ export function ConversationHeader({
   const yielded = useBarYield(barRef, barRanks.picture);
   // Find given up by the bar is offered under the name instead, as it is when docked.
   const findInMenu = docked || yielded >= barRanks.find;
-  const rows = useTaskMenu(hostClient, threadId, findInMenu);
+  const rows = useTaskMenu(hostClient, threadId, { chat, find: findInMenu });
   // A Voice conversation with room for its own Find has nothing behind its name.
   const hasMenu = docked || computer !== null || rows.length > 0;
   useEffect(() => {
@@ -141,6 +150,8 @@ export function ConversationHeader({
           {tone === "working" ? <WorkingRing mark={taskMark} /> : null}
           {voice ? (
             <Icon className="voice-mark" name="waveform" />
+          ) : chat ? (
+            <ContactAvatar size={26} mark={taskMark} name={title} />
           ) : (
             <TaskMark size={20} mark={taskMark} />
           )}
@@ -190,6 +201,8 @@ export function ConversationHeader({
             >
               {cause ?? standing?.failure}
             </p>
+          ) : chat?.whole ? (
+            <p className="conv-header__cause">{managerWords.log}</p>
           ) : threadFolder ? (
             <p
               className="conv-header__cause conv-header__folder"
@@ -197,6 +210,21 @@ export function ConversationHeader({
             >
               {threadFolder}
             </p>
+          ) : null}
+          {/* In the bar, not over it: the chat turns to its log in place, so nothing else moves. */}
+          {chat?.whole ? (
+            <button
+              className="conv-header__back"
+              onClick={() => {
+                // It leaves with the log, so the keyboard goes on from the name.
+                menuRef.current?.focus();
+                chat.show(false);
+              }}
+              type="button"
+            >
+              <Icon name="arrow-left" />
+              <span className="conv-header__back-title">{managerWords.chat}</span>
+            </button>
           ) : null}
         </div>
         <div className="conv-header__end">
@@ -252,6 +280,7 @@ export function ConversationHeader({
       {hasMenu && menuOpen && menuRef.current ? (
         <HeaderMenu anchor={menuRef.current} label={title} onClose={() => setMenuOpen(false)}>
           <TaskMenu
+            chat={chat}
             computer={computer}
             hostClient={hostClient}
             key={threadId}
@@ -308,8 +337,18 @@ const rowIcons = {
   done: "check",
   find: "search",
   fullness: "shrink",
+  log: "history",
   rename: "pencil",
 } as const satisfies Record<TaskMenuRow["id"], IconName>;
+
+function rowIcon(row: TaskMenuRow): IconName {
+  if (row.id === "log" && !row.whole) return "message";
+  if (row.id === "done" && row.ends) return "power";
+  return row.id === "done" && !row.done ? "undo" : rowIcons[row.id];
+}
+
+/** Turning a chat off is last of all, below Expand. */
+const endsChat = (row: TaskMenuRow) => row.id === "done" && row.ends;
 
 /**
  * What can be done with the task on screen: what every app offers (`taskMenuRows`), then giving it
@@ -317,6 +356,7 @@ const rowIcons = {
  * question that asks first replaces the menu until it is answered.
  */
 function TaskMenu({
+  chat,
   computer,
   hostClient,
   onClose,
@@ -327,6 +367,7 @@ function TaskMenu({
   threadId,
   title,
 }: {
+  readonly chat: ChatShown | null;
   readonly computer: ExecutionComputer | null;
   readonly hostClient: HostClient;
   readonly onClose: () => void;
@@ -381,8 +422,24 @@ function TaskMenu({
     if (row.id === "done") setTaskDone(threadId, row.done);
     else if (row.id === "rename") onRename();
     else if (row.id === "find") onFind();
+    else if (row.id === "log") chat?.show(row.whole);
     else void row.compact().catch(reportFailure("compact this conversation"));
   };
+  const draw = (row: TaskMenuRow) =>
+    row.id === "fullness" ? (
+      <MenuFact icon={rowIcons.fullness} key={row.id}>
+        {row.label}
+      </MenuFact>
+    ) : (
+      <MenuRow
+        detail={row.id === "compact" ? row.detail : null}
+        icon={rowIcon(row)}
+        key={row.id}
+        keys={row.id === "find" ? "⌘F" : null}
+        label={row.label}
+        onClick={() => choose(row)}
+      />
+    );
   return (
     <>
       {computer ? (
@@ -394,22 +451,7 @@ function TaskMenu({
         </MenuFact>
       ) : null}
       <div aria-label="This task" className="conversation-menu__actions" role="group">
-        {rows.map((row) =>
-          row.id === "fullness" ? (
-            <MenuFact icon={rowIcons.fullness} key={row.id}>
-              {row.label}
-            </MenuFact>
-          ) : (
-            <MenuRow
-              detail={row.id === "compact" ? row.detail : null}
-              icon={row.id === "done" && !row.done ? "undo" : rowIcons[row.id]}
-              key={row.id}
-              keys={row.id === "find" ? "⌘F" : null}
-              label={row.label}
-              onClick={() => choose(row)}
-            />
-          ),
-        )}
+        {rows.map((row) => (endsChat(row) ? null : draw(row)))}
         {onExpand ? (
           <ExpandRow
             onClick={() => {
@@ -428,6 +470,7 @@ function TaskMenu({
             onClick={() => ask({ kind: "stop-assignment", assignmentId })}
           />
         )}
+        {rows.map((row) => (endsChat(row) ? draw(row) : null))}
       </div>
     </>
   );
@@ -624,6 +667,11 @@ function showComputer(hostClient: HostClient, nav: WorkspaceNavigation) {
     const key = destinationPlaceKey(destination);
     return key !== null && keys.has(key);
   });
+}
+
+/** Whoever a chat will be with, before the first words. */
+export function NewContactMark({ name }: { readonly name: string }) {
+  return <ContactAvatar size={26} mark={taskMark({ icon: null })} name={name} />;
 }
 
 /** The neutral subject while a task has not started yet. */

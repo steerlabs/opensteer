@@ -1,3 +1,5 @@
+import { chatTasksMigrationName } from "./chat-tasks-migration.js";
+import { memoryPassesEndMigrationName } from "./memory-passes-end-migration.js";
 import { deviceAccessRulesMigrationName } from "./device-access-rules-migration.js";
 import { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
 import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
@@ -315,6 +317,8 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     mainComputerStayedMigrationName,
     "0264_history_indexes",
     "0265_account_origin",
+    chatTasksMigrationName,
+    memoryPassesEndMigrationName,
     retainedChangeBytesMigrationName,
     hostedBrowserLogoutNotifyMigrationName,
   ]);
