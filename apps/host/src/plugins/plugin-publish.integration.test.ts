@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AgentConnectionStore, PluginHostingStore, PluginStore } from "@opensteer/database";
+import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { RunnerRegistry } from "@opensteer/orchestration";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -285,6 +286,41 @@ it("publishes each of the seven part combinations onto a new plugin, one row and
   expect(await home.rows("Unchosen")).toEqual([]);
   expect(await home.db.selectFrom("plugins").select("id").execute()).toEqual(before);
 }, 480_000);
+
+it.each(["pages", "sandbox"] as const)(
+  "keeps the version the person went back to while a %s publish made from the later one runs",
+  async (part) => {
+    const name = `Goes back during ${part}`;
+    const chosen: Parts = part === "pages" ? { pages: true } : { sandbox: "plain" };
+    const { pluginId } = await home.published(name, chosen);
+    await home.published(name, chosen, { pluginId });
+    const real = PluginStore.prototype.reserve;
+    const reserve = vi
+      .spyOn(PluginStore.prototype, "reserve")
+      .mockImplementationOnce(async function (this: PluginStore, input) {
+        const reserved = await real.call(this, input);
+        await commitPersonalMutation(home.db, (tx) =>
+          this.activateVersion(tx, {
+            pluginId,
+            ownerId: home.host.ownerId,
+            version: 1,
+            expectedVersion: 2,
+          }),
+        );
+        return reserved;
+      });
+    try {
+      expect(await home.publish(name, chosen, { pluginId, expectedVersion: 2 })).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("Version 1 is active now, not 2") },
+      });
+    } finally {
+      reserve.mockRestore();
+    }
+    expect(await home.rows(name)).toEqual([{ id: pluginId, activeVersion: 1 }]);
+  },
+  240_000,
+);
 
 it("publishes new parts onto an existing plugin: the same ID, its data and share kept, versions in order", async () => {
   const { host, db } = home;

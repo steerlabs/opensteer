@@ -222,6 +222,8 @@ export interface PluginCommitInput extends PluginParts {
   readonly ownerId: UserId;
   readonly pluginId: string;
   readonly nextVersion: number;
+  /** As reserved with, and compared again: the person may have gone back a version meanwhile. */
+  readonly expectedVersion?: number;
   readonly callerKey: string;
   readonly publishKey: string;
   readonly command?: string;
@@ -263,6 +265,19 @@ export interface PluginActivateInput {
 
 export function pluginMissing() {
   return new OpensteerError({ code: "not_found", message: commandNotFoundMessage });
+}
+
+/** Refuses to put a version made from another one in the place of the active one. */
+function assertExpectedVersion(
+  { activeVersion }: { readonly activeVersion: number | null },
+  { expectedVersion }: { readonly expectedVersion?: number },
+) {
+  if (expectedVersion !== undefined && expectedVersion !== activeVersion)
+    throw new OpensteerError({
+      code: "conflict",
+      reason: "plugin-version-changed",
+      message: `Version ${activeVersion} is active now, not ${expectedVersion}: someone else changed this plugin meanwhile. Bring your change into version ${activeVersion}, so theirs is kept, then publish with expectedVersion ${activeVersion}.`,
+    });
 }
 
 const versionChanged = () =>
@@ -799,12 +814,7 @@ export class PluginStore {
       if (receipt) return { kind: "replay", receipt };
       if (input.pluginId) {
         const plugin = await lockPlugin(tx, input.ownerId, input.pluginId);
-        const { activeVersion } = plugin;
-        if (input.expectedVersion !== undefined && input.expectedVersion !== activeVersion)
-          throw new OpensteerError({
-            code: "conflict",
-            message: `Version ${activeVersion} is active now, not ${input.expectedVersion}: someone else changed this plugin meanwhile. Bring your change into version ${activeVersion}, so theirs is kept, then publish with expectedVersion ${activeVersion}.`,
-          });
+        assertExpectedVersion(plugin, input);
         return { kind: "reserved", pluginId: plugin.id, nextVersion: plugin.latestVersion + 1 };
       }
       if (input.source?.origin === "catalog") await this.#refuseCopy(tx, input, input.source.id);
@@ -880,6 +890,7 @@ export class PluginStore {
       await lockPluginChannels(tx, input.pluginId);
       await lockCardThreads(tx, input.pluginId, input.threadId);
       const plugin = await lockPlugin(tx, input.ownerId, input.pluginId, { draft: true });
+      assertExpectedVersion(plugin, input);
       if (plugin.latestVersion + 1 !== input.nextVersion) throw versionChanged();
       if (!plugin.activeVersion && plugin.creationKey !== draftKey(input)) throw versionChanged();
       const version = plugin.latestVersion + 1;
