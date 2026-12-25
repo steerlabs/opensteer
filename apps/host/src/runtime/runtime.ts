@@ -32,7 +32,7 @@ import {
   withLegacyRunCdpDrain,
 } from "../browser/trigger-cdp-bridge.js";
 import { BrowserProfileSeeder } from "./browser-profile-seeder.js";
-import { ResourceRevisions } from "./personal-resource-revisions.js";
+import { ResourceRevisions, runnerResources } from "./personal-resource-revisions.js";
 import { PersonalLiveText } from "./personal-live-text.js";
 import {
   commitPersonalMutation,
@@ -3344,18 +3344,7 @@ export async function createHostRuntime(
     };
     // What a Runner's connection, modules and readiness change, read live from the registry.
     const runnerChanged = (readinessOnly = false) =>
-      resourceRevisions.bump(
-        ...(readinessOnly
-          ? (["machine", "environment", "tab"] as const)
-          : ([
-              "machine",
-              "environment",
-              "harness-catalog",
-              "browser-availability",
-              "browser-placement",
-              "tab",
-            ] as const)),
-      );
+      resourceRevisions.bump(...runnerResources[readinessOnly ? "readiness" : "connection"]);
     let renewProxyToken:
       | NonNullable<ConstructorParameters<typeof RunnerRegistry>[0]["hooks"]["onRenewProxyToken"]>
       | undefined;
