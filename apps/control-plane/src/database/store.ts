@@ -92,7 +92,7 @@ import {
 } from "../account/personal-host-proof.js";
 import type { TransferView } from "@opensteer/control-plane-protocol/main-computer";
 import { connectLastSeen } from "../account/connect-last-seen.js";
-import { leaseRunOut } from "../main-computer/lease.js";
+import { leaseRunOut, mainComputerHoldsUntil } from "../main-computer/lease.js";
 import { openTransferViews } from "../main-computer/transfers.js";
 
 const hostOidcScopes = ["openid", "profile", "email"] as const;
@@ -431,72 +431,36 @@ export class ControlPlaneStore {
     let receipt: ConsumeHostAccountAdoptionProofResponse;
     let provisioningBundle: ReturnType<typeof adoptedHostProvisioningBundle>;
     let resultExpiresAt: Date;
-    const completed = await this.#completedAdoptionOperation(input.proof.proofId, fingerprint);
+    const lock = (transaction: Transaction<ControlPlaneDatabaseSchema>) =>
+      this.#lockAdoption(transaction, ownerAccountId, input, fingerprint);
+    await this.purgeExpiredAdoptionResults();
+    const { completed, existing: initialExisting } = await this.#database
+      .transaction()
+      .execute(lock);
     if (completed) {
       ({ receipt, provisioningBundle, resultExpiresAt } = completed);
     } else {
+      // The Host answers in its own time, so nothing here waits for it: no lock, no connection.
+      let verifiedReceipt: ConsumeHostAccountAdoptionProofResponse;
+      try {
+        verifiedReceipt = await this.#adoptionProofVerifier.verify({
+          proofId: input.proof.proofId,
+          proofCredential: input.proof.proofCredential,
+          account: { issuer: this.#issuer, subject: ownerAccountId },
+          authority: input.authority,
+        });
+      } catch {
+        throw new ControlPlaneError("forbidden", "Host adoption proof is invalid or expired");
+      }
       const result = await this.#database.transaction().execute(async (transaction) => {
-        await sql`
-          select pg_advisory_xact_lock(hashtextextended(${input.proof.proofId}, 2))
-        `.execute(transaction);
-        const operation = await transaction
-          .selectFrom("deploymentAdoptionOperations")
-          .selectAll()
-          .where("proofId", "=", input.proof.proofId)
-          .forNoKeyUpdate()
-          .executeTakeFirst();
-        if (operation && operation.requestFingerprint !== fingerprint) {
-          throw new ControlPlaneError(
-            "conflict",
-            "Account adoption proof was already used for a different request",
-          );
-        }
-        if (operation) {
-          return this.#readCurrentAdoptionOperation(
-            transaction,
-            operation,
-            fingerprint,
-            new Date(),
-          );
-        }
-        await lockAccountDeploymentCapacity(transaction, ownerAccountId);
-        await lockDeploymentIdentity(transaction, input.authority.deploymentId);
-        await lockDeploymentOrigin(transaction, input.authority.canonicalOrigin);
-        const existing = await transaction
-          .selectFrom("deployments")
-          .selectAll()
-          .where("id", "=", input.authority.deploymentId)
-          .executeTakeFirst();
-        if (
-          existing &&
-          (existing.ownerAccountId !== ownerAccountId ||
-            existing.lifecycle !== "active" ||
-            existing.reachability !== "canonical" ||
-            existing.canonicalOrigin !== input.authority.canonicalOrigin ||
-            existing.activeHostInstanceId !== input.authority.hostInstanceId ||
-            existing.hostKeyFingerprint !== input.authority.hostKeyFingerprint)
-        )
+        const { completed: meanwhile, existing, owner } = await lock(transaction);
+        await options.guard?.(transaction);
+        if (meanwhile) return meanwhile;
+        if (initialExisting && !existing) {
           throw new ControlPlaneError(
             "conflict",
             "Account adoption authority is no longer current",
           );
-        const owner = await requireAccount(transaction, ownerAccountId);
-        if (!existing) {
-          await requireDeploymentAuthorityAvailable(transaction, input.authority);
-          await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
-            excludingDeploymentId: input.authority.deploymentId,
-          });
-        }
-        let verifiedReceipt: ConsumeHostAccountAdoptionProofResponse;
-        try {
-          verifiedReceipt = await this.#adoptionProofVerifier!.verify({
-            proofId: input.proof.proofId,
-            proofCredential: input.proof.proofCredential,
-            account: { issuer: this.#issuer, subject: ownerAccountId },
-            authority: input.authority,
-          });
-        } catch {
-          throw new ControlPlaneError("forbidden", "Host adoption proof is invalid or expired");
         }
         let response: DeploymentProvisioningResult;
         if (existing) {
@@ -515,7 +479,6 @@ export class ControlPlaneStore {
             transaction,
             true,
           );
-        await options.guard?.(transaction);
         const bundle = adoptedHostProvisioningBundle(this.#issuer, input, response);
         const sealed = this.#adoptionOperationCipher!.seal(input.proof.proofId, bundle);
         const now = new Date();
@@ -603,24 +566,67 @@ export class ControlPlaneStore {
     });
   }
 
-  async #completedAdoptionOperation(proofId: HostAccountAdoptionProofId, fingerprint: string) {
-    await this.purgeExpiredAdoptionResults();
-    return this.#database.transaction().execute(async (transaction) => {
-      const operation = await transaction
-        .selectFrom("deploymentAdoptionOperations")
-        .selectAll()
-        .where("proofId", "=", proofId)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      if (!operation) return undefined;
-      if (operation.requestFingerprint !== fingerprint) {
-        throw new ControlPlaneError(
-          "conflict",
-          "Account adoption proof was already used for a different request",
-        );
-      }
-      return this.#readCurrentAdoptionOperation(transaction, operation, fingerprint, new Date());
-    });
+  /**
+   * Locks this adoption and answers what it did already. If nothing yet, checks that the Account
+   * may take the Deployment in, and names the row it takes over, if any.
+   */
+  async #lockAdoption(
+    transaction: Transaction<ControlPlaneDatabaseSchema>,
+    ownerAccountId: ControlPlaneAccountId,
+    input: AdoptExistingDeploymentRequest,
+    fingerprint: string,
+  ) {
+    await sql`
+      select pg_advisory_xact_lock(hashtextextended(${input.proof.proofId}, 2))
+    `.execute(transaction);
+    const operation = await transaction
+      .selectFrom("deploymentAdoptionOperations")
+      .selectAll()
+      .where("proofId", "=", input.proof.proofId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (operation && operation.requestFingerprint !== fingerprint) {
+      throw new ControlPlaneError(
+        "conflict",
+        "Account adoption proof was already used for a different request",
+      );
+    }
+    if (operation) {
+      return {
+        completed: await this.#readCurrentAdoptionOperation(
+          transaction,
+          operation,
+          fingerprint,
+          new Date(),
+        ),
+      };
+    }
+    await lockAccountDeploymentCapacity(transaction, ownerAccountId);
+    await lockDeploymentIdentity(transaction, input.authority.deploymentId);
+    await lockDeploymentOrigin(transaction, input.authority.canonicalOrigin);
+    const existing = await transaction
+      .selectFrom("deployments")
+      .selectAll()
+      .where("id", "=", input.authority.deploymentId)
+      .executeTakeFirst();
+    if (
+      existing &&
+      (existing.ownerAccountId !== ownerAccountId ||
+        existing.lifecycle !== "active" ||
+        existing.reachability !== "canonical" ||
+        existing.canonicalOrigin !== input.authority.canonicalOrigin ||
+        existing.activeHostInstanceId !== input.authority.hostInstanceId ||
+        existing.hostKeyFingerprint !== input.authority.hostKeyFingerprint)
+    )
+      throw new ControlPlaneError("conflict", "Account adoption authority is no longer current");
+    const owner = await requireAccount(transaction, ownerAccountId);
+    if (!existing) {
+      await requireDeploymentAuthorityAvailable(transaction, input.authority);
+      await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
+        excludingDeploymentId: input.authority.deploymentId,
+      });
+    }
+    return { existing, owner };
   }
 
   async #readCurrentAdoptionOperation(
@@ -1581,6 +1587,7 @@ const deploymentSelection = [
   "deploymentConnect.origin as connectOrigin",
   "deploymentConnect.generation as connectGeneration",
   "deploymentConnect.observedAt as connectObservedAt",
+  "deploymentConnect.updatedAt as connectHeardAt",
   "deploymentConnect.accessRoute as connectAccessRoute",
   "deploymentConnectResources.state as connectResourceState",
   "deployments.epoch as epoch",
@@ -1607,6 +1614,7 @@ interface DeploymentSelection {
   readonly connectOrigin: string | null;
   readonly connectGeneration: string;
   readonly connectObservedAt: Date | null;
+  readonly connectHeardAt: Date;
   readonly connectAccessRoute: unknown | null;
   readonly connectResourceState: import("./schema.js").ConnectResourceState | null;
   readonly epoch: number;
@@ -1685,6 +1693,8 @@ function accountDeploymentDirectoryEntry(
 ): AccountDeploymentDirectoryEntry {
   if (row.authorityEnvelope === null) throw new Error("Host authority is not published");
   const connectRoute = row.connectAccessRoute;
+  const holdsUntil = mainComputerHoldsUntil(row);
+  const leaseExpired = leaseRunOut(holdsUntil ?? row.leaseExpiresAt, now);
   return AccountDeploymentDirectoryEntrySchema.parse({
     access: "owner",
     epoch: row.epoch,
@@ -1696,8 +1706,16 @@ function accountDeploymentDirectoryEntry(
             lastSeenAt: row.mainComputerSeenAt.toISOString(),
             signedOut: row.mainComputerSignedOutAt !== null,
           }
-        : null,
-    leaseExpired: leaseRunOut(row.leaseExpiresAt, now),
+        : holdsUntil && leaseExpired
+          ? // A Mac from before leases never said what it is. It is named once it has gone quiet.
+            {
+              kind: "mac",
+              name: row.name,
+              lastSeenAt: row.connectHeardAt.toISOString(),
+              signedOut: false,
+            }
+          : null,
+    leaseExpired,
     // Read by released apps; the Account keeps no backups.
     lastBackupAt: null,
     transfer: facts.transfer,

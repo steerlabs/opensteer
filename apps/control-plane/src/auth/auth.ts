@@ -21,7 +21,7 @@ import {
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { jwt } from "better-auth/plugins";
 import type { JWTPayload } from "jose";
-import type { Kysely } from "kysely";
+import type { Kysely, Transaction } from "kysely";
 import { ControlPlaneError } from "../server/errors.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { appleOrigin } from "./apple-sign-in.js";
@@ -636,6 +636,56 @@ export class ControlPlaneAuthenticator {
       sessionId: session.session.id,
       ...(options.signedInAt ? { signedInAt: new Date(session.session.createdAt) } : {}),
     };
+  }
+}
+
+/**
+ * Re-checks inside an open transaction that the caller's session or OAuth grant is still active,
+ * for routes that waited on an external call after `authenticate` and must not commit after sign-out.
+ */
+export async function assertPrincipalStillActive(
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  principal: AccountPrincipal,
+  now: Date = new Date(),
+): Promise<void> {
+  if (principal.nativeGrant) {
+    const active = await transaction
+      .selectFrom("oauthRefreshToken as grant")
+      .innerJoin("oauthClients as client", "client.clientId", "grant.clientId")
+      .select("grant.id")
+      .where("grant.clientId", "=", principal.nativeGrant.clientId)
+      .where("grant.userId", "=", principal.accountId)
+      .where("grant.authorizationCodeId", "=", principal.nativeGrant.authorizationCodeId)
+      .where("grant.revoked", "is", null)
+      .where("grant.expiresAt", ">", now)
+      .where("client.disabled", "=", false)
+      .limit(1)
+      .executeTakeFirst();
+    if (!active) throw new ControlPlaneError("unauthorized", "Account token grant is invalid");
+    return;
+  }
+  if (!principal.sessionId) {
+    throw new ControlPlaneError("unauthorized", "Sign in is required");
+  }
+  const session = await transaction
+    .selectFrom("authSessions")
+    .select("id")
+    .where("id", "=", principal.sessionId)
+    .where("userId", "=", principal.accountId)
+    .where("expiresAt", ">", now)
+    .executeTakeFirst();
+  if (!session) throw new ControlPlaneError("unauthorized", "Sign in is required");
+  if (principal.authorizationCodeId) {
+    const grant = await transaction
+      .selectFrom("oauthRefreshToken")
+      .select("id")
+      .where("userId", "=", principal.accountId)
+      .where("authorizationCodeId", "=", principal.authorizationCodeId)
+      .where("revoked", "is", null)
+      .where("expiresAt", ">", now)
+      .limit(1)
+      .executeTakeFirst();
+    if (!grant) throw new ControlPlaneError("unauthorized", "Account token grant is invalid");
   }
 }
 
