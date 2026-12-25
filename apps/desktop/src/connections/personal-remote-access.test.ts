@@ -552,6 +552,53 @@ describe("the connector of this Mac's Home", () => {
     },
   );
 
+  describe("was replaced while the Account still answers its repair", () => {
+    /** The late answer is a credential from before whatever is done in the meantime. */
+    async function replacedDuringRepair() {
+      const mac = await connectedMac();
+      const [before] = mac.connectors.processes;
+      before!.endsOn = "SIGKILL";
+      // The Home restarts, and its connector is rejected before this Mac has looked at it again.
+      const seen = mac.holdHomeStatus();
+      const ready = mac.homeReady({ ...mac.home, observedAt: new Date().toISOString() });
+      const answer = mac.holdAccountAnswer();
+      before!.stderr.write("ERR Unauthorized: Tunnel not found\n");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(mac.accountAsked()).toBe(2);
+      seen();
+      await ready;
+      expect(mac.accountAsked()).toBe(3);
+      expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
+      return {
+        ...mac,
+        lateAnswer: async () => {
+          answer();
+          await vi.advanceTimersByTimeAsync(60_000);
+        },
+      };
+    }
+
+    it("keeps the credential of a rotation since then", async () => {
+      const mac = await replacedDuringRepair();
+      await mac.service.rotate(ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`));
+      const rotated = mac.stored();
+      expect(rotated?.credential?.connectorCredentialGeneration).toBe(2);
+      await mac.lateAnswer();
+      expect(mac.stored()).toEqual(rotated);
+      await expect(mac.service.resumeDesiredConnect()).resolves.toMatchObject({ phase: "ready" });
+      expect(mac.connectors.running()).toHaveLength(1);
+    });
+
+    it("stays off after it was turned off since then", async () => {
+      const mac = await replacedDuringRepair();
+      await mac.service.configure({ mode: "off", privateOrigin: null });
+      await mac.lateAnswer();
+      expect(mac.stored()).toBeUndefined();
+      await expect(mac.service.initialize()).resolves.toMatchObject({ mode: "off", phase: "off" });
+      expect(mac.connectors.running()).toHaveLength(0);
+    });
+  });
+
   it("ends with the app, also one that was replaced and has not ended yet", async () => {
     const mac = await connectedMac();
     mac.connectors.processes[0]!.endsOn = "SIGKILL";
@@ -605,6 +652,11 @@ async function connectedMac() {
       return structuredClone(state);
     },
   };
+  /** The Account's tunnel credential, and what the next answer and status wait for. */
+  let generation = 1;
+  let asked = 0;
+  let nextAnswer: Promise<void> | undefined;
+  let nextStatus: Promise<void> | undefined;
   const logged: string[] = [];
   const reports: string[] = [];
   /** Which connector set made each report, of the ones made so far. */
@@ -633,9 +685,18 @@ async function connectedMac() {
         store,
         supervisor,
       });
-      const credential = async () => connectorCredential(madeFor);
       management = new PersonalHostConnectOrchestrator({
-        controlPlane: { provision: credential, rotate: credential },
+        controlPlane: {
+          provision: async () => {
+            asked += 1;
+            const credential = connectorCredential(madeFor, generation);
+            const held = nextAnswer;
+            nextAnswer = undefined;
+            await held;
+            return credential;
+          },
+          rotate: async () => connectorCredential(madeFor, (generation += 1)),
+        },
         deploymentId,
         onConnectorReachChange: (healthy) => {
           reporters.push(set);
@@ -658,7 +719,12 @@ async function connectedMac() {
       configureConnect: (origin) => host.configureConnect(origin),
       configureConnectPrivate: (origin) => host.configureConnectPrivate(origin),
       disableConnect: () => host.disableConnect(),
-      status: () => host.status(),
+      status: async () => {
+        const held = nextStatus;
+        nextStatus = undefined;
+        await held;
+        return host.status();
+      },
     },
     log: (event) => logged.push(event),
     runtime,
@@ -668,8 +734,20 @@ async function connectedMac() {
   const { deploymentId } = home.discovery;
   const folder = path.join(connectors.dataDirectory, "deployments", deploymentId);
   return {
+    accountAsked: () => asked,
     connectFolder: path.join(folder, "runtime", "connect"),
     connectors,
+    /** The Account decides its next answer at once; it arrives when the returned function is called. */
+    holdAccountAnswer: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      nextAnswer = promise;
+      return resolve;
+    },
+    holdHomeStatus: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      nextStatus = promise;
+      return resolve;
+    },
     home,
     homeAway: async (milliseconds: number) => {
       current = null;
@@ -695,13 +773,17 @@ async function connectedMac() {
       renameSync(folder, `${folder}.moved`);
       stored.delete(deploymentId);
     },
+    stored: () => stored.get(deploymentId),
   };
 }
 
-function connectorCredential(home: PersonalHostRuntimeRecord): ConnectCredentialResponse {
+function connectorCredential(
+  home: PersonalHostRuntimeRecord,
+  connectorCredentialGeneration: number,
+): ConnectCredentialResponse {
   return {
     canonicalOrigin: home.discovery.canonicalOrigin,
-    connectorCredentialGeneration: 1,
+    connectorCredentialGeneration,
     deploymentId: home.discovery.deploymentId,
     hostInstanceId: home.discovery.hostInstanceId,
     hostKeyFingerprint: hostKeyFingerprint(home.discoveryEnvelope.publicKey.spki),

@@ -593,6 +593,28 @@ describe("PersonalHostConnectOrchestrator", () => {
     },
   );
 
+  it("writes down no repair once it is shut down", async () => {
+    const fixture = await orchestratorFixture();
+    await fixture.orchestrator.enable();
+    const before = await fixture.store.load(fixture.deploymentId);
+    const loaded = Promise.withResolvers<void>();
+    const going = Promise.withResolvers<void>();
+    const load = fixture.store.load.bind(fixture.store);
+    fixture.store.load = async (...input: Parameters<typeof load>) => {
+      const state = await load(...input);
+      loaded.resolve();
+      await going.promise;
+      return state;
+    };
+    const repaired = fixture.orchestrator.repair();
+    await loaded.promise;
+    await fixture.orchestrator.shutdown();
+    going.resolve();
+    await repaired;
+    expect(await load(fixture.deploymentId)).toEqual(before);
+    expect(fixture.controlPlane.calls).toHaveLength(1);
+  });
+
   it("disarms background repair and connector transitions after quiesce()", async () => {
     const fixture = await orchestratorFixture();
     await fixture.orchestrator.enable();

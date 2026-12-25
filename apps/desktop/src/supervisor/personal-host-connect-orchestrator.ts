@@ -366,6 +366,7 @@ export class PersonalHostConnectOrchestrator {
         current.pendingOperation?.kind === "provision"
           ? current.pendingOperation.operationId
           : this.#newOperationId());
+      if (this.#stopping) return this.#status;
       const state = await this.#store.save(this.#deploymentId, {
         ...current,
         desiredState: "enabled",
@@ -644,6 +645,8 @@ export class PersonalHostConnectOrchestrator {
     );
   }
 
+  /** Null once it is shut down: another manager may own the record by then, and an answer that
+   * comes late must not undo what that one stored. */
   async #reconcileStateRecord(
     input: DesktopConnectCredentialState,
   ): Promise<DesktopConnectCredentialState | null> {
@@ -659,6 +662,7 @@ export class PersonalHostConnectOrchestrator {
       });
       await this.#assertCurrentAuthority(authority);
       this.#assertCredential(credential, authority);
+      if (this.#stopping) return null;
       return this.#store.save(this.#deploymentId, {
         ...input,
         credential,
@@ -673,6 +677,7 @@ export class PersonalHostConnectOrchestrator {
       });
       await this.#assertCurrentAuthority(authority);
       this.#assertCredential(credential, authority);
+      if (this.#stopping) return null;
       return this.#store.save(this.#deploymentId, {
         ...input,
         credential,
