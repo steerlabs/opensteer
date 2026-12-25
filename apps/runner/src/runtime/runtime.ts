@@ -710,7 +710,7 @@ export class RunnerRuntime {
     { readonly generation: number; readonly controller: AbortController }
   >();
   readonly #driverInstallationInspections = new Set<Promise<void>>();
-  /** Engines whose version could not be read: how often in a row, and the next try. */
+  /** Engines whose version or installer could not be read: how often in a row, and the next try. */
   readonly #driverInstallationRetries = new Map<
     HarnessId,
     { readonly failures: number; readonly timer: NodeJS.Timeout }
@@ -1619,12 +1619,25 @@ export class RunnerRuntime {
       // The launcher can stay unchanged when its underlying package is updated.
       .driverInstallation(kind, signal, scheduled ? "refresh" : "cached")
       .catch((error: unknown) => {
-        if (!signal.aborted) this.#retryDriverInstallation(kind, scheduled, error);
+        if (!signal.aborted)
+          this.#retryDriverInstallation(
+            kind,
+            scheduled,
+            "AI engine version could not be read",
+            error,
+          );
         throw error;
       })
       .then(async (resolved) => {
         if (signal.aborted) return;
-        this.#driverInstallationRetries.delete(kind);
+        if (resolved?.ownerError)
+          this.#retryDriverInstallation(
+            kind,
+            scheduled,
+            "AI engine's package manager did not answer",
+            resolved.ownerError,
+          );
+        else this.#driverInstallationRetries.delete(kind);
         if (!resolved) return;
         const { descriptor, due } = await this.#installationSnapshot(kind, resolved);
         if (
@@ -1635,6 +1648,12 @@ export class RunnerRuntime {
           return;
         }
         if (this.#driverInstallationOperations.has(kind)) return;
+        // What an earlier check learned about the same version still holds.
+        if (
+          resolved.ownerError &&
+          this.#driverInstallationFacts.get(kind)?.version === descriptor.version
+        )
+          return;
         const previous = this.#observeInstallation(kind, descriptor);
         if (JSON.stringify(previous) !== JSON.stringify(descriptor))
           await this.#publishDriverInstallation(kind, descriptor, undefined, generation);
@@ -1663,13 +1682,18 @@ export class RunnerRuntime {
 
   /**
    * A computer that is busy, as after a start or a sleep, misses the deadline for reading a
-   * version. Nobody else asks again before the next regular look, half an hour later.
+   * version, or whose it is. Nobody else asks again before the next regular look, half an hour later.
    */
-  #retryDriverInstallation(kind: HarnessId, scheduled: boolean, error: unknown): void {
+  #retryDriverInstallation(
+    kind: HarnessId,
+    scheduled: boolean,
+    missed: string,
+    error: unknown,
+  ): void {
     const failures = (this.#driverInstallationRetries.get(kind)?.failures ?? 0) + 1;
     const retryInMs =
       failures < maxInstallationReads ? Math.min(1_000 * 2 ** (failures - 1), 60_000) : undefined;
-    this.#logger?.error("AI engine version could not be read", {
+    this.#logger?.error(missed, {
       detail: safeMessage(error, this.#safeMessageOptions),
       driverKind: kind,
       ...(retryInMs === undefined ? {} : { retryInMs }),
