@@ -3607,7 +3607,7 @@ async function assertRegularExecutable(filePath: string, label: string): Promise
  */
 /**
  * The worker's own output on disk: `runner.log` in its data folder, beside
- * `browser.log`, rotated at 256 KB into `runner.log.1` as desktop.log is. A
+ * `browser.log`, rotated at 2 MB into `runner.log.1` as desktop.log is. A
  * released app has no terminal, so without it a device's Runner says nothing
  * anyone can read. Every line is redacted of the credentials this app hands the
  * worker (its enrollment and bridge tokens, its network credentials) and of

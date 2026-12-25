@@ -152,12 +152,22 @@ function assertRunnerEventTransition(
 }
 type StatementThread = Awaited<ReturnType<typeof lockStatementThread>>;
 
-/** lockThreadRow, also reading what a Runner message needs from the locked task. */
+/** lockThreadRow, reading only what recording a report uses of the locked task: most use nothing. */
 async function lockStatementThread(tx: Transaction<DatabaseSchema>, threadId: ThreadId) {
   return tx
     .selectFrom("threads")
-    .selectAll("threads")
     .select((eb) => [
+      "threads.nextMessageSequence",
+      // What a started Run's waiting messages are handed over with (`InputDeliveryThread`).
+      "threads.id",
+      "threads.environmentId",
+      "threads.inputQueuePaused",
+      "threads.status",
+      "threads.purpose",
+      "threads.originConnectionId",
+      "threads.harnessInstanceId",
+      "threads.accessMode",
+      "threads.modelSelection",
       eb
         .selectFrom("principals")
         .select("displayName")
@@ -705,7 +715,6 @@ async function applyEventProjection(
         }
         // What the person wrote while the engine was starting is the started
         // turn's to take now.
-        const { assistantName: _assistantName, ...threadRow } = thread;
         const handed = await deliverConversationInputsInTransaction(
           transaction,
           event.runId,
@@ -717,7 +726,7 @@ async function applyEventProjection(
               startedAt: run.startedAt ?? now,
               status: "running",
             },
-            thread: threadRow,
+            thread,
           },
         );
         const deferredRevoked = activateDeferredRestart
