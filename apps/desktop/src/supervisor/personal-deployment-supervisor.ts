@@ -4396,6 +4396,8 @@ export interface PersonalAdoption {
   readonly fromEpoch: number;
   /** A Home kept here since it moved away, by its Host instance: adopted instead of an archive. */
   readonly kept?: string | undefined;
+  /** With `kept`: the number of the last route the Account knows. */
+  readonly connectGeneration?: number | undefined;
   /** This Mac's device Runner of that Opensteer, which becomes its main one (a Change here). */
   readonly runner: {
     readonly runnerId: string;
@@ -4488,6 +4490,8 @@ function reclaimSpec(
       input.completionTokenPath,
       "--from-epoch",
       String(input.fromEpoch),
+      "--connect-generation",
+      String(input.connectGeneration ?? 0),
     ],
     executable: release.entrypoints.node,
   };

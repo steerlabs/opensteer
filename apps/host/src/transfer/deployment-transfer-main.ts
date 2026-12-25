@@ -21,7 +21,8 @@ import { receiveCopies, receiveHostCopy } from "./arrived-copies.js";
 
 const usage = `Usage, with the Host's own configuration in the environment:
   deployment-transfer restored [--epoch <n> --host-credential-file <0600-file>
-      | --transfer-id <id> --completion-token-file <0600-file> --from-epoch <n>]
+      | --transfer-id <id> --completion-token-file <0600-file> --from-epoch <n>
+        --connect-generation <n>]
   deployment-transfer receive --into <folder> [--agent-home <dir>]
   deployment-transfer export --output <file|-> [--quiesced] [--agent-home <dir>]
   deployment-transfer adopt --input <file|->
@@ -150,6 +151,7 @@ export async function deploymentTransferMain(
       "transfer-id": transferId,
       "completion-token-file": tokenFile,
       "from-epoch": fromEpoch,
+      "connect-generation": connectGeneration,
     } = parseArgs({
       args: rest,
       options: {
@@ -158,6 +160,7 @@ export async function deploymentTransferMain(
         "transfer-id": { type: "string" },
         "completion-token-file": { type: "string" },
         "from-epoch": { type: "string" },
+        "connect-generation": { type: "string" },
       },
       strict: true,
     }).values;
@@ -165,8 +168,10 @@ export async function deploymentTransferMain(
       (epoch === undefined) !== (file === undefined) ||
       (transferId === undefined) !== (tokenFile === undefined) ||
       (transferId === undefined) !== (fromEpoch === undefined) ||
+      (transferId === undefined) !== (connectGeneration === undefined) ||
       (epoch !== undefined && fromEpoch !== undefined) ||
-      !/^[1-9][0-9]{0,8}$/u.test(epoch ?? fromEpoch ?? "1")
+      !/^[1-9][0-9]{0,8}$/u.test(epoch ?? fromEpoch ?? "1") ||
+      !/^[0-9]{1,15}$/u.test(connectGeneration ?? "0")
     ) {
       process.stderr.write(`${usage}\n`);
       return 2;
@@ -182,6 +187,7 @@ export async function deploymentTransferMain(
             transferId,
             completionToken: await readSecretFile(tokenFile!, "completion token"),
             fromEpoch: Number(fromEpoch),
+            connectGeneration: Number(connectGeneration),
           };
     await prepareRestoredDeployment(parseHostConfig(environment), fence, reclaim);
     return 0;

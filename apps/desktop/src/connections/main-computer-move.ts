@@ -93,6 +93,8 @@ export const MoveRecordSchema = z.strictObject({
   archiveId: z.string().min(1).max(200).optional(),
   /** The Home set aside here when it moved away, by its Host instance: adopted from a copy of it. */
   kept: z.string().min(1).max(200).optional(),
+  /** With `kept`: the number of the last route the Account knows, which that copy goes on after. */
+  connectGeneration: z.number().int().min(0).optional(),
   /**
    * A Home this move made (the Host instance it was made with) that is to be set aside before
    * anything else happens, written down before it is. With step `fetching`, the download it was
@@ -192,6 +194,8 @@ export interface MoveAdoptInput {
   readonly fromEpoch: number;
   /** Adopt a copy of this Home kept here instead of an archive. */
   readonly kept: string | undefined;
+  /** With `kept`: the number of the last route the Account knows. */
+  readonly connectGeneration: number | undefined;
 }
 
 /** The adopted Home on this Mac. */
@@ -694,7 +698,7 @@ export class MainComputerMove {
       hostInstanceId: HostInstanceIdSchema.parse(kept.hostInstanceId),
     });
     if (answer.status === "claimed") {
-      const { transferId, fromEpoch, completionToken } = answer;
+      const { transferId, fromEpoch, completionToken, connectGeneration } = answer;
       await this.#ports.files.writeSecret(transferId, "completion-token", completionToken);
       await this.#begin(
         {
@@ -706,6 +710,7 @@ export class MainComputerMove {
           fromEpoch,
           claimantKey: this.#reclaimKey,
           kept: kept.hostInstanceId,
+          connectGeneration,
         },
         account,
         generation,
@@ -831,6 +836,7 @@ export class MainComputerMove {
       readonly claimantKey?: string;
       readonly fromEpoch?: number;
       readonly kept?: string;
+      readonly connectGeneration?: number;
     },
     account: MoveAccount,
     generation: number,
@@ -1107,6 +1113,7 @@ export class MainComputerMove {
           promoteRunnerId: record.promoteRunnerId,
           fromEpoch: record.fromEpoch!,
           kept: record.kept,
+          connectGeneration: record.connectGeneration,
         }),
       );
     } catch (error) {

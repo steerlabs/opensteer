@@ -237,7 +237,13 @@ function world() {
           target: null,
         };
         crash("claim");
-        return { status: "claimed", transferId: "dtr_back", fromEpoch: 3, completionToken };
+        return {
+          status: "claimed",
+          transferId: "dtr_back",
+          fromEpoch: 3,
+          completionToken,
+          connectGeneration: 9,
+        };
       },
     },
     files: {
@@ -1132,7 +1138,12 @@ describe("Opensteer going on here from what this Mac kept", () => {
     await settle();
     expect(state.asked).toEqual([`reclaim:${kept.hostInstanceId}`]);
     expect(state.adopted).toEqual([
-      expect.objectContaining({ transferId: "dtr_back", kept: kept.hostInstanceId, fromEpoch: 3 }),
+      expect.objectContaining({
+        transferId: "dtr_back",
+        kept: kept.hostInstanceId,
+        fromEpoch: 3,
+        connectGeneration: 9,
+      }),
     ]);
     // Another Host instance than the one kept, which stays as it is.
     expect(state.adopted[0]!.hostInstanceId).not.toBe(kept.hostInstanceId);

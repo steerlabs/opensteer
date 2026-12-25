@@ -52,6 +52,7 @@ import {
   clearRestoredMainComputer,
   holdAfterRestore,
   installRestoreFence,
+  type KeptHomeReclaim,
   reclaimKeptHome,
   type RestoreFence,
   settleRestoredWork,
@@ -135,7 +136,7 @@ function openDatabase(config: HostConfig) {
 export async function prepareRestoredDeployment(
   config: HostConfig,
   fence?: RestoreFence,
-  reclaim?: DeploymentAdoptOptions["completion"],
+  reclaim?: KeptHomeReclaim,
 ): Promise<void> {
   if (Boolean(config.managedHome) !== Boolean(fence))
     throw new Error("A Cloud Computer's restore needs its Account's fence, and only that one.");

@@ -138,6 +138,11 @@ export const AccountDeploymentReclaimResponseSchema = z.discriminatedUnion("stat
     transferId: TransferIdSchema,
     fromEpoch: z.number().int().min(1),
     completionToken: TransferCompletionTokenSchema,
+    /**
+     * The number of the last route published here. The copy knows only the one it had when it was
+     * set aside, and the Account takes another computer's route only under a later number.
+     */
+    connectGeneration: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   }),
   z.strictObject({
     status: z.literal("lease-active"),

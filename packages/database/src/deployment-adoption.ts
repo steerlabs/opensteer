@@ -366,6 +366,8 @@ async function becomeNextInstance(
 async function awaitAccountConfirmation(
   transaction: Transaction<DatabaseSchema>,
   now: Date,
+  /** The last route number the Account knows, for a copy that never saw it. */
+  published = 0,
 ): Promise<void> {
   await sql`select pg_advisory_xact_lock(hashtextextended('personal-remote-access', 0))`.execute(
     transaction,
@@ -374,9 +376,11 @@ async function awaitAccountConfirmation(
   // route, which it takes only under a number later than the source's last.
   await transaction
     .updateTable("personalRemoteAccess")
-    .set({ generation: sql`generation + 1`, updatedAt: now })
+    .set({ generation: sql`greatest(generation, ${published}) + 1`, updatedAt: now })
     .where("singletonKey", "=", "personal")
-    .where("mode", "=", "connect")
+    // Reached another way or not at all, a copy still counts on after what was published since:
+    // for when it uses Connect again, and for the devices and browsers that remember a number.
+    .where((eb) => eb.or([eb("mode", "=", "connect"), eb("generation", "<", String(published))]))
     .execute();
   await transaction
     .updateTable("personalRemoteAccountLink")
@@ -390,6 +394,12 @@ async function awaitAccountConfirmation(
     .execute();
 }
 
+/** What the Account answered a Mac that goes on from the copy it kept. */
+export interface KeptHomeReclaim extends NonNullable<DeploymentAdoptionInput["completion"]> {
+  /** The number of the last route published to the Account, by whichever computer. */
+  readonly connectGeneration: number;
+}
+
 /**
  * Inside `holdAfterRestore`: the copy a Mac kept of a Home that moved away goes on as this
  * Opensteer's next instance, after the Account's epoch, and holds all work until the Account
@@ -398,7 +408,7 @@ async function awaitAccountConfirmation(
 export async function reclaimKeptHome(
   tx: Transaction<DatabaseSchema>,
   hostInstanceId: HostInstanceId,
-  completion: NonNullable<DeploymentAdoptionInput["completion"]>,
+  completion: KeptHomeReclaim,
   now: Date,
 ): Promise<void> {
   const deployment = await tx
@@ -425,7 +435,7 @@ export async function reclaimKeptHome(
     { epoch: completion.fromEpoch + 1, hostInstanceId, verificationKeys: [] },
     now,
   );
-  await awaitAccountConfirmation(tx, now);
+  await awaitAccountConfirmation(tx, now, completion.connectGeneration);
 }
 
 /** A main computer row with nothing left of the computer, or the time, its database came from. */

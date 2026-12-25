@@ -645,7 +645,18 @@ export class DeploymentTransferService {
         request.claimantKey,
         { kind: "mac", accountId },
       );
-      return { status: "claimed", transferId: id, fromEpoch: epoch, completionToken };
+      const connect = await tx
+        .selectFrom("deploymentConnect")
+        .select("generation")
+        .where("deploymentId", "=", deploymentId)
+        .executeTakeFirst();
+      return {
+        status: "claimed",
+        transferId: id,
+        fromEpoch: epoch,
+        completionToken,
+        connectGeneration: Number(connect?.generation ?? 0),
+      };
     });
   }
 

@@ -1827,9 +1827,9 @@ it(
   wholeLoopMs,
 );
 
-it(
-  "readies the copy a Mac kept of a Home that moved away: the next instance, waiting for the Account and the owner",
-  async () => {
+it.each(["connect", "off"] as const)(
+  "readies the copy a Mac kept of a Home that moved away: the next instance, waiting for the Account and the owner (reached by %s)",
+  async (mode) => {
     const fixture = await createStoreFixture();
     await fixture.createRunFixture("kept-home");
     const source = await computer("kept", fixture.databaseUrl, "/unused");
@@ -1861,7 +1861,19 @@ it(
           transferId: "dtr_back",
           completionToken,
           fromEpoch,
+          connectGeneration: 9,
         });
+      const route = {
+        generation: 4,
+        mode,
+        routeOrigin: mode === "connect" ? "https://kept.connect.test.invalid" : null,
+        updatedAt: new Date(),
+      };
+      await database
+        .insertInto("personalRemoteAccess")
+        .values({ singletonKey: "personal", ...route })
+        .onConflict((conflict) => conflict.column("singletonKey").doUpdateSet(route))
+        .execute();
       // Not a copy of a Home that moved away: the Account is still where this one was.
       await expect(reclaim(before.epoch)).rejects.toThrow("not a copy");
       await reclaim(before.epoch + 1);
@@ -1881,6 +1893,13 @@ it(
         supersededEpoch: null,
       });
       expect(main?.restoreId).toBeTruthy();
+      // After every route the Opensteer had since, not only after the copy's own.
+      await expect(
+        database
+          .selectFrom("personalRemoteAccess")
+          .select(["generation", "mode"])
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({ generation: "10", mode });
       await expect(
         database
           .selectFrom("deploymentPredecessors")
