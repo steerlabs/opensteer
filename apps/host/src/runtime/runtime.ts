@@ -56,7 +56,7 @@ import {
 import { shadowRunsTouched } from "../browser/shadow-host.js";
 import { createReturnHintRefresh } from "./personal-return-hints.js";
 import { withUpgradeHeartbeat } from "./upgrade-heartbeat.js";
-import { homeMigrations } from "./home-migrations.js";
+import { homeMigrationNames, homeMigrations } from "./home-migrations.js";
 import { keepBackgroundReport, sendBackgroundWorkStops } from "../agents/background-work.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
 import { harnessUsageLimitFailureCode, minThreadAccessMode, TabIdSchema } from "@opensteer/core";
@@ -5734,6 +5734,7 @@ export async function createHostRuntime(
         return copying(computerId);
       },
       agentHome: async () => (await homeWithAgents()).path,
+      migrations: await homeMigrationNames(),
     });
     const app = await createHostServer(
       {
