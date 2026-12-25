@@ -105,7 +105,7 @@ test("selection table: lanes, test files and typecheck scope per change", () => 
     {
       name: "how lanes set up and run",
       files: [".github/actions/ci-setup/action.yml"],
-      lanes: lanes.filter((lane) => lane !== "native-mac"),
+      lanes,
       tests: unitAll,
       integration: ["apps/host/src/store.integration.test.ts", "tests/team.integration.test.ts"],
       typecheck: "all",
@@ -158,6 +158,11 @@ test("selection table: lanes, test files and typecheck scope per change", () => 
       lanes: ["lint", "build-types", "tests", "native-windows"],
       tests: ["packages/core/src/index.test.ts", guard],
       typecheck: ["core"],
+    },
+    {
+      name: "the compiler settings of the tests",
+      files: ["tsconfig.tests.json"],
+      lanes: ["lint", "build-types"],
     },
     {
       name: "root config",
@@ -420,7 +425,7 @@ test("real native selection: PRs for their own sources, main for everything they
   const cases = [
     // [file, PR tasks, main push tasks]
     [".github/workflows/release.yml", [], []],
-    [".github/workflows/ci.yml", [], allNativeMacTasks],
+    [".github/workflows/ci.yml", allNativeMacTasks, allNativeMacTasks],
     ["apps/web/src/app-model.ts", [], []],
     [
       "apps/desktop/native/passwords/Sources/Broker.swift",

@@ -541,6 +541,12 @@ export function decide(
       }
       continue;
     }
+    // `pnpm typecheck:tests` alone reads it, and builds nothing with it.
+    if (file === "tsconfig.tests.json") {
+      typecheckTests = true;
+      reasons.push(`types of the tests: ${file}`);
+      continue;
+    }
     if (rootConfig(file)) {
       everyTest();
       reasons.push(`root config: ${file}`);
@@ -741,7 +747,9 @@ export function decide(
     extension: appTest("@opensteer/browser-extension"),
     web: appTest("@opensteer/web"),
   };
-  const macTasks = nativeMacTasks(files, { full, narrow });
+  // An edit to how lanes run is proven by running them, these too.
+  const lanesEdited = files.some(laneDefinition);
+  const macTasks = nativeMacTasks(files, { full: full || lanesEdited, narrow });
   const unit = selection.tests.length > 0;
   const integration = selection.integration.length > 0;
   const build = full || typecheckAll ? "all" : [...affected].sort();
@@ -749,7 +757,7 @@ export function decide(
     ? "all"
     : [...new Set([...affected, ...touched])].sort().filter((name) => combined.has(name));
   const androidTasks = {
-    "agent-phone": full || agentPhone || (!narrow && reaches("android")),
+    "agent-phone": full || lanesEdited || agentPhone || (!narrow && reaches("android")),
     // Android module sources can short-circuit the workspace walk above. Include
     // them explicitly, plus Metro dependencies and the config's generated inputs.
     "mobile-android":
