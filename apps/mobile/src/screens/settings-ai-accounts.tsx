@@ -1,5 +1,8 @@
 import { deviceWords } from "@opensteer/client/computers";
 import {
+  companyRefuses,
+  isDefaultAccount,
+  fromCompany,
   accountAppearanceRequest,
   accountRefreshRequest,
   accountSource,
@@ -27,6 +30,7 @@ import {
 } from "@opensteer/client/host";
 import {
   useCloudAiAway,
+  useCompany,
   useExtraModels,
   useHostSelector,
   useUnreadableResources,
@@ -127,6 +131,8 @@ export interface AiSettingsAccounts extends Omit<AiAccountsForm, "groups" | "onA
   onAction(harnessInstanceId: string, action: AccountAction): void;
   /** Opens the way to connect another computer. */
   onAddComputer?(): void;
+  /** Why the Home would add none, said in its place. */
+  readonly addComputerRefused?: string | null;
 }
 
 interface AccountInput {
@@ -330,6 +336,7 @@ export function useAiAccounts(
 } {
   const { environments, executionPreferences, harnesses, harnessUpdateAvailable, machines } =
     useHostSelector(host, selectAccounts, sameAccounts);
+  const company = useCompany(host);
   const accountsRead = useUnreadableResources(host, accountKinds);
   const [requestedEnvironment, setRequestedEnvironment] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -559,11 +566,15 @@ export function useAiAccounts(
   const environment = computers.selected?.environment ?? null;
   const cloudAway = useCloudAiAway(host, environment);
   const computerName = computers.selected?.name ?? "";
+  // The company takes no accounts of the person's own: said once, where they are added.
+  const addRefused = companyRefuses(company, "accounts");
+  // An engine with no account waits for one, which the Home may refuse whichever it is.
   const engines = environment
     ? engineGroups(
         environment,
         harnesses.filter((harness) => harness.environmentId === environment.id),
-      )
+        addRefused,
+      ).filter(({ profiles }) => addRefused === null || profiles.length > 0)
     : [];
   const statusOf = (engine: (typeof engines)[number]) =>
     engineStatus({
@@ -590,6 +601,7 @@ export function useAiAccounts(
       const usage = profile.enabled ? accountUsage(connection) : [];
       return {
         catalog,
+        given: fromCompany(company, profile),
         usage,
         actions: aiEngineActions({
           catalog,
@@ -809,6 +821,8 @@ export function useAiAccounts(
   return {
     backgroundNote: computers.backgroundNote,
     form: {
+      addRefused,
+      addComputerRefused: companyRefuses(company, "computers"),
       busyId,
       confirmation,
       // Accounts that could not be read are said so, with Try again, never shown empty or stale.
@@ -838,15 +852,17 @@ export function useAiAccounts(
               ? null
               : (engine.unavailableReason ?? `No ${engine.engineName} account on this computer.`),
           name: engine.engineName,
-          rows: accounts.map(({ actions, catalog, profile, row, usage }) => ({
+          rows: accounts.map(({ actions, catalog, given, profile, row, usage }) => ({
             accent: accentColorValue(profile.accentColor),
-            attention: row.status?.tone === "bad" ? "bad" : row.status ? "warn" : null,
+            attention:
+              row.status?.tone === "bad" ? "bad" : row.status?.tone === "warn" ? "warn" : null,
             id: profile.id,
-            isDefault: profile.isDefault,
-            line: row.line,
+            isDefault: isDefaultAccount(profile),
+            line: [given, row.line].filter(Boolean).join(" · ") || null,
             menu: [
               ...actions.menu.flatMap(offered),
-              ...(host.getSnapshot().messageExecutionAvailable &&
+              ...(profile.refused === undefined &&
+              host.getSnapshot().messageExecutionAvailable &&
               actions.menu.some(({ id }) => id === "rename")
                 ? [{ id: "extra-models" as const, label: "Other model IDs" }]
                 : []),

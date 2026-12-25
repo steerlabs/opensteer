@@ -1,3 +1,6 @@
+import { agentCommandDoor, agentCommandRegistry } from "../commands/agent-door.js";
+import { dispatchCommand } from "../commands/dispatch.js";
+import type { HostApiCommand } from "@opensteer/protocol";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
 import { everythingAgentGrant, ThreadAccessModeSchema } from "@opensteer/core";
 import { onTestFinished } from "vitest";
@@ -26,6 +29,7 @@ import {
   MessageIdSchema,
   BrowserSurfaceIdSchema,
   type RunId,
+  type Thread,
   type ThreadId,
   type PlaceIdentity,
   RequestKindSchema,
@@ -68,6 +72,7 @@ import {
   createDatabase,
   OpensteerStore,
 } from "@opensteer/database";
+import { putCompanyInForce } from "@opensteer/database/test-support/company";
 import {
   describeStore,
   testModelSelection,
@@ -205,6 +210,56 @@ function setup(storeFixture: StoreFixture, f: Fixture) {
   };
 }
 
+/** A chat under way, with one AI account of each owner on its computer, both on the same model. */
+async function twoOwners(storeFixture: StoreFixture, suffix: string) {
+  const f = await storeFixture.startRunFixture(suffix);
+  const { store } = storeFixture;
+  const { caller, product, threads } = setup(storeFixture, f);
+  await storeFixture.recordReadyHarnessCatalog(f.environmentId, f.harnessInstance);
+  const own = f.harnessInstance;
+  const given = await store.createHarnessInstance({
+    config: {},
+    driverKind: own.driverKind,
+    environmentId: f.environmentId,
+    name: "Acme AI",
+    providedBy: "ai",
+    sourceId: own.sourceId,
+    stateKind: "isolated",
+  });
+  await storeFixture.recordReadyHarnessCatalog(f.environmentId, given);
+  putCompanyInForce(
+    storeFixture.database,
+    {
+      name: "Acme",
+      accounts: {
+        ai: { name: "Acme AI", engine: own.driverKind, source: "openai", secret: "acme-ai" },
+      },
+    },
+    { secrets: { "acme-ai": "sk-acme" } },
+  );
+  const person = { kind: "person" as const, userId: f.userId };
+  const content = [{ type: "text" as const, text: "Go on" }];
+  const on = (harnessInstanceId: typeof own.id) => ({
+    harnessInstanceId,
+    modelSelection: testModelSelection,
+  });
+  const door = agentCommandDoor({
+    database: storeFixture.database,
+    registry: agentCommandRegistry({ threads, administration: {} as never }),
+    secretDigestKey: Buffer.alloc(32, 7),
+  });
+  /** An agent's command as it is sent, and what came of it. */
+  const command = async (actor: typeof caller, sent: object) => {
+    const outcome = await dispatchCommand(
+      actor,
+      { idempotencyKey: randomUUID(), ...sent } as HostApiCommand,
+      door,
+    );
+    if (outcome.status !== "done") throw new Error(`Not done: ${outcome.status}`);
+    return outcome.output as { readonly thread: Thread };
+  };
+  return { caller, command, content, f, given, on, own, person, product, store, threads };
+}
 async function waitingTask(storeFixture: StoreFixture, suffix: string) {
   const f = await storeFixture.startRunFixture(suffix);
   const s = setup(storeFixture, f);
@@ -2418,6 +2473,217 @@ describeStore("shaped agent task tools", (it) => {
     expect((await s.read()).thread).toMatchObject({ title: "New title", doneAt: null });
   });
 
+  it("lets no agent take a chat's work to an AI account of the other owner, and the person any time", async ({
+    storeFixture,
+  }) => {
+    const { caller, command, content, f, given, on, own, person, product, store, threads } =
+      await twoOwners(storeFixture, "account-owner");
+    const start = (execution?: ReturnType<typeof on>) => ({
+      type: "thread.start",
+      environmentId: f.environmentId,
+      content,
+      ...(execution ? { execution } : {}),
+    });
+    const send = (account: typeof own.id) => ({
+      type: "thread.sendMessage",
+      threadId: f.thread.id,
+      delivery: "queue",
+      content,
+      execution: on(account),
+    });
+    const configure = (account: typeof own.id) => ({
+      type: "thread.execution.update",
+      threadId: f.thread.id,
+      ...on(account),
+    });
+    const byPerson = (account: typeof own.id) =>
+      threads.configure(person, {
+        type: "thread.execution.update",
+        idempotencyKey: randomUUID(),
+        threadId: f.thread.id,
+        ...on(account),
+      });
+    const delegate = (input: object) =>
+      product.opensteer_task_delegate({
+        caller,
+        input: opensteer_task_delegate.input.parse({ message: "Find the answer", ...input }),
+        operationKey: randomUUID(),
+      });
+    const accountOf = async (threadId: ThreadId) =>
+      (await store.getThreadForOwner(threadId, f.userId))?.harnessInstanceId;
+    const refusal =
+      "Acme AI is from Acme, and this work is on an AI account that is the person's own. Only the person can take it from one to the other.";
+
+    // The person's last choice is the company's account, and that is no choice for this chat.
+    await threads.start(person, {
+      type: "thread.start",
+      idempotencyKey: randomUUID(),
+      environmentId: f.environmentId,
+      content,
+      execution: on(given.id),
+    });
+    for (const sent of [configure(given.id), send(given.id), start(on(given.id)), start()])
+      await expect(command(caller, sent), JSON.stringify(sent)).rejects.toThrow(refusal);
+    await expect(delegate({ aiAccountId: given.id })).rejects.toThrow(refusal);
+    expect(await accountOf(f.thread.id)).toBe(own.id);
+    // Neither does it see one to name.
+    const { accounts } = await product.opensteer_ai_account_list({
+      caller,
+      input: opensteer_ai_account_list.input.parse({}),
+      operationKey: randomUUID(),
+    });
+    expect(accounts.map(({ aiAccountId }) => aiAccountId)).toEqual([own.id]);
+    // On accounts of the same owner everything goes as before.
+    expect(await accountOf((await delegate({})).threadId)).toBe(own.id);
+    expect((await command(caller, start(on(own.id)))).thread.harnessInstanceId).toBe(own.id);
+    await command(caller, configure(own.id));
+
+    // The person takes the chat to the company's account. From then on its work stays there.
+    await byPerson(given.id);
+    expect(await accountOf(f.thread.id)).toBe(given.id);
+    const moved = { ...caller, thread: (await store.getThreadForOwner(f.thread.id, f.userId))! };
+    for (const sent of [start(on(own.id)), configure(own.id)])
+      await expect(command(moved, sent)).rejects.toThrow("Only the person can take it");
+    expect((await command(moved, start(on(given.id)))).thread.harnessInstanceId).toBe(given.id);
+    await byPerson(own.id);
+
+    // Without a company an agent chooses among all of the person's accounts.
+    putCompanyInForce(storeFixture.database, null);
+    const second = await store.createHarnessInstance({
+      config: {},
+      driverKind: own.driverKind,
+      environmentId: f.environmentId,
+      name: "Another of mine",
+      sourceId: own.sourceId,
+      stateKind: "isolated",
+    });
+    await storeFixture.recordReadyHarnessCatalog(f.environmentId, second);
+    await command(caller, configure(second.id));
+    expect(await accountOf(f.thread.id)).toBe(second.id);
+  });
+
+  for (const [direction, starts, goes] of [
+    ["from the company's account to the person's own", "given", "own"],
+    ["from the person's own account to the company's", "own", "given"],
+  ] as const)
+    for (const order of [
+      "the agent's message waits first",
+      "the person's pick waits first",
+    ] as const)
+      it(`leaves a chat where the person took it, ${direction}, while ${order}`, async ({
+        storeFixture,
+      }) => {
+        const all = await twoOwners(storeFixture, `owner-at-start-${starts}-${order.length}`);
+        const { caller, command, content, f, on, person, store, threads } = all;
+        const { database } = storeFixture;
+        const [from, to] = [all[starts], all[goes]];
+        if (starts === "given")
+          await threads.configure(person, {
+            type: "thread.execution.update",
+            idempotencyKey: randomUUID(),
+            threadId: f.thread.id,
+            ...on(from.id),
+          });
+        const asked = {
+          ...caller,
+          thread: (await store.getThreadForOwner(f.thread.id, f.userId))!,
+        };
+        // The agent goes on with its chat's account, which it may, while a reply is under way.
+        const agentSends = () =>
+          command(asked, {
+            type: "thread.sendMessage",
+            threadId: f.thread.id,
+            delivery: "queue",
+            content: [{ type: "text", text: "The agent's next step" }],
+            execution: on(from.id),
+          });
+        const personSends = (execution?: ReturnType<typeof on>) =>
+          threads.sendMessage(person, {
+            type: "thread.sendMessage",
+            threadId: f.thread.id,
+            idempotencyKey: randomUUID(),
+            delivery: "queue",
+            content,
+            ...(execution ? { execution } : {}),
+          });
+        if (order === "the agent's message waits first") {
+          await agentSends();
+          await threads.configure(person, {
+            type: "thread.execution.update",
+            idempotencyKey: randomUUID(),
+            threadId: f.thread.id,
+            ...on(to.id),
+          });
+          await personSends();
+        } else {
+          await personSends(on(to.id));
+          await agentSends();
+        }
+        // The reply ends, and what waits starts one after the other.
+        const end = (runId: RunId, bindingGeneration: number, ordinal: number) =>
+          store.commitRunnerEvent({
+            environmentId: f.environmentId,
+            runnerBootId: f.runnerBootId,
+            runnerId: f.runnerId,
+            event: pendingEvent({
+              bindingGeneration,
+              environmentId: f.environmentId,
+              runId,
+              threadId: f.thread.id,
+              data: { status: "completed" },
+              ordinal,
+              type: "run.completed",
+            }),
+          });
+        await end(f.run.id, f.bindingGeneration, 1);
+        const ranOn: (string | undefined)[] = [];
+        for (let turn = 0; turn < 2; turn++) {
+          const next = await database
+            .selectFrom("commands")
+            .innerJoin("runs", "runs.id", "commands.runId")
+            .select(["commands.id", "commands.runId"])
+            .where("runs.threadId", "=", f.thread.id)
+            .where("runs.status", "=", "queued")
+            .where("commands.type", "=", "run.execute")
+            .executeTakeFirstOrThrow();
+          expect(await store.claimCommand(next.id, `turn-${turn}`)).not.toBeNull();
+          const run = await database
+            .selectFrom("runs")
+            .select("harnessInstanceId")
+            .where("id", "=", next.runId!)
+            .executeTakeFirstOrThrow();
+          ranOn.push(run.harnessInstanceId);
+          expect((await store.getThreadForOwner(f.thread.id, f.userId))?.harnessInstanceId).toBe(
+            to.id,
+          );
+          const binding = await store.acquireExecutionBinding({
+            bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+            continuationIdentity: testContinuationIdentity,
+            harnessInstanceId: run.harnessInstanceId,
+            leaseTokenHash: `turn-${turn}`,
+            runnerBootId: f.runnerBootId,
+            runnerId: f.runnerId,
+            runId: next.runId!,
+            threadId: f.thread.id,
+          });
+          await store.commitRunnerEvent({
+            environmentId: f.environmentId,
+            runnerBootId: f.runnerBootId,
+            runnerId: f.runnerId,
+            event: pendingEvent({
+              bindingGeneration: binding.bindingGeneration,
+              environmentId: f.environmentId,
+              runId: next.runId!,
+              threadId: f.thread.id,
+              data: { status: "running" },
+              ordinal: 0,
+              type: "run.started",
+            }),
+          });
+          await end(next.runId!, binding.bindingGeneration, 1);
+        }
+        expect(ranOn).toEqual([to.id, to.id]);
+      });
   it("keeps a forced access mode local to the task and remembers a genuine change", async ({
     storeFixture,
   }) => {

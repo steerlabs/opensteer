@@ -13,6 +13,7 @@ import {
   sessionExchangePath,
   type SessionExchangeCredential,
   type SessionExchangeResponse,
+  companyGateReason,
 } from "@opensteer/protocol";
 import {
   AccountRequestError,
@@ -280,9 +281,13 @@ export class HostSessionExchange {
           return "blocked";
         }
         if (!response.ok) {
-          if (await isVersionRefusal(response, signal)) {
+          const reason = await refusalReason(response, signal);
+          if (isClientTooOldReason(reason)) {
             throw clientTooOldError();
           }
+          // It waits for its company and answers nothing about sessions: the app opens it, and
+          // shows the company's screen, which says what it does answer.
+          if (reason === companyGateReason) return "authenticated";
           throw new HostSessionExchangeError("unavailable", "This Opensteer could not be reached.");
         }
         await response.body?.cancel();
@@ -410,23 +415,28 @@ function clientTooOldError(): HostSessionExchangeError {
 }
 
 async function isVersionRefusal(response: Response, signal: AbortSignal): Promise<boolean> {
+  return isClientTooOldReason(await refusalReason(response, signal));
+}
+
+/** The reason a Host gave with its refusal, where it could mean something here. */
+async function refusalReason(response: Response, signal: AbortSignal): Promise<string | undefined> {
   if (response.status === 426) {
     await response.body?.cancel();
-    return true;
+    return "client-too-old";
   }
-  if (response.status !== 400) {
+  if (response.status !== 400 && response.status !== 409) {
     await response.body?.cancel();
-    return false;
+    return undefined;
   }
   try {
     const payload = (await readBoundedJson(response, { ...boundedJsonOptions, signal })) as {
       readonly error?: unknown;
     } | null;
     const parsed = HostApiErrorSchema.safeParse(payload?.error);
-    return parsed.success && isClientTooOldReason(parsed.data.reason);
+    return parsed.success ? parsed.data.reason : undefined;
   } catch {
     if (signal.aborted) throw signal.reason;
-    return false;
+    return undefined;
   }
 }
 

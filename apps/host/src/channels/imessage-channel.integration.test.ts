@@ -40,6 +40,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createId, type MessageId } from "@opensteer/core";
+import { putCompanyInForce } from "@opensteer/database/test-support/company";
 import { AgentConnectionStore, ChannelStore, startBridgeOwnerLink } from "@opensteer/database";
 import { imessageParams, type IMessagePosition, type IMessageRow } from "@opensteer/protocol";
 
@@ -556,6 +557,45 @@ integration("iMessage channel", () => {
       expect(await channelStatus()).toBe("connected");
       const underAsk = messages.receive(ownerPhone, "Hello?");
       await waitForCondition(async () => (await ingressStatus(underAsk.guid)) === "adopted");
+
+      // Messages is the person's own plugin: where a company allows only its own, nothing comes in
+      // through it, and what was sent meanwhile arrives once it may again.
+      putCompanyInForce(host.store.database, {
+        name: "Acme",
+        limits: { companyOnly: ["plugins"] },
+      });
+      const source = {
+        connectionId,
+        provider: "imessage",
+        runnerId: computer.runnerId,
+      } as Parameters<ChannelStore["runtimeConnection"]>[0];
+      const channels = new ChannelStore(host.store.database);
+      expect(await channels.runtimeConnection(source)).toBeNull();
+      // Neither list says it is on, and both say why it is not.
+      const lists = async () => {
+        const [chat] = (
+          await new AgentConnectionStore(host.store.database).list(host.ownerId)
+        ).filter(({ bridge }) => bridge?.channelConnectionId === connectionId);
+        const [channel] = (
+          await channels.dashboard(host.ownerId, [], [computer.runnerId])
+        ).connections.filter(({ id }) => id === connectionId);
+        return {
+          chat: [chat?.state, chat?.bridge?.pausedBy, chat?.bridge?.pauseDetail],
+          channel: [channel?.status, channel?.statusDetail],
+        };
+      };
+      const reason = "Not allowed by Acme.";
+      expect(await lists()).toEqual({
+        chat: ["paused", "needs-attention", reason],
+        channel: ["needs-attention", reason],
+      });
+      const underLimit = messages.receive(ownerPhone, "Under the limit");
+      expect(await ingressStatus(underLimit.guid)).toBeUndefined();
+      putCompanyInForce(host.store.database, { name: "Acme" });
+      expect(await channels.runtimeConnection(source)).not.toBeNull();
+      const { chat, channel } = await lists();
+      expect([chat[0], channel]).toEqual(["active", ["connected", null]]);
+      await waitForCondition(async () => (await ingressStatus(underLimit.guid)) === "adopted");
 
       // Removing the plugin from the Mac ends the channel and its chat for good.
       await testRpcData(

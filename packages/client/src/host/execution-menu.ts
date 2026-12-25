@@ -117,7 +117,7 @@ export function blockedPlacementRecovery(
     case "unavailable":
     case "preparing":
     case "runtime-check":
-      if (placement.harnessAuthenticationAllowed) {
+      if (placement.harnessAuthenticationAllowed && !placement.withheld) {
         return {
           computerName,
           detail: placement.detail,

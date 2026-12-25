@@ -19,10 +19,14 @@ import {
   type BrowserPageContentPart,
   type UserId,
 } from "@opensteer/core";
-import { MockHostClient, type MockHostClientOptions } from "@opensteer/client/mock";
+import {
+  MockHostClient,
+  type MockHostClientOptions,
+  mockCompanyState,
+} from "@opensteer/client/mock";
 import type { HostApiCommandInput } from "@opensteer/protocol";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
-import { act, type ComponentProps, type ReactNode } from "react";
+import { act, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -744,6 +748,7 @@ describe("NewTaskPane computer selection", () => {
         harnessInstanceId: selection!.harnessInstanceId,
         modelSelection: selection!.modelSelection,
       },
+      picked: true,
     });
     expect(remember).not.toHaveBeenCalled();
     // One task, opened once, and the draft is empty for the next one.
@@ -888,6 +893,52 @@ describe("NewTaskPane Home suggestions", () => {
     await act(async () => field.focus());
     expect(container.querySelector('[data-testid="composer-rest-line"]')).toBeNull();
   });
+
+  it("pins what it always did above a first message, and the company's line only while work waits", async () => {
+    const { host, snapshot, render } = await loadHome();
+    const mainComputer = {
+      backingUp: false,
+      change: null,
+      lastBackupAt: null,
+      state: "ok" as const,
+      waitingCloudComputer: { computerId: "cmp_cloud" as never, notNow: false },
+    };
+    const read = vi.spyOn(host, "getSnapshot");
+    const pinned = async (scene: Parameters<typeof mockCompanyState>[0] | null, ready: boolean) => {
+      read.mockReturnValue({
+        ...snapshot,
+        company: scene && mockCompanyState(scene),
+        mainComputer: ready ? mainComputer : snapshot.mainComputer,
+      });
+      await render(homeRoot());
+      const shown = harness.composerProps?.pinned as ReactElement<{ children?: string }> | null;
+      return shown && (shown.props.children ?? "the company's line");
+    };
+    expect(await pinned(null, false)).toBeNull();
+    for (const scene of [null, "joined", "ended"] as const)
+      expect(await pinned(scene, true), String(scene)).toContain("Your Cloud Computer is ready");
+    expect(await pinned("waiting", true)).toBe("the company's line");
+  });
+
+  it.each([
+    [[], "Connect an AI account in Opensteer on your computer or the web to start."],
+    [["accounts"], "No AI account from Acme is ready yet."],
+  ] as const)(
+    "says what is missing when the company allows only its own %j",
+    async (kinds, says) => {
+      const { host, snapshot, render } = await loadHome();
+      vi.spyOn(host, "getSnapshot").mockReturnValue({
+        ...snapshot,
+        company: {
+          ...mockCompanyState("joined")!,
+          limits: { says: [], refused: Object.fromEntries(kinds.map((kind) => [kind, "No."])) },
+        },
+        harnesses: [],
+      });
+      await render(homeRoot());
+      expect(harness.composerProps?.blocker?.reason).toBe(`${says} What you write here is kept.`);
+    },
+  );
 
   it("starts a different editor if the connected account does not own the saved draft", async () => {
     const { container, deploymentId, drafts, render } = await loadHome({ setup: "offered" });

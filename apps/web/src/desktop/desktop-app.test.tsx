@@ -12,6 +12,7 @@ import {
   DeploymentAccessSnapshotSchema,
   DesktopDeploymentSummarySchema,
   DesktopPersonalDeploymentStatusSchema,
+  desktopRefusal,
   type DeploymentAccessSnapshot,
   type DesktopPersonalDeploymentStatus,
   type DeploymentAccessDeployment,
@@ -409,10 +410,11 @@ describe("the front door", () => {
     expect(app.container.textContent).toContain(
       "Sign in so your phone and other computers can reach your agents.",
     );
-    // The only actions are the two ways to sign in.
+    // The only actions are the ways to sign in: two buttons, and a company's own as a quiet link.
     expect(app.buttons().map((candidate) => candidate.textContent)).toEqual([
       "Continue with Apple",
       "Continue with Google",
+      "Use your company sign-in",
     ]);
     for (const gone of [
       "Use without an account",
@@ -1806,8 +1808,9 @@ describe("the main computer's entry screens", () => {
     expect(ways.map((button) => button.textContent)).toEqual([
       "Continue with Apple",
       "Continue with Google",
+      "Use your company sign-in",
     ]);
-    expect(mac.container.querySelectorAll(".setup-frame button")).toHaveLength(2);
+    expect(mac.container.querySelectorAll(".setup-frame button")).toHaveLength(3);
     expect(mac.text()).not.toContain("without an account");
     await act(async () => mac.button("Continue with Google").click());
     expect(mac.bridge.signIn).toHaveBeenCalledExactlyOnceWith({ provider: "google" });
@@ -1892,6 +1895,33 @@ describe("the main computer's entry screens", () => {
       issuer: ada.issuer,
       subject: ada.subject,
     });
+    await mac.close();
+  });
+
+  it("goes back, with nothing waiting, when this computer may not join the account’s Opensteer", async () => {
+    const cloud = cloudRow();
+    localStorage.clear();
+    const mac = await app(
+      snapshot({
+        account: ada as never,
+        deployments: [cloud],
+        mainComputer: standing({
+          here: "unlinked",
+          hereName: "Studio Mac",
+          elsewhere: { deploymentId: cloud.id, name: "Cloud Computer" },
+        }),
+      }),
+    );
+    const sentence = "This computer belongs to the company at opensteer.acme.com.";
+    mac.bridge.addThisMac.mockRejectedValueOnce(desktopRefusal(sentence, true));
+    await act(async () => mac.button("Continue").click());
+    await vi.waitFor(() => expect(mac.text()).toContain(sentence));
+    expect(mac.text()).toContain("This Opensteer can’t be used here");
+    expect(mac.text()).not.toContain("Try again");
+    expect(localStorage.getItem("opensteer.add-this-mac.v1")).toBeNull();
+    await act(async () => mac.button("Back").click());
+    expect(mac.text()).toContain("the Opensteer already on this computer, stops");
+    expect(mac.bridge.addThisMac).toHaveBeenCalledOnce();
     await mac.close();
   });
 
@@ -2765,6 +2795,66 @@ it("offers an Update button on pre-shell client-too-old blocks instead of a dead
     );
     await act(async () => updateButton?.click());
     expect(update).toHaveBeenLastCalledWith("install");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it.each([
+  [
+    "company-attach",
+    "This computer belongs to the company at opensteer.acme.com, so it can only use an Opensteer that joined it.",
+  ],
+  ["company-folder", "Someone other than an administrator can change the System folder."],
+])("says why a locked computer can't open an Opensteer (%s)", async (code, sentence) => {
+  const refused: DeploymentAccessDeployment = {
+    ...accessDeployment("offline"),
+    name: "Studio Mac",
+    onThisComputer: false,
+    source: "account",
+    failure: { code, detail: sentence, retryable: false },
+  };
+  const access = snapshot({
+    account: { available: true, status: "signed-in", email: "alex@example.com" },
+    deployments: [refused],
+    selectedDeploymentId: refused.id,
+  });
+  const retry = vi.fn(async () => undefined);
+  const bridge = {
+    getDeploymentAccessSnapshot: async () => access,
+    onHostWebSocketEvent: () => () => undefined,
+    getLocalExecutionStatus: async () => ({
+      deploymentId: refused.id,
+      membership: null,
+      runner: {
+        detail: "",
+        enrolled: false,
+        environmentId: null,
+        runnerId: null,
+        state: "disabled",
+      },
+      schemaVersion: 1,
+    }),
+    onDeploymentAccessSnapshotChanged: () => () => undefined,
+    onLocalExecutionStatusChanged: () => () => undefined,
+    onNotificationActivated: () => () => undefined,
+    retry,
+  } as unknown as OpensteerDesktopBridge;
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<DesktopApp bridge={bridge} />));
+    await vi.waitFor(() => expect(container.textContent).toContain(sentence));
+    const button = (label: string) =>
+      [...container.querySelectorAll("button")].find((entry) => entry.textContent === label);
+    expect(button("Sign out…")).toBeDefined();
+    // Another company's Opensteer says the same each time; the folder can be repaired.
+    if (code === "company-attach") expect(button("Try again")).toBeUndefined();
+    else {
+      await act(async () => button("Try again")!.click());
+      expect(retry).toHaveBeenCalledOnce();
+    }
   } finally {
     await act(async () => root.unmount());
     container.remove();

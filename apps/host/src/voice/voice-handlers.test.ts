@@ -26,6 +26,7 @@ const profile: HarnessInstanceRecord = {
   enabled: true,
   isDefault: false,
   name: "Codex",
+  providedBy: null,
   removedAt: null,
   runtimeRevision: 1,
 };

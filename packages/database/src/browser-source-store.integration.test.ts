@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { createId } from "@opensteer/core";
 import { createBrowserSessionId } from "@opensteer/protocol";
 import {
@@ -27,11 +28,13 @@ integration.sequential("browser sign-in authority", () => {
     const clone = await cloneTestDatabase("host");
     const databaseUrl = clone.url;
     const { database } = await ownTestDatabaseProducer(databaseUrl, async () => {
-      const database = createDatabase({
-        applicationName: "opensteer-browser-source-test",
-        connectionString: databaseUrl,
-        maxConnections: 3,
-      });
+      const database = ofNoCompany(
+        createDatabase({
+          applicationName: "opensteer-browser-source-test",
+          connectionString: databaseUrl,
+          maxConnections: 3,
+        }),
+      );
       return { database, close: () => database.destroy() };
     });
     const sources = new BrowserSourceStore(database);

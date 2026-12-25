@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   createId,
@@ -72,7 +73,9 @@ async function adopt(
     .selectAll()
     .executeTakeFirstOrThrow();
   // The adoption runs in its own process, on a connection with none of a Host's hooks.
-  const database = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
+  const database = ofNoCompany(
+    createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 }),
+  );
   try {
     return await completeDeploymentAdoption(
       database,
@@ -818,7 +821,7 @@ describeStore("adopting a Deployment", (test) => {
 
 describeStore("restoring a backup", (test) => {
   async function restore(f: StoreFixture, personalLinux = false, fence?: RestoreFence) {
-    const db = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
+    const db = ofNoCompany(createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 }));
     const now = new Date();
     try {
       if (fence) await clearRestoredMainComputer(db, now);

@@ -206,6 +206,7 @@ export class AcpAgentDriver implements HarnessDriver {
               },
               {
                 sourceId: "kiro-api-key",
+                unattended: { methodId: "api-key" },
                 label: "Kiro API key",
                 kind: "first-party",
                 quota: "none",

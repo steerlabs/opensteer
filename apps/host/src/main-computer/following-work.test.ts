@@ -55,6 +55,7 @@ const account = (
     harnessInstanceId: id,
     id,
     name,
+    providedBy: null,
     removedAt: null,
     sourceId: "openai",
     stateKind,
@@ -90,6 +91,7 @@ const home = (main: EnvironmentId, now = { connected: true, known: true }) => {
   );
   const work = new FollowingWork({
     accountsKnown: () => now.connected && now.known,
+    companyAccounts: async () => undefined,
     connectedBoot: () => (now.connected ? "boot" : null),
     onAccountAdded: () => undefined,
     onError: (error) => expect.unreachable(String(error)),

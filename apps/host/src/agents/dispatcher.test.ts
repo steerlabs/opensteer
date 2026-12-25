@@ -1,5 +1,12 @@
+import { standInModelAccess } from "@opensteer/database/test-support/model-access";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
-import { ModelSelectionSchema, OpensteerError, createId, type Message } from "@opensteer/core";
+import {
+  AllowedModelsSchema,
+  ModelSelectionSchema,
+  OpensteerError,
+  createId,
+  type Message,
+} from "@opensteer/core";
 import {
   createDatabase,
   type AttachmentRow,
@@ -20,9 +27,18 @@ import { describe, expect, it, vi } from "vitest";
 import { sealRequestResponse } from "../identity/request-response-vault.js";
 import { HostCommandDispatcher } from "./dispatcher.js";
 import { agentInstructionsUnusable } from "../threads/agent-home-files.js";
-/** The dispatch's read of left-running work that was told to stop, with none. */
-const nothingToStop = {
-  select: () => ({ where: () => ({ $if: () => ({ execute: async () => [] }) }) }),
+import { unheldHome } from "../company/company.test-support.js";
+/** What a dispatch reads itself: a Home that may start work, and no left-running work to stop. */
+const quietHome = (agentsOff = false) => {
+  const unheld = unheldHome();
+  return {
+    ...unheld,
+    selectNoFrom: () => ({ executeTakeFirstOrThrow: async () => ({ off: agentsOff }) }),
+    selectFrom: () => ({
+      ...unheld.selectFrom(),
+      select: () => ({ where: () => ({ $if: () => ({ execute: async () => [] }) }) }),
+    }),
+  };
 };
 
 /** What a checkout really throws while PostgreSQL shuts down. */
@@ -295,6 +311,29 @@ describe("HostCommandDispatcher Request responses", () => {
     expect(runnersDispatch).not.toHaveBeenCalled();
   });
 });
+it("keeps a Run waiting while the company is suspended, and does not refuse it", async () => {
+  const loadRunDispatchContext = vi.fn();
+  const dispatcher = new HostCommandDispatcher({
+    readAgentInstructions: async () => null,
+    executionLeaseMs: 90_000,
+    attachments: { listForRun: async () => [] },
+    requestResponseVault: {} as never,
+    runToolTokens: {} as never,
+    browser: {} as never,
+    pluginVersions: async () => [],
+    runners: {} as never,
+    store: { company: { current: { suspended: true } }, loadRunDispatchContext } as never,
+    triggerControlTokens: {} as never,
+    triggers: {} as never,
+  });
+  await expect(
+    dispatcher.dispatch(
+      { ...steerCommand(), type: "run.execute" } as CommandRow,
+      new AbortController().signal,
+    ),
+  ).rejects.toMatchObject({ disposition: "held" });
+  expect(loadRunDispatchContext).not.toHaveBeenCalled();
+});
 describe("HostCommandDispatcher steering", () => {
   it.each([undefined, "request-pending"])(
     "compensates through the Thread Inbox when the Runner refuses steering (%s)",
@@ -333,6 +372,20 @@ describe("HostCommandDispatcher steering", () => {
       expect(succeedCommand).not.toHaveBeenCalled();
     },
   );
+  it("gives a Run nothing more to do on a model the company took out", async () => {
+    const refuseSteer = vi.fn(async () => undefined);
+    const runnersDispatch = vi.fn(async () => undefined);
+    const dispatcher = steerDispatcher({
+      companyModelRefusal: async () => "Not allowed by Acme.",
+      refuseSteer,
+      runnersDispatch,
+      succeedCommand: vi.fn(async () => undefined),
+    });
+    const command = steerCommand();
+    await dispatcher.dispatch(command, new AbortController().signal);
+    expect(refuseSteer).toHaveBeenCalledWith(command.id, "Not allowed by Acme.", undefined);
+    expect(runnersDispatch).not.toHaveBeenCalled();
+  });
   it("leaves a retryable steer to the coordinator", async () => {
     const refuseSteer = vi.fn(async () => undefined);
     const dispatcher = steerDispatcher({
@@ -1185,16 +1238,7 @@ describe("HostCommandDispatcher model selection", () => {
         inspectHarnesses,
       } as never,
       store: {
-        // No main computer row: a Home that is not account-managed is never held.
-        database: {
-          selectNoFrom: () => ({
-            executeTakeFirstOrThrow: async () => ({ off: input.agentsOffAtSend ?? false }),
-          }),
-          selectFrom: () => ({
-            selectAll: () => ({ where: () => ({ executeTakeFirst: async () => undefined }) }),
-            ...nothingToStop,
-          }),
-        },
+        database: quietHome(input.agentsOffAtSend),
         admitExecution: async () => {
           if (input.authorityFailure) throw input.authorityFailure;
           if (input.lineage?.runConnectionId)
@@ -1216,8 +1260,11 @@ describe("HostCommandDispatcher model selection", () => {
         assertActiveGrant: async () => undefined,
         renewActiveExecutionBindings: async () => [],
         listReachableMachines: async () => [],
-        getAllowedModels: async () => input.allowedModels,
+        ...standInModelAccess(
+          input.allowedModels ? AllowedModelsSchema.parse(input.allowedModels) : null,
+        ),
         getHarnessInstance: async () => ({
+          providedBy: null,
           config: {},
           driverKind: "codex",
           enabled: true,
@@ -1367,7 +1414,7 @@ describe("HostCommandDispatcher run planning", () => {
           ],
         } as never,
         store: {
-          database: { selectFrom: () => nothingToStop },
+          database: quietHome(),
           admitExecution: async () => ({ agentConnection: null, mode: "full-access" }),
           acquireExecutionBinding: async () => ({
             bindingGeneration: 2,
@@ -1379,8 +1426,9 @@ describe("HostCommandDispatcher run planning", () => {
           renewActiveExecutionBindings: async () => [],
           // No computer this Run may reach, so the command carries only its own computer name.
           listReachableMachines: async () => [],
-          getAllowedModels: async () => undefined,
+          ...standInModelAccess(),
           getHarnessInstance: async () => ({
+            providedBy: null,
             config: {},
             driverKind: "codex",
             enabled: true,
@@ -1568,7 +1616,7 @@ describe("HostCommandDispatcher run planning", () => {
           inspectHarnesses,
         } as never,
         store: {
-          database: { selectFrom: () => nothingToStop },
+          database: quietHome(),
           acquireExecutionBinding: async () => ({
             bindingGeneration: 1,
             continuationEvent: null,
@@ -1578,8 +1626,9 @@ describe("HostCommandDispatcher run planning", () => {
           assertActiveGrant: async () => undefined,
           renewActiveExecutionBindings: async () => [],
           listReachableMachines: async () => [],
-          getAllowedModels: async () => undefined,
+          ...standInModelAccess(),
           getHarnessInstance: async () => ({
+            providedBy: null,
             config: {},
             driverKind: "codex",
             enabled: true,
@@ -1653,6 +1702,86 @@ describe("HostCommandDispatcher run planning", () => {
     }
   });
 
+  it("sends a Run later while its company's account is only slow or between two sign-ins", async () => {
+    const environmentId = createId("environment");
+    const harnessInstanceId = createId("harnessInstance");
+    const threadId = createId("thread");
+    const signedOut = {
+      connections: [],
+      detail: "The key for Acme AI was refused.",
+      driverKind: "codex",
+      harnessInstanceId,
+      models: [],
+      setupMethods: [],
+      status: "authentication-required",
+    };
+    const silent = {
+      ...signedOut,
+      detail: "ai.acme.com did not answer within 60 seconds",
+      status: "unavailable",
+    };
+    const missing = { ...silent, detail: "Codex is not installed" };
+    for (const { catalog, providedBy = "ai", settled = true, disposition } of [
+      { catalog: signedOut, settled: false, disposition: "retry" },
+      { catalog: signedOut, disposition: "failed" },
+      { catalog: silent, disposition: "retry" },
+      { catalog: missing, disposition: "failed" },
+      // The person's own account: they are told at once, and can do something about it.
+      { catalog: silent, providedBy: null, disposition: "failed" },
+    ]) {
+      const dispatcher = new HostCommandDispatcher({
+        companyAccountSettled: () => settled,
+        executionLeaseMs: 90_000,
+        attachments: { listForRun: async () => [] },
+        requestResponseVault: {} as never,
+        runToolTokens: {} as never,
+        browser: {} as never,
+        pluginVersions: async () => [],
+        readAgentInstructions: async () => null,
+        runners: {
+          canRunHarness: () => true,
+          connectionGenerationFor: () => 1,
+          identityForEnvironment: () => ({
+            capabilities: runExecuteRequiredCapabilities,
+            connectionGeneration: 1,
+            modules: { agents: {} },
+            name: "Main",
+          }),
+          inspectHarnesses: async () => [catalog],
+        } as never,
+        store: {
+          ...standInModelAccess(),
+          company: { account: () => ({ models: null, providedBy }), current: null },
+          getHarnessInstance: async () => ({
+            config: {},
+            driverKind: "codex",
+            enabled: true,
+            environmentId,
+            id: harnessInstanceId,
+            name: "Acme AI",
+            providedBy,
+            runtimeRevision: 1,
+            sourceId: "openai",
+            stateKind: "isolated",
+          }),
+          loadRunDispatchContext: async () => ({
+            run: { environmentId, harnessInstanceId, id: createId("run") },
+            thread: { id: threadId, purpose: "task" },
+          }),
+          recordHarnessCatalogs: async () => [catalog],
+        } as never,
+        triggerControlTokens: {} as never,
+        triggers: {} as never,
+      });
+      await expect(
+        dispatcher.dispatch(
+          { ...steerCommand(), environmentId, threadId, type: "run.execute" } as CommandRow,
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({ disposition });
+    }
+  });
+
   it("refuses custom thread folders when the Runner lacks thread-folders-v1", async () => {
     const computerId = createId("runner");
     const environmentId = createId("environment");
@@ -1681,8 +1810,9 @@ describe("HostCommandDispatcher run planning", () => {
         }),
       } as never,
       store: {
-        getAllowedModels: async () => undefined,
+        ...standInModelAccess(),
         getHarnessInstance: async () => ({
+          providedBy: null,
           config: {},
           driverKind: "codex",
           enabled: true,
@@ -1732,6 +1862,7 @@ describe("HostCommandDispatcher run planning", () => {
   });
 });
 function steerDispatcher(input: {
+  readonly companyModelRefusal?: OpensteerStore["companyModelRefusal"];
   readonly refuseSteer: OpensteerStore["refuseSteer"];
   readonly runnersDispatch: () => Promise<undefined>;
   readonly succeedCommand: OpensteerStore["succeedCommand"];
@@ -1752,9 +1883,11 @@ function steerDispatcher(input: {
     store: {
       loadSteerDispatchInput: async () => ({
         message: steerMessage(),
+        run: { harnessInstanceId: createId("harnessInstance"), modelSelection: {} },
         runId: createId("run"),
         threadId: createId("thread"),
       }),
+      companyModelRefusal: input.companyModelRefusal ?? (async () => null),
       refuseSteer: input.refuseSteer,
       succeedCommand: input.succeedCommand,
     } as never,

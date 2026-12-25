@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { randomUUID } from "node:crypto";
 import { AppIdSchema, type AppHostedDeploymentId } from "@opensteer/core";
 import { sql, type Kysely, type Selectable } from "kysely";
@@ -31,8 +32,8 @@ let scope: {
 
 beforeEach(async (context) => {
   const clone = await cloneTestDatabase("host");
-  const seed = createDatabase<DatabaseSchema>({ connectionString: clone.url });
-  database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
+  const seed = ofNoCompany(createDatabase({ connectionString: clone.url }));
+  database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   installPersonalMutationHooks(database, {
     wake() {},
     onFailure(error) {

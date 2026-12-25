@@ -1,6 +1,11 @@
 import type { ResolvedAccounts } from "apps/contracts";
 import { canonical, consentDigest, consentTerms } from "./account-consent.js";
-import { migrateEngineProduct, lockEngineApp, readEngineLinks } from "./engine-storage.js";
+import {
+  migrateEngineProduct,
+  lockEngineApp,
+  providedAccounts,
+  readEngineLinks,
+} from "./engine-storage.js";
 export { migrateEngineProduct };
 import { pluginAskMessage } from "./plugin-decision.js";
 import { createHash } from "node:crypto";
@@ -12,7 +17,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import type { DatabaseSchema, PluginBindingWidening, PluginStore } from "@opensteer/database";
-import { Context, Effect, Option, Schema } from "effect";
+import { Context, Effect, Option, Redacted, Schema } from "effect";
 import type { Transaction } from "kysely";
 import type { SqlClient } from "effect/sql";
 import type { SandboxPublication } from "./engine-protocol.js";
@@ -40,6 +45,7 @@ import {
 import { appProtocol } from "@opensteer/plugin-engine-sdk/node";
 import {
   ConsentSchema,
+  isHomeRefusal,
   pluginAccountsChanged,
   PluginServiceError,
   operations,
@@ -82,6 +88,10 @@ export const KeepsAccounts = Context.Reference<boolean>("opensteer/KeepsAccounts
 export const SandboxPage = Context.Reference<boolean>("opensteer/SandboxPage", {
   defaultValue: () => false,
 });
+/** The company's own accounts are being set up or taken back, which nobody else may touch. */
+const Providing = Context.Reference<boolean>("opensteer/ProvidingAccounts", {
+  defaultValue: () => false,
+});
 const RemovingAccount = Context.Reference<string[] | undefined>("opensteer/RemovingAccount", {
   defaultValue: () => undefined,
 });
@@ -91,6 +101,8 @@ const rows = Schema.Array(
     scope: Schema.Literals(["app", "user"]),
     account: AccountId,
     consent: Schema.String,
+    /** The company gave it with its rules, which are its consent: no review of the person's. */
+    provided: Schema.Boolean,
     linkedAt: Schema.Number,
   }),
 );
@@ -173,6 +185,8 @@ export function engineAccounts(options: {
   engine: Effect.Effect<PluginEngine>;
   owner: OwnerId;
   blobs: BlobStorage;
+  /** Whether a company is in force now. Nothing is provided without one. */
+  company(): boolean;
   authorizeBackground(plugin: string): Effect.Effect<void, Error>;
   scheduleAccess(
     plugin: string,
@@ -282,10 +296,11 @@ export function engineAccounts(options: {
     );
   };
   const read = (sdk: PluginEngine, app: AppId) =>
-    sdk[StorageHost].read(table, readEngineLinks(sql, app)).pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(rows)),
-      storage,
-    );
+    sdk[StorageHost].read(
+      table,
+      // Asked with each read: a live query runs again after the rules came.
+      Effect.suspend(() => readEngineLinks(sql, app, options.company())),
+    ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(rows)), storage);
   const lock = (app: AppId) => storage(lockEngineApp(sql, app));
   const get = (app: AppId) => Effect.flatMap(engine, (sdk) => sdk.apps.get({ app, owner }));
   const requirement = (app: App, name: string, scope: "app" | "user") => {
@@ -370,7 +385,7 @@ export function engineAccounts(options: {
           const required = requirements.accounts[link.requirement];
           return (
             required?.scope === link.scope &&
-            canonical(consentFor(required, sealed)) === link.consent
+            (link.provided || canonical(consentFor(required, sealed)) === link.consent)
           );
         });
         const ready = Object.entries(requirements.accounts).every(
@@ -384,7 +399,10 @@ export function engineAccounts(options: {
       return (
         (next.ready || !now.ready) &&
         now.fits.every(
-          (link) => !build.requirements.accounts[link.requirement] || next.fits.includes(link),
+          (link) =>
+            link.provided ||
+            !build.requirements.accounts[link.requirement] ||
+            next.fits.includes(link),
         )
       );
     });
@@ -401,7 +419,9 @@ export function engineAccounts(options: {
           const slot = links.filter(
             (link) => link.requirement === name && link.scope === declaration.scope,
           );
-          const state = slot.some((link) => consent === null || canonical(consent) !== link.consent)
+          const state = slot.some(
+            (link) => !link.provided && (consent === null || canonical(consent) !== link.consent),
+          )
             ? "consent-needs-review"
             : declaration.cardinality === "one" && slot.length === 0
               ? "required-but-missing"
@@ -416,9 +436,15 @@ export function engineAccounts(options: {
           .filter((link) => link.scope === "user")
           .map((link) => [link.requirement, link.account]),
       );
+      const given = links.flatMap(({ requirement, scope, account, provided }) =>
+        provided ? [{ requirement, scope, account }] : [],
+      );
       return {
         readiness,
-        links: links.map(({ requirement, scope, account, consent, linkedAt }) => {
+        // The company's own are nobody's to change, and only the plugin's page shows them.
+        ...(given.length ? { provided: given } : {}),
+        links: links.flatMap(({ requirement, scope, account, consent, provided, linkedAt }) => {
+          if (provided) return [];
           const expected = readiness[requirement]?.consent;
           return {
             requirement,
@@ -445,6 +471,7 @@ export function engineAccounts(options: {
       for (const link of links) {
         const required = app.requirements.accounts[link.requirement];
         if (!required) return yield* new StorageError();
+        if (link.provided) continue;
         if (canonical(yield* snapshot(app, required)) !== link.consent)
           return yield* Effect.fail(
             new PluginServiceError(
@@ -470,7 +497,8 @@ export function engineAccounts(options: {
     Effect.gen(function* () {
       const active = yield* currentLinks(app);
       if (retained === app) return active;
-      const links = yield* currentLinks(retained);
+      // An earlier version, which may be one somebody made, never gets what the company provides.
+      const links = (yield* currentLinks(retained)).filter((link) => !link.provided);
       return links.filter((link) =>
         active.some(
           (row) =>
@@ -576,6 +604,21 @@ export function engineAccounts(options: {
           .unlink({ app, account })
           .pipe(Effect.catchTag("WebhookNotFound", () => Effect.void));
     });
+  /** The accounts a company provides, or this one if it does. No statement without a company. */
+  const provided = (account?: string) =>
+    Effect.suspend(() =>
+      options.company() ? storage(providedAccounts(sql, account)) : Effect.succeed([]),
+    );
+  const companyManaged = () =>
+    Effect.fail(
+      new PluginServiceError("forbidden", "Your company manages this account.", "CompanyManaged"),
+    );
+  /** Refuses anybody but the company to use, change or remove an account it provides. */
+  const notProvided = (account: string) =>
+    Effect.gen(function* () {
+      if (yield* Providing) return;
+      if ((yield* provided(account)).length) return yield* companyManaged();
+    });
   const review = (input: { plugin: string; requirement: string; scope: "app" | "user" }) =>
     Effect.gen(function* () {
       const app = yield* get(AppId.make(input.plugin));
@@ -595,6 +638,7 @@ export function engineAccounts(options: {
       return yield* sdk[StorageHost].transaction(
         Effect.gen(function* () {
           yield* lock(appId);
+          yield* notProvided(accountId);
           const app = yield* get(appId);
           const required = yield* requirement(app, input.requirement, input.scope);
           const reviewed = yield* snapshot(app, required);
@@ -607,8 +651,8 @@ export function engineAccounts(options: {
             return yield* Effect.fail(
               new PluginServiceError("invalid", "Account provider does not match the requirement"),
             );
-          const replaced =
-            required.cardinality === "one"
+          const slot =
+            required.cardinality === "one" || options.company()
               ? (yield* read(sdk, appId)).filter(
                   (row) =>
                     row.requirement === input.requirement &&
@@ -616,6 +660,10 @@ export function engineAccounts(options: {
                     row.account !== accountId,
                 )
               : [];
+          const providing = yield* Providing;
+          if (!providing && slot.some((row) => row.provided)) return yield* companyManaged();
+          // What the person linked waits beneath the company's, and is there again after it.
+          const replaced = required.cardinality === "one" && !providing ? slot : [];
           for (const row of replaced)
             yield* sdk[StorageHost].write(
               table,
@@ -625,8 +673,8 @@ export function engineAccounts(options: {
             table,
             // A request and the review that satisfies it share the Home clock,
             // including when the database server runs on a different machine.
-            sql`insert into opensteer_account_links (app, requirement, scope, account, consent, created_at)
-                values (${appId}, ${input.requirement}, ${input.scope}, ${accountId}, ${canonical(reviewed)}, ${new Date().toISOString()})
+            sql`insert into opensteer_account_links (app, requirement, scope, account, consent, provided, created_at)
+                values (${appId}, ${input.requirement}, ${input.scope}, ${accountId}, ${canonical(reviewed)}, ${providing}, ${new Date().toISOString()})
                 on conflict (app, requirement, scope, account) do update set
                   consent = excluded.consent, created_at = excluded.created_at`,
           );
@@ -652,6 +700,7 @@ export function engineAccounts(options: {
           Effect.gen(function* () {
             yield* lock(app);
             yield* get(app);
+            yield* notProvided(account);
             yield* purge(account, app);
             yield* sdk[StorageHost].write(
               table,
@@ -662,6 +711,71 @@ export function engineAccounts(options: {
         ),
       );
     });
+  /**
+   * Makes the accounts the company gives a plugin exactly these, under the plugin's lock. One that
+   * is there keeps its ID and takes the new fields; one that goes takes its link with it.
+   */
+  const provideAccounts = (
+    app: AppId,
+    accounts: Readonly<Record<string, Readonly<Record<string, string>>>>,
+  ) =>
+    Effect.gen(function* () {
+      const sdk = yield* engine;
+      return yield* sdk[StorageHost].transaction(
+        Effect.gen(function* () {
+          yield* lock(app);
+          const target = yield* get(app);
+          const saved = new Map(
+            (yield* sdk.accounts.list({ owner })).map((account) => [account.id, account]),
+          );
+          const earlier = (yield* read(sdk, app)).filter((link) => link.provided);
+          const kept = new Set<AccountId>();
+          let problem: string | undefined;
+          for (const [name, fields] of Object.entries(accounts)) {
+            const required = target.requirements.accounts[name];
+            const method = required && methodFor(required, fields);
+            if (!required || !method) {
+              problem ??= name;
+              continue;
+            }
+            const before = earlier.find(
+              ({ requirement, scope, account }) =>
+                requirement === name &&
+                scope === required.scope &&
+                saved.get(account)?.provider === required.provider &&
+                saved.get(account)?.method === method,
+            );
+            if (before) {
+              yield* sdk.managedAccounts.replaceCredentials({
+                account: before.account,
+                owner,
+                fields: Redacted.make(fields),
+              });
+              kept.add(before.account);
+              continue;
+            }
+            const account = yield* sdk.managedAccounts.add({
+              owner,
+              provider: required.provider,
+              method,
+              label: required.definition.name,
+              fields: Redacted.make(fields),
+            });
+            yield* link({
+              plugin: app,
+              requirement: name,
+              scope: required.scope,
+              account: account.id,
+              consent: yield* snapshot(target, required),
+            });
+            kept.add(account.id);
+          }
+          for (const { account } of earlier)
+            if (!kept.has(account)) yield* sdk.accounts.remove({ owner, account });
+          return problem === undefined ? {} : { problem };
+        }),
+      );
+    }).pipe(Effect.provideService(Providing, true));
   const appResolving: ResourceLifecycle["appResolving"] = (app, userAccounts, appUses) =>
     Effect.gen(function* () {
       if (app.owner !== owner) return yield* new StorageError();
@@ -1012,10 +1126,8 @@ export function engineAccounts(options: {
                     "PluginBindingUnavailable",
                   ),
                 )
-              : error instanceof OpensteerError && error.reason === "authority-changed"
-                ? Effect.die(
-                    new PluginServiceError("forbidden", error.message, "PluginAuthorityChanged"),
-                  )
+              : error instanceof OpensteerError && isHomeRefusal(error.reason)
+                ? Effect.die(new PluginServiceError("forbidden", error.message, error.reason))
                 : Effect.fail(homeCommitFailed(error)),
           ),
         );
@@ -1023,10 +1135,17 @@ export function engineAccounts(options: {
     // The plugin is hidden in the transaction that removes its sandbox, so an engine refusal
     // leaves it as it was. The publisher then stops its server and deletes the row.
     appRemoving: (app) =>
-      hostRegistryWrite(async (tx, userId, PluginStore) => {
-        if (await new PluginStore(tx).owner(app))
-          await new PluginStore(tx).markDeleting(userId, app);
-      }),
+      Effect.gen(function* () {
+        const sdk = yield* engine;
+        // What the company provided it is of no use to anything else.
+        for (const { account, app: holder } of yield* provided())
+          if (holder === app)
+            yield* storage(sdk.accounts.remove({ owner, account: AccountId.make(account) }));
+        yield* hostRegistryWrite(async (tx, userId, PluginStore) => {
+          if (await new PluginStore(tx).owner(app))
+            await new PluginStore(tx).markDeleting(userId, app);
+        });
+      }).pipe(Effect.provideService(Providing, true)),
     appAccountConnected: (input) =>
       Effect.gen(function* () {
         const claim =
@@ -1071,6 +1190,7 @@ export function engineAccounts(options: {
       Effect.gen(function* () {
         // FOR UPDATE: this account row is deleted next; take it before reading the links that cascade.
         yield* storage(sql`select id from plugin_engine_accounts where id = ${id} for update`);
+        yield* storage(notProvided(id));
         const affected = yield* purge(id);
         const plugins = yield* RemovingAccount;
         plugins?.push(...affected);
@@ -1085,6 +1205,7 @@ export function engineAccounts(options: {
       Effect.gen(function* () {
         const affectedPlugins: string[] = [];
         const sdk = yield* engine;
+        yield* notProvided(account);
         yield* fenced(
           account,
           sdk.accounts
@@ -1134,5 +1255,32 @@ export function engineAccounts(options: {
     link,
     unlink,
     metadata,
+    provideAccounts,
+    /** The accounts the company provides this plugin now that are for none of these. */
+    providedBeside: (app: AppId, requirements: readonly string[]) =>
+      Effect.flatMap(engine, (sdk) => read(sdk, app)).pipe(
+        Effect.map((links) =>
+          links.flatMap((link) =>
+            link.provided && !requirements.includes(link.requirement) ? [link.account] : [],
+          ),
+        ),
+      ),
+    notProvided,
+    provided,
   };
+}
+
+/** The one way to sign in that takes these fields and needs no other. */
+function methodFor(required: AccountRequirement, fields: Readonly<Record<string, string>>) {
+  const methods = Object.entries(required.definition.auth).filter(([, method]) => {
+    if (method.type !== "secrets") return false;
+    const { properties, required: needed } = method.fields;
+    return (
+      !!properties &&
+      typeof properties === "object" &&
+      Object.keys(fields).every((name) => Object.hasOwn(properties, name)) &&
+      (!Array.isArray(needed) || needed.every((name) => Object.hasOwn(fields, String(name))))
+    );
+  });
+  return methods.length === 1 ? methods[0]![0] : undefined;
 }

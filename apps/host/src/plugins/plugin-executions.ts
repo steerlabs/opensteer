@@ -17,6 +17,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  assertPluginAllowed,
   PluginAgentStore,
   PluginStore,
   type PluginRecord,
@@ -262,10 +263,13 @@ export class PluginExecutions {
         "plugin_off",
         "This plugin isn’t set to Allow, so its tool was not called. Change it in Plugins.",
       );
+    if (target.company.refused !== null)
+      return refused("company_not_allowed", target.company.refused);
     // A surface reads only a plugin that is on: an Off one says so, and nothing runs.
     if (input.readOnly && target.access === "off") return pluginOff();
     const readmit = async (tx: typeof database): Promise<void> => {
       const readOnly = tool?.readOnly === true;
+      await assertPluginAllowed(tx, input.pluginId);
       const current = await new PluginStore(tx).get(userId, input.pluginId);
       const at = tool?.installationId;
       const installation = at
@@ -834,7 +838,7 @@ export class PluginExecutions {
         .select(["grantRevision", "accessMode"])
         .where("id", "=", lineage.agentConnectionId)
         .where("userId", "=", caller.userId)
-        .where(liveConnection())
+        .where(liveConnection(database))
         .$if(lock, (query) => query.forShare())
         .executeTakeFirst();
       if (

@@ -5,6 +5,7 @@ import {
   installedUpstream,
   isHomeWorkWaiting,
   type CatalogSource,
+  type InstalledSource,
   type PluginServerDescriptor,
   type PluginStore,
 } from "@opensteer/database";
@@ -16,6 +17,7 @@ import {
 import { systemClock, type Clock } from "@opensteer/shared/clock";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
+import type { CompanyPlugins } from "../company/company-plugins.js";
 import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
 import { installFailure, invalidPublication } from "./parts/sandbox-part.js";
 import { catalogUnavailable, type CatalogRelease, type PluginCatalog } from "./plugin-catalog.js";
@@ -37,16 +39,25 @@ const HeldSchema = z.record(
     digest: z.string(),
     /**
      * `sign-in`: an account would need linking again. `older`: the app in it is an older one than
-     * is here, so nothing failed. Otherwise the Host that could not build it.
+     * is here, so nothing failed. Otherwise the Host that could not build it, and why.
      */
-    because: z.union([z.enum(["sign-in", "older"]), z.object({ host: z.string() })]),
+    because: z.union([
+      z.enum(["sign-in", "older"]),
+      z.object({ host: z.string(), message: z.string().optional() }),
+    ]),
+    /** What it was given to sign in with and does not take (`CompanyPlugins`). */
+    account: z.string().optional(),
   }),
 );
+type Hold = z.infer<typeof HeldSchema>[string];
+
+/** Does one plugin's part of a pass, which answers whether nothing of it has to wait. */
+export type Attempt = (id: string, work: () => Promise<boolean>) => Promise<void>;
 
 interface CatalogPlugin {
   readonly id: string;
   readonly version: number;
-  readonly upstream: CatalogSource | null;
+  readonly upstream: InstalledSource | null;
 }
 export interface CatalogStanding {
   readonly update: PluginUpdateState;
@@ -54,9 +65,11 @@ export interface CatalogStanding {
 }
 
 export interface PluginUpdaterOptions {
-  readonly catalog: Pick<PluginCatalog, "defaults" | "newest" | "refresh">;
+  readonly catalog: Pick<PluginCatalog, "defaults" | "newest" | "newestOf" | "refresh">;
   readonly plugins: Pick<PluginStore, "defaultPluginSettings" | "fromCatalog" | "get">;
   readonly publisher: Pick<PluginPublisher, "install" | "update">;
+  /** Brings what a company gives in each pass, and says what that leaves to this one. */
+  readonly company?: Pick<CompanyPlugins, "begin">;
   /** Has each connected computer look again at the versions it has not taken. */
   readonly server: Pick<ServerPart, "online" | "reconcile">;
   readonly computers: (owner: UserId, platforms: readonly string[]) => Promise<PluginComputer[]>;
@@ -122,9 +135,9 @@ export class PluginUpdater {
 
   /** Looks up how a plugin from the catalog stands with its newest release, and its icon there. */
   async standing() {
-    const [newest, held] = await Promise.all([this.#options.catalog.newest(), this.#holds()]);
+    const [newest, held] = await Promise.all([this.#options.catalog.newestOf(), this.holds()]);
     return ({ id, version, upstream }: CatalogPlugin): CatalogStanding | undefined => {
-      const release = upstream && newest(upstream.id);
+      const release = upstream && newest(upstream);
       if (!release) return undefined;
       const { installed } = upstream;
       const hold = held[id]?.digest === release.digest ? held[id].because : undefined;
@@ -161,7 +174,7 @@ export class PluginUpdater {
       throw result.status === "build-error"
         ? invalidPublication(installFailure(result.error))
         : refused("conflict", "The update needs an account linked again.");
-    await this.#hold(pluginId, undefined);
+    await this.hold(pluginId, undefined);
     return result;
   }
 
@@ -173,7 +186,7 @@ export class PluginUpdater {
     const { ownerId } = settings;
     let failed = false;
     let waiting = false;
-    const attempt = async (id: string, work: () => Promise<boolean>) => {
+    const attempt: Attempt = async (id, work) => {
       if (this.#closing.signal.aborted) return;
       try {
         if (!(await work())) waiting = true;
@@ -185,10 +198,18 @@ export class PluginUpdater {
           onError(new Error(`Could not bring the plugin "${id}" up to date`, { cause: error }));
       }
     };
+    const context = { owner: ownerId, signal: this.#closing.signal };
+    const company = await this.#options.company?.begin(context);
+    // The engine does not know yet what is in force here, and nothing is brought before it does.
+    if (company === null) return retryWithBackoff;
+    const own = company?.own ?? true;
     // The Home and a computer that joined have these without the catalog, so first.
-    for (const release of catalog.defaults())
-      if (settings.defaultPlugins[release.id] !== null)
-        await attempt(release.id, () => this.#installDefault(ownerId, release));
+    for (const release of own ? catalog.defaults() : [])
+      if (settings.defaultPlugins[release.id] !== null && !company?.given.has(release.id))
+        await attempt(release.id, () => this.#installDefault(context, release));
+    // What the company gives waits for the catalog only with one of ours among it, maybe new there.
+    if (!company?.given.size) await company?.bring(attempt);
+    if (company?.stopped) return failed ? retryWithBackoff : null;
     let looked = false;
     if (this.#clock.now() >= this.#nextCheck)
       try {
@@ -199,14 +220,15 @@ export class PluginUpdater {
         onError(error);
         failed = true;
       }
+    if (company?.given.size) await company.bring(attempt);
     const newest = await catalog.newest();
-    const installed = await plugins.fromCatalog(ownerId);
+    const installed = own ? await plugins.fromCatalog(ownerId) : [];
     const releases = new Map(installed.map(({ source }) => [source.id, newest(source.id)]));
     for (const { id, activeVersion, source } of installed) {
-      const release = releases.get(source.id);
-      if (release && behind(activeVersion, source, release) && !(await this.#held(id, release)))
+      const release = source.company ? undefined : releases.get(source.id);
+      if (release && behind(activeVersion, source, release) && !(await this.held(id, release)))
         await attempt(id, () =>
-          this.#options.serialize(id, () => this.#updatePlugin(ownerId, id, release)),
+          this.#options.serialize(id, () => this.#updatePlugin(context, id, release)),
         );
     }
     // A Mac that refused a version, or could not take it, is asked again as often as the catalog.
@@ -218,95 +240,126 @@ export class PluginUpdater {
   }
 
   /** Once for the Home, or once for each computer it runs on. */
-  async #installDefault(owner: UserId, release: CatalogRelease): Promise<boolean> {
-    if (await this.#held(release.id, release)) return true;
-    const install = async (deviceId?: PluginComputer["deviceId"]) => {
-      const result = await this.#options.publisher.install(
-        { owner, signal: this.#closing.signal },
-        {
-          type: "plugins.install",
-          source: { kind: "catalog", catalogId: release.id },
-          idempotencyKey: `default:${release.id}:${deviceId ?? "home"}`,
-          ...(deviceId ? { deviceId } : {}),
-        },
+  async #installDefault(context: PublisherContext, release: CatalogRelease): Promise<boolean> {
+    if (await this.held(release.id, release)) return true;
+    const install = (deviceId?: PluginComputer["deviceId"]) =>
+      this.install(
+        context,
+        release.id,
         release,
+        `default:${release.id}:${deviceId ?? "home"}`,
+        deviceId,
       );
-      if (result.status === "build-error") await this.#broken(release.id, release, result.error);
-    };
     const had = async () =>
       (await this.#options.plugins.defaultPluginSettings())?.defaultPlugins[release.id];
     if (!release.platforms) {
       if ((await had()) !== undefined) return true;
       // The person may have it from before every Home got it.
-      const installed = await this.#options.plugins.fromCatalog(owner);
+      const installed = await this.#options.plugins.fromCatalog(context.owner);
       if (!installed.some(({ source }) => source.id === release.id)) await install();
       return true;
     }
-    for (const computer of await this.#options.computers(owner, release.platforms))
+    for (const computer of await this.#options.computers(context.owner, release.platforms))
       // Null once it was removed, maybe while the computer before this one got it.
       if (!computer.had.includes(release.id) && (await had()) !== null)
         await install(computer.deviceId);
     return true;
   }
 
+  /** Installs a release on the Home, or on one computer, and holds back one that does not build. */
+  async install(
+    context: PublisherContext,
+    catalogId: string,
+    release: CatalogRelease,
+    idempotencyKey: string,
+    deviceId?: PluginComputer["deviceId"],
+  ) {
+    const result = await this.#options.publisher.install(
+      context,
+      {
+        type: "plugins.install",
+        source: { kind: "catalog", catalogId },
+        idempotencyKey,
+        ...(deviceId ? { deviceId } : {}),
+      },
+      release,
+    );
+    if (result.status === "build-error") await this.broken(catalogId, release, result.error);
+    else await this.hold(catalogId, undefined);
+    return result;
+  }
+
   /** Brings one plugin nobody changed to its newest release; false when it must wait. */
-  async #updatePlugin(owner: UserId, pluginId: string, release: CatalogRelease): Promise<boolean> {
-    const { plugins, publisher } = this.#options;
-    const plugin = await plugins.get(owner, pluginId);
+  async #updatePlugin(
+    context: PublisherContext,
+    pluginId: string,
+    release: CatalogRelease,
+  ): Promise<boolean> {
+    const plugin = await this.#options.plugins.get(context.owner, pluginId);
     const source = plugin && installedUpstream(plugin);
-    // Somebody changed it since the list was read.
-    if (!source || !behind(plugin.activeVersion, source, release)) return true;
+    // Somebody changed it since the list was read, or it is the company's now.
+    if (!source || source.origin !== "catalog" || source.company) return true;
+    if (!behind(plugin.activeVersion, source, release)) return true;
     // On no computer now: it is brought up to date once one has it again.
     if (release.platforms && !plugin.installations.length) return true;
     if (await this.#options.working(pluginId)) return false;
     // A bad version is withdrawn by a higher build, so a lower one is an old app nobody asked for.
     if (release.platforms && appBuild(await release.document()) < appBuild(plugin.version)) {
-      await this.#hold(pluginId, { digest: release.digest, because: "older" });
+      await this.hold(pluginId, { digest: release.digest, because: "older" });
       return true;
     }
-    const result = await publisher.update(
-      { owner, signal: this.#closing.signal },
-      {
-        type: "plugins.update",
-        pluginId,
-        // Two copies of one plugin make the same step, each under a key of its own.
-        idempotencyKey: `update:${pluginId}:${source.installed.version}:${release.digest}`,
-      },
+    // Two copies of one plugin make the same step, each under a key of its own.
+    const idempotencyKey = `update:${pluginId}:${source.installed.version}:${release.digest}`;
+    await this.bring(context, pluginId, release, idempotencyKey);
+    return true;
+  }
+
+  /** Updates one plugin and answers its new version, or holds back what keeps it at the one it has. */
+  async bring(
+    context: PublisherContext,
+    pluginId: string,
+    release: CatalogRelease,
+    idempotencyKey: string,
+  ): Promise<number | undefined> {
+    const result = await this.#options.publisher.update(
+      context,
+      { type: "plugins.update", pluginId, idempotencyKey },
       release,
       true,
     );
     if ("version" in result) {
-      await this.#hold(pluginId, undefined);
-      return true;
+      await this.hold(pluginId, undefined);
+      return result.version;
     }
-    if (result.status === "build-error") await this.#broken(pluginId, release, result.error);
-    else await this.#hold(pluginId, { digest: release.digest, because: "sign-in" });
-    this.#options.changed(owner, pluginId);
-    return true;
+    if (result.status === "build-error") await this.broken(pluginId, release, result.error);
+    else await this.hold(pluginId, { digest: release.digest, because: "sign-in" });
+    this.#options.changed(context.owner, pluginId);
+    return undefined;
   }
 
   /** A document that does not build is not tried again; one that could not be now is. */
-  async #broken(id: string, release: CatalogRelease, error: Readonly<Record<string, unknown>>) {
-    const failure = new Error(
-      `The catalog's "${release.id}" does not build: ${installFailure(error)}`,
-    );
+  async broken(id: string, release: CatalogRelease, error: Readonly<Record<string, unknown>>) {
+    const message = installFailure(error);
+    const from = release.company ? "company" : "catalog";
+    const failure = new Error(`The ${from}'s "${release.id}" does not build: ${message}`);
     if (!judged(error)) throw failure;
     this.#options.onError(failure);
-    await this.#hold(id, {
+    await this.hold(id, {
       digest: release.digest,
-      because: { host: this.#options.releaseVersion },
+      because: { host: this.#options.releaseVersion, message },
     });
   }
 
-  async #held(id: string, { digest }: CatalogRelease): Promise<boolean> {
-    const held = (await this.#holds())[id];
+  async held(id: string, { digest }: CatalogRelease): Promise<boolean> {
+    const held = (await this.holds())[id];
     return (
       held?.digest === digest &&
       (typeof held.because === "string" || held.because.host === this.#options.releaseVersion)
     );
   }
 
-  #holds() {
+  /** What is held back, by plugin or catalog ID. */
+  holds() {
     this.#kept ??= readFile(this.#file, "utf8").then(
       (text) => HeldSchema.parse(JSON.parse(text)),
       () => ({}),
@@ -314,9 +367,9 @@ export class PluginUpdater {
     return this.#kept;
   }
 
-  #hold(pluginId: string, hold: z.infer<typeof HeldSchema>[string] | undefined) {
+  hold(pluginId: string, hold: Hold | undefined): Promise<void> {
     return this.#holding.run(async () => {
-      const { [pluginId]: earlier, ...held } = await this.#holds();
+      const { [pluginId]: earlier, ...held } = await this.holds();
       if (!earlier && !hold) return;
       const next = hold ? { ...held, [pluginId]: hold } : held;
       this.#kept = Promise.resolve(next);
@@ -339,11 +392,11 @@ function appBuild(from: object | null | undefined): number {
   return server?.kind === "app" ? server.launch.build : 0;
 }
 
-const isEngineUnavailable = (error: unknown) =>
+export const isEngineUnavailable = (error: unknown) =>
   error instanceof OpensteerError && error.reason === "plugin-engine-unavailable";
 
 /** Whether the engine judged the source itself, rather than failing to fetch a package or save. */
-function judged(error: Readonly<Record<string, unknown>>): boolean {
+export function judged(error: Readonly<Record<string, unknown>>): boolean {
   if (error.stage === "retain") return false;
   return error.stage !== "dependencies" || error.location !== undefined;
 }

@@ -1,6 +1,9 @@
 import { copyText } from "@opensteer/shared/clipboard";
-import type { AccountSignInProvider } from "@opensteer/core";
-import type { DeploymentAccessSnapshot, OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
+import type {
+  AccountSignInChoice,
+  DeploymentAccessSnapshot,
+  OpensteerDesktopBridge,
+} from "@opensteer/protocol/desktop";
 import { useEffect, useRef, useState } from "react";
 import { BrandMark } from "../brand.js";
 import { SetupFrame } from "../first-run/setup-frame.js";
@@ -15,7 +18,12 @@ type SignInBridge = Pick<
   "cancel" | "checkDeployments" | "reopenSignIn" | "signIn" | "signInLink"
 >;
 
-const providerNames: Record<AccountSignInProvider, string> = { apple: "Apple", google: "Google" };
+/** What the browser asks for, after each way to sign in. */
+const waitWords: Record<AccountSignInChoice, string> = {
+  apple: "Pick your Apple account there, then come back.",
+  google: "Pick your Google account there, then come back.",
+  company: "Enter your work email there and sign in, then come back.",
+};
 
 /**
  * Signed out, on every computer: the one welcome, with the two ways to sign in, each going straight
@@ -36,7 +44,7 @@ export function SignInScreen({
   readonly keepUsing?: boolean;
   readonly offline?: boolean;
 }) {
-  const [provider, setProvider] = useState<AccountSignInProvider | null>(null);
+  const [provider, setProvider] = useState<AccountSignInChoice | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const cancelled = useRef(false);
@@ -118,13 +126,16 @@ export function SignInScreen({
   );
 }
 
-/** Continue with Apple, Continue with Google: each opens that provider's sign-in in the browser. */
+/**
+ * Continue with Apple, Continue with Google, and under them the quiet link to a company's own
+ * sign-in: each opens its sign-in in the browser.
+ */
 export function ProviderButtons({
   disabled = false,
   onChoose,
 }: {
   readonly disabled?: boolean;
-  readonly onChoose: (provider: AccountSignInProvider) => void;
+  readonly onChoose: (provider: AccountSignInChoice) => void;
 }) {
   return (
     <div className="sign-in-providers">
@@ -146,6 +157,14 @@ export function ProviderButtons({
         <GoogleMark />
         {desktopFirstScreenWords.continueWithGoogle}
       </button>
+      <button
+        className="settings-link"
+        disabled={disabled}
+        onClick={() => onChoose("company")}
+        type="button"
+      >
+        {desktopFirstScreenWords.companySignIn}
+      </button>
     </div>
   );
 }
@@ -161,7 +180,7 @@ function BrowserWait({
 }: {
   readonly bridge: SignInBridge;
   readonly onCancel: () => void;
-  readonly provider: AccountSignInProvider | null;
+  readonly provider: AccountSignInChoice | null;
 }) {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -189,11 +208,7 @@ function BrowserWait({
           </span>
         </span>
       }
-      description={
-        provider
-          ? `Pick your ${providerNames[provider]} account there, then come back.`
-          : "Finish signing in there, then come back."
-      }
+      description={provider ? waitWords[provider] : "Finish signing in there, then come back."}
       footer={
         <button className="btn" onClick={onCancel} type="button">
           Cancel

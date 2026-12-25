@@ -2,6 +2,7 @@ import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 
 interface SettingsHost {
+  readonly company: HostSnapshot["company"];
   readonly deploymentShape: HostSnapshot["deploymentShape"];
   readonly identityConfig: HostSnapshot["identityConfig"];
   readonly machineRevision: number;
@@ -27,6 +28,7 @@ export function useSettingsHost(hostClient: HostClient | null): SettingsHost | n
     const snapshot = hostClient.getSnapshot();
     const previous = cached.current;
     const next: SettingsHost = {
+      company: snapshot.company,
       deploymentShape: snapshot.deploymentShape,
       identityConfig: snapshot.identityConfig,
       machineRevision: snapshot.machineRevision,

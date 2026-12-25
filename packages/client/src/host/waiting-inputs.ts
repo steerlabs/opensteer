@@ -50,6 +50,8 @@ export interface WaitingMessage extends WaitingInputCommon {
   readonly execution: SentExecution | null;
   /** Work left running on the engine it would replace, which it waits for. */
   readonly waitsForBackgroundWork: boolean;
+  /** Why it doesn't start, in the Home's words, when something other than its turn holds it. */
+  readonly waitingReason: string | null;
   /**
    * The next Run takes this message, rather than other work waiting ahead of
    * it or a paused queue: "Up next" rather than "Queued".
@@ -116,8 +118,9 @@ export function waitingInputs(queue: PersonalInputQueue): WaitingInput[] {
         canSteer: item.canSteer,
         execution: input.execution ?? null,
         waitsForBackgroundWork: input.waitsFor === "background-work",
+        waitingReason: input.waitingReason ?? null,
         kind: "message",
-        next: !queue.paused && item === first,
+        next: !queue.paused && item === first && !input.waitingReason,
       },
     ];
   });

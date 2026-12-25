@@ -714,7 +714,15 @@ describe("OpenCode v2 adapter", () => {
     const fx = await setup("credentials");
     await fx.signIn("new fixture key");
     expect((await stat(opencodeAuthFile(fx.context.providerState).path)).mode & 0o777).toBe(0o600);
-    await fx.open();
+    const protocolLogDirectory = join(fx.directory, "protocol-logs");
+    const session = await fx.open({ protocolLogDirectory });
+    await session.stop();
+    const log = await readFile(
+      join(protocolLogDirectory, `events.opencode.${fx.context.threadId}.log`),
+      "utf8",
+    );
+    expect(log).toContain("POST /credential");
+    expect(log).not.toContain("new fixture key");
     const rows = await fx.capture();
     expect(rows).toEqual(
       expect.arrayContaining([
@@ -774,6 +782,30 @@ describe("OpenCode v2 adapter", () => {
       models: [{ nativeModelId: "local-chat:1", needsContextWindow: true }],
     });
     expect(fetchModels).toHaveBeenCalledTimes(3);
+  });
+
+  it("waits for a compatible endpoint as long as the account's settings say", async () => {
+    const fx = await setup("happy");
+    const driver = new OpencodeHarnessDriver({
+      executable: process.execPath,
+      fetchModels: (_input, init) =>
+        new Promise((_, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        }),
+    });
+    expect(
+      await driver.inspect({
+        sourceId: "openai-compatible",
+        config: { answerTimeoutMs: 1_000, baseUrl: "https://ai.acme.com/v1" },
+        providerState: fx.context.providerState,
+        environment: fx.context.environment,
+        signal: fx.context.signal,
+        workingDirectory: fx.context.workspacePath,
+      }),
+    ).toMatchObject({
+      detail: "ai.acme.com didn't answer within 1 seconds.",
+      status: "unavailable",
+    });
   });
 
   it("migrates the private key once and remembers a logout across the legacy import", async () => {

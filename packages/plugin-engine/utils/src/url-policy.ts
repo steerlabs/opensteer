@@ -116,6 +116,24 @@ export const isPublicAddress = (value: string): boolean =>
 export const isLoopbackAddress = (value: string): boolean =>
   ipaddr.isValid(value) && unwrap(ipaddr.parse(value)).range() === "loopback";
 
+/** The IPv4 address an IPv6 one carries in its last 32 bits, by whichever way of writing it so. */
+const carried = (address: ipaddr.IPv4 | ipaddr.IPv6) => {
+  if (!("parts" in address)) return address;
+  const [high, low] = address.parts.slice(6) as [number, number];
+  const compatible = address.parts.slice(0, 6).every((part) => part === 0);
+  return compatible || ["ipv4Mapped", "rfc6145", "rfc6052"].includes(address.range())
+    ? new ipaddr.IPv4([high >> 8, high & 255, low >> 8, low & 255])
+    : address;
+};
+
+/**
+ * True when a literal address never leaves the computer that asks for it, or the cable it hangs
+ * on: loopback, unspecified and link-local, in either family and IPv4 written as IPv6.
+ */
+export const isLocalAddress = (value: string): boolean =>
+  ipaddr.isValid(value) &&
+  ["loopback", "unspecified", "linkLocal"].includes(carried(ipaddr.parse(value)).range());
+
 /** Reserved internal name suffixes that never identify a public destination. */
 const internalSuffixes = [".internal", ".local", ".localdomain", ".lan", ".home.arpa"];
 

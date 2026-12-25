@@ -31,6 +31,7 @@ import {
 import { homeIssueText } from "@opensteer/client/failure-text";
 import { useConnectedAgents, usePluginsRevision } from "@opensteer/client/react";
 import type { AgentConnection } from "@opensteer/protocol";
+import { AddButton } from "./add-button.js";
 import { useShell } from "./app-shell.js";
 import { ComputerChannelSetup } from "./computer-channel-setup.js";
 import { Dialog } from "./dialog.js";
@@ -277,20 +278,20 @@ export function MessagingPage({ embedded = false }: { readonly embedded?: boolea
             lead={agentWords("messaging.lead")}
             action={
               dashboard?.connections.length ? (
-                <button
+                <AddButton
                   className="btn btn--primary"
+                  kind="agents"
                   disabled={
                     readFailed ||
                     !dashboard?.providers.some(({ availability }) => availability === "available")
                   }
-                  type="button"
                   onClick={() => {
                     setError(null);
                     setView("providers");
                   }}
                 >
                   {agentWords("messaging.add")}
-                </button>
+                </AddButton>
               ) : null
             }
           />
@@ -521,14 +522,14 @@ export function ChannelOverview({
           <div className="card">
             <div className="card__empty messaging-overview__empty">
               <p>{agentWords("messaging.empty")}</p>
-              <button
+              <AddButton
                 className="btn btn--primary"
                 disabled={!providerReady}
+                kind="agents"
                 onClick={onAdd}
-                type="button"
               >
                 {agentWords("messaging.add")}
-              </button>
+              </AddButton>
             </div>
           </div>
         ) : null}
@@ -806,14 +807,14 @@ export function AccountChats({
         </div>
         <div className="card__row-actions">
           {adding ? null : (
-            <button
+            <AddButton
               className="btn btn--small"
               disabled={pending || account.status === "revoked"}
+              kind="agents"
               onClick={() => setAdding(true)}
-              type="button"
             >
               {agentWords("messaging.chats.add")}
-            </button>
+            </AddButton>
           )}
         </div>
       </div>

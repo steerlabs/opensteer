@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -390,7 +391,9 @@ it("reconciles under the starter's connection row, so a Disconnect holding it la
     return rows[0]?.waiting ?? 0;
   };
   // The Disconnect stands apart from the Home's pool, which the test keeps reading meanwhile.
-  await using disconnect = createDatabase({ connectionString: databaseUrl, maxConnections: 1 });
+  await using disconnect = ofNoCompany(
+    createDatabase({ connectionString: databaseUrl, maxConnections: 1 }),
+  );
   await disconnect.transaction().execute(async (tx) => {
     // A Disconnect holds its connection family this way while it ends the connection's work.
     await tx

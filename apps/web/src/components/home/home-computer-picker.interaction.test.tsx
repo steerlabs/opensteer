@@ -277,6 +277,7 @@ it("starts a sleeping Cloud Computer with the first words, and sends the task at
   expect(create.mock.calls[0]![0]).toMatchObject({
     environmentId: main.id,
     execution: { harnessInstanceId: chosen.harnessInstanceId },
+    picked: false,
   });
   expect(wake).toHaveBeenCalledOnce();
   // Opened by the person, the page itself does.
@@ -528,4 +529,26 @@ it("keeps the target over a reload, never repeats the wake, and sends only on th
   await until("the sent draft still has a target", () =>
     expect(composerDrafts.read(key)?.workspaceTarget).toBeUndefined(),
   );
+});
+
+it("says in the message box why the company's AI can't start a task, and offers no sign-in the company does", async () => {
+  await mount("/", {
+    hostClient: (source) => {
+      source.mockCompany("no-key");
+      return source;
+    },
+  });
+  const field = await until("composer field never appeared", () => composerField(document.body));
+  await until("the field never said so", () =>
+    expect(field.getAttribute("aria-placeholder")).toMatch(
+      /^Acme AI: There is no key from Acme for this AI account\./,
+    ),
+  );
+  await click(await until("no AI pill", () => element(".composer button[aria-haspopup=dialog]")));
+  await until("the picker never opened", () =>
+    expect(document.body.textContent).toContain("Manage accounts"),
+  );
+  expect(
+    [...document.querySelectorAll("button")].map(({ textContent }) => textContent),
+  ).not.toContain("Sign in");
 });

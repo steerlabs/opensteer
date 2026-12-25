@@ -28,6 +28,24 @@ function link(overrides: { readonly requestId?: typeof requestId } = {}): string
   });
 }
 
+describe("a link with a company's address", () => {
+  it("opens nothing on the phone, so it can start no joining", () => {
+    const { applicationId } = opensteerMobileClient;
+    const server = `server=${encodeURIComponent("https://evil.example")}`;
+    for (const url of [
+      `${applicationId}:/settings/company?${server}`,
+      `${applicationId}:/deployments/${deploymentId}/settings/company?${server}`,
+      `${applicationId}:/open?d=${deploymentId}&${server}`,
+      `https://app.opensteer.com/settings/company?${server}`,
+    ]) {
+      const open = vi.fn();
+      expect(resolveApplicationLink(url, [deploymentId])).toEqual({ kind: "ignore" });
+      expect(routeComputerLink(url, open)).toBe(false);
+      expect(open).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe("resolveApplicationLink", () => {
   it("reads a link to what is waiting only on a known deployment", () => {
     const link = buildMobileAskDeepLink(deploymentId);

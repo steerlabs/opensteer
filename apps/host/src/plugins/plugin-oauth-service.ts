@@ -167,6 +167,8 @@ interface PluginOAuthServiceOptions {
   attempts: DefaultIntegrationAuthAttemptLifecycle;
   origin: string;
   owner: () => Promise<UserId>;
+  /** Refuses a sign-in the company keeps the person from, or provides itself. */
+  admitAccount?: (plugin: string, requirement: string) => Promise<void>;
   broker?: { client: HostedOAuthBrokerClient; deploymentAuthorityDigest: string };
   accountLinked: (input: {
     owner: UserId;
@@ -268,6 +270,7 @@ export class PluginOAuthService {
   async prepare(target: z.infer<typeof PluginOAuthTargetSchema>, owner: UserId, key?: string) {
     await this.assertOwner(owner);
     await this.#oneAddressSince(owner);
+    await this.options.admitAccount?.(target.plugin, target.requirement);
     const prepared = await this.options.plugins.prepareOAuth(
       { ...target, ...(key ? { key } : {}) },
       ownerCaller,

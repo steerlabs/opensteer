@@ -180,6 +180,14 @@ describe("a connected agent's view", () => {
     expect(bar()!.textContent).not.toContain("Stopped by you");
   });
 
+  it("offers no Resume while the company refuses the agent, and says why", async () => {
+    await mount(agentView(errand), { mock: seededAgents, hostClient: withWork() });
+    await vi.waitFor(() => expect(button(/^Resume /u, dock()!)).toBeDefined());
+    await act(async () => client.mockCompany("limited"));
+    expect(bar()!.textContent).toContain("Not allowed by Acme.");
+    expect(button(/^Resume /u, dock()!)).toBeUndefined();
+  });
+
   it("says what Stop came to when it did not go through, and keeps Stop", async () => {
     await mount(agentView(claude), { mock: seededAgents, hostClient: withWork() });
     await vi.waitFor(() => expect(button("Stop Claude", dock()!)).toBeDefined());

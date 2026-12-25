@@ -107,7 +107,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `device.exit.enable` | a paired desktop | identity | ask | ask | ask | nf | The person approves the exit change |
 | `device.exit.disable` | a paired desktop | identity | nf | nf | nf | nf | Owner only |
 
-## Remote access, account link, sign-ins (12)
+## Remote access, account link, sign-ins (16)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -122,6 +122,10 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `mainComputer.restore.resume` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.change.notNow` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.change.cancel` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
+| `company.join` | the company this Home works for | identity | nf | nf | nf | nf | person only: every agent reads it as not there |
+| `company.cancel` | the company this Home works for | identity | nf | nf | nf | nf | person only: every agent reads it as not there |
+| `company.leave` | the company this Home works for | identity | nf | nf | nf | nf | person only: every agent reads it as not there. It lifts the company's limits, so it is no narrowing |
+| `company.check` | the company this Home works for | identity | nf | nf | nf | nf | person only: every agent reads it as not there |
 | `session.revoke` | another signed-in client ← `sessionId` | narrow | ask | ask | ask | nf | `server.ts:2452` |
 
 ## Connected agents (9)

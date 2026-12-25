@@ -27,17 +27,21 @@ const present =
 // scheduled runs finish only in the process that claimed them. Timestamps are naive UTC.
 const unfinishedWorkflows =
   "EXISTS (SELECT 1 FROM plugin_engine.plugin_engine_workflow_runs WHERE status IN ('queued', 'running'))";
-const demand = `SELECT
+// `refused`: nothing of the plugins in $1 is due. Whatever of theirs is already open still ends.
+const demand = (refused: boolean) => {
+  const of = (app: string) => (refused ? ` AND NOT ${app} = ANY($1::text[])` : "");
+  return `SELECT
   ${unfinishedWorkflows}
   OR EXISTS (SELECT 1 FROM plugin_engine.plugin_engine_schedules WHERE active_run IS NOT NULL)
   OR EXISTS (SELECT 1 FROM plugin_engine.plugin_engine_scheduled_runs WHERE status IN ('running', 'ready'))
   AS busy,
   EXTRACT(EPOCH FROM LEAST(
-    (SELECT min(next_at) FROM plugin_engine.plugin_engine_schedules WHERE enabled AND active_run IS NULL),
+    (SELECT min(next_at) FROM plugin_engine.plugin_engine_schedules WHERE enabled AND active_run IS NULL${of("app")}),
     (SELECT min(expires_at) FROM plugin_engine.plugin_engine_scheduled_runs WHERE status = 'awaiting-approval'),
-    (SELECT min(next_at) FROM plugin_engine.plugin_engine_event_deliveries WHERE status = 'pending'),
-    (SELECT min(lease_until) FROM plugin_engine.plugin_engine_webhook_sources WHERE status <> 'ready')
+    (SELECT min(next_at) FROM plugin_engine.plugin_engine_event_deliveries WHERE status = 'pending'${of("(SELECT app FROM plugin_engine.plugin_engine_event_subscriptions WHERE id = subscription)")}),
+    (SELECT min(lease_until) FROM plugin_engine.plugin_engine_webhook_sources WHERE status <> 'ready'${of("app")})
   ) - (now() AT TIME ZONE 'UTC')) * 1000 AS due_in_ms`;
+};
 
 /** Background work the engine has saved, read without the engine running. */
 async function readEngineState<T>(
@@ -52,11 +56,19 @@ async function readEngineState<T>(
     await client.end();
   }
 }
-export async function engineDemand(databaseUrl: string): Promise<EngineDemand> {
+export async function engineDemand(
+  databaseUrl: string,
+  refused: readonly string[] = [],
+): Promise<EngineDemand> {
   return readEngineState(databaseUrl, async (client) => {
     if (!(await client.query<{ present: boolean }>(present)).rows[0]?.present)
       return { busy: false, dueInMs: null };
-    const row = (await client.query<{ busy: boolean; due_in_ms: string | null }>(demand)).rows[0];
+    const row = (
+      await client.query<{ busy: boolean; due_in_ms: string | null }>(
+        demand(refused.length > 0),
+        refused.length ? [refused] : undefined,
+      )
+    ).rows[0];
     return {
       busy: row?.busy ?? true,
       dueInMs: row?.due_in_ms == null ? null : Number(row.due_in_ms),
@@ -239,8 +251,22 @@ export const engineAppAddresses = (sql: SqlClient.SqlClient, owner: string) =>
 export const lockEngineApp = (sql: SqlClient.SqlClient, app: string) =>
   sql`select id from plugin_engine_apps where id = ${app} for no key update`;
 
-export const readEngineLinks = (sql: SqlClient.SqlClient, app: string) =>
-  sql`select requirement, scope, account, consent, floor(extract(epoch from created_at) * 1000)::float8 as "linkedAt" from opensteer_account_links where app = ${app} order by created_at, account`;
+const notProvidedInstead = `and (provided or not exists (
+      select from opensteer_account_links given where given.app = link.app
+        and given.requirement = link.requirement and given.scope = link.scope and given.provided))`;
+/**
+ * An app's links, which every plugin call reads. While the company provides an account, the person's
+ * own for it waits, unlisted. Without a company nothing is provided, so nothing is looked for.
+ */
+export const readEngineLinks = (sql: SqlClient.SqlClient, app: string, company: boolean) =>
+  sql`select requirement, scope, account, consent, provided, floor(extract(epoch from created_at) * 1000)::float8 as "linkedAt"
+    from opensteer_account_links link where app = ${app} ${sql.literal(company ? notProvidedInstead : "")}
+    order by created_at, account`;
+
+/** Of these accounts, or of all of them, the ones the company provides to a plugin. */
+export const providedAccounts = (sql: SqlClient.SqlClient, account: string | null = null) =>
+  sql<{ account: string; app: string }>`select account, app from opensteer_account_links
+    where provided and (${account}::text is null or account = ${account})`;
 
 /** Coalesce committed metadata without waiting for background activity to become quiet. */
 export function backgroundResourceChanges(
@@ -388,6 +414,11 @@ export const migrateEngineProduct = (sql: SqlClient.SqlClient) =>
     .pipe(
       Effect.andThen(
         sql.unsafe(
+          `ALTER TABLE opensteer_account_links ADD COLUMN IF NOT EXISTS provided boolean NOT NULL DEFAULT false`,
+        ),
+      ),
+      Effect.andThen(
+        sql.unsafe(
           `CREATE TABLE IF NOT EXISTS opensteer_resource_creations (owner text NOT NULL, key text NOT NULL, kind text NOT NULL, result jsonb NOT NULL, PRIMARY KEY (owner, key, kind))`,
         ),
       ),
@@ -526,6 +557,8 @@ export async function installedPluginSources(database: Kysely<DatabaseSchema>, i
       label: string;
       identity: string | null;
       service: string | null;
+      /** The plugin's name for the account. */
+      requirement: string;
     }[];
     icons: unknown;
     takesAccounts: boolean;
@@ -546,7 +579,9 @@ export async function installedPluginSources(database: Kysely<DatabaseSchema>, i
               order by check_.info_checked_at desc limit 1) checked),
           'service',(select required.value->'definition'->>'name'
             from jsonb_each(deployment.requirements::jsonb->'accounts') required
-            where required.value->>'provider'=account.provider limit 1)) order by account.id)
+            where required.value->>'provider'=account.provider limit 1),
+          'requirement',(select min(link.requirement) from plugin_engine.opensteer_account_links link
+            where link.app=app.id and link.account=account.id and link.scope='user')) order by account.id)
         from plugin_engine.plugin_engine_accounts account
         where account.id in (
           select link.account from plugin_engine.opensteer_account_links link
@@ -565,6 +600,7 @@ export async function installedPluginSources(database: Kysely<DatabaseSchema>, i
     accounts: accounts.map((account) => ({
       accountId: account.accountId,
       label: accountName(account),
+      requirement: account.requirement,
     })),
   }));
 }

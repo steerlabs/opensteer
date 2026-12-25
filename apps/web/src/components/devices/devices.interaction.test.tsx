@@ -309,10 +309,14 @@ it("keeps Add and Change off while a retry on a joined computer saves its choice
   });
   await render(setup);
   await waitForText("What agents can use on this computer", "the access picker");
+  const scrolled = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
   await act(async () => button("Add this computer").click());
   await vi.waitFor(() => expect(button("Add this computer").disabled).toBe(false), {
     timeout: 3_000,
   });
+  // The page stays where the person is.
+  expect(container().querySelector(".inline-failure, [role=alert]")).not.toBeNull();
+  expect(scrolled).not.toHaveBeenCalled();
   await act(async () => button("Add this computer").click());
   await vi.waitFor(() => expect(calls).toBe(2), { timeout: 3_000 });
   const here = container().querySelector(".join-device--here [role='status']");

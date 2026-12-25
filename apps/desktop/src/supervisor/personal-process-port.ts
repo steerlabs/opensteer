@@ -96,6 +96,8 @@ interface NodePersonalProcessPortOptions {
   /** Verified, absolute path to the bundled native containment supervisor. */
   readonly supervisorExecutable: string;
   readonly logsDirectory?: string;
+  /** What each process is told of what the app knows as it starts. */
+  readonly environment?: (() => Readonly<Record<string, string>>) | undefined;
 }
 
 export class PersonalProcessTimeoutError extends Error {
@@ -107,6 +109,7 @@ export class PersonalProcessTimeoutError extends Error {
 
 export class NodePersonalProcessPort implements PersonalProcessPort {
   readonly #supervisorExecutable: string;
+  readonly #environment: NodePersonalProcessPortOptions["environment"];
   readonly #logsDirectory: string | undefined;
   readonly #logs = new Map<
     PersonalRuntimeComponent,
@@ -118,6 +121,7 @@ export class NodePersonalProcessPort implements PersonalProcessPort {
       throw new TypeError("Personal process supervisor path must be absolute.");
     }
     this.#supervisorExecutable = path.resolve(options.supervisorExecutable);
+    this.#environment = options.environment;
     this.#logsDirectory = options.logsDirectory;
   }
 
@@ -210,6 +214,7 @@ export class NodePersonalProcessPort implements PersonalProcessPort {
         env: {
           ...spec.environment,
           ...spec.secretEnvironment,
+          ...this.#environment?.(),
           [processSupervisorExecutableVariable]: this.#supervisorExecutable,
           // The supervisor and the launcher both hand fd 0 through unchanged.
           ...(spec.secretInput === undefined ? {} : { [processSecretsDescriptorVariable]: "0" }),

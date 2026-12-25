@@ -40,6 +40,7 @@ import {
   AttachmentCache,
   loadAgentSkillBundle,
   ReconnectingHostConnection,
+  PluginSyncManager,
   RunnerRuntime,
   AgentHomeManager,
 } from "@opensteer/runner";
@@ -154,7 +155,8 @@ export async function startPersonalRuntime(input: {
     runner: RunnerRuntime | undefined,
     connection: ReconnectingHostConnection | undefined,
     connecting: Promise<void> | undefined,
-    runnerStop: AbortController | undefined;
+    runnerStop: AbortController | undefined,
+    pluginSync: PluginSyncManager | undefined;
   let catalogs = Promise.withResolvers<void>();
   let catalogState = "not received";
   let cookie = "",
@@ -253,6 +255,7 @@ export async function startPersonalRuntime(input: {
       runnerStop?.abort();
       connection?.close();
       await connecting;
+      await pluginSync?.close();
       await runnerIntegrations?.close?.();
     }
   }
@@ -311,8 +314,17 @@ export async function startPersonalRuntime(input: {
     lifetime.signal.throwIfAborted();
     const transport = createHostTransport({ hostOrigin: config.hostUrl, mode: config.mode });
     const hostTransport = vertical?.wrapHostTransport?.(transport) ?? transport;
+    pluginSync = vertical?.pluginSync
+      ? new PluginSyncManager({
+          hostTransport,
+          logger: vertical.runnerLogger ?? { error: () => {}, info: () => {} },
+          requestSync: () => connection?.requestPluginSync(),
+          stateDirectory: harnessStateDirectory,
+        })
+      : undefined;
     runner = new RunnerRuntime({
       containment,
+      ...(pluginSync ? { pluginSync } : {}),
       ...(vertical?.executionClock ? { executionClock: vertical.executionClock } : {}),
       ...(vertical?.credentialRefreshClock
         ? { credentialRefreshClock: vertical.credentialRefreshClock }
@@ -453,6 +465,7 @@ export async function startPersonalRuntime(input: {
       return;
     }
     connection = new ReconnectingHostConnection({
+      ...(pluginSync ? { pluginSync } : {}),
       ...(bootMode === undefined ? {} : { agentsStoppedSince: bootMode }),
       ...(vertical?.executionClock ? { executionClock: vertical.executionClock } : {}),
       ...(runnerIntegrations ? { integrationsModule: runnerIntegrations } : {}),

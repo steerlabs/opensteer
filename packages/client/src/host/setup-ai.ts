@@ -116,7 +116,14 @@ export interface SetupAiOptions {
    * False on mobile or plain remote web browsers, where device code is better.
    */
   readonly preferBrowser?: boolean;
+  /** `companyRefuses`: why the Home would add or sign in no account of the person's own. */
+  readonly refused?: string | null;
 }
+
+/** What takes the plans' place where the Home refuses them all, with its reason. */
+export const ownAi = "Your own AI";
+/** Above the choices, in place of the sign-in asked for, when the company's account can be used. */
+export const companyAi = (name: string): string => `${name} has set one up for you.`;
 
 /**
  * The rows the AI step shows. Anything that already runs here comes first —
@@ -154,6 +161,8 @@ export function setupAiRows(
   });
   const main = environments.find((environment) => environment.kind === "main") ?? null;
   const planRow = (candidate: SetupPlan): SetupAiRow | null => {
+    // Every plan is an account of the person's own.
+    if (options?.refused) return null;
     if (ready.some((placement) => matches(candidate, placement))) return null;
     const action = planAction(candidate, local, main, options);
     return action ? { action, key: `plan:${candidate.id}`, kind: "plan", plan: candidate } : null;

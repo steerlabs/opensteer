@@ -1,4 +1,6 @@
 export {
+  companyAi,
+  ownAi,
   planSignInMethod,
   setupAiRows,
   setupPlans,

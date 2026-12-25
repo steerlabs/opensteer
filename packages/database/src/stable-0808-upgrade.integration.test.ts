@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import {
@@ -57,7 +58,7 @@ afterEach(async () => {
 
 async function emptyDatabase() {
   const clone = await cloneTestDatabase("host");
-  const database = createDatabase({ connectionString: clone.url });
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   owned.push({ clone, database });
   return { clone, database };
 }

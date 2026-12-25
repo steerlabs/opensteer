@@ -59,6 +59,7 @@ import {
   withDatabaseTransaction,
   messageSearchIndexName,
   migrateToLatest,
+  companyOf,
   OpensteerStore,
   type DatabaseSchema,
   type DeploymentAdoptionReport,
@@ -120,12 +121,15 @@ async function serverMajor(database: Kysely<DatabaseSchema>): Promise<number> {
 }
 
 function openDatabase(config: HostConfig) {
-  return createDatabase({
+  const database = createDatabase({
     applicationName: "opensteer-deployment-transfer",
     connectionString: config.databaseUrl,
     // One more than the work needs: adoption keeps the authority lock on its own connection.
     maxConnections: 3,
   });
+  // Nothing is started or allowed here. The Host reads its company, if it has one, as it starts.
+  companyOf(database).set(null);
+  return database;
 }
 
 /**

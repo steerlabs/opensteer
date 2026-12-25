@@ -665,6 +665,7 @@ export const Composer = memo(function Composer(props: {
     <ComposerPills
       accessMode={execution.accessMode}
       accessModes={placement?.accessModes ?? null}
+      withheldAccessModes={placement?.withheldAccessModes}
       disabledReason={props.settingsDisabledReason}
       blockedReason={executionBlockedReason}
       missing={placement && accountNote(placement)}

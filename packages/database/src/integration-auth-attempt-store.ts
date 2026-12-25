@@ -93,6 +93,21 @@ export class IntegrationAuthAttemptStore implements IntegrationAuthAttemptStoreP
     return result.numUpdatedRows === 1n;
   }
 
+  async cancelAuthAttempts(input: {
+    readonly flow: IntegrationAuthAttemptFlow;
+    readonly ownerUserId: UserId;
+  }): Promise<void> {
+    const { flow, ownerUserId } = input;
+    const open = await this.#database
+      .selectFrom("integrationAuthAttempts")
+      .select("id")
+      .where("flow", "=", flow)
+      .where("ownerUserId", "=", ownerUserId)
+      .where("status", "in", ["pending", "launched"])
+      .execute();
+    for (const { id } of open) await this.cancelAuthAttempt({ id, ownerUserId });
+  }
+
   async createAuthAttempt(input: {
     readonly encryptedPayload: Buffer;
     readonly encryptionKeyVersion: number;
@@ -119,6 +134,22 @@ export class IntegrationAuthAttemptStore implements IntegrationAuthAttemptStoreP
         surface: input.surface,
       })
       .executeTakeFirstOrThrow();
+  }
+
+  async completeAuthAttempt(input: {
+    readonly id: IntegrationAuthAttemptId;
+    readonly now: Date;
+  }): Promise<void> {
+    await this.#database
+      .updateTable("integrationAuthAttempts")
+      .set({
+        completedAt: input.now,
+        encryptedPayload: erasedIntegrationAuthAttemptPayload,
+        status: "completed",
+      })
+      .where("id", "=", input.id)
+      .where("status", "=", "claimed")
+      .execute();
   }
 
   async deleteExpiredAuthAttempts(now: Date): Promise<void> {

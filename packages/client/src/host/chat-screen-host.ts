@@ -61,6 +61,8 @@ export const chatScreenHooks = {
   useAsksWithoutRow: "Reads the asks no task's row tells of, from the snapshot; sends nothing.",
   usePluginsRevision:
     "Hears that a plugin or a computer it is on changed, so where iMessage can be set up is read again; sends nothing.",
+  useHostSelector:
+    "Reads one thing of the snapshot, such as what a company rules out; no call of its own.",
   useScreenAction:
     "Runs this screen's own sends, which go through ChatScreenHost; it takes the client for its connection state only.",
   useSettingsHost: "Reads the snapshot the phone's Settings draw; no call of its own.",

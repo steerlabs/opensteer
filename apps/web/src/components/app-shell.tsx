@@ -135,6 +135,7 @@ import {
   migrateStoredDeviceNotificationsToDesktop,
 } from "./devices/device-preferences.js";
 import { FinishSetup, SetUpThisMac } from "./devices/set-up-this-mac.js";
+import { CompanyEndedNotice } from "./company/company-lazy.js";
 import { DeviceConnected } from "./devices/device-connected.js";
 import { ThisDeviceProvider, useThisDeviceLifecycle } from "./devices/this-device.js";
 import {
@@ -1210,6 +1211,7 @@ export function AppShell({
                   ) : null}
                   {thisDevice ? <FinishSetup device={thisDevice} /> : null}
                   <DeviceConnected />
+                  <CompanyEndedNotice />
                   <VoiceIsland ask={<VoiceAsk />} />
                   <SidebarChromeProvider
                     onRestore={toggleSidebar}

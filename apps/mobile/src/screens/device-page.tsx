@@ -328,6 +328,7 @@ function DevicePage(props: {
   // A phone with the Opensteer app is as the phone is; its screen's state is its section's.
   const screenState = phoneHasApp(machine) ? null : phoneScreenStatus(machine)?.label;
   const state =
+    machine.refused ??
     (live ? deviceStoppedLabel(machine) : null) ??
     (thisDevice
       ? iphoneStatusLine(iphone.snapshot, opensteer, thisPhoneNoun, live).text
@@ -345,7 +346,8 @@ function DevicePage(props: {
   /** Why the device can't do what it should right now, and what brings it back. */
   function attention(): NativeSettingsRow | null {
     // A phone's own section says what stops its screen control, so the page says it once.
-    if (!live || machine === null || screen !== null || isHome(machine)) return null;
+    if (!live || machine === null || machine.refused || screen !== null || isHome(machine))
+      return null;
     const asleep = deviceAsleepDetail(machine);
     return asleep === null
       ? null

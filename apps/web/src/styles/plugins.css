@@ -130,6 +130,18 @@
 .plugins-link-row:hover {
   background: var(--fill-plate-hover);
 }
+.add-button > .plugins-link-row {
+  background: transparent;
+  opacity: 0.45;
+  cursor: default;
+}
+.card > .add-button {
+  align-items: stretch;
+  gap: 0;
+}
+.card > .add-button > .add-button__refused {
+  padding: 0 var(--space-16) var(--space-12);
+}
 .plugins-row > svg,
 .plugins-link-row > svg {
   flex: none;

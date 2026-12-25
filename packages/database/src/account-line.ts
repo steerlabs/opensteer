@@ -8,11 +8,15 @@ export type KnownAccount = Pick<
   "cameFrom" | "driverKind" | "environmentId" | "id" | "removedAt" | "sourceId"
 >;
 
-/** Every account of every computer, removed ones too: a line can lead over any of them. */
+/**
+ * Every account of the person's on every computer, removed ones too: a line can lead over any of
+ * them. One a company gave takes nobody's place.
+ */
 export function knownAccounts(database: Kysely<DatabaseSchema>): Promise<readonly KnownAccount[]> {
   return database
     .selectFrom("harnessInstances")
     .select(["cameFrom", "driverKind", "environmentId", "id", "removedAt", "sourceId"])
+    .where("providedBy", "is", null)
     .orderBy("id")
     .execute();
 }

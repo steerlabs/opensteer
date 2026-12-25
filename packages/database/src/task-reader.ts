@@ -29,9 +29,21 @@ function memoryLineage(threadId: ThreadId): RawBuilder<boolean> {
 }
 
 /**
+ * The AI account is the person's own, not one a company gave them, also once that is taken back.
+ * Memory passes run on the person's own accounts only, so what is said on the company's is none of
+ * their sources.
+ */
+export function ownAccountSql(harnessInstanceId: RawBuilder<unknown>): RawBuilder<boolean> {
+  return sql<boolean>`not exists (
+      select 1 from harness_instances given_account
+      where given_account.id = ${harnessInstanceId} and given_account.provided_by is not null)`;
+}
+
+/**
  * The one rule for what a reader may see of something derived from a task, in the statement
  * that reads it: everything, unless the reader is a memory worker's own task tree, which sees
- * only what every named lineage (the task's, and an automation's own) gives personal context.
+ * only tasks on the person's own AI accounts, and of those only what every lineage (the task's,
+ * and those named beside it, such as an automation's own) gives personal context.
  * What it may not see reads exactly like what does not exist: callers filter by this, never
  * refuse differently.
  *
@@ -42,11 +54,16 @@ function memoryLineage(threadId: ThreadId): RawBuilder<boolean> {
  */
 export function readerSees(
   reader: TaskReader,
+  /** The task's `threads` row, as the statement names it. */
+  task: string,
   ...lineages: readonly RawBuilder<unknown>[]
 ): RawBuilder<boolean> {
-  if (reader.kind !== "work" || lineages.length === 0) return sql<boolean>`true`;
+  if (reader.kind !== "work") return sql<boolean>`true`;
   return sql<boolean>`(not ${memoryLineage(reader.threadId)} or (${sql.join(
-    lineages.map((lineage) => lineageHasPersonalContext(lineage)),
+    [
+      ...[sql.ref(`${task}.origin_connection_id`), ...lineages].map(lineageHasPersonalContext),
+      ownAccountSql(sql.ref(`${task}.harness_instance_id`)),
+    ],
     sql` and `,
   )}))`;
 }
@@ -64,5 +81,5 @@ export interface TaskListReader {
 export function readerLists({ reader, listedOnly }: TaskListReader): RawBuilder<boolean> {
   return sql<boolean>`(threads.removed_at is null
     and ${listedOnly === true ? sidebarTaskSql() : sql`true`}
-    and ${readerSees(reader, sql.ref("threads.origin_connection_id"))})`;
+    and ${readerSees(reader, "threads")})`;
 }

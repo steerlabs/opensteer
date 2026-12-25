@@ -49,8 +49,19 @@ export interface ModelUsageFact {
   readonly exhausted: boolean;
   readonly resetsAt: number | null;
 }
+/** `company` is there on an account the company gave. */
+interface MayBeGiven {
+  readonly company?: object | undefined;
+}
+/**
+ * Whether nobody but the person can say what answers at the account's address, so it is used only
+ * where they name it. For a company's account the company says.
+ */
+export function needsEndpointChoice(account: { readonly sourceId: string } & MayBeGiven): boolean {
+  return account.sourceId === "openai-compatible" && !account.company;
+}
 /** Only accounts the principal is currently authorized to use may enter this snapshot. */
-export interface AuthorizedModelAccountSnapshot {
+export interface AuthorizedModelAccountSnapshot extends MayBeGiven {
   readonly environmentId: EnvironmentId;
   readonly harnessInstanceId: HarnessInstanceId;
   readonly harnessRevision: number;
@@ -194,14 +205,14 @@ export function resolveModelCandidates(input: ResolveModelCandidatesInput): {
     want: ModelWant | null,
     original: boolean,
   ): ResolvedModelCandidate | null => {
-    // The snapshot's catalogs already carry the person's limits.
+    // The snapshot's catalogs already carry every limit, and work nobody is watching runs only on a
+    // model the account is known to have.
     const match = matchModelSelection(
       account.catalog.models,
       selection,
       original ? "saved" : "new",
-      undefined,
+      null,
     );
-    // Work nobody is watching runs only on a model the account is known to have.
     if (match.kind === "unlisted") return skip(account, want, "model-unavailable");
     if (match.kind === "model-unavailable")
       return skip(account, want, "model-unavailable", match.reason);
@@ -238,7 +249,7 @@ export function resolveModelCandidates(input: ResolveModelCandidatesInput): {
     for (const account of accounts) {
       if (account.driverKind !== engine) continue;
       if (named && named !== account.harnessInstanceId) continue;
-      if (account.sourceId === "openai-compatible" && !named) {
+      if (needsEndpointChoice(account) && !named) {
         skip(account, want, "endpoint-binding-required");
         continue;
       }
@@ -342,7 +353,7 @@ export function resolveModelCandidates(input: ResolveModelCandidatesInput): {
         environmentId: own.environmentId,
         reason: "unauthorized",
       });
-    else if (own.fromPastRun && account.sourceId === "openai-compatible")
+    else if (own.fromPastRun && needsEndpointChoice(account))
       skip(account, null, "endpoint-binding-required");
     else if (usable(account, null))
       fallback = buildCandidate(account, own.modelSelection, null, true);

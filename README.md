@@ -58,6 +58,7 @@ pnpm dev
 - [Known limits](docs/known-limits.md): what Opensteer does not guarantee, and what is not built
   on purpose.
 - [Agent directory](docs/agent-directory.md): what "verified" means at consent.
+- [Company sign-in](docs/company-sign-in.md): registering a company with the Account service.
 - [Passwords](docs/passwords.md), [AI engines](docs/ai-engines.md) and
   [Plugin accounts](docs/plugin-accounts.md).
 - [Opensteer Home on Linux](deploy/home/README.md).

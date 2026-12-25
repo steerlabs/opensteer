@@ -1,12 +1,15 @@
 import {
   AuthenticatedSessionSchema,
+  notAllowedByCompany,
   OpensteerError,
   isLoopbackHostname,
   personalRemoteAuthorizationScheme,
   type AuthenticatedSession,
   type UserId,
 } from "@opensteer/core";
+import { refusedByCompany } from "../company/company-limits.js";
 import type { IntegrationAuthorizationSurface } from "@opensteer/integration-core/models";
+import type { Company } from "@opensteer/database";
 import { IdentityService } from "@opensteer/identity";
 
 export interface RequestHeaders {
@@ -60,6 +63,7 @@ export class HostAuthenticator<Identity extends HostAuthenticatingIdentity = Ide
   /** The Home's own configured origin is on loopback: a Mac's Home. */
   readonly #loopbackHome: boolean;
   readonly #homeOrigins: (() => readonly string[]) | undefined;
+  readonly #company: Pick<Company, "policy"> | undefined;
   readonly #onAuthenticatedSession: ((session: AuthenticatedSession) => Promise<void>) | undefined;
 
   constructor(options: {
@@ -73,6 +77,8 @@ export class HostAuthenticator<Identity extends HostAuthenticatingIdentity = Ide
      * only when the identity finds it is the signed route's, with that route's session.
      */
     readonly homeOrigins?: () => readonly string[];
+    /** Keeps the person's other devices out of a desktop Home while its company says so. */
+    readonly company?: Pick<Company, "policy">;
     readonly onAuthenticatedSession?: (session: AuthenticatedSession) => Promise<void>;
   }) {
     this.#identity = options.identity;
@@ -81,6 +87,7 @@ export class HostAuthenticator<Identity extends HostAuthenticatingIdentity = Ide
     this.#httpsPublicOrigin = options.publicUrl.protocol === "https:";
     this.#loopbackHome = isLoopbackHostname(options.publicUrl.hostname);
     this.#homeOrigins = options.homeOrigins;
+    this.#company = options.company;
     this.#onAuthenticatedSession = options.onAuthenticatedSession;
   }
 
@@ -111,9 +118,23 @@ export class HostAuthenticator<Identity extends HostAuthenticatingIdentity = Ide
     options: { readonly mutation?: boolean } = {},
   ): Promise<AuthenticatedHostSession> {
     const authenticated = await this.#authenticateSessionContext(headers, options);
+    if (authenticated.surface === "personal-remote") this.assertDevicesAllowed();
     await this.#onAuthenticatedSession?.(authenticated.session);
     return authenticated;
   }
+
+  /** Why the person may not sign in to this Home on another device; null while they may. */
+  get devicesRefused(): string | null {
+    return refusedByCompany(this.#company?.policy ?? null, this.#loopbackHome).phones ?? null;
+  }
+  get devicesAllowed(): boolean {
+    return this.devicesRefused === null;
+  }
+  assertDevicesAllowed(): void {
+    const refused = this.devicesRefused;
+    if (refused) throw notAllowedByCompany(refused);
+  }
+
   async #authenticateSessionContext(
     headers: RequestHeaders,
     options: { readonly mutation?: boolean },
@@ -243,6 +264,7 @@ export class HostAuthenticator<Identity extends HostAuthenticatingIdentity = Ide
     headers: RequestHeaders,
     authenticated: AuthenticatedHostSession,
   ): Promise<void> {
+    if (authenticated.surface === "personal-remote") this.assertDevicesAllowed();
     if (authenticated.credentialKind === "native-oauth") {
       const authorization = parseAuthorization(headers.authorization);
       if (authorization?.scheme !== "Bearer" || authorization.credential.startsWith("ost_mcp_")) {

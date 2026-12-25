@@ -1,5 +1,5 @@
 import { createId } from "@opensteer/core";
-import { hostApi } from "@opensteer/protocol";
+import { companyGateReason, hostApi } from "@opensteer/protocol";
 import { hostKeyFingerprint, apiVersionHeaders } from "@opensteer/deployment-authority";
 import {
   AccountLinkGenerationSchema,
@@ -124,6 +124,20 @@ describe("NativePersonalHostControl bootstrap", () => {
       control.ensureAgentHome(hostOrigin, deployment.deploymentId, new AbortController().signal),
     ).resolves.toBeUndefined();
     expect(requests.map(({ url }) => url)).toEqual([shellUrl]);
+  });
+
+  it("starts a Home that waits for its company, and no other that refuses", async () => {
+    const start = (reason: string) =>
+      new NativePersonalHostControl({
+        fetch: async () =>
+          json(
+            { ok: false, error: { code: "conflict", message: "Join.", reason, retryable: false } },
+            409,
+          ),
+      }).ensureAgentHome(hostOrigin, manifest().deploymentId, new AbortController().signal);
+
+    await expect(start(companyGateReason)).resolves.toBeUndefined();
+    await expect(start("something-else")).rejects.toThrow("refused the setup read");
   });
 
   it("recovers a cleared owner session with one typed claim request", async () => {

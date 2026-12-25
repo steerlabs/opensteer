@@ -25,7 +25,12 @@ vi.mock("./test-database.test-support.js", () => ({
 vi.mock("./connection.js", async (original) => ({
   ...(await original<typeof import("./connection.js")>()),
   createDatabase: ({ connectionString }: { connectionString: string }) => {
-    const pool = { url: connectionString, destroy: vi.fn(async () => undefined) };
+    const executor = { adapter: {} };
+    const pool = {
+      url: connectionString,
+      destroy: vi.fn(async () => undefined),
+      getExecutor: () => executor,
+    };
     owned.pools.push(pool);
     return pool;
   },

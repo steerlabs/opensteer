@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { randomUUID } from "node:crypto";
 import type { UserId } from "@opensteer/core";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -122,7 +123,7 @@ const versions = (pluginId: string, schema: "historical" | "current" = "historic
 beforeEach(async (context) => {
   const clone = await cloneTestDatabase("host");
   url = clone.url;
-  database = createDatabase<DatabaseSchema>({ connectionString: url });
+  database = ofNoCompany(createDatabase({ connectionString: url }));
   const session = new URL(url);
   session.searchParams.set("options", "-c search_path=plugin_engine,public");
   engine = createDatabase<unknown>({ connectionString: session.toString() });

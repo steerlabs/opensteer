@@ -22,7 +22,7 @@ import type { DesktopUsbDeviceChoice, OpensteerDesktopBridge } from "@opensteer/
 import { useEffect, useRef, useState } from "react";
 import { connectPhoneForSetup } from "../../computers/agent-phone-connection.js";
 import { loadAgentPhoneArtifact } from "../../computers/agent-phone-setup.js";
-import { act, failureWords } from "../use-action.js";
+import { act, failureStands, failureWords } from "../use-action.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { PhoneScreenFinishFooter, phoneScreenFinishStage } from "../devices/phone-screen-finish.js";
@@ -70,7 +70,18 @@ type Phase =
       readonly deviceId: string;
       readonly kind: "done";
     }
-  | { readonly kind: "failed"; readonly message: string };
+  | {
+      readonly kind: "failed";
+      readonly message: string;
+      /** The Home refused, and would again: nothing to try again. */
+      readonly stands: boolean;
+    };
+
+const failedPhase = (reason: unknown): Phase => ({
+  kind: "failed",
+  message: failureWords(reason) ?? "",
+  stands: failureStands(reason),
+});
 
 interface SetupAttempt {
   readonly abort: AbortController;
@@ -145,8 +156,7 @@ export function AddPhoneDialog({
         setPhase(loaded ? { kind: "ready", note: null } : { kind: "no-artifact" });
       },
       (reason: unknown) => {
-        if (!abort.signal.aborted)
-          setPhase({ kind: "failed", message: failureWords(reason) ?? "" });
+        if (!abort.signal.aborted) setPhase(failedPhase(reason));
       },
     );
     return () => abort.abort();
@@ -200,7 +210,7 @@ export function AddPhoneDialog({
           }
         },
         (reason: unknown) => {
-          if (isCurrent(session)) setPhase({ kind: "failed", message: failureWords(reason) ?? "" });
+          if (isCurrent(session)) setPhase(failedPhase(reason));
         },
       );
     };
@@ -273,7 +283,7 @@ export function AddPhoneDialog({
         () => chooseAgentPhone(usb),
       );
     } catch (reason) {
-      if (isCurrent(session)) setPhase({ kind: "failed", message: failureWords(reason) ?? "" });
+      if (isCurrent(session)) setPhase(failedPhase(reason));
       return;
     }
     if (!isCurrent(session)) return;
@@ -367,7 +377,7 @@ export function AddPhoneDialog({
       session.close();
       // An unplugged phone or a closed dialog already said what happened.
       if (!isCurrent(session)) return;
-      setPhase({ kind: "failed", message: failureWords(reason) ?? "" });
+      setPhase(failedPhase(reason));
     }
   }
 
@@ -384,7 +394,7 @@ export function AddPhoneDialog({
       { label: "choose this phone", done: "chosen", happened: "this phone was chosen" },
       () => desktopBridge.chooseUsbDevice({ choiceId: choice.choiceId, deviceId }),
     ).catch((reason: unknown) => {
-      if (isCurrent(session)) setPhase({ kind: "failed", message: failureWords(reason) ?? "" });
+      if (isCurrent(session)) setPhase(failedPhase(reason));
     });
     setPhase({ choice: null, kind: "choosing" });
   }
@@ -453,11 +463,12 @@ export function AddPhoneDialog({
       case "failed": {
         const elsewhere = phase.kind === "issue" && phase.issue.code === "different-phone";
         return {
-          actions: (
-            <button className="btn btn--primary" onClick={retry} type="button">
-              Try again
-            </button>
-          ),
+          actions:
+            phase.kind === "failed" && phase.stands ? null : (
+              <button className="btn btn--primary" onClick={retry} type="button">
+                Try again
+              </button>
+            ),
           detail:
             phase.kind === "issue"
               ? issueText(phase.issue, { deploymentName, homeName })

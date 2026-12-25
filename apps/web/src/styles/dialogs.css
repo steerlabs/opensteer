@@ -308,7 +308,21 @@ button.agent-row:hover,
     color var(--duration-fast) var(--ease-out);
 }
 
-.agents-menu__connect:hover,
+.agents-menu__foot .add-button {
+  align-items: flex-start;
+  gap: 0;
+  padding-bottom: var(--space-4);
+}
+
+.agents-menu__foot .add-button__refused {
+  padding-inline: var(--space-8);
+}
+
+.agents-menu__connect:disabled {
+  opacity: 0.45;
+}
+
+.agents-menu__connect:not(:disabled):hover,
 .agents-menu__connect:focus-visible {
   background: var(--fill-quiet);
   color: var(--text);

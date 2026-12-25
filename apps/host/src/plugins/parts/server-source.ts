@@ -211,6 +211,8 @@ export type SnapshotClaims = z.infer<typeof snapshotClaims>;
 
 export interface ServerSourceOptions {
   readonly snapshotDirectory: string;
+  /** Where a package of the company's is, which no plugin's directory holds. */
+  readonly companyPackage?: (digest: string) => string | undefined;
   readonly runner: { readonly tokens: SignedTokenService };
   readonly canFetchSnapshot: (claims: SnapshotClaims) => Promise<boolean>;
   readonly sync?: {
@@ -362,7 +364,10 @@ export class ServerSources {
 
   async #files(digest: string) {
     return (
-      await readVerifiedPluginSnapshot(join(this.options.snapshotDirectory, digest), digest)
+      await readVerifiedPluginSnapshot(
+        this.options.companyPackage?.(digest) ?? join(this.options.snapshotDirectory, digest),
+        digest,
+      )
     ).map(({ path, mode, bytes }) => ({ path, mode, content: bytes.toString("base64") }));
   }
 }

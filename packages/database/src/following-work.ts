@@ -95,6 +95,8 @@ export interface FollowedAccount {
   readonly stateKind: HarnessInstanceStateKind;
   readonly cameFrom: HarnessInstanceId | null;
   readonly wasSignedInAs: string | null;
+  /** The company's key for it; null for one of the person's own. */
+  readonly providedBy: string | null;
 }
 
 /** A choice that came along to a computer its account is not on (`keepComputerChoices`). */
@@ -139,6 +141,7 @@ export async function followedAccounts(
       "stateKind",
       "cameFrom",
       "wasSignedInAs",
+      "providedBy",
     ])
     .where((eb) =>
       eb.or([
@@ -158,6 +161,7 @@ export async function followedAccounts(
               eb.and([
                 eb.or([eb("stateKind", "=", "isolated"), namedInSettings]),
                 eb("removedAt", "is", null),
+                eb("providedBy", "is", null),
                 eb("environmentId", "in", tasks().select("threads.environmentId")),
               ]),
             ]
@@ -228,15 +232,35 @@ export async function placeFollowingTasks(
   input: {
     readonly environmentId: EnvironmentId;
     readonly accounts: ReadonlyMap<HarnessInstanceId, FollowingAccount>;
+    /** A task with a message for one of these waits with it: the message goes to no other. */
+    readonly waiting?: readonly HarnessInstanceId[];
     readonly after: ThreadId | null;
   },
 ): Promise<{ readonly last: ThreadId | null; readonly placed: number }> {
+  const { waiting = [] } = input;
   return commitPersonalMutation(database, async (tx) => {
     const candidates = await tx
       .selectFrom("threads")
       .select(["id", "environmentId", "harnessInstanceId", "unconfirmedStopRunId"])
       .where("followsMainComputer", "=", true)
       .$if(input.after !== null, (query) => query.where("id", ">", input.after!))
+      .$if(waiting.length > 0, (query) =>
+        query.where((eb) =>
+          eb.or([
+            eb("environmentId", "=", input.environmentId),
+            eb.not(
+              eb.exists(
+                eb
+                  .selectFrom("threadInputs")
+                  .select("threadInputs.messageId")
+                  .whereRef("threadInputs.threadId", "=", "threads.id")
+                  .where("threadInputs.state", "=", "pending")
+                  .where(pickedAccount, "in", waiting),
+              ),
+            ),
+          ]),
+        ),
+      )
       .orderBy("id")
       .limit(placedAtOnce)
       .execute();

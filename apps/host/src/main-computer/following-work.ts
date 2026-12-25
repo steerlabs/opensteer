@@ -37,6 +37,8 @@ interface FollowingWorkOptions {
   readonly accountsKnown: (environmentId: EnvironmentId) => boolean;
   /** The computer has an account its Runner doesn't know yet. */
   readonly onAccountAdded: (environmentId: EnvironmentId) => void;
+  /** Ends once the company's AI accounts are on this main computer, as far as they can be. */
+  readonly companyAccounts: () => Promise<unknown>;
   readonly onError: (error: unknown) => void;
 }
 
@@ -103,11 +105,14 @@ export class FollowingWork {
     // Just connected, it hasn't said yet which accounts it has.
     const starting =
       environmentId && connectedBoot(environmentId) !== null && !accountsKnown(environmentId);
-    const accounts =
-      environmentId &&
-      !starting &&
-      (await this.#accounts(environmentId, await followedAccounts(store.database, threadId)));
-    if (!environmentId || !accounts || !accounts.has(task.harnessInstanceId))
+    const followed = await followedAccounts(store.database, threadId);
+    const accounts = environmentId && !starting && (await this.#accounts(environmentId, followed));
+    if (
+      !environmentId ||
+      !accounts ||
+      !accounts.has(task.harnessInstanceId) ||
+      withoutCounterpart(accounts, followed).length > 0
+    )
       throw new OpensteerError({
         code: "conflict",
         message: "Your main computer has no AI account that can run this task yet.",
@@ -132,13 +137,14 @@ export class FollowingWork {
     const environmentId = await this.#mainEnvironment();
     // What engines it has is part of the answer to which account takes whose place.
     if (!environmentId || !this.#options.accountsKnown(environmentId)) return;
+    await this.#options.companyAccounts();
     const accounts = await this.#accounts(environmentId, followed, true);
     await placeChoices(store.database, { environmentId, accounts });
     let after: ThreadId | null = null;
     do {
       const page: Awaited<ReturnType<typeof placeFollowingTasks>> = await placeFollowingTasks(
         store.database,
-        { environmentId, accounts, after },
+        { environmentId, accounts, waiting: withoutCounterpart(accounts, followed), after },
       );
       after = page.last;
     } while (after !== null);
@@ -162,7 +168,9 @@ export class FollowingWork {
 
   /**
    * For each account its counterpart on the main computer (`counterpartAccounts`), added if need
-   * be. After a move (`moved`) both remember each other.
+   * be. After a move (`moved`) both remember each other. An account of the company's goes on as
+   * the one it gave this computer under the same name: nobody adds that but the company, and it
+   * takes no place of the person's own.
    */
   #accounts(
     environmentId: EnvironmentId,
@@ -188,11 +196,29 @@ export class FollowingWork {
       catalogs
         .find(({ harnessInstanceId }) => harnessInstanceId === id)
         ?.catalog.connections.find(({ status }) => status === "connected");
-    const counterparts = counterpartAccounts({ environmentId, followed, known, signedInAs, there });
+    const isOwn = (account: { readonly providedBy?: string | null }) => !account.providedBy;
+    const own = followed.filter(isOwn);
+    const counterparts = counterpartAccounts({
+      environmentId,
+      followed: own,
+      known,
+      signedInAs,
+      there: there.filter(isOwn),
+    });
     const accounts = new Map<HarnessInstanceId, FollowingAccount>();
+    for (const former of followed) {
+      const given = there.find(
+        (account) =>
+          !isOwn(former) &&
+          account.providedBy === former.providedBy &&
+          account.driverKind === former.driverKind &&
+          account.removedAt === null,
+      );
+      if (given) accounts.set(former.harnessInstanceId, { harnessInstanceId: given.id });
+    }
     const origins = new Map<HarnessInstanceId, AccountOrigin>();
     const names = there.filter(({ removedAt }) => removedAt === null).map(({ name }) => name);
-    for (const former of followed) {
+    for (const former of own) {
       const { harnessInstanceId, stateKind } = former;
       const found = counterparts.get(harnessInstanceId);
       if (found === undefined) continue;
@@ -248,6 +274,20 @@ export class FollowingWork {
     return accounts;
   }
 }
+
+/**
+ * What has no counterpart yet. A message for it waits with its task: with the company's accounts
+ * among them, the task's own may be another owner's. Without a company it goes on with its task.
+ */
+const withoutCounterpart = (
+  accounts: ReadonlyMap<HarnessInstanceId, FollowingAccount>,
+  followed: readonly FollowedAccount[],
+): readonly HarnessInstanceId[] =>
+  followed.some(({ providedBy }) => providedBy !== null)
+    ? followed.flatMap(({ harnessInstanceId }) =>
+        accounts.has(harnessInstanceId) ? [] : harnessInstanceId,
+      )
+    : [];
 
 type SignedInAs = (id: HarnessInstanceId) => HarnessObservedConnection | undefined;
 type AccountThere = Pick<

@@ -9,7 +9,10 @@ export async function buildTestWeb(directory: string) {
   const expectedHostVersion = "0.0.0-host-e2e";
   execFileSync(
     "pnpm",
-    ["--filter", "@opensteer/web", "exec", "vite", "build", "--outDir", directory, "--emptyOutDir"],
+    // Suites build it at the same time, each to a folder of its own.
+    "--filter @opensteer/web exec vite build --bypass-lock --emptyOutDir --outDir"
+      .split(" ")
+      .concat(directory),
     { cwd: repositoryRoot, stdio: "pipe", timeout: 240_000 },
   );
   await writeWebDistributionManifest({

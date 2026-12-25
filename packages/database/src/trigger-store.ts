@@ -32,6 +32,7 @@ import {
   type TriggerRevisionId,
   type TriggerWatchActivationId,
   type UserId,
+  programsHeld,
 } from "@opensteer/core";
 import {
   AutomationScriptSchema,
@@ -89,7 +90,8 @@ import { isFinalScheduledOccurrence, recordAutomationFailure } from "./automatio
 import { runFromRow } from "./thread-row-mappers.js";
 import { createThreadInTransaction, readTask } from "./thread-store.js";
 import { personTaskReader, readerSees, type TaskReader } from "./task-reader.js";
-import { connectionState } from "./connection-liveness.js";
+import { companyOf } from "./company.js";
+import { agentsHeld, connectionEnded, connectionWaits } from "./connection-liveness.js";
 import { assertDelegationDepth } from "./thread-lineage.js";
 import type { Thread } from "@opensteer/core";
 import { administrationCommand, type CommandIdentity } from "./administration-command.js";
@@ -288,7 +290,7 @@ export async function assertActiveTriggerExecutionBinding(
     ? await liveDelegatingConnection(database, row.createdBy, row.originConnectionId, {
         computer: { threadId: row.anchorThreadId },
       }).catch((error: unknown) => {
-        throw connectionIsWaiting(error) ? new TriggerChatWaiting() : ended();
+        throw connectionIsWaiting(error) ? new TriggerChatWaiting(companyHolds(database)) : ended();
       })
     : null;
   if (input.rejectHeldAnchor && row.threadUnconfirmedStopRunId != null)
@@ -540,7 +542,7 @@ export async function createTriggerInTransaction(
   ]);
   return {
     revision: revisionFromRow(revision),
-    trigger: triggerFromRow(trigger),
+    trigger: triggerFromRow(trigger, false, false, companyHoldsPrograms(transaction)),
     wasDuplicate: false,
   };
 }
@@ -1289,7 +1291,12 @@ export class TriggerStore {
       const { anchorThreadTitle, anchorUnconfirmedStopRunId, ...trigger } = row;
       const revision = currentRevisions.get(row.currentRevisionId);
       return TriggerSummarySchema.parse({
-        ...triggerFromRow(trigger, !revision?.executable, anchorUnconfirmedStopRunId !== null),
+        ...triggerFromRow(
+          trigger,
+          !revision?.executable,
+          anchorUnconfirmedStopRunId !== null,
+          companyHoldsPrograms(this.#database),
+        ),
         anchorThreadTitle,
         latestOccurrence: occurrence
           ? {
@@ -1458,6 +1465,7 @@ export class TriggerStore {
                   homeWorkHeld().as("homeHeld"),
                 ])
                 .executeTakeFirstOrThrow();
+        const companyWaits = companyHolds(transaction) !== null;
         for (const row of rows) {
           const trigger = await transaction
             .selectFrom("triggers")
@@ -1476,6 +1484,15 @@ export class TriggerStore {
             // and omit it from desired activations sent to the Runner while held.
             continue;
           }
+          // The same while the company makes it wait: it is back when that limit goes.
+          if (
+            trigger.status === "active" &&
+            trigger.currentRevisionId === row.revisionId &&
+            row.executable &&
+            admission.kind === "waiting" &&
+            companyWaits
+          )
+            continue;
           if (
             trigger.status !== "active" ||
             trigger.currentRevisionId !== row.revisionId ||
@@ -2088,7 +2105,7 @@ export class TriggerStore {
       .leftJoin("threads as authorThread", (join) =>
         join
           .onRef("authorThread.id", "=", "triggers.createdByThreadId")
-          .on(readerSees(reader, sql.ref("authorThread.origin_connection_id"))),
+          .on(readerSees(reader, "authorThread")),
       )
       .select([
         "threads.title as anchorThreadTitle",
@@ -2139,9 +2156,7 @@ export class TriggerStore {
               "triggerOccurrences.causalChainId",
               "runs.causalChainId",
             )
-            .$if(reader.kind === "work", (q) =>
-              q.where(readerSees(reader, sql.ref("threads.origin_connection_id"))),
-            )
+            .$if(reader.kind === "work", (q) => q.where(readerSees(reader, "threads")))
             .selectAll("runs")
             .select(["threads.title as threadTitle", "triggerOccurrences.id as occurrenceId"])
             .distinct()
@@ -2168,9 +2183,7 @@ export class TriggerStore {
               "triggerOccurrences.causalChainId",
               "threadInputs.causalChainId",
             )
-            .$if(reader.kind === "work", (q) =>
-              q.where(readerSees(reader, sql.ref("threads.origin_connection_id"))),
-            )
+            .$if(reader.kind === "work", (q) => q.where(readerSees(reader, "threads")))
             .selectAll("runs")
             .select(["threads.title as threadTitle", "triggerOccurrences.id as occurrenceId"])
             .distinct()
@@ -2210,7 +2223,12 @@ export class TriggerStore {
       downstreamRunsTruncated: downstreamRunRows.length > 100,
       occurrences: occurrences.map(occurrenceFromRow),
       revision: parsed,
-      trigger: triggerFromRow(trigger, parsed.script === null, anchorUnconfirmedStopRunId !== null),
+      trigger: triggerFromRow(
+        trigger,
+        parsed.script === null,
+        anchorUnconfirmedStopRunId !== null,
+        companyHoldsPrograms(this.#database),
+      ),
     };
   }
   enqueueWebhook(input: {
@@ -2273,7 +2291,14 @@ export class TriggerStore {
           },
         },
         rawBody,
-      );
+      ).catch((error: unknown) => {
+        if (!(error instanceof TriggerChatWaiting && error.company)) throw error;
+        // Whoever sent it is asked to try again later, and hears nothing of the company.
+        throw new OpensteerError({
+          code: "resource_exhausted",
+          message: "This webhook takes nothing right now",
+        });
+      });
     });
   }
   enqueueManual(input: {
@@ -2549,7 +2574,7 @@ export class TriggerStore {
       .where("triggers.status", "=", "active")
       .where(executableProgram)
       // As the claim: a paused chat's or Stop-held anchor's schedule is not due, so the loop neither spins nor backs off.
-      .where((eb) => eb.not(triggerChatHeld()))
+      .where((eb) => eb.not(triggerChatHeld(this.#database)))
       .where((eb) => eb.not(triggerAnchorStopHeld()))
       .where((eb) => eb.not(memoryPassOffHome()))
       // Nor is any while this Home may not start work; the loop is woken when it may.
@@ -2593,7 +2618,7 @@ export class TriggerStore {
         .where("triggers.nextFireAt", "<=", now)
         .where(executableProgram)
         // A paused chat's or Stop-held anchor's schedule does not fire: no occurrence, no move, no pause, no error.
-        .where((eb) => eb.not(triggerChatHeld()))
+        .where((eb) => eb.not(triggerChatHeld(database)))
         .where((eb) => eb.not(triggerAnchorStopHeld()))
         .where((eb) => eb.not(memoryPassOffHome()))
         // Nor does any while this Home may not start work (lease, seal, moved).
@@ -4389,6 +4414,51 @@ export async function moveWatchActivation(
   await stopActiveWatchActivation(transaction, triggerId, now);
   await createWatchActivation(transaction, { ...active, environmentId, triggerId });
 }
+/**
+ * The watches these connections' automations run now end, and new ones stand in for them: what
+ * ends the work of a connection ends an activation for good.
+ */
+export async function renewConnectionWatches(
+  transaction: Transaction<DatabaseSchema>,
+  connectionIds: readonly string[],
+): Promise<void> {
+  if (!connectionIds.length) return;
+  const running = await transaction
+    .selectFrom("triggerWatchActivations")
+    .innerJoin("triggers", "triggers.id", "triggerWatchActivations.triggerId")
+    .select(["triggers.id", "triggerWatchActivations.environmentId"])
+    .where("triggers.originConnectionId", "in", connectionIds)
+    .where("triggerWatchActivations.desired", "=", "active")
+    .where("triggerWatchActivations.runnerId", "is not", null)
+    .orderBy("triggers.id")
+    .execute();
+  if (!running.length) return;
+  await transaction
+    .selectFrom("executionEnvironments")
+    .select("id")
+    .where(
+      "id",
+      "in",
+      running.map(({ environmentId }) => environmentId),
+    )
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  await transaction
+    .selectFrom("triggers")
+    .select("id")
+    .where(
+      "id",
+      "in",
+      running.map(({ id }) => id),
+    )
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  const now = new Date();
+  for (const { id, environmentId } of running)
+    await moveWatchActivation(transaction, id, environmentId, now);
+}
 async function automationHandoffWitness(
   transaction: Transaction<DatabaseSchema>,
   trigger: Pick<TriggerRow, "anchorThreadId" | "createdBy" | "originConnectionId">,
@@ -4423,12 +4493,13 @@ async function automationHandoffWitness(
 const anchorStopHeldWaitingReason =
   "Waiting until Opensteer confirms its task stopped on that device.";
 
-function triggerChatHeld() {
+function triggerChatHeld(database: Kysely<DatabaseSchema>) {
+  // While the company holds every program, so is every schedule.
+  if (companyHoldsPrograms(database)) return sql<boolean>`true`;
   return sql<boolean>`exists (
     select 1 from agent_connections
     where agent_connections.id = triggers.origin_connection_id
-      and agent_connections.bridge_account_id is not null
-      and ${connectionState()} = 'waiting')`;
+      and ${connectionWaits(database)})`;
 }
 
 /**
@@ -4444,7 +4515,7 @@ function triggerAnchorStopHeld() {
     and not exists (
       select 1 from agent_connections
       where agent_connections.id = triggers.origin_connection_id
-        and ${connectionState()} = 'ended')`;
+        and ${connectionEnded()})`;
 }
 /**
  * A restored deployment can start its schedule loop before the new Home has
@@ -4494,8 +4565,14 @@ const held = Symbol("held");
  * always was (`forbidden`, the same words); a schedule's claim reads it as held.
  */
 class TriggerChatWaiting extends OpensteerError {
-  constructor() {
-    super({ code: "forbidden", message: "Automation execution authority is no longer active" });
+  /** Why the company makes it wait, when it does. */
+  readonly company: string | null;
+  constructor(company: string | null) {
+    super({
+      code: "forbidden",
+      message: company ?? "Automation execution authority is no longer active",
+    });
+    this.company = company;
   }
 }
 
@@ -4523,6 +4600,14 @@ export function triggerChatIsWaiting(error: unknown): boolean {
   return error instanceof TriggerChatWaiting;
 }
 
+/** The company's reason, shown on every automation and told to whoever runs one by hand. */
+const companyHoldsPrograms = (database: Kysely<DatabaseSchema>) =>
+  programsHeld(companyOf(database).policy);
+
+/** Why the company makes an automation wait that would run without it, whosever it is. */
+const companyHolds = (database: Kysely<DatabaseSchema>) =>
+  companyHoldsPrograms(database) ?? agentsHeld(database);
+
 /** Whether a launch refusal is caused by an unconfirmed Stop hold on the anchor task. */
 export function triggerAnchorStopIsHeld(error: unknown): boolean {
   return error instanceof TriggerAnchorStopHeld;
@@ -4533,7 +4618,8 @@ export function triggerAnchorStopIsHeld(error: unknown): boolean {
  * run now, a webhook, a resume or a change that queues an occurrence, its dispatch to a Runner,
  * and a watch's activation). A lineage without personal context (a chat anyone in the
  * conversation can message) never launches one: its program would run as the person, in their
- * Agent home. Its connection's senders never change, so this reads apart from the standing.
+ * Agent home. Its connection's senders never change, so this reads apart from the standing. While
+ * the company's limit holds every program (`programsHeld`), each one waits.
  */
 async function triggerLaunchStanding(
   database: Kysely<DatabaseSchema> | Transaction<DatabaseSchema>,
@@ -4545,6 +4631,7 @@ async function triggerLaunchStanding(
 > {
   if (!(await lineagePersonalContext(database, trigger.originConnectionId)))
     return { kind: "refused", reason: noProgramWithoutPersonalContext().message };
+  if (companyHoldsPrograms(database)) return { kind: "waiting" };
   return lineageExecutionStanding(
     database,
     {
@@ -4565,7 +4652,7 @@ async function requireTriggerLaunchAuthority(
     trigger,
     options?.lockAnchor ? { lockAnchor: true } : undefined,
   );
-  if (standing.kind === "waiting") throw new TriggerChatWaiting();
+  if (standing.kind === "waiting") throw new TriggerChatWaiting(companyHolds(database));
   if (standing.kind === "held") {
     if (options?.allowAnchorStopHeld) return { environmentId: standing.environmentId };
     throw new TriggerAnchorStopHeld();
@@ -4642,6 +4729,8 @@ function triggerFromRow(
   row: TriggerRow,
   needsProgramUpdate = false,
   anchorStopHeld = false,
+  /** Why the company lets no program run now (`companyHoldsPrograms`). */
+  companyReason: string | null = null,
 ): Trigger {
   // Version gates execution while the stored status preserves the owner's intent.
   const blocked = needsProgramUpdate && row.status !== "archived";
@@ -4659,9 +4748,11 @@ function triggerFromRow(
     pauseReason: blocked ? (row.pauseReason ?? TRIGGER_SCRIPT_UPDATE_REASON) : row.pauseReason,
     waitingReason: blocked
       ? null
-      : row.status === "active" && anchorStopHeld
-        ? anchorStopHeldWaitingReason
-        : row.waitingReason,
+      : row.status === "active" && companyReason
+        ? companyReason
+        : row.status === "active" && anchorStopHeld
+          ? anchorStopHeldWaitingReason
+          : row.waitingReason,
     status: blocked ? "paused" : row.status,
     updatedAt: row.updatedAt.toISOString(),
     webhookRouteKey: row.webhookRouteKey,
@@ -4853,9 +4944,5 @@ async function admitTriggerActor<
 
 /** An automation as a reader may see it: by its anchor task's lineage and its own. */
 function automationReaderSees(reader: TaskReader) {
-  return readerSees(
-    reader,
-    sql.ref("threads.origin_connection_id"),
-    sql.ref("triggers.origin_connection_id"),
-  );
+  return readerSees(reader, "threads", sql.ref("triggers.origin_connection_id"));
 }

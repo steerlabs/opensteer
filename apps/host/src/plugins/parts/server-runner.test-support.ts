@@ -191,7 +191,7 @@ export async function runnerHome(
   test: FixtureOwner,
   options: Pick<
     NonNullable<Parameters<typeof startPrivateMachineHost>[1]>,
-    "pluginCatalog" | "pluginEngine"
+    "accountDirectoryFetch" | "company" | "personalAccountIssuer" | "pluginCatalog" | "pluginEngine"
   > = {},
 ) {
   const platform = process.platform === "win32" ? "windows" : process.platform;

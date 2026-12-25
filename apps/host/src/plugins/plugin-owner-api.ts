@@ -7,6 +7,7 @@ import { ownerManagementResults, EngineWorkflowRunSchema } from "./engine-featur
 import {
   hiddenTarget,
   OpensteerError,
+  raisedBeforeEffect,
   type AgentGrant,
   type PluginAccountAccess,
   type UserId,
@@ -26,15 +27,19 @@ import {
   type PluginCommandResult,
   type PluginEngineStateView,
 } from "@opensteer/protocol";
-import type {
-  AgentConnectionStore,
-  AuthoritySubject,
-  CommandIdentity,
-  PluginAgentStore,
-  PluginBindingWidening,
-  PluginStore,
+import {
+  assertPluginAllowed,
+  companyOf,
+  type AgentConnectionStore,
+  type AuthoritySubject,
+  type CommandIdentity,
+  type PluginAgentStore,
+  type PluginBindingWidening,
+  type PluginStore,
 } from "@opensteer/database";
 import { requireSession } from "../server/rpc-context.js";
+import type { CompanyPlugins } from "../company/company-plugins.js";
+import { companyCatalogId } from "./company-release.js";
 import {
   ConsentSchema,
   type PluginCaller,
@@ -111,10 +116,15 @@ export interface PluginOwnerApiOptions {
   readonly publisher: Pick<PluginPublisher, "publish" | "install" | "activate" | "remove">;
   /** The inventory every plugin list, screen and version list reads. */
   readonly catalogue: Pick<PluginCatalogue, "list" | "row" | "detail" | "versions">;
-  readonly plugins: Pick<PluginStore, "get" | "rename" | "inventoryPage" | "fromCatalog">;
+  readonly plugins: Pick<
+    PluginStore,
+    "database" | "get" | "rename" | "inventoryPage" | "fromCatalog" | "ofCompany"
+  >;
   /** What the person can install, and what updates a plugin that came from there. */
   readonly catalog: Pick<PluginCatalog, "list" | "get" | "icons">;
   readonly updater: Pick<PluginUpdater, "update">;
+  /** Installs and updates what a company gives, and hears what became of it. */
+  readonly company?: Pick<CompanyPlugins, "install" | "update" | "wake">;
   /** Changes of one plugin wait for each other, the Home's own updates included. */
   readonly changes?: KeyedMutationQueue;
   /** Who a page is shared with, and its cloud copy. */
@@ -241,7 +251,8 @@ export class PluginOwnerApi {
 
   /** One plugin with everything its screen shows; outside the owner's plugins, not found. */
   detail(userId: UserId, pluginId: string, signal?: AbortSignal) {
-    return pluginScreen(this.#options, userId, pluginId, signal);
+    const sources = { ...this.#options, database: this.#options.plugins.database };
+    return pluginScreen(sources, userId, pluginId, signal);
   }
 
   review(
@@ -254,8 +265,14 @@ export class PluginOwnerApi {
 
   async #installed(owner: UserId): Promise<(id: string) => string | null> {
     const plugins = new Map(
-      (await this.#options.plugins.fromCatalog(owner)).map(({ id, source }) => [source.id, id]),
+      (await this.#options.plugins.fromCatalog(owner)).map(({ id, source }) => [
+        source.company ? companyCatalogId(source.company.key) : source.id,
+        id,
+      ]),
     );
+    if (companyOf(this.#options.plugins.database).current)
+      for (const { id, key } of await this.#options.plugins.ofCompany(owner))
+        plugins.set(companyCatalogId(key), id);
     return (id) => plugins.get(id) ?? null;
   }
 
@@ -523,6 +540,12 @@ export class PluginOwnerApi {
     authority?: CommandAuthority,
   ): Promise<PluginCommandResult> {
     const { service, settings, publisher, hosting, server } = this.#options;
+    if ("pluginId" in command && command.pluginId && startsWork(command))
+      await assertPluginAllowed(this.#options.plugins.database, command.pluginId).catch(
+        (error: Error) => {
+          throw raisedBeforeEffect(error);
+        },
+      );
     const context = this.#context(userId, authority, proposal);
     const asOwner = this.#context(userId, undefined, proposal);
     const actor = authority
@@ -580,12 +603,17 @@ export class PluginOwnerApi {
         );
       }
       case "plugins.install": {
-        const result = await publisher.install(context, command).catch(hostError);
+        const { company } = this.#options;
+        const given = await company?.install(context, command).catch(hostError);
+        const result = given ?? (await publisher.install(context, command).catch(hostError));
         return {
           type: command.type,
           result:
             result.status === "build-error"
-              ? { status: "build-error", message: installFailure(result.error) }
+              ? {
+                  status: result.status,
+                  message: "message" in result ? result.message : installFailure(result.error),
+                }
               : {
                   status: "installed",
                   pluginId: result.pluginId,
@@ -598,13 +626,16 @@ export class PluginOwnerApi {
       case "plugins.update":
         return {
           type: command.type,
-          ...(await this.#options.updater.update(context, command).catch(hostError)),
+          ...((await this.#options.company?.update(context, command).catch(hostError)) ??
+            (await this.#options.updater.update(context, command).catch(hostError))),
         };
       case "plugins.version.activate":
         await publisher.activate(context, command).catch(hostError);
         return { type: command.type };
       case "plugins.remove":
         await publisher.remove(context, command).catch(hostError);
+        // What the company only offered is offered again.
+        this.#options.company?.wake();
         return { type: command.type };
       case "plugins.rename":
         // The name is the plugin's own record; its tab's title follows in the same transaction.
@@ -668,6 +699,7 @@ export class PluginOwnerApi {
           })),
         };
       case "plugins.server.uninstall":
+        await assertPluginAllowed(this.#options.plugins.database, command.pluginId, "removed");
         await server.uninstall({
           ...context,
           command,
@@ -874,6 +906,9 @@ export class PluginOwnerApi {
     userId: UserId,
     sessionId: string,
   ) {
+    await assertPluginAllowed(this.#options.plugins.database, input.pluginId, {
+      account: input.requirement,
+    });
     const consent = await this.#call(
       this.#options.service.linkAccount(
         {
@@ -920,6 +955,33 @@ export const pluginCommandsAdmittedAtEffect: ReadonlySet<string> = new Set([
   "plugins.server.start",
   "plugins.server.stop",
 ]);
+
+/**
+ * Whether a command starts something of a plugin or gives it more. The rest stops, removes or takes
+ * back, or is only its name, which no limit of a company's ever refuses.
+ */
+function startsWork(command: PluginCommand): boolean {
+  switch (command.type) {
+    case "plugins.schedule.configure":
+      return command.enabled;
+    case "plugins.connection.set":
+      return command.connection !== null;
+    case "plugins.remove":
+    case "plugins.rename":
+    case "plugins.server.stop":
+    case "plugins.server.uninstall":
+    case "plugins.share.revoke":
+    case "plugins.hosted.cancel":
+    case "plugins.hosted.remove":
+    case "plugins.account.unlink":
+    case "plugins.workflow.stop":
+    case "plugins.webhook.remove":
+    case "plugins.webhook.removal.confirm":
+      return false;
+    default:
+      return true;
+  }
+}
 
 /** Linking an account is the person's own consent: only their session gives it. */
 function personSession(sessionId: string | null): string {

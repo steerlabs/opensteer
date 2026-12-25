@@ -94,7 +94,8 @@ function CloudCopy({
   const actions = useCloudActions(data, hosted, reload);
   const [showLogs, setShowLogs] = useState(false);
   const server = hosted.kind ? hosted.kind === "server" : data.plugin.server?.kind === "start";
-  const archived = hosted.status === "archived";
+  // One the Home refuses is only taken away, like one that is archived.
+  const archived = hosted.status === "archived" || data.plugin.refused !== undefined;
   const current = hosted.releases?.current;
   return (
     <div className="plugin-sharing__cloud">

@@ -36,9 +36,16 @@ function heading() {
   return document.querySelector(".dialog__title, [role=dialog] h2")?.textContent;
 }
 
-async function openAddDevice(options: { readonly portalOrigin?: string } = {}) {
+async function openAddDevice(
+  options: {
+    readonly portalOrigin?: string;
+    readonly refused?: { readonly computers: string; readonly phones?: string };
+  } = {},
+) {
   client = new MockHostClient({ latencyMs: 0 });
   await client.load();
+  if (options.refused)
+    client.mockCompany("limited", { limits: { says: [], refused: options.refused } });
   const snapshot = client.getSnapshot();
   shell = {
     hostClient: client,
@@ -62,6 +69,30 @@ async function openAddDevice(options: { readonly portalOrigin?: string } = {}) {
   // The dialog is drawn after the app, at the end of the document, not in its container.
   return document.body;
 }
+
+it("says at once that the company lets nobody add a device, and shows no way to", async () => {
+  const no = "Not allowed by Acme.";
+  const page = await openAddDevice({ refused: { computers: no, phones: no } });
+  expect(page.querySelector('[role="status"]')?.textContent).toBe(no);
+  expect(titles()).toEqual([]);
+});
+
+it("adds a phone where the company takes no computer, and offers nothing of its screen", async () => {
+  const page = await openAddDevice({
+    portalOrigin: "https://opensteer.example",
+    refused: { computers: "Not allowed by Acme." },
+  });
+  const mac = page.querySelector<HTMLButtonElement>(".add-device__choices > .option-row")!;
+  expect(mac.textContent).toBe("MacNot allowed by Acme.");
+  expect(mac.disabled).toBe(true);
+  await click("Phone");
+  expect(page.querySelector(".add-device__qr")).not.toBeNull();
+  expect(titles()).toEqual([]);
+  await act(async () => client!.mockPhoneSignIn({ name: "Jo’s Pixel", platform: "android" }));
+  expect(page.textContent).toContain("Jo’s Pixel is added");
+  expect(page.textContent).not.toMatch(/screen/u);
+  expect(page.textContent).toContain("Done");
+});
 
 it("offers Mac and Phone, and adds a phone by its code until the phone signs in", async () => {
   const page = await openAddDevice({ portalOrigin: "https://opensteer.example" });

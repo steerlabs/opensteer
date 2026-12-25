@@ -194,6 +194,7 @@ describeStore("a task runs on its own environment's computer", (it) => {
       environmentId: home.environmentId,
       harnessInstanceId: home.harnessInstance.id,
       execution: {
+        account: { providedBy: null },
         accessModes: ["approval-required"] as const,
         models: testReadyHarnessCatalog(home.harnessInstance.id).models,
       },

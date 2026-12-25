@@ -112,6 +112,7 @@ const grokSources: readonly HarnessSourceDescriptor[] = [
     label: "xAI",
     quota: "windows",
     sourceId: grokSourceId,
+    unattended: { methodId: grokApiKeySetupMethodId },
     stateKinds: ["ambient", "isolated"],
   },
 ] as const;

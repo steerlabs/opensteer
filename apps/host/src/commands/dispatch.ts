@@ -5,6 +5,7 @@ import {
   type CommandAttempts,
   type CommandEffectStatus,
 } from "./command-effect.js";
+import { assertCommandWithinCompany } from "../company/company-limits.js";
 import { sanitizeCommandRequestWithSecretDigests } from "./secret-digest.js";
 import {
   admitCommand,
@@ -27,6 +28,7 @@ import {
   type CommandHolder,
   type CommandUnavailable,
   type CommandIdentity,
+  type Company,
   type DatabaseSchema,
 } from "@opensteer/database";
 import {
@@ -46,6 +48,8 @@ import {
   type CommandType,
 } from "@opensteer/protocol/command-table";
 import type { Kysely } from "kysely";
+import { companyGateCommands } from "../company/company-gate.js";
+import type { CompanyService } from "../company/company-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { isPersonActor, type Actor, type PersonActor } from "./actor.js";
 import type { CommandHandler, CommandRegistry } from "./registry.js";
@@ -103,6 +107,11 @@ type RegisterCommandReceipt = (committed: () => Promise<boolean>) => void;
 export interface CommandDoor {
   readonly registry: CommandRegistry;
   /**
+   * The company's limits on what may be added, for the person and for every agent. A stand-in
+   * door has none.
+   */
+  readonly company?: Pick<Company, "policy">;
+  /**
    * Which pending proposals a successful change on the person's own screen satisfied.
    */
   readonly afterPerson?: (
@@ -116,6 +125,8 @@ export interface CommandDoor {
    * move ends.
    */
   readonly sealedHome?: <T>(command: HostApiCommand, apply: () => Promise<T>) => Promise<T>;
+  /** While this Home waits for its company the person can only join it and sign out. */
+  readonly companyGate?: Pick<CompanyService, "closed" | "refusal">;
   /** Where an outside command's attempt is recorded and settled (G4); a stand-in door has none. */
   readonly attempts?: CommandAttempts;
 }
@@ -325,6 +336,9 @@ export async function dispatchCommand(
     if (!isPersonActor(actor))
       throw new OpensteerError({ code: "unauthorized", message: "Authentication required" });
     if (!context) throw new OpensteerError({ code: "internal", message: "Missing request" });
+    if (door.companyGate?.closed && !companyGateCommands.has(command.type))
+      throw door.companyGate.refusal();
+    assertCommandWithinCompany(door.company?.policy ?? null, command);
     const handler = door.registry[command.type] as CommandHandler<HostApiCommand["type"]>;
     const row = commandRow(command.type) as CommandRow;
     const runHandler = () =>
@@ -431,6 +445,8 @@ export async function dispatchCommand(
     });
   }
   const admitted = parsed.data as HostApiCommand;
+  // Said before anyone is asked: the person cannot approve it either.
+  assertCommandWithinCompany(door.company?.policy ?? null, admitted);
   const act = () => dispatchAdmittedAgentCommand(door, actor, admitted, row, holder);
   return door.counted ? door.counted(act) : act();
 }

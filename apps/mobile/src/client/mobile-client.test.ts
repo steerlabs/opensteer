@@ -29,7 +29,13 @@ import {
   messageStorageFingerprint,
   type HostClient,
 } from "@opensteer/client/host";
-import { MockDesktopUpdates, MockHostClient, MockPersonalSocket } from "@opensteer/client/mock";
+import { readCompany } from "@opensteer/client/company";
+import {
+  MockDesktopUpdates,
+  MockHostClient,
+  MockPersonalSocket,
+  mockCompanyState,
+} from "@opensteer/client/mock";
 import {
   buildNativeIntegrationAuthorizationCallback,
   IntegrationAuthorizationCancelledError,
@@ -50,7 +56,7 @@ import {
 import { ControlPlaneAccountIdSchema } from "@opensteer/control-plane-protocol";
 import { DeploymentIdSchema } from "@opensteer/core";
 import { encodeBase64Url } from "@opensteer/shared/base64url";
-import { SessionExchangeResponseSchema } from "@opensteer/protocol";
+import { companyGateReason, SessionExchangeResponseSchema } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import {
   asInput,
@@ -65,7 +71,12 @@ import { createHostNetwork } from "../platform/host-network.js";
 import { phoneEnrollmentHost } from "../platform/phone-enrollment-host.js";
 import { threadDraftRevision } from "./thread-drafts.js";
 import { offlineAttachment as fixture } from "../../test-support/offline-attachment.js";
-import type { HostEpochAgreement, MobileHostPort, MobileHostPortFactory } from "./host-port.js";
+import {
+  createNetworkHostPort,
+  type HostEpochAgreement,
+  type MobileHostPort,
+  type MobileHostPortFactory,
+} from "./host-port.js";
 import { MobileClient, type MobileClientOptions } from "./mobile-client.js";
 import { movePhoneHere } from "../phone-setup/move-phone-here.js";
 import { IphoneAppsController, type DeliverLeave } from "../iphone-apps/controller.js";
@@ -2713,6 +2724,93 @@ describe("MobileClient private state", () => {
     }
   });
 
+  it("says that the Home waits for its company when the app starts at its closed gate", async () => {
+    const records = createSecureRecordStore({
+      keyPrefix: "gate",
+      secureStore: new MemorySecureStore(),
+    });
+    // Signed in before, with a token that has run out by the next start.
+    const fetch: MobileClientOptions["fetch"] = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === "/v1/auth/native/oauth2/token") {
+        const { access_token, refresh_token } = await (await testFetch(input)).json();
+        return Response.json({ access_token, refresh_token, expires_in: 1, token_type: "Bearer" });
+      }
+      if (url.pathname === "/.well-known/opensteer") {
+        if (!url.searchParams.has("proof")) url.searchParams.set("proof", "p".repeat(43));
+        return testHomeProofAnswer(url.href, home)!;
+      }
+      asked.push(
+        `${url.pathname} ${new Headers(init?.headers).get("authorization")?.slice(0, 18)}`,
+      );
+      if (url.pathname === "/v1/rpc/company.get")
+        return Response.json({
+          ok: true,
+          data: { company: mockCompanyState("locked"), joining: null, finishOn: "Studio Mac" },
+        });
+      return Response.json(
+        {
+          ok: false,
+          error: {
+            code: "conflict",
+            message: "This computer belongs to Acme.",
+            reason: companyGateReason,
+            retryable: false,
+          },
+        },
+        { status: 409 },
+      );
+    };
+    const asked: string[] = [];
+    const home = testDeploymentConnection({ home: true, deploymentId: otherId });
+    const files = new MemoryPrivateFilesystem();
+    const before = open(testPort({ held: true }).factory, files, { fetch, records });
+    await before.client.catalog.upsertAndSelect(asInput(home));
+    await before.client.initialize();
+    const signingIn = before.client.signIn(otherId);
+    await vi.waitFor(() => expect(before.opened).toHaveLength(1));
+    const state = new URL(before.opened[0]!).searchParams.get("state");
+    await before.client.oauth.handleCallback(
+      `${opensteerMobileHostOAuthCallback}?code=home-code&iss=https%3A%2F%2Fhome.example.com&state=${state}`,
+    );
+    await signingIn;
+    before.client.dispose();
+
+    const { client } = open(
+      createNetworkHostPort({
+        fetch,
+        lifecycle: {
+          getSnapshot: () => ({ network: "online", visibility: "foreground" }),
+          onBackground: () => () => undefined,
+          onForeground: () => () => undefined,
+          onNetworkChange: () => () => undefined,
+        },
+        now: () => new Date(),
+        openWebSocket: () => {
+          const socket = new MockPersonalSocket(() => undefined);
+          queueMicrotask(() => socket.emit("error", {}));
+          return socket;
+        },
+        origin: { app: "ios", device: "phone" },
+      }),
+      files,
+      { fetch, records },
+    );
+    try {
+      await client.initialize();
+      await vi.waitFor(() =>
+        expect(client.getSnapshot().selection.hostClient?.connection.getSnapshot()).toMatchObject({
+          issue: { code: "company" },
+        }),
+      );
+      const answer = await readCompany(client.getSnapshot().selection.hostClient!);
+      expect(answer.company?.name).toBe("Acme");
+      expect(asked.at(-1)).toBe("/v1/rpc/company.get Bearer host-access");
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("uses memory-only credentials in mock mode", async () => {
     const secure = new MemorySecureStore();
     const { client } = open(createMockHostPort(), undefined, {
@@ -3209,6 +3307,47 @@ describe("MobileClient per-deployment sign out", () => {
     const row = client.getSnapshot().rows.find((candidate) => candidate.deploymentId === serverId);
     expect(row?.status).toBe("needs-sign-in");
     expect(row?.signIn).toBe("account-grant");
+    client.dispose();
+  });
+
+  it("ends its own session at a Home that waits for its company and lists none", async () => {
+    const ended = vi.fn(async () => ({ ok: true, data: {} }));
+    const port = testPort({
+      held: false,
+      realCredentials: true,
+      configureClient: (host) => {
+        const { rpc } = host;
+        Object.defineProperty(host, "rpc", {
+          value: new Proxy(rpc, {
+            get: (_target, key) =>
+              key === "auth.signOut"
+                ? ended
+                : key === "sessions.list"
+                  ? async () => ({
+                      ok: false,
+                      error: {
+                        code: "conflict",
+                        message: "This computer belongs to Acme.",
+                        reason: companyGateReason,
+                        retryable: false,
+                      },
+                    })
+                  : Reflect.get(rpc, key),
+          }),
+        });
+      },
+    });
+    const { client } = open(port.factory);
+    await client.catalog.upsertAndSelect(connectComputer(1));
+    await client.initialize();
+    await client.sessions.save(personalSession());
+    await client.retrySelection();
+    await settle();
+    await client.signOut(serverId);
+
+    expect(ended).toHaveBeenCalledOnce();
+    expect(port.commands).toEqual([]);
+    expect(await client.sessions.load(DeploymentIdSchema.parse(serverId))).toBeNull();
     client.dispose();
   });
 

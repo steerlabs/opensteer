@@ -2,6 +2,14 @@ import { lockPluginChannels, endPluginChannels } from "./channel-deliveries.js";
 import { lockGrantHolders, endGrantResource } from "./grant-end.js";
 import { isDeepStrictEqual } from "node:util";
 import { commandNotFoundMessage, pluginUnavailable } from "./resource-access.js";
+import { wholeCompanyOf } from "./company.js";
+import {
+  assertPluginSourceAllowed,
+  companyPluginStanding,
+  companyRefusal,
+  refusedPlugins,
+  type CompanyPluginStanding,
+} from "./plugin-company.js";
 import { lockPersonalSyncState, withPersonalReadTransaction } from "./personal-transaction.js";
 import { publishThreadCard } from "./message-visibility.js";
 import { transcriptPreview } from "./transcript-store.js";
@@ -46,6 +54,8 @@ import {
   appMaxBytes,
   OpensteerError,
   PluginSourceSchema,
+  companyGives,
+  companyPluginKey,
   type DeviceId,
   type PluginSource,
   type UserId,
@@ -99,6 +109,8 @@ export interface PluginRecord extends Selectable<DatabaseSchema["plugins"]> {
   readonly shared: boolean;
   readonly access: "all" | "off";
   readonly author: "catalog" | "agent";
+  /** What the company says of it; `access` and what agents may do follow it. */
+  readonly company: CompanyPluginStanding;
 }
 
 export type PluginInventoryInstallation = PluginInstallation & {
@@ -140,8 +152,9 @@ export interface PluginInventoryItem {
   readonly access: "all" | "off";
   readonly author: "catalog" | "agent";
   readonly source: PluginSource;
-  /** What the Home last installed of it from the catalog; null for a plugin from anywhere else. */
-  readonly upstream: CatalogSource | null;
+  /** What the Home last installed of it from the catalog or for the company; else null. */
+  readonly upstream: InstalledSource | null;
+  readonly company: CompanyPluginStanding;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }
@@ -189,6 +202,8 @@ export interface PluginReserveInput {
   readonly command?: string;
   /** Where a new plugin comes from; an agent or the person made one that does not say. */
   readonly source?: PluginSource;
+  /** The company's own change, which alone may touch what it gave. */
+  readonly company?: true;
   readonly namespace?: string | null;
   readonly description?: string | null;
   readonly threadId?: ThreadId | null;
@@ -231,7 +246,11 @@ export interface PluginCommitInput extends PluginParts {
 }
 
 export interface PluginUpstream {
+  /** The catalog's ID, or for a plugin that is only the company's, its key there. */
   readonly id: string;
+  readonly origin?: "company";
+  /** The company gives it: one the person had from the catalog becomes the company's with this. */
+  readonly company?: { readonly key: string };
   /** The SHA-256 of the document, as the catalog lists it. */
   readonly digest: string;
   /** A plugin every Home gets: Personal settings remember that this one did. */
@@ -341,7 +360,8 @@ const shared = sql<boolean>`exists (
     and access.revoked_at is null and (access.expires_at is null or access.expires_at > now())
 )`.as("shared");
 
-function pluginName(name: string) {
+/** A plugin's name as it is kept. */
+export function pluginName(name: string) {
   return outsideName(AppNameSchema.parse(name), 160) || "Plugin";
 }
 
@@ -626,31 +646,51 @@ const draftKey = (input: Pick<PublishKey, "callerKey" | "publishKey" | "command"
   JSON.stringify([input.callerKey, input.publishKey, ...(input.command ? [input.command] : [])]);
 
 export type CatalogSource = Extract<PluginSource, { origin: "catalog" }>;
-/** What the Home last installed of a plugin from the catalog; null for one from anywhere else. */
-export function installedUpstream(plugin: { readonly source: unknown }): CatalogSource | null {
+/** A plugin the Home installs and updates from somewhere: our catalog, or the company's rules. */
+export type InstalledSource = CatalogSource | Extract<PluginSource, { origin: "company" }>;
+/** What the Home last installed of a plugin; null for one that nothing updates. */
+export function installedUpstream(plugin: { readonly source: unknown }): InstalledSource | null {
   const source = PluginSourceSchema.safeParse(plugin.source).data;
-  return source?.origin === "catalog" ? source : null;
+  return source?.origin === "catalog" || source?.origin === "company" ? source : null;
+}
+
+/** A plugin the company gave this Home. */
+export interface CompanyPluginRow {
+  readonly id: string;
+  readonly name: string;
+  readonly activeVersion: number;
+  /** Its key in the company's rules. */
+  readonly key: string;
+  readonly source: InstalledSource;
 }
 
 /**
- * The source a version from the catalog leaves its plugin with. It goes onto a plugin only while
+ * The source a version from the catalog or for the company leaves its plugin with. It goes onto a plugin only while
  * the active version is still the one the Home installed: one somebody made since, or went back
  * to, stays theirs until the person asks.
  */
 function recordUpstream(
   plugin: { readonly source: unknown; readonly activeVersion: number | null },
   version: number,
-  { id, digest, asked }: PluginUpstream,
+  { id, digest, asked, origin, company }: PluginUpstream,
 ): PluginSource {
-  const installed = installedUpstream(plugin);
+  const source = installedUpstream(plugin);
+  const key = companyPluginKey(source);
   if (
-    installed?.id !== id ||
-    (plugin.activeVersion !== null &&
-      !asked &&
-      installed.installed.version !== plugin.activeVersion)
+    !source ||
+    source.origin !== (origin ?? "catalog") ||
+    source.id !== id ||
+    (key !== null && key !== company?.key) ||
+    (plugin.activeVersion !== null && !asked && source.installed.version !== plugin.activeVersion)
   )
     throw versionChanged();
-  return { origin: "catalog", id, installed: { version, digest } };
+  const installed = { version, digest };
+  if (source.origin === "company") return { ...source, installed };
+  return {
+    ...source,
+    installed,
+    ...(company && key === null ? { company: { key: company.key, own: true } } : {}),
+  };
 }
 
 /** The plugin each default is, by catalog ID: null once the person removed it. */
@@ -721,7 +761,95 @@ export class PluginStore {
       .execute();
     return rows.flatMap(({ id, activeVersion, ...row }) => {
       const source = installedUpstream(row);
-      return source ? [{ id, activeVersion, source }] : [];
+      return source?.origin === "catalog" ? [{ id, activeVersion, source }] : [];
+    });
+  }
+
+  /** Every plugin the company gave this Home, also one its rules do not name any more. */
+  async ofCompany(owner: UserId, database = this.database): Promise<CompanyPluginRow[]> {
+    const rows = await database
+      .selectFrom("plugins")
+      .select(["id", "name", "source", "activeVersion"])
+      .where("ownerId", "=", owner)
+      .where("deleting", "=", false)
+      .where("activeVersion", "is not", null)
+      .where(sql<boolean>`(source->>'origin' = 'company' or source->'company' is not null)`)
+      .orderBy("id")
+      .$narrowType<{ activeVersion: NotNull }>()
+      .execute();
+    return rows.flatMap((row) => {
+      const source = installedUpstream(row);
+      const key = companyPluginKey(source);
+      return source && key !== null ? [{ ...row, source, key }] : [];
+    });
+  }
+
+  /**
+   * Makes a plugin the person has from the catalog the company's while its rules give the same one,
+   * as it is: its accounts, schedules, data and rules stay, and nothing of it stops. Once they do
+   * not, it is the person's again. One they changed becomes the company's with its next version
+   * (`recordUpstream`), and one that still holds the company's secrets waits until it does not.
+   * While the company is suspended nothing changes hands. Returns the plugins whose owner changed.
+   */
+  async followCompany(owner: UserId): Promise<string[]> {
+    const { current } = wholeCompanyOf(this.database);
+    if (!current || current.suspended) return [];
+    const rules = current.rules?.plugins;
+    const keys = new Map(
+      [...(rules ?? [])].flatMap(([key, { from }]) =>
+        from.kind === "catalog" ? [[from.id, key] as const] : [],
+      ),
+    );
+    const change = ({
+      source,
+      activeVersion,
+    }: {
+      source: CatalogSource;
+      activeVersion: number;
+    }) => {
+      const { company, ...own } = source;
+      const key = keys.get(source.id);
+      const given = key && { ...own, company: { key, own: true as const } };
+      if (company) {
+        const entry = rules?.get(company.key);
+        const stays = !company.own || source.provided || (entry && companyGives(entry, source));
+        return stays ? undefined : given || own;
+      }
+      return activeVersion === source.installed.version ? given || undefined : undefined;
+    };
+    const due = (await this.fromCatalog(owner)).filter((plugin) => change(plugin));
+    if (!due.length) return [];
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
+      const followed: string[] = [];
+      for (const { id } of due) {
+        const plugin = await lockPlugin(tx, owner, id).catch(() => undefined);
+        const source = plugin && installedUpstream(plugin);
+        if (!plugin?.activeVersion || source?.origin !== "catalog") continue;
+        const next = change({ source, activeVersion: plugin.activeVersion });
+        if (!next) continue;
+        await tx
+          .updateTable("plugins")
+          .set({ source: jsonValue(next) })
+          .where("id", "=", id)
+          .execute();
+        followed.push(id);
+      }
+      if (followed.length) mutation.bumpResource("plugin");
+      return followed;
+    });
+  }
+
+  /** Records what of the company's secrets and origins a plugin was last set up with; null: none. */
+  async setProvided(owner: UserId, pluginId: string, provided: string | null): Promise<void> {
+    await commitPersonalMutation(this.database, async (tx) => {
+      const source = installedUpstream(await lockPlugin(tx, owner, pluginId));
+      if (!source) return;
+      const { provided: _earlier, ...rest } = source;
+      await tx
+        .updateTable("plugins")
+        .set({ source: jsonValue(provided === null ? rest : { ...rest, provided }) })
+        .where("id", "=", pluginId)
+        .execute();
     });
   }
 
@@ -788,8 +916,10 @@ export class PluginStore {
       if (receipt) return { kind: "replay", receipt };
       if (input.pluginId) {
         const plugin = await lockPlugin(tx, input.ownerId, input.pluginId);
+        if (!input.company) assertPluginSourceAllowed(tx, plugin.source, "changed");
         return { kind: "reserved", pluginId: plugin.id, nextVersion: plugin.latestVersion + 1 };
       }
+      if (!input.company) assertPluginSourceAllowed(tx, null, "changed");
       if (input.source?.origin === "catalog") await this.#refuseCopy(tx, input, input.source.id);
       const creationKey = draftKey(input);
       // The caller's key up to its command: a draft another command reserved under it is found.
@@ -863,6 +993,8 @@ export class PluginStore {
       await lockPluginChannels(tx, input.pluginId);
       await lockCardThreads(tx, input.pluginId, input.threadId);
       const plugin = await lockPlugin(tx, input.ownerId, input.pluginId, { draft: true });
+      if (!input.upstream?.company)
+        assertPluginSourceAllowed(tx, plugin.source, input.moved ? "run" : "changed");
       if (plugin.latestVersion + 1 !== input.nextVersion) throw versionChanged();
       if (!plugin.activeVersion && plugin.creationKey !== draftKey(input)) throw versionChanged();
       const version = plugin.latestVersion + 1;
@@ -1013,6 +1145,7 @@ export class PluginStore {
       await lockPluginChannels(tx, input.pluginId);
       await lockCardThreads(tx, input.pluginId);
       const plugin = await lockPlugin(tx, input.ownerId, input.pluginId);
+      assertPluginSourceAllowed(tx, plugin.source, "changed");
       if (plugin.activeVersion !== input.expectedVersion) throw versionChanged();
       const version = await versionsQuery(tx)
         .where("plugin.id", "=", plugin.id)
@@ -1273,12 +1406,19 @@ export class PluginStore {
     const last = rows.length > limit ? rows[limit - 1] : undefined;
     const items = rows
       .slice(0, limit)
-      .map(({ sortName: _sortName, activationGeneration, ...row }) => ({
-        ...row,
-        source: PluginSourceSchema.safeParse(row.source).data ?? { origin: "agent" as const },
-        upstream: installedUpstream(row),
-        activationGeneration: Number(activationGeneration),
-      }));
+      .map(({ sortName: _sortName, activationGeneration, ...row }) => {
+        const company = companyPluginStanding(database, row.source);
+        return {
+          ...row,
+          ...(company.refused === null
+            ? {}
+            : { access: "off" as const, decision: "refuse" as const }),
+          company,
+          source: PluginSourceSchema.safeParse(row.source).data ?? { origin: "agent" as const },
+          upstream: installedUpstream(row),
+          activationGeneration: Number(activationGeneration),
+        };
+      });
     return { items, nextCursor: last ? { name: last.sortName, id: last.id } : null };
   }
 
@@ -1310,6 +1450,7 @@ export class PluginStore {
       const installations = await new PluginServerStore(tx).installations(owner, pluginId);
       const placed = installations[0];
       const hosted = await new PluginHostingStore(tx).get(owner, pluginId);
+      const company = companyPluginStanding(tx, plugin.source);
       return {
         ...plugin,
         activationGeneration: Number(plugin.activationGeneration),
@@ -1328,8 +1469,9 @@ export class PluginStore {
             ? pluginPlacement(placed)
             : null,
         hosted,
-        access: settings?.off ? "off" : "all",
+        access: settings?.off || company.refused !== null ? "off" : "all",
         author: stored.author,
+        company,
       };
     });
   }
@@ -1377,13 +1519,15 @@ export class PluginStore {
   }
 
   async packages(owner: UserId): Promise<readonly { id: string; name: string; digest: string }[]> {
-    return activeEnabledVersions(this.database, owner)
+    const packages = await activeEnabledVersions(this.database, owner)
       .select(["plugin.id", "plugin.name", "version.packageDigest as digest"])
       .where("version.packageDigest", "is not", null)
       .where("version.packageManifest", "is not", null)
       .orderBy("plugin.id")
       .$narrowType<{ digest: NotNull }>()
       .execute();
+    const refused = await refusedPlugins(this.database, owner);
+    return packages.filter(({ id }) => !refused.has(id));
   }
 
   /** The digests of packages stored before a version recorded the format of its digest. */
@@ -1424,7 +1568,7 @@ export class PluginStore {
       .where(deploymentId, "is not", null)
       .$narrowType<{ deploymentId: NotNull }>()
       .executeTakeFirst();
-    return sandbox
+    return sandbox && (await companyRefusal(this.database, pluginId)) === null
       ? { ...sandbox, activationGeneration: Number(sandbox.activationGeneration) }
       : null;
   }
@@ -1434,11 +1578,14 @@ export class PluginStore {
     pluginId: string,
     name: string,
     identity?: CommandIdentity,
+    /** The company's own name for a plugin it gave, which alone may be put on one. */
+    company?: true,
   ): Promise<void> {
     await commitPersonalMutation(this.database, (tx, mutation) =>
       administrationCommand(tx, identity, async () => {
         await lockCardThreads(tx, pluginId);
-        await lockPlugin(tx, owner, pluginId);
+        const { source } = await lockPlugin(tx, owner, pluginId);
+        if (!company) assertPluginSourceAllowed(tx, source, "renamed");
         await renamePluginRecord(tx, mutation, pluginId, name);
       }),
     );

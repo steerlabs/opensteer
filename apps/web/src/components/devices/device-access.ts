@@ -11,6 +11,7 @@ import { phoneHasApp, phoneScreenStatus } from "@opensteer/client/integrations";
 /** "Awake", "Asleep · seen 2h", or that it runs your agents, in one line. */
 export function deviceStatusLine(machine: MachineSummary, now = new Date()): string {
   if (hostsDeployment(machine)) return deviceWords("devices.tag.main");
+  if (machine.refused) return machine.refused;
   // A phone with the Opensteer app is as the phone is; its screen has its own section.
   const screen = phoneHasApp(machine) ? null : phoneScreenStatus(machine);
   if (screen) return screen.label;

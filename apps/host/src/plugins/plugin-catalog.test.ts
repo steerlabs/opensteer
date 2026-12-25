@@ -1,3 +1,4 @@
+import { withoutCompany } from "@opensteer/database/test-support/company";
 import { createHash } from "node:crypto";
 import type { DefaultPlugin } from "@opensteer/plugin-engine-catalog/defaults";
 import {
@@ -7,6 +8,8 @@ import {
   type CatalogIndex,
   type CatalogLocal,
 } from "@opensteer/plugin-engine-catalog/feed";
+import { parseCompanyRules } from "@opensteer/core";
+import { Company, companyInForce } from "@opensteer/database";
 import { describe, expect, it, vi } from "vitest";
 import { PluginCatalog } from "./plugin-catalog.js";
 
@@ -43,7 +46,7 @@ const carriedMac = {
   document: { package: "@demo/calendar", server: {}, tools: [] },
 } as unknown as DefaultPlugin;
 
-function setup(index: CatalogIndex | undefined, kept = index) {
+function setup(index: CatalogIndex | undefined, kept = index, company?: Company) {
   const document = vi.fn(async (entry: { id: string }) => ({ package: entry.id, files: [] }));
   const read = vi.fn(async () => {
     if (!index) throw new CatalogUnavailable("offline");
@@ -55,7 +58,7 @@ function setup(index: CatalogIndex | undefined, kept = index) {
     document,
     address: (path: string) => new URL(path, "https://catalog.example/index.json").href,
   } as unknown as CatalogFeed;
-  return { catalog: new PluginCatalog(feed, [carriedApp, carriedMac]), document, read };
+  return { catalog: new PluginCatalog(feed, [carriedApp, carriedMac], company), document, read };
 }
 const index = (apps: CatalogApp[], local: CatalogLocal[] = []): CatalogIndex => ({
   version: 1,
@@ -206,5 +209,190 @@ describe("PluginCatalog", () => {
     expect(read).not.toHaveBeenCalled();
     // That one is an update of it.
     expect((await catalog.newest())("apple-calendar")).toMatchObject({ digest: digest("newer") });
+  });
+});
+
+describe("a company as the catalog's second source", () => {
+  const acme = (settings: object, suspended = false) => {
+    const parsed = parseCompanyRules({
+      revision: "one",
+      files: {
+        "settings.json": JSON.stringify({ name: "Acme", ...settings }),
+        "plugins/crm/index.ts": "export default 1",
+        "plugins/crm/package.json": `{"name":"crm","description":"Our customers"}`,
+      },
+    });
+    if (!parsed.ok) throw new Error(parsed.problem);
+    const company = withoutCompany();
+    company.set(companyInForce({ rules: parsed.rules, suspended }));
+    return company;
+  };
+  const plugins = {
+    crm: { name: "Acme CRM" },
+    mail: { catalog: "mail", name: "Acme Mail", required: true },
+    gone: { catalog: "gone" },
+  };
+  const ids = async (catalog: PluginCatalog, search?: string) =>
+    (await catalog.list(search ? { search } : {})).items.map(({ id }) => id);
+
+  it("lists what the company gives first, each once and under its own words", async () => {
+    const { catalog } = setup(
+      index([app("mail"), app("chat")]),
+      index([app("mail"), app("chat")]),
+      acme({ plugins }),
+    );
+    const { items } = await catalog.list({});
+    expect(items.map(({ id, name, description }) => [id, name, description])).toEqual([
+      ["company:crm", "Acme CRM", "Our customers"],
+      ["company:mail", "Acme Mail", "About mail"],
+      ["suggestions", "Suggestions", "About suggestions"],
+      ["apple-calendar", "Calendar", "Calendars on a Mac"],
+      ["chat", "Chat", "About chat"],
+    ]);
+    expect(await ids(catalog, "customers")).toEqual(["company:crm"]);
+    // The pages run on across both sources.
+    const first = await catalog.list({ limit: 3 });
+    const second = await catalog.list({ limit: 3, cursor: first.cursor! });
+    expect([...first.items, ...second.items]).toEqual(items);
+    expect(second.cursor).toBeNull();
+    expect(await catalog.get("company:mail")).toMatchObject({ name: "Acme Mail" });
+    await expect(catalog.get("company:gone")).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("measures a plugin that is here against what gives it now", async () => {
+    const all = index([app("mail"), app("chat")]);
+    const { catalog } = setup(all, all, acme({ plugins }));
+    const newest = await catalog.newestOf();
+    const installed = { version: 1, digest: "one" };
+    const ours = { origin: "catalog", id: "mail", installed } as const;
+    // The company's is under the name it gave it, and the person's own of the same kind is not.
+    expect(newest({ ...ours, company: { key: "mail" } })?.name).toBe("Acme Mail");
+    expect(newest(ours)?.name).toBe("Mail");
+    expect(newest({ origin: "company", id: "crm", installed })?.name).toBe("Acme CRM");
+    // What it gives no more is measured as ours, or against nothing.
+    expect(newest({ ...ours, company: { key: "was" } })?.name).toBe("Mail");
+    expect(newest({ origin: "company", id: "was", installed })).toBeUndefined();
+  });
+
+  it("gives what is the company's without the catalog, and says which that is", async () => {
+    const { catalog, read } = setup(undefined, undefined, acme({ plugins }));
+    const page = await catalog.list({});
+    expect(page).toMatchObject({ catalog: "unavailable", cursor: null });
+    expect(page.items.map(({ company, id }) => [id, company])).toEqual([
+      ["company:crm", { required: false }],
+      ["suggestions", undefined],
+      ["apple-calendar", undefined],
+    ]);
+    expect(await ids(catalog, "customers")).toEqual(["company:crm"]);
+    // Its pages run on without the catalog too, and a cursor from before it was gone ends them.
+    const first = await catalog.list({ limit: 1 });
+    expect((await catalog.list({ limit: 2, cursor: first.cursor! })).items).toEqual(
+      page.items.slice(1),
+    );
+    const all = index([app("mail"), app("chat")]);
+    const { cursor } = await setup(all, all, acme({ plugins })).catalog.list({ limit: 1 });
+    expect(await catalog.list({ cursor: cursor! })).toMatchObject({ items: [], cursor: null });
+    // Nothing of it is looked up there.
+    read.mockClear();
+    expect(await catalog.get("company:crm")).toMatchObject({ name: "Acme CRM" });
+    expect((await catalog.release("company:crm")).company?.key).toBe("crm");
+    expect(read).not.toHaveBeenCalled();
+    await expect(catalog.release("company:mail")).rejects.toMatchObject({
+      reason: "plugin-catalog-unavailable",
+    });
+  });
+
+  it("waits only briefly, and once, for a catalog that never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const all = index([app("mail")]);
+      const answer = Promise.withResolvers<CatalogIndex>();
+      const { catalog, read } = setup(all, undefined, acme({ plugins }));
+      read.mockReturnValue(answer.promise);
+      const listed = vi.fn();
+      void catalog.list({}).then(listed);
+      await vi.advanceTimersByTimeAsync(2_900);
+      expect(listed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(listed).toHaveBeenCalledWith(expect.objectContaining({ catalog: "unavailable" }));
+      // The next word typed in the search is answered at once, and so is the updater.
+      void catalog.list({ search: "crm" }).then(listed);
+      const refreshed = catalog.refresh().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listed).toHaveBeenCalledTimes(2);
+      expect(await refreshed).toBeInstanceOf(CatalogUnavailable);
+      // It did answer in the end.
+      answer.resolve(all);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await catalog.list({})).toMatchObject({ catalog: "listed" });
+
+      // Without a company it is waited for as ever.
+      const { catalog: own, read: reading } = setup(all);
+      reading.mockReturnValue(new Promise(() => {}));
+      const waited = vi.fn();
+      void own.list({}).then(waited);
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(waited).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives the company's release for its own ID, and ours for ours", async () => {
+    const { catalog, document } = setup(
+      index([app("mail")]),
+      index([app("mail")]),
+      acme({ plugins }),
+    );
+    const mail = await catalog.release("company:mail");
+    expect(mail).toMatchObject({
+      id: "mail",
+      digest: digest("mail"),
+      company: { key: "mail", required: true },
+    });
+    await mail.document();
+    expect(document).toHaveBeenCalledTimes(1);
+    expect((await catalog.release("mail")).company).toBeUndefined();
+    await expect(catalog.release("company:unknown")).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("offers and installs nothing of ours where only the company's may be", async () => {
+    const strict = acme({ plugins, limits: { companyOnly: ["plugins"] } });
+    const { catalog } = setup(
+      index([app("mail"), app("chat")]),
+      index([app("mail"), app("chat")]),
+      strict,
+    );
+    expect(await ids(catalog)).toEqual(["company:crm", "company:mail"]);
+    for (const work of [catalog.release("chat"), catalog.get("chat"), catalog.get("mail")])
+      await expect(work).rejects.toMatchObject({ message: "Not allowed by Acme." });
+    expect((await catalog.release("company:crm")).company?.key).toBe("crm");
+  });
+
+  it("offers and installs nothing of a suspended company's, nor ours in its place", async () => {
+    const { catalog } = setup(
+      index([app("mail"), app("chat")]),
+      index([app("mail"), app("chat")]),
+      acme({ plugins }, true),
+    );
+    expect(await ids(catalog)).toEqual(["suggestions", "apple-calendar", "chat"]);
+    await expect(catalog.release("company:crm")).rejects.toMatchObject({
+      code: "forbidden",
+      message: "Acme's settings on this computer can't be used right now, so this plugin waits.",
+    });
+  });
+
+  it("says apart a plugin the catalog does not have and a catalog it has not read", async () => {
+    const company = acme({ plugins });
+    const given = company.current!.rules!.plugins;
+    const read = async (kept?: ReturnType<typeof index>) => {
+      const releaseOf = await setup(kept, kept, company).catalog.company();
+      return ["gone", "mail", "crm"].map((key) => {
+        const release = releaseOf(key, given.get(key)!);
+        return typeof release === "object" ? release.id : release;
+      });
+    };
+    expect(await read(index([app("mail")]))).toEqual(["unlisted", "mail", "crm"]);
+    expect(await read()).toEqual(["unknown", "unknown", "crm"]);
   });
 });

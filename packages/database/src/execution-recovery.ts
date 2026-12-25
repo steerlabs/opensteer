@@ -13,12 +13,14 @@ import * as commandStore from "./command-store.js";
 import { resendableControlCommandTypes } from "./command-delivery.js";
 import {
   type EnvironmentId,
+  type HarnessInstanceId,
   type RunId,
   type ThreadId,
   type Sequence,
   type RunFailure,
   type RunnerId,
   createId,
+  nonTerminalRunStatuses,
   OpensteerError,
   runTerminationUnprovenCode,
 } from "@opensteer/core";
@@ -38,7 +40,13 @@ import {
   threadExecutionIsAvailableToUser,
 } from "./store-primitives.js";
 import { endStoppedUnconfirmedRun, finalizeRunTransaction } from "./run-finalization.js";
-import { revokeRunGrants, runWasStopped, stopCause, type RevokedRunGrant } from "./run-grants.js";
+import {
+  accountWithdrawnStop,
+  revokeRunGrants,
+  runWasStopped,
+  stopReason,
+  type RevokedRunGrant,
+} from "./run-grants.js";
 import { cancelPending } from "./request-store.js";
 import {
   publishExecutionInput,
@@ -1452,6 +1460,57 @@ export async function stopHeldRun(
     );
   });
 }
+
+/**
+ * Ends every Run on an AI account the company took back, as failed with `message` for the person
+ * to read. One already stopping is left to that stop.
+ */
+export async function stopRunsOnWithdrawnAccount(
+  database: Kysely<DatabaseSchema>,
+  links: ChannelLinks,
+  harnessInstanceId: HarnessInstanceId,
+  message: string,
+  onStopped: (stop: BackgroundDeadlineStop) => void,
+): Promise<void> {
+  const active = await database
+    .selectFrom("runs")
+    .select("id")
+    .where("harnessInstanceId", "=", harnessInstanceId)
+    .where("status", "in", nonTerminalRunStatuses)
+    .where("finishIntent", "is", null)
+    .orderBy("id")
+    .execute();
+  for (const { id } of active) {
+    const stop = await commitPersonalMutation(database, async (transaction) => {
+      const run = await transaction
+        .selectFrom("runs")
+        .select([
+          "bindingGeneration",
+          "environmentId",
+          "finishIntent",
+          "id",
+          "requestedBy",
+          "status",
+          "threadId",
+        ])
+        .where("id", "=", id)
+        .where("status", "in", nonTerminalRunStatuses)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!run || run.finishIntent || (await runWasStopped(transaction, id))) return null;
+      return stopRunWithoutPausing(
+        transaction,
+        run,
+        links,
+        new Date(),
+        { kind: accountWithdrawnStop, message },
+        `${accountWithdrawnStop}:${id}:${run.bindingGeneration ?? 0}`,
+      );
+    });
+    if (stop) onStopped(stop);
+  }
+}
+
 async function stopRunWithoutPausing(
   transaction: Transaction<DatabaseSchema>,
   run: Pick<
@@ -1465,15 +1524,16 @@ async function stopRunWithoutPausing(
 ): Promise<BackgroundDeadlineStop> {
   await lockThreadRow(transaction, run.threadId);
   if (run.status === "queued" || (run.status === "starting" && run.bindingGeneration === null)) {
-    // No stop command is written for a Run that never started, so its cause goes with it.
-    const cause = stopCause(authoritySource.kind);
+    // No stop command is written for a Run that never started, so its reason goes with it.
+    const { cause, failure } = stopReason(authoritySource);
     await finalizeRunTransaction(transaction, {
       completedAt: now,
       links,
       queuedInputCancellation: "seed-input",
       runId: run.id,
       source: "host",
-      status: "interrupted",
+      status: failure ? "failed" : "interrupted",
+      ...(failure ? { failure } : {}),
       ...(cause ? { interruptedCause: cause } : {}),
     });
     return { commandId: null, revokedGrants: [] };

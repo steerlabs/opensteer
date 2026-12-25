@@ -4,6 +4,7 @@ import {
   accessDeviceId,
   assertCommandAdmitted,
   assertHomeMayStartWork,
+  assertPersonsOwnAccount,
   setAccessRule,
   type DeviceAccessEffects,
 } from "@opensteer/database";
@@ -297,8 +298,8 @@ import { processStopTimeoutMs } from "@opensteer/shared/processControl";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { createHash, randomUUID } from "node:crypto";
-import { STATUS_CODES, type IncomingMessage } from "node:http";
-import { Readable, type Duplex } from "node:stream";
+import type { IncomingMessage } from "node:http";
+import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type WebSocket from "ws";
 import type { RawData } from "ws";
@@ -385,10 +386,15 @@ import {
 } from "./identity/request-response-vault.js";
 import type { IntegrationAuthAttemptLifecycle } from "./access/integration-auth-attempt-service.js";
 import { registerIntegrationAuthorizationRoutes } from "./access/integration-authorization-routes.js";
+import { installCompanyGate, installCompanyUpgradeGate } from "./company/company-gate.js";
+import { registerCompanyRoutes } from "./company/company-routes.js";
+import { companyCallbackPath, type CompanyService } from "./company/company-service.js";
 import type { DeviceService } from "./devices/device-service.js";
 import { createDeviceRpcHandlers } from "./devices/device-routes.js";
 import type { LocalBootstrapService } from "./runtime/local-bootstrap.js";
+import { runnerRefused } from "./company/company-limits.js";
 import {
+  deviceRefused,
   projectDeviceDrivers,
   projectMachines,
   type MachineAccessView,
@@ -416,6 +422,7 @@ import { unversionedRoute } from "./server/unversioned-route.js";
 import { normalizeHostError } from "./server/http-errors.js";
 import { installHostHttpBoundary } from "./server/host-http-boundary.js";
 import { hostInternalRoutePaths } from "./server/internal-routes.js";
+import { installUpgradeGate, refuseRequest } from "./server/refusing-gate.js";
 import { registerResponseCompression } from "./server/response-compression.js";
 import {
   registerStaticDistribution,
@@ -695,6 +702,11 @@ export interface HostServerDependencies {
   /** Present when web distribution is packaged. */
   readonly phoneUpdateRelease?: (() => AgentPhoneUpdateRelease | null) | undefined;
   readonly ui?: UiBuildService | undefined;
+  /** The company this Home works for, if any. */
+  readonly company?: Pick<
+    CompanyService,
+    "state" | "answer" | "command" | "returned" | "closed" | "refusal" | "onGateClosed"
+  >;
   readonly staticDistribution?: { readonly service: HostStaticDistribution } | undefined;
   readonly store: OpensteerStore;
   readonly triggers: {
@@ -743,45 +755,20 @@ function installSupersededGate(app: FastifyInstance, superseded: (() => boolean)
     if (!superseded()) return;
     const path = (request.url ?? "").split("?", 1)[0] ?? "";
     if (supersededHostAnswers.has(path)) return;
-    const error = opensteerMovedError;
-    // An app's RPC reads its own envelope; everything else the Host's plain error.
-    return reply
-      .code(409)
-      .header("cache-control", "no-store")
-      .send(path.startsWith("/v1/rpc/") ? { error, ok: false } : { error });
+    return refuseRequest(request, reply, opensteerMovedError);
   });
 }
 
 /**
- * The same refusal for every WebSocket upgrade, as the outermost `upgrade` listener: the media
- * viewer, phone and display streams, shell streams and app sockets take their upgrades on the Node
- * server, beside Fastify's `onRequest` hook, so the hook alone would let them through. No new
- * upgrade is accepted on purpose. Sockets already open when Opensteer moved (a Runner's stream
- * among them, whose answers are the terminal evidence of work it already holds) are not closed
- * here; they end as they would.
+ * The same refusal for every WebSocket upgrade. No new one is accepted on purpose. Sockets already
+ * open when Opensteer moved (a Runner's stream among them, whose answers are the terminal evidence
+ * of work it already holds) are not closed here; they end as they would.
  */
 function installSupersededUpgradeGate(
   app: FastifyInstance,
   superseded: (() => boolean) | undefined,
 ) {
-  if (!superseded) return;
-  const server = app.server;
-  const inherited = server.listeners("upgrade") as ((...args: unknown[]) => void)[];
-  server.removeAllListeners("upgrade");
-  server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-    if (!superseded()) {
-      for (const listener of inherited) listener.call(server, request, socket, head);
-      return;
-    }
-    socket.on("error", () => undefined);
-    const body = JSON.stringify({ error: opensteerMovedError });
-    if (!socket.destroyed && socket.writable)
-      socket.end(
-        `HTTP/1.1 409 ${STATUS_CODES[409]}\r\nCache-Control: no-store\r\nConnection: close\r\n` +
-          `Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
-      );
-    else socket.destroy();
-  });
+  if (superseded) installUpgradeGate(app.server, () => (superseded() ? opensteerMovedError : null));
 }
 
 /** The routes this Host server registered: none if it was not made by `createHostServer`. */
@@ -837,7 +824,8 @@ export async function createHostServer(
             path.startsWith(standardCdpConnectPrefix) ||
             path.startsWith("/hooks/v1/") ||
             path.startsWith("/v1/integration-authorizations/") ||
-            path === "/v1/plugin-oauth/callback"
+            path === "/v1/plugin-oauth/callback" ||
+            path === companyCallbackPath
           );
         },
       }),
@@ -847,6 +835,12 @@ export async function createHostServer(
   installTrustedProxy(app, dependencies.trustedProxy ?? "loopback-cloudflared");
   installClientAddress(app);
   installSupersededGate(app, dependencies.superseded);
+  const isPluginPage = ({ headers }: IncomingMessage) =>
+    hasAppAuthority(headers, {
+      realOrigins: dependencies.appRealOrigins,
+      appHostSuffix: dependencies.appHostSuffix,
+    });
+  installCompanyGate(app, dependencies.company, isPluginPage);
   installSealedHomeGate(app, dependencies.sealedHome);
   /** A narrowing route's handler, once it knows the caller: see `SealedHome.beforeNarrowing`. */
   const beforeNarrowing = async () => dependencies.sealedHome?.beforeNarrowing();
@@ -884,6 +878,7 @@ export async function createHostServer(
       }),
     }),
     identity: dependencies.authenticator.identity,
+    devicesAllowed: () => dependencies.authenticator.devicesAllowed,
     signingKey: dependencies.appOriginSigningKey,
     canonicalOrigin: dependencies.discovery.document.canonicalOrigin,
     deploymentId: dependencies.discovery.document.deploymentId,
@@ -892,6 +887,10 @@ export async function createHostServer(
   });
   appGateway.installHttp(app);
   dependencies.pluginBridge.onRevoked((pluginId) => appGateway.revoke(pluginId));
+  const stopFollowingLogins = dependencies.realtime.onSessionClosed((sessionId) =>
+    appGateway.recheck(sessionId),
+  );
+  app.addHook("onClose", async () => stopFollowingLogins());
   dependencies.plugins?.gateway(appGateway);
   dependencies.assets?.register(app);
   if (dependencies.tabPreviews) {
@@ -1160,6 +1159,12 @@ export async function createHostServer(
   });
   if (dependencies.pluginOAuth)
     registerPluginOAuthRoutes(app, dependencies.pluginOAuth, dependencies.authenticator);
+  if (dependencies.company)
+    registerCompanyRoutes(app, {
+      company: dependencies.company,
+      attempts: dependencies.integrations.authAttempts,
+      authenticator: dependencies.authenticator,
+    });
   registerTriggerRoutes(app, dependencies.authenticator, dependencies.triggers.service);
   registerTriggerCdpBridge(app, dependencies.browser, dependencies.triggers.controlTokens);
   registerWatchCdpBridge(app, dependencies.browser, dependencies.triggers.watchBrowserTokens);
@@ -1519,9 +1524,10 @@ export async function createHostServer(
   const admitHarnessAuthentication = async (
     userId: UserId,
     params: { readonly environmentId: string; readonly harnessInstanceId: string },
+    use?: "sign-in" | "refresh",
   ): Promise<Awaited<ReturnType<typeof managedHarnessAuthenticationTarget>>> => {
     const environment = await admitHarnessManagement(userId, params.environmentId);
-    return await managedHarnessAuthenticationTarget(dependencies.store, params, environment);
+    return await managedHarnessAuthenticationTarget(dependencies.store, params, environment, use);
   };
 
   /** Registered only for an exact-loopback Host. Source development may read
@@ -1829,6 +1835,22 @@ export async function createHostServer(
             .execute()
         : [];
     const runnerNames = new Map(named.map((runner) => [runner.id, runner.name]));
+    const { policy } = store.company;
+    const refusedRunner = (kind: "main" | "local" | "managed") => runnerRefused(policy, kind);
+    // Which computer is the main one matters only while the others may not come.
+    const kinds =
+      refusedRunner("local") && driverIds.length > 0
+        ? await store.database
+            .selectFrom("runners")
+            .select(["id", "kind"])
+            .where("id", "in", driverIds)
+            .execute()
+        : [];
+    const runnerKinds = new Map(kinds.map((runner) => [runner.id, runner.kind]));
+    const refused = {
+      login: dependencies.authenticator.devicesRefused,
+      runner: (id: RunnerId) => refusedRunner(runnerKinds.get(id) ?? "local"),
+    };
     const activeDrivers = new Map(
       named
         .filter((runner) => !runner.revokedAt)
@@ -1890,11 +1912,16 @@ export async function createHostServer(
               dependencies.computerApps.attached(device.id, iphoneScreenDefinitionId),
           ...(android ? { screenApps: dependencies.computerApps.status(device.id) } : {}),
           phoneAccess: allowedLevel(rules.thing(device.id, "screen")),
+          refused: deviceRefused(device.kind, view.drivers, refused),
         };
       }),
     );
     return projectMachines({
       ...registry,
+      pendingRunners: registry.pendingRunners.map((pending) => ({
+        ...pending,
+        refused: refusedRunner("local"),
+      })),
       access,
       computerViews,
       computerUseSessions,
@@ -1979,10 +2006,14 @@ export async function createHostServer(
       let environmentId: EnvironmentId;
       let targetHarnesses: HarnessInspectionDefinitions;
       if (input.harnessInstanceId !== undefined) {
-        const target = await admitHarnessAuthentication(userId, {
-          environmentId: input.environmentId,
-          harnessInstanceId: input.harnessInstanceId,
-        });
+        const target = await admitHarnessAuthentication(
+          userId,
+          {
+            environmentId: input.environmentId,
+            harnessInstanceId: input.harnessInstanceId,
+          },
+          "refresh",
+        );
         environmentId = target.environment.id;
         targetHarnesses = [target.harness];
       } else {
@@ -2461,6 +2492,7 @@ export async function createHostServer(
             thread.environmentId,
             harness.driverKind,
             command.accessMode,
+            dependencies.store.company.policy,
           );
         }
         const result = await dependencies.commands.updateThreadAccessMode({
@@ -2762,6 +2794,9 @@ export async function createHostServer(
             code: "not_found",
             message: "This isn’t available on this Opensteer",
           });
+        // Turning it off, and leaving the Account, are always taken.
+        if (command.intent.action === "configure" && command.intent.mode !== "off")
+          dependencies.authenticator.assertDevicesAllowed();
         const operation = await administration.request(
           { user: { id: userId }, ...(owner.sessionId ? { id: owner.sessionId } : {}) },
           command.intent,
@@ -3695,10 +3730,12 @@ export async function createHostServer(
       dependencies.commandRequests,
       dependencies.secretDigestKey,
       dependencies.ui,
+      dependencies.store.company,
       dependencies.sealedHome
         ? (command, apply) => dependencies.sealedHome!.run(command, apply)
         : undefined,
       accessCommand,
+      dependencies.company,
       commandAttempts(dependencies.store.database),
     ),
     ...(dependencies.connections
@@ -4161,6 +4198,9 @@ export async function createHostServer(
     (socket, request) => {
       const authenticated = realtimeSocketSessions.get(request.raw);
       if (!authenticated) return socket.close(1008, "Authentication required");
+      // Ruled out since it was admitted: nothing that ends the others' would find this one.
+      if (authenticated.surface === "personal-remote" && !dependencies.authenticator.devicesAllowed)
+        return socket.close(4003, "Session ended");
       const { accountGrantId } = authenticated;
       try {
         attachPersonalSocket({
@@ -4317,7 +4357,8 @@ export async function createHostServer(
     );
   installRunnerIngressUpgradeGuard(app);
   appGateway.installUpgrades(app);
-  // Last, so it is the outermost upgrade listener.
+  // Last, so they are the outermost upgrade listeners.
+  installCompanyUpgradeGate(app, dependencies.company, isPluginPage);
   installSupersededUpgradeGate(app, dependencies.superseded);
   return app;
 }
@@ -4385,6 +4426,7 @@ export function advertisedCapabilities(
     "automation-reschedule-v1",
     "file-pieces-v1",
     "work-follows-main-computer-v1",
+    "company-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
     "ownerViewWindows",
@@ -5608,12 +5650,15 @@ async function managedHarnessAuthenticationTarget(
   store: OpensteerStore,
   input: { readonly environmentId: string; readonly harnessInstanceId: string },
   environment: NonNullable<Awaited<ReturnType<OpensteerStore["getEnvironment"]>>>,
+  use: "sign-in" | "refresh" = "sign-in",
 ) {
   const parsed = HarnessAuthenticationParamsSchema.parse(input);
   const harness = await store.getHarnessInstance(parsed.harnessInstanceId);
   if (!harness?.enabled || harness.environmentId !== environment.id) {
     throw new OpensteerError({ code: "not_found", message: "AI engine not found" });
   }
+  // Its company signs it in and out; nobody else reads or changes that.
+  if (use === "sign-in") assertPersonsOwnAccount(store.database, harness);
   return {
     environment,
     harness: {

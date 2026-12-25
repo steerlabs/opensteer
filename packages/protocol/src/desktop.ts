@@ -60,6 +60,7 @@ import {
   LinuxWorkspaceChangeRequestSchema,
   CloudComputerListResponseSchema,
   CloudComputerViewSchema,
+  companySignInHint,
 } from "@opensteer/control-plane-protocol";
 import {
   RendererTelemetryPayloadSchema,
@@ -541,6 +542,10 @@ export function desktopExternalUrlAllowed(value: string): boolean {
     ((url.pathname === loopbackChromeConnectPath && url.search === "") ||
       // A development account website on this computer: its Cloud Computer checkout.
       (url.pathname === "/cloud-computer/checkout" && url.search === "" && !url.hash) ||
+      // Joining a company, from the Home of this computer.
+      (/^\/v1\/integration-authorizations\/[A-Za-z0-9_-]+\/launch$/.test(url.pathname) &&
+        !url.hash &&
+        [...url.searchParams.keys()].join() === "ticket") ||
       (url.pathname === "/oauth/mcp/complete" &&
         !url.hash &&
         url.searchParams.size === 1 &&
@@ -603,6 +608,8 @@ export type DesktopLoopbackAuthCallbackResult = z.infer<
  */
 export const DesktopAccessRefusedSchema = z.strictObject({
   refused: z.string().trim().min(1).max(500),
+  /** Asked again, it answers the same: the window offers no Try again. */
+  stands: z.literal(true).optional(),
 });
 
 const desktopRefusalKind = "opensteer.desktop-refusal";
@@ -615,10 +622,11 @@ export interface DesktopRefusal {
   readonly kind: typeof desktopRefusalKind;
   readonly message: string;
   readonly words: string;
+  readonly stands: boolean;
 }
 
-export function desktopRefusal(words: string): DesktopRefusal {
-  return Object.freeze({ kind: desktopRefusalKind, message: words, words });
+export function desktopRefusal(words: string, stands = false): DesktopRefusal {
+  return Object.freeze({ kind: desktopRefusalKind, message: words, stands, words });
 }
 
 /** The sentence a refusal carries for a person, or null for anything else that was thrown. */
@@ -630,10 +638,15 @@ export function desktopRefusalWords(reason: unknown): string | null {
   return parsed.success ? parsed.data : null;
 }
 
+/** Whether such a refusal would be the same again. */
+export function desktopRefusalStands(reason: unknown): boolean {
+  return desktopRefusalWords(reason) !== null && (reason as DesktopRefusal).stands === true;
+}
+
 /** The preload's reading of an access operation's answer: nothing, or the refusal it throws. */
 export function settleDesktopAccessAnswer(answer: unknown): void {
   const refused = DesktopAccessRefusedSchema.safeParse(answer);
-  if (refused.success) throw desktopRefusal(refused.data.refused);
+  if (refused.success) throw desktopRefusal(refused.data.refused, refused.data.stands);
 }
 
 /** A page opened in Google Chrome itself, or why it couldn't be: Chrome isn't installed. */
@@ -1386,8 +1399,14 @@ export type DesktopStartNewHereResult = z.infer<typeof DesktopStartNewHereResult
  * account's sign-in page goes straight on to it instead of asking again. Absent, the page offers
  * every provider.
  */
+/** What a person picks to sign in with: a provider, or their company's own sign-in. */
+export const AccountSignInChoiceSchema = z.enum([
+  ...AccountSignInProviderSchema.options,
+  companySignInHint,
+]);
+export type AccountSignInChoice = z.infer<typeof AccountSignInChoiceSchema>;
 export const DesktopSignInInputSchema = z.strictObject({
-  provider: AccountSignInProviderSchema.optional(),
+  provider: AccountSignInChoiceSchema.optional(),
 });
 export type DesktopSignInInput = z.infer<typeof DesktopSignInInputSchema>;
 

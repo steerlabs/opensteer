@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { AccessAsk } from "../access/access-ask.js";
 import { DeviceToolHandlers } from "../mcp/handlers/devices.js";
 import { DeviceAskReconciler } from "./device-ask-reconciler.js";
@@ -102,11 +103,13 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
   let database: ReturnType<typeof createDatabase>;
   beforeAll(async () => {
     isolated = await createMachineAccessDatabase(baseDatabaseUrl!);
-    database = createDatabase({
-      applicationName: "host-computer-use-journey-test",
-      connectionString: isolated.url,
-      maxConnections: 4,
-    });
+    database = ofNoCompany(
+      createDatabase({
+        applicationName: "host-computer-use-journey-test",
+        connectionString: isolated.url,
+        maxConnections: 4,
+      }),
+    );
   }, 120_000);
   beforeEach(async () => {
     mcp.callHandler = undefined;

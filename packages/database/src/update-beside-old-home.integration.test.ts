@@ -1,7 +1,7 @@
 import { createId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { expect, it } from "vitest";
-import { accountOriginMigrationName } from "./account-origin-migration.js";
+import { companyConnectionMigrationName } from "./company-connection-migration.js";
 import { createDatabase } from "./connection.js";
 import { withLockOrderMode } from "./lock-order-checker.test-support.js";
 import { migrateToLatest, migrationProvider } from "./migrations.js";
@@ -12,8 +12,8 @@ type Fixture = Awaited<ReturnType<typeof createStoreFixture>>;
 type Run = Awaited<ReturnType<Fixture["startRunFixture"]>>;
 
 const connections = 6;
-/** The last migration a released Home had when statements of a write first kept their plans. */
-const released = "0262_one_plugin_system_contract";
+/** What the older Home's database has: this code runs on it, so all the columns it names. */
+const released = companyConnectionMigrationName;
 /** Tables whose rows a Run's report reads or returns whole. */
 const wholeRows = ["runs", "threads", "messages"] as const;
 
@@ -47,12 +47,7 @@ it("writes on while a newer Home, started beside it, migrates the database", asy
     await sql`drop schema public cascade; create schema public`.execute(database);
     await migrateToLatest(database, {
       getMigrations: async () =>
-        Object.fromEntries(
-          // The accounts are made with today's code, which writes the columns of the second one.
-          Object.entries(everything).filter(
-            ([name]) => name <= released || name === accountOriginMigrationName,
-          ),
-        ),
+        Object.fromEntries(Object.entries(everything).filter(([name]) => name <= released)),
     });
   });
   const newer = createDatabase({

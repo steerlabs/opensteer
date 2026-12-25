@@ -1,3 +1,4 @@
+import { standInModelAccess } from "@opensteer/database/test-support/model-access";
 import type { ThreadServiceStore } from "../threads/thread-service.js";
 import { injectTestResource } from "./test-host-api-request.js";
 import { ComputerAppHub } from "../computer-apps/computer-app-hub.js";
@@ -41,7 +42,7 @@ import {
   everythingAgentGrant,
 } from "@opensteer/core";
 import { allowWith } from "../mcp/connections/connection-approval.test-support.js";
-import type { OpensteerStore } from "@opensteer/database";
+import { companyOf, type OpensteerStore } from "@opensteer/database";
 import { hostApiVersion, minimumServedApiVersion } from "@opensteer/deployment-authority";
 import {
   machineAccessPolicyDefault,
@@ -129,6 +130,7 @@ function createHostServer(dependencies: HostServerTestOverrides) {
     {
       countLiveThreadsByEnvironment: async () => new Map(),
       recordHarnessCatalogs: async () => [],
+      company: companyOf(personalFixture.database),
       database: personalFixture.database,
       personalMessageSendKeys: personalFixture.store.personalMessageSendKeys.bind(
         personalFixture.store,
@@ -513,6 +515,7 @@ describe("Host signing keys", () => {
           "automation-reschedule-v1",
           "file-pieces-v1",
           "work-follows-main-computer-v1",
+          "company-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
           "ownerViewWindows",
@@ -677,6 +680,7 @@ describe("Host signing keys", () => {
           "automation-reschedule-v1",
           "file-pieces-v1",
           "work-follows-main-computer-v1",
+          "company-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
           "ownerViewWindows",
@@ -2385,6 +2389,8 @@ describe("durable harness catalogs", () => {
     readonly runnerOwner?: UserId;
     /** An existing-CLI profile belongs to the machine; a private one does not. */
     readonly stateKind?: "ambient" | "isolated";
+    /** The company's key of the profile, when it gave it. */
+    readonly providedBy?: string;
   }) {
     const runnerId = options.resourcePlace?.runnerId ?? createId("runner");
     const environment = {
@@ -2402,6 +2408,7 @@ describe("durable harness catalogs", () => {
       id: harnessInstanceId,
       isDefault: true,
       name: "Opensteer",
+      providedBy: options.providedBy ?? null,
       runtimeRevision: 1,
       sourceId: "native",
       stateKind: options.stateKind ?? ("isolated" as const),
@@ -2614,7 +2621,7 @@ describe("durable harness catalogs", () => {
           { purpose: "task" as const, muted: false, revision: "0" },
         ],
       },
-      getAllowedModels: async () => undefined,
+      ...standInModelAccess(),
       listEnvironmentsForUser: async () => (options.visibleToUser === false ? [] : [environment]),
       listHarnessCatalogs,
       listHarnessInstances: async () => [harness],
@@ -2648,7 +2655,9 @@ describe("durable harness catalogs", () => {
     };
     // A ThreadService runs on this stand-in: it has every method the service reads.
     const threadStore: {
-      readonly [Name in keyof ThreadServiceStore]: (...args: never[]) => unknown;
+      readonly [Name in keyof ThreadServiceStore]: Name extends "company"
+        ? ThreadServiceStore[Name]
+        : (...args: never[]) => unknown;
     } = store;
     void threadStore;
     const authenticateSession = vi.fn(
@@ -3069,6 +3078,27 @@ describe("durable harness catalogs", () => {
       expect(refused.statusCode).toBe(409);
       expect(refused.json()).toMatchObject({ error: { retryable: true } });
       expect(startThread).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("answers a Home without a company as it always did, and refuses the company commands", async () => {
+    const { server } = harnessCatalogServer({ connected: false, environmentKind: "main" });
+    const app = await server;
+    try {
+      expect(await injectTestResource(app, "settings")).not.toHaveProperty("company");
+      const state = await injectRpcRequest(app, "company.get", {});
+      const nothing = { company: null, joining: null, finishOn: null };
+      expect(state.json()).toEqual({ ok: true, data: nothing });
+      const refused = await injectRpcRequest(app, "commands.dispatch", {
+        idempotencyKey: "company-leave",
+        type: "company.leave",
+      });
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json()).toMatchObject({
+        error: { message: "This Opensteer doesn't belong to a company.", retryable: false },
+      });
     } finally {
       await app.close();
     }
@@ -4010,6 +4040,35 @@ describe("durable harness catalogs", () => {
       // The account's models are neither forgotten nor read again.
       expect(fixture.reconcileHarnesses).not.toHaveBeenCalled();
       expect(fixture.discardHarnessCatalog).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("neither lists nor changes the MCP servers of an account the company gave", async () => {
+    const fixture = harnessCatalogServer({
+      catalog: readyCatalog,
+      connected: true,
+      environmentKind: "main",
+      providedBy: "ai",
+    });
+    const app = await fixture.server;
+    const account = { environmentId, harnessInstanceId };
+    const server = { ...account, idempotencyKey: createId("command"), mcpServer: "natural" };
+    try {
+      for (const asked of [
+        injectRpcRequest(app, "harness.mcpServers.list", account),
+        ...[
+          { ...server, type: "harness.mcpServer.signIn" as const },
+          { ...server, enabled: false, type: "harness.mcpServer.set" as const },
+        ].map((command) => injectRpcRequest(app, "commands.dispatch", command)),
+      ])
+        expect((await asked).json()).toMatchObject({
+          ok: false,
+          error: { message: expect.stringMatching(/ manages this AI account\.$/u) },
+        });
+      expect(fixture.mcpServers).not.toHaveBeenCalled();
+      expect(fixture.manageHarnessAuthentication).not.toHaveBeenCalled();
     } finally {
       await app.close();
     }

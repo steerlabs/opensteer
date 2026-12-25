@@ -19,6 +19,7 @@ import { linuxWorkspaceTools } from "./sections/linux-workspace.js";
 const icons: Record<SettingsSection, IconName> = {
   account: "user",
   ai: "sparkles",
+  company: "users",
   devices: "devices",
   "external-agents": "agents",
   general: "sliders",
@@ -75,6 +76,7 @@ function SearchResults({ query }: { query: string }) {
       point: pointSettings?.available === true,
       export: !!hostClient.exportEverything,
       name: !!snapshot.ownerProfile,
+      company: !!snapshot.company,
       linux: !!workspace && !personalLinux,
       personalLinux: personalLinux && !!workspace && workspace.state !== "available",
       linuxSsh: !!connection,
@@ -115,6 +117,7 @@ export function SettingsNavigation({
   onDismiss: () => void;
 }) {
   const location = useLocation();
+  const company = useShell().snapshot.company != null;
   const rail = useRef<HTMLElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -246,6 +249,7 @@ export function SettingsNavigation({
                 {sections.map((section) => (
                   <SectionLink key={section} section={section} />
                 ))}
+                {company && label === null ? <SectionLink section="company" /> : null}
               </div>
             ))}
             <div className="settings-navigation__setup">

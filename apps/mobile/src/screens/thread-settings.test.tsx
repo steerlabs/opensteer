@@ -638,6 +638,34 @@ describe("Expo engine/account/model journeys", () => {
     expect(execution).not.toHaveBeenCalled();
   });
 
+  it("says the company's reason in the Home's own words, and to choose another only where one can start", () => {
+    const next = newTaskExecution(base, undefined);
+    const reason = (runnable: typeof next.runnable) =>
+      firstMessageBlocker({
+        attachmentsReady: true,
+        execution: {
+          ...next,
+          blocked: {
+            environmentId: codex.environmentId,
+            harnessInstanceId: codex.harnessInstanceId,
+            modelSelection: codex.modelSelection,
+          },
+          blockedPlacement: {
+            ...codex,
+            available: false,
+            availability: "unavailable",
+            detail: "Not allowed by Acme.",
+            withheld: true,
+          },
+          runnable,
+          selection: null,
+        },
+      })?.reason;
+    const limit = `${codex.accountName}: Not allowed by Acme.`;
+    expect(reason([])).toBe(limit);
+    expect(reason([second])).toBe(`${limit} Choose another AI to start.`);
+  });
+
   it("greys out an account that signed out after it was picked, keeping the pick", async () => {
     await mount();
     await browseSecond();

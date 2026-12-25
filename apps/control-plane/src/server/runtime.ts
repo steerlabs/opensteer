@@ -11,6 +11,7 @@ import type {
   WorkspaceProvider,
 } from "../cloud-computers/workspace-provider.js";
 import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
+import { CompanyStore } from "../companies/company-store.js";
 import { CloudComputerStripe } from "../cloud-computers/stripe.js";
 import { appleClientSecret } from "../auth/apple-sign-in.js";
 import {
@@ -96,8 +97,19 @@ export async function startControlPlane(
           )
         : undefined;
     const appleSignIn = config.appleSignIn;
+    const secrets = new CloudComputerSecretCipher(config.adoptionOperationKey);
     const auth = createControlPlaneAuth(database, {
       ...config,
+      companySignIn: {
+        secrets,
+        onAllowanceUsed: (used) =>
+          logAccountEvent(
+            logger ?? console,
+            "account.company.allowance_used",
+            used,
+            "A company's provider opened the Account the operator allowed",
+          ),
+      },
       ...(appleSignIn
         ? {
             apple: {
@@ -128,9 +140,7 @@ export async function startControlPlane(
           : {}),
       },
     );
-    const cloudCipher = cloud
-      ? new CloudComputerSecretCipher(config.adoptionOperationKey)
-      : undefined;
+    const cloudCipher = cloud ? secrets : undefined;
     const stripe = cloud
       ? new CloudComputerStripe({ key: cloud.stripeKey, returnUrl: config.publicOrigin })
       : undefined;
@@ -256,6 +266,7 @@ export async function startControlPlane(
         auth,
         authenticator: new ControlPlaneAuthenticator(auth, database, config.publicOrigin),
         connectLifecycle,
+        companies: new CompanyStore(database, { publicOrigin: config.publicOrigin, secrets }),
         ...(hostedOAuthBroker ? { hostedOAuthBroker } : {}),
         agentDirectory: new AgentDirectoryStore(database),
         mainComputer: {

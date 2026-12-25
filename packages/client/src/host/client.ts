@@ -5,7 +5,7 @@ import type { ClientCommandInput } from "./device-commands.js";
 import type { IphoneScreenAttachInput } from "./device-commands.js";
 import type { TabsClient } from "./tabs-contract.js";
 import type { AgentConnectionId, AnsweredQuestion } from "@opensteer/core";
-import type { PluginEngineStateView } from "@opensteer/protocol";
+import type { GivenByCompany, PluginEngineStateView } from "@opensteer/protocol";
 import type { DesktopUpdates } from "../connections/desktop-updates-contract.js";
 import type { ChannelAccount, IntegrationConnection } from "@opensteer/channel-core";
 import type {
@@ -175,6 +175,8 @@ export type HarnessDriverSummary =
   | {
       /** The Thread access modes this engine can enforce; the Host refuses the rest. */
       accessModes: ThreadAccessMode[];
+      /** The modes it enforces that the Home lets nobody choose now, and why. */
+      withheldAccessModes?: import("./access-modes.js").WithheldAccessModes | undefined;
       voiceCalls?: boolean | undefined;
       /** The engine reports the person's own MCP servers and can leave one out. */
       mcpServers?: string[] | undefined;
@@ -192,6 +194,8 @@ export type HarnessDriverSummary =
       installation?: import("@opensteer/protocol").HarnessInstallation | undefined;
       readiness: "unavailable";
       reason: string;
+      /** The Home rules it out: asking the engine again changes nothing. */
+      withheld?: true | undefined;
     };
 
 export interface HarnessSummary {
@@ -220,6 +224,9 @@ export interface HarnessSummary {
   reportedSignedOut?: boolean | undefined;
   /** The address it was signed in with on the computer it came from. */
   wasSignedInAs?: string | undefined;
+  company?: GivenByCompany | undefined;
+  /** Why the Home lets nothing run on it, whatever its state: signing in would change nothing. */
+  refused?: string | undefined;
 }
 
 /** The revision belongs to the request body returned by the same Host read. */
@@ -1079,6 +1086,13 @@ export interface HostSnapshot {
   quietTaskDays: QuietTaskDays | null;
   /** The person's groups of tasks; null until the Host says, or from one without them. */
   taskGroups: readonly TaskGroup[] | null;
+  /**
+   * The company this Home works for, as the Home says it; null without one. Its times are as of
+   * the last change: `company.get` has them now.
+   */
+  company?: import("@opensteer/protocol").CompanyState | null;
+  /** The Home serves `company-v1`: a person can join a company here. */
+  companyAvailable?: boolean;
   identityConfig: IdentityConfig | null;
   machines: MachineSummary[];
   /** Active "new device connected" notices, ordered newest first. */
@@ -1173,7 +1187,7 @@ export interface HostSnapshot {
 /** A fixture's waiting messages, with what the Home says of each one's own pick. */
 export type FixtureInputQueue = Omit<ThreadInputQueue, "items"> & {
   readonly items: readonly (ThreadInputQueue["items"][number] &
-    Pick<import("@opensteer/protocol").WaitingInputView["input"], "waitsFor"> & {
+    Pick<import("@opensteer/protocol").WaitingInputView["input"], "waitsFor" | "waitingReason"> & {
       readonly execution?: import("./execution-preferences.js").SentExecution;
     })[];
 };
@@ -1839,6 +1853,7 @@ export const resourceBackedFields = {
   taskGroups: ["settings"],
   executionPreferences: ["settings"],
   voiceThreadId: ["settings"],
+  company: ["settings"],
   identityConfig: ["identity"],
   ownerProfile: ["owner-profile"],
   environments: ["environment", "harness-catalog"],

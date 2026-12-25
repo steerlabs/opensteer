@@ -12,6 +12,7 @@ import {
   AccountDeploymentSchema,
   accountUnderstands,
   cloudComputerPriceLine,
+  companySignInHint,
   IssuePersonalHostAccountLinkChallengeRequestSchema,
   CompletePersonalHostAccountLinkRequestSchema,
   ControlPlaneAccountIdSchema,
@@ -100,8 +101,11 @@ const silentSignInErrors = new Set([
 ]);
 
 const SignInQuerySchema = z.strictObject({
-  /** Continue with Apple or Google: that provider's own sign-in comes next, never a page of choices. */
-  provider: z.enum(["apple", "google"]).optional(),
+  /**
+   * Continue with Apple or Google: that provider's own sign-in comes next, never a page of
+   * choices. A company's asks for the work email first.
+   */
+  provider: z.enum(["apple", "google", companySignInHint]).optional(),
   reauthenticate: z.literal("1").optional(),
   silent: z.literal("1").optional(),
   return: z.string().max(maximumReturnPathLength).optional(),
@@ -133,6 +137,7 @@ interface PortalDependencies {
   /** True when the Account offers Sign in with Apple. */
   readonly appleSignIn?: boolean;
   readonly googleSignIn?: boolean;
+  readonly companySignIn?: boolean;
   readonly appReviewSignIn?: boolean;
   /** Present when this Account offers Cloud Computers. */
   readonly cloudComputers?: CloudComputerStore;
@@ -360,6 +365,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
       body: welcomeBody({
         appleSignIn: dependencies.appleSignIn === true,
         googleSignIn: dependencies.googleSignIn === true,
+        companySignIn: dependencies.companySignIn === true,
         appReviewSignIn: dependencies.appReviewSignIn === true,
         ...(getAppHref ? { getAppHref } : {}),
         signInPath: portalSignInPath,

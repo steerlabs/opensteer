@@ -76,12 +76,7 @@ export function usePluginServerSections(input: {
   const here = useHereDeviceId(input.deploymentId);
   const choose = () => setPlacing(true);
   if (!plugin?.server) return { sections: [], sheet: null, choose };
-  const { placement, rows, secrets } = pluginServerView(
-    plugin.server,
-    machines,
-    here,
-    plugin.chosenVersion,
-  );
+  const { placement, rows, secrets } = pluginServerView(plugin.server, machines, here, plugin);
   const busy = action.pending !== null;
   const send = (
     type:

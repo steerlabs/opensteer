@@ -166,7 +166,10 @@ export function createVoiceHandlers(dependencies: {
     );
     if (!driver || driver.readiness === "unavailable" || !voiceAccountReady(catalog, driver))
       return null;
-    return { catalog, execution: { accessModes: driver.accessModes, models: catalog.models } };
+    return {
+      catalog,
+      execution: { account: profile, accessModes: driver.accessModes, models: catalog.models },
+    };
   };
   const requireAccount = async (
     ownerId: UserId,

@@ -13,6 +13,7 @@ import {
   PluginAccountConsentSchema,
 } from "@opensteer/core";
 import type {
+  CompanyElsewhere,
   PluginBindingRequest,
   PluginCommitInput,
   PluginPageSource,
@@ -300,7 +301,33 @@ export const SandboxPublicationSchema = z.strictObject({
   serverTools: z.array(z.string()).optional(),
 });
 export type SandboxPublication = z.infer<typeof SandboxPublicationSchema>;
+/** Why the Home's stores refused in the engine, where whoever asked hears their own sentence. */
+export const isHomeRefusal = (reason: string | undefined): reason is string =>
+  reason === "authority-changed" || reason?.startsWith("company-") === true;
 
+/**
+ * What the Home's company has in force, for the Home's stores in the engine, and where on a private
+ * network it lets plugins go. `home` are the addresses that are this Home's own, where no private
+ * origin leads whatever it names. Nor does one lead to this computer, but for a `development` build,
+ * whose services all run on it.
+ */
+const EngineCompanySchema = z.strictObject({
+  inForce: z.custom<CompanyElsewhere>((value) => value === null || isRecord(value)),
+  /** By plugin, its exact origins. */
+  origins: z.record(id, z.array(id)),
+  home: z.strictObject({
+    origins: z.array(id),
+    loopbackPorts: z.array(z.number().int()),
+    appHostSuffix: id.optional(),
+  }),
+  development: z.literal(true).optional(),
+});
+export type EngineCompany = z.infer<typeof EngineCompanySchema>;
+export const noCompanyInEngine: EngineCompany = {
+  inForce: null,
+  origins: {},
+  home: { origins: [], loopbackPorts: [] },
+};
 export const operations = {
   health: {
     input: z.strictObject({}),
@@ -344,6 +371,16 @@ export const operations = {
       plugin: PluginSchema,
       skills: EngineSkillCatalogSchema.nullable(),
       ...EngineAccountMetadataSchema.shape,
+      /** The accounts the company provides, if any; they are in no other list. */
+      provided: z
+        .array(
+          EngineAccountMetadataSchema.shape.links.element.pick({
+            requirement: true,
+            scope: true,
+            account: true,
+          }),
+        )
+        .optional(),
       schedules: z.array(EngineScheduleSchema),
       webhooks: z.array(EngineWebhookSchema),
       workflows: z.array(EngineWorkflowSchema).nullable(),
@@ -373,6 +410,13 @@ export const operations = {
         kind: z.enum(["mcp", "openapi", "graphql"]),
         url: z.string().url(),
         name: id,
+        /** An MCP server that takes one bearer token, which `provideAccounts` brings. */
+        bearer: z.literal(true).optional(),
+        /**
+         * The company gives it: where on a private network it may go, so also to look at its
+         * address, if anywhere. Then the failure says why, for whoever runs that server.
+         */
+        privateOrigins: z.array(id).optional(),
         key: id.optional(),
         publication: SandboxPublicationSchema,
       }),
@@ -401,7 +445,22 @@ export const operations = {
     }),
     output: JsonSchema,
   },
-  remove: { input: plugin, output: JsonSchema },
+  remove: {
+    /** `stopWork`: its schedules, webhooks and workflow runs end first, where one would refuse it. */
+    input: plugin.extend({ stopWork: z.literal(true).optional() }),
+    output: JsonSchema,
+  },
+  /**
+   * The accounts the company gives a plugin: made, replaced in place or removed, so that they are
+   * exactly `accounts`, by the names the plugin declares. Each is that plugin's alone. `problem` is
+   * the first one the plugin does not declare so, which it goes without.
+   */
+  provideAccounts: {
+    input: plugin.extend({ accounts: z.record(id, z.record(id, z.string())) }),
+    output: z.strictObject({ problem: id.optional() }),
+  },
+  /** What is in force from now on; all of it. */
+  company: { input: EngineCompanySchema, output: z.null() },
   accounts: { input: z.strictObject({}), output: z.array(AccountSchema) },
   createApiKeyAccount: {
     input: z.strictObject({
@@ -636,6 +695,8 @@ export type PluginInput<K extends PluginOperation> = z.infer<(typeof operations)
 export type PluginOutput<K extends PluginOperation> = z.infer<(typeof operations)[K]["output"]>;
 export const pluginComputerStoppedReason = "computer_stopped";
 export const pluginTargetUnavailableReason = "plugin-target-unavailable";
+/** This Home starts no new work for a while (`homeWorkWaiting`): what asks waits, or comes again. */
+export const homeHeldReason = "home-held";
 export const pluginComputerStoppedMessage =
   "Agent work is stopped on the computer hosting this Home.";
 
@@ -701,10 +762,15 @@ export const AuthorizationResultSchema = z.strictObject({
     .optional(),
   /** Advice for a call that already asked for access while resolving a tool. */
   accessNext: z.string().optional(),
+  /** Why the company keeps it from running, as a finished sentence. */
+  because: z.string().optional(),
+  /** None of its code may run, not even to say what it has: the company keeps it from running. */
+  codeRefused: z.literal(true).optional(),
   reason: z
     .enum([
       pluginComputerStoppedReason,
       pluginTargetUnavailableReason,
+      homeHeldReason,
       "starter_changed",
       "plugin-ask",
     ])
@@ -998,6 +1064,8 @@ export function pluginFailure(error: Error, read: boolean) {
       : "Earlier calls may have taken effect. Check current state before repeating a change.",
   };
 }
+/** The tag of a failed install: the plugin's MCP server did not answer, and may do so later. */
+export const pluginServerUnreachable = "PluginServerUnreachable";
 /** The tag of a refused install: an account the plugin has would need linking again. */
 export const pluginAccountsChanged = "PluginAccountsChanged";
 export class PluginExecutionRefused extends PluginServiceError {}
@@ -1019,6 +1087,7 @@ export const EngineInitSchema = z.strictObject({
     .optional(),
   npmRegistry: z.string().url().optional(),
   selfOrigin: z.strictObject({ origin: id, address: id }).optional(),
+  company: EngineCompanySchema,
   limits: z.strictObject({
     timeoutMs: z.number().int().positive(),
     maxToolCalls: z.number().int().positive(),

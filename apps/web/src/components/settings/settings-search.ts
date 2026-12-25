@@ -17,6 +17,7 @@ interface SearchAvailability {
   readonly point: boolean;
   readonly export: boolean;
   readonly name: boolean;
+  readonly company?: boolean;
   readonly linux?: boolean;
   readonly personalLinux?: boolean;
   readonly linuxSsh?: boolean;
@@ -32,6 +33,7 @@ const aliases: Partial<Record<SettingsSection, string>> = {
     "tools accounts rules agent access read only specific tools integrations services install catalog update messages calendar contacts reminders",
   "external-agents": "external agents grant selected access ask me",
   account: "sign out",
+  company: "work leave limits",
   messaging: "slack imessage",
 };
 
@@ -247,7 +249,8 @@ export function searchSettings(
   const direct: SearchTarget[] = [];
   const related: SearchTarget[] = [];
   for (const section of sections) {
-    if (parents.has(section.section)) continue;
+    if (parents.has(section.section) || (section.section === "company" && !available.company))
+      continue;
     if (matches(section.label)) direct.push(section);
     else if (matches([section.label, section.keywords].join(" "))) related.push(section);
   }

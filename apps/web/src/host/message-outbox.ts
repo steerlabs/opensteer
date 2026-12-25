@@ -197,6 +197,7 @@ function submissionContent(submission: PendingSubmission) {
 export interface TaskStartChoice {
   readonly selection: ExecutionSelection;
   readonly accessMode: ThreadAccessMode;
+  readonly picked: boolean;
   readonly folder?: string | null | undefined;
   readonly groupId?: string | null | undefined;
 }
@@ -204,13 +205,14 @@ export interface TaskStartChoice {
 /** A new task and its first message as the one command the Home takes them in. */
 export function startTaskCommand(
   submission: PendingSubmission,
-  { accessMode, folder, groupId, selection }: TaskStartChoice,
+  { accessMode, folder, groupId, picked, selection }: TaskStartChoice,
 ): PendingStartCommand {
   const { environmentId, harnessInstanceId, modelSelection } = selection;
   return {
     content: submissionContent(submission),
     environmentId,
     execution: { accessMode, harnessInstanceId, modelSelection },
+    picked,
     ...(folder ? { folder } : {}),
     ...(groupId ? { groupId } : {}),
     idempotencyKey: submission.idempotencyKey,

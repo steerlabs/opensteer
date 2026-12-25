@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, createReadStream, createWriteStream, openSync } from "node:fs";
 import {
@@ -111,11 +112,13 @@ const wholeLoopMs = 180_000;
 async function emptyDatabase(): Promise<{ url: string; database: Kysely<DatabaseSchema> }> {
   const clone = await cloneTestDatabase("host");
   const { database } = await ownTestDatabaseProducer(clone.url, async () => {
-    const database = createDatabase({
-      connectionString: clone.url,
-      applicationName: "opensteer-transfer-test",
-      maxConnections: 2,
-    });
+    const database = ofNoCompany(
+      createDatabase({
+        connectionString: clone.url,
+        applicationName: "opensteer-transfer-test",
+        maxConnections: 2,
+      }),
+    );
     return { database, close: () => database.destroy() };
   });
   await sql`drop schema public cascade; create schema public`.execute(database);
@@ -1529,11 +1532,13 @@ it(
       };
 
       // Seed an active Account link so the runtime's lease keeper runs and a move can begin.
-      const setupDb = createDatabase({
-        connectionString: clone.url,
-        applicationName: "opensteer-mac-key-export-setup",
-        maxConnections: 1,
-      });
+      const setupDb = ofNoCompany(
+        createDatabase({
+          connectionString: clone.url,
+          applicationName: "opensteer-mac-key-export-setup",
+          maxConnections: 1,
+        }),
+      );
       try {
         const now = new Date();
         await setupDb

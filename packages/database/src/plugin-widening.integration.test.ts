@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { savePluginRule } from "./plugin-agent-store.test-support.js";
 import { randomUUID } from "node:crypto";
 import { type AgentGrant } from "@opensteer/core";
@@ -20,7 +21,7 @@ let db: ReturnType<typeof createDatabase>;
 let owner: Awaited<ReturnType<typeof seedPrivatePublisher>>["userId"];
 beforeEach(async () => {
   clone = await cloneTestDatabase("host");
-  db = createDatabase({ connectionString: clone.url });
+  db = ofNoCompany(createDatabase({ connectionString: clone.url }));
   owner = (await seedPrivatePublisher(db)).userId;
 });
 afterEach(async () => {
@@ -342,7 +343,7 @@ it("decides a plugin connection widening under the binding lock against a concur
   // TX1 locks the binding and narrows it to `tasksOnly` / `approval-required`, pausing before commit.
   const locked = Promise.withResolvers<number>();
   const release = Promise.withResolvers<void>();
-  const other = createDatabase({ connectionString: clone.url, maxConnections: 1 });
+  const other = ofNoCompany(createDatabase({ connectionString: clone.url, maxConnections: 1 }));
   try {
     const narrowing = commitPersonalMutation(other, async (tx) => {
       const { rows } = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(tx);

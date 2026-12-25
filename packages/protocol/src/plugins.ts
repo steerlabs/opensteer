@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GivenByCompanySchema } from "./company.js";
 import {
   AccessDecisionSchema,
   AgentGrantSchema,
@@ -225,6 +226,9 @@ export const PluginSummaryViewSchema = z.object({
   origin: PluginOriginViewSchema,
   /** Who wrote the version it runs. */
   author: PluginAuthorSchema,
+  company: GivenByCompanySchema.optional(),
+  /** Why nothing of it runs now, whatever `decision` was saved, as a finished sentence. */
+  refused: text(500).optional(),
   /** The version that works, as `plugins.version.activate` names it; null while none has built. */
   version: z.number().int().positive().nullable(),
   /**
@@ -304,6 +308,8 @@ export const ConnectedAccountViewSchema = z.object({
   id: name,
   provider: name,
   label: text(240),
+  /** The company signs in with it. */
+  company: GivenByCompanySchema.optional(),
 });
 export type ConnectedAccountView = z.infer<typeof ConnectedAccountViewSchema>;
 /** A saved account as Connected accounts lists it: whose it is and every plugin it serves. */
@@ -473,6 +479,8 @@ export const PluginCatalogEntryViewSchema = z.object({
     .nullable(),
   /** The plugin this entry is installed as; null while it is not. */
   pluginId: PluginIdSchema.nullable(),
+  /** One it gives is there whether or not the catalog can be read. */
+  company: GivenByCompanySchema.optional(),
 });
 export type PluginCatalogEntryView = z.infer<typeof PluginCatalogEntryViewSchema>;
 export const PluginCatalogPageViewSchema = z.object({
@@ -481,8 +489,8 @@ export const PluginCatalogPageViewSchema = z.object({
   cursor: z.string().max(2_048).nullable(),
   /**
    * Whether the Host could read the catalog. `unavailable`: it can't be reached
-   * right now, `items` holds only the plugins the Home carries itself, and
-   * asking again later may list it.
+   * right now, `items` holds only the company's plugins and those the Home
+   * carries itself, and asking again later may list it.
    */
   catalog: z.enum(["listed", "unavailable"]),
 });

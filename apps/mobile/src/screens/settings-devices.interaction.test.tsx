@@ -2,13 +2,15 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { MockHostClient } from "@opensteer/client/mock";
+import { MockHostClient, mockCompanyState } from "@opensteer/client/mock";
 import type { HomeKindFact } from "@opensteer/client/computers";
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import { homeOff } from "./home-off.test-support.js";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
 
 const state = vi.hoisted(() => ({
+  /** What the screen last put in its bar. */
+  bar: null as object | null,
   host: null as HostClient | null,
   page: null as NativeSettingsPageProps | null,
   /** The gate stands in the page's place. */
@@ -39,11 +41,13 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({
-    setOptions: () => undefined,
+    setOptions: (options: object) => void (state.bar = options),
     navigate: (route: string, params: unknown) => state.navigated.push({ route, params }),
   }),
 }));
-vi.mock("../navigation-header.js", () => ({ headerActions: () => ({}) }));
+vi.mock("../navigation-header.js", () => ({
+  headerActions: ({ right }: { right: { label: string } }) => ({ plus: right.label }),
+}));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => ({}),
   useMobileState: () => ({
@@ -188,6 +192,24 @@ it("draws the main computer once its row can open, not from its name alone", asy
       loadedResources: loadedResources.filter((kind) => kind !== "machine"),
     }),
   );
+});
+
+it("keeps Add a device off with the reason while the company takes no other device", async () => {
+  await render(
+    { kind: "mac", from: "exposure" },
+    async () => {
+      expect(section("add")).toMatchObject({
+        rows: [{ kind: "text", label: "Add a device" }],
+        footer: { text: "Not allowed by Acme." },
+      });
+      expect(state.bar).toMatchObject({ headerRight: undefined });
+    },
+    () => ({ company: mockCompanyState("limited") }),
+  );
+  await render({ kind: "mac", from: "exposure" }, async () => {
+    expect(section("add")).toBeUndefined();
+    expect(state.bar).toEqual({ plus: "Add a device" });
+  });
 });
 
 it("leads with where your agents run, once, then lists every other device", async () => {

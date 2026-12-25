@@ -29,3 +29,5 @@ export * from "./mock-agent-work.js";
 
 export * from "./mock-tool-step.js";
 export { mockElsewherePluginId, mockElsewhereTree, mockPhoneLayout } from "./mock-phone-layout.js";
+export * from "./mock-company.js";
+export { mockCompanyScenes, type MockCompanyScene } from "./scenes.js";

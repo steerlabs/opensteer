@@ -6803,6 +6803,38 @@ test("a Home that kept groups last reads as one without them", async () => {
   }
 });
 
+test("only a Home that knows companies is told whether the person picked the AI", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  const host = new MockPersonalHost(mock);
+  try {
+    for (const knows of [true, false]) {
+      const starts: string[] = [];
+      const client = new HttpHostClient({
+        baseUrl: "http://scoped-host",
+        capabilities: ["message-execution-v1", ...(knows ? (["company-v1"] as const) : [])],
+        fetch: async (input, init) => {
+          if (typeof init?.body === "string" && init.body.includes('"thread.start"'))
+            starts.push(init.body);
+          return host.fetch(input, init);
+        },
+        webSocketFactory: host.connect,
+      });
+      await client.load();
+      await client.dispatch({
+        type: "thread.start",
+        content: [{ type: "text", text: "Compile the app" }],
+        idempotencyKey: `knows-${knows}`,
+        picked: false,
+      });
+      expect(starts).toHaveLength(1);
+      expect(starts[0]!.includes('"picked":false')).toBe(knows);
+      client.dispose();
+    }
+  } finally {
+    host.dispose();
+  }
+});
+
 test("a Home from before groups is never sent one", async () => {
   const mock = new MockHostClient({ latencyMs: 0 });
   const host = new MockPersonalHost(mock);

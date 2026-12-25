@@ -1,5 +1,6 @@
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import type { AccountSignInProvider } from "@opensteer/core";
+import type { AccountSignInChoice } from "@opensteer/protocol/desktop";
 import { useNavigation } from "@react-navigation/native";
 import { hostsDeployment } from "@opensteer/client/computers";
 import type { AccountDeploymentDirectoryUnavailable } from "@opensteer/client/connections";
@@ -517,9 +518,9 @@ export function DeploymentsScreen(): ReactNode {
     [client, navigation],
   );
 
-  /** With the provider the person chose, the account's page goes straight on to it. */
+  /** With what the person chose, the account's page goes straight on to it. */
   const signInAccount = useCallback(
-    (provider?: AccountSignInProvider) => {
+    (provider?: AccountSignInChoice) => {
       const generation = accountFlowGeneration.current + 1;
       accountFlowGeneration.current = generation;
       const expectedSelection = client.getSnapshot().selection.deploymentId;

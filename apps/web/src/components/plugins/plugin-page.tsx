@@ -39,7 +39,8 @@ import {
   type PluginNeed,
   type PluginRequirementTarget,
 } from "@opensteer/client/plugins";
-import { mutationIdempotencyKey } from "@opensteer/client/host";
+import { companyPath } from "@opensteer/protocol";
+import { companyKeeps, fromCompany, mutationIdempotencyKey } from "@opensteer/client/host";
 import {
   useAppView,
   usePlugin,
@@ -152,8 +153,9 @@ function PluginContent({
   readonly runs: WorkflowRuns;
   readonly schedules: React.ReactNode;
 }) {
-  const { hostClient } = useShell();
+  const { hostClient, snapshot } = useShell();
   const { plugin } = data;
+  const given = fromCompany(snapshot.company, plugin);
   const [params] = useSearchParams();
   const view = usePluginView(plugin);
   const access = useMemo(() => ({ devices: [], plugins: [data.access] }), [data.access]);
@@ -179,7 +181,11 @@ function PluginContent({
         <SectionHeader
           title={view.title}
           lead={view.description}
-          action={<RenamePlugin key={plugin.name} plugin={plugin} reload={reload} />}
+          action={
+            plugin.company ? null : (
+              <RenamePlugin key={plugin.name} plugin={plugin} reload={reload} />
+            )
+          }
         />
       </div>
       <p className="plugin-page__facts" ref={facts} tabIndex={-1}>
@@ -187,7 +193,8 @@ function PluginContent({
           <span aria-hidden className="plugins-status__dot" />
           {view.state.label}
         </span>
-        {view.facts.map((fact) => (
+        {given ? <Link to={companyPath}>{given}</Link> : null}
+        {(given ? view.facts.slice(1) : view.facts).map((fact) => (
           <span key={fact}>{fact}</span>
         ))}
       </p>
@@ -261,8 +268,12 @@ function PluginContent({
       {data.webhooks.length ? <WebhooksSection data={data} reload={reload} /> : null}
       {data.share || data.hosted ? <PluginSharing data={data} reload={reload} /> : null}
       <SkillsSection data={data} />
-      <VersionsSection data={data} reload={reload} />
-      <RemoveSection data={data} />
+      {plugin.company ? (
+        <p className="settings-footnote">{companyKeeps(snapshot.company, plugin)}</p>
+      ) : (
+        <VersionsSection data={data} reload={reload} />
+      )}
+      {plugin.company?.required ? null : <RemoveSection data={data} />}
     </>
   );
 }
@@ -402,9 +413,11 @@ function AccountsSection({
 }) {
   const { hostClient, openPluginConnect } = useShell();
   const action = usePluginAction();
+  // The Home links no account to one it lets nothing of run.
+  const { refused } = data.plugin;
   // One the plugin can't work without is what it needs, said above.
   const shown = data.requirements.filter(
-    ({ links, readiness }) => links.length > 0 || readiness === "usable",
+    ({ links, readiness }) => links.length > 0 || (readiness === "usable" && !refused),
   );
   if (!shown.length) return null;
   return (
@@ -436,7 +449,7 @@ function AccountsSection({
                         onSaved={reload}
                         disabled={action.pending !== null}
                       />
-                      {many ? null : (
+                      {many || refused ? null : (
                         <button
                           aria-label={`Change ${account.label}`}
                           className="btn btn--small btn--ghost"
@@ -463,7 +476,7 @@ function AccountsSection({
                   }
                 />
               ))}
-              {many ? (
+              {many && !refused ? (
                 <button
                   className="card__row plugins-link-row"
                   disabled={!requirement.consent}
@@ -606,7 +619,10 @@ function SchedulesSection({
                   action={
                     <SettingsSwitch
                       checked={enabled}
-                      disabled={action.pending !== null}
+                      // It can still be turned off.
+                      disabled={
+                        action.pending !== null || (!enabled && Boolean(data.plugin.refused))
+                      }
                       label={`Run ${schedule.name}`}
                       onChange={(checked) =>
                         action.run(`schedule:${schedule.name}`, () =>
@@ -717,7 +733,7 @@ function WorkflowsSection({
   return (
     <section className="settings-group">
       <h2 className="settings-group__title">Workflows</h2>
-      {data.workflows === null ? (
+      {data.workflows === null && !data.plugin.refused ? (
         <p className="settings-footnote">
           {pluginView(data.plugin).needs.every(({ blocks }) => !blocks)
             ? "This version's workflows couldn't be read, so none can be started. Runs already under way are below."
@@ -731,13 +747,15 @@ function WorkflowsSection({
             title={workflow.name}
             detail={workflow.description ?? undefined}
             action={
-              <button
-                className="btn btn--small"
-                onClick={() => setStarting(workflow)}
-                type="button"
-              >
-                Start
-              </button>
+              data.plugin.refused ? null : (
+                <button
+                  className="btn btn--small"
+                  onClick={() => setStarting(workflow)}
+                  type="button"
+                >
+                  Start
+                </button>
+              )
             }
           />
         ))}
@@ -879,7 +897,8 @@ function WebhooksSection({
             title={webhook.name}
             detail={pluginWebhookStatusText(webhook)}
             action={
-              webhook.status === "setup-required" ||
+              // One that can't be set up now is only taken away.
+              (webhook.status === "setup-required" && !data.plugin.refused) ||
               webhook.status === "stopping" ||
               webhook.status === "disabled" ? (
                 <button

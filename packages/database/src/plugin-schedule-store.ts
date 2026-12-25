@@ -21,6 +21,8 @@ import {
   commandNotFoundMessage,
   type AuthoritySubject,
 } from "./resource-access.js";
+import { companyPluginStanding, ruleUnderCompany } from "./plugin-company.js";
+import { defaultPluginRules } from "./plugin-rule-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import { lockRequestThreads } from "./request-persistence.js";
 import { jsonValue } from "./store-primitives.js";
@@ -182,6 +184,7 @@ export function admitPluginSchedule(
         )
         .select([
           "plugin.name",
+          "plugin.source",
           "version.version",
           "version.sandbox",
           "settings.author",
@@ -197,13 +200,21 @@ export function admitPluginSchedule(
       const grant = execution.agentConnection?.grant;
       const resource = grant && pluginGrantResource(grant, target(input.pluginId).target);
       if (!plugin || plugin.sandbox?.deploymentId !== input.deploymentId) return "decline";
-      const rule = { decision: plugin.decision ?? "allow", tools: plugin.tools ?? allTools };
+      const rule = ruleUnderCompany(
+        {
+          decision: plugin.decision ?? defaultPluginRules.decision,
+          tools: plugin.tools ?? defaultPluginRules.tools,
+          accountRules: plugin.accountRules ?? defaultPluginRules.accountRules,
+          askUnlisted: plugin.askUnlisted ?? defaultPluginRules.askUnlisted,
+        },
+        companyPluginStanding(tx, plugin.source),
+      );
       const tool = { name: input.tool, readOnly: false };
       const given = resource ? toolScopeOf(resource.access, resource.tools) : allTools;
       // The scheduler resolves the final set of linked accounts at dispatch.
       if (
         decideAccess({ rule, given, tool }).answer !== "allow" &&
-        !plugin.accountRules?.some((own) => {
+        !rule.accountRules.some((own) => {
           const account = resource?.accounts?.find((row) => row.accountId === own.accountId);
           if (
             resource?.accounts &&
@@ -214,7 +225,7 @@ export function admitPluginSchedule(
             return false;
           return (
             decideAccess({
-              rule: pluginAccountRule(rule, own, plugin.askUnlisted ?? false),
+              rule: pluginAccountRule(rule, own, rule.askUnlisted),
               given,
               tool,
             }).answer === "allow"

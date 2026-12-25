@@ -85,7 +85,8 @@ describeStore("PostgreSQL store", (it) => {
     });
     const allowedModels = AllowedModelsSchema.parse([{ providerId: "openai", modelId: "two" }]);
     await store.rememberExecutionChoice(f.userId, { allowedModels });
-    expect(await store.getAllowedModels()).toEqual(allowedModels);
+    const own = { providedBy: null };
+    expect((await store.getModelAccess())(own)).toMatchObject({ allowed: allowedModels });
     const get = () => store.getHarnessCatalog(f.environmentId, f.harnessInstance.id);
     const limited = await get();
     expect(limited?.models[0]?.unavailableReason).toContain("disabled");
@@ -96,7 +97,7 @@ describeStore("PostgreSQL store", (it) => {
       )?.catalog,
     ).toEqual(limited);
     await store.rememberExecutionChoice(f.userId, { allowedModels: null });
-    expect(await store.getAllowedModels()).toBeUndefined();
+    expect((await store.getModelAccess())(own)).toMatchObject({ allowed: null, policy: null });
     expect(await get()).toEqual(catalog);
   });
   it("lets no superseded Runner connection erase or overwrite a newer catalog", async ({

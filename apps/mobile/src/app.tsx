@@ -17,6 +17,7 @@ import {
   useHostSelector,
 } from "@opensteer/client/react";
 import { isThisPhoneDevice } from "./screens/device-removal.js";
+import { CompanyEndedNotice, CompanyGateOverlay } from "./company/company-lazy.js";
 import { OpenComputerOverlay } from "./screens/open-computer-overlay.js";
 import {
   dropObsoleteCheckpoints,
@@ -869,6 +870,7 @@ export function App(): ReactNode {
                                 <ConnectionPill />
                               </AppLinksProvider>
                               <OpenComputerOverlay load={loadOpenComputer} />
+                              <CompanyGateOverlay />
                               {/* Outside the navigator: a Request card on the bar still navigates. */}
                               <NavigationContainerRefContext value={navigationRef}>
                                 <VoiceOverlay />
@@ -985,6 +987,7 @@ function HomeNotices(props: {
         deploymentId={deploymentId}
         hostClient={hostClient}
       />
+      <CompanyEndedNotice hostClient={hostClient} />
       <TaskNews
         deploymentId={deploymentId}
         hostClient={hostClient}

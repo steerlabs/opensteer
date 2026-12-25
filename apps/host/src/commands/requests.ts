@@ -1,5 +1,5 @@
 import { accessChangeTarget, type AccessChange, type AccessTarget } from "@opensteer/protocol";
-import { accessRuleChange, accessSubject } from "@opensteer/database";
+import { accessRuleChange, accessSubject, companyOf } from "@opensteer/database";
 import { installedPluginSources } from "../plugins/engine-storage.js";
 import { createHash } from "node:crypto";
 import {
@@ -25,6 +25,7 @@ import {
   type ThreadAccessMode,
   type ThreadId,
   type UserId,
+  programsHeld,
 } from "@opensteer/core";
 import { commandAttempts, laterBy, runCommandEffect, type LaterWork } from "./command-effect.js";
 import { homeOffersCommand } from "./owner-commands.js";
@@ -976,29 +977,33 @@ export class CommandRequestService {
       if (at >= 0) notes[at] = note;
       else if (path.length <= notePathLimit && notes.length < noteLimit) notes.push(note);
     }
+    const place = await this.#scriptPlace(command, owner, database);
+    // Said before the person agrees to a program that wouldn't run under the company's limit.
+    const held = place && programsHeld(companyOf(database).policy);
+    const gives =
+      access?.gives !== undefined
+        ? access.gives
+        : commandGives(
+            command,
+            face,
+            place,
+            await this.#automationContext(
+              {
+                ownerUserId: owner,
+                command,
+                proposer,
+                proposerCallerKey: automation?.proposerCallerKey,
+                origin: automation?.origin,
+              },
+              database,
+            ),
+          );
     return {
       sentence,
       asker,
       summary: titleFirst(sentence, ` · ${asker}`),
       ...(access?.words ? { words: access.words } : {}),
-      gives:
-        access?.gives !== undefined
-          ? access.gives
-          : commandGives(
-              command,
-              face,
-              await this.#scriptPlace(command, owner, database),
-              await this.#automationContext(
-                {
-                  ownerUserId: owner,
-                  command,
-                  proposer,
-                  proposerCallerKey: automation?.proposerCallerKey,
-                  origin: automation?.origin,
-                },
-                database,
-              ),
-            ),
+      gives: held ? [gives, held].filter(Boolean).join(" ") : gives,
       notes,
       alsoCovers: access?.alsoCovers,
       compared: access?.compared,

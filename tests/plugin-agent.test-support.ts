@@ -1,3 +1,4 @@
+import { ofNoCompany } from "../packages/database/src/company.test-support.js";
 import { AccessAsk } from "../apps/host/src/access/access-ask.js";
 import { pluginCommands } from "./plugin-command.test-support.js";
 import type { CommandRequestService } from "../apps/host/src/commands/requests.js";
@@ -575,7 +576,7 @@ export function usePluginAgentHome() {
   beforeAll(async () => {
     const clone = await cloneTestDatabase("host");
     databaseUrl = clone.url;
-    database = createDatabase({ connectionString: databaseUrl });
+    database = ofNoCompany(createDatabase({ connectionString: databaseUrl }));
     directory = await realpath(await mkdtemp(join(tmpdir(), "opensteer-plugin-agent-")));
     personal = await seedPersonalFixture(database, directory);
     store = new OpensteerStore(database);

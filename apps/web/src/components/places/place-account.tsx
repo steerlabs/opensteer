@@ -370,8 +370,8 @@ export function BrowserSignOutDialog({
   readonly failed: boolean;
   readonly onClose: () => void;
   readonly onConfirm: () => void;
-  /** Where the agents keep running: the computer's own name, or "your Cloud Computer". */
-  readonly where: string;
+  /** Where the agents keep running: its own name, or "your Cloud Computer". Null: they don't. */
+  readonly where: string | null;
 }) {
   const titleId = useId();
   return (
@@ -393,7 +393,9 @@ export function BrowserSignOutDialog({
     >
       <DialogFacts
         facts={[
-          { icon: "check", text: `Your agents keep running on ${where}.` },
+          ...(where
+            ? [{ icon: "check", text: `Your agents keep running on ${where}.` } as const]
+            : []),
           { icon: "check", text: "Your phone and computers stay signed in." },
         ]}
       />

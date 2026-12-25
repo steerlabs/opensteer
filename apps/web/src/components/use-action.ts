@@ -13,12 +13,13 @@ import {
   feedbackActions,
   failureSentence,
   presentClientIssue,
+  refusalStands,
   type ClientIssue,
   type FailureWords,
   type PopUps,
 } from "@opensteer/client/feedback";
 import { useClientAction } from "@opensteer/client/react";
-import { desktopRefusalWords } from "@opensteer/protocol/desktop";
+import { desktopRefusalStands, desktopRefusalWords } from "@opensteer/protocol/desktop";
 import { useEffect, useMemo, useRef } from "react";
 
 /**
@@ -208,7 +209,7 @@ export async function runAction<O>(
           // The Mac app's own refusals, made on purpose in words written for a person, read as
           // they are; every other failure keeps the shared wording, never its own text.
           const words = desktopRefusalWords(error);
-          if (words !== null) caught.refusal = new Refusal(words);
+          if (words !== null) caught.refusal = new Refusal(words, desktopRefusalStands(error));
         }
         throw error;
       }
@@ -216,15 +217,15 @@ export async function runAction<O>(
   });
   try {
     const outcome = await action.run(undefined);
-    if (caught.refusal && outcome.kind !== "confirmed") refusals.set(outcome, caught.refusal.words);
+    if (caught.refusal && outcome.kind !== "confirmed") refusals.set(outcome, caught.refusal);
     return outcome;
   } finally {
     action.dispose();
   }
 }
 
-/** The app's own words for an outcome its work refused with a `Refusal`. */
-const refusals = new WeakMap<ActionOutcome<unknown>, string>();
+/** The app's own refusal of an outcome its work refused with one. */
+const refusals = new WeakMap<ActionOutcome<unknown>, Refusal>();
 
 const said = (issue: ClientIssue): FailureWords => {
   const { title, detail } = presentClientIssue(issue);
@@ -235,7 +236,7 @@ const said = (issue: ClientIssue): FailureWords => {
 function outcomeFailure(outcome: ActionOutcome<unknown>): FailureWords | null {
   if (outcome.kind === "confirmed") return null;
   const refused = refusals.get(outcome);
-  if (refused !== undefined) return { title: refused, detail: null };
+  if (refused !== undefined) return { title: refused.words, detail: null };
   return outcome.issue === null ? null : said(outcome.issue);
 }
 
@@ -289,10 +290,13 @@ export async function runRead<T>(
  */
 export class Refusal extends Error {
   readonly words: string;
-  constructor(words: string) {
+  /** Asked again, it answers the same. */
+  readonly stands: boolean;
+  constructor(words: string, stands = false) {
     super(words);
     this.name = "Refusal";
     this.words = words;
+    this.stands = stands;
   }
 }
 
@@ -328,6 +332,13 @@ export async function act<O>(
 export function failureWords(reason: unknown): string | null {
   const failure = actFailure(reason);
   return failure && failureSentence(failure);
+}
+
+/** Whether a rejection from `act` would be the same again, so no Try again stands beside it. */
+export function failureStands(reason: unknown): boolean {
+  if (reason instanceof Refusal) return reason.stands;
+  if (!(reason instanceof ActionNotDone) || reason.outcome.kind === "confirmed") return false;
+  return refusals.get(reason.outcome)?.stands ?? refusalStands(reason.outcome.issue);
 }
 
 function actFailure(reason: unknown): FailureWords | null {

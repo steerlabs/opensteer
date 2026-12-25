@@ -14,16 +14,20 @@ function subscribe(listener: () => void) {
 const isOpen = () => open > 0;
 
 /**
- * React Native's modal, the only one the app uses. It stands over every screen without taking the
- * focus from the one below, so it is counted here for what must stop under it (`useModalOver`).
+ * Counts what stands over every screen without taking the focus from the one below, for what must
+ * stop under it (`useModalOver`).
  */
-export function Modal(props: ModalProps): ReactNode {
-  const shown = props.visible !== false;
+export function useStandsOver(shown: boolean): void {
   useLayoutEffect(() => {
     if (!shown) return;
     count(1);
     return () => count(-1);
   }, [shown]);
+}
+
+/** React Native's modal, the only one the app uses. */
+export function Modal(props: ModalProps): ReactNode {
+  useStandsOver(props.visible !== false);
   return <NativeModal {...props} />;
 }
 

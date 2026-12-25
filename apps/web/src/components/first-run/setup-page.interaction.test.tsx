@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { accessRead } from "@opensteer/client/access";
 import type { ThreadPlacementOption } from "@opensteer/client/host";
-import { MockHostClient } from "@opensteer/client/mock";
+import { MockHostClient, mockCompanyState } from "@opensteer/client/mock";
 import { PluginIdSchema } from "@opensteer/core";
 import { desktopWithPermissions } from "../devices/device-permissions.test-support.js";
 import type { AddHarnessAccount } from "../account-sign-in-dialog.js";
@@ -327,6 +327,33 @@ it("finishes on the ready AI, named for the app, with one press", async () => {
     },
   });
   expect(container.textContent).toContain("Task home");
+});
+
+it.each([
+  ["the company set up", { company: { required: true } }, "Acme has set one up for you."],
+  ["is the person's own", {}, "Sign in to one you already pay for."],
+])("says where the AI comes from when the one there %s", async (_whose, account, sentence) => {
+  shell.placements = [placement({})];
+  shell.snapshot = {
+    ...shellSnapshot,
+    company: mockCompanyState("plain"),
+    harnesses: [{ id: "hin_claude", ...account }],
+  } as unknown as typeof shell.snapshot;
+  await mount();
+  expect(container.textContent).toContain(sentence);
+});
+
+it("says that the company takes no AI of the person's own, and offers no way in to one", async () => {
+  shell.placements = [placement({ accountName: "Acme AI", sourceId: "openai-compatible" })];
+  shell.snapshot = {
+    ...shellSnapshot,
+    company: mockCompanyState("limited"),
+  } as typeof shell.snapshot;
+  await mount();
+  expect(radio("Acme AI").checked).toBe(true);
+  expect(container.textContent).toContain("Your own AINot allowed by Acme.");
+  const labels = [...container.querySelectorAll("button")].map(({ textContent }) => textContent);
+  expect(labels.join()).not.toMatch(/Sign in|Install|Get|More AI/u);
 });
 
 it("lets the person pick another ready AI", async () => {

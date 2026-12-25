@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { createId, HarnessIdSchema } from "@opensteer/core";
 import { expect, it } from "vitest";
 import { AgentToolActivityStore, interruptOpenHostTools } from "./agent-tool-activity-store.js";
@@ -16,7 +17,9 @@ it("lease renewal, provider session binding and run.usage refuse after owner dis
   const clone = await cloneTestDatabase("host");
   try {
     const { database, store } = await ownTestDatabaseProducer(clone.url, async () => {
-      const database = createDatabase({ connectionString: clone.url, maxConnections: 8 });
+      const database = ofNoCompany(
+        createDatabase({ connectionString: clone.url, maxConnections: 8 }),
+      );
       const store = new OpensteerStore(database, {});
       return { database, store, close: () => database.destroy() };
     });

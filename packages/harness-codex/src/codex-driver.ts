@@ -462,6 +462,7 @@ const codexSources: readonly HarnessSourceDescriptor[] = [
     label: "OpenAI",
     quota: "windows",
     sourceId: codexOpenAiSourceId,
+    unattended: { methodId: "codex-api-key" },
     stateKinds: ["ambient", "isolated"],
   },
   {
@@ -479,6 +480,7 @@ const codexSources: readonly HarnessSourceDescriptor[] = [
     label: "OpenAI-compatible endpoint",
     quota: "none",
     sourceId: codexCompatibleSourceId,
+    unattended: { methodId: "compatible-api-key" },
     stateKinds: ["isolated"],
   },
 ] as const satisfies readonly HarnessSourceDescriptor[];
@@ -5682,11 +5684,12 @@ async function inspectCodexCompatibleEndpoint(
       status: "authentication-required",
     };
   }
+  const timeoutMs = config.answerTimeoutMs ?? compatibleModelsTimeoutMs;
   let payload: unknown;
   try {
     const response = await fetchModels(`${baseUrl.replace(/\/+$/u, "")}/models`, {
       headers: { accept: "application/json", authorization: `Bearer ${apiKey}` },
-      signal: AbortSignal.any([context.signal, AbortSignal.timeout(compatibleModelsTimeoutMs)]),
+      signal: AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs)]),
     });
     if (!response.ok) {
       await response.body?.cancel();
@@ -5694,7 +5697,7 @@ async function inspectCodexCompatibleEndpoint(
     }
     payload = await readBoundedJson(response, { maximumBytes: compatibleModelsMaxBytes });
   } catch (error) {
-    return compatibleEndpointUnavailable(host, safeEndpointFailure(error));
+    return compatibleEndpointUnavailable(host, safeEndpointFailure(error, timeoutMs));
   }
   const parsed = CodexCompatibleModelListSchema.safeParse(payload);
   if (!parsed.success) {
@@ -5733,10 +5736,10 @@ function compatibleEndpointUnavailable(host: string, failure: string): HarnessIn
   };
 }
 
-function safeEndpointFailure(error: unknown): string {
+function safeEndpointFailure(error: unknown, timeoutMs: number): string {
   if (error instanceof SyntaxError) return "its model list is not JSON";
   if (error instanceof Error && error.name === "TimeoutError") {
-    return `it did not answer within ${compatibleModelsTimeoutMs / 1_000} seconds`;
+    return `it did not answer within ${timeoutMs / 1_000} seconds`;
   }
   return error instanceof Error ? error.message.slice(0, 200) : "it could not be reached";
 }

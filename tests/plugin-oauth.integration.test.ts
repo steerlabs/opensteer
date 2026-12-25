@@ -1,3 +1,4 @@
+import { ofNoCompany } from "../packages/database/src/company.test-support.js";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { pluginCommands } from "./plugin-command.test-support.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -388,7 +389,7 @@ beforeAll(async () => {
   providerOrigin = `https://127.0.0.1:${address.port}`;
   const clone = await cloneTestDatabase("host");
   const cp = await cloneTestDatabase("controlPlane");
-  database = createDatabase({ connectionString: clone.url });
+  database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   control = createControlPlaneDatabase({ connectionString: cp.url });
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => database.destroy() }));
   await ownTestDatabaseProducer(cp.url, async () => ({ close: () => control.destroy() }));
@@ -1434,7 +1435,7 @@ test("a key the service refuses is told before it is saved, and an account goes 
     { timeout: 10_000, interval: 100 },
   );
   expect((await installedPluginSources(database, [target.plugin]))[0]?.accounts).toEqual([
-    { accountId: account.id, label: "me@example.test" },
+    { accountId: account.id, label: "me@example.test", requirement: target.requirement },
   ]);
 });
 

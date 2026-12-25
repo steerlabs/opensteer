@@ -105,7 +105,7 @@ describe("Host runtime wiring", () => {
           rows.filter((row) => options.includeRemoved === true || row.removedAt == null),
       );
       const createHarnessInstance = vi.fn(async (input: unknown) => input);
-      return { createHarnessInstance, listHarnessInstances };
+      return { company: { policy: null }, createHarnessInstance, listHarnessInstances };
     }
 
     it("seeds one profile per usable driver the first time a Runner arrives", async () => {

@@ -1,6 +1,7 @@
 import { cloudBrowserMigration } from "../cloud-computers/cloud-browser-migration.js";
 import { cloudComputerInvitationMigration } from "../cloud-computers/invitations.js";
 import { agentDirectoryMigration } from "../agent-directory/migration.js";
+import { companiesMigration } from "../companies/migration.js";
 import { problemReportsMigration } from "../cloud-computers/health-migration.js";
 import { snapshotMigration } from "../cloud-computers/snapshot-migration.js";
 import { cloudComputerViewMigration } from "../cloud-computers/view-migration.js";
@@ -813,6 +814,7 @@ const migrationProvider = {
           `.execute(db);
         },
       },
+      "0082_companies": companiesMigration,
     };
   },
 };
@@ -850,6 +852,7 @@ async function validateDeferredConstraints(
 /** Constraints a migration added NOT VALID, by table and name. */
 const deferredConstraints = [
   ["oauth_refresh_token", "oauth_refresh_token_session_id_fkey"],
+  ["users", "users_company_id_fkey"],
 ] as const;
 
 /** Migrates to exactly `target`, the name of one migration, as a stack at that release is. */

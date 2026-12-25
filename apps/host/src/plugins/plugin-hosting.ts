@@ -35,6 +35,7 @@ import {
   admitExecution,
   admitPluginHomeSource,
   admitPluginServerCommand,
+  assertPluginSourceAllowed,
   assertHomeMayStartWork,
   commandNotFoundMessage,
   hostedAttempt,
@@ -308,6 +309,7 @@ export class PluginHosting {
     const operationId = hostedOperationId(ownerId, appId, actor, command);
     const prepared = await (async () => {
       const app = await this.#plugin(ownerId, appId);
+      this.#assertShareable(app);
       const version = command.version ?? app.version.version;
       if (
         options?.followsActive &&
@@ -1447,18 +1449,20 @@ export class PluginHosting {
 
   /**
    * Who other than the person may open the page, and the plugin's cloud copy, as the person's own
-   * detail shows them. Only a page the Home's gateway or a server serves can be shared. A cloud
-   * copy keeps the links it has whatever the active version's page is, so the person always sees
-   * every link that works; with no such link, `share` is null for any other page source. Links
-   * are a capability: only the person's reads carry them.
+   * detail shows them. Only a page the Home's gateway or a server serves can be shared, and none of
+   * a plugin the company gave. A cloud copy keeps the links it has whatever the active version's
+   * page is, so the person always sees every link that works; with no such link, `share` is null
+   * for whatever cannot be shared. Links are a capability: only the person's reads carry them.
    */
   async detail(
     ownerId: UserId,
-    plugin: Pick<PluginRecord, "id" | "hosted"> & { readonly pageSource: PluginPageSource },
+    plugin: Pick<PluginRecord, "company" | "id" | "hosted"> & {
+      readonly pageSource: PluginPageSource;
+    },
     options?: { readonly refreshCloud?: boolean },
   ): Promise<{ share: AppAccessView | null; hosted: AppHostedView | null }> {
     const pluginId = parseAppId(plugin.id);
-    const shareable = isShareablePage(plugin.pageSource);
+    const shareable = isShareablePage(plugin.pageSource) && !plugin.company.managed;
     const linked = shareable || Boolean(plugin.hosted);
     const [records, hostedBlocker] = await Promise.all([
       linked ? this.#hosting.access(ownerId, [pluginId]) : [],
@@ -1522,15 +1526,24 @@ export class PluginHosting {
     version?: number,
   ): Promise<HostedPlugin> {
     const record = await this.#plugins.get(ownerId, pluginId, version);
+    if (!record?.version || record.deleting) throw notFound();
+    if (page === "shareable") this.#assertShareable(record);
     if (
-      !record?.version ||
-      record.deleting ||
-      (page !== "any" &&
-        !isShareablePage(record.version.pageSource) &&
-        !(page === "linked" && record.hosted))
+      page !== "any" &&
+      !isShareablePage(record.version.pageSource) &&
+      !(page === "linked" && record.hosted)
     )
       throw notFound();
     return record as HostedPlugin;
+  }
+
+  /** A plugin of the company's never goes to the cloud, whatever its page is. */
+  #assertShareable({ source }: Pick<PluginRecord, "source">): void {
+    try {
+      assertPluginSourceAllowed(this.#database, source, "shared");
+    } catch (error) {
+      throw raisedBeforeEffect(error as Error);
+    }
   }
 
   /**

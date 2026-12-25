@@ -641,6 +641,10 @@ export const HarnessSourceFieldSchema = z.object({
   required: z.boolean().optional(),
 });
 export type HarnessSourceField = z.infer<typeof HarnessSourceFieldSchema>;
+const HarnessSetupMethodIdSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/)
+  .max(100);
 export const HarnessSourceDescriptorSchema = z.object({
   detail: z.string().trim().min(1).max(300).optional(),
   // Unknown optional inputs can be skipped independently. A required unknown
@@ -670,6 +674,13 @@ export const HarnessSourceDescriptorSchema = z.object({
   /** What usage this source can ever report. "none" means a bar would be a lie. */
   quota: z.enum(["windows", "none"]),
   sourceId: HarnessSourceIdSchema,
+  /**
+   * An isolated account can be signed in with a key alone, by this method, with nobody there.
+   * `needsNoFields`: the source's fields serve only its other methods.
+   */
+  unattended: z
+    .object({ methodId: HarnessSetupMethodIdSchema, needsNoFields: z.boolean().optional() })
+    .optional(),
   /** Which profile state kinds may hold an account of this source. */
   // Added state choices do not invalidate the understood choices.
   stateKinds: z
@@ -714,6 +725,11 @@ export const HarnessInstallStateSchema = z.object({
 });
 export type HarnessInstallState = z.infer<typeof HarnessInstallStateSchema>;
 
+const knownAccessModes = z
+  .array(z.string())
+  .max(100)
+  .transform((modes) => modes.filter((mode) => ThreadAccessModeSchema.safeParse(mode).success));
+
 const runnableHarnessDriver = z.object({
   /** Can run a live WebRTC conversation under the same authority as other Runs. */
   voiceCalls: z.boolean().optional(),
@@ -726,11 +742,18 @@ const runnableHarnessDriver = z.object({
    * reach the relay socket.
    */
   // Only understood access alternatives can be offered to a Thread.
-  accessModes: z
-    .array(z.string())
-    .max(100)
-    .transform((modes) => modes.filter((mode) => ThreadAccessModeSchema.safeParse(mode).success))
-    .pipe(z.array(ThreadAccessModeSchema).min(1).max(4)),
+  accessModes: knownAccessModes.pipe(z.array(ThreadAccessModeSchema).min(1).max(4)),
+  /**
+   * Said by the Home alone, whenever a company limits access: the modes nobody may choose here now,
+   * whether or not the engine has them, and why. Work that asks for one runs in the next stricter
+   * mode the engine has.
+   */
+  withheldAccessModes: z
+    .object({
+      modes: knownAccessModes.pipe(z.array(ThreadAccessModeSchema).max(4)),
+      reason: z.string().max(500),
+    })
+    .optional(),
   driverKind: HarnessIdSchema,
   /**
    * Whether this engine renders an MCP image content block to the model.
@@ -817,6 +840,8 @@ const unavailableHarnessDriver = z.object({
   install: HarnessInstallStateSchema.optional(),
   readiness: z.literal("unavailable"),
   reason: z.string().trim().min(1).max(500),
+  /** Said by the Home alone: the company rules it out, so asking the engine again changes nothing. */
+  withheld: z.literal(true).optional(),
 });
 
 export const RunnerHarnessDriverSchema = z.discriminatedUnion("readiness", [
@@ -944,6 +969,11 @@ export const HarnessModelDescriptorSchema = z.strictObject({
   /** References `catalog.subProviders[].id` for grouped multi-backend catalogs. */
   subProviderId: z.string().trim().min(1).max(100).optional(),
   unavailableReason: z.string().trim().min(1).max(500).optional(),
+  /**
+   * Said by the Home alone, beside `unavailableReason`: the company rules the model out here, so
+   * asking the engine again changes nothing. Never for the person's own limit, which they can lift.
+   */
+  withheld: z.literal(true).optional(),
 });
 export const HarnessModelDescriptorViewSchema = z.object({
   ...HarnessModelDescriptorSchema.shape,
@@ -989,10 +1019,6 @@ export const HarnessModelSettingsMapViewSchema = z
  * or malicious catalog from growing without limit before serialization.
  */
 const HarnessConnectionSlotSchema = z
-  .string()
-  .regex(/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/)
-  .max(100);
-const HarnessSetupMethodIdSchema = z
   .string()
   .regex(/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/)
   .max(100);

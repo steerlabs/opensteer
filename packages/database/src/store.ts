@@ -11,6 +11,7 @@ import * as backgroundWork from "./background-work-store.js";
 import * as waitingInputs from "./waiting-inputs.js";
 import { setExecutionClock, withPersonalReadTransaction } from "./personal-transaction.js";
 import { readAgentTaskWork } from "./task-work.js";
+import { agentsHeld } from "./connection-liveness.js";
 import { pauseLineageTrigger, TriggerStore } from "./trigger-store.js";
 import {
   claimConnectionCleanup,
@@ -158,6 +159,7 @@ import {
 import * as executionStore from "./execution-store.js";
 import { threadsExecutingOnRunner } from "./execution-authority.js";
 import { type RunDispatchContext } from "./execution-store.js";
+import { wholeCompanyOf, type Company } from "./company.js";
 import * as harnessStore from "./harness-store.js";
 import {
   type AccountOrigin,
@@ -1124,6 +1126,7 @@ export class OpensteerStore {
     readonly settled: readonly string[];
   }> {
     await requestExpiredCleanups(this.#database);
+    const held = agentsHeld(this.#database);
     const failures: unknown[] = [];
     const settled: string[] = [];
     const step = async (work: () => Promise<unknown>) => {
@@ -1261,6 +1264,7 @@ export class OpensteerStore {
                       ...(reason === "narrowed" || row.originConnectionId !== connectionId
                         ? { keepQueueRunning: true }
                         : {}),
+                      ...(reason === "narrowed" && held ? { companyStop: held } : {}),
                     }),
                   true,
                 );
@@ -1379,6 +1383,7 @@ export class OpensteerStore {
       readonly afterId?: HarnessInstanceId;
       readonly id?: HarnessInstanceId;
       readonly limit?: number;
+      readonly sameOwnerAs?: HarnessInstanceId | undefined;
     } = {},
   ) {
     return harnessStore.listAgentHarnessInstancesForUser(this.#database, userId, options);
@@ -1458,8 +1463,21 @@ export class OpensteerStore {
   async getAgentHomeInstructions(userId: UserId, computerId: RunnerId) {
     return readAgentHomeInstructions(this.#database, userId, computerId);
   }
-  getAllowedModels() {
-    return harnessStore.getAllowedModels(this.#database);
+  /** The company of this Home, in memory. */
+  get company(): Company {
+    return wholeCompanyOf(this.#database);
+  }
+  getModelAccess() {
+    return harnessStore.getModelAccess(this.#database);
+  }
+  companyModelRefusal(
+    id: HarnessInstanceId,
+    model: Pick<ModelSelection, "providerId" | "modelId">,
+  ) {
+    return harnessStore.companyModelRefusal(this.#database, id, model);
+  }
+  accountOwnerRefusal(from: HarnessInstanceId, to: HarnessInstanceId) {
+    return harnessStore.accountOwnerRefusal(this.#database, from, to);
   }
   async getExecutionPreferences(userId: UserId): Promise<ExecutionPreferences> {
     return harnessStore.getExecutionPreferences(this.#database, userId);
@@ -2203,6 +2221,23 @@ export class OpensteerStore {
     );
     if (stopped) this.#announce(stopped.revokedGrants);
     return stopped;
+  }
+  /** Ends the work on an AI account the company took back; each Run says why. */
+  stopRunsOnWithdrawnAccount(
+    id: HarnessInstanceId,
+    message: string,
+    onStopped: () => void,
+  ): Promise<void> {
+    return executionRecovery.stopRunsOnWithdrawnAccount(
+      this.#database,
+      this.#links,
+      id,
+      message,
+      (stop) => {
+        this.#announce(stop.revokedGrants);
+        onStopped();
+      },
+    );
   }
   nextExecutionDeadline(): Promise<Date | null> {
     return executionRecovery.nextExecutionDeadline(this.#database);

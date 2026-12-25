@@ -245,6 +245,11 @@ import {
   waitingCloudComputerMigrationName,
 } from "./waiting-cloud-computer-migration.js";
 export { waitingCloudComputerMigrationName };
+import {
+  applyCompanyConnection,
+  companyConnectionMigrationName,
+} from "./company-connection-migration.js";
+export { companyConnectionMigrationName };
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
@@ -2021,6 +2026,7 @@ export function migrationProvider(options?: {
               [mainComputerStayedMigrationName]: { up: applyMainComputerStayed },
               [historyIndexesMigrationName]: { up: applyHistoryIndexes },
               [accountOriginMigrationName]: { up: applyAccountOrigin },
+              [companyConnectionMigrationName]: { up: applyCompanyConnection },
             }
           : {}),
       };

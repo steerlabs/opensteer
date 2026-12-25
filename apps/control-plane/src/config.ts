@@ -12,6 +12,7 @@ import { BrowserAppsSchema, type BrowserApp } from "./cloud-computers/browser-ap
 import type { AppleSignInConfig } from "./auth/apple-sign-in.js";
 import type { AppReviewSignInConfig } from "./auth/app-review-sign-in.js";
 import {
+  foldEmail,
   isBareOrigin,
   isSecureOrLoopbackOrigin,
   NativeOAuthClientSetSchema,
@@ -184,11 +185,7 @@ const AccountEnvironmentSchema = z
     OPENSTEER_PERSONAL_ACCOUNT_LINK_OPERATION_KEY: Base64UrlKeySchema,
     OPENSTEER_GOOGLE_CLIENT_ID: z.string().min(1),
     OPENSTEER_GOOGLE_CLIENT_SECRET: z.string().min(1),
-    OPENSTEER_APP_REVIEW_EMAIL: z
-      .string()
-      .transform((value) => value.normalize("NFKC").trim().toLowerCase())
-      .pipe(z.email().max(320))
-      .optional(),
+    OPENSTEER_APP_REVIEW_EMAIL: z.string().transform(foldEmail).pipe(z.email().max(320)).optional(),
     OPENSTEER_APP_REVIEW_PASSWORD: z.string().min(24).max(4_096).optional(),
     /**
      * The synthetic purchase's own Account (monitored checkout), signed in the
@@ -197,7 +194,7 @@ const AccountEnvironmentSchema = z
      */
     OPENSTEER_SYNTHETIC_SIGN_IN_EMAIL: z
       .string()
-      .transform((value) => value.normalize("NFKC").trim().toLowerCase())
+      .transform(foldEmail)
       .pipe(z.email().max(320))
       .optional(),
     OPENSTEER_SYNTHETIC_SIGN_IN_PASSWORD: z.string().min(24).max(4_096).optional(),

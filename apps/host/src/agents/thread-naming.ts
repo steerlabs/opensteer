@@ -3,6 +3,7 @@ import {
   backgroundModelWants,
   excludedBackgroundAccounts,
   taskTitleInstructionsFrom,
+  usable,
   type EnvironmentId,
   type ResolvedModelCandidate,
   type ThreadId,
@@ -127,6 +128,7 @@ export class ThreadNaming {
       { store, runners },
       {
         userId: input.requestedBy,
+        about: input,
         wants: (settings) => backgroundModelWants(settings, "naming"),
         original: { ...input, fromPastRun: true },
         canRun: backgroundTextSupport(runners),
@@ -148,7 +150,8 @@ export class ThreadNaming {
       if (this.#shutdown.signal.aborted) return;
       if (deadline !== undefined && Date.now() >= deadline) break;
       const attempt = await this.#whenRunnerFree(candidate.environmentId, async () => {
-        // Checked once a slot is free, just before sending: the wait can outlast an exclusion.
+        // Checked once a slot is free, just before sending: the wait can outlast an exclusion or
+        // a limit.
         const identity = runners.identityForEnvironment(candidate.environmentId);
         if (!identity) return { failure: "offline" as const };
         const [current, harness, { settings }] = await Promise.all([
@@ -170,6 +173,9 @@ export class ThreadNaming {
           !(await store.environmentIsAvailableToUser(candidate.environmentId, input.requestedBy))
         )
           return { failure: "account-changed" as const };
+        const access = (await store.getModelAccess())(harness);
+        if (!usable({ ...access, model: candidate.runModelSelection }).ok)
+          return { failure: "refused" as const };
         deadline ??= Date.now() + 120_000;
         const expiresAt = Math.min(deadline, Date.now() + 60_000);
         const customInstructions = taskTitleInstructionsFrom(settings);

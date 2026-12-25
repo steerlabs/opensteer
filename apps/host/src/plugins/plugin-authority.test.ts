@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createId, type AgentGrant } from "@opensteer/core";
-import { PluginStore, type OpensteerStore, type PluginAgentStore } from "@opensteer/database";
+import {
+  companyInForce,
+  PluginStore,
+  type OpensteerStore,
+  type PluginAgentStore,
+} from "@opensteer/database";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import {
   pluginAccountLimits,
@@ -255,6 +260,53 @@ test("a sandbox's own call that nobody watches keeps to the plugin's tools and a
   );
 });
 
+test("the company's word stops the person's own call, which their own Off does not", async () => {
+  const owner = createId("user");
+  vi.spyOn(PluginStore.prototype, "get").mockResolvedValue({
+    version: { sandbox: { deploymentId: "v1" } },
+  } as never);
+  const decide = async (refused: string | undefined, operation: string, pinned = false) => {
+    const authority = new PluginAuthority({
+      store: {} as OpensteerStore,
+      settings: {
+        settings: async () => [
+          {
+            pluginId: "app_test",
+            access: "off",
+            decision: "refuse",
+            tools: { kind: "all" },
+            askUnlisted: false,
+            accountRules: [],
+            ...(refused ? { refused } : {}),
+          },
+        ],
+      } as unknown as PluginAgentStore,
+      owner: async () => owner,
+    });
+    if (pinned)
+      authority.pinOwnerCall("owner:call", owner, "app_test", "v1", undefined, {
+        readOnly: false,
+        unattended: false,
+      });
+    const { allowed, codeRefused } = await authority.authorize({
+      caller: "personal",
+      mode: "automatic",
+      operation,
+      plugin: "app_test",
+      ...(pinned ? { version: "v1", execution: "owner:call", tool: "read", write: false } : {}),
+    });
+    return [allowed, codeRefused ?? false];
+  };
+  const reason = "Not allowed by Acme.";
+  expect(await decide(undefined, "call", true)).toEqual([true, false]);
+  expect(await decide(reason, "call", true)).toEqual([false, false]);
+  for (const operation of ["webhook", "page", "background", "personWorkflow", "activate"])
+    expect((await decide(reason, operation))[0], operation).toBe(false);
+  // It can still be looked at and taken apart, and none of its code runs for that.
+  for (const operation of ["detail", "manage", "unlinkAccount", "remove"])
+    expect(await decide(reason, operation), operation).toEqual([true, true]);
+});
+
 test("retires completed occurrences while retaining a handed-off execution", async () => {
   const authority = new PluginAuthority({
     store: {} as OpensteerStore,
@@ -293,6 +345,7 @@ test("a full-access Run is refused every operation that is not listed for agents
   const owner = createId("user");
   const authority = new PluginAuthority({
     store: {
+      company: { policy: null },
       getThreadForOwner: async () => ({ accessMode: "full-access" }),
       assertActiveGrant: async () => undefined,
     } as unknown as OpensteerStore,
@@ -471,4 +524,100 @@ test("a tool asks first where only accounts that do could serve it", () => {
   expect(asks({ type: "object" }, [], ["work"])).toBe(true);
   expect(asks({ type: "object" }, [], ["work", "personal"])).toBe(false);
   expect(asks({ type: "object" }, ["work"], ["personal"])).toBe(false);
+});
+
+test("what nobody waits for is told that the Home holds new work, before any word on the plugin", async () => {
+  const workHeld = vi.fn(async () => true);
+  const authority = new PluginAuthority({
+    store: {} as OpensteerStore,
+    settings: {
+      settings: async () => [
+        {
+          pluginId: "app_test",
+          access: "off",
+          decision: "refuse",
+          tools: { kind: "all" },
+          askUnlisted: false,
+          accountRules: [],
+          refused: "Not allowed by Acme.",
+        },
+      ],
+    } as unknown as PluginAgentStore,
+    owner: async () => createId("user"),
+    workHeld,
+  });
+  const ask = (operation: string, more: object = {}) =>
+    authority.authorize({
+      caller: "personal",
+      mode: "automatic",
+      operation,
+      plugin: "app_test",
+      ...more,
+    });
+  const held = { allowed: false, reason: "home-held" };
+  expect(await ask("background")).toEqual(held);
+  expect(await ask("webhook")).toEqual(held);
+  expect(await ask("prepareTools")).toEqual(held);
+  expect(await ask("personWorkflow", { workflowRun: "wfr_one" })).toEqual(held);
+  // It may start now, and the company's word on this plugin is what counts.
+  workHeld.mockResolvedValue(false);
+  expect(await ask("background", { workflowRun: "wfr_one" })).toEqual({
+    allowed: false,
+    reason: "plugin-target-unavailable",
+    because: "Not allowed by Acme.",
+  });
+  // What the person looks at asks nothing of the hold.
+  workHeld.mockClear();
+  await ask("detail");
+  expect(workHeld).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["begins", { allowed: false, reason: "home-held" }],
+  ["ends", { allowed: true }],
+] as const)("refuses no step for good when the company's hold %s meanwhile", async (what, said) => {
+  const free = companyInForce({ rules: null });
+  const held = companyInForce({ rules: null, suspended: true, held: "Acme's settings wait." });
+  const [before, after] = what === "begins" ? [free, held] : [held, free];
+  const company = { current: before };
+  const authority = new PluginAuthority({
+    store: {} as OpensteerStore,
+    settings: {
+      settings: async () => [
+        {
+          pluginId: "app_test",
+          access: company.current === held ? "off" : "all",
+          decision: company.current === held ? "refuse" : "allow",
+          tools: { kind: "all" },
+          accountRules: [],
+          ...(company.current === held ? { refused: "Not now." } : {}),
+        },
+      ],
+      database: {
+        transaction: () => ({
+          execute: async () =>
+            company.current === held
+              ? { execution: null, reason: "starter_changed" }
+              : { execution: {}, mode: "full-access", threadId: null },
+        }),
+      },
+    } as unknown as PluginAgentStore,
+    owner: async () => createId("user"),
+    company,
+    // It is asked between the settings and the step, and the rules change right there.
+    workHeld: async () => {
+      const waits = company.current === held && what === "begins";
+      company.current = after;
+      return waits;
+    },
+  });
+  expect(
+    await authority.authorize({
+      caller: "personal",
+      mode: "automatic",
+      operation: "background",
+      plugin: "app_test",
+      workflowRun: "run",
+    }),
+  ).toMatchObject(said);
 });

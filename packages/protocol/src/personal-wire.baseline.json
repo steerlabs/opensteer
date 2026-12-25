@@ -3,6 +3,11 @@
  "minimumServedApiVersion": 80,
  "capabilities": {
   "rpc automaticModels.get": "automatic-models-v1",
+  "rpc company.get": "company-v1",
+  "command company.join": "company-v1",
+  "command company.cancel": "company-v1",
+  "command company.leave": "company-v1",
+  "command company.check": "company-v1",
   "rpc browser.searchSuggestions.get": "browser-search-suggestions-v1",
   "command browser.sign-in.copy": "browser-sign-in-copy-v1",
   "command device.exit.enable": "hosted-browser-exit-v1",
@@ -3111,6 +3116,11 @@
      "pattern": "^uib_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     }
    },
+   "additionalProperties": false
+  },
+  "rpc company.get": {
+   "type": "object",
+   "properties": {},
    "additionalProperties": false
   },
   "command tab.open": {
@@ -6778,6 +6788,88 @@
     }
    }
   },
+  "command company.join": {
+   "type": "object",
+   "properties": {
+    "idempotencyKey": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 255
+    },
+    "type": {
+     "type": "string",
+     "const": "company.join"
+    },
+    "server": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 2048
+    }
+   },
+   "required": [
+    "idempotencyKey",
+    "type",
+    "server"
+   ],
+   "additionalProperties": false
+  },
+  "command company.cancel": {
+   "type": "object",
+   "properties": {
+    "idempotencyKey": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 255
+    },
+    "type": {
+     "type": "string",
+     "const": "company.cancel"
+    }
+   },
+   "required": [
+    "idempotencyKey",
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "command company.leave": {
+   "type": "object",
+   "properties": {
+    "idempotencyKey": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 255
+    },
+    "type": {
+     "type": "string",
+     "const": "company.leave"
+    }
+   },
+   "required": [
+    "idempotencyKey",
+    "type"
+   ],
+   "additionalProperties": false
+  },
+  "command company.check": {
+   "type": "object",
+   "properties": {
+    "idempotencyKey": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 255
+    },
+    "type": {
+     "type": "string",
+     "const": "company.check"
+    }
+   },
+   "required": [
+    "idempotencyKey",
+    "type"
+   ],
+   "additionalProperties": false
+  },
   "command access.set": {
    "type": "object",
    "properties": {
@@ -8832,6 +8924,9 @@
       "modelSelection"
      ],
      "additionalProperties": false
+    },
+    "picked": {
+     "type": "boolean"
     },
     "environmentId": {
      "type": "string",
@@ -30082,6 +30177,21 @@
          "agent"
         ]
        },
+       "company": {
+        "type": "object",
+        "properties": {
+         "required": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "required"
+        ]
+       },
+       "refused": {
+        "type": "string",
+        "maxLength": 500
+       },
        "version": {
         "anyOf": [
          {
@@ -30576,6 +30686,21 @@
          "catalog",
          "agent"
         ]
+       },
+       "company": {
+        "type": "object",
+        "properties": {
+         "required": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "required"
+        ]
+       },
+       "refused": {
+        "type": "string",
+        "maxLength": 500
        },
        "version": {
         "anyOf": [
@@ -31231,6 +31356,21 @@
         "catalog",
         "agent"
        ]
+      },
+      "company": {
+       "type": "object",
+       "properties": {
+        "required": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "required"
+       ]
+      },
+      "refused": {
+       "type": "string",
+       "maxLength": 500
       },
       "version": {
        "anyOf": [
@@ -32044,6 +32184,17 @@
             "label": {
              "type": "string",
              "maxLength": 240
+            },
+            "company": {
+             "type": "object",
+             "properties": {
+              "required": {
+               "type": "boolean"
+              }
+             },
+             "required": [
+              "required"
+             ]
             }
            },
            "required": [
@@ -33293,6 +33444,17 @@
           "type": "null"
          }
         ]
+       },
+       "company": {
+        "type": "object",
+        "properties": {
+         "required": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "required"
+        ]
        }
       },
       "required": [
@@ -33453,6 +33615,17 @@
        "type": "null"
       }
      ]
+    },
+    "company": {
+     "type": "object",
+     "properties": {
+      "required": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "required"
+     ]
     }
    },
    "required": [
@@ -33525,6 +33698,17 @@
        "label": {
         "type": "string",
         "maxLength": 240
+       },
+       "company": {
+        "type": "object",
+        "properties": {
+         "required": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "required"
+        ]
        },
        "providerName": {
         "type": "string",
@@ -33989,6 +34173,17 @@
        "label": {
         "type": "string",
         "maxLength": 240
+       },
+       "company": {
+        "type": "object",
+        "properties": {
+         "required": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "required"
+        ]
        }
       },
       "required": [
@@ -52855,6 +53050,9 @@
           "enum": [
            "background-work"
           ]
+         },
+         "waitingReason": {
+          "type": "string"
          }
         },
         "required": [
@@ -63054,6 +63252,9 @@
           "enum": [
            "background-work"
           ]
+         },
+         "waitingReason": {
+          "type": "string"
          }
         },
         "required": [
@@ -94467,6 +94668,280 @@
            "name"
           ]
          }
+        },
+        "company": {
+         "type": "object",
+         "properties": {
+          "source": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 64
+          },
+          "server": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "name": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 200
+          },
+          "supportUrl": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "status": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 64
+          },
+          "joined": {
+           "type": "boolean"
+          },
+          "locked": {
+           "type": "boolean"
+          },
+          "canLeave": {
+           "type": "boolean"
+          },
+          "person": {
+           "anyOf": [
+            {
+             "type": "object",
+             "properties": {
+              "name": {
+               "type": "string"
+              },
+              "email": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "name",
+              "email"
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "joinedAt": {
+           "anyOf": [
+            {
+             "type": "string",
+             "format": "date-time",
+             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "lastAnswerAt": {
+           "anyOf": [
+            {
+             "type": "string",
+             "format": "date-time",
+             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "freshUntil": {
+           "anyOf": [
+            {
+             "type": "string",
+             "format": "date-time",
+             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "revision": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "limits": {
+           "type": "object",
+           "properties": {
+            "says": {
+             "type": "array",
+             "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+             }
+            },
+            "refused": {
+             "type": "object",
+             "properties": {
+              "accounts": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 2000
+              },
+              "plugins": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 2000
+              },
+              "agents": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 2000
+              },
+              "computers": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 2000
+              },
+              "phones": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 2000
+              }
+             }
+            }
+           },
+           "required": [
+            "says",
+            "refused"
+           ]
+          },
+          "provides": {
+           "type": "object",
+           "properties": {
+            "instructions": {
+             "type": "boolean"
+            },
+            "skills": {
+             "type": "array",
+             "items": {
+              "type": "string"
+             }
+            },
+            "accounts": {
+             "type": "array",
+             "items": {
+              "type": "object",
+              "properties": {
+               "key": {
+                "type": "string"
+               },
+               "id": {
+                "type": "string"
+               },
+               "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+               },
+               "state": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+               },
+               "problem": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+               }
+              },
+              "required": [
+               "key",
+               "name",
+               "state"
+              ]
+             }
+            },
+            "plugins": {
+             "type": "array",
+             "items": {
+              "type": "object",
+              "properties": {
+               "key": {
+                "type": "string"
+               },
+               "id": {
+                "type": "string"
+               },
+               "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+               },
+               "required": {
+                "type": "boolean"
+               },
+               "state": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+               },
+               "problem": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+               }
+              },
+              "required": [
+               "key",
+               "name",
+               "required",
+               "state"
+              ]
+             }
+            }
+           },
+           "required": [
+            "instructions",
+            "skills",
+            "accounts",
+            "plugins"
+           ]
+          },
+          "problem": {
+           "anyOf": [
+            {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 2000
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "source",
+          "server",
+          "name",
+          "supportUrl",
+          "status",
+          "joined",
+          "locked",
+          "canLeave",
+          "person",
+          "joinedAt",
+          "lastAnswerAt",
+          "freshUntil",
+          "revision",
+          "limits",
+          "provides",
+          "problem"
+         ]
         }
        },
        "required": [
@@ -94745,6 +95220,26 @@
                  "items": {
                   "type": "string"
                  }
+                },
+                "withheldAccessModes": {
+                 "type": "object",
+                 "properties": {
+                  "modes": {
+                   "maxItems": 100,
+                   "type": "array",
+                   "items": {
+                    "type": "string"
+                   }
+                  },
+                  "reason": {
+                   "type": "string",
+                   "maxLength": 500
+                  }
+                 },
+                 "required": [
+                  "modes",
+                  "reason"
+                 ]
                 },
                 "driverKind": {
                  "type": "string",
@@ -95055,6 +95550,10 @@
                  "type": "string",
                  "minLength": 1,
                  "maxLength": 500
+                },
+                "withheld": {
+                 "type": "boolean",
+                 "const": true
                 }
                },
                "required": [
@@ -95646,6 +96145,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500
+                   },
+                   "withheld": {
+                    "type": "boolean",
+                    "const": true
                    }
                   },
                   "required": [
@@ -96229,6 +96732,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500
+                   },
+                   "withheld": {
+                    "type": "boolean",
+                    "const": true
                    }
                   },
                   "required": [
@@ -96749,6 +97256,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500
+                   },
+                   "withheld": {
+                    "type": "boolean",
+                    "const": true
                    }
                   },
                   "required": [
@@ -97235,6 +97746,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500
+                   },
+                   "withheld": {
+                    "type": "boolean",
+                    "const": true
                    }
                   },
                   "required": [
@@ -99713,6 +100228,11 @@
            "signInRequired": {
             "type": "boolean",
             "const": true
+           },
+           "refused": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
            }
           },
           "required": [
@@ -99943,6 +100463,20 @@
            },
            "wasSignedInAs": {
             "type": "string"
+           },
+           "company": {
+            "type": "object",
+            "properties": {
+             "required": {
+              "type": "boolean"
+             }
+            },
+            "required": [
+             "required"
+            ]
+           },
+           "refused": {
+            "type": "string"
            }
           },
           "required": [
@@ -100014,6 +100548,26 @@
                  "items": {
                   "type": "string"
                  }
+                },
+                "withheldAccessModes": {
+                 "type": "object",
+                 "properties": {
+                  "modes": {
+                   "maxItems": 100,
+                   "type": "array",
+                   "items": {
+                    "type": "string"
+                   }
+                  },
+                  "reason": {
+                   "type": "string",
+                   "maxLength": 500
+                  }
+                 },
+                 "required": [
+                  "modes",
+                  "reason"
+                 ]
                 },
                 "driverKind": {
                  "type": "string",
@@ -100324,6 +100878,10 @@
                  "type": "string",
                  "minLength": 1,
                  "maxLength": 500
+                },
+                "withheld": {
+                 "type": "boolean",
+                 "const": true
                 }
                },
                "required": [
@@ -100915,6 +101473,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500
+                   },
+                   "withheld": {
+                    "type": "boolean",
+                    "const": true
                    }
                   },
                   "required": [
@@ -101498,6 +102060,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500
+                   },
+                   "withheld": {
+                    "type": "boolean",
+                    "const": true
                    }
                   },
                   "required": [
@@ -102018,6 +102584,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500
+                   },
+                   "withheld": {
+                    "type": "boolean",
+                    "const": true
                    }
                   },
                   "required": [
@@ -102504,6 +103074,10 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500
+                   },
+                   "withheld": {
+                    "type": "boolean",
+                    "const": true
                    }
                   },
                   "required": [
@@ -106474,6 +107048,11 @@
         "type": "boolean",
         "const": true
        },
+       "refused": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+       },
        "pinnedThreads": {
         "type": "integer",
         "minimum": 0,
@@ -108773,6 +109352,345 @@
      ]
     }
    }
+  },
+  "rpc company.get": {
+   "type": "object",
+   "properties": {
+    "company": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "source": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 64
+        },
+        "server": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "name": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        },
+        "supportUrl": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "status": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 64
+        },
+        "joined": {
+         "type": "boolean"
+        },
+        "locked": {
+         "type": "boolean"
+        },
+        "canLeave": {
+         "type": "boolean"
+        },
+        "person": {
+         "anyOf": [
+          {
+           "type": "object",
+           "properties": {
+            "name": {
+             "type": "string"
+            },
+            "email": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "name",
+            "email"
+           ]
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "joinedAt": {
+         "anyOf": [
+          {
+           "type": "string",
+           "format": "date-time",
+           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "lastAnswerAt": {
+         "anyOf": [
+          {
+           "type": "string",
+           "format": "date-time",
+           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "freshUntil": {
+         "anyOf": [
+          {
+           "type": "string",
+           "format": "date-time",
+           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "revision": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "limits": {
+         "type": "object",
+         "properties": {
+          "says": {
+           "type": "array",
+           "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+           }
+          },
+          "refused": {
+           "type": "object",
+           "properties": {
+            "accounts": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 2000
+            },
+            "plugins": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 2000
+            },
+            "agents": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 2000
+            },
+            "computers": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 2000
+            },
+            "phones": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 2000
+            }
+           }
+          }
+         },
+         "required": [
+          "says",
+          "refused"
+         ]
+        },
+        "provides": {
+         "type": "object",
+         "properties": {
+          "instructions": {
+           "type": "boolean"
+          },
+          "skills": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          },
+          "accounts": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "key": {
+              "type": "string"
+             },
+             "id": {
+              "type": "string"
+             },
+             "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+             },
+             "state": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+             },
+             "problem": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+             }
+            },
+            "required": [
+             "key",
+             "name",
+             "state"
+            ]
+           }
+          },
+          "plugins": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "key": {
+              "type": "string"
+             },
+             "id": {
+              "type": "string"
+             },
+             "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+             },
+             "required": {
+              "type": "boolean"
+             },
+             "state": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+             },
+             "problem": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+             }
+            },
+            "required": [
+             "key",
+             "name",
+             "required",
+             "state"
+            ]
+           }
+          }
+         },
+         "required": [
+          "instructions",
+          "skills",
+          "accounts",
+          "plugins"
+         ]
+        },
+        "problem": {
+         "anyOf": [
+          {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 2000
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "required": [
+        "source",
+        "server",
+        "name",
+        "supportUrl",
+        "status",
+        "joined",
+        "locked",
+        "canLeave",
+        "person",
+        "joinedAt",
+        "lastAnswerAt",
+        "freshUntil",
+        "revision",
+        "limits",
+        "provides",
+        "problem"
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "joining": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "server": {
+         "type": "string"
+        },
+        "state": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 64
+        },
+        "problem": {
+         "anyOf": [
+          {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 2000
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "required": [
+        "server",
+        "state",
+        "problem"
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "finishOn": {
+     "anyOf": [
+      {
+       "type": "string",
+       "minLength": 1
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "company",
+    "joining",
+    "finishOn"
+   ]
   },
   "command iphone.screen.attach": {
    "type": "object",
@@ -114960,6 +115878,17 @@
       "label": {
        "type": "string",
        "maxLength": 240
+      },
+      "company": {
+       "type": "object",
+       "properties": {
+        "required": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "required"
+       ]
       }
      },
      "required": [
@@ -115106,6 +116035,59 @@
     "type": {
      "type": "string",
      "const": "plugins.webhook.removal.confirm"
+    }
+   },
+   "required": [
+    "type"
+   ]
+  },
+  "command company.join": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "company.join"
+    },
+    "launchUrl": {
+     "type": "string",
+     "format": "uri"
+    }
+   },
+   "required": [
+    "type",
+    "launchUrl"
+   ]
+  },
+  "command company.cancel": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "company.cancel"
+    }
+   },
+   "required": [
+    "type"
+   ]
+  },
+  "command company.leave": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "company.leave"
+    }
+   },
+   "required": [
+    "type"
+   ]
+  },
+  "command company.check": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "company.check"
     }
    },
    "required": [
@@ -128066,6 +129048,17 @@
         "ambient",
         "isolated"
        ]
+      },
+      "company": {
+       "type": "object",
+       "properties": {
+        "required": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "required"
+       ]
       }
      },
      "required": [
@@ -128324,6 +129317,17 @@
         "ambient",
         "isolated"
        ]
+      },
+      "company": {
+       "type": "object",
+       "properties": {
+        "required": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "required"
+       ]
       }
      },
      "required": [
@@ -128446,6 +129450,17 @@
        "enum": [
         "ambient",
         "isolated"
+       ]
+      },
+      "company": {
+       "type": "object",
+       "properties": {
+        "required": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "required"
        ]
       }
      },
@@ -128570,6 +129585,17 @@
         "ambient",
         "isolated"
        ]
+      },
+      "company": {
+       "type": "object",
+       "properties": {
+        "required": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "required"
+       ]
       }
      },
      "required": [
@@ -128693,6 +129719,17 @@
         "ambient",
         "isolated"
        ]
+      },
+      "company": {
+       "type": "object",
+       "properties": {
+        "required": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "required"
+       ]
       }
      },
      "required": [
@@ -128815,6 +129852,17 @@
        "enum": [
         "ambient",
         "isolated"
+       ]
+      },
+      "company": {
+       "type": "object",
+       "properties": {
+        "required": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "required"
        ]
       }
      },
@@ -146903,6 +147951,9 @@
               "enum": [
                "background-work"
               ]
+             },
+             "waitingReason": {
+              "type": "string"
              }
             },
             "required": [
@@ -159716,6 +160767,9 @@
               "enum": [
                "background-work"
               ]
+             },
+             "waitingReason": {
+              "type": "string"
              }
             },
             "required": [

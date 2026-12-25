@@ -4,6 +4,7 @@ import {
   agentText,
   agentWords,
   chatsOfAccount,
+  companyRefuses,
   connectedAgentRow,
   connectionsRead,
   messagingAccountView,
@@ -19,13 +20,14 @@ import {
   type ChatScreenCommand,
 } from "@opensteer/client/host";
 import { Alert } from "react-native";
+import { addSection } from "./add-section.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { Sheet } from "../ui/sheet.js";
 import { readGateSections } from "./read-gate-sections.js";
 import { HostSettingsPage } from "./host-settings-page.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
-import { useClientRead, useConnectedAgents } from "@opensteer/client/react";
+import { useClientRead, useConnectedAgents, useHostSelector } from "@opensteer/client/react";
 import { createClientRead } from "@opensteer/client/reads";
 import { notDone, readLine, settingsFooter, useScreenAction } from "../ui/client-feedback.js";
 import type { SettingsRpcData } from "./settings-rpc.js";
@@ -59,6 +61,7 @@ function Messaging({
 }) {
   const navigation = useNavigation();
   const agents = useConnectedAgents(host);
+  const refused = useHostSelector(host, ({ company }) => companyRefuses(company, "agents"));
   // What this screen sends and reads is what the chat parity script covers.
   const chatHost = chatScreenHost(host);
   const [shownCode, setShownCode] = useState<{
@@ -240,28 +243,35 @@ function Messaging({
   if (dashboard.data) {
     const data = dashboard.data;
     const provider = data.providers.find((p) => p.provider === providerId);
-    sections.push({
-      key: "providers",
-      title: agentWords("messaging.add"),
-      // One rule for every provider: the phone opens a setup only it can finish here (an app's
-      // tokens). One added through a computer (iMessage, on a Mac) says where to add it instead.
-      rows: data.providers
-        .filter((p) => p.availability === "available")
-        .map((p): NativeSettingsRow =>
-          p.connectionMethods.includes("bring-your-own")
-            ? button(p.provider, p.label, () => {
-                setCredentials({});
-                setRepair(null);
-                setProvider(p.provider);
-              })
-            : {
-                key: p.provider,
-                kind: "text",
-                label: p.label,
-                detail: agentWords("messaging.phone.computer", { provider: p.label }),
-              },
-        ),
-    });
+    sections.push(
+      addSection(
+        {
+          key: "providers",
+          title: agentWords("messaging.add"),
+          // One rule for every provider: the phone opens a setup only it can finish here (an app's
+          // tokens). One added through a computer (iMessage, on a Mac) says where to add it instead.
+          rows: data.providers
+            .filter((p) => p.availability === "available")
+            .map((p): NativeSettingsRow =>
+              p.connectionMethods.includes("bring-your-own")
+                ? button(p.provider, p.label, () => {
+                    setCredentials({});
+                    setRepair(null);
+                    setProvider(p.provider);
+                  })
+                : {
+                    key: p.provider,
+                    kind: "text",
+                    label: p.label,
+                    ...(refused === null
+                      ? { detail: agentWords("messaging.phone.computer", { provider: p.label }) }
+                      : {}),
+                  },
+            ),
+        },
+        refused,
+      ),
+    );
     if (provider) {
       const rows: NativeSettingsRow[] = provider.credentialFields.map((field) =>
         input(

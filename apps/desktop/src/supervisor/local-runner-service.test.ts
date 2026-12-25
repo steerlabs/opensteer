@@ -193,6 +193,41 @@ describe("LocalRunnerService", () => {
     restarted.service.dispose();
   });
 
+  it("keeps a locked computer's Runner off an Opensteer of another company, until it joined", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://elsewhere.opensteer.test");
+    const identityDirectory = path.join(directory, "runner", "deployments", target.deploymentId);
+    await mkdir(identityDirectory, { recursive: true });
+    writeTestIdentity(identityDirectory, true);
+    const sentence = "This computer belongs to another company.";
+    let allowed = false;
+    const assertMayAttach = vi.fn(async () => {
+      if (!allowed) throw new Error(sentence);
+    });
+    const running = fixture(config, targets, () => 60_000, undefined, { assertMayAttach });
+    await running.service.startIfEnabled();
+    expect(running.children).toHaveLength(0);
+    expect((await running.service.status(target.deploymentId)).runner).toMatchObject({
+      detail: sentence,
+      state: "failed",
+    });
+    const input = { deploymentId: target.deploymentId, runnerName: "Work laptop" };
+    await expect(running.service.start(input)).rejects.toThrow(sentence);
+    await expect(running.service.prepareDeviceSetup(input)).rejects.toThrow(sentence);
+    expect(running.children).toHaveLength(0);
+
+    // It joined meanwhile: this app hears so with its next session there.
+    allowed = true;
+    void running.service.sessionEstablished(target.deploymentId);
+    await eventually(() => running.children.length === 1);
+    const stopping = running.service.shutdown();
+    running.children.forEach((child) => child.kill());
+    await stopping;
+    running.service.dispose();
+  });
+
   it("confirms membership independently of a browser helper that cannot start", async () => {
     const directory = await temporaryDirectory();
     const config = await configuration(directory);
@@ -4364,6 +4399,7 @@ function fixture(
     readonly onUncontainedBoot?: LocalRunnerServiceDependencies["onUncontainedBoot"];
     readonly userEnvironment?: LocalRunnerServiceDependencies["userEnvironment"];
     readonly mainComputer?: LocalRunnerServiceDependencies["mainComputer"];
+    readonly assertMayAttach?: LocalRunnerServiceDependencies["assertMayAttach"];
   } = {},
 ) {
   const children: FakeUtilityProcess[] = [];
@@ -4395,6 +4431,7 @@ function fixture(
     ...(options.onFinishingSignIn ? { onFinishingSignIn: options.onFinishingSignIn } : {}),
     hostApi: host.api,
     ...(options.mainComputer ? { mainComputer: options.mainComputer } : {}),
+    ...(options.assertMayAttach ? { assertMayAttach: options.assertMayAttach } : {}),
     ...(options.leaveFetch ? { leaveFetch: options.leaveFetch } : {}),
     ...(options.fenceDeployment ? { fenceDeployment: options.fenceDeployment } : {}),
     ...(options.clearDeploymentSession

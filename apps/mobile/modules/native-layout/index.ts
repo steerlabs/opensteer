@@ -62,6 +62,11 @@ export interface NativeScrollEdgeViewProps {
   readonly topEffect?: "automatic" | "soft" | "hard" | "hidden";
 }
 
+interface NativeOnlyWindowViewProps {
+  readonly children?: ReactNode;
+  readonly style?: StyleProp<ViewStyle>;
+}
+
 interface ExpoModuleLoader {
   requireNativeView<P>(moduleName: string, viewName?: string): ComponentType<P>;
   requireOptionalNativeModule<T = unknown>(moduleName: string): T | null;
@@ -90,3 +95,10 @@ export const NativePaneBarInsetsView: ComponentType<NativePaneBarInsetsViewProps
 
 export const NativeScrollEdgeView: ComponentType<NativeScrollEdgeViewProps> | null =
   loadNativeView<NativeScrollEdgeViewProps>("ScrollEdge");
+
+/**
+ * Its children in a window of their own, with every other window of the app hidden. Loaded by the
+ * one screen that is such a window, when it opens.
+ */
+export const loadNativeOnlyWindowView = (): ComponentType<NativeOnlyWindowViewProps> | null =>
+  loadNativeView<NativeOnlyWindowViewProps>("OnlyWindow");

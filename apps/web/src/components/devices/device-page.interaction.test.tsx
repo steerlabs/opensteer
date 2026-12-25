@@ -142,6 +142,26 @@ it("offers explicit repair and removal when this Mac's Locked Use install is par
   });
 });
 
+it("says that the company refuses another computer or a phone, and still removes it", async () => {
+  await mount(devicesRoute, {
+    hostClient: (source) => {
+      source.mockCompany("limited");
+      return source;
+    },
+  });
+  expect(button("Add a device")!.disabled).toBe(true);
+  for (const called of ["Alex's MacBook Pro", "Alex's iPhone"]) {
+    await act(async () => goTo!(devicesRoute));
+    const { id } = client.getSnapshot().machines.find(({ name }) => name === called)!;
+    expect(document.querySelector(`[data-device-id="${id}"]`)?.textContent).toContain(
+      "Not allowed by Acme.",
+    );
+    await act(async () => goTo!(deviceRoute(id)));
+    expect(document.querySelector(".computer-status")?.textContent).toBe("Not allowed by Acme.");
+    expect(document.querySelector(".device-remove button")).not.toBeNull();
+  }
+});
+
 it("warns about continued Linux charges when removing a connected computer from its page", async () => {
   await mount(devicesRoute);
   const { machines, environments } = client.getSnapshot();

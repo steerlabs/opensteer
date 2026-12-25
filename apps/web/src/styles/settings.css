@@ -715,6 +715,29 @@
   color: var(--red-text);
 }
 
+/* ---- Company ---- */
+
+.company-header h1:focus {
+  outline: none;
+}
+
+.company-join {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-20);
+}
+
+:is(.company-join, .setup-frame__column) > .dialog-facts {
+  color: var(--text-soft);
+}
+
+.company-moves {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+}
+
 .settings-footer-link {
   margin: 0 var(--space-2);
 }

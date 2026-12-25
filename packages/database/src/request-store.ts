@@ -976,7 +976,7 @@ export class RequestStore {
             .where("threads.createdBy", "=", input.ownerId)
             .where("threads.removedAt", "is", null);
           if (input.reader?.kind === "work")
-            query = query.where(readerSees(input.reader, sql.ref("threads.origin_connection_id")));
+            query = query.where(readerSees(input.reader, "threads"));
           if (lineageRootThreadId !== null)
             query = query.where("threads.lineageRootThreadId", "=", lineageRootThreadId);
           if (input.scope.kind === "connection")
@@ -1981,7 +1981,7 @@ export class RequestStore {
         .selectFrom("agentConnections")
         .select("id")
         .where("id", "=", input.originatingConnectionId)
-        .where(liveConnection())
+        .where(liveConnection(tx))
         .where("stoppedAt", "is", null)
         .where("grantRevision", "=", input.grantRevision)
         .forShare()
@@ -3436,7 +3436,7 @@ export async function lockActiveDurableRequestAuthority(
       .where("agentWork.activeAt", "is not", null)
       .where("agentConnections.stoppedAt", "is", null)
       .whereRef("agentConnections.grantRevision", "=", "agentOperations.grantRevision")
-      .where(liveConnection())
+      .where(liveConnection(transaction))
       .forShare("agentConnections")
       .executeTakeFirst();
     if (!live)

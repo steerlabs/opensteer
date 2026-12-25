@@ -11,6 +11,7 @@ import {
   effectClasses,
   redactToolArgumentsForStorage,
   type CommandResource,
+  type CommandRow,
   type CommandType,
 } from "./command-table.js";
 import {
@@ -78,6 +79,25 @@ function hasPath(schema: unknown, path: readonly string[], root: unknown = schem
   return properties?.[path[0]!] !== undefined && hasPath(properties[path[0]!], path.slice(1), root);
 }
 
+it("takes no row that makes, widens another's or identifies a thing without what it adds", () => {
+  const facts = { family: "chats", governsKinds: ["home"], governs: () => home } as const;
+  const home: CommandResource = { kind: "home", id: null };
+  const widens = { ...facts, scope: "home", faces: [{ class: "widen-other" }] } as const;
+  const makes = { ...facts, scope: "new", faces: [{ class: "widen-self" }] } as const;
+  const identifies = { ...facts, scope: "home", faces: [{ class: "identity" }] } as const;
+  const rows: CommandRow[] = [
+    { ...widens, adds: "agents" },
+    { ...makes, adds: null },
+    // @ts-expect-error -- `adds` has to be said.
+    widens,
+    // @ts-expect-error -- `adds` has to be said.
+    makes,
+    // @ts-expect-error -- `adds` has to be said.
+    identifies,
+  ];
+  expect(rows).toHaveLength(5);
+});
+
 describe("the command table", () => {
   it("keeps private faces separate from agent proposals and Home session access", () => {
     for (const [type, row] of Object.entries(commandTable))
@@ -108,7 +128,7 @@ describe("the command table", () => {
     const types = [...unionMembers().keys()].sort();
     expect(Object.keys(commandTable).sort()).toEqual(types);
     expect(rows.map((row) => row.type).sort()).toEqual(types);
-    expect(types).toHaveLength(180);
+    expect(types).toHaveLength(184);
   });
 
   it("says what the data file says, row by row and face by face", () => {

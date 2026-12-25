@@ -4,16 +4,14 @@ import {
   accessModeOptions,
   accessModeUnavailableReason,
   connectionModeDescriptions,
+  type AccessModeOffer,
 } from "@opensteer/client/host";
 import { composerFold } from "./fold-to-fit.js";
 import { Icon, type IconName } from "./icon.js";
 import { Popover } from "./popover.js";
 
 /** The engine a mode would be asked of, and what it says it can enforce. */
-export interface AccessModeEngine {
-  readonly accessModes: readonly ThreadAccessMode[] | null;
-  readonly engineName: string;
-}
+export type AccessModeEngine = AccessModeOffer;
 
 interface AccessModeControlProps {
   disabled?: boolean;

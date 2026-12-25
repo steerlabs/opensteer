@@ -1,3 +1,4 @@
+import { CompanyAttachRule } from "../company/company-attach.js";
 import {
   ClientOperationError,
   HostTransportError,
@@ -3308,6 +3309,8 @@ describe("the main computer", () => {
       readonly personal?: DeploymentAccessPorts["personal"]["status"];
       /** Opensteer moving onto this Mac. */
       readonly moves?: DeploymentAccessPorts["moves"];
+      /** Which Opensteers IT lets this Mac join. */
+      readonly company?: DeploymentAccessPorts["company"];
     } = {},
   ) {
     const fixture = fakePorts({
@@ -3370,6 +3373,7 @@ describe("the main computer", () => {
       ...fixture.ports,
       mainComputer: port,
       ...(input.moves ? { moves: input.moves } : {}),
+      ...(input.company ? { company: input.company } : {}),
     };
     if (input.signedIn !== null)
       fixture.currentState.mockResolvedValue(signedInAccount(input.signedIn ?? ada));
@@ -4324,6 +4328,84 @@ describe("the main computer", () => {
       expect(mac.marks()?.retired ?? false).toBe(false);
       expect(mac.port.park).not.toHaveBeenCalled();
       mac.service.dispose();
+    });
+
+    describe("on a computer IT tied to a company", () => {
+      const server = "https://opensteer.acme.example";
+      const locked = (company: () => Promise<unknown>) =>
+        new CompanyAttachRule({
+          api: () => ({ "company.get": company }) as never,
+          folder: async () => ({
+            kind: "files",
+            revision: "r",
+            files: { "settings.json": JSON.stringify({ company: server }) },
+            secrets: {},
+          }),
+          own: async () => null,
+        });
+      const answers = (company: unknown) => async () => ({ ok: true, data: { company } });
+      const asleep = { connect: { livenessExpiresAt: null } } as const;
+      const refusal = expect.objectContaining({
+        words:
+          "This computer belongs to the company at opensteer.acme.example, so it can only use an Opensteer that joined it.",
+        stands: true,
+      });
+
+      it.each([
+        ["awake, without a company", {}, answers(null), refusal],
+        [
+          "awake, of another company",
+          {},
+          answers({ server: "https://x.example", joined: true }),
+          refusal,
+        ],
+        ["asleep, so that it can't say", asleep, vi.fn().mockRejectedValue(new Error()), undefined],
+      ])("changes nothing here for one %s", async (_, overrides, company, expected) => {
+        const cloud = owned(overrides);
+        const mac = mainComputer({ company: locked(company), deployments: [cloud] });
+        await mac.start();
+        const before = mac.service.snapshot();
+        const closed = vi.mocked(mac.fixture.ports.hostSession.closeCurrent).mock.calls.length;
+        const refused: unknown = await mac.service.addThisMac(cloud.id).catch((error) => error);
+        expect(refused).toBeInstanceOf(DeploymentAccessRefusal);
+        expect(refused).toEqual(
+          expected ??
+            expect.objectContaining({
+              words: expect.stringContaining("Cloud Computer can’t say right now"),
+              stands: false,
+            }),
+        );
+        await mac.service.mainComputerSettled();
+        // The old Opensteer runs on as it was: not marked, stopped, closed, linked or left.
+        expect(mac.storedMarks()).toBeNull();
+        expect(mac.port.park).not.toHaveBeenCalled();
+        expect(mac.link).not.toHaveBeenCalled();
+        expect(mac.fixture.select).not.toHaveBeenCalled();
+        expect(mac.fixture.ports.hostSession.closeCurrent).toHaveBeenCalledTimes(closed);
+        const { revision: _before, ...was } = before;
+        const { revision: _after, ...is } = mac.service.snapshot();
+        expect(is).toEqual(was);
+        expect(is.mainComputer?.here).toBe("unlinked");
+        mac.service.dispose();
+      });
+
+      it("asks first, then leaves the old one stopped for one that joined the company", async () => {
+        const cloud = owned();
+        const answer = deferred<unknown>();
+        const mac = mainComputer({
+          company: locked(() => answer.promise as Promise<unknown>),
+          deployments: [cloud],
+        });
+        await mac.start();
+        const adding = mac.service.addThisMac(cloud.id);
+        await settle();
+        expect(mac.storedMarks()).toBeNull();
+        expect(mac.fixture.select).not.toHaveBeenCalled();
+        answer.resolve({ ok: true, data: { company: { server, joined: true } } });
+        await expect(adding).resolves.toEqual({ opened: true });
+        expect(mac.marks()).toMatchObject({ deploymentId: mac.here, retired: true });
+        mac.service.dispose();
+      });
     });
 
     it("retires this Mac's Opensteer for the account's one asleep, which opens once it answers", async () => {

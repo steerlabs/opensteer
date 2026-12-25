@@ -49,6 +49,18 @@ export const decodeWorkflowFailure = (error: unknown): WorkflowFailure => {
   return new WorkflowFailure({ reason: "engine", retryable: true });
 };
 
+const heldName = "WorkHeld";
+/**
+ * The host takes no new work for a while, so nothing of this step ran. It is no failure of the run:
+ * the run waits outside the step, then does the step again (`AppWorkflows`).
+ */
+export const workflowHeld = () =>
+  new WorkflowFailure({ reason: "unavailable", retryable: false, errorName: heldName });
+export const isWorkflowHeld = (error: unknown): error is WorkflowFailure =>
+  Schema.is(WorkflowFailure)(error) &&
+  error.reason === "unavailable" &&
+  error.errorName === heldName;
+
 /**
  * What a run that failed tells the product as it ends: its reason and the bounded detail. A
  * retryable engine failure says nothing, since the native engine runs it again.

@@ -49,12 +49,16 @@ export function mcpServersSummary(servers: readonly McpServer[] | null): string 
   return [`${count("on") || "None"} on`, ...(failed ? [`${failed} failed`] : [])].join(" · ");
 }
 
-/** Whether an account loads MCP servers its engine reports, on a computer that is there. */
+/**
+ * Whether an account loads MCP servers its engine reports, on a computer that is there. In one the
+ * company gave nothing is the person's, and one it rules out runs nothing.
+ */
 export function offersMcpServers(
   environment: Pick<EnvironmentSummary, "connected" | "harnessDrivers">,
-  account: Pick<HarnessSummary, "driverKind" | "enabled" | "stateKind">,
+  account: Pick<HarnessSummary, "company" | "driverKind" | "enabled" | "refused" | "stateKind">,
 ): boolean {
-  if (!environment.connected || !account.enabled) return false;
+  if (!environment.connected || !account.enabled || account.company || account.refused)
+    return false;
   const driver = environment.harnessDrivers.find(
     ({ driverKind }) => driverKind === account.driverKind,
   );
@@ -74,11 +78,15 @@ export function mcpServerNote({ detail, origin, status }: McpServer): string | n
   return origin ?? null;
 }
 
-/** The one sentence under the list. */
-export function mcpServersNote(engineName: string, servers: readonly McpServer[]): string {
-  return servers.length === 0
-    ? `None yet. Servers you add to ${engineName} on this computer show here.`
-    : `From your ${engineName} setup on this computer. A change applies from each task’s next message.`;
+/** The words under the list. `refused`: why the company lets nobody turn on another here. */
+export function mcpServersNote(
+  engineName: string,
+  servers: readonly McpServer[],
+  refused: string | null,
+): string {
+  if (servers.length === 0)
+    return `None yet. Servers you add to ${engineName} on this computer show here.`;
+  return `From your ${engineName} setup on this computer. ${refused ? `No more can be turned on here. ${refused}` : "A change applies from each task’s next message."}`;
 }
 
 function createMcpServers(

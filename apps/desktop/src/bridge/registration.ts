@@ -347,12 +347,11 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     assertAuthorizedRenderer(context, event, envelope);
     if (!options.isWorkspaceContents?.(event.sender))
       throw new Error("Only the workspace may dismiss agent consent.");
-    options.mcpAuthorizationLinks?.clear(
-      z
-        .string()
-        .regex(/^[A-Za-z0-9_-]{43}$/)
-        .parse(envelope.input),
-    );
+    const closed = z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{43}$/)
+      .parse(envelope.input);
+    options.mcpAuthorizationLinks?.clear(({ requestId }) => requestId === closed);
   });
   const admitDisplayDiagnostic = diagnosticBudget();
   register(desktopBridgeChannels.reportDisplayDiagnostic, (event, envelope) => {

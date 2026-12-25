@@ -1,3 +1,4 @@
+import { ofNoCompany } from "../packages/database/src/company.test-support.js";
 import { savePluginRule } from "../packages/database/src/plugin-agent-store.test-support.js";
 /**
  * A workflow run goes on under whoever started it, as they stand now: every step is admitted
@@ -26,6 +27,7 @@ import {
   createDatabase,
   OpensteerStore,
   PluginAgentStore,
+  PluginStore,
   recordWorkflowStart,
   requirePersonalOwner,
   scheduleRequestsDecided,
@@ -102,7 +104,7 @@ beforeEach(async (testContext) => {
   const clone = await cloneTestDatabase("host");
   const directory = await mkdtemp(join(tmpdir(), "opensteer-workflow-lineage-"));
   testContext.onTestFinished(() => rm(directory, { recursive: true, force: true }));
-  database = createDatabase({ connectionString: clone.url });
+  database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   testContext.onTestFinished(() => database.destroy());
   personal = await seedPersonalFixture(database, directory);
   store = new OpensteerStore(database);
@@ -163,6 +165,7 @@ beforeEach(async (testContext) => {
   // Only the commands this file sends reach the owner API; the rest of it is not exercised.
   const ownerApi: Partial<PluginOwnerApiOptions> = {
     service,
+    plugins: new PluginStore(database),
     settings: records,
     assertOwner: (user) => requirePersonalOwner(database, user),
     accountLinked: async () => {},

@@ -95,6 +95,20 @@ describe("the Connected agents popover", () => {
     expect(states.indexOf("stopped")).toBeGreaterThan(states.lastIndexOf("working"));
   });
 
+  it("keeps Connect off with the reason while the company lets no agents connect", async () => {
+    await mount("/", seeded);
+    await act(async () => client.mockCompany("limited"));
+    await openPanel();
+    const connect = panel()!.querySelector<HTMLButtonElement>(".agents-menu__connect")!;
+    expect(connect.disabled).toBe(true);
+    expect(connect.parentElement!.textContent).toBe("ConnectNot allowed by Acme.");
+    // The arrows go on past it.
+    const manage = panel()!.querySelector(".agents-menu__manage")!;
+    rows().at(-1)!.focus();
+    await key(document.activeElement!, "ArrowDown");
+    expect(document.activeElement).toBe(manage);
+  });
+
   it("opens a working agent's view in the thread pane and closes itself", async () => {
     await mount("/", seeded);
     await openPanel();

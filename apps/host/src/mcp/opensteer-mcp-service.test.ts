@@ -842,7 +842,9 @@ describe("Opensteer MCP spine", () => {
     });
     // No operation of these calls was handed off.
     query.execute = vi.fn(async () => []);
-    return { state, read, database: { selectFrom: vi.fn(() => query), executeQuery } };
+    const getExecutor = () => ({ adapter: state });
+    database.companyOf({ getExecutor } as never).set(null);
+    return { state, read, database: { getExecutor, selectFrom: vi.fn(() => query), executeQuery } };
   }
   /**
    * A database where the fixture's connection stands live, as every call it makes reads first,
@@ -853,6 +855,7 @@ describe("Opensteer MCP spine", () => {
     standing.state.standing = liveStanding(f.callers.get("connection")!.accessMode, 1);
     return {
       executeQuery: standing.database.executeQuery,
+      getExecutor: standing.database.getExecutor,
       selectFrom: vi.fn((table: string) =>
         table === "agentConnections" ? standing.database.selectFrom() : query,
       ),

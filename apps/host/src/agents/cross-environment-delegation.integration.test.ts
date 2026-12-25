@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { personTaskReader } from "@opensteer/database";
 import { DeviceIdSchema } from "@opensteer/core";
 import { readToolRecords } from "../mcp/product-tools.test-support.js";
@@ -69,11 +70,13 @@ const testModelSelection = ModelSelectionSchema.parse({
 });
 
 integration("personal task delegation lifecycle", () => {
-  const database = createDatabase({
-    applicationName: "opensteer-cross-environment-delegation-integration-test",
-    connectionString: databaseUrl ?? "postgres://unconfigured",
-    maxConnections: 4,
-  });
+  const database = ofNoCompany(
+    createDatabase({
+      applicationName: "opensteer-cross-environment-delegation-integration-test",
+      connectionString: databaseUrl ?? "postgres://unconfigured",
+      maxConnections: 4,
+    }),
+  );
   const store = new OpensteerStore(database);
   const acceptanceEvidence: Record<string, unknown>[] = [];
   const claimsByToken = new Map<string, RunToolScope>();

@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import {
   beforePluginCutover,
   historicalPluginParts,
@@ -124,7 +125,7 @@ let atCutover: TestDatabase;
 
 beforeAll(async () => {
   atCutover = await cloneTestDatabase("host");
-  const migrating = createDatabase({ connectionString: atCutover.url });
+  const migrating = ofNoCompany(createDatabase({ connectionString: atCutover.url }));
   try {
     await sql`drop schema public cascade; create schema public`.execute(migrating);
     await migrateToLatest(migrating, beforeParts);
@@ -139,7 +140,7 @@ afterAll(async () => {
 
 beforeEach(async (context) => {
   const clone = await cloneTestDatabase("host", { fromSnapshotOf: atCutover });
-  database = createDatabase({ connectionString: clone.url });
+  database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   context.onTestFinished(async () => {
     try {
       await database.destroy();

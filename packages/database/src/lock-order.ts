@@ -14,6 +14,9 @@ export const databaseLockOrder = [
   "client_sync_state",
   // A work claim reads this Home's main-computer row shared before the work it claims.
   "main_computer",
+  // The same claim reads its company's row shared next, and a company's new rules commit under it,
+  // before the accounts, plugins and work they take away.
+  "company_connection",
   "browser_tab_opens",
   // The 0029 fence occupies the same rank before the offline rename.
   "deployment_event_state",
@@ -311,6 +314,9 @@ export const databaseLockOrder = [
   "plugin_server_components",
   // Account-service tables are separate physical resources from identically named Host tables.
   "control-plane:telemetry_events",
+  // A company sign-in holds its company's row before the Account it opens.
+  "control-plane:companies",
+  "control-plane:company_domains",
   "control-plane:auth_accounts",
   "control-plane:auth_jwks",
   "control-plane:auth_rate_limits",
@@ -323,6 +329,7 @@ export const databaseLockOrder = [
   // Account authority precedes session, notification and Personal-link mutations.
   "control-plane:users",
   "advisory:cloud-browser",
+  "control-plane:company_allowances",
   "control-plane:auth_sessions",
   // Ending a session cascades to the website sign-ins it proved and the Opensteer tabs it opened.
   "control-plane:portal_sessions",

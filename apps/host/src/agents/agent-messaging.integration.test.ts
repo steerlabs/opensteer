@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { readToolRecords } from "../mcp/product-tools.test-support.js";
 import { ProductToolsTestClient } from "../mcp/product-tools.test-support.js";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
@@ -39,11 +40,13 @@ const testModelSelection = ModelSelectionSchema.parse({
   providerId: "openai",
 });
 integration("agent-to-agent messaging round trip", () => {
-  const database = createDatabase({
-    applicationName: "opensteer-agent-messaging-integration-test",
-    connectionString: databaseUrl ?? "postgres://unconfigured",
-    maxConnections: 4,
-  });
+  const database = ofNoCompany(
+    createDatabase({
+      applicationName: "opensteer-agent-messaging-integration-test",
+      connectionString: databaseUrl ?? "postgres://unconfigured",
+      maxConnections: 4,
+    }),
+  );
   const store = new OpensteerStore(database);
   const claimsByToken = new Map<string, RunToolScope>();
   const admission = new KeyedAdmissionQueue({

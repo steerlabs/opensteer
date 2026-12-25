@@ -178,6 +178,25 @@ describe("NodePersonalProcessPort", () => {
     ).resolves.toContain("stdout served again");
   });
 
+  it("tells each process what the app knows now, over what the person's environment says", async () => {
+    let known = "";
+    const port = new NodePersonalProcessPort({
+      environment: () => ({ OPENSTEER_TEST_KNOWN: known }),
+      supervisorExecutable,
+    });
+    const tell = () =>
+      port.run(
+        {
+          ...nodeSpec("process.stdout.write(`[${process.env.OPENSTEER_TEST_KNOWN}]`)"),
+          environment: { ...process.env, OPENSTEER_TEST_KNOWN: "theirs" } as Record<string, string>,
+        },
+        { signal: new AbortController().signal, timeoutMs: 10_000 },
+      );
+    await expect(tell()).resolves.toMatchObject({ stdout: "[]" });
+    known = "ours";
+    await expect(tell()).resolves.toMatchObject({ stdout: "[ours]" });
+  });
+
   it("interrupts a hung one-shot at its deadline and verifies the tree stopped", async () => {
     const port = new NodePersonalProcessPort({ supervisorExecutable });
     const startedAt = Date.now();

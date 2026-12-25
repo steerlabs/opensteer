@@ -16,7 +16,6 @@ import {
 } from "@opensteer/core";
 import { z } from "zod";
 import {
-  sql,
   type ExpressionBuilder,
   type Kysely,
   type SelectQueryBuilder,
@@ -24,7 +23,7 @@ import {
 } from "kysely";
 import "./connection.js";
 import { assertRequestRevision, requestFromRow } from "./request-persistence.js";
-import { connectionState } from "./connection-liveness.js";
+import { connectionEnded } from "./connection-liveness.js";
 import { connectionTaskRequestScope, threadExecutionAdmitted } from "./resource-access.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import { callerTaskReader, threadCallerLineageId } from "./thread-caller.js";
@@ -153,7 +152,7 @@ async function connectionRequestsQuery(
                           .selectFrom("agentConnections")
                           .select("agentConnections.id")
                           .whereRef("agentConnections.id", "=", "threads.originConnectionId")
-                          .where(connectionState(), "!=", "ended"),
+                          .where(eb.not(connectionEnded())),
                       ),
                     ]),
                 taskAskedBy(eb, authority.connectionId, scope),
@@ -341,9 +340,7 @@ export function readAgentRequest(
       .innerJoin("threads", "threads.id", "requests.originatingThreadId")
       .selectAll("requests")
       .where("requests.id", "=", parsedRequestId)
-      .$if(taskReader.kind === "work", (query) =>
-        query.where(readerSees(taskReader, sql.ref("threads.origin_connection_id"))),
-      )
+      .$if(taskReader.kind === "work", (query) => query.where(readerSees(taskReader, "threads")))
       .executeTakeFirst();
     if (!row)
       throw new OpensteerError({

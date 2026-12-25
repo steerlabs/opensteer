@@ -19,10 +19,17 @@ import {
   type NativeOAuthApplication,
 } from "@opensteer/core";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
+import { APIError } from "better-auth/api";
 import { jwt } from "better-auth/plugins";
 import type { JWTPayload } from "jose";
 import type { Kysely } from "kysely";
 import { ControlPlaneError } from "../server/errors.js";
+import {
+  companyCallbackPath,
+  companySignIn,
+  companySignInErrors,
+  type CompanySignInOptions,
+} from "../companies/company-sign-in.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { appleOrigin } from "./apple-sign-in.js";
 import { isOfficialNativeReference } from "../database/store.js";
@@ -71,6 +78,8 @@ interface ControlPlaneAuthConfig {
   /** Minted before this runs; a process that outlives the secret needs a restart. */
   readonly apple?: { readonly clientId: string; readonly clientSecret: string };
   readonly browserApps?: readonly BrowserApp[];
+  /** Without it there is no company sign-in. */
+  readonly companySignIn?: CompanySignInOptions;
 }
 
 /** Clients whose grant is their own credential, and outlives the browser session that approved it. */
@@ -97,14 +106,17 @@ export function createControlPlaneAuth(
     type: "postgres",
   } as unknown as BetterAuthOptions["database"];
   /**
-   * Whether an Account is the synthetic purchase's. Better Auth looks it up in the transaction it
-   * has open: a first sign-in makes the person and their account in one, and asking the pool for
-   * a second connection there would let a few people signing up at once block each other.
+   * Whose Account this is: the synthetic purchase's, a company's or neither. Better Auth looks it
+   * up in the transaction it has open: a first sign-in makes the person and their account in one,
+   * and asking the pool for a second connection there would let a few people signing up at once
+   * block each other.
    */
-  const isSyntheticPurchase = async (userId: string): Promise<boolean> => {
+  const findAccount = async (userId: string) => {
     const { internalAdapter } = await auth.$context;
-    const user = await internalAdapter.findUserById(userId);
-    return (user as { syntheticAt?: Date | null } | null)?.syntheticAt != null;
+    return (await internalAdapter.findUserById(userId)) as {
+      readonly syntheticAt?: Date | null;
+      readonly companyId?: string | null;
+    } | null;
   };
   // The provider's ID token names the person and is needed only while they sign in. Better Auth
   // seals the other tokens and would keep this one as it came.
@@ -167,8 +179,17 @@ export function createControlPlaneAuth(
         create: {
           // The synthetic purchase's Account signs in only through its own sign-in: no Google,
           // Apple or other sign-in is ever linked into it, whoever holds that email.
-          before: async (account) =>
-            (await isSyntheticPurchase(account.userId)) ? false : withoutIdToken,
+          // Nor is one linked by email into an Account that signs in with its company.
+          before: async (account) => {
+            const existing = await findAccount(account.userId);
+            if (existing?.syntheticAt != null) return false;
+            if (existing?.companyId && existing.companyId !== account.providerId)
+              throw new APIError("FORBIDDEN", {
+                code: companySignInErrors.companyAccount,
+                message: "This Account signs in with its company",
+              });
+            return withoutIdToken;
+          },
         },
         update: { before: async () => withoutIdToken },
       },
@@ -178,7 +199,7 @@ export function createControlPlaneAuth(
           // for it, never Google, Apple or a provider link however it came to exist.
           before: async (session, context) => {
             if (context?.path === appReviewSignInPath) return undefined;
-            if (await isSyntheticPurchase(session.userId)) return false;
+            if ((await findAccount(session.userId))?.syntheticAt != null) return false;
             const signInProvider = signInProviderFromAuthContext(context);
             return signInProvider ? { data: { ...session, signInProvider } } : undefined;
           },
@@ -189,13 +210,17 @@ export function createControlPlaneAuth(
       },
       user: {
         create: {
-          before: async (user) => {
+          before: async (user, context) => {
             const email = normalizeIdentityEmail(user.email);
             return {
               data: {
                 ...user,
                 email,
                 name: personNameFromSignIn(user.name, email),
+                // The company's provider vouched for the email, on a domain the company proved.
+                ...(context?.path === `${companyCallbackPath}:providerId`
+                  ? { companyId: context.params?.providerId, emailVerified: true }
+                  : {}),
               },
             };
           },
@@ -317,6 +342,7 @@ export function createControlPlaneAuth(
         customIdTokenClaims: async ({ user, scopes }) =>
           scopes.includes("email") ? { email: user.email } : {},
       }),
+      ...(config.companySignIn ? companySignIn(config.companySignIn) : []),
     ],
     rateLimit: {
       customRules: {
@@ -326,6 +352,9 @@ export function createControlPlaneAuth(
         "/oauth2/token": { max: 30, window: 60 },
         "/sign-in/social": { max: 30, window: 60 },
         "/sign-in/app-review": { max: 30, window: 60 },
+        // A company's whole office shares one address, and signs in on the same morning.
+        "/sign-in/sso": { max: 300, window: 60 },
+        [`${companyCallbackPath}*`]: { max: 300, window: 60 },
       },
       enabled: true,
       max: 300,
@@ -367,14 +396,19 @@ export function createControlPlaneAuth(
       // own Account, never by a request, never in a response.
       additionalFields: {
         syntheticAt: { type: "date", required: false, input: false, returned: false },
+        // The company whose sign-in opens this Account, set only by that sign-in.
+        companyId: { type: "string", required: false, input: false, returned: false },
       },
       deleteUser: { enabled: false },
       fields: { name: "displayName" },
       modelName: "users",
       // Better Auth refuses to link an unverified address. A new Account for one is refused in the
-      // same words, or the answer would say which addresses have an Account.
+      // same words, or the answer would say which addresses have an Account. The plugin calls every
+      // address of a company's provider unverified: `companyPerson` asked before whether it is.
       validateUserInfo: ({ user, source }) =>
-        source.action === "create-user" && user.emailVerified !== true
+        source.method !== "sso-oidc" &&
+        source.action === "create-user" &&
+        user.emailVerified !== true
           ? { error: "account_not_linked" }
           : undefined,
     },

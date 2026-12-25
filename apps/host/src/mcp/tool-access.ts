@@ -1,4 +1,9 @@
-import { OpensteerError, threadAccessModeAtMost, type Thread } from "@opensteer/core";
+import {
+  minThreadAccessMode,
+  OpensteerError,
+  threadAccessModeAtMost,
+  type Thread,
+} from "@opensteer/core";
 import type { AgentToolAccess } from "@opensteer/agent-tools";
 import type { AgentCaller } from "./agent-caller.js";
 
@@ -7,7 +12,8 @@ export function read(_caller: AgentCaller, _targets: readonly Thread[]): void {}
 export function write(caller: AgentCaller, targets: readonly Thread[]): void {
   read(caller, targets);
   for (const target of targets) {
-    if (!threadAccessModeAtMost(target.accessMode, caller.accessMode))
+    const mode = minThreadAccessMode(target.accessMode, caller.accessCeiling);
+    if (!threadAccessModeAtMost(mode, caller.accessMode))
       throw forbidden("Target task has a stronger access mode than this caller");
   }
 }

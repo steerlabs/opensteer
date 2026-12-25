@@ -1,7 +1,9 @@
+import * as PgClient from "@effect/sql-pg/PgClient";
 import { afterEach, expect, test, vi } from "vitest";
 import { Effect, Stream, Schedule } from "effect";
+import { Statement, type SqlClient } from "effect/sql";
 import type { ReactiveStore } from "@opensteer/plugin-engine-reactivity";
-import { accountName, backgroundResourceChanges } from "./engine-storage.js";
+import { accountName, backgroundResourceChanges, readEngineLinks } from "./engine-storage.js";
 
 afterEach(() => vi.useRealTimers());
 test("continuous committed changes notify within the coalescing window", async () => {
@@ -48,4 +50,19 @@ test("an account nobody named goes by who it is, then by its service, and a name
   expect(name("Default", null)).toBe("Gmail");
   expect(name("Default", null, null)).toBe("Default");
   expect(name("Work", "me@example.com")).toBe("Work");
+});
+
+test("a plugin call looks for no account a company provides while there is no company", () => {
+  const sql = Statement.make(Effect.die("Nothing is run"), PgClient.makeCompiler(), [], undefined);
+  const read = (company: boolean) => {
+    const [text, values] = readEngineLinks(sql as SqlClient.SqlClient, "app", company).compile();
+    expect(values).toEqual(["app"]);
+    return text.replace(/\s+/gu, " ");
+  };
+  expect(read(false)).toMatch(
+    / from opensteer_account_links link where app = \$1 order by [^()]+$/u,
+  );
+  expect(read(true)).toMatch(
+    / where app = \$1 and \(provided or not exists \(.+ order by [^()]+$/u,
+  );
 });

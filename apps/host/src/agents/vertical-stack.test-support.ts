@@ -212,6 +212,8 @@ export interface VerticalStackOptions {
   readonly catalogTimeoutMs: number;
   /** How long one Run may take to complete. */
   readonly runTimeoutMs: number;
+  /** The Runner fetches plugin and company skill packages, as a real one always does. */
+  readonly pluginSync?: true;
   /** Captures Runner diagnostics for engine lifecycle journeys. */
   readonly runnerLogger?: RunnerLogger;
   /** The person's Stop on the Runner's computer, as its menu bar would set it. */

@@ -2,8 +2,10 @@ import { hiddenTarget, OpensteerError, raisedBeforeEffect } from "@opensteer/cor
 import { z } from "zod";
 import { confirmedCommandFailure } from "../../commands/command-effect.js";
 import {
+  isHomeRefusal,
   pluginAccountsChanged,
   PluginServiceError,
+  pluginServerUnreachable,
   type PluginCaller,
   type SandboxCommit,
   type SandboxFiles,
@@ -17,7 +19,15 @@ const owner: PluginCaller = { caller: "personal", mode: "automatic" };
 /** What an install builds from: a folder's or a catalog document's files, or an address to wrap. */
 export type SandboxSource =
   | SandboxFiles
-  | { readonly kind: "mcp" | "openapi" | "graphql"; readonly url: string; readonly name: string };
+  | {
+      readonly kind: "mcp" | "openapi" | "graphql";
+      readonly url: string;
+      readonly name: string;
+      /** An MCP server that takes one bearer token, which the company provides. */
+      readonly bearer?: true;
+      /** The company gives it: where on a private network it may go, if anywhere. */
+      readonly privateOrigins?: string[];
+    };
 
 export interface SandboxSourceFiles {
   readonly files: SandboxFiles["files"];
@@ -63,6 +73,7 @@ const engineRefusals = new Map<
   ],
   // The SDK validates the fields before saving the account or its credentials.
   ["AccountFieldsInvalid", { reason: "plugin-key-invalid", confirmed: true }],
+  [pluginServerUnreachable, { reason: "plugin-unreachable", confirmed: false }],
   // Removal checks for live subscriptions and runs in its transaction, before hiding the plugin.
   [
     "AppWebhooksActive",
@@ -106,13 +117,9 @@ export function hostError(error: unknown): never {
   if (error instanceof PluginServiceError) {
     if (error.tag === "PluginBindingUnavailable")
       throw raisedBeforeEffect(hiddenTarget("That item is unavailable.", "not_found"));
-    if (error.tag === "PluginAuthorityChanged")
+    if (isHomeRefusal(error.tag))
       throw raisedBeforeEffect(
-        new OpensteerError({
-          code: "forbidden",
-          reason: "authority-changed",
-          message: error.message,
-        }),
+        new OpensteerError({ code: "forbidden", reason: error.tag, message: error.message }),
       );
     const code =
       error.code === "invalid"
@@ -236,9 +243,14 @@ export class SandboxPart {
    * Removes the engine's app with its storage, and in the same transaction hides the plugin
    * (`appRemoving` in `engine-accounts.ts`): an engine refusal leaves the plugin as it was.
    */
-  async remove(pluginId: string, readmit?: () => Promise<void>): Promise<void> {
+  async remove(
+    pluginId: string,
+    readmit?: () => Promise<void>,
+    /** Its schedules, webhooks and workflow runs end first, instead of keeping it. */
+    stopWork?: true,
+  ): Promise<void> {
     await this.#options.service
-      .remove({ plugin: pluginId }, owner, undefined, readmit)
+      .remove({ plugin: pluginId, ...(stopWork ? { stopWork } : {}) }, owner, undefined, readmit)
       .catch(hostError);
   }
 }

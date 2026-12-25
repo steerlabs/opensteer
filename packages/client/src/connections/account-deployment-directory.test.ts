@@ -758,6 +758,25 @@ describe("AccountDeploymentDirectoryService", () => {
     await expect(unavailable.readAccountProfile()).resolves.toBeNull();
   });
 
+  it("leaves the profile alone for a sign-in newer than this app", async () => {
+    const newer = new AccountDeploymentDirectoryService({
+      accountOrigin: "https://accounts.opensteer.test",
+      authorization: accountAuthorization(),
+      catalog: { reconcileAccountDeployments: vi.fn() },
+      fetch: async (input) =>
+        json(
+          {
+            name: "Tim",
+            revision: 1,
+            receipt: `${"a".repeat(24)}.${"b".repeat(24)}.${"c".repeat(24)}`,
+            signInProvider: "company",
+          },
+          String(input),
+        ),
+    });
+    await expect(newer.readAccountProfile()).resolves.toBeNull();
+  });
+
   it("carries mainComputer.signedOut into the catalog without probing a stopped routed Host", async () => {
     const privateFiles = new MemoryPrivateFilesystem();
     const catalog = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles });

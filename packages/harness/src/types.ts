@@ -762,6 +762,11 @@ export interface HarnessSourceDescriptor {
   readonly quota: "windows" | "none";
   readonly sourceId: string;
   readonly stateKinds: readonly HarnessInstanceStateKind[];
+  /**
+   * An isolated account can be signed in with a key alone, by this secret-input method, with
+   * nobody there. `needsNoFields`: the source's fields serve only its other methods.
+   */
+  readonly unattended?: { readonly methodId: string; readonly needsNoFields?: boolean };
 }
 
 type HarnessModelOptionDescriptor =

@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import {
   accessRuleWidens,
   type DeviceId,
@@ -60,7 +61,7 @@ const only = (...names: string[]): ToolScope => ({ kind: "selected", names });
 
 async function fixture(test: TestContext, options: Parameters<typeof macPluginParts>[2] = {}) {
   const clone = await cloneTestDatabase("host");
-  const database = createDatabase({ connectionString: clone.url });
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   test.onTestFinished(async () => {
     await database.destroy();
     await clone.drop();

@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { createDatabase, readDeviceRulebook } from "@opensteer/database";
 import { computerAppIdentityKey } from "@opensteer/integration-core/computer-app";
 import { sql } from "kysely";
@@ -36,11 +37,13 @@ integration.sequential("Computer use on Windows and Linux, end to end", () => {
   let database: ReturnType<typeof createDatabase>;
   beforeAll(async () => {
     isolated = await createMachineAccessDatabase(baseDatabaseUrl!);
-    database = createDatabase({
-      applicationName: "host-computer-use-portable-journey-test",
-      connectionString: isolated.url,
-      maxConnections: 4,
-    });
+    database = ofNoCompany(
+      createDatabase({
+        applicationName: "host-computer-use-portable-journey-test",
+        connectionString: isolated.url,
+        maxConnections: 4,
+      }),
+    );
   }, 120_000);
   beforeEach(async () => {
     mcp.callHandler = undefined;

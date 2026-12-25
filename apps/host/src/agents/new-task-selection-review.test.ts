@@ -37,6 +37,7 @@ it("keeps the person's choice while its account can't run, and says what is miss
     name: enabled ? "Working" : "Codex",
     sourceId: "openai",
     enabled,
+    providedBy: null,
     removedAt: null,
   });
   const start = (
@@ -117,6 +118,7 @@ it("starts the Home's own task on the model set for new tasks, wherever an accou
           isDefault: true,
           sourceId: "anthropic",
           enabled: true,
+          providedBy: null,
           removedAt: null,
         },
       ],

@@ -1,3 +1,4 @@
+import { companyRefuses, fromCompany } from "@opensteer/client/host";
 import { accessCopy } from "@opensteer/client/access";
 import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import { act, failureWords, readWords } from "../use-action.js";
@@ -22,6 +23,7 @@ import {
   usePluginsList,
   usePluginEngine as usePluginEngineState,
 } from "@opensteer/client/react";
+import { AddButton } from "../add-button.js";
 import { useShell } from "../app-shell.js";
 import { useHereDeviceId } from "../devices/device-permissions.js";
 import { deviceRoute, devicesRoute } from "../devices/device-routes.js";
@@ -148,7 +150,9 @@ function InstalledPlugins() {
               {device ? `No plugins on ${device.name}` : "No plugins yet"}
             </p>
             <p className="plugins-empty__detail">
-              Add one from the catalog, or ask your agent to build one for you.
+              {companyRefuses(snapshot.company, "plugins")
+                ? "Add one from the catalog."
+                : "Add one from the catalog, or ask your agent to build one for you."}
             </p>
             <Link className="btn btn--primary" to={`${pluginsPath}/catalog`}>
               Browse the catalog
@@ -214,6 +218,7 @@ function InstalledRow({
   readonly plugin: PluginSummaryView;
 }) {
   const { title, description, facts, icon, summary } = usePluginView(plugin, deviceId);
+  const given = fromCompany(useShell().snapshot.company, plugin);
   return (
     <Link
       className="card__row plugins-row"
@@ -222,7 +227,9 @@ function InstalledRow({
       <PluginIcon iconRef={plugin.iconRef} id={icon} name={title} />
       <span className="card__row-body">
         <span className="card__row-title">{title}</span>
-        <span className="card__row-detail plugins-row__description">{description ?? facts[0]}</span>
+        <span className="card__row-detail plugins-row__description">
+          {given ? [given, description].filter(Boolean).join(" · ") : (description ?? facts[0])}
+        </span>
       </span>
       <span className={`plugins-status plugins-status--${summary.tone}`}>
         <span aria-hidden className="plugins-status__dot" />
@@ -340,16 +347,17 @@ function PluginCatalog() {
           {list.loadingMore ? "Loading…" : "Show more"}
         </button>
       ) : null}
-      {view.kind === "entries" && view.issue ? (
+      {view.kind === "entries" && list.error ? (
         <button className="btn" onClick={list.reload} type="button">
           Start the list again
         </button>
       ) : null}
       <div className="card">
-        <button
+        {/* What the company offers is in the list above: the Home leaves the rest out of it. */}
+        <AddButton
           className="card__row plugins-link-row"
+          kind="plugins"
           onClick={() => setFromAddress(true)}
-          type="button"
         >
           <span aria-hidden className="plugins-link-row__glyph">
             <Icon name="link" />
@@ -359,7 +367,7 @@ function PluginCatalog() {
             <span className="card__row-detail">An MCP server, OpenAPI document or GraphQL API</span>
           </span>
           <Icon name="chevron-right" />
-        </button>
+        </AddButton>
       </div>
       {fromAddress ? <InstallFromAddress onClose={() => setFromAddress(false)} /> : null}
       {adding ? (

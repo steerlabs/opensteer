@@ -127,6 +127,8 @@ export function firstMessageBlocker(input: {
   readonly attachmentsReady: boolean;
   /** The first accounts read has landed; before it, none listed means not known yet. */
   readonly accountsKnown?: boolean;
+  /** The company that allows no AI accounts but its own. */
+  readonly accountsOnlyFrom?: string | null;
   readonly execution: NewTaskExecution;
 }): FirstMessageBlocker | null {
   const wait = (reason: string): FirstMessageBlocker => ({ choose: false, reason });
@@ -174,6 +176,10 @@ export function firstMessageBlocker(input: {
     if (signIn)
       return wait(
         `Tap the message field, then Choose AI to sign in on ${signIn.whereLabel}. What you write here is kept.`,
+      );
+    if (input.accountsOnlyFrom)
+      return wait(
+        `No AI account from ${input.accountsOnlyFrom} is ready yet. What you write here is kept.`,
       );
     return wait(
       "Connect an AI account in Opensteer on your computer or the web to start. What you write here is kept.",
@@ -607,6 +613,7 @@ export function FirstMessageComposer(props: {
     <ComposerPills
       accessMode={props.execution.accessMode}
       accessModes={placement?.accessModes ?? null}
+      withheldAccessModes={placement?.withheldAccessModes}
       disabledReason={started || sending ? "Wait for the current change to finish." : null}
       blockedReason={
         props.execution.accessReason ??

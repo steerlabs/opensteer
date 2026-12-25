@@ -113,6 +113,7 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => ({
   navigationBarTitleDisplayMode: () => ({}),
   navigationTitle: () => ({}),
   onTapGesture: () => ({}),
+  opacity: (value: number) => ({ opacity: value }),
   padding: (room: object) => ({ padding: room }),
   tag: () => ({}),
   pickerStyle: (style: string) => ({ pickerStyle: style }),
@@ -339,6 +340,39 @@ it("says a sheet is away at once where it was swiped down before it was asked to
       root.render(<NativeSettingsPage sheet={{ ...sheet, onGone }} sections={[]} />),
     );
     expect(onGone).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("draws a row that can't be pressed for a moment as it does the others, arrow and all", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const add = {
+    key: "add",
+    kind: "button",
+    label: "Add by address",
+    detail: "An MCP server",
+    opens: true,
+    onPress: vi.fn(),
+  } as const;
+  const draw = (disabled: boolean) =>
+    act(async () =>
+      root.render(
+        <NativeSettingsPage sections={[{ key: "add", title: "", rows: [{ ...add, disabled }] }]} />,
+      ),
+    );
+  try {
+    await draw(false);
+    const names = () =>
+      [...container.querySelectorAll("[data-native]")].map((view) => [
+        view.getAttribute("data-native"),
+        view.getAttribute("data-system-image"),
+      ]);
+    const drawn = names();
+    await draw(true);
+    expect(names()).toEqual(drawn);
+    expect(container.innerHTML).not.toContain("opacity");
   } finally {
     act(() => root.unmount());
   }

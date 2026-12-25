@@ -136,6 +136,18 @@ describe("when sign-in stops working", () => {
     expect(flow.retry).toHaveBeenCalledTimes(1);
   });
 
+  it("offers only Close for a refusal that would be the same again", async () => {
+    const { flow } = await mount({
+      kind: "failed",
+      message: "Not allowed by Acme.",
+      stands: true,
+    });
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("Not allowed by Acme.");
+    expect(document.body.textContent).not.toContain("Try again");
+    expect(document.body.textContent).toContain("Close");
+    expect(flow.retry).not.toHaveBeenCalled();
+  });
+
   it("stops saying it is waiting once the code can no longer be watched", async () => {
     vi.stubGlobal("navigator", {
       ...navigator,

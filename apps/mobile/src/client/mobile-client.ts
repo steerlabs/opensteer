@@ -21,7 +21,11 @@ import {
   AccountCloudComputerClient,
   type CloudComputerAccount,
 } from "@opensteer/client/connections";
-import { type HostApiCommandInput, type HostApiCommandOutput } from "@opensteer/protocol";
+import {
+  companyGateReason,
+  type HostApiCommandInput,
+  type HostApiCommandOutput,
+} from "@opensteer/protocol";
 import { delay } from "@opensteer/shared/delay";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { homeDraftId } from "../home/home-draft.js";
@@ -90,7 +94,11 @@ import {
   type AccountSignInProvider,
   type DeploymentId,
 } from "@opensteer/core";
-import type { DesktopAccountAuthState } from "@opensteer/protocol/desktop";
+import {
+  AccountSignInChoiceSchema,
+  type AccountSignInChoice,
+  type DesktopAccountAuthState,
+} from "@opensteer/protocol/desktop";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { createHostAuthorization, type HostFetch } from "../platform/host-network.js";
 import {
@@ -163,11 +171,11 @@ export interface MobileClientState {
   readonly pendingComputer: PendingComputer | null;
   readonly account: DesktopAccountAuthState;
   /**
-   * The account sign-in under way, whichever screen started it, with the provider the person
+   * The account sign-in under way, whichever screen started it, with what the person
    * chose (null for the page that offers every choice); null when none is. Every screen that
    * offers a sign-in reads it, so none offers a second one meanwhile.
    */
-  readonly accountSignIn: { readonly provider: AccountSignInProvider | null } | null;
+  readonly accountSignIn: { readonly provider: AccountSignInChoice | null } | null;
   readonly catalog: DeploymentCatalog;
   readonly directory: MobileDirectoryState;
   readonly rows: readonly DeploymentRow[];
@@ -1430,15 +1438,15 @@ export class MobileClient {
   /**
    * Signs this phone in to the Opensteer account in the system browser.
    *
-   * `provider` is the one the person chose here ("Continue with Apple"): the account's sign-in
-   * page goes straight on to it. `providerHint` only advises the page which to show first, and
+   * `provider` is what the person chose here ("Continue with Apple", "Use your company
+   * sign-in"): the account's sign-in page goes straight on to it. `providerHint` only advises the page which to show first, and
    * without one the hint this phone remembers from a Mac's link does.
    */
   async signInAccount(options?: {
-    readonly provider?: AccountSignInProvider;
+    readonly provider?: AccountSignInChoice;
     readonly providerHint?: AccountSignInProvider;
   }): Promise<void> {
-    const chosen = AccountSignInProviderSchema.safeParse(options?.provider);
+    const chosen = AccountSignInChoiceSchema.safeParse(options?.provider);
     const hinted = AccountSignInProviderSchema.safeParse(options?.providerHint);
     const loginHint = hinted.success ? hinted.data : (this.#signInHint ?? undefined);
     // Under way from the first tap, before anything awaits, until it ends either way.
@@ -2910,6 +2918,11 @@ export class MobileClient {
     try {
       const listed = await client.rpc["sessions.list"]({});
       if (!listed.ok && removed && listed.error.code === "unauthorized") return;
+      // A Home that waits for its company lists no sessions, but still ends the one that asks.
+      if (!listed.ok && listed.error.reason === companyGateReason) {
+        unwrapRpcResult(await client.rpc["auth.signOut"]({}));
+        return;
+      }
       if (!listed.ok) {
         // The Home's refusal in its words when it wrote one for the person; never a raw fault.
         let refusal: unknown;

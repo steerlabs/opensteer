@@ -1,3 +1,4 @@
+import { accessCeiling } from "./access-ceiling.js";
 import { accessSubject, reachesAccessTarget } from "./access-target.js";
 import { accessChangeTarget } from "@opensteer/protocol";
 import {
@@ -79,9 +80,17 @@ import {
 import { deviceAccess, isDevicePolicyCapability } from "@opensteer/protocol";
 import { sql, type Kysely, type RawBuilder } from "kysely";
 import type { BridgeSenders, DatabaseSchema, ThreadRow } from "./schema.js";
-import { activePluginBinding, connectionState, liveMcpParent } from "./connection-liveness.js";
+import {
+  activePluginBinding,
+  agentsHeld,
+  connectionState,
+  liveMcpParent,
+} from "./connection-liveness.js";
 import { executePrepared, withDatabaseTransaction } from "./connection.js";
-import { HomeWorkWaiting, mainComputerStanding, readMainComputer } from "./main-computer-store.js";
+import { companyHold } from "./company-connection-store.js";
+import { companyOf } from "./company.js";
+import { HomeWorkWaiting, mainComputerStanding } from "./main-computer-store.js";
+import { assertPluginAllowed, companyRefusal } from "./plugin-company.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { assertBridgeChatSender, type BridgeSenderContext } from "./bridge-admission.js";
 import { cancelledAssignmentLineage } from "./work-predicates.js";
@@ -574,6 +583,8 @@ export interface ExecutionAuthority {
   readonly runMode: ThreadAccessMode | null;
   /** The minimum of every mode in the lineage; the person's own work keeps its legacy rule. */
   readonly mode: ThreadAccessMode;
+  /** The company's most, already in `mode`. It holds the tasks this work reaches too. */
+  readonly ceiling?: ThreadAccessMode | undefined;
 }
 
 /**
@@ -719,7 +730,7 @@ async function readConnectionStanding(
       "parent.grant as parentGrant",
       "parent.accessMode as parentMode",
       "parent.consentVersion as parentConsentVersion",
-      connectionState(now, liveMcpParent(now)).as("connectionState"),
+      connectionState(database, now, liveMcpParent(now)).as("connectionState"),
       // What its covering resources cover now, in this same statement (`grantAsHeld`).
       grantCoverage(sql`agent_connections."grant"`, sql`${ownerUserId}::text`).as("coverage"),
       sql`case when parent.id is not null then ${grantCoverage(sql`parent."grant"`, sql`${ownerUserId}::text`)} end`.as(
@@ -779,7 +790,7 @@ async function readConnectionStanding(
             grantAsHeld(AgentGrantSchema.parse(parentGrant), parentCoverage),
           )
         : held,
-    accessMode: minThreadAccessMode(stored.accessMode, parentMode),
+    accessMode: minThreadAccessMode(stored.accessMode, parentMode, accessCeiling(database)),
     consentVersion:
       parentConsentVersion === null
         ? stored.consentVersion
@@ -825,8 +836,9 @@ export async function connectionStandsAsAdmitted(
  * rather than refuse it, and never asks a second time.
  */
 export class ConnectionWaiting extends OpensteerError {
-  constructor() {
-    super({ code: "forbidden", message: lineageEndedMessage });
+  /** `reason`: the company's, while it allows no other agents (`agentsHeld`). */
+  constructor(reason: string | null = null) {
+    super({ code: "forbidden", message: reason ?? lineageEndedMessage });
   }
 }
 
@@ -909,7 +921,7 @@ export async function liveAgentConnection(
   );
   if (!row)
     throw waiting
-      ? new ConnectionWaiting()
+      ? new ConnectionWaiting(agentsHeld(database))
       : forbidden(chat ? chatEndedMessage : lineageEndedMessage);
   return {
     agentConnectionId: row.id,
@@ -1450,26 +1462,39 @@ async function bindingFacts(
  * without the row (one on its own server) always may. Held work waits, never fails: it stays
  * queued and goes on when the lease is renewed or the Home is unsealed. Reads never ask this.
  *
+ * A Home that works for a company holds a `company_connection` row, and may start work only while
+ * the company does not hold it (`held_because`) and has answered lately enough (`fresh_until`). Both have a second clock in the Host, as the lease has.
+ *
  * `lease_until` is written only by the lease keeper, which clears it at every Host start before
  * anything runs and again when its monotonic deadline passes: the wall-clock comparison here can
  * only end admission sooner (a clock set forward), never extend it past the keeper's clearing.
  */
 export function homeWorkHeld(): RawBuilder<boolean> {
-  return sql<boolean>`exists (
+  return sql<boolean>`(exists (
     select 1 from main_computer held_home
     where held_home.superseded_epoch is not null
       or held_home.pending_completion_transfer_id is not null
       or held_home.sealed_at is not null
       or held_home.lease_until is null
-      or held_home.lease_until <= statement_timestamp())`;
+      or held_home.lease_until <= statement_timestamp())
+    or ${companyWorkHeld()})`;
+}
+/** The company's part of it, alone for what the main computer's lease never holds. */
+export function companyWorkHeld(): RawBuilder<boolean> {
+  return sql<boolean>`exists (
+    select 1 from company_connection held_company
+    where held_company.held_because is not null
+      or held_company.fresh_until <= statement_timestamp())`;
 }
 
 /**
- * `homeWorkHeld`, read inside the transaction that claims work: the row is held shared so a seal
- * waits for this claim to commit, and every claim after it sees the seal.
+ * `homeWorkHeld`, read inside the transaction that claims work: the rows are held shared so a seal,
+ * or a company's new rules, wait for this claim to commit, and every claim after it sees them.
  */
 export async function homeWorkHeldAtClaim(transaction: Kysely<DatabaseSchema>): Promise<boolean> {
-  await sql`select 1 from main_computer where singleton_key = 'primary' for share`.execute(
+  await sql`select
+    (select 1 from main_computer where singleton_key = 'primary' for share) as home,
+    (select 1 from company_connection where singleton_key = 'primary' for share) as company`.execute(
     transaction,
   );
   const held = await sql<{ held: boolean }>`select ${homeWorkHeld()} as held`.execute(transaction);
@@ -1498,9 +1523,37 @@ export async function assertHomeTakesChanges(transaction: Kysely<DatabaseSchema>
 
 /** Refuses, before any effect, work this Home may not start now (`homeWorkHeld`). */
 export async function assertHomeMayStartWork(database: Kysely<DatabaseSchema>): Promise<void> {
-  const row = await readMainComputer(database);
-  const standing = mainComputerStanding(row, new Date());
-  if (standing !== "ok") throw raisedBeforeEffect(new HomeWorkWaiting(standing));
+  const waiting = await homeWorkWaiting(database);
+  if (waiting) throw raisedBeforeEffect(waiting);
+}
+
+/** Why this Home may not start work now; undefined when it may. One read of both rows. */
+export async function homeWorkWaiting(
+  database: Kysely<DatabaseSchema>,
+  now = new Date(),
+): Promise<HomeWorkWaiting | undefined> {
+  const row = await database
+    .selectFrom(sql<{ one: number }>`(select 1 as one)`.as("home"))
+    .leftJoin("mainComputer as main", (join) => join.on("main.singletonKey", "=", "primary"))
+    .leftJoin("companyConnection as company", (join) =>
+      join.on("company.singletonKey", "=", "primary"),
+    )
+    .select([
+      "main.singletonKey as managed",
+      "main.sealedAt",
+      "main.supersededEpoch",
+      "main.pendingCompletionTransferId",
+      "main.leaseUntil",
+      "company.name",
+      "company.heldBecause",
+      "company.freshUntil",
+    ])
+    .executeTakeFirstOrThrow();
+  const standing = mainComputerStanding(row.managed ? row : undefined, now);
+  if (standing !== "ok") return new HomeWorkWaiting(standing);
+  // What is in force in memory is so a moment before the row that says it is committed.
+  const held = companyOf(database).current?.held ?? companyHold(row, now);
+  return held === null ? undefined : new HomeWorkWaiting("company", held);
 }
 
 /**
@@ -1534,7 +1587,8 @@ async function admitExecutionWith(
 ): Promise<ExecutionAuthority> {
   await assertHomeOwner(database, input.ownerUserId);
   const { subject, ownerUserId } = input;
-  const base = { ownerUserId, subject, runId: null, runMode: null } as const;
+  const ceiling = accessCeiling(database);
+  const base = { ownerUserId, subject, runId: null, runMode: null, ceiling } as const;
   if (subject.kind === "person") {
     if (
       input.grantTarget?.kind === "browser-profile" &&
@@ -1547,7 +1601,7 @@ async function admitExecutionWith(
       threadId: input.threadId ?? null,
       actor: "person",
       agentConnection: null,
-      taskMode: task?.accessMode ?? null,
+      taskMode: task && minThreadAccessMode(task.accessMode, ceiling),
       mode: "full-access",
     };
   }
@@ -1604,7 +1658,7 @@ async function admitExecutionWith(
     ...base,
     threadId: facts.threadId,
     runId: facts.runId,
-    taskMode: facts.taskMode,
+    taskMode: facts.taskMode && minThreadAccessMode(facts.taskMode, ceiling),
     runMode: facts.runMode,
   };
   if (!facts.agentConnectionId) {
@@ -1619,8 +1673,8 @@ async function admitExecutionWith(
       actor: "native",
       agentConnection: null,
       mode: subject.bindingId.startsWith("thread:")
-        ? minThreadAccessMode(facts.taskMode, facts.runMode)
-        : minThreadAccessMode(facts.runMode ?? facts.taskMode),
+        ? minThreadAccessMode(facts.taskMode, facts.runMode, ceiling)
+        : minThreadAccessMode(facts.runMode ?? facts.taskMode, ceiling),
     };
   }
   // An agent's own work acts directly and needs no Tasks switch; delegated work needs it.
@@ -1681,6 +1735,7 @@ export async function pluginOn(
   ownerId: UserId,
   pluginId: string,
 ): Promise<boolean> {
+  if ((await companyRefusal(database, pluginId)) !== null) return false;
   const off = await pluginsOff(database, ownerId)
     .where("settings.pluginId", "=", pluginId)
     .executeTakeFirst();
@@ -2656,8 +2711,10 @@ export async function admitCommand(
       governed.kind === "plugin" &&
       governed.id !== null &&
       !(await pluginOn(transaction, input.ownerUserId, governed.id))
-    )
+    ) {
+      await assertPluginAllowed(transaction, governed.id);
       return { execution, reach: outOfReach, pluginOff: true };
+    }
     // A connected agent's lineage starts work on a computer other than the Home's own only where
     // it holds what a shell there needs (`lineageHoldsComputer`): a new task there, or anything
     // that starts or steers work in a task or automation there. A command that only takes
@@ -3079,13 +3136,7 @@ function commandTaskFacts(
   return database
     .selectFrom("threads")
     .select(["id", "createdBy", "accessMode", "originConnectionId", "environmentId"])
-    .select(
-      readerSees(
-        reader,
-        sql`threads.origin_connection_id`,
-        ...(origin ? [sql`${origin}::text`] : []),
-      ).as("visible"),
-    );
+    .select(readerSees(reader, "threads", ...(origin ? [sql`${origin}::text`] : [])).as("visible"));
 }
 
 function commandTaskReach(
@@ -3110,7 +3161,7 @@ function commandTaskReach(
   const mode =
     type === "thread.stop" && connection && lineage === connection.agentConnectionId
       ? minThreadAccessMode(thread.accessMode, connection.accessMode)
-      : thread.accessMode;
+      : minThreadAccessMode(thread.accessMode, execution.ceiling);
   return {
     reach: true,
     ownWork: threadAccessModeAtMost(mode, execution.mode),

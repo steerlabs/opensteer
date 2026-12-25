@@ -9,6 +9,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  companyProvides,
   decideInstallation,
   defaultPluginRules,
   effectivePluginRule,
@@ -40,7 +41,7 @@ import type { PluginService } from "./plugin-service.js";
 import type { CatalogStanding, PluginUpdater } from "./plugin-updater.js";
 
 export interface PluginCatalogueOptions {
-  readonly plugins: Pick<PluginStore, "inventoryPage" | "get" | "versions">;
+  readonly plugins: Pick<PluginStore, "database" | "inventoryPage" | "get" | "versions">;
   /** What each computer last said about its servers; memory only, no query per row. */
   readonly server: Pick<ServerPart, "online" | "observed" | "refusal">;
   readonly hosting: Pick<PluginHosting, "detail">;
@@ -163,7 +164,8 @@ export class PluginCatalogue {
     database?: PluginStore["database"],
   ): Promise<
     | { readonly kind: "page"; readonly page: PluginPage }
-    | { readonly kind: "off"; readonly name: string }
+    /** `refused`: why the company keeps it from running, where the person did not turn it off. */
+    | { readonly kind: "off"; readonly name: string; readonly refused: string | null }
     | { readonly kind: "no-page" }
   > {
     const { items } = await this.#options.plugins.inventoryPage(
@@ -173,7 +175,8 @@ export class PluginCatalogue {
     );
     const item = items[0];
     if (!item || item.pageSource === null) return { kind: "no-page" };
-    if (item.access === "off") return { kind: "off", name: item.name };
+    if (item.access === "off")
+      return { kind: "off", name: item.name, refused: item.company.refused };
     return {
       kind: "page",
       page: {
@@ -239,7 +242,12 @@ export class PluginCatalogue {
       this.versions(owner, pluginId, { max: pluginDetailPreview.versions }),
       this.#options.hosting.detail(
         owner,
-        { id: plugin.id, hosted: plugin.hosted, pageSource: plugin.version.pageSource },
+        {
+          company: plugin.company,
+          id: plugin.id,
+          hosted: plugin.hosted,
+          pageSource: plugin.version.pageSource,
+        },
         options,
       ),
     ]);
@@ -290,6 +298,8 @@ export class PluginCatalogue {
     catalog: CatalogStanding | undefined,
   ): CatalogueRow {
     const { placement } = item;
+    const { managed, refused, required } = item.company;
+    const provided = companyProvides(this.#options.plugins.database, item.source);
     return {
       summary: {
         id: item.id,
@@ -300,10 +310,12 @@ export class PluginCatalogue {
         iconRef: item.sandbox ? (declared?.iconRef ?? null) : (catalog?.iconRef ?? null),
         origin: originView(item.source),
         author: item.author,
+        ...(managed ? { company: { required } } : {}),
+        ...(refused === null ? {} : { refused }),
         version: workingVersion(item.version, item.serverKind, item.installations),
         chosenVersion: item.version,
         decision: oneDecision(item, settings),
-        accounts: declared?.accounts ?? [],
+        accounts: declared?.accounts.filter(({ requirement }) => !provided(requirement)) ?? [],
         server: this.#server(item),
         update: catalog?.update ?? null,
         hasPage: item.pageSource !== null,
@@ -340,9 +352,9 @@ export class PluginCatalogue {
                 deviceId: row.deviceId,
                 name: row.deviceName.slice(0, 240),
                 version: row.version,
-                state: this.#state(row, kind),
+                state: item.company.refused === null ? this.#state(row, kind) : "stopped",
                 desiredState: row.desiredState,
-                lastError: row.lastError?.slice(0, 2_000) ?? null,
+                lastError: (item.company.refused ?? row.lastError)?.slice(0, 2_000) ?? null,
                 refusal: this.#refusal(item, row),
                 permissions: appPermissions(row, this.#options.server.online(row.computerId)),
                 channel: row.channel,
@@ -400,6 +412,8 @@ export function originView(source: PluginInventoryItem["source"]): PluginSummary
   switch (source.origin) {
     case "catalog":
       return { kind: "catalog", catalogId: source.id.slice(0, 240) };
+    // Apps know no such kind: `company` says whose it is.
+    case "company":
     case "agent":
       return { kind: "agent" };
     default: {
@@ -448,6 +462,7 @@ function readCursor(cursor: string, scope: string) {
 
 /** What a plugin's own screen reads beside the inventory. */
 export interface PluginScreenSources {
+  readonly database: PluginStore["database"];
   readonly service: Pick<PluginService, "detail" | "accounts">;
   readonly catalogue: Pick<PluginCatalogue, "detail">;
   readonly settings: Pick<PluginAgentStore, "settings" | "versionAuthors">;
@@ -518,6 +533,8 @@ export async function pluginScreen(
   ]);
   if (!detail || !access) throw notFound();
   const { row, plugin, ...parts } = detail;
+  const { refused } = plugin.company;
+  const provided = companyProvides(sources.database, plugin.source);
   const sandbox = row.sandbox
     ? await sandboxScreen(
         { service: sources.service, settings: sources.settings, origin: sources.webhooks?.origin },
@@ -538,16 +555,27 @@ export async function pluginScreen(
     webhookUnavailable: null,
     backgroundUnavailable: null,
     ...sandbox,
+    ...(sandbox
+      ? {
+          // One the company has not signed in yet waits for the company, not for the person.
+          requirements: sandbox.requirements.filter(
+            ({ name, links }) => !provided(name) || links.some(({ account }) => account.company),
+          ),
+        }
+      : {}),
+    ...(refused === null ? {} : { backgroundUnavailable: refused }),
     ...parts,
     page: row.summary.hasPage
       ? {
           reference: { kind: "plugin" as const, pluginId },
           unavailable:
-            plugin.access === "off"
-              ? "Set this plugin to Allow to open its page."
-              : sources.pages
-                ? null
-                : "Plugin pages are unavailable on this Host.",
+            refused !== null
+              ? refused
+              : plugin.access === "off"
+                ? "Set this plugin to Allow to open its page."
+                : sources.pages
+                  ? null
+                  : "Plugin pages are unavailable on this Host.",
         }
       : null,
   } satisfies InstalledPluginView);

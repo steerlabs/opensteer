@@ -303,7 +303,8 @@ describe("a catalog the Host can't reach", () => {
       dispatch: () => Promise.reject(new Error("unused")),
     } as unknown as PluginsHost;
   }
-  async function settle(list: { getState(): PagedListState<unknown, unknown> }) {
+  type Page = Awaited<ReturnType<ReturnType<typeof pluginCatalogReader>>>;
+  async function settle(list: { getState(): PagedListState<unknown, Page> }) {
     await vi.waitFor(() => expect(list.getState().loading).toBe(false));
     return list.getState();
   }
@@ -323,6 +324,32 @@ describe("a catalog the Host can't reach", () => {
       retry: true,
     };
     expect(pluginCatalogListView(state, "")).toEqual(failed);
+  });
+
+  it("lists what the company gives all the same, and nothing else, with a line about the catalog", async () => {
+    const given = { ...entry, id: "company:tickets", company: { required: false } };
+    const pages = [
+      // What the Home carries itself stays out, as it does without a company.
+      { items: [given, entry], catalog: "unavailable" as const },
+      { items: [{ ...given, id: "company:crm" }], catalog: "unavailable" as const },
+      { items: [entry], catalog: "unavailable" as const },
+      { items: [given, entry], catalog: "listed" as const },
+    ];
+    const list = new PagedList(controlledClientSession(), pluginCatalogReader(host(pages), ""));
+    const stop = list.subscribe(() => {});
+    const state = await settle(list);
+    expect(state.items).toEqual([given]);
+    expect(state).toMatchObject({ error: null, nextCursor: null });
+    const line = { text: "The plugin catalog can't be reached right now.", retry: true };
+    expect(pluginCatalogListView(state, "")).toEqual({ kind: "entries", issue: line });
+    // A page that is the company's alone may have more of them after it.
+    await list.reload();
+    expect(list.getState().nextCursor).toBe("next");
+    await list.reload();
+    expect(pluginCatalogListView(list.getState(), "")).toEqual({ kind: "entries", issue: line });
+    await list.reload();
+    expect(pluginCatalogListView(list.getState(), "")).toEqual({ kind: "entries", issue: null });
+    stop();
   });
 
   it("keeps the entries already shown when a later page can't be read", async () => {

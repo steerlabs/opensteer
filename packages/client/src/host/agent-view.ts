@@ -4,7 +4,6 @@ import type {
   AgentLivePlace,
   AgentOperationView,
 } from "@opensteer/core";
-import type { AgentConnection } from "@opensteer/protocol";
 import { agentActing } from "./agent-live.js";
 import {
   agentRequestQuestion,
@@ -19,7 +18,11 @@ import { workSentence, workWords } from "./agent-work-copy.js";
 import { workTrace, type WorkTraceStep, type WorkTraceStretch } from "./agent-work-trace.js";
 import type { WaitingRequestView } from "./client.js";
 import { earlierPage, type EarlierPage } from "./conversation-presentation.js";
-import { connectedAgentConnected, type ConnectedAgentPhase } from "./connected-agent-view.js";
+import {
+  connectedAgentConnected,
+  type ConnectedAgentPhase,
+  type HeldConnection,
+} from "./connected-agent-view.js";
 import { liveActionParts } from "./connected-agents-now.js";
 import { plainSentence, type SentencePart } from "./sentence-parts.js";
 
@@ -199,7 +202,7 @@ export interface AgentDock {
   /**
    * Stop whenever it is connected and not stopped (working, asking or quiet): Stop is a standing
    * refusal of its every call until Resume, not the end of a stretch of work. Resume while
-   * stopped; nothing once it is disconnected or expired.
+   * stopped, unless the Home would refuse it still; nothing once it is disconnected or expired.
    */
   readonly control: AgentControl | null;
   /**
@@ -212,7 +215,7 @@ export interface AgentDock {
 }
 
 export function agentDock(input: {
-  readonly connection: AgentConnection;
+  readonly connection: HeldConnection;
   readonly phase: ConnectedAgentPhase;
   readonly live: AgentLive | null;
   /** Its pending asks, oldest first. */
@@ -291,6 +294,8 @@ export function agentDock(input: {
         : line("quiet", workSentence("work.idle", { agent: agentName }));
       break;
   }
+  if (connection.refused && state !== "ended")
+    status = line("ended", [connection.refused], { at: settled?.at });
   const control = (kind: AgentControl["kind"]): AgentControl => {
     const labelParts = workSentence(kind === "stop" ? "work.stop" : "work.resume", {
       agent: controlName,
@@ -312,7 +317,11 @@ export function agentDock(input: {
     agent,
     state,
     status,
-    control: standing ? control("stop") : state === "stopped" ? control("resume") : null,
+    control: standing
+      ? control("stop")
+      : state === "stopped" && !connection.refused
+        ? control("resume")
+        : null,
     watch: standing ? (live?.place ?? null) : null,
     noComposer: plainSentence(workSentence("work.noComposer", { agent: agentName })),
   };

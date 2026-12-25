@@ -38,6 +38,7 @@ import { observeLocalExecutionStatus } from "./local-execution-status.js";
 import { DesktopPlacesProvider, type DesktopPlaces } from "./places-context.js";
 import { ComputerFactsStore, readComputerFacts } from "./computer-facts.js";
 import { placeCount, thisComputerLabel } from "./places.js";
+import { notUsedHereTitle } from "../components/places/desktop-first-screen-words.js";
 import { pendingSetupStep } from "../components/first-run/setup-memory.js";
 import {
   AddThisMacScreen,
@@ -769,6 +770,13 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
     // A way out of a computer that can't be opened from here: signing out. The asleep screen has
     // it at its foot, as every setup screen does; the others say it beside their own move.
     const wayOut = canSignOut ? { label: "Sign out…", onPress: requestSignOut } : null;
+    const anotherOrOut =
+      placeCount(snapshot) > 1
+        ? {
+            label: "Choose another computer",
+            onPress: () => runBridgeOperation(bridge.cancel()),
+          }
+        : wayOut;
     if (
       presentation === "blocked" &&
       selectedConnection?.failure?.retryable &&
@@ -800,16 +808,27 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
             aside={<PlaceUpdate row={selected} />}
             detail={`${selected.name} runs an older Opensteer than this app. Update it to open it from here.`}
             scope="app"
-            secondary={
-              placeCount(snapshot) > 1
-                ? {
-                    label: "Choose another computer",
-                    onPress: () => runBridgeOperation(bridge.cancel()),
-                  }
-                : wayOut
-            }
+            secondary={anotherOrOut}
             stateKey="blocked:update-home"
             title="Update Opensteer"
+          />
+        );
+      // IT tied this computer to a company this Opensteer isn't in: the sentence, and the way out.
+      const { code } = selectedConnection.failure;
+      if (code === "company-attach" || code === "company-folder")
+        return (
+          <ConnectionGate
+            detail={selectedConnection.failure.detail}
+            // Somebody can repair the folder; that Opensteer's own answer stays what it is.
+            primary={
+              code === "company-folder"
+                ? { label: "Try again", onPress: () => runBridgeOperation(bridge.retry()) }
+                : null
+            }
+            scope="app"
+            secondary={anotherOrOut}
+            stateKey={`blocked:${code}`}
+            title={notUsedHereTitle}
           />
         );
       const recovery = blockedConnectionRecovery(selectedConnection);

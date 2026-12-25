@@ -35,6 +35,7 @@ import {
   type UserId,
   type ThreadId,
   type ThreadAccessMode,
+  minThreadAccessMode,
   threadAccessModeAtMost,
   operationReview,
 } from "@opensteer/core";
@@ -52,11 +53,14 @@ import {
   PluginStore,
   pluginListLimit,
   TriggerStore,
+  type Company,
+  type CompanyInForce,
   type DatabaseSchema,
   executePrepared,
   liveConnection,
   admitWorkflowStep,
   admitExecution,
+  isHomeWorkWaiting,
   authorizeTarget,
   currentTaskMode,
   pluginOn,
@@ -70,6 +74,7 @@ import type { DirectOperationContext } from "../agent-work/agent-work-service.js
 import {
   pluginComputerStoppedMessage,
   pluginComputerStoppedReason,
+  homeHeldReason,
   pluginTargetUnavailableReason,
   type PluginAuthorization,
   type PluginAuthorizationResult,
@@ -215,6 +220,8 @@ const execution = new Set([
   "unsubscribeEvent",
   "findEventSubscription",
 ]);
+/** What the person asks of the engine that runs a plugin's code, and is no look at it. */
+const personRuns = new Set(["call", "callTool", "execute", "resume", "answer", "activate"]);
 export function pluginCaller(caller: AgentCaller): PluginCaller {
   const subject =
     caller.kind === "run"
@@ -304,6 +311,10 @@ export class PluginAuthority {
     /** The installed tool a path names, whatever the person's setting says of it. */
     named?: HostProviders["named"];
     computerStopped?: () => boolean;
+    /** What the Home's company has in force. */
+    company?: Pick<Company, "current">;
+    /** Whether a company holds new work. A step also asks the Home's own hold, where it is admitted. */
+    workHeld?: () => Promise<boolean>;
   };
   constructor(options: PluginAuthority["options"]) {
     this.options = options;
@@ -624,7 +635,8 @@ export class PluginAuthority {
       caller.userId,
     );
     if (!thread) return null;
-    if (!caller.agentConnection) return thread.accessMode;
+    if (!caller.agentConnection)
+      return minThreadAccessMode(thread.accessMode, store.company.policy?.access);
     return (
       await store.admitExecution({
         ownerUserId: caller.userId,
@@ -780,7 +792,20 @@ export class PluginAuthority {
       const refused = input.path && (await this.refusedTool(input, input.path));
       return { allowed: false, ...(refused ? { refused } : {}) };
     }
-    const result = await this.#authorize(input, signal, handoff);
+    const engine = input.caller === pluginOwnerId;
+    let company: CompanyInForce | null | undefined;
+    let result: PluginAuthorizationResult;
+    do {
+      company = this.options.company?.current;
+      result = await this.#authorize(input, signal, handoff).catch((error: unknown) => {
+        // The engine's own work is told so in a word it waits on; everybody else reads the sentence.
+        if (engine && isHomeWorkWaiting(error))
+          return { allowed: false, reason: homeHeldReason } as const;
+        throw error;
+      });
+      // A refused step ends its workflow for good. What the company holds and what it refuses are
+      // read one after the other, so a refusal counts only where both were read of the same rules.
+    } while (engine && !result.allowed && company !== this.options.company?.current);
     const { plugin, tool, write } = input;
     if (result.allowed || input.operation !== "callTool" || !plugin || !tool || write === undefined)
       return result;
@@ -1030,6 +1055,19 @@ export class PluginAuthority {
     const denied = { allowed: false, grants, ...(ask ? { reason: "plugin-ask" as const } : {}) };
 
     if (input.caller === pluginOwnerId) {
+      // What nobody waits for is held before the company's word on the plugin, which may be another
+      // once it may start.
+      if (
+        (input.workflowRun ||
+          ["background", "prepareTools", "webhook"].includes(input.operation)) &&
+        (await this.options.workHeld?.())
+      )
+        return { allowed: false, reason: homeHeldReason };
+      // The person's own Off lets them call it themselves. The company's word does not.
+      const refused = settings.find((row) => row.pluginId === input.plugin)?.refused;
+      if (refused && (pinned || input.workflowRun || personRuns.has(input.operation)))
+        return { allowed: false, reason: pluginTargetUnavailableReason, because: refused };
+      const codeRefused = refused ? { codeRefused: true as const } : {};
       if (pinned) {
         if (
           owner !== pinned.owner ||
@@ -1118,6 +1156,7 @@ export class PluginAuthority {
       if (input.operation === "resolve" && input.schedule && !agent && access === "off")
         return { allowed: true };
       return {
+        ...codeRefused,
         allowed:
           input.operation === "background" || input.operation === "personWorkflow"
             ? access === "all"
@@ -1253,7 +1292,7 @@ export class PluginAuthority {
           .select("id")
           .where("id", "=", caller.connectionId)
           .where("userId", "=", owner)
-          .where(liveConnection()),
+          .where(liveConnection(store.database)),
       );
       if (!live || (!discovery.has(input.operation) && input.operation !== "resultAccess"))
         return { allowed: false };

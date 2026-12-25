@@ -7,11 +7,14 @@ import { createId, HostInstanceIdSchema } from "@opensteer/core";
 import { hostKeyFingerprint } from "@opensteer/deployment-authority";
 import type { IdentityService } from "@opensteer/identity";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { unheldHome } from "../company/company.test-support.js";
 import { PersonalRemoteAccessService } from "./personal-remote-access-service.js";
 import type { AuthenticatedHostSession, HostCredentialKind } from "../identity/auth.js";
 import { signHostDiscovery, signPersonalHostAccessRoute } from "../identity/host-keys.js";
 
 const ownerId = createId("user");
+/** By which the stores know the Home: every stand-in here is one without a company. */
+const { adapter } = unheldHome().getExecutor();
 let owner: Awaited<
   ReturnType<typeof import("../runtime/personal-owner.test-support.js").createPersonalOwnerFixture>
 >;
@@ -1396,6 +1399,7 @@ function configureDatabase(
   const transaction = {
     deleteFrom: vi.fn(() => deleteQuery),
     getExecutor: () => ({
+      adapter,
       compileQuery: () => ({}),
       executeQuery: vi.fn(async () => ({ rows: [] })),
       transformQuery: (node: unknown) => node,
@@ -1539,6 +1543,7 @@ function projectionDatabase(
         run({
           deleteFrom: vi.fn(() => deleteQuery),
           getExecutor: () => ({
+            adapter,
             compileQuery: () => ({}),
             executeQuery: vi.fn(async () => ({ rows: [] })),
             transformQuery: (node: unknown) => node,
@@ -1710,6 +1715,7 @@ function accountMutationDatabase(
           : authSessionDeleteQuery,
     ),
     getExecutor: () => ({
+      adapter,
       compileQuery: () => ({}),
       executeQuery: vi.fn(async () => ({ rows: [] })),
       transformQuery: (node: unknown) => node,

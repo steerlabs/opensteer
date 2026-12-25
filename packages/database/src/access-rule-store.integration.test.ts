@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { storeDevicePolicy } from "./device-policy.test-support.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -32,7 +33,7 @@ const target = { kind: "app" as const, deviceId, app };
 const calendar = { kind: "calendar" as const, deviceId };
 beforeEach(async () => {
   clone = await cloneTestDatabase("host");
-  db = createDatabase({ connectionString: clone.url });
+  db = ofNoCompany(createDatabase({ connectionString: clone.url }));
   fixture = await seedPersonalFixture(db, "/tmp/permission-home");
   await seedDevice(db, { id: deviceId, name: "Studio", ownerUserId: fixture.userId });
   installPersonalMutationHooks(db, {

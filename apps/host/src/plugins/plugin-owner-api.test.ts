@@ -21,6 +21,7 @@ import { registerHostApi } from "../server/host-api-registration.js";
 import { injectRpcRequest } from "../server/test-host-api-request.js";
 import { PluginCatalogue } from "./plugin-catalogue.js";
 import { PluginOwnerApi, isPluginCommand } from "./plugin-owner-api.js";
+import { quietDatabase } from "@opensteer/database/test-support/quiet-database";
 import { PluginServiceError } from "./engine-protocol.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
 
@@ -262,6 +263,7 @@ function setup(
         decision: "allow",
         source: { origin: "agent" },
         upstream: null,
+        company: { managed: false, required: false, refused: null },
         serverApp: null,
         serverPlatforms: null,
         serverSecrets: 0,
@@ -273,6 +275,8 @@ function setup(
   );
   const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   const plugins = {
+    database: quietDatabase(),
+    ofCompany: vi.fn(async () => []),
     inventoryPage: vi.fn(
       async (
         _owner: UserId,
@@ -309,6 +313,7 @@ function setup(
         placement: row.placement,
         installations: row.installations,
         hosted: null,
+        company: row.company,
         version: {
           version: version ?? row.version,
           pageSource: row.pageSource,
@@ -370,7 +375,7 @@ function setup(
   };
   const publisher = {
     publish: vi.fn(),
-    install: vi.fn(async () => ({ status: "installed" as const, pluginId: "new" })),
+    install: vi.fn(async () => ({ status: "installed" as const, pluginId: "new", version: 1 })),
     activate: vi.fn(async () => undefined),
     remove: vi.fn(async () => undefined),
   };

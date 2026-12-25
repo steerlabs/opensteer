@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { CatalogFeed } from "@opensteer/plugin-engine-catalog/feed";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -226,7 +227,7 @@ export class PagePlugins {
 export class EngineHome {
   /** A Home on the cloned database at `url`, with its person seeded; `close` ends its connection. */
   static async open(url: string): Promise<EngineHome & { close(): Promise<void> }> {
-    const database = createDatabase<DatabaseSchema>({ connectionString: url, maxConnections: 2 });
+    const database = ofNoCompany(createDatabase({ connectionString: url, maxConnections: 2 }));
     const { userId } = await seedPersonalFixture(database, "/fixture/agent-home");
     return Object.assign(new EngineHome(database, userId), { close: () => database.destroy() });
   }

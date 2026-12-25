@@ -52,11 +52,32 @@ export interface AiEngineAction {
  * reads ready, and only signing in again helps.
  */
 export function signInExpired(profile: HarnessSummary, catalog: HarnessCatalog | undefined) {
-  return catalog?.status === "ready" && profile.reportedSignedOut === true;
+  return (
+    catalog?.status === "ready" &&
+    profile.reportedSignedOut === true &&
+    profile.refused === undefined
+  );
+}
+
+/** Whether new work starts on it. One the company rules out keeps the mark, and gets none. */
+export function isDefaultAccount(profile: HarnessSummary): boolean {
+  return profile.isDefault && profile.refused === undefined;
+}
+
+/** Whether a sign-in is the person's to do. The company signs its own in, and may rule theirs out. */
+function theirsToSignIn(profile: HarnessSummary) {
+  return !profile.company && profile.refused === undefined;
+}
+
+/** It waits for the person to sign in. */
+export function waitsForSignIn(profile: HarnessSummary, catalog: HarnessCatalog | undefined) {
+  return catalog?.status === "authentication-required" && theirsToSignIn(profile);
 }
 
 function needsSignIn(profile: HarnessSummary, catalog: HarnessCatalog | undefined) {
-  return catalog?.status === "authentication-required" || signInExpired(profile, catalog);
+  return (
+    waitsForSignIn(profile, catalog) || (theirsToSignIn(profile) && signInExpired(profile, catalog))
+  );
 }
 
 /** How a computer's accounts are, in one line: "5 connected · 2 need sign-in". */
@@ -75,11 +96,12 @@ export function aiAccountsSummary(
   let unsigned = 0;
   for (const profile of harnesses) {
     if (profile.environmentId !== environment.id || !profile.enabled) continue;
+    if (profile.refused !== undefined) continue;
     const catalog = environment.harnessCatalogs.find(
       ({ harnessInstanceId }) => harnessInstanceId === profile.id,
     );
     if (signInExpired(profile, catalog)) expired += 1;
-    else if (catalog?.status === "authentication-required") unsigned += 1;
+    else if (waitsForSignIn(profile, catalog)) unsigned += 1;
     else if (catalog?.status === "ready") connected += 1;
   }
   const waiting = expired + unsigned;
@@ -93,6 +115,19 @@ export function aiAccountsSummary(
   ].filter((part) => part !== null);
   return { attention: waiting > 0, label: parts.join(" · ") || "No accounts connected" };
 }
+
+const companyAccountActions: ReadonlySet<AiEngineAction["id"]> = new Set([
+  "make-default",
+  "refresh-models",
+  "toggle-enabled",
+]);
+
+/** What is left to do with one's own account the Home rules out: its name, and taking it away. */
+const refusedAccountActions: ReadonlySet<AiEngineAction["id"]> = new Set([
+  "remove",
+  "rename",
+  "sign-out",
+]);
 
 /**
  * Which controls one account row offers: at most one primary button, with
@@ -115,14 +150,10 @@ export function aiEngineActions({
 }): { readonly menu: readonly AiEngineAction[]; readonly primary: AiEngineAction | null } {
   const allowed = environment.harnessAuthenticationAllowed;
   const signIn = needsSignIn(profile, catalog);
+  // Neither a sign-in nor another look helps an account that the Home rules out.
+  const live = allowed && profile.enabled && environment.connected && profile.refused === undefined;
   const setupReady =
-    profile.enabled &&
-    allowed &&
-    environment.connected &&
-    setupOpenable &&
-    catalog !== undefined &&
-    catalog.setupMethods.length > 0;
-  const live = allowed && profile.enabled && environment.connected;
+    live && setupOpenable && catalog !== undefined && catalog.setupMethods.length > 0;
   // A server that is stopped or unreachable reports an error, and signing in
   // again cannot start it: the way forward is to check it and try again.
   const retry =
@@ -188,6 +219,15 @@ export function aiEngineActions({
       menu.push({ danger: true, id: "remove", label: "Remove" });
     }
   }
+  // The company signs its account in and names it; whether it is on, and the default, stay the
+  // person's.
+  if (profile.company)
+    return {
+      menu: menu.filter(({ id }) => companyAccountActions.has(id)),
+      primary: retry ?? checkAgain,
+    };
+  if (profile.refused !== undefined)
+    return { menu: menu.filter(({ id }) => refusedAccountActions.has(id)), primary: null };
   return {
     menu,
     primary:
@@ -230,6 +270,8 @@ export interface EngineGroup {
 export function engineGroups(
   environment: EnvironmentSummary,
   profiles: readonly HarnessSummary[],
+  /** `companyRefuses`: why the Home would add no account here. */
+  refused: string | null = null,
 ): EngineGroup[] {
   const kinds = new Set<string>();
   for (const driver of environment.harnessDrivers) {
@@ -242,6 +284,7 @@ export function engineGroups(
   }
   for (const profile of profiles) kinds.add(profile.driverKind);
   const canAddAccounts =
+    refused === null &&
     environment.harnessAuthenticationAllowed &&
     environment.connected &&
     (environment.harnessDrivers.length > 0 || environment.kind === "managed");
@@ -748,7 +791,8 @@ export function aiEngineAccountLine(
 export interface AiEngineStatus {
   readonly detail: string;
   readonly label: string;
-  readonly tone: "bad" | "ok" | "warn";
+  /** `quiet`: nothing is wrong with it, and it doesn't run now. */
+  readonly tone: "bad" | "ok" | "quiet" | "warn";
 }
 
 function aiEngineStatus(
@@ -758,6 +802,9 @@ function aiEngineStatus(
   unavailableReason: string | null = null,
   modelSettings = false,
 ): AiEngineStatus {
+  // The Home rules it out: its own reason, and no trouble with the account.
+  const { refused } = profile;
+  if (refused !== undefined) return { detail: refused, label: refused, tone: "quiet" };
   if (!environment?.connected) {
     return { detail: "This work location is offline", label: "Offline", tone: "bad" };
   }
@@ -782,6 +829,11 @@ function aiEngineStatus(
     const allModelsUnavailable =
       catalog.models.length > 0 &&
       catalog.models.every((model) => Boolean(model.unavailableReason));
+    // The Home rules it out: its own reason, and no trouble with the account.
+    if (allModelsUnavailable && catalog.models.every((model) => model.withheld)) {
+      const reason = catalog.models[0]!.unavailableReason!;
+      return { detail: reason, label: reason, tone: "quiet" };
+    }
     return modelSettings
       ? {
           detail: catalog.models.some((model) => model.needsContextWindow)
@@ -850,19 +902,20 @@ export function aiEngineAccountRow({
   readonly source: HarnessSourceDescriptor | null;
   readonly unavailableReason: string | null;
 }): AiEngineAccountRow {
-  const status: AiEngineStatus = profile.enabled
-    ? aiEngineStatus(
-        environment,
-        profile,
-        catalog,
-        unavailableReason,
-        source?.modelSettings === true,
-      )
-    : {
-        detail: "Turned off. Threads that use it keep it selected but cannot run.",
-        label: "Off",
-        tone: "warn",
-      };
+  const status: AiEngineStatus =
+    profile.enabled || profile.refused !== undefined
+      ? aiEngineStatus(
+          environment,
+          profile,
+          catalog,
+          unavailableReason,
+          source?.modelSettings === true,
+        )
+      : {
+          detail: "Turned off. Threads that use it keep it selected but cannot run.",
+          label: "Off",
+          tone: "warn",
+        };
   const connection = catalog ? observedAccountConnection(catalog.connections) : null;
   const name = accountDisplayName({
     accountLabel: connection?.accountLabel,

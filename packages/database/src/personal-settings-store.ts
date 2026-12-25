@@ -13,6 +13,7 @@ import {
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
+import { choicesWithinLimits, companyOf } from "./company.js";
 import { personalDeploymentOwner } from "./machine-store.js";
 import { principalIdForUser, systemPrincipalId } from "./store-primitives.js";
 import { readTaskGroups } from "./task-groups.js";
@@ -108,7 +109,7 @@ function settingsRow(database: Kysely<DatabaseSchema>) {
 }
 
 export async function findPersonalSettings(database: Kysely<DatabaseSchema>) {
-  return settingsOf(await settingsRow(database).executeTakeFirst());
+  return settingsOf(database, await settingsRow(database).executeTakeFirst());
 }
 
 /** One snapshot for the Settings resource and the agent's permitted settings view. */
@@ -116,20 +117,26 @@ export async function readPersonalSettings(database: Kysely<DatabaseSchema>, own
   const row = await settingsRow(database).where("ownerId", "=", owner).executeTakeFirst();
   return {
     taskGroups: await readTaskGroups(database, owner),
-    settings: settingsOf(row),
+    settings: settingsOf(database, row),
     executionPreferences: row
-      ? ExecutionPreferencesSchema.parse(row.executionPreferences)
+      ? await choicesWithinLimits(
+          database,
+          ExecutionPreferencesSchema.parse(row.executionPreferences),
+        )
       : emptyExecutionPreferences,
     quietTaskDays: QuietTaskDaysSchema.catch(defaultQuietTaskDays).parse(row?.quietTaskDays),
   };
 }
 
 function settingsOf(
+  database: Kysely<DatabaseSchema>,
   row: import("kysely").Selectable<DatabaseSchema["personalSettings"]> | undefined,
 ) {
+  // Nobody sets up an AI of their own while only their company's work here.
+  const setUpAi = !companyOf(database).policy?.only.has("accounts");
   return row
     ? PersonalSettingsSchema.parse({
-        aiSetup: row.aiSetupDoneAt === null ? "due" : "done",
+        aiSetup: row.aiSetupDoneAt === null && setUpAi ? "due" : "done",
         idleCompactionPolicy: row.idleCompactionPolicy,
         usageLimitRecovery: row.usageLimitRecovery,
         ownerId: row.ownerId,

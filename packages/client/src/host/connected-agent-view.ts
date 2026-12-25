@@ -44,6 +44,14 @@ import { formatTimeAgo } from "./thread-list-model.js";
 export type ConnectedAgentPhase =
   "active" | "paused" | "unknown" | "revoked" | "stopping" | "stopped" | "expired";
 
+/**
+ * A connection as the apps hold it: also why the Home refuses its every call now
+ * (`companyRefuses`). It keeps its place, and works again when the Home lets it.
+ */
+export type HeldConnection<Connection extends AgentConnection = AgentConnection> = Connection & {
+  readonly refused?: string | null;
+};
+
 /** The states that prove a connection ended: only these confirm a Disconnect. */
 export function connectionStateEnded(state: string | undefined): boolean {
   return state === "revoked" || state === "stopping" || state === "stopped" || state === "expired";
@@ -77,7 +85,7 @@ export interface ConnectedAgentRow {
   readonly tone: ConnectedAgentTone;
   /** It has ended, so it may come off the list. */
   readonly removable: boolean;
-  readonly connection: AgentConnection;
+  readonly connection: HeldConnection;
 }
 
 export interface ConnectedAgentsView {
@@ -199,7 +207,7 @@ export function connectedAgentPhase(
 
 /** Direct work has its own Now section. Disconnect progress always stays visible. */
 export function showConnectedAgentStatus(row: ConnectedAgentRow): boolean {
-  return row.phase !== "active" || !!row.connection.bridge;
+  return row.phase !== "active" || !!row.connection.bridge || !!row.connection.refused;
 }
 
 /** Still connected, as far as the person can tell: it may act, or will once it is back. */
@@ -320,7 +328,7 @@ function rowLine(
 }
 
 export function connectedAgentRow(
-  connection: AgentConnection,
+  connection: HeldConnection,
   names: GrantNames,
   revoked: ReadonlySet<string> = new Set(),
   now = new Date(),
@@ -330,13 +338,16 @@ export function connectedAgentRow(
   const phase = connectedAgentPhase(connection, revoked, now);
   const identity = connectedAgentIdentity(connection, undefined, withdrawnAt);
   const withdrawn = phase === "active" ? agentWithdrawnLine(identity.who) : null;
-  const { line, lineParts, tone } = withdrawn
-    ? {
-        line: `${withdrawn} ${workWords("who.withdrawnDetail")}`,
-        lineParts: undefined,
-        tone: "attention" as const,
-      }
-    : rowLine(connection, phase, names);
+  const refused = connectedAgentConnected(phase) ? connection.refused : null;
+  const { line, lineParts, tone } = refused
+    ? { line: refused, lineParts: undefined, tone: "neutral" as const }
+    : withdrawn
+      ? {
+          line: `${withdrawn} ${workWords("who.withdrawnDetail")}`,
+          lineParts: undefined,
+          tone: "attention" as const,
+        }
+      : rowLine(connection, phase, names);
   return {
     id: connection.id,
     identity,
@@ -352,7 +363,7 @@ export function connectedAgentRow(
 
 /** The list: who is connected now, then those whose Disconnect outcome still shows. */
 export function connectedAgentsView(
-  connections: readonly AgentConnection[],
+  connections: readonly HeldConnection[],
   names: GrantNames,
   revoked: ReadonlySet<string> = new Set(),
   now = new Date(),
@@ -433,6 +444,14 @@ export function connectedAgentStatus(
   // A chat's work is the task list its page draws (the Home's `bridge.tasks`): one source, so the
   // status never says "Not doing anything" above a task it lists as running.
   const chatWork = connection.bridge?.tasks?.find(({ running }) => running);
+  // Said before a pause or a Stop, which the person could end and still nothing would work.
+  if (connection.refused && connectedAgentConnected(row.phase))
+    return {
+      label: connection.refused,
+      detail: usedLine(connection.lastUsedAt, now),
+      tone: "neutral",
+      steps: [],
+    };
   switch (row.phase) {
     case "active":
       // A stopped agent's page says so; Resume is in its agent view, beside its work.
@@ -549,7 +568,7 @@ function recordedUncertainty(
 }
 
 export function connectedAgentDetail(
-  connection: AgentConnection,
+  connection: HeldConnection,
   names: GrantNames,
   options: {
     readonly revoked?: ReadonlySet<string>;

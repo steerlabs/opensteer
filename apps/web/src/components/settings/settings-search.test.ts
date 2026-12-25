@@ -29,6 +29,12 @@ describe("Settings search", () => {
     expect(searchSettings("sign ins", available)[0]).toMatchObject({ section: "sign-ins" });
     expect(searchSettings("work location", available)).toMatchObject([{ section: "ai" }]);
   });
+  it("finds Company only with one", () => {
+    expect(searchSettings("company", available)).toEqual([]);
+    expect(searchSettings("company", { ...available, company: true })).toMatchObject([
+      { section: "company" },
+    ]);
+  });
   it("omits controls the current app or host does not offer", () => {
     const limited = {
       quietTasks: false,

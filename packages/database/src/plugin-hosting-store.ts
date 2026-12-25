@@ -19,6 +19,7 @@ import { withDatabaseTransaction } from "./connection.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import { settleHostedAttempt, type HostedAttemptOutcome } from "./plugin-hosted-attempts.js";
+import { assertPluginSourceAllowed } from "./plugin-company.js";
 import { lockPlugin, pluginMissing } from "./plugin-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
@@ -360,6 +361,7 @@ export class PluginHostingStore {
     return commit((tx) =>
       administrationCommand(tx, input.identity, async () => {
         const app = await lockPlugin(tx, input.ownerId, input.pluginId);
+        assertPluginSourceAllowed(tx, app.source, "shared");
         const version = await tx
           .selectFrom("pluginVersions")
           .select("pageSource")

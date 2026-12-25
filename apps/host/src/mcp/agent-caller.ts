@@ -1,4 +1,5 @@
 import {
+  minThreadAccessMode,
   OpensteerError,
   type AgentGrant,
   type Thread,
@@ -25,6 +26,8 @@ export interface AgentCallerBase {
   readonly key: string;
   readonly userId: UserId;
   readonly accessMode: ThreadAccessMode;
+  /** The company's most, already in `accessMode`. It holds the tasks this reaches too. */
+  readonly accessCeiling?: ThreadAccessMode;
   /**
    * The connected agent this execution works for, as it stood when the call was authenticated;
    * every effect re-resolves it. Absent for the person's own work.
@@ -87,7 +90,7 @@ export interface ConnectionAuthenticator {
 
 export class AgentCallerResolver {
   readonly options: {
-    readonly store: Pick<OpensteerStore, "getThreadForOwner" | "admitExecution">;
+    readonly store: Pick<OpensteerStore, "company" | "getThreadForOwner" | "admitExecution">;
     readonly runs: Pick<RunToolTokenService, "authenticate"> &
       Partial<Pick<RunToolTokenService, "authenticateExecution">>;
     readonly triggers?: Pick<TriggerControlTokenService, "authenticate">;
@@ -95,7 +98,7 @@ export class AgentCallerResolver {
     readonly connections?: ConnectionAuthenticator;
   };
   constructor(options: {
-    readonly store: Pick<OpensteerStore, "getThreadForOwner" | "admitExecution">;
+    readonly store: Pick<OpensteerStore, "company" | "getThreadForOwner" | "admitExecution">;
     readonly runs: Pick<RunToolTokenService, "authenticate"> &
       Partial<Pick<RunToolTokenService, "authenticateExecution">>;
     readonly triggers?: Pick<TriggerControlTokenService, "authenticate">;
@@ -164,7 +167,7 @@ export class AgentCallerResolver {
         kind: "connection",
         connectionId: connection.connectionId,
         userId: connection.userId,
-        accessMode: connection.accessMode,
+        ...this.#within(connection.accessMode),
         grant: connection.grant,
         grantRevision: connection.grantRevision,
         stopped: connection.stopped,
@@ -182,7 +185,7 @@ export class AgentCallerResolver {
           grant: connection.grant,
           grantRevision: connection.grantRevision,
           consentVersion: connection.consentVersion,
-          accessMode: connection.accessMode,
+          accessMode: this.#within(connection.accessMode).accessMode,
           bridgeSenders: null,
         },
       };
@@ -223,6 +226,7 @@ export class AgentCallerResolver {
     } | null = null,
   ): Promise<{
     readonly accessMode: ThreadAccessMode;
+    readonly accessCeiling?: ThreadAccessMode;
     readonly agentConnection?: AgentConnectionAuthority;
   }> {
     // A known native execution of the person adds no query; anything else resolves the record,
@@ -233,7 +237,7 @@ export class AgentCallerResolver {
         lineage.agentConnectionId !== lineage.taskOriginConnectionId
       )
         throw unavailable();
-      if (lineage.agentConnectionId === null) return { accessMode: thread.accessMode };
+      if (lineage.agentConnectionId === null) return this.#within(thread.accessMode);
     }
     const authority = await this.options.store
       .admitExecution({
@@ -250,8 +254,15 @@ export class AgentCallerResolver {
     )
       throw unavailable();
     return authority.agentConnection
-      ? { accessMode: authority.mode, agentConnection: authority.agentConnection }
-      : { accessMode: thread.accessMode };
+      ? { ...this.#within(authority.mode), agentConnection: authority.agentConnection }
+      : this.#within(thread.accessMode);
+  }
+  /** The company's ceiling, in memory: nothing more is read for it. */
+  #within(mode: ThreadAccessMode) {
+    const ceiling = this.options.store.company.policy?.access;
+    return ceiling
+      ? { accessMode: minThreadAccessMode(mode, ceiling), accessCeiling: ceiling }
+      : { accessMode: mode };
   }
   async #anchor(
     id: Thread["id"],
