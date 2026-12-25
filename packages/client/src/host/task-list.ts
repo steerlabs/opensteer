@@ -972,7 +972,9 @@ export function taskWaitingReason(
     // The task list names an account getting ready, and what else holds a connected computer, as it
     // always has.
     const kind =
-      wait.kind === "agents-stopped" || wait.kind === "files-arriving"
+      wait.kind === "agents-stopped" ||
+      wait.kind === "files-arriving" ||
+      wait.kind === "account-signed-out"
         ? "account-preparing"
         : wait.kind;
     return { kind, label: wait.label };
