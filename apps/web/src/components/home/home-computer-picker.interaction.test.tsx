@@ -5,7 +5,7 @@ import {
   HarnessInstanceIdSchema,
 } from "@opensteer/core";
 import { act } from "react";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { composerField } from "../composer-editor.test-support.js";
 import { composerDraftKey, composerDrafts, homeDraftId } from "../composer-drafts.js";
 import {
@@ -226,6 +226,10 @@ it("restores the last used computer directly from pre-populated executionPrefere
 });
 
 it("starts a sleeping Cloud Computer with the first words, and sends the task at once", async () => {
+  const press = (isActive: boolean) =>
+    Object.defineProperty(navigator, "userActivation", { configurable: true, value: { isActive } });
+  press(false);
+  onTestFinished(() => void Reflect.deleteProperty(navigator, "userActivation"));
   const wake = vi
     .fn<(typeof client.rpc)["machines.wakeWorkspace"]>()
     .mockResolvedValue({ ok: true, data: {} });
@@ -259,9 +263,9 @@ it("starts a sleeping Cloud Computer with the first words, and sends the task at
   const create = watchStarts();
   const field = await until("no composer", () => composerField(document.body));
   expect(document.body.textContent).toContain(
-    "Your Cloud Computer is asleep. It wakes as you write, which can incur charges.",
+    "Your Cloud Computer is asleep. It wakes when you start a task, which can incur charges.",
   );
-  // Only looking starts nothing.
+  // The app's first page starts nothing.
   expect(wake).not.toHaveBeenCalled();
   await write(field, "Compile");
   expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
@@ -275,6 +279,10 @@ it("starts a sleeping Cloud Computer with the first words, and sends the task at
     execution: { harnessInstanceId: chosen.harnessInstanceId },
   });
   expect(wake).toHaveBeenCalledOnce();
+  // Opened by the person, the page itself does.
+  press(true);
+  await mount("/", { sameHost: true });
+  await until("opening New task started nothing", () => expect(wake).toHaveBeenCalledTimes(2));
 });
 
 it("can wake the only Cloud Computer explicitly, with no picker or second device", async () => {

@@ -6679,6 +6679,9 @@ it("keeps the task's computer in the title menu and its offline status in the he
   await type(container, "Message", "A");
   await type(container, "Message", "And");
   expect(wake.mock.calls).toEqual([[{ environmentId: id }]]);
+  // Opened while it sleeps, the task starts it at once.
+  await mount(host, workId, {});
+  expect(wake).toHaveBeenCalledTimes(2);
 });
 
 it("offers references while an @ is open at the caret", async () => {

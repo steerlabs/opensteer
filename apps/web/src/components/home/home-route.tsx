@@ -13,7 +13,7 @@ import {
   useClientConnection,
   useHomeSuggestions,
   useTaskStarts,
-  useWakeWhileWriting,
+  useWakeForPerson,
   useWorkspaceWake,
 } from "@opensteer/client/react";
 import { clientScopeKey } from "@opensteer/client/connections";
@@ -252,7 +252,7 @@ function NewTaskComposer({
     home: execution.computers.options.find((item) => item.home),
     select: pickComputer,
   });
-  const wakeWhileWriting = useWakeWhileWriting(hostClient, activeComputer);
+  const wakeComputer = useWakeForPerson(hostClient, activeComputer, "new");
   const startingSelection = wake && !wake.sends ? null : selection;
   const canCreateThread = canCreate && startingSelection !== null;
   const inputRef = useRef<HTMLElement | null>(null);
@@ -419,7 +419,7 @@ function NewTaskComposer({
           }}
           connection={hostClient.connection}
           onSend={startThread}
-          onWrite={wakeWhileWriting}
+          onWrite={wakeComputer}
           placeContext={placeContext}
           placeholder={
             wake ? "Write a task…" : placeholderFor(selection !== null, blockedPlacement, canCreate)

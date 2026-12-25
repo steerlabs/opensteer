@@ -479,6 +479,36 @@ describe("what the open task shows of itself", () => {
     expect(wake.mock.calls).toEqual([[{ environmentId }]]);
   });
 
+  it("starts its sleeping Cloud Computer as the person opens a task there", async () => {
+    await open(expenses);
+    const wake = vi.fn(async () => ({ ok: true, data: {} }));
+    Object.defineProperty(fixture.host.rpc, "machines.wakeWorkspace", {
+      configurable: true,
+      value: wake,
+    });
+    const environmentId = fixture.host
+      .getSnapshot()
+      .threads.find(({ id }) => id === slack)!.environmentId;
+    fixture.publish((snapshot) => ({
+      ...snapshot,
+      environments: snapshot.environments.map((environment) =>
+        environment.id === environmentId
+          ? {
+              ...environment,
+              can: { executeTasks: true, wakeWorkspace: true },
+              connected: false,
+              managedWorkspace: true,
+              status: "disconnected",
+            }
+          : environment,
+      ),
+    }));
+    await click(element(`a[href$="/tasks/${slack}"]`));
+    await until("its computer was never started", () =>
+      expect(wake.mock.calls).toEqual([[{ environmentId }]]),
+    );
+  });
+
   it("follows its computer's connection and whether it is the Voice Thread", async () => {
     await open(expenses);
     const environmentId = fixture.host
