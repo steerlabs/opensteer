@@ -1,4 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
+import { setTimeout as setTimeoutPromise } from "node:timers/promises";
 import {
   ConnectOperationIdSchema,
   PersonalHostAccountLinkProofEnvelopeSchema,
@@ -24,7 +25,9 @@ afterAll(async () => {
   await owner?.close();
 });
 /** Holds the next answer to "is this the owner?", as a busy database does. */
-const ownerCheck = vi.hoisted(() => ({ held: undefined as Promise<void> | undefined }));
+const ownerCheck = vi.hoisted(() => ({
+  held: undefined as { readonly asked: () => void; readonly until: Promise<void> } | undefined,
+}));
 vi.mock("./personal-remote-administration.js", async (original) => {
   const actual = await original<typeof import("./personal-remote-administration.js")>();
   return {
@@ -35,7 +38,8 @@ vi.mock("./personal-remote-administration.js", async (original) => {
       const { held } = ownerCheck;
       ownerCheck.held = undefined;
       await actual.requirePersonalAdministrator(...asked);
-      await held;
+      held?.asked();
+      await held?.until;
     },
   };
 });
@@ -1271,18 +1275,25 @@ describe("PersonalRemoteAccessService", () => {
     });
 
     it("are sent in the order they were made, although the first waits for its owner check", async () => {
+      const asked = Promise.withResolvers<void>();
       const slow = Promise.withResolvers<void>();
       const sent: string[] = [];
       const report = linkedMac(({ answer, state }) => {
         sent.push(state);
         return answer();
       });
-      ownerCheck.held = slow.promise;
+      ownerCheck.held = { asked: asked.resolve, until: slow.promise };
       const first = report("offline");
+      await asked.promise;
       const newest = report("ready");
-      setTimeout(slow.resolve, 50);
+      // Nothing of the second goes out before the first is through.
+      const early = await Promise.race([
+        newest.then(() => "sent"),
+        setTimeoutPromise(300, "waits"),
+      ]);
+      slow.resolve();
       await Promise.all([first, newest]);
-      expect(sent.at(-1)).toBe("ready");
+      expect({ early, sent }).toEqual({ early: "waits", sent: ["offline", "ready"] });
     });
 
     it("are each refused or taken for themselves, also while they wait", async () => {
