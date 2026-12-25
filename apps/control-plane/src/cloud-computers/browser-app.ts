@@ -288,25 +288,35 @@ export function registerBrowserAppRoutes(
         : undefined;
 
   type Computer = NonNullable<Awaited<ReturnType<CloudBrowsers["ofAccount"]>>>;
-  const shown = ({ browserId, main, name, erased }: ListedBrowser, usable: boolean) => ({
+  const shown = ({ browserId, main, name, colour, erased }: ListedBrowser, usable: boolean) => ({
     browserId,
     main,
     ...(name === undefined ? {} : { name }),
+    colour,
     state: erased ? "erased" : usable ? "ready" : "unavailable",
   });
+  /** One browser, as the list says it. */
+  const answered = async (deploymentId: string, browserId: string, usable: boolean) => {
+    const browser = (await browsers.list(deploymentId)).find((one) => one.browserId === browserId);
+    return browser ? { browser: shown(browser, usable) } : ({ closed: true } as const);
+  };
   /** Changes a list: refused as opening is, and answered as the list says it. */
   const change = async (
     computer: Computer | undefined,
     reply: FastifyReply,
     act: (
       deploymentId: string,
-    ) => Promise<{ browser: ListedBrowser } | { closed: true } | { noRoom: true; limit: number }>,
+    ) => Promise<
+      { browser: { browserId: string } } | { closed: true } | { noRoom: true; limit: number }
+    >,
   ) => {
     if (!computer) return reply.callNotFound();
     const refused = refusal(computer);
     if (refused) return refused;
     const answer = await act(computer.deploymentId!);
-    return "browser" in answer ? { browser: shown(answer.browser, true) } : answer;
+    return "browser" in answer
+      ? answered(computer.deploymentId!, answer.browser.browserId, true)
+      : answer;
   };
   route("GET", "browsers", nothing, async ({ accountId }, reply) => {
     const computer = await browsers.ofAccount(accountId);
@@ -341,10 +351,7 @@ export function registerBrowserAppRoutes(
     const answer = await browsers.erase(deploymentId, input.browserId);
     if ("closed" in answer) return answer;
     // It is erased for good from here on, whether or not its disk is empty yet.
-    const erased = (await browsers.list(deploymentId)).find(
-      (browser) => browser.browserId === input.browserId,
-    );
-    return erased ? { browser: shown(erased, computer.usable) } : { closed: true };
+    return answered(deploymentId, input.browserId, computer.usable);
   });
   route("GET", "status", oneOf, async ({ accountId }, reply, { browserId }) => {
     const computer = await browsers.ofAccount(accountId, browserId);

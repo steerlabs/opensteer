@@ -9,6 +9,7 @@ import { expect, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { BrowserService } from "./browser-service.js";
 import { page } from "./hosted-browser.test-support.js";
+import { mainBrowserName } from "@opensteer/control-plane-protocol/browser-exit";
 import { HostedCatalog, hostedProfileName } from "./hosted-catalog.js";
 import { HostedAccount, HostedHome } from "./hosted-home.js";
 
@@ -717,7 +718,7 @@ describeStore("Several cloud browsers of one Home", (it) => {
           store.putAwayEmptyHostedBrowserProfile({
             browserId,
             ownerId,
-            givenName: hostedProfileName,
+            givenNames: [hostedProfileName],
           });
         const waiting = (count: number) =>
           expect
@@ -1043,7 +1044,7 @@ describeStore("Several cloud browsers of one Home", (it) => {
         store.putAwayEmptyHostedBrowserProfile({
           browserId,
           ownerId,
-          givenName: hostedProfileName,
+          givenNames: [hostedProfileName, mainBrowserName],
         });
       const listed = async () => (await store.listBrowserProfiles(ownerId)).map(({ name }) => name);
       const empty = (await f.make("empty", hostedProfileName))!;
@@ -1057,6 +1058,9 @@ describeStore("Several cloud browsers of one Home", (it) => {
         expect([browserId, await putAway(browserId)]).toEqual([browserId, false]);
       expect(await putAway("empty")).toBe(true);
       expect(await putAway("empty")).toBe(false);
+      // Neither is the name the Account gives one that nobody has named.
+      await f.make("called", mainBrowserName);
+      expect(await putAway("called")).toBe(true);
       expect((await listed()).sort()).toEqual(
         [hostedProfileName, "Personal", "Shopping", "Work"].sort(),
       );

@@ -109,7 +109,7 @@ integration("Several cloud browsers of one computer", () => {
     // One that keeps a list hears one while there is one.
     expect(await h.ask("placement", {}, lists)).toEqual({
       ...before,
-      browsers: [{ browserId: h.main, main: true }],
+      browsers: [{ browserId: h.main, main: true, name: "Personal", colour: 0 }],
       room: 0,
     });
     await h.add();
@@ -118,8 +118,8 @@ integration("Several cloud browsers of one computer", () => {
     expect(await h.ask("placement", {}, lists)).toEqual({
       ...before,
       browsers: [
-        { browserId: h.main, main: true },
-        { browserId: h.second, main: false },
+        { browserId: h.main, main: true, name: "Personal", colour: 0 },
+        { browserId: h.second, main: false, colour: expect.any(Number) },
       ],
       room: 0,
     });
@@ -422,8 +422,8 @@ integration("Several cloud browsers of one computer", () => {
     expect(key).toBe(allocationKey(allocation));
     await browsers.takeOver(h.id, arriving, key);
     expect(await browsers.list(h.deploymentId)).toEqual([
-      { browserId: arriving, main: true },
-      { browserId: h.second, main: false },
+      { browserId: arriving, main: true, name: "Personal", colour: 0 },
+      { browserId: h.second, main: false, colour: expect.any(Number) },
     ]);
     expect(
       controllerBodies["/first"].parse(

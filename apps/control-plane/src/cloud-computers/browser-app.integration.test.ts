@@ -513,7 +513,14 @@ integration("The service owner's native browser apps", () => {
     const list = async () => (await ask("GET", "browsers", app))[1];
     const make = (body: object) => ask("POST", "browsers", app, body);
     const [main] = await cloud.browsers.list(deploymentId);
-    const mail = { browserId: main!.browserId, main: true, state: "ready" };
+    // Nobody has named it, and every app calls it the same.
+    const mail = {
+      browserId: main!.browserId,
+      main: true,
+      name: "Personal",
+      colour: 0,
+      state: "ready",
+    };
     expect(await list()).toEqual({ browsers: [mail], canErase: true, limit: 1, room: 0 });
     const asking = { key: randomUUID(), name: "Work" };
     expect(await make(asking)).toEqual([200, { noRoom: true, limit: 1 }]);
@@ -521,12 +528,22 @@ integration("The service owner's native browser apps", () => {
     const [status, { browser }] = await make(asking);
     expect([status, browser]).toEqual([
       200,
-      { browserId: expect.stringMatching(/^x-/u), main: false, name: "Work", state: "ready" },
+      {
+        browserId: expect.stringMatching(/^x-/u),
+        main: false,
+        name: "Work",
+        colour: expect.any(Number),
+        state: "ready",
+      },
     ]);
     const { browserId } = browser;
     // A lost answer: the same key again.
     expect(await make(asking)).toEqual([200, { browser }]);
     const rename = (body: object) => ask("POST", "browsers/name", app, body);
+    // No two are called the same: the main one waits with its name while another has it.
+    await rename({ browserId, name: "personal" });
+    const { name: _, ...unnamed } = mail;
+    expect((await list()).browsers).toEqual([unnamed, { ...browser, name: "personal" }]);
     const office = { ...browser, name: "Office" };
     expect(await rename({ browserId, name: "Office" })).toEqual([200, { browser: office }]);
     expect(await rename({ browserId: mail.browserId, name: "Mail" })).toEqual([

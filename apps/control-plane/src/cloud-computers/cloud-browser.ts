@@ -2,7 +2,9 @@ import { activeGrant } from "./cloud-browser-grant.js";
 import {
   BrowserExitAction,
   furtherBrowserMark,
+  mainBrowserName,
 } from "@opensteer/control-plane-protocol/browser-exit";
+import { browserColours } from "./browser-colour.js";
 import { BrowserOperations, type BrowserJob, type BrowserOperation } from "./browser-operations.js";
 import { fleetExit, sameExit } from "./applied-exit.js";
 import { DeviceExits } from "./device-exit.js";
@@ -38,12 +40,17 @@ export const nameBrowserInput = z.strictObject({
 });
 export const eraseBrowserInput = z.strictObject({ browserId: z.string().min(1).max(255) });
 /** One of a computer's browsers, as its Home and the person's own apps are told of it. */
-export interface ListedBrowser {
+interface ToldBrowser {
   readonly browserId: string;
   readonly main: boolean;
   readonly name?: string;
   /** It never opens again: the person deleted it, or its computer is being deleted. */
   readonly erased?: true;
+}
+/** As the whole list says it. */
+export interface ListedBrowser extends ToldBrowser {
+  /** Which colour every app draws it in (`browserColours`). */
+  readonly colour: number;
   /** It was the person, who still has the computer. Said to the Home, whose profile of it goes too. */
   readonly erasedByPerson?: true;
 }
@@ -206,7 +213,7 @@ const listed = (row: {
   main: boolean;
   name: string | null;
   state: string;
-}): ListedBrowser => ({
+}): ToldBrowser => ({
   browserId: row.browser,
   main: row.main,
   ...(row.name === null ? {} : { name: row.name }),
@@ -418,7 +425,9 @@ export class CloudBrowsers {
     return main?.main ? { browserId: main.browserId } : null;
   }
   /** Every browser of the Home, the main one first, then as they were made. The further ones stay
-   * on it when they are erased: that they are is the Account's word, and nobody else has it. */
+   * on it when they are erased: that they are is the Account's word, and nobody else has it. A main
+   * one that nobody has named has a name here, too, so that every app calls it the same, unless
+   * the person gave that name to another. */
   async list(deploymentId: string): Promise<ListedBrowser[]> {
     if (!this.options.controller) return [];
     const rows = await this.#kept(this.db, deploymentId)
@@ -433,10 +442,21 @@ export class CloudBrowsers {
       .orderBy("b.createdAt")
       .orderBy("b.browser")
       .execute();
-    return rows.map(({ kept, ...row }) => {
-      const browser = listed(row);
-      return browser.erased && kept ? { ...browser, erasedByPerson: true } : browser;
-    });
+    const taken = rows.some(
+      (row) =>
+        (row.state === "first" || row.state === "open") &&
+        row.name?.trim().toLowerCase() === mainBrowserName.toLowerCase(),
+    );
+    const browsers = rows.map(({ kept, ...row }) => ({
+      ...listed({ ...row, name: row.name ?? (row.main && !taken ? mainBrowserName : null) }),
+      kept,
+    }));
+    const colours = browserColours(browsers);
+    return browsers.map(({ kept, ...browser }, at) => ({
+      ...browser,
+      colour: colours[at]!,
+      ...(browser.erased && kept ? { erasedByPerson: true } : {}),
+    }));
   }
   /** How many browsers the Home's computer may have, and how many more can be made now. */
   async room(deploymentId: string) {

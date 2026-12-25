@@ -1800,6 +1800,10 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
     await host.browser.hosted!.refresh!();
     expect((await shown()).profiles).toEqual(["Cloud Computer", "Shop", "Studio"]);
     expect(names()).toEqual([undefined, "Studio", "Shop"]);
+    // The Account's own word for a main one that nobody has named takes the place of the Home's.
+    account.get("main")!.name = "Personal";
+    await host.browser.hosted!.refresh!();
+    expect((await shown()).profiles).toEqual(["Personal", "Shop", "Studio"]);
     account.get("main")!.name = "Mail";
     await host.browser.hosted!.refresh!();
     expect((await shown()).profiles).toEqual(["Mail", "Shop", "Studio"]);
