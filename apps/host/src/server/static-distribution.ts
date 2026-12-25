@@ -489,8 +489,9 @@ function dropFileHeaders(reply: FastifyReply): void {
     .removeHeader("content-encoding");
 }
 
-/** Gzip by its own name, with a weight above 0. */
-const acceptsGzip = /(?:^|,)\s*gzip\s*(?:;\s*q=(?:1|0\.\d{0,2}[1-9])[\d.]{0,4}\s*)?(?:,|$)/iu;
+/** Gzip by its own name, with a weight above 0 and at most 1, of three decimals or fewer. */
+const acceptsGzip =
+  /(?:^|,)\s*gzip\s*(?:;\s*q=(?:1(?:\.0{0,3})?|0\.(?=\d*[1-9])\d{1,3})\s*)?(?:,|$)/iu;
 
 async function sendStaticFile(
   request: FastifyRequest,

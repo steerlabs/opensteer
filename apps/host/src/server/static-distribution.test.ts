@@ -292,7 +292,18 @@ describe("compressed Web files", () => {
     await app.close();
   });
 
-  it.each([undefined, "", "br", "x-gzip", "*", "gzip;q=0, *", "gzip; q=0.000", "gzip;q=none"])(
+  it.each([
+    undefined,
+    "",
+    "br",
+    "x-gzip",
+    "*",
+    "gzip;q=0, *",
+    "gzip; q=0.000",
+    "gzip;q=none",
+    "gzip;q=1.1",
+    "gzip;q=0.5.5",
+  ])(
     "sends them as they are, but varied, to a browser that accepts %s",
     async (accepted) => {
       const app = await stockApp();
