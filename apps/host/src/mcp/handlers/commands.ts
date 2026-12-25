@@ -131,6 +131,8 @@ function searchCommands(held: readonly ListedCommand[], query: string): ListedCo
     return [{ entry, matched: matches.length, score: score + (type === normalized ? 1000 : 0) }];
   });
   const most = Math.max(0, ...found.map(({ matched }) => matched));
+  // One word of several is chance, such as "use" in "Pause": better nothing than something else.
+  if (most < 2 && terms.length > 2) return [];
   return found
     .filter(({ matched }) => matched * 2 > most)
     .sort(

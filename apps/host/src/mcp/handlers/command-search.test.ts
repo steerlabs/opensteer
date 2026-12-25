@@ -42,6 +42,7 @@ it("leaves out what matches clearly fewer of the words than the best", async () 
   for (const type of ["thread.icon.set", "plugins.remove", "machine.rename"])
     expect(found).not.toContain(type);
   expect(await find({ query: "zzz qqq" })).toEqual([]);
+  expect((await find({ query: "Use this interface" }))[0]).toBe("ui.activate");
 });
 
 it("takes the first part of a command's name for its family", async () => {
@@ -53,5 +54,7 @@ it("says that a family holds nothing for a caller, not that there is none", asyn
   onTestFinished(() => void (access.now = whole));
   access.now = { scope: "selected", grant: { scope: "selected", tasks: true, resources: [] } };
   expect(await find({ family: "ui" })).toEqual([]);
+  // Nor is it offered what only has one word of its search in it.
+  expect(await find({ query: "Use this interface" })).toEqual([]);
   await expect(find({ family: "nonsense" })).rejects.toThrow("No such family");
 });
