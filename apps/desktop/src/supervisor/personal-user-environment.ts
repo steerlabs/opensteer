@@ -287,6 +287,17 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
       });
       resolved = parseLoginShellEnvironment(output);
     } catch (error) {
+      const failure = {
+        error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300),
+        shell,
+      };
+      // A busy computer can need longer over a login shell than one that hangs is given. What the
+      // same shell answered before is closer to the person's terminal than any other PATH.
+      const kept = await this.#readCache(account.homedir, shell);
+      if (kept) {
+        this.#log("personal.user_environment.login_shell_kept", failure);
+        return kept;
+      }
       const fallbackPath = await this.#fallbackPosixPath(account.homedir);
       if (!fallbackPath) {
         if (error instanceof PersonalUserEnvironmentError) throw error;
@@ -295,10 +306,7 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
           { cause: error },
         );
       }
-      this.#log("personal.user_environment.login_shell_fallback", {
-        error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300),
-        shell,
-      });
+      this.#log("personal.user_environment.login_shell_fallback", failure);
       resolved = { ...startEnvironment, PATH: fallbackPath };
     }
     resolved.HOME = account.homedir;

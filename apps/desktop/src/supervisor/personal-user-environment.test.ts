@@ -760,6 +760,51 @@ describe("Personal user environment", () => {
     expect((await second.resolve()).PATH).toBe("/opt/tool-v2:/usr/bin");
   });
 
+  it.each(["linux", "darwin"] as const)(
+    "keeps the environment the login shell gave before when it does not answer in time on %s",
+    async (platform) => {
+      const directory = await mkdtemp(path.join(tmpdir(), "opensteer-env-busy-"));
+      temporaryDirectories.push(directory);
+      const cachePath = path.join(directory, "shell-environment-cache.json");
+      const log = vi.fn();
+      let busy = false;
+      const environment = () =>
+        new NativePersonalUserEnvironment({
+          cachePath,
+          environment: { PATH: "/minimal" },
+          isDirectory: () => false,
+          log,
+          platform,
+          probe: async () => {
+            if (busy) throw new PersonalUserEnvironmentError("The login-shell probe timed out.");
+            return Buffer.from("__OPENSTEER_LOGIN_ENV_V1__\0PATH=/opt/tool:/usr/bin\0");
+          },
+          readLaunchctlPath: async () => "/usr/bin:/bin",
+          userInfo: () => ({
+            gid: 20,
+            homedir: "/Users/person",
+            shell: "/bin/zsh",
+            uid: 501,
+            username: "alex",
+          }),
+        });
+      await environment().refresh();
+      const kept = await readFile(cachePath, "utf8");
+
+      busy = true;
+      // Failure mode: on Linux the whole start ends here, and on a Mac this session, and the next
+      // start's first answer, get a PATH without the person's own tools.
+      await expect(environment().refresh()).resolves.toMatchObject({
+        PATH: "/opt/tool:/usr/bin",
+      });
+      expect(await readFile(cachePath, "utf8")).toBe(kept);
+      expect(log).toHaveBeenCalledWith(
+        "personal.user_environment.login_shell_kept",
+        expect.objectContaining({ error: "The login-shell probe timed out." }),
+      );
+    },
+  );
+
   it("falls back to launchctl PATH when login shell probe fails", async () => {
     const log = vi.fn();
     const environment = new NativePersonalUserEnvironment({
