@@ -68,7 +68,7 @@ export interface MainComputerChangePorts {
   /** The files that travel before the Home seals (`move-copies.ts`); absent, all go in the archive. */
   readonly copies?: Pick<
     MoveCopies,
-    "agentHome" | "asked" | "begin" | "caughtUp" | "completed" | "fraction" | "reach"
+    "agentHome" | "asked" | "begin" | "caughtUp" | "completed" | "fraction" | "reach" | "tooOld"
   >;
   readonly deploymentId: DeploymentId;
   readonly hostInstanceId: HostInstanceId;
@@ -623,10 +623,17 @@ export class MainComputerChange {
           await this.#endAfterFailure(change, "write-failed");
           return;
         }
-        if (!(await this.#untilCopied(change, signal))) {
+        const copied = await this.#untilCopied(change, signal);
+        if (copied !== "copied") {
           // Nothing paused yet, and nothing does: all of it in the archive would keep the agents
           // waiting for as long as it travels, for a computer that may not work at all.
-          this.#ports.onError?.(staysHere("Your Cloud Computer never fetched Opensteer's files"));
+          this.#ports.onError?.(
+            staysHere(
+              copied === "too-old"
+                ? "Your Cloud Computer has an older Opensteer, which can't read this one's data"
+                : "Your Cloud Computer never fetched Opensteer's files",
+            ),
+          );
           await this.#endAfterFailure(change, "write-failed");
           return;
         }
@@ -771,9 +778,13 @@ export class MainComputerChange {
 
   /**
    * Waits until the target's computers have all but a little of the files, however long that takes.
-   * False when a Cloud Computer's never asked for any of them: it does not work.
+   * A Cloud Computer whose machines never asked for any of them does not work, and one whose
+   * Opensteer is too old for this Home's database could never take it over.
    */
-  async #untilCopied(change: StoredChange, signal: AbortSignal): Promise<boolean> {
+  async #untilCopied(
+    change: StoredChange,
+    signal: AbortSignal,
+  ): Promise<"copied" | "never-asked" | "too-old"> {
     const copies = this.#ports.copies!;
     copies.begin();
     const since = this.#now();
@@ -785,8 +796,9 @@ export class MainComputerChange {
     let reported = change.fraction;
     for (;;) {
       signal.throwIfAborted();
-      if (copies.caughtUp) return true;
-      if (!copies.asked && late()) return false;
+      if (copies.tooOld(change.transferId!)) return "too-old";
+      if (copies.caughtUp) return "copied";
+      if (!copies.asked && late()) return "never-asked";
       const fraction = Math.min(copies.fraction ?? reported, 0.99);
       if (Math.abs(fraction - reported) >= 0.01) {
         reported = fraction;

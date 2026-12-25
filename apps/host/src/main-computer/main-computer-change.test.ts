@@ -175,6 +175,7 @@ describe("a move whose files travel first", () => {
     fraction: null as number | null,
     begin: () => undefined,
     reach: async () => true,
+    tooOld: (_transferId: string) => false,
     completed(seal: string) {
       return this.done === "always" || this.done === seal;
     },
@@ -292,6 +293,7 @@ describe("a move whose files travel first", () => {
       }),
       reach: async () => true,
       agentHome: async () => "/Users/me/Opensteer",
+      migrations: ["0001_first"],
     });
     const { change, state, steps, advance } = await harness({ copies });
     const ask = (name: "host" | "agent-home") =>
@@ -367,6 +369,17 @@ describe("a move whose files travel first", () => {
     await vi.waitFor(() => expect(state.row!.change).toBeNull());
     expect(steps).not.toContain("seal:trf_1");
     expect(steps.some((step) => step.startsWith("write"))).toBe(false);
+    expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("write-failed");
+  });
+
+  it("ends at once, and nobody ever paused, when the other Opensteer is too old for this one's data", async () => {
+    const copies = { ...fakeCopies(), caughtUp: true, tooOld: (id: string) => id === "trf_1" };
+    const { change, state, steps, account } = await harness({ copies });
+    await change.start(cloud);
+    await vi.waitFor(() => expect(state.row!.change).toBeNull());
+    expect(steps).not.toContain("seal:trf_1");
+    expect(steps.some((step) => step.startsWith("write"))).toBe(false);
+    expect(account.transfer?.state).toBe("cancelled");
     expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("write-failed");
   });
 
