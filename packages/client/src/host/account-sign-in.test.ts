@@ -7,6 +7,7 @@ import {
   type HostSnapshot,
 } from "./client.js";
 import {
+  signedInWords,
   startAccountSignIn,
   type AccountSignInTarget,
   type RequestedSignIn,
@@ -41,6 +42,7 @@ function deferred<Value>() {
 function fixture(
   options: {
     existing?: boolean;
+    wasSignedInAs?: string;
     requested?: RequestedSignIn;
     selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined;
     holdCreate?: boolean;
@@ -73,6 +75,7 @@ function fixture(
     runtimeRevision: 1,
     sourceId: "openai",
     stateKind: "isolated" as const,
+    ...(options.wasSignedInAs ? { wasSignedInAs: options.wasSignedInAs } : {}),
   };
   let accounts = options.existing ? [harness] : [];
   if (options.duplicate)
@@ -646,6 +649,19 @@ describe("account completion", () => {
         accountLabel: "person@example.com",
       });
     }
+  });
+
+  it.each([
+    ["person@example.com", "Signed in as person@example.com"],
+    ["me@example.test", "Signed in as person@example.com. Before the move: me@example.test"],
+  ])("lets anybody sign in to an account that was %s, and says so", async (was, words) => {
+    const test = fixture({ existing: true, wasSignedInAs: was });
+    await flush();
+    test.status("connected", "ready");
+    await vi.advanceTimersByTimeAsync(1_500);
+    const state = test.flow.getState();
+    if (state.kind !== "done") throw new Error(`Expected the end, not ${state.kind}`);
+    expect(signedInWords(state)).toBe(words);
   });
 
   it("never reports the old identity when another client signs in again on a ready account", async () => {

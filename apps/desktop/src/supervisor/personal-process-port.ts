@@ -39,6 +39,8 @@ export interface PersonalProcessSpec {
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
   readonly executable: string;
+  /** A graceful stop sends the executable alone a SIGINT, not its whole group a SIGTERM. */
+  readonly gracefulInterrupt?: boolean;
   /** Kept separate so diagnostics and launch-event serialization cannot include it. */
   readonly secretEnvironment?: Readonly<Record<string, string>>;
   /**
@@ -197,7 +199,12 @@ export class NodePersonalProcessPort implements PersonalProcessPort {
     if (output) output.references += 1;
     const child = spawnChild(
       this.#supervisorExecutable,
-      ["--", path.resolve(spec.executable), ...spec.arguments],
+      [
+        ...(spec.gracefulInterrupt ? ["--graceful-interrupt"] : []),
+        "--",
+        path.resolve(spec.executable),
+        ...spec.arguments,
+      ],
       {
         cwd: spec.cwd,
         env: {

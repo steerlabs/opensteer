@@ -51,7 +51,8 @@ type jobProcessIDList struct {
 	ids      [listedProcessLimit]uintptr
 }
 
-func newProcessContainment() (processContainment, error) {
+// A graceful stop is a console break here, which PostgreSQL already takes as its fast shutdown.
+func newProcessContainment(_ bool) (processContainment, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err
