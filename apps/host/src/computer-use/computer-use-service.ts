@@ -1396,8 +1396,7 @@ export class ComputerUseService {
           !mayHaveEffect,
         );
       }
-      // Both are said before the computer takes the app for this session; any other may come later.
-      if (outcome.code === "busy" || outcome.code === "app-not-found") releaseApp();
+      if (outcome.code === "busy") releaseApp();
       this.#forgetAfter(session, outcome.code);
       throw new ComputerUseError(
         outcome.code,

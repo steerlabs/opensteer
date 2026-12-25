@@ -891,15 +891,17 @@ describe("ComputerUseService", () => {
     await act(service, callable, { ...batch, window: "window-unknown" }, context);
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(2);
 
-    // Refused before the computer took the app: the card gives it back.
-    for (const [index, code] of (["busy", "app-not-found"] as const).entries()) {
-      test.outcomes.push({ code, kind: "error", message: "Not this app.", retryable: false });
-      await expect(observe(service, { ...callable, app: calendar }, context)).rejects.toMatchObject(
-        { code },
-      );
-      expect(service.sessionsForRunner(runnerId)[0]?.apps).toEqual([notes]);
-      expect(test.onSessionsChanged).toHaveBeenCalledTimes(3 + index);
-    }
+    test.outcomes.push({
+      code: "busy",
+      kind: "error",
+      message: "This app is already being used by another task.",
+      retryable: false,
+    });
+    await expect(observe(service, { ...callable, app: calendar }, context)).rejects.toMatchObject({
+      code: "busy",
+    });
+    expect(service.sessionsForRunner(runnerId)[0]?.apps).toEqual([notes]);
+    expect(test.onSessionsChanged).toHaveBeenCalledTimes(3);
   });
 
   // Failure mode: the card shows an app the computer was never even asked for.
@@ -924,9 +926,9 @@ describe("ComputerUseService", () => {
   });
 
   // Failure mode: an app stays in the session when its first call fails, and the call that works
-  // no longer finds it new, so nobody is told of an app the agent goes on using. "Not allowed" may
-  // be said after the computer took the app, which another task then finds busy.
-  it.each(["failed", "app-not-allowed"] as const)(
+  // no longer finds it new, so nobody is told of an app the agent goes on using. Only "busy" says
+  // that the computer did not take the app; it may say these after it did.
+  it.each(["failed", "app-not-allowed", "app-not-found"] as const)(
     "tells of an app whose first call failed: %s",
     async (code) => {
       const told: (readonly unknown[] | undefined)[] = [];
