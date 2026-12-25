@@ -128,6 +128,8 @@ export class ScopedThreadReader implements ThreadViewSource {
   readonly #liveCards = new WeakMap<TranscriptItem, TranscriptEntry | undefined>();
   /** Every read that installs into the detail: fenced by its generation and repair count. */
   readonly #reads: FencedReads;
+  /** Deferred work being read now, by its anchor: whoever asks for it meanwhile shares that read. */
+  readonly #work = new Map<string, Promise<boolean>>();
   /** Overlay pages the person loaded past the cut; a repair reads them again to this depth. */
   readonly #overlayDepth = new Map<Overlay, number>();
   readonly #overlayLoaded = new Map<Overlay, { epoch: string; pages: number }>();
@@ -179,11 +181,13 @@ export class ScopedThreadReader implements ThreadViewSource {
    * projection stays, so showing the task again draws its rows in the first frame.
    */
   park() {
+    this.#work.clear();
     this.#reads.stopAll();
   }
 
   dispose() {
     this.#disposed = true;
+    this.#work.clear();
     this.#reads.dispose();
     this.#release();
     this.#listeners.clear();
@@ -507,10 +511,14 @@ export class ScopedThreadReader implements ThreadViewSource {
   /** Hydrates all deferred work items folded into `workAnchorId` while staying live-tail-anchored. */
   loadDeferredWork(workAnchorId: string): Promise<boolean> {
     if (this.#disposed) return Promise.resolve(false);
+    const key = `work:${workAnchorId}`;
+    const running = this.#work.get(workAnchorId);
+    // Once the read has ended its answer may be out of date, though its entry is not yet gone.
+    if (running && this.#reads.busy(key)) return running;
     let landed = false;
-    return this.#reads
+    const reading = this.#reads
       .request(
-        `work:${workAnchorId}`,
+        key,
         async (read) => {
           if (!this.#ready() && (!(await this.#untilObserved(read.signal)) || !read.current()))
             return;
@@ -518,7 +526,12 @@ export class ScopedThreadReader implements ThreadViewSource {
         },
         { observed: () => !this.#disposed, retry: false },
       )
-      .then(() => landed);
+      .then(() => landed)
+      .finally(() => {
+        if (this.#work.get(workAnchorId) === reading) this.#work.delete(workAnchorId);
+      });
+    this.#work.set(workAnchorId, reading);
+    return reading;
   }
 
   #ready() {

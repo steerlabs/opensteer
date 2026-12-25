@@ -23,6 +23,7 @@ import {
   scopeKey,
   type PersonalResourcePort,
 } from "./scoped-personal-stream.js";
+import { FencedReads } from "./fenced-reads.js";
 import { ScopedThreadReader, TranscriptBodies } from "./scoped-thread-reader.js";
 import { nodeTranscriptCard } from "./transcript-item-view.js";
 import { detailThread } from "../test-support/scoped-transcript-fixture.js";
@@ -1081,6 +1082,263 @@ describe("backward history extension and deferred work", () => {
     const hydratedAnchor = state.items.get(anchor.id);
     expect(hydratedAnchor?.kind === "tool" && hydratedAnchor.deferredWork).toBeUndefined();
     expect(state.expanded).toBe(true);
+    reader.dispose();
+  });
+});
+
+describe("deferred work asked for again while it is read", () => {
+  const { messageId: _messageId, ...base } = item;
+  const step = (id: string, position: string, folded = false): TranscriptItem => ({
+    ...base,
+    kind: "tool",
+    id,
+    position,
+    toolCallId: id,
+    step: { kind: "other", effect: "write" },
+    view: { status: "done" },
+    ...(folded ? { deferredWork: { itemCount: 1, startedAt: time, endedAt: time } } : {}),
+  });
+  /** Each stretch's first step, which stands for the whole stretch, and the step it folds away. */
+  const stretches = ["1", "4", "7"].map((position) => ({
+    anchor: step(`tool:${position}`, position, true),
+    hidden: step(`tool:${position}:hidden`, String(Number(position) + 1)),
+    note: { ...item, id: `note:${position}`, position: String(Number(position) + 2) },
+  }));
+  const [first, second, third] = stretches as [
+    (typeof stretches)[number],
+    (typeof stretches)[number],
+    (typeof stretches)[number],
+  ];
+
+  /** A task with three folded stretches, and every read of them held until the test answers it. */
+  function folded() {
+    const f = fixture();
+    f.syncShell();
+    const cut = f.detailSnapshot(stretches.flatMap(({ anchor, note }) => [anchor, note]));
+    f.stream.receive(cut);
+    f.stream.receive({ ...f.address, type: "host.synchronized", throughSequence: "1" });
+    const reads: {
+      anchorId: string;
+      signal: AbortSignal | undefined;
+      answer(...items: TranscriptItem[]): void;
+      fail(error: unknown): void;
+    }[] = [];
+    const readAgain = Promise.withResolvers<void>();
+    const page = (
+      input: { workAnchorId: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<unknown> =>
+      new Promise((resolve, reject) => {
+        reads.push({
+          anchorId: input.workAnchorId,
+          signal: options?.signal,
+          answer: (...items) =>
+            resolve({
+              ok: true,
+              data: {
+                kind: "page",
+                threadId,
+                nodeId: null,
+                revision: "1",
+                hasMore: false,
+                nextBefore: null,
+                items,
+              },
+            }),
+          fail: reject,
+        });
+        if (reads.length === 2) readAgain.resolve();
+      });
+    const reader = new ScopedThreadReader(
+      f.detail,
+      { "thread.items.page": page } as unknown as import("@opensteer/protocol").HostApiClient,
+      new TranscriptBodies(),
+    );
+    const holds = (id: string) => f.detail.transcript.getSnapshot().items.has(id);
+    const change = (sequence: number, ...changes: object[]) =>
+      expect(
+        f.stream.receive({
+          ...f.address,
+          type: "host.changes",
+          fromSequence: String(sequence - 1),
+          throughSequence: String(sequence),
+          changes: changes.map((value, ordinal) => ({
+            entityKind: "item",
+            sequence: String(sequence),
+            ordinal,
+            ...value,
+          })),
+        } as never),
+      ).toBe(true);
+    return { ...f, cut, reads, readAgain: readAgain.promise, reader, holds, change };
+  }
+
+  it("reads every stretch once and side by side, though each answer asks for the rest again", async () => {
+    const { reads, reader, holds } = folded();
+    const asked = stretches.map(({ anchor }) => reader.loadDeferredWork(anchor.id));
+    expect(reads.map(({ anchorId }) => anchorId)).toEqual(stretches.map(({ anchor }) => anchor.id));
+    const waiting = new Set(stretches.keys());
+    // The second answers first: no stretch waits for another.
+    for (const index of [1, 0, 2]) {
+      const { anchor, hidden } = stretches[index]!;
+      reads[index]!.answer(anchor, hidden);
+      await expect(asked[index]).resolves.toBe(true);
+      expect(holds(hidden.id)).toBe(true);
+      waiting.delete(index);
+      for (const rest of waiting) {
+        expect(holds(stretches[rest]!.hidden.id)).toBe(false);
+        asked.push(reader.loadDeferredWork(stretches[rest]!.anchor.id));
+      }
+      expect(reads).toHaveLength(3);
+    }
+    expect(await Promise.all(asked)).toEqual([true, true, true, true, true, true]);
+    expect(reads).toHaveLength(3);
+    reader.dispose();
+  });
+
+  it("reads anew for a cut that folds the stretch again just as its read has ended", async () => {
+    const { reads, reader, holds, stream, cut } = folded();
+    const request = vi.spyOn(FencedReads.prototype, "request");
+    const old = reader.loadDeferredWork(first.anchor.id);
+    const ended = request.mock.results[0]!.value as Promise<void>;
+    request.mockRestore();
+    reads[0]!.answer(first.anchor, first.hidden);
+    await ended;
+    expect(holds(first.hidden.id)).toBe(true);
+    expect(stream.receive({ ...cut, throughSequence: "2" })).toBe(true);
+    expect(holds(first.hidden.id)).toBe(false);
+    const fresh = reader.loadDeferredWork(first.anchor.id);
+    expect(reads).toHaveLength(2);
+    // The old read's entry goes now, and must not take the new one with it.
+    await expect(old).resolves.toBe(true);
+    const joined = reader.loadDeferredWork(first.anchor.id);
+    expect(reads).toHaveLength(2);
+    reads[1]!.answer(first.anchor, first.hidden);
+    await expect(Promise.all([fresh, joined])).resolves.toEqual([true, true]);
+    expect(holds(first.hidden.id)).toBe(true);
+    reader.dispose();
+  });
+
+  it("tells everyone who asked that it failed, and reads anew on a retry", async () => {
+    const { reads, reader, holds } = folded();
+    const asked = [first, first, second].map(({ anchor }) => reader.loadDeferredWork(anchor.id));
+    expect(reads).toHaveLength(2);
+    reads[0]!.fail(new TypeError("connection lost"));
+    await expect(asked[0]).rejects.toThrow("connection lost");
+    await expect(asked[1]).rejects.toThrow("connection lost");
+    const retried = [first, second].map(({ anchor }) => reader.loadDeferredWork(anchor.id));
+    expect(reads.map(({ anchorId }) => anchorId)).toEqual([
+      first.anchor.id,
+      second.anchor.id,
+      first.anchor.id,
+    ]);
+    reads[1]!.answer(second.anchor, second.hidden);
+    reads[2]!.answer(first.anchor, first.hidden);
+    await expect(Promise.all([asked[2], ...retried])).resolves.toEqual([true, true, true]);
+    expect(holds(first.hidden.id) && holds(second.hidden.id)).toBe(true);
+    reader.dispose();
+  });
+
+  it("reads anew for a task left and opened again at once, and keeps the old read's page out", async () => {
+    const { reads, reader, holds } = folded();
+    const left = reader.loadDeferredWork(first.anchor.id);
+    reader.park();
+    const opened = reader.loadDeferredWork(first.anchor.id);
+    await expect(left).resolves.toBe(false);
+    expect(reads).toHaveLength(2);
+    expect(reads[0]!.signal?.aborted).toBe(true);
+    reads[0]!.answer(first.anchor, third.hidden);
+    // The old read has ended by now, which must not make the new one forgotten.
+    const again = reader.loadDeferredWork(first.anchor.id);
+    expect(reads).toHaveLength(2);
+    reads[1]!.answer(first.anchor, first.hidden);
+    await expect(Promise.all([opened, again])).resolves.toEqual([true, true]);
+    expect(holds(first.hidden.id)).toBe(true);
+    expect(holds(third.hidden.id)).toBe(false);
+    const ended = reader.loadDeferredWork(second.anchor.id);
+    reader.dispose();
+    await expect(ended).resolves.toBe(false);
+    await expect(reader.loadDeferredWork(second.anchor.id)).resolves.toBe(false);
+    expect(reads).toHaveLength(3);
+  });
+
+  it("reads a stretch again whose page a burst of changes made stale, for everyone who asked", async () => {
+    const { reads, readAgain, reader, holds, change } = folded();
+    const asked = [reader.loadDeferredWork(first.anchor.id)];
+    // More changes than the store keeps for a read under way.
+    for (let frame = 0; frame < 16; frame++)
+      change(
+        2 + frame,
+        ...Array.from({ length: 128 }, (_, index) => {
+          const id = `busy:${frame}:${index}`;
+          const position = String(20 + frame * 128 + index);
+          return {
+            entityId: id,
+            operation: "upsert",
+            value: { ...item, id, messageId: createId("message"), position },
+          };
+        }),
+      );
+    asked.push(reader.loadDeferredWork(first.anchor.id));
+    reads[0]!.answer(first.anchor, third.hidden);
+    await readAgain;
+    expect(holds(third.hidden.id)).toBe(false);
+    asked.push(reader.loadDeferredWork(first.anchor.id));
+    reads[1]!.answer(first.anchor, first.hidden);
+    await expect(Promise.all(asked)).resolves.toEqual([true, true, true]);
+    expect(reads).toHaveLength(2);
+    expect(holds(first.hidden.id)).toBe(true);
+    reader.dispose();
+  });
+
+  it("reads again after a repair and installs only the page of the new cut", async () => {
+    const { reads, readAgain, reader, holds, stream, cut } = folded();
+    const asked = [reader.loadDeferredWork(first.anchor.id)];
+    expect(stream.receive({ ...cut, throughSequence: "2" })).toBe(true);
+    asked.push(reader.loadDeferredWork(first.anchor.id));
+    reads[0]!.answer(first.anchor, third.hidden);
+    await readAgain;
+    reads[1]!.answer(first.anchor, first.hidden);
+    await expect(Promise.all(asked)).resolves.toEqual([true, true]);
+    expect(holds(first.hidden.id)).toBe(true);
+    expect(holds(third.hidden.id)).toBe(false);
+    reader.dispose();
+  });
+
+  it("installs nothing for a stretch removed meanwhile, and leaves the others alone", async () => {
+    const { reads, reader, holds, change } = folded();
+    const removed = [first, first].map(({ anchor }) => reader.loadDeferredWork(anchor.id));
+    const kept = reader.loadDeferredWork(second.anchor.id);
+    change(2, { entityId: first.anchor.id, operation: "remove" });
+    reads[0]!.answer(first.anchor, first.hidden);
+    reads[1]!.answer(second.anchor, second.hidden);
+    await expect(Promise.all([...removed, kept])).resolves.toEqual([false, false, true]);
+    expect(holds(first.anchor.id) || holds(first.hidden.id)).toBe(false);
+    await expect(reader.loadDeferredWork(first.anchor.id)).resolves.toBe(false);
+    expect(reads).toHaveLength(2);
+    reader.dispose();
+  });
+
+  it("keeps the words that arrive while it is read", async () => {
+    const { reads, reader, detail, change } = folded();
+    const asked = [reader.loadDeferredWork(first.anchor.id)];
+    const words = { ...item, id: "words", messageId: createId("message"), position: "12" };
+    const upsert = (sequence: number, preview: string) =>
+      change(sequence, {
+        entityId: words.id,
+        operation: "upsert",
+        value: { ...words, revision: String(sequence), view: { preview } },
+      });
+    upsert(2, "The next");
+    asked.push(reader.loadDeferredWork(first.anchor.id));
+    upsert(3, "The next answer");
+    reads[0]!.answer(first.anchor, first.hidden);
+    await expect(Promise.all(asked)).resolves.toEqual([true, true]);
+    const { items, historyIds } = detail.transcript.getSnapshot();
+    expect(items.get(words.id)?.view.preview).toBe("The next answer");
+    expect(historyIds.slice(0, 2)).toEqual([first.anchor.id, first.hidden.id]);
+    expect(historyIds.at(-1)).toBe(words.id);
+    expect(reads).toHaveLength(1);
     reader.dispose();
   });
 });
