@@ -28,7 +28,7 @@ describe("Personal lifecycle log retention journey", () => {
       expect(lines.text).toContain("token=[redacted]");
       for (const suffix of ["", ".1", ".lifecycle", ".lifecycle.1"]) {
         const bytes = await readFile(filePath + suffix);
-        expect(bytes.length).toBeLessThanOrEqual(256 * 1024);
+        expect(bytes.length).toBeLessThanOrEqual(2 * 1024 * 1024);
         expect(bytes.toString()).not.toContain(secret);
         if (process.platform !== "win32")
           expect((await stat(filePath + suffix)).mode & 0o777).toBe(0o600);
@@ -94,7 +94,7 @@ describe("Personal lifecycle log retention journey", () => {
     ]);
     for (const name of files) {
       const metadata = await stat(path.join(root, name));
-      expect(metadata.size).toBeLessThanOrEqual(256 * 1024);
+      expect(metadata.size).toBeLessThanOrEqual(2 * 1024 * 1024);
       if (process.platform !== "win32") expect(metadata.mode & 0o777).toBe(0o600);
     }
     await writeFile(

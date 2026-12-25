@@ -27,6 +27,14 @@ it("logs a health check only when it fails, and every other request as before", 
   expect(await logged("/healthz")).toEqual([]);
   expect(await logged("/ready?from=gateway")).toEqual([]);
   expect(await logged("/tasks")).toEqual(["incoming request", "request completed"]);
+  // A refused one names its route in the last line, the only one a longer log keeps of it.
+  expect(await logged("/missing")).toContain("request completed");
+  expect(lines.at(-1)).toMatchObject({
+    level: 30,
+    req: { url: "/missing" },
+    res: { statusCode: 404 },
+    responseTime: expect.any(Number),
+  });
   expect(await logged("/healthz", { method: "HEAD" })).toEqual([]);
   expect(await logged("/tasks", { host: "app.example" })).toEqual([]);
 
