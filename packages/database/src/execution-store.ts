@@ -488,7 +488,10 @@ export async function loadRunDispatchContext(
             .orderBy("messages.sequence", "asc")
             .execute();
           const quoted = JSON.stringify(incident.map(({ content }) => content));
-          return [...inputs.filter(({ id }) => !quoted.includes(id)), ...incident];
+          return [
+            ...inputs.filter(({ id }) => !quoted.includes(`Quoted input ${id} `)),
+            ...incident,
+          ];
         })()
       : restart
         ? database

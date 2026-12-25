@@ -976,7 +976,7 @@ describeStore("PostgreSQL store", (it) => {
     ]);
   });
   it.for(["live", "expired"] as const)(
-    "requeues a same-boot omission only with a live lease (%s)",
+    "requeues a same-boot omission as it was only with a live lease, and else with the note (%s)",
     async (lease, { storeFixture }) => {
       const { createRunFixture, enqueueHumanTrigger, store, database } = storeFixture;
       const fixture = await createRunFixture("omitted-binding");
@@ -1014,22 +1014,27 @@ describeStore("PostgreSQL store", (it) => {
         .select(["status", "bindingGeneration", "failure"])
         .where("id", "=", turn.run.id)
         .executeTakeFirstOrThrow();
-      if (lease === "live")
-        expect(settled).toEqual({ bindingGeneration: null, status: "queued", failure: null });
-      else
-        expect(settled).toMatchObject({
-          status: "failed",
-          failure: { code: "execution_binding_expired", status: "failed" },
-        });
-      await expect(
-        database
-          .selectFrom("commands")
-          .select("status")
-          .where("id", "=", turn.command.id)
-          .executeTakeFirstOrThrow(),
-      ).resolves.toEqual({
-        status: lease === "live" ? "pending" : "failed",
-      });
+      expect(settled).toEqual({ bindingGeneration: null, status: "queued", failure: null });
+      const commands = await database
+        .selectFrom("commands")
+        .select(["id", "status"])
+        .where("runId", "=", turn.run.id)
+        .orderBy("createdAt")
+        .execute();
+      const notes = await database
+        .selectFrom("messages")
+        .select("content")
+        .where("runId", "=", turn.run.id)
+        .where(sql<boolean>`author->>'cause' = 'run-recovery'`)
+        .execute();
+      if (lease === "live") {
+        expect(commands).toEqual([{ id: turn.command.id, status: "pending" }]);
+        expect(notes).toEqual([]);
+      } else {
+        // Nobody knows whether it had begun, so its agent reads that first.
+        expect(commands.map(({ status }) => status)).toEqual([expect.any(String), "pending"]);
+        expect(JSON.stringify(notes)).toMatch(/could not confirm.*Start/u);
+      }
     },
   );
   it.for([null, 0])(
