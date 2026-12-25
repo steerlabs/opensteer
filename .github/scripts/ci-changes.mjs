@@ -253,6 +253,7 @@ export function nativeMacTasks(files, { full = false, narrow = false } = {}) {
  * another: the organization gets five Macs at once, and a job spends about 100 s before its task.
  */
 export function nativeMacMatrix(tasks) {
+  const setupMinutes = 2;
   const machines = new Map();
   for (const entry of nativeMac.tasks) {
     if (!tasks.includes(entry.task)) continue;
@@ -261,9 +262,10 @@ export function nativeMacMatrix(tasks) {
   }
   return [...machines.values()].map((entries) => ({
     tasks: entries.map(({ task }) => task),
-    timeout: entries.reduce((total, { timeout }) => total + timeout, 0),
-    // Each task's step ends at its own limit, so one that hangs leaves the others their time.
-    limits: Object.fromEntries(entries.map(({ task, timeout }) => [task, timeout])),
+    // A task's limit counts the set-up of a machine of its own. Its step ends where that leaves
+    // it, so one that hangs leaves the others their time.
+    timeout: entries.reduce((total, { timeout }) => total + timeout - setupMinutes, setupMinutes),
+    limits: Object.fromEntries(entries.map(({ task, timeout }) => [task, timeout - setupMinutes])),
     runner: entries[0].runner ?? "macos-15",
     swift: [...new Set(entries.flatMap(({ swift }) => swift))].join(" "),
     darwin: entries.some(({ lane }) => lane === true),

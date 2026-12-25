@@ -793,13 +793,13 @@ test("tasks of one machine share a job, which runs only the selected ones", asyn
   const limit = (name) => tasks.find(({ task }) => task === name).timeout;
   for (const job of jobs)
     for (const name of job.tasks) {
-      // Each task keeps the whole limit ci-timeouts.test.mjs holds it to.
+      // Each task keeps the limit ci-timeouts.test.mjs holds it to, two minutes of set-up included.
       assert.equal(
         job.timeout,
-        job.tasks.reduce((sum, each) => sum + limit(each), 0),
+        job.tasks.reduce((sum, each) => sum + limit(each) - 2, 2),
         name,
       );
-      assert.equal(job.limits[name], limit(name));
+      assert.equal(job.limits[name], limit(name) - 2);
       // A failed task leaves the others on its machine running.
       if (job.tasks.length > 1)
         for (const step of steps)
