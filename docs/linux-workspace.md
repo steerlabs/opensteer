@@ -218,6 +218,9 @@ In a terminal, use `df -h /` and `du -xh -d1 ~` to check for yourself.
 Even if a scheduled task stopped for lack of space, send a message asking an
 agent to show what you can clear. Ubuntu keeps a little space for your message.
 Stop large writes first. Choose what to remove, then check the space again.
+If a process running as root has also filled the system's reserved space,
+even a restart or a new message can fail. Use an open terminal to free space
+or make the disk larger if you can.
 
 ### Open a terminal, an editor or a dev server from your own devices
 
