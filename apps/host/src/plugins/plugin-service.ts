@@ -15,10 +15,7 @@ import { createHash, hkdfSync, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { z } from "zod";
-import {
-  processStopTimeoutMs,
-  processSupervisorExecutableVariable,
-} from "@opensteer/shared/processControl";
+import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { stopProcessGroup } from "@opensteer/shared/processGroup";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import {
@@ -174,8 +171,6 @@ const idleCheckMs = 60_000;
 const keepForMs = 120_000;
 /** A stopped engine starts this long before its next saved background work is due. */
 const wakeLeadMs = 15_000;
-/** A stopping Host waits this long for its engine: what is left of its own limit is the database's. */
-const engineShutdownGraceMs = processStopTimeoutMs - 3_000;
 const liveExecution = new Set(["running", "waiting", "answered"]);
 // Agent programs run in the engine process. An explicit heap bound stops a runaway one at 1 GiB
 // instead of V8's machine-sized default, or at what a Cloud Computer's Home sized for the
@@ -424,14 +419,14 @@ export class PluginService {
     await stopping;
     return true;
   }
-  async #stopChild(child: ChildProcess, withinMs = 10_000) {
+  async #stopChild(child: ChildProcess) {
     const supervisor = this.#supervisor;
     if (child.exitCode !== null || child.signalCode !== null) return supervisor?.closed;
     const exited =
       supervisor?.closed ?? new Promise<void>((resolve) => child.once("exit", () => resolve()));
     this.#send(child, { type: "stop" });
     try {
-      await withTimeout(exited, withinMs, {
+      await withTimeout(exited, 10_000, {
         timeoutError: () => new Error("Plugin engine did not stop gracefully"),
       });
     } catch {
@@ -1324,7 +1319,7 @@ export class PluginService {
     if (this.#wakeTimer) clearTimeout(this.#wakeTimer);
     if (this.#idleCheck) clearInterval(this.#idleCheck);
     const child = this.#child;
-    if (child) await this.#stopChild(child, engineShutdownGraceMs);
+    if (child) await this.#stopChild(child);
     await this.#stopping;
     await this.#cleaning;
     await Promise.allSettled(
