@@ -581,6 +581,38 @@ it("only acknowledges the exact end delivered before a later write", async () =>
     await f.close();
   }
 });
+it("tells the Account that agents ended though the answer to writing it down was lost", async () => {
+  const f = await signedInHome();
+  /** The same query, which runs and then loses its connection. */
+  const losing = <Query extends object>(query: Query): Query =>
+    new Proxy(query, {
+      get(target, key) {
+        const member: unknown = Reflect.get(target, key);
+        if (typeof member !== "function") return member;
+        return key === "execute"
+          ? async () => {
+              await member.call(target);
+              throw new Error("connection lost");
+            }
+          : (...args: unknown[]) => losing(member.apply(target, args) as object);
+      },
+    });
+  const insertInto = f.db.insertInto.bind(f.db);
+  vi.spyOn(f.db, "insertInto").mockImplementationOnce(((table: never) =>
+    losing(insertInto(table))) as never);
+  try {
+    await expect(f.home.endAgents()).rejects.toThrow("connection lost");
+    await vi.waitFor(() =>
+      expect(f.call).toHaveBeenCalledWith(
+        "end",
+        { deviceSessionId: null },
+        expect.any(AbortSignal),
+      ),
+    );
+  } finally {
+    await f.close();
+  }
+});
 it("makes no periodic query while idle or before expiry, and observes direct deletion within one second", async () => {
   const clock = new ManualClock();
   const listening = Promise.withResolvers<void>();

@@ -144,7 +144,7 @@ integration("the pass over browsers each second", () => {
     await devices(browser, 2);
     const sent = await statementsSent(async () => expect(await tick()).toEqual([]));
     expect(sent).toHaveLength(2);
-    expect(sent.every((statement) => /^select /u.test(statement))).toBe(true);
+    expect(sent.every((statement) => statement.startsWith("select "))).toBe(true);
   });
 
   it("ends in one replica, at its next tick, a sign-in another replica revoked", async () => {
