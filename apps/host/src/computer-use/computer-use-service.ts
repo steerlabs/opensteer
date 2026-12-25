@@ -1503,10 +1503,13 @@ export class ComputerUseService {
     const wasUnconfirmed = !session.confirmed;
     session.confirmed = true;
     session.lastUsedAt = this.#now();
-    if (wasUnconfirmed || addedApp || windowChanged) this.#onSessionsChanged();
     const owners = this.#appOwners.get(session.deviceId) ?? new Map<string, Session>();
-    owners.set(computerUseHolderKey(holdingOf(target)), session);
+    const holding = computerUseHolderKey(holdingOf(target));
+    // The computer answered for it for the first time, perhaps after calls that failed.
+    const taken = owners.get(holding) !== session;
+    owners.set(holding, session);
     this.#appOwners.set(session.deviceId, owners);
+    if (wasUnconfirmed || taken || windowChanged) this.#onSessionsChanged();
     if (result.error) this.#forgetAfter(session, result.error.code);
     return result;
   }

@@ -956,6 +956,11 @@ describe("ComputerUseService", () => {
       expect(failing.onSessionsChanged).not.toHaveBeenCalled();
       expect((await listWindows()).error).toBeNull();
       expect(told).toEqual([[notes, calendar]]);
+      // Its name reaches an app with the list alone; the notice of who acts says only its key.
+      expect(failing.onSessionsChanged).toHaveBeenCalledTimes(1);
+      failing.outcomes.push({ kind: "ok", value: { windows: [] } });
+      expect((await listWindows()).error).toBeNull();
+      expect(failing.onSessionsChanged).toHaveBeenCalledTimes(1);
     },
   );
 
