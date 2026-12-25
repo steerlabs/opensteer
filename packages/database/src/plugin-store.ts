@@ -183,6 +183,8 @@ export interface PluginCommitReceipt {
 export interface PluginReserveInput {
   readonly ownerId: UserId;
   readonly pluginId?: string;
+  /** The version the new one was made from, where its publisher said. */
+  readonly expectedVersion?: number;
   readonly name: string;
   readonly callerKey: string;
   readonly publishKey: string;
@@ -797,6 +799,12 @@ export class PluginStore {
       if (receipt) return { kind: "replay", receipt };
       if (input.pluginId) {
         const plugin = await lockPlugin(tx, input.ownerId, input.pluginId);
+        const { activeVersion } = plugin;
+        if (input.expectedVersion !== undefined && input.expectedVersion !== activeVersion)
+          throw new OpensteerError({
+            code: "conflict",
+            message: `Version ${activeVersion} is active now, not ${input.expectedVersion}: someone else changed this plugin meanwhile. Bring your change into version ${activeVersion}, so theirs is kept, then publish with expectedVersion ${activeVersion}.`,
+          });
         return { kind: "reserved", pluginId: plugin.id, nextVersion: plugin.latestVersion + 1 };
       }
       if (input.source?.origin === "catalog") await this.#refuseCopy(tx, input, input.source.id);

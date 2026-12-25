@@ -102,7 +102,12 @@ async function publishingHome(owner: FixtureOwner) {
     {
       target,
       ...more
-    }: { pluginId?: string; pageSource?: PageSource; target?: { readonly id: string } } = {},
+    }: {
+      pluginId?: string;
+      expectedVersion?: number;
+      pageSource?: PageSource;
+      target?: { readonly id: string };
+    } = {},
   ) =>
     host.api["commands.dispatch"]({
       type: "plugins.publish",
@@ -290,7 +295,7 @@ it("publishes new parts onto an existing plugin: the same ID, its data and share
     name: string,
     pluginId: string,
     parts: Parts,
-    more: { pageSource?: PageSource } = {},
+    more: { pageSource?: PageSource; expectedVersion?: number } = {},
   ) => {
     const { result, most } = await mostRows(home, name, () =>
       home.published(name, parts, { pluginId, ...more }),
@@ -317,12 +322,31 @@ it("publishes new parts onto an existing plugin: the same ID, its data and share
       .execute();
   const shares = shared.ok ? await access() : [];
   expect(
-    (await next("Grows a sandbox", pages.pluginId, { sandbox: "plain", pages: true })).version,
+    (
+      await next(
+        "Grows a sandbox",
+        pages.pluginId,
+        { sandbox: "plain", pages: true },
+        { expectedVersion: 1 },
+      )
+    ).version,
   ).toBe(2);
   expect(await home.versions(pages.pluginId)).toEqual([
     { version: 1, sandbox: false, pages: true, server: null, pageSource: "pages" },
     { version: 2, sandbox: true, pages: true, server: null, pageSource: "pages" },
   ]);
+  // One made from the version before, by a task that did not see this one, replaces nothing.
+  expect(
+    await home.publish(
+      "Grows a sandbox",
+      { sandbox: "plain", pages: true },
+      { pluginId: pages.pluginId, expectedVersion: 1 },
+    ),
+  ).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("Version 2 is active now, not 1") },
+  });
+  expect(await home.versions(pages.pluginId)).toHaveLength(2);
   expect(await home.call(pages.pluginId, "count")).toMatchObject(counted(7));
   expect(await home.page(pages.pluginId)).toContain("Static page");
   expect(await kept(pages.pluginId)).toEqual({ from: "version 1" });
