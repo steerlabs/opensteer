@@ -10,6 +10,7 @@ import { testDiscoveryEnvelope } from "@opensteer/client/test-support";
 import { createId, type EnvironmentId, type RunnerId } from "@opensteer/core";
 import { runnerFinishingSignInMs, runnerFinishingSignInReceipt } from "@opensteer/runner";
 import {
+  agentHomeUnpreparedMessage,
   personalMovedAwayLine,
   personalUpgradeHeartbeatLine,
   personalUpgradeProgressLine,
@@ -1845,6 +1846,46 @@ describe("PersonalDeploymentSupervisor", () => {
       state: "repair-required",
     });
     expect(fixture.host.ensureAgentHome).not.toHaveBeenCalled();
+    await fixture.supervisor.stop();
+  });
+
+  it("ends the wait at once when the Runner says it cannot prepare Agent home and will not try again", async () => {
+    const report = (retrying: boolean) =>
+      `${JSON.stringify({ code: "EACCES", level: "error", message: agentHomeUnpreparedMessage, retrying })}\n`;
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      startupTimeoutMs: undefined,
+    });
+    const waiting = deferred<(pending: "agent-home" | undefined) => void>();
+    fixture.host.waitForRunner.mockImplementationOnce(
+      (_origin, _deploymentId, _environmentId, _runnerId, _signal, onPending) => {
+        waiting.resolve(onPending!);
+        return new Promise(() => undefined);
+      },
+    );
+    let ended = false;
+    const starting = fixture.supervisor.start().finally(() => {
+      ended = true;
+    });
+    starting.catch(() => undefined);
+    const pending = await waiting.promise;
+    const runner = childrenOf(fixture, "runner")[0]!;
+
+    // A Runner that goes on trying, and a Host that does not wait for it, end nothing.
+    pending("agent-home");
+    runner.stdout.write(report(true));
+    pending(undefined);
+    runner.stdout.write(report(false));
+    await delay(20);
+    expect(ended).toBe(false);
+
+    pending("agent-home");
+    await expect(starting).rejects.toThrow(
+      "This computer couldn't prepare your agent's home folder.",
+    );
+    expect(fixture.supervisor.status).toMatchObject({
+      issue: { code: "runner-unavailable", component: "runner" },
+      state: "repair-required",
+    });
     await fixture.supervisor.stop();
   });
 

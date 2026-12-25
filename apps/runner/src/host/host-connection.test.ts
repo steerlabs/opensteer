@@ -1,3 +1,4 @@
+import { agentHomeUnpreparedMessage } from "@opensteer/protocol/desktop";
 import { runnerCapabilities } from "./host-connection.js";
 import { harnessMinimumVersion } from "@opensteer/core";
 import type { RunnerHarnessDriver } from "@opensteer/protocol";
@@ -2782,6 +2783,32 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
+  it.each([
+    { home: "a new Home's", retrying: false },
+    { home: "an established", retrying: true },
+  ])("says whether it tries again to prepare $home Agent home", async ({ retrying }) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "opensteer-home-unprepared-")));
+    await writeFile(join(root, "file"), "not a folder");
+    const host = await fakeAgentsHost({
+      agentHome: join(root, "file", "home"),
+      ...(retrying ? {} : { agentHomeIsProvisional: true }),
+    });
+    const runner = engineRecheckRunner(host.url, () => false, root);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await vi.waitFor(() =>
+        expect(runner.logged).toContainEqual({ message: agentHomeUnpreparedMessage, retrying }),
+      );
+    } finally {
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
   it("sends fenced Agent home instructions before attach and reports changes across reconnects", async () => {
     const homeDir = await realpath(await mkdtemp(join(tmpdir(), "opensteer-instructions-report-")));
     const file = join(homeDir, "AGENTS.md");
@@ -3683,6 +3710,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       version: 3 as const,
     };
     const errors: string[] = [];
+    const logged: Array<{ readonly message: string; readonly retrying: unknown }> = [];
     /** The failure count each closed connection was logged with, which sets the next ceiling. */
     const attempts: number[] = [];
     const connection = new ReconnectingHostConnection({
@@ -3716,6 +3744,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       logger: {
         error: (message, details) => {
           errors.push(message);
+          logged.push({ message, retrying: details?.retrying });
           if (typeof details?.attempt === "number") attempts.push(details.attempt);
         },
         info: () => undefined,
@@ -3724,7 +3753,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       ...(wakeProbeTimeoutMs !== undefined ? { wakeProbeTimeoutMs } : {}),
       ...(machineFacts ? { machineFacts } : {}),
     });
-    return { attempts, connection, environmentId, errors, runtime };
+    return { attempts, connection, environmentId, errors, logged, runtime };
   }
 });
 
@@ -3737,6 +3766,7 @@ async function fakeAgentsHost(
     | string
     | {
         readonly agentHome?: string;
+        readonly agentHomeIsProvisional?: true;
         readonly harnessCatalogReconciled?: true;
         readonly harnessCatalogV2?: true;
         readonly harnessDriverUpdates?: true;
@@ -3854,6 +3884,7 @@ async function fakeAgentsHost(
             ...fence,
             allowedModules: ["agents"],
             ...(agentHome ? { agentHome: { computerId: fence.runnerId, path: agentHome } } : {}),
+            ...(options.agentHomeIsProvisional ? { agentHomeIsProvisional: true } : {}),
             connectionLeaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
             environmentIds: runnerEnvironmentIds(message.descriptor),
             ...(options.acceptsHomeFiles ? { acceptsHomeFiles: true } : {}),

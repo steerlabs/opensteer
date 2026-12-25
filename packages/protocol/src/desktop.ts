@@ -230,6 +230,11 @@ export const personalUpgradeProgressLine = "Opensteer Personal database upgrade 
 export const personalUpgradeHeartbeatLine = "Opensteer Personal database upgrade is running";
 /** A Personal Host says so once the Account told it: the app beside it need not ask first. */
 export const personalMovedAwayLine = "Opensteer moved to another computer";
+/**
+ * What a Runner logs when it could not prepare Agent home, with `retrying: false` when it leaves it
+ * at that. The desktop app then tells the person instead of waiting for it.
+ */
+export const agentHomeUnpreparedMessage = "Agent home could not be prepared on this computer";
 
 export const DesktopPersonalDeploymentStepSchema = z.enum([
   "checking-computer",

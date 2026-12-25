@@ -62,6 +62,7 @@ import {
 } from "@opensteer/protocol";
 import { openAppTunnel } from "../apps/app-tunnel.js";
 import type { HostAppRequest, HostAppsSync } from "@opensteer/protocol";
+import { agentHomeUnpreparedMessage } from "@opensteer/protocol/desktop";
 import type { AppServerState } from "../apps/app-server-manager.js";
 import type { RunnerConfig } from "@opensteer/config";
 import type {
@@ -2976,13 +2977,16 @@ export class AgentsWorkSession implements RunnerWorkSession {
       } catch (error) {
         if (this.#signal.aborted) return;
         if (!retrying) {
-          this.#options.logger?.error("Agent home could not be prepared on this computer", {
+          this.#options.logger?.error(agentHomeUnpreparedMessage, {
             code:
               error instanceof Error && "code" in error && typeof error.code === "string"
                 ? error.code
                 : error instanceof Error
                   ? error.name
                   : "unknown",
+            retrying: Boolean(
+              this.#options.agentHomeHandover || !this.#options.agentHomeIsProvisional,
+            ),
           });
         }
         if (this.#options.agentHomeHandover) {

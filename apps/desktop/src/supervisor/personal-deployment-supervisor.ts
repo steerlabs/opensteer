@@ -38,6 +38,7 @@ import {
   type RunnerId,
 } from "@opensteer/core";
 import {
+  agentHomeUnpreparedMessage,
   DesktopPersonalDeploymentStatusSchema,
   personalMovedAwayLine,
   personalUpgradeHeartbeatLine,
@@ -61,6 +62,7 @@ import { throwIfAborted } from "@opensteer/shared/throwIfAborted";
 import type { TransferCopyOffer } from "@opensteer/control-plane-protocol/main-computer-completion";
 import { clearArrivals } from "@opensteer/deployment-archive";
 import { withTimeout } from "@opensteer/shared/withTimeout";
+import { z } from "zod";
 import { randomBytes, randomUUID, timingSafeEqual, type KeyObject } from "node:crypto";
 import { readDeviceSigningIdentity, runnerModules } from "./local-runner-service.js";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
@@ -1595,7 +1597,20 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         },
         computerUse,
       );
-      const runner = this.#spawn(this.#runnerSpec);
+      // A new Home needs an Agent home before it is ready, and a Runner that cannot prepare one
+      // leaves it at that: once the Host waits for it and the Runner has said so, no time helps.
+      const agentHome = Promise.withResolvers<never>();
+      agentHome.promise.catch(() => undefined);
+      let agentHomePending = false;
+      let agentHomeGivenUp = false;
+      const assertAgentHomePossible = () => {
+        if (agentHomePending && agentHomeGivenUp) agentHome.reject(new Error(agentHomeImpossible));
+      };
+      const runner = this.#spawn(this.#runnerSpec, (line) => {
+        if (!givesUpAgentHome(line)) return;
+        agentHomeGivenUp = true;
+        assertAgentHomePossible();
+      });
       const stoppedMode = runner.runnerStoppedMode;
       const runnerRequiresContainment = requireContainedRunnerBoot || stoppedMode != null;
       const runnerBoot = runner.runnerReceipt
@@ -1632,22 +1647,23 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         runner.runnerBootContained = contained;
         if (!contained) throw new PersonalRunnerContainmentError();
       }
-      // A Runner that never reports Agent home leaves a fresh Home not ready; the
-      // start-up deadline still ends the wait, and the failure says what was missing.
-      let agentHomePending = false;
       await this.#startupStep("runner", () =>
         this.#waitFor({
           ask: (waiting) =>
-            this.#host.waitForRunner(
-              origin,
-              manifest.deploymentId,
-              manifest.environmentId as EnvironmentId,
-              manifest.runnerId,
-              waiting,
-              (pending) => {
-                agentHomePending = pending === "agent-home";
-              },
-            ),
+            Promise.race([
+              this.#host.waitForRunner(
+                origin,
+                manifest.deploymentId,
+                manifest.environmentId as EnvironmentId,
+                manifest.runnerId,
+                waiting,
+                (pending) => {
+                  agentHomePending = pending === "agent-home";
+                  assertAgentHomePossible();
+                },
+              ),
+              agentHome.promise,
+            ]),
           component: "runner",
           late: () => (agentHomePending ? agentHomeUnfinished : tookTooLong("runner")),
           signal,
@@ -4112,6 +4128,19 @@ function tookTooLong(component: PersonalStatusComponent): string {
 }
 
 const agentHomeUnfinished = "This computer didn't finish preparing your agent's home folder.";
+const agentHomeImpossible =
+  "This computer couldn't prepare your agent's home folder. Check that Opensteer may write to it, then try again.";
+
+/** Whether a line of the Runner's log says it stopped trying to prepare Agent home. */
+function givesUpAgentHome(line: string): boolean {
+  if (!line.includes(agentHomeUnpreparedMessage)) return false;
+  try {
+    const entry = z.object({ message: z.string(), retrying: z.boolean() }).parse(JSON.parse(line));
+    return entry.message === agentHomeUnpreparedMessage && !entry.retrying;
+  } catch {
+    return false;
+  }
+}
 
 function tryingAgain(delayMs: number): string {
   const seconds = Math.ceil(delayMs / 1_000);
