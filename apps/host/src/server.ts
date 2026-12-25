@@ -4440,16 +4440,16 @@ function attachBrowserSocket(
   // and buttons it held in the page are released (`HostedBrowserBroker`, every end of a control
   // socket).
   installWebSocketLiveness(socket);
-  // As on the realtime socket: an expired credential ends this connection and
-  // the client reconnects with the one it holds now.
-  const cancelExpiration = scheduleWebSocketExpiration(
-    Math.min(Date.parse(session.expiresAt), Date.parse(session.absoluteExpiresAt)),
-    () => {
-      if (socket.readyState === socket.OPEN) {
-        socket.close(browserViewerCloseCodes.loginEnded, "Browser login expired");
-      }
-    },
-  );
+  // A credential that ran out ends this connection, and the client comes back with the next one.
+  // The login's own last moment is its end, as a sign-out is: no credential renews it.
+  const credentialEnds = Date.parse(session.expiresAt);
+  const loginEnds = Date.parse(session.absoluteExpiresAt);
+  const cancelExpiration = scheduleWebSocketExpiration(Math.min(credentialEnds, loginEnds), () => {
+    if (loginEnds <= credentialEnds) browser.closeAuthSession(session.id);
+    else if (socket.readyState === socket.OPEN) {
+      socket.close(browserViewerCloseCodes.loginEnded, "Browser login expired");
+    }
+  });
   socket.once("close", cancelExpiration);
   // An end the Home decides (a sign-out, a closed tab) stops this viewer's input at once: what it
   // sent before it heard of the end is dropped, not handled while the socket finishes closing.
