@@ -3764,7 +3764,7 @@ describe("Runner connection registry", () => {
           await vi.waitFor(() => expect(catalogs()).toHaveLength(1));
           await answer(0, "preparing");
           await initial;
-          expect(registry.harnessWait(environmentId, harness.id)).toBe("preparing");
+          expect(registry.harnessWait(environmentId, harness.id)?.status).toBe("preparing");
           expect(dispatchAvailable).not.toHaveBeenCalled();
 
           if (source === "invalidation") {
@@ -3809,6 +3809,7 @@ describe("Runner connection registry", () => {
       };
       try {
         await look("authentication-required");
+        const wait = registry.harnessWait(environmentId, harness.id);
         // Something changed there, which is not yet a sign-in; nor is looking again.
         await registry.handle(peer, {
           ...fenceOf(peer),
@@ -3816,11 +3817,16 @@ describe("Runner connection registry", () => {
           type: "runner.harness-catalog-invalidated",
         });
         await look("authentication-required");
-        expect(registry.harnessWait(environmentId, harness.id)).toBe("authentication-required");
+        expect(wait?.status).toBe("authentication-required");
+        expect(registry.harnessWait(environmentId, harness.id)).toBe(wait);
         expect(dispatchAvailable).not.toHaveBeenCalled();
         await look("ready");
         expect(registry.harnessWait(environmentId, harness.id)).toBeUndefined();
         expect(dispatchAvailable).toHaveBeenCalledOnce();
+        // Signed out once more, it is another wait, which its tasks ask for anew.
+        await look("authentication-required");
+        expect(registry.harnessWait(environmentId, harness.id)).toEqual(wait);
+        expect(registry.harnessWait(environmentId, harness.id)).not.toBe(wait);
       } finally {
         await registry.close();
       }

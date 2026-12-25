@@ -1251,6 +1251,23 @@ export class RequestStore {
               .executeTakeFirst(),
           );
       }
+      // One card: a refused Run's question takes the place of a waiting one's, which closes without
+      // a word to the task. The other way round, the waiting Run is content with the open one.
+      if (!moved && !input.waits) {
+        const waited = await transaction
+          .selectFrom("requests")
+          .select("id")
+          .where("originatingThreadId", "=", input.originatingThreadId)
+          .where("originatingHomeKey", "=", `auth:${input.harnessInstanceId}`)
+          .where("status", "=", "pending")
+          .where("callId", "like", `${waitingCall}%`)
+          .execute();
+        await cancelPending(transaction, {
+          reason: "run-ended",
+          requestIds: waited.map(({ id }) => id),
+          resolvedAt: new Date(),
+        });
+      }
       const result = moved
         ? null
         : await createRequestInTransaction(this.#links, transaction, {
@@ -1536,8 +1553,22 @@ export class RequestStore {
           .executeTakeFirst();
         if (!resolved) continue;
         const request = requestFromRow(resolved);
-        // A Run that waited goes out by itself; one that was refused is told to go on.
-        if (!sameTask && !waits) {
+        // A Run that waited goes out by itself. So does what the person wrote after one that was
+        // refused, and that is the way on, as after any failed one. Else the task is told to go on.
+        const goesOn =
+          waits ||
+          sameTask ||
+          (await transaction
+            .selectFrom("runs")
+            .innerJoin("messages", "messages.id", "runs.seedInputId")
+            .select("runs.id")
+            .where("runs.threadId", "=", row.originatingThreadId)
+            .$if(Boolean(source), (query) => query.where("runs.id", "!=", source!))
+            .where("runs.status", "in", nonTerminalRunStatuses)
+            .where(sql<boolean>`messages.author->>'kind' = 'human'`)
+            .limit(1)
+            .executeTakeFirst());
+        if (!goesOn) {
           await enqueueContinuation(transaction, request, now);
         }
         await refreshRequestState(transaction, request.id);

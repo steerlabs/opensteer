@@ -59,6 +59,7 @@ import {
 import {
   CommandDispatchError,
   type DurableCommandDispatcher,
+  type HarnessWait,
   type RunnerRegistry,
 } from "@opensteer/orchestration";
 import {
@@ -188,8 +189,8 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     agentHome: ComputerFolder,
     signal: AbortSignal,
   ) => Promise<string | null>;
-  /** The waiting Runs of each signed-out account whose task has asked for the sign-in. */
-  readonly #askedToSignIn = new Map<HarnessInstanceId, Set<CommandRow["id"]>>();
+  /** The waiting Runs whose task has asked for the sign-in, for as long as that one is needed. */
+  readonly #askedToSignIn = new WeakMap<HarnessWait, Set<CommandRow["id"]>>();
   readonly #askToSignIn: (runId: RunId, account: HarnessInstanceId) => Promise<boolean>;
   readonly #dispatchingTriggers = new Map<
     TriggerOccurrenceId,
@@ -345,10 +346,9 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     const account = command.runHarnessInstanceId;
     if (account && command.runId) {
       const wait = this.#runners.harnessWait(command.environmentId, account);
-      if (wait === "preparing") return false;
-      if (!wait) this.#askedToSignIn.delete(account);
-      else if (!command.runCannotWait) {
-        this.#askOnceToSignIn(account, command.id, command.runId);
+      if (wait?.status === "preparing") return false;
+      if (wait && !command.runCannotWait) {
+        this.#askOnceToSignIn(wait, account, command.id, command.runId);
         return false;
       }
     }
@@ -356,10 +356,15 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     return this.#runners.takesNewRuns(command.environmentId);
   }
   /** The task of a Run that waits for its account asks for the sign-in, once. */
-  #askOnceToSignIn(account: HarnessInstanceId, commandId: CommandRow["id"], runId: RunId): void {
-    const asked = this.#askedToSignIn.get(account) ?? new Set();
+  #askOnceToSignIn(
+    wait: HarnessWait,
+    account: HarnessInstanceId,
+    commandId: CommandRow["id"],
+    runId: RunId,
+  ): void {
+    const asked = this.#askedToSignIn.get(wait) ?? new Set();
     if (asked.has(commandId)) return;
-    this.#askedToSignIn.set(account, asked.add(commandId));
+    this.#askedToSignIn.set(wait, asked.add(commandId));
     void this.#askToSignIn(runId, account)
       .catch(() => false)
       .then((done) => done || asked.delete(commandId));
