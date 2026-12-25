@@ -32,7 +32,7 @@ async function host(
   const service = new ChannelService({
     channels: new ChannelStore(storeFixture.database),
     credentials: {} as never,
-    relay: { connectedRunnerIds: () => [] } as never,
+    relay: { connectedRunnerIds: () => [], deliveriesAvailable: () => undefined } as never,
     store: storeFixture.store,
     bridgeTools: () => ({
       callTool: async (...call: Parameters<NonNullable<typeof lastService>["callTool"]>) => {

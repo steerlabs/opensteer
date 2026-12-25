@@ -941,6 +941,8 @@ export async function createHostRuntime(
     };
     let react = (_reaction: PersonalCommitReaction): void => undefined;
     let browserTabsChanged = (_tabIds: ReadonlySet<string>): void => undefined;
+    // Removing a computer app can revoke the channels that were a use of it.
+    let channelService: ChannelService | undefined;
     let wakeExecutionCoordinator = (): void => undefined;
     let wakeEnvironmentDispatch = (_environmentId: EnvironmentId): void => undefined;
     let retryBackedOffDispatches = (): void => undefined;
@@ -981,6 +983,8 @@ export async function createHostRuntime(
           queuePluginSync();
           followSharedApps();
         }
+        if (notice.resourceKinds.has("plugin") || notice.resourceKinds.has("machine"))
+          channelService?.computersChanged();
         browserTabsChanged(notice.changedTabs);
         options.onPersonalCommit?.();
       },
@@ -2572,8 +2576,6 @@ export async function createHostRuntime(
               : null;
           }
         : undefined;
-    // Removing a computer app can revoke the channels that were a use of it.
-    let channelService: ChannelService | undefined;
     const notifications = new NotificationStore(
       database,
       options.notificationTiming?.now ? { now: options.notificationTiming.now } : {},
@@ -2700,6 +2702,9 @@ export async function createHostRuntime(
           break;
         case "deadlinesChanged":
           deadlines?.wake();
+          break;
+        case "channelDeliveriesChanged":
+          channelService?.wakeDeliveries();
           break;
         case "executionCommandsChanged":
           wakeExecutionCoordinator();

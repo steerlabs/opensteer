@@ -146,6 +146,8 @@ export type PersonalCommitReaction =
   | { readonly type: "continuationsChanged" }
   | { readonly type: "automationFailuresChanged" }
   | { readonly type: "deadlinesChanged" }
+  /** A chat has something new to be sent. */
+  | { readonly type: "channelDeliveriesChanged" }
   | { readonly type: "usageLimitRecoveryChanged" }
   /** Something a task left running was ordered to end. */
   | { readonly type: "backgroundWorkStopped" }
@@ -631,7 +633,9 @@ class Mutation {
   }
   react(reaction: PersonalCommitReaction) {
     if (
-      (reaction.type === "executionCommandsChanged" || reaction.type === "deadlinesChanged") &&
+      (reaction.type === "executionCommandsChanged" ||
+        reaction.type === "deadlinesChanged" ||
+        reaction.type === "channelDeliveriesChanged") &&
       this.#ownerReactions.some(({ type }) => type === reaction.type)
     )
       return;
