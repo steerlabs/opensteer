@@ -306,7 +306,7 @@ integration("Start new: abandoning a lost Opensteer", () => {
 
   it("lets a lost Mac from before leases go once it was not heard for as long as a lease", async () => {
     const owner = await createSessionAccount();
-    // Its app never learned of leases: all it ever said is that its Connect route is up.
+    // Its app never learned of leases: all it ever says is that its Connect route is up.
     const { host, credential } = await insertMacDeployment(database, owner.id, undefined, {
       renewed: false,
     });
@@ -316,12 +316,7 @@ integration("Start new: abandoning a lost Opensteer", () => {
       localOrigin: "http://127.0.0.1:4310",
       operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
     });
-    const heard = (at: Date) =>
-      database
-        .updateTable("deploymentConnect")
-        .set({ updatedAt: at })
-        .where("deploymentId", "=", host.deploymentId)
-        .execute();
+    const heard = (at: Date) => publishConnectRoute(database, host.deploymentId, undefined, at);
     const startNew = () =>
       http({
         method: "POST",
@@ -330,8 +325,17 @@ integration("Start new: abandoning a lost Opensteer", () => {
       });
     const listed = async () => (await store.listDeployments(owner.id))[0];
 
-    // Heard just now: it is in use, whatever the row's own lease column says.
+    // With Connect off it says nothing, and may well be in use: it is never called lost.
     await endLease(database, host.deploymentId, clock);
+    await database
+      .updateTable("deploymentConnect")
+      .set({ updatedAt: new Date(clock.getTime() - 2 * hostLeaseAccountMilliseconds) })
+      .where("deploymentId", "=", host.deploymentId)
+      .execute();
+    expect(await listed()).toMatchObject({ mainComputer: null });
+    expect((await startNew()).statusCode).toBe(409);
+
+    // Heard just now: it is in use, whatever the row's own lease column says.
     await heard(clock);
     expect(await listed()).toMatchObject({ leaseExpired: false, mainComputer: null });
     expect((await startNew()).json()).toEqual({

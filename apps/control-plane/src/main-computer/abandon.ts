@@ -38,7 +38,7 @@ type Decision =
  * Removes an Opensteer whose main computer is gone for good ("Start new"), so the account is not
  * stranded by one-Opensteer-per-account.
  *
- * Refuses a Home on the owner's own server, or while a transfer is open; answers `lease-active`
+ * Refuses where the Account cannot tell, or while a transfer is open; answers `lease-active`
  * while the old main computer still holds it (`mainComputerHoldsUntil`), so a computer that is
  * merely in use is never left behind. All of that is decided in one locked transaction, which
  * also takes the Host's credential away so it can never renew, and records the Connect revoke it
@@ -102,10 +102,10 @@ async function decideAbandon(
 
   const connect = await tx
     .selectFrom("deploymentConnect")
-    .select("updatedAt")
+    .select(["state as connectState", "updatedAt as connectHeardAt"])
     .where("deploymentId", "=", deploymentId)
     .executeTakeFirstOrThrow();
-  const holdsUntil = mainComputerHoldsUntil({ ...deployment, connectHeardAt: connect.updatedAt });
+  const holdsUntil = mainComputerHoldsUntil({ ...deployment, ...connect });
   if (!holdsUntil) throw ownServerRefusal();
 
   const open = await tx
@@ -209,7 +209,7 @@ async function decideAbandon(
   return { step: "deleted", waitingComputers: waitingComputers.map((row) => row.id) };
 }
 
-/** A Home on the owner's own server is never lost by the Account's reckoning. */
+/** The Account cannot tell that this Opensteer is lost (`mainComputerHoldsUntil`). */
 function ownServerRefusal(): ControlPlaneError {
   return new ControlPlaneError(
     "conflict",

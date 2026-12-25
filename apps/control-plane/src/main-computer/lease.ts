@@ -1,4 +1,8 @@
-import type { CloudComputerId, ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
+import type {
+  CloudComputerId,
+  ConnectState,
+  ControlPlaneAccountId,
+} from "@opensteer/control-plane-protocol";
 import {
   HostLeaseReleaseRequestSchema,
   HostLeaseReleaseResponseSchema,
@@ -84,18 +88,21 @@ export function leaseRunOut(leaseExpiresAt: Date, now: Date): boolean {
 
 /**
  * Until when this Opensteer is its main computer's alone: the end of its lease. A Mac from before
- * leases has none, but says every minute that it is there, so it counts as holding one from when it
- * was last heard. Null for a Home on the owner's own server, which is never reckoned as lost.
+ * leases has none, but while its Connect is on it says every minute that it is there, so it counts as
+ * holding one from when it was last heard. Null where silence says nothing, so it is never reckoned
+ * as lost: such a Mac with Connect off, and a Home on the owner's own server.
  */
 export function mainComputerHoldsUntil(deployment: {
   readonly mainComputerKind: "mac" | "cloud-computer" | null;
   readonly leaseExpiresAt: Date;
   readonly reachability: "canonical" | "routed";
+  readonly connectState: ConnectState;
   /** When its computer last said anything of its Connect route. */
   readonly connectHeardAt: Date;
 }): Date | null {
   if (keepsLease(deployment)) return deployment.leaseExpiresAt;
-  if (deployment.reachability !== "routed") return null;
+  const reports = deployment.connectState === "ready" || deployment.connectState === "offline";
+  if (deployment.reachability !== "routed" || !reports) return null;
   return new Date(deployment.connectHeardAt.getTime() + hostLeaseAccountMilliseconds);
 }
 
