@@ -272,12 +272,13 @@ import WebKit
       // This page came from a form. Loading it again, for a reload, a step through history or a page
       // that was let go, would send the form again and can repeat a purchase, so its address is
       // visited afresh instead, as on Android. WebKit says nothing more of the load refused here:
-      // the fresh one takes over its ID, and ends the loading state it began.
+      // the fresh one takes over its ID and cache policy, and ends the loading state it began.
       decisionHandler(.cancel)
       guard action.targetFrame?.isMainFrame == true,
         let tab = tabs.values.first(where: { $0.webView === webView }) else { return }
       startLoad(tab, view: webView, url: tab.pendingURL.flatMap(URL.init(string:)) ?? url,
-        id: tab.pendingURL == nil ? UUID().uuidString : tab.navigatingId)
+        id: tab.pendingURL == nil ? UUID().uuidString : tab.navigatingId,
+        cachePolicy: action.request.cachePolicy)
       changed(tab)
       return
     }
