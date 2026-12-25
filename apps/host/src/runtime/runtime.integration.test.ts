@@ -1587,7 +1587,7 @@ integration("Host vertical slice", () => {
     stopCatalogResponder();
   });
 
-  it("asks once to sign in when this Home refuses the Runs of a signed-out account, and all go on", async () => {
+  it("asks to sign in when this Home refuses the Runs of a signed-out account, and one sign-in lets all go on", async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-signed-out-integration-"));
     const hostPort = await freePort();
     runtime = await createHostRuntime(
@@ -1692,18 +1692,21 @@ integration("Host vertical slice", () => {
     await expect.poll(runs, { timeout: 10_000 }).toEqual([refused, refused]);
     const asked = () =>
       store.database.selectFrom("requests").select(["status", "settlement"]).execute();
-    // One account, one question, whichever task was refused first.
-    await expect.poll(asked, { timeout: 10_000 }).toEqual([
-      {
-        status: "pending",
-        settlement: expect.objectContaining({
-          subjectKind: "home-auth",
-          authReason: "signed-out",
-          harnessInstanceId: harness.id,
-          waitingRunIds: [expect.any(String)],
-        }),
-      },
-    ]);
+    // Each task shows its own question.
+    await expect.poll(asked, { timeout: 10_000 }).toHaveLength(2);
+    expect(await asked()).toEqual(
+      expect.arrayContaining(
+        tasks.map(({ runId }) => ({
+          status: "pending",
+          settlement: expect.objectContaining({
+            subjectKind: "home-auth",
+            authReason: "signed-out",
+            harnessInstanceId: harness.id,
+            sourceRunId: runId,
+          }),
+        })),
+      ),
+    );
     signedIn = true;
     runnerSocket.send(
       JSON.stringify({
