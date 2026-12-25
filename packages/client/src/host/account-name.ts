@@ -1,10 +1,16 @@
-export function nextAccountName(engineName: string, takenNames: readonly string[]): string {
-  const taken = new Set(takenNames);
-  if (!taken.has(engineName)) return engineName;
-  for (let index = 2; ; index += 1) {
-    const candidate = `${engineName} ${index}`;
-    if (!taken.has(candidate)) return candidate;
-  }
+export { nextAccountName } from "@opensteer/core";
+
+/**
+ * Whose account it was on the computer it came from, for the person to tell which sign-in goes
+ * where. Null once that address is signed in, or nobody says whose the sign-in is.
+ */
+export function addressBefore(
+  account: { readonly wasSignedInAs?: string | undefined },
+  signedIn: { readonly accountLabel?: string | undefined } | null,
+): string | null {
+  const before = account.wasSignedInAs;
+  if (!before || (signedIn && (signedIn.accountLabel ?? before) === before)) return null;
+  return `Before the move: ${before}`;
 }
 
 export function accountDisplayName(input: {

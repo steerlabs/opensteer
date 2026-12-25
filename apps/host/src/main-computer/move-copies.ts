@@ -256,7 +256,11 @@ export function registerMoveCopies(
       )
         return reply.code(404).send(notFound);
       const failed = (error: unknown) => {
-        if (error instanceof CopyLostError) return reply.code(409).send();
+        if (error instanceof CopyLostError)
+          return reply
+            .header(copyAnswerHeader, "start-over" satisfies CopyAnswer)
+            .code(409)
+            .send();
         request.log.warn({ err: error }, "Copying for the move hit a problem");
         return reply.code(503).send();
       };

@@ -381,6 +381,44 @@ describe("the gate's count of one request", () => {
     expect(kept).toBe(true);
   });
 
+  it.each([true, false])(
+    "is held by a stream a handler returns itself after its client left (async: %s)",
+    async (asynchronous) => {
+      const { app, sealedHome } = await gated();
+      let write!: () => void;
+      const written = new Promise<void>((resolve) => (write = resolve));
+      let returned = false;
+      // It writes something down before it closes.
+      const answer = () => {
+        returned = true;
+        return new Readable({
+          read: () => undefined,
+          destroy: (error, closed) => void written.then(() => closed(error)),
+        });
+      };
+      let left!: () => void;
+      const gone = new Promise<void>((resolve) => (left = resolve));
+      app.addHook("onRequest", async (_request, reply) => {
+        reply.raw.once("close", () => left());
+      });
+      if (asynchronous) app.post("/returned", async () => (await gone, answer()));
+      else {
+        // Its client leaves before the handler starts: Fastify starts it all the same.
+        app.addHook("preHandler", async () => gone);
+        app.post("/returned", () => answer());
+      }
+      const port = await listening(app);
+      const request = post(port, "/returned");
+      await until(() => sealedHome.running() === 1);
+      request.destroy();
+      await until(() => returned);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(sealedHome.running()).toBe(1);
+      write();
+      await until(() => sealedHome.running() === 0);
+    },
+  );
+
   it("is released after a hijacked reply and a streamed one", async () => {
     const { app, sealedHome } = await gated();
     app.post("/hijack", async (_request, reply) => {
