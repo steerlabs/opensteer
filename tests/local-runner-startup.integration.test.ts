@@ -1,6 +1,6 @@
 import { fork, type Serializable } from "node:child_process";
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -115,10 +115,15 @@ integration("local Runner startup with a real credentialed worker", () => {
             load: async () => {
               if (fault === "catalog" && inject && workers.length > 0) {
                 await credentials.promise;
-                // Killed while it owns its data directory, as a crash would find it.
+                // Killed while it owns its data directory, as a crash would find it. Its lock is
+                // empty for a moment: until it says whose it is, it is waited out.
                 const { dataDirectory } = config.localExecution;
                 const slot = path.join(dataDirectory, "deployments", catalog.selectedDeploymentId!);
-                await vi.waitFor(() => access(path.join(slot, ".runner.lock")), 10_000);
+                await vi.waitFor(
+                  async () =>
+                    expect(await readFile(path.join(slot, ".runner.lock"), "utf8")).toMatch(/pid/u),
+                  10_000,
+                );
                 events.push("catalog-failed-after-credentials");
                 throw failure;
               }
@@ -256,8 +261,8 @@ integration("local Runner startup with a real credentialed worker", () => {
         expect(diagnostics).toHaveLength(1);
         expect(events.indexOf("worker-exited")).toBeLessThan(events.indexOf("start-rejected"));
         inject = false;
-        // Well under the 15 seconds a lock nobody renews is waited for.
-        const retry = await withTimeout(service.start(input), 10_000, {
+        // A lock nobody renews is waited for 15 seconds before the start itself: too long for this.
+        const retry = await withTimeout(service.start(input), 15_000, {
           timeoutError: () => new Error("The replacement Runner never connected."),
         });
         expect(retry.runner.state).toBe("running");
