@@ -661,7 +661,6 @@ export class BrowserWatchStore {
               );
             synchronized = true;
             target.synchronized = true;
-            target.attempt = 0;
             const input = browserInputMode(message.editingVersion, message.basicInput);
             if (this.mode === "control" && this.controlRetarget()) {
               connection = {
@@ -689,6 +688,7 @@ export class BrowserWatchStore {
                 status: "connecting",
               });
             } else {
+              target.attempt = 0;
               this.#subscribeTarget(target);
               this.#set(target, {
                 ...this.#kept(target),

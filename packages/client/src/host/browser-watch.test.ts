@@ -842,6 +842,41 @@ describe("BrowserWatchStore", () => {
     }
   });
 
+  it("backs off across snapshots when the Home repeatedly fails to subscribe", () => {
+    vi.useFakeTimers();
+    const sockets: TargetSocket[] = [];
+    const store = new BrowserWatchStore(
+      () => {
+        const socket = new TargetSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      "control",
+      undefined,
+      (attempt) => 100 * 2 ** attempt,
+      undefined,
+      undefined,
+      () => true,
+    );
+    try {
+      store.retain(sessionId, surfaceId);
+      for (const delay of [100, 200, 400]) {
+        const count = sockets.length;
+        const socket = sockets.at(-1)!;
+        socket.open();
+        socket.admit();
+        socket.drop(1013);
+        vi.advanceTimersByTime(delay - 1);
+        expect(sockets).toHaveLength(count);
+        vi.advanceTimersByTime(1);
+        expect(sockets).toHaveLength(count + 1);
+      }
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("asks again for a tab the Host did not have yet, as long as it is shown", () => {
     vi.useFakeTimers();
     const socket = new TargetSocket();
