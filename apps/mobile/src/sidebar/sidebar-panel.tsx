@@ -50,6 +50,7 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   AccessibilityInfo,
@@ -404,6 +405,11 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   readonly selectedThreadId: string | null;
   /** The conversation the reader is looking at, which may be drilled in under the selected task. */
   readonly viewedThreadId: string | null;
+  /**
+   * The same, as it is right now: the drawer marks a new place a moment late (`DrawerPanel`), and
+   * an answer that arrives in between must not take the reader from where they have gone.
+   */
+  readonly viewed: RefObject<string | null>;
   readonly visible: boolean;
   readonly width: number;
 }): ReactNode {
@@ -556,8 +562,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           ? sidebarLines.failed
           : null;
   const selectedRowId = model?.selectedRowId ?? selectedThreadId;
-  const viewed = useRef(props.viewedThreadId);
-  viewed.current = props.viewedThreadId;
+  const { viewed } = props;
   // Done on the task in view moves on to the next one, if it is still in view.
   const moveTask = useCallback(
     (task: TaskRow, done: boolean) => {
@@ -573,7 +578,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         else openTask(next);
       });
     },
-    [actions, hostClient, openTask],
+    [actions, hostClient, openTask, viewed],
   );
   const loadEarlier = useCallback(() => {
     if (hostClient === null || loadingEarlier) return;

@@ -19,6 +19,7 @@ import { createServer, type Server } from "node:http";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentCaller, RunCaller } from "./agent-caller.js";
+import { whileWaiting } from "./request-wait.js";
 import type { AgentToolHandlers } from "./handlers/types.js";
 import { RequestHold } from "./request-hold.js";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
@@ -2427,6 +2428,89 @@ describe("stateless connected-agent calls", () => {
       expect((await openSession(f, "run")).status).toBe(200);
     } finally {
       answered.resolve();
+      await f.service.close();
+    }
+  });
+
+  it("lets agents in while 256 others only wait, and counts one again once it works", async () => {
+    const f = await httpFixture();
+    const came = Promise.withResolvers<void>();
+    const worked = Promise.withResolvers<void>();
+    let waiting = 0;
+    f.handlers.opensteer_task_wait = async (call) => {
+      waiting++;
+      await whileWaiting(call.waiting, came.promise);
+      waiting--;
+      await worked.promise;
+      return { status: "running", items: [], hasMore: false } as never;
+    };
+    const pending: Promise<Response>[] = [];
+    try {
+      for (let batch = 0; batch < 16; batch++)
+        await Promise.all(
+          Array.from({ length: 16 }, async () => {
+            const { id } = await openSession(f, "run");
+            pending.push(post(f, "run", id, wait(f)));
+          }),
+        );
+      await vi.waitFor(() => expect(waiting).toBe(256), { timeout: 5000 });
+      // The one they wait for gets in, and so does an agent from outside.
+      const late = await openSession(f, "run");
+      expect(late.status).toBe(200);
+      expect((await post(f, "run", late.id, list)).status).toBe(200);
+      expect((await post(f, "connection", null, initialize)).status).toBe(200);
+      came.resolve();
+      await vi.waitFor(() => expect(waiting).toBe(0), { timeout: 5000 });
+      expect((await openSession(f, "run")).status).toBe(429);
+      worked.resolve();
+      for (const response of await Promise.all(pending)) expect(response.status).toBe(200);
+    } finally {
+      came.resolve();
+      worked.resolve();
+      await f.service.close();
+    }
+  });
+
+  it("only waits while the person's answer is out", async () => {
+    const f = fixture();
+    const request = {
+      id: createId("request"),
+      status: "pending",
+      payload: { kind: "browser.access" },
+    } as Request;
+    const asked = {
+      request,
+      run: { status: "running", phase: "turn", voiceSessionId: null },
+      steered: false,
+      queued: false,
+    };
+    f.holdSnapshot.mockResolvedValue(asked as never);
+    const seen: string[] = [];
+    Object.assign(f.handlers, {
+      access_request: async () => {
+        seen.push("asked");
+        return {
+          requestId: request.id,
+          kind: "browser.access",
+          next: "The person was asked.",
+          status: "pending",
+          replayed: false,
+        };
+      },
+    });
+    f.outcome.mockImplementation(async () => {
+      seen.push("read");
+      return { request: { ...request, status: "declined" }, text: "Answered declined" } as never;
+    });
+    try {
+      await f.service.callToolResult(
+        "run",
+        "access_request",
+        { ask: { kind: "browser-profile" }, reason: "Read email" },
+        { operationKey: "ask", waiting: (waiting) => seen.push(waiting ? "waits" : "works") },
+      );
+      expect(seen).toEqual(["asked", "waits", "read", "works"]);
+    } finally {
       await f.service.close();
     }
   });

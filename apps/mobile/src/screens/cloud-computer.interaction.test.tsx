@@ -236,23 +236,6 @@ async function openWorkspace(overrides: Partial<LinuxWorkspace> = {}, personalLi
 
 const linux = (key: string) => row("linux-workspace", key);
 const linuxKeys = () => section("linux-workspace")?.rows.map((item) => item.key);
-const limitRow = (key: string) => row("worker-limits", key, state.sheet);
-const workerRow = (id: string) => row("active-workers", id, state.sheet);
-const runningWorker = {
-  id: "9a6b51ff-9f7d-4cc3-8b2a-8d7e151d81f7",
-  startedAt: "2026-11-12T10:00:00.000Z",
-  state: "running",
-} as const;
-const otherWorker = {
-  id: "f08467b1-26a0-42ba-a9ee-b6f95db52277",
-  startedAt: "2026-11-12T10:02:00.000Z",
-  state: "starting",
-} as const;
-async function chooseWorkerOption(key: string, value: string) {
-  const picker = limitRow(key);
-  if (picker.kind !== "chips") throw new Error("Missing worker picker");
-  await act(async () => picker.onChange(value));
-}
 async function confirm(text: string) {
   const choice = state.alerts.at(-1)?.buttons.find((button) => button.text === text);
   if (!choice?.onPress) throw new Error(`Missing confirmation for ${text}`);
@@ -851,7 +834,7 @@ describe("Opensteer Cloud Computer on the phone", () => {
     it("keeps worker controls and the Linux deletion warning without offering a purchase", () =>
       withoutOffer(async () => {
         await openWorkspace({ device: "online", workerAccess: { revision: 0, limit: 0 } }, true);
-        expect(linux("allow-workers").label).toBe("Allow workers");
+        expect(linux("workers").label).toBe("Extra computers for heavy work");
         await press(row("power", "delete"));
         expect(row("delete", "linux", state.sheet).label).toContain(
           "files and workers will be deleted",
@@ -903,365 +886,62 @@ describe("Opensteer Cloud Computer on the phone", () => {
 });
 
 describe("Mobile Linux workspace settings", () => {
-  it("shows only worker usage on Accounts without owner controls", async () => {
-    const { update } = await openWorkspace({ activeWorkers: 1 });
-    expect(linux("workers")).toMatchObject({ detail: "1 in use." });
-    expect(linuxKeys()).not.toContain("allow-workers");
-    expect(linuxKeys()).not.toContain("stop-workers");
-    expect(linuxKeys()).not.toContain("active-workers");
-    await update({ workerAccess: { limit: 1, revision: 1 } });
-    expect(linuxKeys()).toContain("stop-workers");
-    expect(linuxKeys()).not.toContain("active-workers");
-    await update({ activeWorkers: 0, workerLimit: 0, workerAccess: { limit: 0, revision: 1 } });
-    expect(linux("workers")).toMatchObject({
-      detail: expect.stringContaining("New workers are unavailable"),
-    });
-    expect(linuxKeys()).not.toContain("allow-workers");
+  async function flip(value: boolean) {
+    const toggle = linux("workers");
+    if (toggle.kind !== "toggle") throw new Error("Expected a switch");
+    await act(async () => toggle.onChange(value));
+  }
+  const asked = (change: unknown) => ({
+    action: "workspace",
+    id: mockCloudComputerId,
+    request: { revision: 12, change },
   });
 
-  it("requires confirmation to allow one worker for eight hours by default", async () => {
-    const { act: acted } = await openWorkspace({ workerAccess: { revision: 0, limit: 0 } });
-    expect(linux("workers")).toMatchObject({ detail: expect.stringContaining("Off.") });
-    expect(linuxKeys()).not.toContain("stop-workers");
-    await press(linux("allow-workers"));
-    expect(limitRow("limit")).toMatchObject({ kind: "chips", menu: true, value: "1" });
-    expect(limitRow("duration")).toMatchObject({ kind: "chips", menu: true, value: "8" });
-    expect(section("worker-limits", state.sheet)?.rows.map(({ key }) => key)).not.toContain(
-      "software",
-    );
-    const consent = limitRow("consent").label;
-    expect(consent).toContain("one worker at a time for 8 hours from now");
-    expect(consent).toContain("files and sign-ins");
-    expect(consent).toContain("spending");
-    expect(consent).not.toContain("$");
-    expect(section("website-checkout")).toBeUndefined();
-    await act(async () => state.sheet!.sheet!.onClose());
-    expect(acted).not.toHaveBeenCalled();
-    await press(linux("allow-workers"));
-    await press(limitRow("confirm"));
-    expect(state.sheet).toBeNull();
-    expect(acted).toHaveBeenCalledExactlyOnceWith({
-      action: "workspace",
-      id: mockCloudComputerId,
-      request: {
-        revision: 12,
-        change: { kind: "allow-workers", accessRevision: 0, limit: 1, durationHours: 8 },
-      },
-    });
-  });
-
-  it("refuses stale personal approvals when the revision changes or the grant expires", async () => {
-    vi.useFakeTimers();
-    try {
-      const access = {
-        revision: 5,
-        limit: 2,
-        expiresAt: new Date(Date.now() + 1_000).toISOString(),
-      };
-      const { act: acted, update } = await openWorkspace({ workerAccess: access }, true);
-      await press(linux("allow-workers"));
-      const saved = limitRow("confirm");
-      await update({ workerAccess: { ...access, revision: 6 } });
-      expect(limitRow("changed").label).toContain("Linux changed");
-      await press(saved);
-      expect(state.alerts.at(-1)?.title).toBe("Computer changed");
-      await press(linux("allow-workers"));
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1_001);
-      });
-      await press(limitRow("confirm"));
-      expect(state.alerts.at(-1)?.title).toBe("Computer changed");
-      expect(acted).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it.each([
-    ["1", 1],
-    ["24", 24],
-    ["always", null],
-  ] as const)(
-    "updates worker limits within current capacity for %s",
-    async (value, durationHours) => {
-      const { act: acted } = await openWorkspace({
-        workerAccess: { revision: 8, limit: 2 },
-        activeWorkers: 2,
-        workerLimit: 3,
-      });
-      expect(linux("workers")).toMatchObject({
-        detail: expect.stringContaining("Up to 2 at a time until you turn workers off"),
-      });
-      expect(linux("allow-workers").label).toBe("Change limits");
-      await press(linux("allow-workers"));
-      expect(limitRow("limit")).toMatchObject({
-        value: "2",
-        choices: [
-          { value: "2", label: "2" },
-          { value: "3", label: "3" },
-        ],
-      });
-      await chooseWorkerOption("limit", "1");
-      await chooseWorkerOption("limit", "4");
-      expect(limitRow("limit")).toMatchObject({ value: "2" });
-      await chooseWorkerOption("limit", "3");
-      await chooseWorkerOption("duration", value);
-      expect(limitRow("consent").label).toContain("up to 3 workers");
-      if (durationHours === null) {
-        expect(limitRow("consent").label).toContain("until you turn workers off");
-        expect(limitRow("consent").label).not.toContain("time runs out");
-      }
-      expect(acted).not.toHaveBeenCalled();
-      expect(limitRow("confirm").label).toBe("Update limits");
-      await press(limitRow("confirm"));
-      expect(acted).toHaveBeenCalledExactlyOnceWith({
-        action: "workspace",
-        id: mockCloudComputerId,
-        request: {
-          revision: 12,
-          change: { kind: "allow-workers", accessRevision: 8, limit: 3, durationHours },
-        },
-      });
-    },
-  );
-
-  it("confirms the full worker ID and stops only that worker, even with new workers disabled", async () => {
+  it("turns extra computers on and off with one switch and shows what they cost today", async () => {
     const { act: acted, update } = await openWorkspace({
-      activeWorkers: 2,
-      workerLimit: 0,
-      workerAccess: { revision: 7, limit: 2 },
-      workers: [runningWorker, otherWorker],
-    });
-    expect(linuxKeys()).not.toContain("allow-workers");
-    expect(linux("active-workers")).toMatchObject({ opens: true, disabled: false });
-    await press(linux("active-workers"));
-    expect(state.sheet?.sheet?.title).toBe("Active workers");
-    expect(section("active-workers", state.sheet)?.rows).toHaveLength(2);
-    expect(workerRow(runningWorker.id)).toMatchObject({
-      label: "Stop Worker 9a6b51ff",
-      detail: expect.stringMatching(/running/i),
-    });
-    expect(workerRow(otherWorker.id)).toMatchObject({ detail: expect.stringMatching(/starting/i) });
-    await press(workerRow(otherWorker.id));
-    const prompt = state.alerts.at(-1)!;
-    expect(prompt.title).toBe("Worker f08467b1");
-    expect(prompt.body).toContain(otherWorker.id);
-    expect(prompt.body).not.toContain(runningWorker.id);
-    expect(prompt.body).toContain("will be lost");
-    expect(prompt.body).toContain("Other workers keep running");
-    expect(prompt.buttons[0]).toMatchObject({ text: "Cancel", style: "cancel" });
-    expect(prompt.buttons[1]).toMatchObject({ text: "Stop worker", style: "destructive" });
-    expect(acted).not.toHaveBeenCalled();
-    // Refresh can change the display order. The confirmation belongs to the full ID.
-    await update({ workers: [otherWorker, runningWorker] });
-    await confirm("Stop worker");
-    expect(state.sheet).toBeNull();
-    expect(acted).toHaveBeenCalledExactlyOnceWith({
-      action: "workspace",
-      id: mockCloudComputerId,
-      request: {
-        revision: 12,
-        change: { kind: "stop-worker", accessRevision: 7, workerId: otherWorker.id },
-      },
-    });
-  });
-
-  it.each(["starting", "stopping"] as const)(
-    "keeps individual stop available while Linux is %s",
-    async (status) => {
-      const { act: acted } = await openWorkspace({
-        state: status,
-        activeWorkers: 1,
-        workerAccess: { revision: 4, limit: 1 },
-        workers: [{ ...runningWorker, state: "unavailable" }],
-      });
-      await press(linux("active-workers"));
-      expect(workerRow(runningWorker.id)).toMatchObject({ disabled: false });
-      await press(workerRow(runningWorker.id));
-      await confirm("Stop worker");
-      expect(acted).toHaveBeenCalledExactlyOnceWith({
-        action: "workspace",
-        id: mockCloudComputerId,
-        request: {
-          revision: 12,
-          change: { kind: "stop-worker", accessRevision: 4, workerId: runningWorker.id },
-        },
-      });
-    },
-  );
-
-  it("rejects a stale worker alert even if the replacement has the same short ID", async () => {
-    const initial = {
-      activeWorkers: 1,
-      workerAccess: { revision: 7, limit: 2 },
-      workers: [runningWorker],
-    };
-    const { act: acted, update } = await openWorkspace(initial);
-    await press(linux("active-workers"));
-    for (const patch of [
-      { workers: [{ ...runningWorker, id: "9a6b51ff-9f7d-4cc3-8b2a-8d7e151d81f8" }] },
-      { workers: [{ ...runningWorker, startedAt: otherWorker.startedAt }] },
-      { workers: [{ ...runningWorker, state: "unavailable" as const }] },
-      { workers: [runningWorker, otherWorker] },
-      { workers: undefined },
-      { workerAccess: { revision: 8, limit: 2 } },
-      { workerAccess: undefined },
-      { workers: [], activeWorkers: 0 },
-    ]) {
-      await update(initial);
-      await press(workerRow(runningWorker.id));
-      await update(patch);
-      await confirm("Stop worker");
-      expect(state.alerts.at(-1)?.title).toBe("Linux changed");
-    }
-    expect(workerRow("empty").label).toBe("No active workers.");
-    expect(linuxKeys()).not.toContain("active-workers");
-    expect(acted).not.toHaveBeenCalled();
-  });
-
-  it("ignores an old sheet or background stop and blocks repeats while a stop is pending", async () => {
-    const { act: acted } = await openWorkspace({
-      activeWorkers: 1,
-      workerAccess: { revision: 6, limit: 1 },
-      workers: [runningWorker],
-    });
-    await press(linux("active-workers"));
-    await press(workerRow(runningWorker.id));
-    state.focused = false;
-    await confirm("Stop worker");
-    state.focused = true;
-    state.foreground = false;
-    await confirm("Stop worker");
-    state.foreground = true;
-    await act(async () => state.sheet!.sheet!.onClose());
-    await press(linux("active-workers"));
-    await confirm("Stop worker");
-    expect(acted).not.toHaveBeenCalled();
-
-    const reply = Promise.withResolvers<DesktopCloudComputerActResult>();
-    acted.mockReturnValueOnce(reply.promise);
-    await press(workerRow(runningWorker.id));
-    await confirm("Stop worker");
-    expect(linux("active-workers")).toMatchObject({ disabled: true });
-    expect(linux("stop-workers")).toMatchObject({ disabled: true });
-    await press(linux("active-workers"));
-    await confirm("Stop worker");
-    expect(state.sheet).toBeNull();
-    expect(acted).toHaveBeenCalledTimes(1);
-    await act(async () =>
-      reply.resolve({ ok: false, failure: { kind: "refused", message: "Worker finished." } }),
-    );
-    expect(section("linux-workspace")?.footer?.text).toBe("Worker finished.");
-  });
-
-  it("can still revoke access during a provider pause and warns before stopping workers", async () => {
-    const { act: acted } = await openWorkspace({
-      workerAccess: { revision: 4, limit: 3 },
-      workerLimit: 0,
-      activeWorkers: 2,
-    });
-    expect(linuxKeys()).not.toContain("allow-workers");
-    expect(linux("stop")).toMatchObject({ disabled: false });
-    await press(linux("stop-workers"));
-    const prompt = state.alerts.at(-1)!;
-    expect(prompt.body).toContain("erases all running workers");
-    expect(prompt.body).toContain("will be lost");
-    expect(prompt.buttons.at(-1)).toMatchObject({ style: "destructive" });
-    expect(acted).not.toHaveBeenCalled();
-    await confirm("Turn off workers");
-    expect(acted).toHaveBeenCalledExactlyOnceWith({
-      action: "workspace",
-      id: mockCloudComputerId,
-      request: { revision: 12, change: { kind: "stop-workers", accessRevision: 4 } },
-    });
-  });
-
-  it.each(["starting", "stopping"] as const)(
-    "keeps revocation available while Linux is %s",
-    async (state) => {
-      const { act: acted } = await openWorkspace({
-        state,
-        workerAccess: { revision: 6, limit: 1 },
-      });
-      expect(linuxKeys()).not.toContain("allow-workers");
-      expect(linux("stop-workers")).toMatchObject({ disabled: false });
-      await press(linux("stop-workers"));
-      await confirm("Turn off workers");
-      expect(acted).toHaveBeenCalledExactlyOnceWith({
-        action: "workspace",
-        id: mockCloudComputerId,
-        request: { revision: 12, change: { kind: "stop-workers", accessRevision: 6 } },
-      });
-    },
-  );
-
-  it("rejects stale sheets and alerts even when the Linux revision stays the same", async () => {
-    const { update, act: acted } = await openWorkspace({ workerAccess: { revision: 2, limit: 2 } });
-    await press(linux("allow-workers"));
-    const saved = limitRow("confirm");
-    await update({ workerLimit: 1 });
-    expect(limitRow("changed").label).toContain("Linux changed");
-    await press(saved);
-    expect(state.alerts.at(-1)?.title).toBe("Linux changed");
-    for (const patch of [
-      { activeWorkers: 1 },
-      { workerAccess: { revision: 3, limit: 2 } },
-      { workerAccess: undefined },
-    ]) {
-      await press(linux("stop-workers"));
-      await update(patch);
-      await confirm("Turn off workers");
-      expect(state.alerts.at(-1)?.title).toBe("Linux changed");
-    }
-    expect(acted).not.toHaveBeenCalled();
-  });
-
-  it("blocks both worker actions during an in-flight change", async () => {
-    const { act: acted } = await openWorkspace({ workerAccess: { revision: 4, limit: 1 } });
-    const reply = Promise.withResolvers<DesktopCloudComputerActResult>();
-    acted.mockReturnValueOnce(reply.promise);
-    await press(linux("stop-workers"));
-    await press(linux("allow-workers"));
-    await press(limitRow("confirm"));
-    expect(linux("allow-workers")).toMatchObject({ disabled: true });
-    expect(linux("stop-workers")).toMatchObject({ disabled: true });
-    await press(linux("allow-workers"));
-    await confirm("Turn off workers");
-    expect(state.sheet).toBeNull();
-    expect(acted).toHaveBeenCalledTimes(1);
-    await act(async () =>
-      reply.resolve({
-        ok: false,
-        failure: { kind: "refused", message: "Check the latest limits." },
-      }),
-    );
-    expect(section("linux-workspace")?.footer?.text).toBe("Check the latest limits.");
-  });
-
-  it("tracks expiring worker access on manually stopped Linux until access ends", async () => {
-    vi.useFakeTimers();
-    const expiresAt = "2030-01-01T08:00:00.000Z";
-    const { read, update } = await openWorkspace({
-      state: "stopped",
-      workerAccess: { revision: 6, limit: 2, expiresAt },
+      workerAccess: { revision: 0, limit: 0 },
+      workersTodayUsd: 0.418,
     });
     expect(linux("workers")).toMatchObject({
-      detail: expect.stringContaining(new Date(expiresAt).toLocaleString()),
+      kind: "toggle",
+      value: false,
+      detail: "Tests and builds take turns on this computer. Today: $0.42.",
     });
-    expect(linuxKeys()).toContain("stop-workers");
-    expect(linuxKeys()).not.toContain("allow-workers");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000);
+    await flip(true);
+    expect(state.alerts).toHaveLength(0);
+    expect(acted).toHaveBeenLastCalledWith(
+      asked({ kind: "allow-workers", accessRevision: 0, limit: 4, durationHours: null }),
+    );
+    await update({ workerAccess: { revision: 1, limit: 4 } });
+    await flip(false);
+    expect(acted).toHaveBeenLastCalledWith(asked({ kind: "stop-workers", accessRevision: 1 }));
+  });
+
+  it("asks only when turning them off would lose the work of running commands", async () => {
+    const { act: acted, update } = await openWorkspace({
+      state: "stopping",
+      workerLimit: 0,
+      activeWorkers: 2,
+      workerAccess: { revision: 4, limit: 3 },
     });
-    expect(read).toHaveBeenCalledTimes(2);
-    await update({ workerAccess: { revision: 6, limit: 0, expiresAt } });
-    expect(linuxKeys()).not.toContain("stop-workers");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000);
-    });
-    expect(read).toHaveBeenCalledTimes(3);
-    await update({ state: "running" });
-    expect(linux("workers")).toMatchObject({ detail: expect.stringContaining("Off.") });
+    await flip(false);
+    expect(state.alerts.at(-1)?.body).toContain("results of those commands are lost");
+    expect(acted).not.toHaveBeenCalled();
+    // An answer to an old question does nothing.
+    await update({ workerAccess: { revision: 5, limit: 3 } });
+    await confirm("Turn off");
+    expect(state.alerts.at(-1)?.title).toBe("Linux changed");
+    expect(acted).not.toHaveBeenCalled();
+    await flip(false);
+    await confirm("Turn off");
+    expect(acted).toHaveBeenCalledExactlyOnceWith(
+      asked({ kind: "stop-workers", accessRevision: 5 }),
+    );
+  });
+
+  it("shows no switch where there is nothing to switch", async () => {
+    await openWorkspace({ activeWorkers: 1 });
+    expect(linuxKeys()).not.toContain("workers");
   });
 
   it("asks the owner before setting up Linux without a key", async () => {

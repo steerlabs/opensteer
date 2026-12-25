@@ -83,8 +83,12 @@ wait`,
       options,
     );
     try {
-      await vi.waitFor(() => expect(existsSync(join(root, "detached"))).toBe(true));
-      const detached = (await readFile(join(root, "detached"), "utf8")).trim();
+      // The shell makes the file before it writes the number into it.
+      const detached = await vi.waitFor(async () => {
+        const pid = (await readFile(join(root, "detached"), "utf8")).trim();
+        expect(pid).toMatch(/^\d+$/u);
+        return pid;
+      });
       expect((await readFile("/proc/" + detached + "/oom_score_adj", "utf8")).trim()).toBe(
         (await readFile("/proc/self/oom_score_adj", "utf8")).trim(),
       );

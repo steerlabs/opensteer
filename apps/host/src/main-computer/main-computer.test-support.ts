@@ -5,6 +5,7 @@ import type {
   HostLeaseResponse,
   HostTransferArchiveRequest,
   HostTransferBeginRequest,
+  HostTransferCopyRequest,
   TransferView,
   WaitingCloudComputer,
 } from "@opensteer/control-plane-protocol/main-computer";
@@ -250,6 +251,19 @@ export class FakeMainComputerAccount implements MainComputerAccount {
       this.transfer = { ...this.transfer, state: "ready" };
       this.transfers.at(-1)!.archive = request;
     }
+  }
+  /** An Account from before copies answers the offer as a path it does not know. */
+  takesCopies = true;
+  readonly copies: HostTransferCopyRequest[] = [];
+  async offerTransferCopy(_transferId: string, request: HostTransferCopyRequest) {
+    this.#reach("transfer.copy");
+    if (!this.takesCopies)
+      throw new MainComputerAccountError({
+        request: "Transfer copy API returned HTTP 404",
+        status: 404,
+        refusal: null,
+      });
+    this.copies.push(request);
   }
   async cancelTransfer(transferId: string) {
     this.#reach("transfer.cancel");

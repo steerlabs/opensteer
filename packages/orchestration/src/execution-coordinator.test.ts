@@ -1,5 +1,6 @@
 import { OpensteerError, createId, type CommandId } from "@opensteer/core";
 import type { CommandRow, PendingCommandRow } from "@opensteer/database";
+import { aPersonWaits } from "@opensteer/database/person-first";
 import { describe, expect, it, vi } from "vitest";
 import {
   CommandDispatchError,
@@ -244,6 +245,58 @@ describe("ExecutionCoordinator", () => {
     expect(dispatch).toHaveBeenCalledWith(dispatched.command, expect.any(AbortSignal));
     expect(failCommand).not.toHaveBeenCalled();
     expect(retryCommand).not.toHaveBeenCalled();
+  });
+  it("starts what a person waits for before the automations that woke first", async () => {
+    const automations = Array.from({ length: 5 }, () => pendingCommand({ runPersonWaited: false }));
+    const persons = pendingCommand({ runPersonWaited: true });
+    const all = [...automations, persons];
+    const release = Promise.withResolvers<void>();
+    const waited: boolean[] = [];
+    const dispatch = vi.fn(async () => {
+      waited.push(aPersonWaits());
+      if (dispatch.mock.calls.length === 1) await release.promise;
+    });
+    const listPendingCommands = vi
+      .fn()
+      .mockResolvedValueOnce(automations)
+      .mockResolvedValueOnce([persons, ...automations.slice(1)])
+      .mockResolvedValue([]);
+    const coordinator = new ExecutionCoordinator({
+      dispatcher: { dispatch, isAvailable: () => true },
+      dispatcherId: "test-dispatcher",
+      maxConcurrentDispatches: 1,
+      maxConcurrentTriggerPrograms: 1,
+      maxQueuedBytes: 10_000,
+      maxQueuedCommands: 10,
+      pollIntervalMs: 10_000,
+      store: {
+        claimCommand: vi.fn(async (id: CommandRow["id"]) => ({
+          command: { ...all.find((command) => command.id === id)!, status: "dispatched" as const },
+          events: [],
+        })),
+        failCommand: vi.fn(async () => undefined),
+        listPendingCommands,
+        markSteerUnknown: vi.fn(async () => undefined),
+        retryCommand: vi.fn(async () => undefined),
+      },
+    });
+    coordinator.start();
+    await waitFor(() => dispatch.mock.calls.length === 1);
+    coordinator.wake();
+    await waitFor(() => listPendingCommands.mock.calls.length === 2);
+    await listPendingCommands.mock.results[1]!.value;
+    release.resolve();
+    await waitFor(() => dispatch.mock.calls.length === 6);
+    await coordinator.stop();
+    const started = (dispatch.mock.calls as unknown as [CommandRow][]).map(
+      ([command]) => command.id,
+    );
+    expect(started).toEqual([
+      automations[0]!.id,
+      persons.id,
+      ...automations.slice(1).map(({ id }) => id),
+    ]);
+    expect(waited).toEqual([false, true, false, false, false, false]);
   });
   it("dispatches Runs from one Thread serially while using concurrency across Threads", async () => {
     const threadId = createId("thread");
@@ -1457,6 +1510,7 @@ function pendingCommand(overrides: Partial<PendingCommandRow> = {}): PendingComm
     },
     requestedBy: createId("user"),
     runHarnessInstanceId: null,
+    runPersonWaited: null,
     runId: createId("run"),
     status: "pending",
     threadId: createId("thread"),

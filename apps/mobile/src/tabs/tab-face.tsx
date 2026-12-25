@@ -1,6 +1,15 @@
 import type { HostClient, PlaceItem, TabPreviewSource } from "@opensteer/client/host";
 import { useTabPreviewImage } from "@opensteer/client/react";
-import { createContext, use, useImperativeHandle, type ReactNode, type RefObject } from "react";
+import {
+  createContext,
+  use,
+  useDeferredValue,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { StyleSheet, View } from "react-native";
 import { tabSiteLabel } from "../browser/site-label.js";
 import { TabPicture } from "../screens/tab-picture.js";
@@ -13,10 +22,27 @@ import { tabDetail, tabTitle } from "./tab-entries.js";
 
 /**
  * How many times a grid has come on screen, or null while it is not: a card asks for its picture
- * only then, and again on each visit. Only pictures observe it, so a card's menu, labels and
- * gestures stay mounted and memoized while a page and the grid hand off.
+ * only then, and again on each visit. Only pictures in view observe it, so a card's menu, labels
+ * and gestures stay mounted and memoized while a page and the grid hand off.
  */
 export const PreviewVisit = createContext<number | null>(null);
+
+/**
+ * Counts a grid's visits for the pictures in it. They hear of one once the switch itself is drawn,
+ * so they never hold up its first frame.
+ */
+export function PreviewVisits(props: {
+  readonly children: ReactNode;
+  readonly shown: boolean;
+}): ReactNode {
+  const shown = useDeferredValue(props.shown);
+  // Change the stamp on the way out so the next visit starts with one read, not two.
+  const visit = useRef(0);
+  useEffect(() => {
+    if (!shown) visit.current++;
+  }, [shown]);
+  return <PreviewVisit value={shown ? visit.current : null}>{props.children}</PreviewVisit>;
+}
 
 /**
  * A tab as a card shows it, wherever cards of tabs stand: its picture where one is held (a still,
@@ -36,9 +62,10 @@ export function TabFace(props: {
 }): ReactNode {
   const { hostClient, place } = props;
   const { tab } = place;
-  const visit = use(PreviewVisit);
+  // Read only in view, so a switch redraws no card beyond it.
+  const visit = props.inView ? use(PreviewVisit) : null;
   const { picture, onError } = useTabPreviewImage(hostClient, tab, {
-    enabled: props.inView && visit !== null,
+    enabled: visit !== null,
     stamp: `${tab.updatedAt}|${props.acting ? "acting" : "idle"}|${visit}`,
   });
   useImperativeHandle<typeof picture, typeof picture>(props.ref, () => picture, [picture]);

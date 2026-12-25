@@ -4,6 +4,7 @@ import {
   HostLeaseRequestSchema,
   HostLeaseResponseSchema,
   HostTransferBeginResponseSchema,
+  HostTransferCopyResponseSchema,
   hostLeasePath,
   hostOffersCloudComputerHeader,
   hostTransfersPath,
@@ -105,6 +106,16 @@ export function registerMainComputerRoutes(
     const { transferId } = TransferParamsSchema.parse(request.params);
     return HostTransferArchiveResponseSchema.parse(
       await transfers().attachArchive(
+        firstHeader(request.headers.authorization),
+        transferId,
+        request.body,
+      ),
+    );
+  });
+  app.post(`${hostTransfersPath}/:transferId/copy`, async (request) => {
+    const { transferId } = TransferParamsSchema.parse(request.params);
+    return HostTransferCopyResponseSchema.parse(
+      await transfers().offerCopy(
         firstHeader(request.headers.authorization),
         transferId,
         request.body,

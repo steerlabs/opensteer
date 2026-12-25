@@ -28,6 +28,8 @@ import {
 import {
   hostLeasePath,
   HostLeaseRequestSchema,
+  transferCopyDownloadPath,
+  type TransferCopyName,
 } from "@opensteer/control-plane-protocol/main-computer";
 import { createId, ModelIdSchema, ModelProviderIdSchema } from "@opensteer/core";
 import { createDatabase, findPersonalSettings } from "@opensteer/database";
@@ -40,16 +42,19 @@ import {
   HostTransferCompleteRequestSchema,
   hostTransferCompletePath,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
+import { transferCopySecrets } from "@opensteer/control-plane-protocol/transfer-copy-secrets";
 import { HarnessRegistry } from "@opensteer/harness";
 import { RunnerBootIdSchema } from "@opensteer/protocol";
 import { createHostTransport } from "@opensteer/runner-client";
 import {
+  agentHomeArrival,
   AgentHomeManager,
   AttachmentCache,
   ExecutionContainment,
   FileRunnerIdentityStore,
   loadAgentSkillBundle,
   providerContinuationIdentityProjector,
+  receiveAgentHomeMain,
   ReconnectingHostConnection,
   RunnerRuntime,
 } from "@opensteer/runner";
@@ -69,6 +74,7 @@ import {
 import { createHostRuntime, type PersonalHostRuntime } from "../runtime/runtime.js";
 import type { HostServerDependencies } from "../server.js";
 import { agentHomeHandoverDirectory } from "./agent-home-handover.js";
+import { receiveHostCopy } from "./arrived-copies.js";
 import { postgresTools } from "./postgres-tools.test-support.js";
 import { adoptDeployment } from "./deployment-transfer.js";
 
@@ -155,7 +161,19 @@ async function emptyDatabase(url: string) {
   }
 }
 
-it("moves Agent home from a Mac to personal Linux, back, and there again", async () => {
+it(
+  "moves Agent home from a Mac to personal Linux, back, and there again",
+  () => moveThereBackAndAgain(false),
+  180_000,
+);
+
+it(
+  "does so with the files ahead, while everybody works",
+  () => moveThereBackAndAgain(true),
+  180_000,
+);
+
+async function moveThereBackAndAgain(filesFirst: boolean) {
   const original = await cloneTestDatabase("host");
   const database = await cloneTestDatabase("host");
   let destination: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
@@ -348,6 +366,92 @@ it("moves Agent home from a Mac to personal Linux, back, and there again", async
       );
     };
   };
+  /** The same, with the files brought over before anything stops. */
+  const sealAfterCopies = async (source: HostConfig, fromEpoch: number) => {
+    const { state } = captured.change!;
+    const transferId = `dtr_${randomUUID()}`;
+    const { dataKey, archiveId, downloadToken } = newTransferArchiveSecrets();
+    const offer = {
+      transferId,
+      archiveId,
+      dataKey,
+      downloadToken,
+      target: { kind: "cloud-computer", computerId: cloudComputerId },
+    };
+    const written = join(source.personal!.agentHome, "AGENTS.md");
+    const last = await readFile(written, "utf8");
+    await writeFile(written, "not yet\n");
+    await state.writeChange({ ...offer, step: "copying" });
+    const deployment = await hosts
+      .at(-1)!
+      .runtime.store.database.selectFrom("deployments")
+      .select("id")
+      .executeTakeFirstOrThrow();
+    const copies = (name: TransferCopyName) => ({
+      transferId,
+      deploymentId: deployment.id,
+      archiveId,
+      copies: [
+        {
+          name,
+          url: `http://127.0.0.1:${port}${transferCopyDownloadPath(transferId, name)}`,
+          ...transferCopySecrets({ dataKey, downloadToken }, name),
+        },
+      ],
+    });
+    const arrived = join(root, `arrived-${transferId}`);
+    await mkdir(arrived);
+    const bringing = [
+      receiveHostCopy(arrived, copies("host")),
+      receiveAgentHomeMain([linuxHome], Readable.from([JSON.stringify(copies("agent-home"))])),
+    ];
+    const there = agentHomeArrival(linuxHome, archiveId).directories["agent-home"];
+    await vi.waitFor(
+      async () => expect(await readFile(join(there, "AGENTS.md"), "utf8")).toBe("not yet\n"),
+      { timeout: 20_000, interval: 50 },
+    );
+    // Somebody goes on writing: that comes with the last look, after the seal.
+    await writeFile(written, last);
+    await writeFile(join(source.dataDirectory, "attachments", "note.txt"), "attached\n");
+    await captured.change!.seal.seal(transferId);
+    await state.writeChange({ ...offer, step: "backing-up", copied: true });
+    await captured.change!.archive.write({
+      transferId,
+      archiveId,
+      dataKey: Buffer.from(dataKey, "base64"),
+      copied: true,
+    });
+    expect(await Promise.all(bringing)).toEqual([0, 0]);
+    const completionToken = `otc_${randomBytes(32).toString("base64url")}`;
+    moves.set(transferId, {
+      fromEpoch,
+      completionToken,
+      credential: `osc_${randomBytes(32).toString("base64url")}`,
+    });
+    return async (target: HostConfig) => {
+      const adopt = (folder?: string) =>
+        adoptDeployment(
+          target,
+          {
+            sealed: createReadStream(transferArchiveFile(source.dataDirectory, transferId)),
+            dataKey: Buffer.from(dataKey, "base64"),
+          },
+          {
+            completion: { transferId, completionToken, fromEpoch },
+            ...(folder ? { arrived: folder } : {}),
+          },
+        );
+      await emptyDatabase(target.databaseUrl);
+      // Without the files that came first the archive alone is refused, and nothing is adopted.
+      await expect(adopt()).rejects.toThrow(/have not all arrived/u);
+      const adopted = await adopt(arrived);
+      expect(await readFile(join(target.dataDirectory, "attachments", "note.txt"), "utf8")).toBe(
+        "attached\n",
+      );
+      return adopted;
+    };
+  };
+  const sealForCloud = filesFirst ? sealAfterCopies : seal;
   try {
     // Start with a Mac signed in to the test Account. Each move rotates its credential.
     const source: HostConfig = {
@@ -465,15 +569,24 @@ it("moves Agent home from a Mac to personal Linux, back, and there again", async
       }
     };
     await checkLinks("from the Mac\n");
-    const toCloud = await seal(source, 1);
+    const toCloud = await sealForCloud(source, 1);
     await sourceRunner.stop();
     await initial.close();
     await writeFile(join(macHome, "AGENTS.md"), "stale on the Mac\n");
     const adopted = await toCloud(config);
     expect(adopted.adoption.formerMainRunnerIds).toEqual([originalId]);
     const handover = agentHomeHandoverDirectory(config.dataDirectory);
-    expect(await readFile(join(handover, "AGENTS.md"), "utf8")).toBe("from the Mac\n");
-    expect(existsSync(linuxHome)).toBe(false);
+    if (filesFirst) {
+      // It never waits on the Home's disk: it is beside the place where it belongs.
+      expect(existsSync(handover)).toBe(false);
+      expect(await readdir(linuxHome)).toEqual([]);
+      expect(await readdir(join(linuxHome, ".."))).toContainEqual(
+        expect.stringContaining(".arriving-arc_"),
+      );
+    } else {
+      expect(await readFile(join(handover, "AGENTS.md"), "utf8")).toBe("from the Mac\n");
+      expect(existsSync(linuxHome)).toBe(false);
+    }
     const { host, close } = await startHost();
     await vi.waitFor(() => expect(completed).toEqual(["cloud-computer"]), { timeout: 10_000 });
     const enrollment = await host.app.inject({
@@ -647,7 +760,7 @@ it("moves Agent home from a Mac to personal Linux, back, and there again", async
     // There again. The Linux computer slept meanwhile and still has everything of its first stay.
     // The Home beside it is a new one, which drew another place for its main computer.
     await writeFile(join(localHome, "AGENTS.md"), "edited on the Mac again\n");
-    const toCloudAgain = await seal(local, 3);
+    const toCloudAgain = await sealForCloud(local, 3);
     await macRunner.stop();
     await back.close();
     const again = managedLinuxConfig(
@@ -692,6 +805,7 @@ it("moves Agent home from a Mac to personal Linux, back, and there again", async
     );
     expect(await readFile(join(linuxHome, "AGENTS.md"), "utf8")).toBe("edited on the Mac again\n");
     const beside = await readdir(join(linuxHome, ".."));
+    expect(beside.filter((name) => name.includes(".arriving-"))).toEqual([]);
     const aside = beside.find((name) => name.includes(".before-ahs_"))!;
     expect(await readFile(join(linuxHome, "..", aside, "AGENTS.md"), "utf8")).toBe(
       "stale after the move\n",
@@ -717,4 +831,4 @@ it("moves Agent home from a Mac to personal Linux, back, and there again", async
     await database.drop();
     await rm(root, { recursive: true, force: true });
   }
-}, 180_000);
+}

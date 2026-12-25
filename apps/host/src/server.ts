@@ -97,6 +97,11 @@ import {
 import { RunnerLeaveRequestSchema, RunnerLeaveResponseSchema } from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
 import { registerArchiveDownload } from "./main-computer/archive-download-route.js";
+import {
+  registerMoveCopies,
+  type MoveCopies,
+  type MoveCopyOffer,
+} from "./main-computer/move-copies.js";
 import { registerTransferArchiveDownload } from "./main-computer/transfer-archive.js";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { followingWork, requirePersonalOwner, personTaskReader } from "@opensteer/database";
@@ -491,6 +496,11 @@ export interface HostServerDependencies {
     readonly open: (seedId: string, token: string) => Promise<AsyncIterable<Buffer>>;
   };
   /** The sealed archive of the move this Home is sealed for, once written. */
+  /** A move's copies, and what of them is offered (`registerMoveCopies`). */
+  readonly moveCopies?: {
+    readonly copies: Pick<MoveCopies, "next">;
+    readonly offered: (transferId: string) => Promise<MoveCopyOffer | null>;
+  };
   readonly transferArchive?: (
     transferId: string,
   ) => Promise<import("./main-computer/transfer-archive.js").ServedTransferArchive | null>;
@@ -1231,6 +1241,8 @@ export async function createHostServer(
     );
   if (dependencies.transferArchive)
     registerTransferArchiveDownload(app, dependencies.transferArchive);
+  if (dependencies.moveCopies)
+    registerMoveCopies(app, dependencies.moveCopies.copies, dependencies.moveCopies.offered);
   /**
    * A route that sends one of the person's commands: signed in as for any change, then the one
    * door, `commands.dispatch`, with the same context a Host API call has (AD10).

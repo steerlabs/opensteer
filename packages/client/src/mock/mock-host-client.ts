@@ -4289,6 +4289,7 @@ export const mockMainComputerScenes = [
   "cloud-ready",
   "cloud-put-off",
   "moving",
+  "moving-copying",
   "moving-packing",
   "moving-waiting",
   "stopping",
@@ -4319,6 +4320,12 @@ export function mockMainComputerStatus(
       };
     case "moving":
       return { ...ok, state: "moving", change: { step: "preparing" }, target: to };
+    case "moving-copying":
+      return {
+        ...ok,
+        change: { step: "backing-up", fraction: 0.4, whileWorking: true },
+        target: to,
+      };
     case "moving-packing":
       return {
         ...ok,

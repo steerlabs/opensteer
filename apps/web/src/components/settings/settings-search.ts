@@ -217,9 +217,9 @@ const destinations: readonly SearchTarget[] = [
   },
   {
     section: "account",
-    label: "Workers",
+    label: "Extra computers for heavy work",
     suffix: "/cloud-computer#linux-workers",
-    keywords: "pcc allow worker stop limits duration parallel temporary computers",
+    keywords: "workers parallel temporary tests builds cost",
     requires: "linuxWorkers",
   },
 ];

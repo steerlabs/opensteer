@@ -8,11 +8,13 @@ import {
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { z } from "zod";
 import { describe, expect, it, vi } from "vitest";
+import { isEngineQuestion } from "./process-supervisor.js";
 import { HarnessRegistry } from "./registry.js";
 import {
   type HarnessAdapter,
   type HarnessCapabilities,
   type HarnessDriver,
+  type HarnessInspectionContext,
   type HarnessInstanceDefinition,
   type HarnessPreparationContext,
   type HarnessProviderState,
@@ -67,6 +69,25 @@ describe("the MCP servers of a person's own setup", () => {
 });
 
 describe("HarnessRegistry inspection contract", () => {
+  it("marks what only asks an engine, and not what prepares it", async () => {
+    const registry = new HarnessRegistry();
+    const prepare = vi.fn(async (_context: HarnessPreparationContext) => undefined);
+    const inspectDriver = vi.fn(async (_context: HarnessInspectionContext) => ({
+      models: [model],
+      status: "ready" as const,
+    }));
+    registry.registerDriver(driver({ inspect: inspectDriver, prepare }));
+    registry.configureInstance(definition);
+    const ask = () => inspect(registry, definition, undefined, undefined, { HOME: "/home/person" });
+    await ask();
+    await nextTask();
+    await expect(ask()).resolves.toMatchObject({ status: "ready" });
+    expect(prepare.mock.calls[0]?.[0].environment).toEqual({ HOME: "/home/person" });
+    const { environment } = inspectDriver.mock.calls[0]![0];
+    expect(environment.HOME).toBe("/home/person");
+    expect(isEngineQuestion({ environment })).toBe(true);
+  });
+
   it("owns one preparation across inspections and caller cancellation", async () => {
     const registry = new HarnessRegistry();
     let finish!: () => void;

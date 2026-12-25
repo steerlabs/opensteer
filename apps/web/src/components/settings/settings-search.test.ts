@@ -70,7 +70,7 @@ describe("Settings search", () => {
       { section: "account", suffix: "/cloud-computer#linux-t3-connection" },
     ]);
     expect(searchSettings("workers", linux)).toEqual([]);
-    for (const query of ["Workers", "pcc", "allow worker", "stop workers"]) {
+    for (const query of ["Extra computers", "heavy work", "workers"]) {
       expect(searchSettings(query, { ...linux, linuxWorkers: true })).toMatchObject([
         { section: "account", suffix: "/cloud-computer#linux-workers" },
       ]);

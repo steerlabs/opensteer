@@ -178,6 +178,10 @@ vi.mock("../thread/composer-menu.js", async () => {
   };
 });
 
+vi.mock(
+  "../../modules/context-menu/index.js",
+  () => import("../../test-support/context-menu-mock.js"),
+);
 vi.mock("@expo/ui/community/menu", () => ({
   MenuView: (props: { readonly children?: ReactNode }) => props.children,
 }));

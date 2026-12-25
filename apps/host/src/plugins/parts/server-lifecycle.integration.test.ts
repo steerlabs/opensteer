@@ -326,8 +326,8 @@ async function fixture(test: TestContext) {
     loseStop: () => {
       loseStop = true;
     },
-    failStarts: () => {
-      failStarts = true;
+    failStarts: (fails = true) => {
+      failStarts = fails;
     },
   };
 }
@@ -795,6 +795,30 @@ it("keeps a Start the computer refused running in intent, so it reads failed and
   const before = starts();
   await f.part.reconcile(f.home.runnerId);
   expect(starts()).toBe(before);
+});
+
+it("tries a server that failed once more each time its computer comes back", async (test) => {
+  const f = await fixture(test);
+  const server = await f.first();
+  const starts = () => f.dispatches.filter(({ type }) => type === "host.app.start").length;
+  const before = starts();
+  // The computer restarted with a full disk, so the server it ran could not start.
+  f.failStarts();
+  f.reconnectRunner();
+  for (let pass = 0; pass < 3; pass += 1) await f.part.reconcile(f.home.runnerId);
+  expect(starts()).toBe(before + 1);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "running",
+    lastError: expect.any(String),
+  });
+  f.failStarts(false);
+  f.reconnectRunner();
+  await f.part.reconcile(f.home.runnerId);
+  expect(starts()).toBe(before + 2);
+  expect(await f.store.get(f.home.userId, server.pluginId)).toMatchObject({
+    desiredState: "running",
+    lastError: null,
+  });
 });
 
 it("records why reconcile cannot run a server on a 0.1.808 Runner, writing and sending nothing, and runs it once the computer updates (kept for 0.1.808)", async (test) => {

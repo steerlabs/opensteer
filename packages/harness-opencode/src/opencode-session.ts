@@ -1,6 +1,7 @@
 import {
   createId,
   heldToolCallTimeoutMs,
+  isFreeModel,
   OpensteerError,
   RequestFormAnswersSchema,
   type ExecutionNodeId,
@@ -71,6 +72,7 @@ import {
 } from "./credentials.js";
 import { OpencodeEventFollower, type OpencodeReconcileContext } from "./event-follower.js";
 import {
+  freeModelUnreachableFailure,
   harnessFailure,
   OpencodeHttpError,
   OpencodeProtocolError,
@@ -104,6 +106,7 @@ import {
   opencodeCompatibleProviderId,
   opencodeCompatibleSourceId,
   opencodeLocalSourceId,
+  opencodeZenSourceId,
 } from "./sources.js";
 import { opencodeApprovalDescriptor } from "./tools.js";
 import { OpencodeTurn, type TurnOutcome } from "./turn.js";
@@ -965,6 +968,14 @@ export class OpencodeHarnessSession implements HarnessSession {
             "OpenCode provider retry budget exhausted",
           );
         },
+        // Told by name, so only where the names are OpenCode's own.
+        ...(opencodeModel(this.sourceId, this.context.modelSelection).providerID ===
+          opencodeZenSourceId && isFreeModel(this.context.modelSelection)
+          ? {
+              onFreeModelUnreachable: () =>
+                this.#fatal(freeModelUnreachableFailure(), "OpenCode's free model is unreachable"),
+            }
+          : {}),
       },
     );
     this.#settledRequests.clear();
@@ -1471,7 +1482,7 @@ export class OpencodeHarnessSession implements HarnessSession {
             : event.type === "session.execution.failed"
               ? {
                   status: "failed" as const,
-                  error: providerFailure(event.data.error, this.#secrets()),
+                  error: providerFailure(event.data.error, this.#secrets(), turn.freeModel),
                 }
               : event.data.reason === "user"
                 ? { status: "interrupted" as const }

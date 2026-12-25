@@ -80,8 +80,18 @@ export function samePlaceListSource(a: PlaceListSource, b: PlaceListSource): boo
   return a.tabs === b.tabs && a.browserProfiles === b.browserProfiles;
 }
 
+/**
+ * An ordinary web address, whose host a parser would hand back as written. A list reads one for
+ * every tab, and on a phone `URL` is a polyfill some 150 times slower than this. Whatever a parser
+ * would rewrite or refuse (a port, credentials, capitals, an encoded name, an IP address) is
+ * still its to read.
+ */
+const plainHost = /^https?:\/\/(?![^/?#]*xn--)((?:[a-z0-9-]+\.)+[a-z]+)(?:[/?#]|$)/u;
+
 function siteOf(url: string | undefined): string | null {
   if (!url || url === "about:blank") return null;
+  const plain = plainHost.exec(url)?.[1];
+  if (plain !== undefined) return plain;
   try {
     return new URL(url).hostname || null;
   } catch {

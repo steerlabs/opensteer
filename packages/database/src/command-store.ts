@@ -1727,6 +1727,7 @@ export async function listPendingCommands(
           "runHarnessInstanceId",
         ),
       )
+      .select("runs.personWaited as runPersonWaited")
       .where("commands.status", "=", "pending")
       .where("runs.finishIntent", "is", null)
       .where(sqlDispatchableRunSteer("commands"))
@@ -1808,6 +1809,7 @@ export async function listPendingCommands(
           expression.not(homeWorkHeld()),
         ]),
       )
+      .orderBy(sql`runs.person_waited is true`, "desc")
       .orderBy("commands.createdAt", "asc")
       .limit(Math.min(Math.max(limit, 1), 20_000))
       .execute()

@@ -232,7 +232,7 @@ export function MainComputerHoldStatus({ hold }: { readonly hold: MainComputerHo
 export function MainComputerHeldNotice() {
   const { snapshot } = useShell();
   const hold = useMainComputerHold();
-  if (hold) return <HeldNotice hold={hold} />;
+  if (hold?.held) return <HeldNotice hold={hold} />;
   if (cloudComputerStarting(snapshot))
     return (
       <ComposerNotice

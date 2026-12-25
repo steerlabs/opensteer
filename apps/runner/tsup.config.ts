@@ -4,7 +4,7 @@ import { runnerBuildPlugins, runnerExternals } from "../../scripts/runner-build-
 
 export default defineConfig(
   nodeApp({
-    entry: ["src/main.ts", "src/verify-harness-runtimes-main.ts"],
+    entry: ["src/main.ts", "src/receive-agent-home-main.ts", "src/verify-harness-runtimes-main.ts"],
     esbuildPlugins: [...runnerBuildPlugins],
     external: runnerExternals,
   }),

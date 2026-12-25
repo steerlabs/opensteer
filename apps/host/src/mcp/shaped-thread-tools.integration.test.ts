@@ -12,6 +12,7 @@ import {
 import { personalBrowserRepository } from "@opensteer/database/test-support/store";
 import { personalTestExecution } from "./personal-execution.test-support.js";
 import { randomUUID } from "node:crypto";
+import { Client as PgClient } from "pg";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import { expect, vi } from "vitest";
@@ -1467,13 +1468,16 @@ describeStore("shaped agent task tools", (it) => {
     storeFixture,
   }) => {
     const s = await waitingTask(storeFixture, "wait-own-thread");
+    const waiting: boolean[] = [];
     const pending = s.product.opensteer_task_wait({
       caller: s.caller,
       input: opensteer_task_wait.input.parse({ taskId: s.task.threadId, timeoutMs: 2_000 }),
       operationKey: randomUUID(),
       checkLive: s.checkLive,
+      waiting: (is) => waiting.push(is),
     });
     await s.afterRead(pending);
+    expect(waiting).toEqual([true]);
     await s.settle();
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);
     await s.wake();
@@ -1481,6 +1485,7 @@ describeStore("shaped agent task tools", (it) => {
       status: "settled",
       task: { result: "42", status: "completed" },
     });
+    expect(waiting).toEqual([true, false]);
     expect(await s.returns()).toEqual([]);
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);
   });
@@ -1544,6 +1549,135 @@ describeStore("shaped agent task tools", (it) => {
     });
     expect(ended).toMatchObject({ status: "running", next: expect.stringContaining("person") });
   });
+
+  for (const watched of ["delegation", "task"] as const)
+    it(`asks one question at a report of the ${watched} it waits for, and hears all else in full`, async ({
+      storeFixture,
+    }) => {
+      const s = await waitingTask(storeFixture, `wait-quiet-${watched}`);
+      const binding = await s.startWorker();
+      const seed = await storeFixture.database
+        .selectFrom("messages")
+        .select("id")
+        .where("threadId", "=", s.task.threadId)
+        .orderBy("createdAt", "asc")
+        .executeTakeFirstOrThrow();
+      let statements = 0;
+      const query = PgClient.prototype.query;
+      const counting = vi.spyOn(PgClient.prototype, "query").mockImplementation(function (
+        this: PgClient,
+        ...args: unknown[]
+      ) {
+        statements++;
+        return Reflect.apply(query, this, args);
+      } as never);
+      try {
+        const pending = s.product.opensteer_task_wait({
+          caller: s.caller,
+          input:
+            watched === "delegation"
+              ? opensteer_delegation_wait.input.parse({
+                  delegationId: s.assignmentId,
+                  timeoutMs: 20_000,
+                })
+              : opensteer_task_wait.input.parse({
+                  taskId: s.task.threadId,
+                  afterMessageId: seed.id,
+                  timeoutMs: 20_000,
+                }),
+          operationKey: randomUUID(),
+          checkLive: s.checkLive,
+        });
+        await s.afterRead(pending);
+        /** Until nothing more was asked for a tenth of a second. */
+        const settled = async () => {
+          let last = -1;
+          await vi.waitUntil(
+            () => {
+              const quiet = last === statements;
+              last = statements;
+              return quiet;
+            },
+            { interval: 100, timeout: 5_000 },
+          );
+        };
+        await settled();
+        const theirs = new Set([`thread:${s.task.threadId}`]);
+        for (let report = 0; report < 3; report++) {
+          const before = statements;
+          s.realtime.wake("0", theirs);
+          await settled();
+          expect(statements - before).toBe(1);
+        }
+        // A watched Run that moved on is read in full, so that a wait that runs out tells it as it is.
+        await storeFixture.database
+          .updateTable("runs")
+          .set({ status: "waiting" })
+          .where("id", "=", s.task.runId!)
+          .execute();
+        await settled();
+        const moved = statements;
+        s.realtime.wake("0", theirs);
+        await settled();
+        expect(statements - moved).toBeGreaterThan(5);
+        await storeFixture.database
+          .updateTable("runs")
+          .set({ status: "running" })
+          .where("id", "=", s.task.runId!)
+          .execute();
+        s.realtime.wake("0", theirs);
+        await settled();
+        // Its own task's news is read in full: there the person's word and its Run's end are.
+        const before = statements;
+        s.realtime.wake("0", new Set([`thread:${s.f.thread.id}`]));
+        await settled();
+        expect(statements - before).toBeGreaterThan(5);
+        // What it waits for ends the wait at the report that brings it.
+        if (watched === "delegation") {
+          await s.settle();
+          s.realtime.wake("0", theirs);
+          expect(await pending).toMatchObject({ status: "settled", task: { result: "42" } });
+        } else {
+          await storeFixture.store.commitRunnerEvent({
+            environmentId: s.f.environmentId,
+            runnerBootId: s.f.runnerBootId,
+            runnerId: s.f.runnerId,
+            event: pendingEvent({
+              bindingGeneration: binding.bindingGeneration,
+              data: {
+                content: [{ text: "Half way", type: "text" }],
+                messageId: createId("message"),
+                phase: "commentary",
+              },
+              environmentId: s.f.environmentId,
+              ordinal: 1,
+              runId: s.task.runId!,
+              threadId: s.task.threadId,
+              type: "assistant.message",
+            }),
+          });
+          // A report changes the watched task alone, so the waiting one is not read for it.
+          const changed = await storeFixture.database
+            .selectFrom("clientChanges")
+            .select("scopeKey")
+            .where("sequence", "=", (eb) =>
+              eb
+                .selectFrom("clientChanges as latest")
+                .select((latest) => latest.fn.max("latest.sequence").as("sequence")),
+            )
+            .execute();
+          const scopes = changed.map(({ scopeKey }) => scopeKey);
+          expect(scopes).toContain(`thread:${s.task.threadId}`);
+          expect(scopes).not.toContain(`thread:${s.f.thread.id}`);
+          s.realtime.wake("0", theirs);
+          const heard = await pending;
+          expect(heard.status).toBe("running");
+          expect(JSON.stringify(heard.items)).toContain("Half way");
+        }
+      } finally {
+        counting.mockRestore();
+      }
+    });
 
   it("holds its task's return while a Run watches that task's messages", async ({
     storeFixture,

@@ -311,7 +311,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     try storage.enroll(deploymentId: deploymentId, deploymentName: deploymentName,
       hostInstanceId: hostInstanceId, hostUrl: hostUrl,
       enrollmentId: enrollmentId, enrollmentToken: token, expiresAt: expiresAt, name: name)
-    lock.lock(); identity = try storage.load(); issue = nil; lock.unlock()
+    try lock.withLock { identity = try storage.load(); issue = nil }
     publish(); connectIfNeeded()
   }
 
@@ -327,10 +327,10 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
     lock.unlock()
     guard let storage else { throw IdentityStoreError.notPrepared }
     let mintKey = try storage.discardPendingEnrollment()
-    lock.lock()
-    identity = try storage.load()
-    connection = "none"; issue = nil; issueMessage = nil; retryAt = nil
-    lock.unlock()
+    try lock.withLock {
+      identity = try storage.load()
+      connection = "none"; issue = nil; issueMessage = nil; retryAt = nil
+    }
     closeSockets(); publish()
     return ["mintKey": mintKey]
   }
@@ -344,7 +344,7 @@ final class IphoneExecutorRuntime: @unchecked Sendable {
       identity.deploymentId == pairing["deploymentId"],
       identity.hostInstanceId == pairing["hostInstanceId"] else { throw IdentityStoreError.wrongDeployment }
     try storage.retarget(hostInstanceId: identity.hostInstanceId!, hostUrl: hostUrl)
-    lock.lock(); self.identity = try storage.load(); lock.unlock()
+    try lock.withLock { self.identity = try storage.load() }
     reconnect()
   }
 

@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { spawnSupervised } from "@opensteer/harness";
+import { engineQuestion, spawnSupervised } from "@opensteer/harness";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { ExecutionContainment, executionScopeVariable } from "./execution-containment.js";
 import { LinuxExecutionCgroups, type ExecutionCgroupFs } from "./execution-cgroup.js";
@@ -441,6 +441,18 @@ describe("ExecutionContainment.liveRoots", () => {
     expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
     dirs.set(appLeaf, "");
     expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(true);
+
+    // An engine asked for its models, with the engine's own launcher -> clean. The same
+    // program left behind without its supervisor -> rejected.
+    supervised.push({ pid: 600, environment: { ...engineQuestion } });
+    dirs.set(`${root}/runner`, "100\n200\n300\n600\n601\n602\n");
+    stats.set(601, "601 (node) S 600 600 600 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 12");
+    stats.set(602, "602 (opencode) S 601 600 600 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 13");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(true);
+    stats.set(602, "602 (opencode) S 1 600 600 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 13");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+    supervised.pop();
+    dirs.set(`${root}/runner`, "100\n200\n300\n");
 
     // 7. Leaf process not parented by the parked scope's supervisor -> rejected.
     stats.set(201, "201 (sleep) S 1 201 201 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 10");

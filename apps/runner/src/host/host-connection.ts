@@ -4,6 +4,7 @@ import { harnessMinimumVersion } from "@opensteer/core";
 import { meetsMinimumVersion } from "@opensteer/harness";
 import { constants } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
+import { ChangedReports } from "./changed-reports.js";
 import { open } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { setTimeout as waitForAgentHome } from "node:timers/promises";
@@ -3001,6 +3002,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       agentHome,
       dataDirectory: files.dataDirectory,
       seedId: offer.seedId,
+      arrivedBy: offer.arrivedBy,
       signal: this.#signal,
       fetch: async (signal) => {
         const response = await this.#options.hostTransport.request(
@@ -3314,35 +3316,41 @@ export class AgentsWorkSession implements RunnerWorkSession {
     return this.#options.sink.send(message);
   }
 
+  readonly #homeReports = new ChangedReports();
+
   #skillSequence = 0;
-  async #reportSkills(
+  #reportSkills(
     bindingGeneration: number,
     result: import("@opensteer/protocol").RunnerSkillMetadataReport["result"],
   ): Promise<void> {
-    if (this.#signal.aborted) return;
-    await this.#options.sink.send({
-      ...this.#options.fence.fence,
-      environmentId: this.#options.environmentId(),
-      bindingGeneration,
-      type: "runner.skills.report",
-      scanSequence: ++this.#skillSequence,
-      scannedAt: new Date().toISOString(),
-      result,
+    return this.#homeReports.send("skills", result, async () => {
+      if (this.#signal.aborted) return;
+      await this.#options.sink.send({
+        ...this.#options.fence.fence,
+        environmentId: this.#options.environmentId(),
+        bindingGeneration,
+        type: "runner.skills.report",
+        scanSequence: ++this.#skillSequence,
+        scannedAt: new Date().toISOString(),
+        result,
+      });
     });
   }
 
   #settingsSequence = 0;
-  async #reportSettings(
+  #reportSettings(
     result: import("../settings/agent-home-settings.js").AgentHomeSettingsRead,
   ): Promise<void> {
-    if (this.#signal.aborted) return;
-    await this.#options.sink.send({
-      ...this.#options.fence.fence,
-      environmentId: this.#options.environmentId(),
-      type: "runner.settings.report",
-      readSequence: ++this.#settingsSequence,
-      readAt: new Date().toISOString(),
-      result,
+    return this.#homeReports.send("settings", result, async () => {
+      if (this.#signal.aborted) return;
+      await this.#options.sink.send({
+        ...this.#options.fence.fence,
+        environmentId: this.#options.environmentId(),
+        type: "runner.settings.report",
+        readSequence: ++this.#settingsSequence,
+        readAt: new Date().toISOString(),
+        result,
+      });
     });
   }
 

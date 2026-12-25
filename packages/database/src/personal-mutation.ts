@@ -29,6 +29,7 @@ import {
   withDatabaseTransaction,
 } from "./connection.js";
 import { databaseOperation, withoutDatabaseOperationSignal } from "./operation-budget.js";
+import { aPersonWaits, personFirst } from "./person-first.js";
 import {
   inheritExecutionClock,
   isOfflineSettlement,
@@ -231,13 +232,15 @@ interface PersonalMutationHooks {
  * The others wait in this process, before they take a connection: the pool stays free for all that
  * needs no row, such as opening a task or its list.
  *
- * What a Run reports gives way: with many agents at work hundreds of its writes wait, and a
- * person's message is not to stand behind them all. Every other turn is still a report's.
+ * What the person waits for goes first (`personFirst`): at nine o'clock a hundred automations may
+ * start in one second, each with several writes. Of the rest, what a Run reports gives way: with
+ * many agents at work hundreds of its writes wait. Every other turn is still a report's.
  */
 const writesAtTheRow = 2;
 interface WriteLine {
   atTheRow: number;
   reportsTurn: boolean;
+  readonly persons: PromiseWithResolvers<void>[];
   readonly reports: PromiseWithResolvers<void>[];
   readonly others: PromiseWithResolvers<void>[];
 }
@@ -250,8 +253,11 @@ async function inLine<Result>(
 ): Promise<Result> {
   let line = lines.get(database);
   if (!line)
-    lines.set(database, (line = { atTheRow: 0, reportsTurn: false, reports: [], others: [] }));
-  const waiting = report ? line.reports : line.others;
+    lines.set(
+      database,
+      (line = { atTheRow: 0, reportsTurn: false, persons: [], reports: [], others: [] }),
+    );
+  const waiting = report ? line.reports : aPersonWaits() ? line.persons : line.others;
   if (line.atTheRow < writesAtTheRow) line.atTheRow += 1;
   else {
     const turn = Promise.withResolvers<void>();
@@ -274,11 +280,14 @@ async function inLine<Result>(
   try {
     return await write();
   } finally {
-    const [first, second] = line.reportsTurn
-      ? [line.reports, line.others]
-      : [line.others, line.reports];
-    line.reportsTurn = !line.reportsTurn;
-    const next = first.shift() ?? second.shift();
+    let next = line.persons.shift();
+    if (!next) {
+      const [first, second] = line.reportsTurn
+        ? [line.reports, line.others]
+        : [line.others, line.reports];
+      line.reportsTurn = !line.reportsTurn;
+      next = first.shift() ?? second.shift();
+    }
     if (next) next.resolve();
     else line.atTheRow -= 1;
   }
@@ -1021,7 +1030,8 @@ export async function commitPersonalMutation<Result>(
       : withDatabaseTransaction(database, actionUnderFence, undefined, rollback),
   );
   if (suspended) notify(listener, "authority", () => suspended?.committed());
-  committed.mutation.publish(listener, committed.notice);
+  // What a commit sets off is no longer what the person waits for.
+  personFirst(false, () => committed.mutation.publish(listener, committed.notice));
   return committed.result;
 }
 

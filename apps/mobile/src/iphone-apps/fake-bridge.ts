@@ -36,6 +36,7 @@ export interface FakeIphoneDevice {
   mintKey(): string | null;
   onEnroll(listener: () => void): void;
 
+  outdateWebView(): void;
   raise(issue: IphoneAppsIssue, message?: string): void;
   reconnect(): void;
 
@@ -186,6 +187,7 @@ export function createFakeIphoneApps(
   };
 
   let issuance: (IphonePairingTarget & { readonly name: string }) | null = null;
+  let webViewOutdated = false;
   const bridge: IphoneAppsBridge = {
     getSnapshot: () => snapshot,
 
@@ -196,6 +198,7 @@ export function createFakeIphoneApps(
 
     async prepare({ deploymentId }) {
       calls.push("prepare");
+      if (webViewOutdated) throw bridgeError("webview-outdated");
       const held = snapshot.enrollment?.deploymentId ?? prepared?.deploymentId ?? null;
       if (held !== null && held !== deploymentId) {
         if (snapshot.enrollment !== null || issuance !== null)
@@ -343,6 +346,9 @@ export function createFakeIphoneApps(
       permissionAnswers.set(feature, answer);
     },
     connect,
+    outdateWebView() {
+      webViewOutdated = true;
+    },
     enrolledTo(input) {
       prepared = { deploymentId: input.deploymentId, mintKey: fakeMintKey() };
       set({

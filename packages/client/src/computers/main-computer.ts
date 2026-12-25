@@ -75,6 +75,7 @@ export const mainComputerCopy = {
   "change.phone": "Change it from a computer",
   "move.title": "Moving to {target}…",
   "move.preparing": "Getting ready",
+  "move.copying": "Copying your files while you work · {percent}%",
   "move.packing": "Packing up · {percent}%",
   "move.waiting": "Waiting for {target} · keep both on",
   "move.stopping": "Stopping…",
@@ -168,13 +169,14 @@ export interface MainComputerMoveView {
   /** "Moving to Studio Mac…": with the step and Stop, one line each at phone width. */
   readonly title: string;
   /**
-   * The honest step: "Getting ready", "Packing up · 40%", "Waiting for Studio Mac · keep both on".
+   * The honest step: "Getting ready", "Copying your files while you work · 40%", "Packing up · 40%",
+   * "Waiting for Studio Mac · keep both on".
    */
   readonly step: string;
   /** Stop stays offered while the move can still be stopped. */
   readonly canStop: boolean;
-  /** What a message, task or approval sent meanwhile says. */
-  readonly held: string;
+  /** What a message, task or approval sent meanwhile says; null while everything goes on as usual. */
+  readonly held: string | null;
 }
 
 export interface MainComputerPausedView {
@@ -230,16 +232,19 @@ export function mainComputerHold(
       ? mainComputerWords("move.preparing")
       : // `backing-up` is the archive being written on this computer, ready to be copied.
         change.step === "backing-up"
-        ? mainComputerWords("move.packing", { percent: Math.round(change.fraction * 100) })
+        ? mainComputerWords(change.whileWorking ? "move.copying" : "move.packing", {
+            percent: Math.round(change.fraction * 100),
+          })
         : change.step === "waiting-for-other-computer"
           ? mainComputerWords("move.waiting", { target })
           : mainComputerWords("move.stopping");
+  const working = change?.step === "backing-up" && change.whileWorking === true;
   return {
     kind: "moving",
     title: mainComputerWords("move.title", { target }),
     step,
     canStop: change !== null && change.step !== "stopping",
-    held: mainComputerWords("move.held"),
+    held: working ? null : mainComputerWords("move.held"),
   };
 }
 

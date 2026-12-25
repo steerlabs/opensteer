@@ -1,0 +1,154 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  transferCopyDownloadPath,
+  type TransferCopyName,
+} from "@opensteer/control-plane-protocol/main-computer";
+import { transferCopySecrets } from "@opensteer/control-plane-protocol/transfer-copy-secrets";
+import { DeploymentIdSchema } from "@opensteer/core";
+import { TreeCopyReceiver, copyAnswerHeader, receiveCopy } from "@opensteer/deployment-archive";
+import Fastify, { type FastifyInstance } from "fastify";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MoveCopies, registerMoveCopies, type MoveCopyOffer } from "./move-copies.js";
+
+const deploymentId = DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd");
+const first = { part: 0, chain: "0".repeat(64) };
+
+let root: string;
+let app: FastifyInstance;
+let copies: MoveCopies;
+let offer: MoveCopyOffer | null;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "move-copies-"));
+  for (const name of ["host", "agent-home"]) {
+    await mkdir(join(root, name));
+    await writeFile(join(root, name, "file"), `of ${name}\n`);
+  }
+  offer = {
+    transferId: "dtr_1",
+    archiveId: "arc_00000000-0000-4000-8000-000000000001",
+    dataKey: randomBytes(32).toString("base64"),
+    downloadToken: `otd_${"D".repeat(43)}`,
+    seal: null,
+  };
+  copies = new MoveCopies({
+    dataDirectory: join(root, "data"),
+    deploymentId,
+    trees: async (name) => [
+      { root: name === "host" ? "host/plugins" : "agent-home", directory: join(root, name) },
+    ],
+    restMs: () => 0,
+  });
+  app = Fastify();
+  registerMoveCopies(app, copies, async (transferId) =>
+    offer?.transferId === transferId ? offer : null,
+  );
+  await app.listen({ host: "127.0.0.1", port: 0 });
+});
+afterEach(async () => {
+  app.server.closeAllConnections();
+  await app.close();
+  await copies.close();
+  await rm(root, { recursive: true, force: true });
+});
+
+const address = (name: string, transferId = "dtr_1") =>
+  `${app.listeningOrigin}${transferCopyDownloadPath(transferId, name as TransferCopyName)}`;
+const secrets = (name: TransferCopyName) => transferCopySecrets(offer!, name);
+const ask = (
+  name: string,
+  token = secrets(name as TransferCopyName).downloadToken,
+  headers = {},
+  url = address(name),
+) =>
+  fetch(`${url}?part=${first.part}&chain=${first.chain}`, {
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers },
+  });
+const receiver = (name: TransferCopyName) =>
+  TreeCopyReceiver.open({
+    archiveId: offer!.archiveId,
+    deploymentId,
+    name,
+    dataKey: Buffer.from(secrets(name).dataKey, "base64"),
+    directories: { [name === "host" ? "host/plugins" : "agent-home"]: join(root, `at-${name}`) },
+    stateDirectory: join(root, `state-${name}`),
+  });
+
+it("serves both copies side by side until each target has everything under the seal", async () => {
+  const bringing = (["host", "agent-home"] as const).map(async (name) =>
+    receiveCopy({
+      url: address(name),
+      downloadToken: secrets(name).downloadToken,
+      receiver: await receiver(name),
+      pauseMs: () => 5,
+    }),
+  );
+  await vi.waitFor(() => expect(copies.caughtUp).toBe(true));
+  expect(copies.asked).toBe(true);
+  expect(copies.sentBytes).toBe(await copies.totalBytes());
+  expect(copies.completed("sealed")).toBe(false);
+  await writeFile(join(root, "agent-home", "file"), "the last word\n");
+  offer = { ...offer!, seal: "sealed" };
+  await Promise.all(bringing);
+  await vi.waitFor(() => expect(copies.completed("sealed")).toBe(true));
+  expect(await readFile(join(root, "at-host", "file"), "utf8")).toBe("of host\n");
+  expect(await readFile(join(root, "at-agent-home", "file"), "utf8")).toBe("the last word\n");
+});
+
+it("knows whether every target ever asked, not only one", async () => {
+  expect(copies.asked).toBe(false);
+  expect((await ask("host")).status).toBe(200);
+  expect(copies.asked).toBe(false);
+  expect((await ask("agent-home")).status).toBe(200);
+  expect(copies.asked).toBe(true);
+});
+
+it("answers whoever it was not offered to as if there were nothing", async () => {
+  const nothing = { error: { code: "not_found", message: "Not found.", retryable: false } };
+  const refused = async (answer: Promise<Response>) => {
+    const { status, headers, json } = await answer.then(async (response) => ({
+      status: response.status,
+      headers: response.headers,
+      json: (await response.json()) as unknown,
+    }));
+    expect({ status, json }).toEqual({ status: 404, json: nothing });
+    expect(headers.get(copyAnswerHeader)).toBeNull();
+  };
+  await refused(ask("host", "otd_wrong"));
+  await refused(fetch(`${address("host")}?part=0&chain=${first.chain}`));
+  await refused(ask("host", undefined, {}, address("host", "dtr_2")));
+  await refused(ask("keys"));
+  await refused(
+    fetch(`${address("host")}?part=-1&chain=x`, {
+      headers: { authorization: `Bearer ${secrets("host").downloadToken}` },
+    }),
+  );
+  // Neither the archive's own token nor the other copy's fetches this one.
+  await refused(ask("host", offer!.downloadToken));
+  await refused(ask("host", secrets("agent-home").downloadToken));
+  const { downloadToken } = secrets("host");
+  offer = null;
+  await refused(ask("host", downloadToken));
+  expect(copies.asked).toBe(false);
+});
+
+it("goes on inside a part only for the very file it began with", async () => {
+  const whole = await ask("host");
+  const etag = whole.headers.get("etag")!;
+  const bytes = Buffer.from(await whole.arrayBuffer());
+  const rest = await ask("host", undefined, {
+    range: "bytes=10-",
+    "if-range": etag,
+  });
+  expect(rest.status).toBe(206);
+  expect(Buffer.from(await rest.arrayBuffer()).equals(bytes.subarray(10))).toBe(true);
+  const other = await ask("host", undefined, {
+    range: "bytes=10-",
+    "if-range": `"${"0".repeat(64)}"`,
+  });
+  expect(other.status).toBe(200);
+  expect(Buffer.from(await other.arrayBuffer()).equals(bytes)).toBe(true);
+});

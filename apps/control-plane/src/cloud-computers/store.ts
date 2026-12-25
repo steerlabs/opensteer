@@ -2986,6 +2986,7 @@ export class CloudComputerStore {
           .set({
             ...clearBootToken,
             generation,
+            release: JSON.stringify(this.#options.config.release),
             generationReady: false,
             adoptDeploymentId: existingOther.id,
             deploymentId: null,
@@ -3083,6 +3084,35 @@ export class CloudComputerStore {
       // Never include database or provider data in the public diagnostic.
       console.warn("account.cloud_computer.personal_setup_pending");
     }
+  }
+
+  /**
+   * Makes the Linux computer of a Cloud Computer an Opensteer is about to move to, so that Agent
+   * home can go there while everybody still works. False when it cannot be made, or brings no copy.
+   */
+  async prepareCopies(id: CloudComputerId): Promise<boolean> {
+    const provider = this.#options.workspaces;
+    if (!provider?.arrivePersonalLinux || !provider.verifyPermit || !provider.wake) return false;
+    return this.#db.transaction().execute(async (tx) => {
+      const row = await lockedComputer(tx, id);
+      if (
+        !row.personalLinux ||
+        !row.accountId ||
+        !row.adoptDeploymentId ||
+        row.state !== "active" ||
+        row.tombstonedAt ||
+        row.deletionRequestedAt ||
+        !(await provider.arrivePersonalLinux!(tx, id))
+      )
+        return false;
+      if (!row.workspaceAllocated)
+        await tx
+          .updateTable("cloudComputers")
+          .where("id", "=", id)
+          .set({ workspaceAllocated: true })
+          .executeTakeFirstOrThrow();
+      return true;
+    });
   }
 
   async listForAccount(accountId: ControlPlaneAccountId): Promise<CloudComputerView[]> {
@@ -3696,6 +3726,9 @@ export class CloudComputerStore {
     return {
       ...clearBootToken,
       generation,
+      // What is given out now, not what its first Home was made with: Opensteer has been updated
+      // since, and an older Home refuses a newer one's data.
+      release: JSON.stringify(this.#options.config.release),
       generationReady: false,
       bootCompletedAt: null,
       completedBootDigest: null,

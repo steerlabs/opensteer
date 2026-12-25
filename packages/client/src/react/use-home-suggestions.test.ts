@@ -141,7 +141,7 @@ it("aborts a read a newer notice replaces and keeps what was shown after a faile
   expect(result.starters).toEqual([one]);
 });
 
-it("shows Set up my Home once plugins answer, where the Home was still starting", async () => {
+it("shows Set up Opensteer once plugins answer, where the Home was still starting", async () => {
   const { host, call } = mock({ items: [] });
   let engine: Parameters<HostClient["subscribePluginEngine"]>[0] = () => undefined;
   vi.spyOn(host, "subscribePluginEngine").mockImplementation((listener) => {

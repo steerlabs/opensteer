@@ -26,7 +26,8 @@
     "./personal-settings-store": "./src/personal-settings-store.ts",
     "./idle-compaction": "./src/idle-compaction-store.ts",
     "./usage-limit-recovery": "./src/usage-limit-recovery-store.ts",
-    "./command-delivery": "./src/command-delivery.ts"
+    "./command-delivery": "./src/command-delivery.ts",
+    "./person-first": "./src/person-first.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
