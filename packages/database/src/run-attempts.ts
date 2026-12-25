@@ -34,6 +34,17 @@ export const runAccount = sql<HarnessInstanceId>`case when runs.maintenance is n
     or not exists (select 1 from run_attempts where run_attempts.run_id = runs.id))
   then threads.harness_instance_id else runs.harness_instance_id end`;
 
+/**
+ * A Run that fails at once where another waits for somebody to sign in to its account. A call and a
+ * compaction can't wait. A memory pass comes again by itself, on an account that works, and would keep
+ * every later one away.
+ */
+export const runCannotWait = sql<boolean>`(runs.voice_session_id is not null or runs.maintenance is not null
+  or exists (select 1 from triggers
+    join thread_inputs wake on wake.message_id = runs.seed_input_id
+    where triggers.anchor_thread_id = runs.thread_id and triggers.system_role is not null
+      and wake.authority_source->>'kind' = 'trigger-occurrence'))`;
+
 /** The Run's current attempt, created as attempt 1 when it has none yet. */
 export async function currentRunAttempt(
   transaction: Transaction<DatabaseSchema>,

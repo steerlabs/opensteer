@@ -1346,13 +1346,13 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
 
 /**
  * A Run whose account turns out to need a sign-in only here goes back to wait for it, as
- * `isAvailable` holds it. A call can't wait, and a compaction nobody wrote is not worth it.
+ * `isAvailable` holds it, unless it is one that can't wait.
  */
 function accountNotReady(
-  { run, voiceCall }: Awaited<ReturnType<OpensteerStore["loadRunDispatchContext"]>>,
+  { runCannotWait }: Awaited<ReturnType<OpensteerStore["loadRunDispatchContext"]>>,
   { detail, status }: Exclude<HarnessInstanceCatalog, { status: "ready" }>,
 ): CommandDispatchError {
-  if (status === "authentication-required" && !voiceCall && !run.maintenance)
+  if (status === "authentication-required" && !runCannotWait)
     return new CommandDispatchError(detail, "held", { provenNotStarted: true });
   return new CommandDispatchError(
     detail,

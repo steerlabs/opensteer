@@ -11,6 +11,7 @@ import {
   type RunId,
   type RunnerId,
   type Thread,
+  type ThreadId,
 } from "@opensteer/core";
 import {
   AgentConnectionStore,
@@ -1806,6 +1807,25 @@ describeStore("managed memory passes", (it) => {
       ).rejects.toMatchObject({ code: "forbidden" });
       expect(binding.requestedBy).toBe(base.userId);
     });
+  it("lets no memory pass wait for a sign-in", async ({ storeFixture: f }) => {
+    const base = await fixture(f, "cannot-wait");
+    await service(f).instance.ensureForPersonal();
+    const light = (await role(f, base.userId)).trigger;
+    const pass = await wake(f, light, (await tick(f, base, light)).occurrence.id, "cannot-wait");
+    const write = (threadId: ThreadId, key: string) =>
+      f.enqueueHumanTrigger({
+        content: [{ type: "text", text: "Go on" }],
+        idempotencyKey: key,
+        requestedBy: base.userId,
+        threadId,
+      });
+    const own = await write((await f.createTaskForOwner(base.userId, "waits")).id, "waits");
+    const cannotWait = async (id: CommandId) =>
+      (await f.store.listPendingCommands()).find((command) => command.id === id)?.runCannotWait;
+    // It would keep every later pass away, although one on another account could run.
+    expect(await cannotWait(pass.command!.id)).toBe(true);
+    expect(await cannotWait(own.command!.id)).toBe(false);
+  });
   it("starts each admitted pass in a fresh native session on its own model, and never reroutes an active pass", async ({
     storeFixture: f,
   }) => {

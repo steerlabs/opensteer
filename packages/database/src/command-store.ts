@@ -41,6 +41,7 @@ import {
   attemptForBinding,
   pendingReplacementAttempt,
   runAccount,
+  runCannotWait,
   type RunAttemptRow,
 } from "./run-attempts.js";
 import {
@@ -1726,12 +1727,7 @@ export async function listPendingCommands(
         >`case when runs.id is not null then ${runAccount} end`.as("runHarnessInstanceId"),
       )
       .select("runs.personWaited as runPersonWaited")
-      // A voice call and a compaction fail at once where a message waits for its account's sign-in.
-      .select(
-        sql<boolean>`(runs.voice_session_id is not null or runs.maintenance is not null)`.as(
-          "runCannotWait",
-        ),
-      )
+      .select(runCannotWait.as("runCannotWait"))
       .where("commands.status", "=", "pending")
       .where("runs.finishIntent", "is", null)
       .where(sqlDispatchableRunSteer("commands"))
