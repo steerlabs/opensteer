@@ -984,15 +984,20 @@ export class ReconnectingHostConnection {
 
   /** Connects and serves once; `session.servedMs` says how long it served after authenticating. */
   async #connectOnce(signal: AbortSignal, session: { servedMs?: number }): Promise<void> {
+    let over: Socket | undefined;
     const woken = this.#wokenUntil - performance.now();
     if (woken > 0) {
       const knocking = new AbortController();
       this.#knocking = knocking;
       const ends = [signal, knocking.signal, AbortSignal.timeout(Math.ceil(woken))];
-      await wayOut(this.#hostTransport.origin, AbortSignal.any(ends));
-      if (knocking.signal.aborted || signal.aborted) return;
+      over = await wayOut(this.#hostTransport.origin, AbortSignal.any(ends));
+      if (knocking.signal.aborted || signal.aborted) {
+        over?.destroy();
+        return;
+      }
     }
     const socket = this.#hostTransport.webSocket(hostInternalRoutePaths.runners, {
+      over,
       handshakeTimeout: handshakeTimeoutMs,
       maxPayload: maximumFrameBytes,
     });
@@ -4125,29 +4130,31 @@ async function waitForOpen(socket: WebSocket, signal: AbortSignal): Promise<void
 }
 
 /**
- * Waits until the Home can be reached after a wake, or `until` ends. A cloud lets nothing out for
- * the first seconds after a computer wakes. What was sent then is lost and repeated only a second or
- * more later, so this knocks anew every fifth of a second: the first to come through ends it.
+ * The first connection to come through to the Home after a wake; none once `until` ends. A cloud
+ * lets nothing out for the first seconds after a computer wakes, and may shut once more after it
+ * opened. What was sent then is lost and repeated only a second or more later, so this knocks anew
+ * every fifth of a second. The one that came through stays good, a new one might not.
  */
-async function wayOut(origin: URL, until: AbortSignal): Promise<void> {
-  if (until.aborted) return;
+async function wayOut(origin: URL, until: AbortSignal): Promise<Socket | undefined> {
+  if (until.aborted) return undefined;
   const knocks: Socket[] = [];
   let timer: NodeJS.Timeout | undefined;
-  await new Promise<void>((resolve) => {
+  const through = await new Promise<Socket | undefined>((resolve) => {
     const knock = () => {
       const socket = net.connect({
         host: origin.hostname.replace(/^\[|\]$/gu, ""),
         port: Number(origin.port) || (origin.protocol === "https:" ? 443 : 80),
       });
-      socket.once("connect", () => resolve()).on("error", () => undefined);
+      socket.once("connect", () => resolve(socket)).on("error", () => undefined);
       knocks.push(socket);
     };
-    until.addEventListener("abort", () => resolve(), { once: true });
+    until.addEventListener("abort", () => resolve(undefined), { once: true });
     timer = setInterval(knock, knockMs);
     knock();
   });
   clearInterval(timer);
-  for (const socket of knocks) socket.destroy();
+  for (const socket of knocks) if (socket !== through) socket.destroy();
+  return through;
 }
 
 export async function waitForRunnerReconnect(

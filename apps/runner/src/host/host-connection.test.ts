@@ -3329,7 +3329,7 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
-  it("knocks after a wake until the way out is open, and connects at once then", async () => {
+  it("knocks after a wake until one connection comes through, and goes over that one", async () => {
     const host = await fakeAgentsHost();
     const runner = engineRecheckRunner(host.url, () => true);
     const abort = new AbortController();
@@ -3340,10 +3340,13 @@ describe("ReconnectingHostConnection engine rechecks", () => {
       await host.until(() => host.attaches.length === 1, "first attach");
       await runner.connection.sleep();
       const wake = performance.now();
-      // Until then nothing comes back, not even a refusal.
+      // Nothing comes back, not even a refusal. Then one is let through, and it shuts once more.
       const silent = () => Object.assign(new net.Socket(), { connecting: true });
+      let through = 0;
       knocks.mockImplementation(((...input: Parameters<typeof real>) =>
-        performance.now() - wake < 700 ? silent() : real(...input)) as typeof real);
+        performance.now() - wake < 700 || (through += 1) > 1
+          ? silent()
+          : real(...input)) as typeof real);
       runner.connection.wakeFromSleep();
       await host.until(() => host.attaches.length === 2, "attach after the wake");
       const took = performance.now() - wake;
