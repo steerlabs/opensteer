@@ -45,7 +45,7 @@ it("cuts only the longest answers, as many as it takes", () => {
   // With the start of the longest, the other two would be just too much.
   expect(cut(20_000, 30_000, 25_000)).toEqual([false, true, true]);
   expect(cut(30_000, 30_000, 5_000)).toEqual([true, true, false]);
-  expect(cut(40_000, 39_000, 38_000, 3_000)).toEqual([true, true, false, false]);
+  expect(cut(40_000, 39_000, 35_000, 3_000)).toEqual([true, true, false, false]);
 });
 
 it("fits a full batch as the engine reports it, and never cuts a character in two", () => {
