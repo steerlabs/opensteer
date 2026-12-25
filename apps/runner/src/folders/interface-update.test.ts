@@ -14,10 +14,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HomeFilesHandler } from "./home-files.js";
 import { interfaceUpdates } from "./interface-update.js";
 
@@ -130,6 +130,50 @@ it("reports missing source and a real conflict without touching the dirty checko
     expect(await readFile(file, "utf8")).toBe("my work");
     expect(await git("rev-parse", "HEAD")).toBe(release);
   } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("has npm bring the release's own pnpm on a computer that has none", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "interface-npm-")));
+  const cwd = join(home, "ui", "opensteer");
+  const asked = join(home, "asked");
+  // As on a Cloud Computer: git and npm, and no pnpm anywhere.
+  await rm(join(tools, "pnpm"));
+  await writeFile(join(tools, "npm"), `#!/bin/sh\necho "$@" >> "${asked}"\n`, { mode: 0o755 });
+  const git = (await promisify(execFile)("which", ["git"])).stdout.trim();
+  await symlink(git, join(tools, "git"));
+  vi.stubEnv("PATH", [tools, "/usr/bin", "/bin"].join(delimiter));
+  try {
+    await mkdir(cwd, { recursive: true });
+    const commit = async (name: string, text: string) => {
+      const run = async (...args: string[]) =>
+        (
+          await promisify(execFile)(
+            "git",
+            ["-c", "user.name=Test", "-c", "user.email=test@localhost", ...args],
+            { cwd },
+          )
+        ).stdout.trim();
+      if (name === "package.json") await run("init", "-q");
+      await writeFile(join(cwd, name), text);
+      await run("add", name);
+      await run("-c", "commit.gpgsign=false", "commit", "-qm", name);
+      return run("rev-parse", "HEAD");
+    };
+    const release = await commit(
+      "package.json",
+      JSON.stringify({ packageManager: "pnpm@10.34.10+sha512.abc" }),
+    );
+    const custom = await commit("mine", "mine");
+    await runner(home).update(custom, release);
+    const lines = (await readFile(asked, "utf8")).trim().split("\n");
+    expect(lines[0]).toBe(
+      "exec --yes --ignore-scripts --package=pnpm@10.34.10 -- pnpm install --frozen-lockfile --ignore-scripts",
+    );
+    expect(lines[1]).toContain("-- pnpm --filter @opensteer/web exec vite build --outDir");
+  } finally {
+    vi.unstubAllEnvs();
     await rm(home, { recursive: true, force: true });
   }
 });

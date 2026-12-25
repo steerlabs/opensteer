@@ -12123,6 +12123,45 @@ it("retains a plugin through the Run and its idle warm engine until disposal", a
   }
 });
 
+it("tells its person in plain words that the computer's disk is full", async () => {
+  const root = await mkdtemp(join(tmpdir(), "runtime-disk-full-"));
+  const environmentId = createId("environment");
+  const { command } = commandWithRequiredAttachment(environmentId);
+  const messages: RunnerOperationalReport[] = [];
+  const registry = new HarnessRegistry();
+  const driver = new FakeHarnessDriver("test-driver", () => new FakeHarnessSession());
+  Object.defineProperty(driver, "capabilities", {
+    value: { ...fakeHarnessCapabilities, messageAttachments: {} },
+  });
+  registry.registerDriver(driver);
+  const hostTransport = createHostTransport({
+    mode: "development",
+    hostOrigin: new URL("https://host.example"),
+  });
+  const full = Object.assign(new Error(`ENOSPC: no space left on device, mkdir '${root}'`), {
+    code: "ENOSPC",
+  });
+  const runtime = configuredRuntime({
+    environmentId,
+    registry,
+    attachmentCache: new AttachmentCache({
+      root: join(root, "cache"),
+      hostTransport: { ...hostTransport, request: () => Promise.reject(full) },
+    }),
+  });
+  try {
+    await reconcile(registry, command);
+    await runtime.handleCommand(command, { send: async (message) => void messages.push(message) });
+    await waitUntil(() => hasEvent(messages, "run.failed"));
+    const said = JSON.stringify(messages);
+    expect(said).toContain("This computer's disk is full. Free some space on it.");
+    expect(said).not.toContain("ENOSPC");
+  } finally {
+    await runtime.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("reports the pre-start step and classified Host failure without exposing the Run token", async () => {
   const root = await mkdtemp(join(tmpdir(), "runtime-pre-start-"));
   const hostTransport = createHostTransport({

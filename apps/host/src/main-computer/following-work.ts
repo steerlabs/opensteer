@@ -120,6 +120,7 @@ export class FollowingWork {
       accounts,
       connectedBootId: connectedBoot(task.environmentId),
     });
+    await store.requests.withdrawEndedWaits();
   }
 
   async #place(): Promise<void> {
@@ -142,6 +143,7 @@ export class FollowingWork {
       );
       after = page.last;
     } while (after !== null);
+    await store.requests.withdrawEndedWaits();
   }
 
   /** The main computer's place for tasks, once it holds Agent home and has connected. */

@@ -57,7 +57,11 @@ import {
   sendEligible,
 } from "./resource-access.js";
 import { recordPersonWaited } from "./run-visibility.js";
-import { isBatchedExecuteSteerPayload, sqlPayloadFlag } from "./steer-delivery.js";
+import {
+  isBatchedExecuteSteerPayload,
+  sqlIsBatchedExecuteSteer,
+  sqlPayloadFlag,
+} from "./steer-delivery.js";
 import {
   taskQuestionCause,
   taskQuestionNoticeSource,
@@ -2025,7 +2029,64 @@ export async function claimRunInputBatch(
       code: "conflict",
       message: "The task queue is paused",
     });
-  if (run.reportContext !== null) return;
+  if (run.reportContext !== null) {
+    // Claimed before and not sent. It keeps that claim unless its task went to another account.
+    const left =
+      !run.maintenance &&
+      (await transaction
+        .selectFrom("providerSessions")
+        .select("id")
+        .where("id", "=", run.providerSessionId)
+        .where("harnessInstanceId", "!=", thread.harnessInstanceId)
+        .where(({ exists, not, selectFrom }) =>
+          not(exists(selectFrom("runAttempts").select("id").where("runId", "=", runId))),
+        )
+        .executeTakeFirst());
+    if (!left) return;
+    // What was parked to reach the first account's engine later waits as an ordinary message again.
+    const parked = await transaction
+      .updateTable("commands")
+      .set({
+        lastError: jsonValue({ message: "The task went to another AI account" }),
+        status: "failed",
+        updatedAt: new Date(),
+      })
+      .where("runId", "=", run.id)
+      .where("status", "=", "pending")
+      .where("type", "in", ["run.steer", "run.restart"])
+      .where((eb) => eb.not(sqlIsBatchedExecuteSteer("commands")))
+      .returning("id")
+      .execute();
+    // An account picked with the message was the task's choice then, and is no longer.
+    const returned = await transaction
+      .updateTable("threadInputs")
+      .set({
+        execution: null,
+        policy: sql`case when policy = 'steer' then 'queue' else policy end`,
+        runId: null,
+        state: "pending",
+        steerCommandId: null,
+        updatedAt: new Date(),
+      })
+      .where("runId", "=", run.id)
+      .where("state", "=", "claimed")
+      .where((eb) =>
+        eb.or([
+          eb("steerCommandId", "is", null),
+          ...parked.map(({ id }) => eb("steerCommandId", "=", id)),
+        ]),
+      )
+      .returning("messageId")
+      .execute();
+    for (const { messageId } of returned) {
+      await transaction
+        .updateTable("messages")
+        .set({ runId: null })
+        .where("id", "=", messageId)
+        .execute();
+      await refreshInputQueue(transaction, run.threadId, messageId);
+    }
+  }
   const seed = await transaction
     .selectFrom("threadWorkInputs")
     .innerJoin("messages", "messages.id", "threadWorkInputs.messageId")
@@ -3193,6 +3254,14 @@ export async function enqueueThreadInputInTransaction(
   });
   // The connection a Run started from this input works for: the task's own, else the input's.
   const executionConnectionId = thread.originConnectionId ?? inputConnectionId;
+  if (request.source.kind === "trigger" && policy === "queue") {
+    const waiting = await sameScheduledWake(transaction, {
+      content,
+      occurrenceId: request.source.occurrenceId,
+      threadId: thread.id,
+    });
+    if (waiting) return replayThreadInput(transaction, waiting);
+  }
 
   if (request.source.kind === "human" && policy !== "report" && prelockedActiveRunId) {
     const prior = await transaction
@@ -4961,6 +5030,38 @@ async function placeQueuedMessage(
     runId,
     move: moved,
   });
+}
+/**
+ * The wake a schedule already has waiting in the task, in the same words. However many of its times
+ * pass before the task can start, it wakes it once, as a computer that was offline runs it once.
+ */
+function sameScheduledWake(
+  transaction: Transaction<DatabaseSchema>,
+  wake: {
+    readonly content: readonly ContentPart[];
+    readonly occurrenceId: Extract<
+      EnqueueThreadInputRequest["source"],
+      { kind: "trigger" }
+    >["occurrenceId"];
+    readonly threadId: ThreadId;
+  },
+): Promise<Selectable<ThreadInputTable> | undefined> {
+  return transaction
+    .selectFrom("threadInputs")
+    .innerJoin("messages", "messages.id", "threadInputs.messageId")
+    .innerJoin("triggerOccurrences", (join) =>
+      join.on("triggerOccurrences.id", "=", wake.occurrenceId),
+    )
+    .selectAll("threadInputs")
+    .where("threadInputs.threadId", "=", wake.threadId)
+    .where("threadInputs.policy", "=", "queue")
+    .where("threadInputs.state", "=", "pending")
+    .where(sql<boolean>`trigger_occurrences.event->'source'->>'kind' = 'schedule'`)
+    .where(sql<boolean>`messages.author->>'triggerId' = trigger_occurrences.trigger_id`)
+    .where("messages.content", "=", jsonValue(wake.content))
+    .orderBy("threadInputs.queueRank")
+    .limit(1)
+    .executeTakeFirst();
 }
 async function replayThreadInput(
   transaction: Transaction<DatabaseSchema>,
