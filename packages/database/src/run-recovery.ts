@@ -172,12 +172,13 @@ async function answersGiven(
     "The person settled these questions of yours. Their answers may not have reached you:",
     ...settled.reverse().map((request) => {
       const title = utf8Prefix(request.presentation.title, 160);
+      if (request.status === "declined") return `- '${title}' was dismissed without an answer.`;
       const question = answeredQuestion(request);
       if (!question)
         return `- '${title}' was answered with a secret, which is not repeated here. Ask again if you do not have it.`;
-      if (question.outcome === "dismissed") return `- '${title}' was dismissed without an answer.`;
       const { answers, truncated } = answeredQuestionWithin(question, answerQuoteBytes);
-      return `- '${title}' was answered: ${answers.map(({ prompt, answer }) => `${prompt} ${answer.join(", ")}`).join("; ")}${truncated ? " (cut; read it whole with opensteer_task_read)" : ""}`;
+      const more = truncated || question.answers.some(({ attachments }) => attachments?.length);
+      return `- '${title}' was answered: ${answers.map(({ prompt, answer }) => `${prompt} ${answer.join(", ")}`).join("; ")}${more ? " (there is more, such as files: read it with opensteer_task_read)" : ""}`;
     }),
   ].join("\n");
 }
