@@ -3273,6 +3273,8 @@ export class RunnerRuntime {
       };
     } finally {
       this.#driverInstallationOperations.set(driverKind, outcome!);
+      // What was asked before the update ended must not answer over how it ended.
+      this.#advanceDriverInstallationGeneration(driverKind);
       await Promise.allSettled([
         this.#publishDriverInstallationOutcome(driverKind, outcome!, sink),
         this.#publishPendingHarnessCatalogInvalidations(sink),

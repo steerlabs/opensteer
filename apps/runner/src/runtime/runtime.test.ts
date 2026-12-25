@@ -2765,8 +2765,13 @@ describe("RunnerRuntime", () => {
       messages.flatMap((message) =>
         message.type === "runner.harness-installation" ? [message.installation] : [],
       );
-    vi.spyOn(registry, "driverInstallation").mockImplementation(async () => ({
-      descriptor: { latestVersion: "2.0.0", scope: "all", update: "available", version: "1.0.0" },
+    const available = {
+      descriptor: {
+        latestVersion: "2.0.0",
+        scope: "all" as const,
+        update: "available" as const,
+        version: "1.0.0",
+      },
       plan: {
         // Holds the update open until the test lets it fail, changing nothing.
         args: [
@@ -2780,7 +2785,16 @@ describe("RunnerRuntime", () => {
         serializationKey: "npm",
         targetVersion: "2.0.0",
       },
-    }));
+    };
+    let midway: AbortSignal | undefined;
+    vi.spyOn(registry, "driverInstallation").mockImplementation(async (_kind, signal, mode) => {
+      if (mode === "cached") {
+        // Asked for during the update, and slower than it.
+        midway = signal;
+        await once(signal!, "abort");
+      }
+      return available;
+    });
     const runtime = configuredRuntime({
       environmentId,
       registry,
@@ -2809,8 +2823,10 @@ describe("RunnerRuntime", () => {
       await writeFile(finish, "");
       await vi.waitFor(
         () => expect(reports().at(-1)).toMatchObject({ automaticUpdates: true, update: "failed" }),
-        { timeout: 5_000 },
+        { timeout: 4_000 },
       );
+      // Its answer, "available", would have replaced the failure.
+      expect(midway?.aborted).toBe(true);
     } finally {
       await runtime.close();
       await rm(directory, { recursive: true, force: true });
