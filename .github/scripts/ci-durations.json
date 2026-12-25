@@ -1714,7 +1714,6 @@
     "packages/database/src/decision-equivalence.test.ts": 1585,
     "packages/database/src/delegation-tree.test.ts": 1508,
     "packages/database/src/execution-authority.test.ts": 1505,
-    "packages/database/src/integration-authority-cache.test.ts": 1504,
     "packages/database/src/integration-failure-reporter.test.ts": 2414,
     "packages/database/src/integration-global-setup.test.ts": 1509,
     "packages/database/src/lock-order-global-setup.test.ts": 4104,
