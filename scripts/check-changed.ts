@@ -10,26 +10,31 @@ import { pnpmInvocation } from "./pnpm-invocation.js";
 const root = resolve(import.meta.dirname, "..");
 const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
 // Prettier refuses a symbolic link named on its command line, and the files a
-// link reaches are checked at their own paths.
+// link reaches are checked at their own paths. Git lists another repository as a folder.
 export function checkablePaths(directory: string, files: readonly string[]) {
   return files.filter((file) => {
     try {
-      return !lstatSync(resolve(directory, file)).isSymbolicLink();
+      return lstatSync(resolve(directory, file)).isFile();
     } catch {
       return false;
     }
   });
 }
-// An unreadable diff or graph fails the command: there is no full local fallback
-// that could stand in for the changed-file checks.
-export function changedPlan(base: string) {
-  const ancestor = git("merge-base", "HEAD", base).trim();
-  const files = [
+export const branchPoint = (base: string) => git("merge-base", "HEAD", base).trim();
+/** Files that differ from `commit`: committed, uncommitted, new and deleted ones. */
+export function changedFiles(commit: string): string[] {
+  return [
     ...new Set([
-      ...parseDiff(git("diff", "--name-only", "--no-renames", "-z", ancestor)),
+      ...parseDiff(git("diff", "--name-only", "--no-renames", "-z", commit)),
       ...parseDiff(git("ls-files", "--others", "--exclude-standard", "-z")),
     ]),
   ];
+}
+// An unreadable diff or graph fails the command: there is no full local fallback
+// that could stand in for the changed-file checks.
+export function changedPlan(base: string) {
+  const ancestor = branchPoint(base);
+  const files = changedFiles(ancestor);
   const present = checkablePaths(
     root,
     parseDiff(git("ls-files", "--cached", "--others", "--exclude-standard", "-z")),
