@@ -627,7 +627,6 @@ export function usePluginAgentHome() {
     wired.executions = createPluginExecutions(wired.service);
     installPersonalMutationHooks(database, {
       wake: (notice) => realtime.wake(notice.head, notice.changedScopes),
-      suspend: () => ({ committed() {}, rolledBack() {} }),
       onFailure: (error) => errors.push(error),
       react: (reaction) => {
         if (

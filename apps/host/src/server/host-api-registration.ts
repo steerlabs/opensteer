@@ -330,7 +330,7 @@ function registerHostApiMember<Name extends keyof typeof hostApi>(
         authenticated &&
         name !== "commands.dispatch" &&
         name !== "auth.signOut" &&
-        options.guardResponse?.(input, context);
+        options.guardResponse?.(authenticated.session.id);
       if (guard) {
         guards.set(request, guard);
         reply.raw.once("close", guard.release);
@@ -552,10 +552,11 @@ export function createContext(
 }
 
 export interface HostApiRegistrationOptions {
-  readonly guardResponse?: (
-    input: unknown,
-    context: HostApiServerContext,
-  ) => { current(): boolean; release(): void };
+  /** Holds an answer to the sign-in that asked for it, while that sign-in lasts. */
+  readonly guardResponse?: (sessionId: AuthenticatedHostSession["session"]["id"]) => {
+    current(): boolean;
+    release(): void;
+  };
   readonly revalidateResponse?: (
     context: HostApiServerContext,
     authenticated: AuthenticatedHostSession,

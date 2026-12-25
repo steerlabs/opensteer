@@ -2124,39 +2124,6 @@ test("publishes a subscription's first snapshot with its synchronization, not be
   expect(f.detail.transcript.getSnapshot().items.get(item.id)?.id).toBe(item.id);
 });
 
-test("reconnects from unaffected complete cuts when an authority close names a revoked slot", () => {
-  const f = fixture();
-  f.syncShell();
-  f.syncDetail();
-  const other = { kind: "thread", threadId: createId("thread") } as const;
-  const release = f.stream.observe(other);
-  const otherAttach = f.sent.at(-1) as Extract<ScopedClientMessage, { type: "client.subscribe" }>;
-  const otherAddress = {
-    scope: other,
-    generation: otherAttach.generation,
-    subscriptionId: otherAttach.subscriptionId,
-  };
-  f.stream.receive({
-    ...f.detailSnapshot(),
-    ...otherAddress,
-    snapshot: {
-      ...f.detailSnapshot().snapshot,
-      thread: detailThread({ ...task, id: other.threadId }),
-      nextBefore: null,
-    },
-  });
-  f.stream.receive({ ...otherAddress, type: "host.synchronized", throughSequence: "1" });
-  f.stream.revokeDetails([otherAddress.subscriptionId]);
-  f.stream.attach((frame) => f.sent.push(frame));
-  const recent = f.sent.filter((frame) => frame.type === "client.attach").at(-1);
-  expect(recent?.cursor?.afterSequence).toBe("1");
-  expect(recent?.selected?.cursor?.afterSequence).toBe("1");
-  const replaced = f.sent.at(-1);
-  expect(replaced).toMatchObject({ type: "client.subscribe", scope: other });
-  expect(replaced && "cursor" in replaced).toBe(false);
-  release();
-});
-
 test("keeps the waiting-message tray from queue values and reads only entries the cut left out", async () => {
   const f = fixture();
   f.syncShell();
@@ -6886,7 +6853,16 @@ test("a shell past the saved row limit can resume in memory without saving a par
   const sent: ScopedClientMessage[] = [];
   f.stream.attach((frame) => sent.push(frame));
   expect(sent[0]).toMatchObject({ type: "client.attach", cursor: { afterSequence: "2" } });
-  f.stream.shell.removeTask(task.id);
+  f.stream.receive({
+    ...f.shell,
+    generation: (sent[0] as Extract<ScopedClientMessage, { type: "client.attach" }>).generation,
+    type: "host.changes",
+    fromSequence: "2",
+    throughSequence: "3",
+    changes: [
+      { entityKind: "task", entityId: task.id, operation: "remove", sequence: "3", ordinal: 0 },
+    ],
+  });
   expect(f.stream.shell.checkpoint()?.recentTaskIds).toEqual(recentTaskIds);
 });
 

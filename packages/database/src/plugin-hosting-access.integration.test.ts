@@ -19,7 +19,6 @@ async function sharing(test: (fixture: Awaited<ReturnType<typeof setUp>>) => Pro
   const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
   installPersonalMutationHooks(database, {
     wake() {},
-    suspend: () => ({ committed() {}, rolledBack() {} }),
     onFailure(error) {
       throw error;
     },

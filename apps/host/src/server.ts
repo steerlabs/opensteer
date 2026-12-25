@@ -3796,9 +3796,7 @@ export async function createHostServer(
     return hostApi["commands.dispatch"].success.parse(output);
   });
   registerHostApi(app, dependencies.authenticator, hostApiHandlers, {
-    guardResponse: (input, context) => {
-      return dependencies.realtime.guardRead(personalResponseScopes(input, context.session?.id));
-    },
+    guardResponse: (sessionId) => dependencies.realtime.guardRead(sessionId),
     revalidateResponse: (context, authenticated) =>
       dependencies.authenticator.revalidateSession(context.headers, authenticated),
   });
@@ -5646,15 +5644,4 @@ function requireBearerToken(request: FastifyRequest, maximumTokenLength = 4_096)
 
 function badMessage(message: string): OpensteerError {
   return new OpensteerError({ code: "bad_request", message });
-}
-
-function personalResponseScopes(input: unknown, sessionId: string | undefined): string[] {
-  const scopes = sessionId ? ["shell", `session:${sessionId}`] : ["shell"];
-  if (!input || typeof input !== "object") return scopes;
-  if ("threadId" in input && typeof input.threadId === "string")
-    scopes.push(`thread:${input.threadId}`);
-  if ("selectedThreadId" in input && typeof input.selectedThreadId === "string")
-    scopes.push(`thread:${input.selectedThreadId}`);
-  if ("nodeId" in input && typeof input.nodeId === "string") scopes.push(`node:${input.nodeId}`);
-  return scopes;
 }

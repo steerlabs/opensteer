@@ -259,10 +259,6 @@ export class PasswordSignInService {
     );
   }
 
-  authorityChanged(): void {
-    void this.#track(this.#reconcileOperations().catch(this.#onError));
-  }
-
   async sweepAfterRestart(): Promise<void> {
     let after: RequestId | null = null;
     for (;;) {

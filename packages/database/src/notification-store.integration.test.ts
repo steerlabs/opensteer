@@ -82,7 +82,6 @@ integration("notification decision boundary", () => {
     const transitions: NotificationTransition[] = [];
     installPersonalMutationHooks(database, {
       wake() {},
-      suspend: () => ({ committed() {}, rolledBack() {} }),
       onFailure(error) {
         throw error;
       },

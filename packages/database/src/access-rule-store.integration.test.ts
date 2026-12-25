@@ -38,7 +38,6 @@ beforeEach(async () => {
   installPersonalMutationHooks(db, {
     wake() {},
     react: (reaction) => void reactions.push(reaction),
-    suspend: () => ({ committed() {}, rolledBack() {} }),
     onFailure(error) {
       throw error;
     },

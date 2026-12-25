@@ -2321,6 +2321,12 @@ integration("IdentityService", () => {
       email: "owner@personal.opensteer.invalid",
     });
     await expect(identity.configuration()).resolves.toMatchObject({ setupState: "complete" });
+    // The cookie outlives the idle deadline the Host renews on use, so a week of steady use
+    // never loses it and never gives the open window another session.
+    const lasting = `; Max-Age=${30 * 24 * 60 * 60};`;
+    expect(first.headers.getSetCookie().filter((cookie) => cookie.includes(lasting))).toEqual([
+      expect.stringMatching(/^opensteer\.session=[^;]+;/u),
+    ]);
     // Automatic machine-owner claims leave the sign-in timestamp empty.
     await expect(
       database
@@ -2346,7 +2352,11 @@ integration("IdentityService", () => {
       new Headers({ cookie: cookieHeader(first.headers), origin }),
     );
     expect(restarted.data.session.id).toBe(first.data.session.id);
-    expect(restarted.headers.getSetCookie()).toEqual([]);
+    // It comes back with its cookie, which one given by an older Home would have outlived.
+    expect(sessionCookieHeader(restarted.headers)).toBe(sessionCookieHeader(first.headers));
+    expect(
+      Number(/Max-Age=(\d+)/u.exec(restarted.headers.getSetCookie()[0]!)?.[1]),
+    ).toBeGreaterThan(30 * 24 * 60 * 60 - 120);
     await expect(
       database
         .selectFrom("authSessions")
@@ -2361,6 +2371,10 @@ integration("IdentityService", () => {
     const restored = await identity.claimLocalMachineOwner(token, new Headers({ origin }));
     expect(restored.data.session.user.id).toBe(first.data.session.user.id);
     expect(restored.data.session.id).not.toBe(first.data.session.id);
+    // Without a password it is another way in, and its cookie lasts all the same.
+    expect(restored.headers.getSetCookie().filter((cookie) => cookie.includes(lasting))).toEqual([
+      expect.stringMatching(/^opensteer\.session=[^;]+;/u),
+    ]);
     await expect(database.selectFrom("users").select("id").execute()).resolves.toHaveLength(1);
     await expect(
       database.selectFrom("ownerEnrollments").selectAll().executeTakeFirstOrThrow(),

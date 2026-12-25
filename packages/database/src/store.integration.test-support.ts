@@ -114,7 +114,6 @@ export async function createStoreFixture(
       onFailure(error) {
         throw error;
       },
-      suspend: () => ({ committed() {}, rolledBack() {} }),
     });
     const store = new OpensteerStore(database);
     const { createPersonalRunFixturePort } = await import("./personal-run-fixture.test-support.js");

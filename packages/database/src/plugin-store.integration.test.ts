@@ -160,7 +160,19 @@ describeStore("personal plugin packages", (test) => {
 
     // Account authorization loss invokes this same disconnect scrub, irrespective of age.
     await records.purgeAccountData(owner.userId, [workspace], []);
-    expect(await records.execution("recent")).toMatchObject({ state: "interrupted", result: null });
+    // Finished work keeps how it ended, without its result. Work that was open ends here.
+    const reason = "Plugin account disconnected. Reconnect it before starting new work.";
+    expect(await records.execution("recent")).toMatchObject({
+      state: "completed",
+      result: null,
+      reason,
+    });
+    for (const id of ["waiting", "answered"])
+      expect(await records.execution(id)).toMatchObject({
+        state: "interrupted",
+        result: null,
+        reason,
+      });
     expect(await f.store.requests.get(waiting)).toMatchObject({ status: "cancelled" });
     expect(JSON.stringify(await f.store.requests.get(recent))).not.toContain(canary);
     expect(JSON.stringify(await f.store.requests.get(waiting))).not.toContain(canary);

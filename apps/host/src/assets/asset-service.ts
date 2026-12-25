@@ -83,9 +83,7 @@ export class AssetService {
     deploymentId: DeploymentId;
     access: TranscriptFileAccess;
     authorizeMedia: (input: FileContext & { sessionId: string }) => Promise<boolean>;
-    guardRead?: (
-      input: FileContext & { sessionId: string; resource: ResolvedTranscriptFile["resource"] },
-    ) => { current(): boolean; release(): void };
+    guardRead?: (input: { readonly sessionId: string }) => { current(): boolean; release(): void };
     now?: () => number;
   };
   constructor(options: AssetService["options"]) {
