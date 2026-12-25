@@ -208,6 +208,8 @@ async function createHomeHarness(options: {
     } = {},
   ) => {
     const now = new Date();
+    // Before `now`, so that a renewal is seen to move it.
+    const made = new Date(now.getTime() - 60_000);
     const sessionId = createId("authSession");
     const token = randomBytes(32).toString("base64url");
     const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1_000);
@@ -216,14 +218,14 @@ async function createHomeHarness(options: {
       .insertInto("authSessions")
       .values({
         absoluteExpiresAt,
-        createdAt: now,
+        createdAt: made,
         deviceLabel: "Remote Probe",
         expiresAt,
         id: sessionId,
         ipAddress: null,
         lastSeenAt: now,
         token,
-        updatedAt: now,
+        updatedAt: made,
         userAgent: "Probe/1.0",
         userId: ownerSession.user.id,
         ...facts,
@@ -1408,18 +1410,21 @@ describe("session authentication and post-handler revalidation equivalence matri
           name: "due for renewal",
           facts: { expiresAt: at(6 * day) },
           writes: [updated],
-          changed: { expiresAt: at(7 * day) },
+          changed: { expiresAt: at(7 * day), updatedAt: now },
         },
         {
           name: "due for renewal, seen long ago",
           facts: { expiresAt: at(1), lastSeenAt: at(-6 * day) },
           writes: [updated, updated],
-          changed: { expiresAt: at(7 * day), lastSeenAt: now },
+          changed: { expiresAt: at(7 * day), lastSeenAt: now, updatedAt: now },
         },
         {
           name: "due for renewal, not to be remembered",
           facts: { expiresAt: at(6 * day) },
           cookies: (credential) => `opensteer.session=${signed(credential)}; ${dontRemember}`,
+          // Nothing renews it, so it stays due: the lookup and then the whole old path, each time.
+          // No sign-in of the Home's makes such a session.
+          statements: 6,
         },
         { name: "idle past its week", facts: { expiresAt: at(-1) }, refused: refusedAndDeleted },
         {
@@ -1633,8 +1638,15 @@ describe("session authentication and post-handler revalidation equivalence matri
       );
       await other.commit().execute();
       const answer = await asked;
-      expect(answer.json()).toMatchObject({ ok: false });
-      expect(answer.body).not.toContain(issued.sessionId);
+      // The library throws when the session it renews is gone, and the Home has always answered
+      // that as a fault of its own; the next request is the ordinary refusal.
+      expect(answer.statusCode).toBe(500);
+      expect(answer.json()).toEqual({
+        ok: false,
+        error: { code: "internal", message: "Internal server error", retryable: false },
+      });
+      const { "content-length": _length, date: _date, ...answered } = answer.headers;
+      expect(answered).toEqual(headers);
       expect(writes).toEqual([updated]);
       expect(await stored(home, issued.token)).toBeUndefined();
     }, 30_000);
