@@ -725,6 +725,8 @@ export class CloudflaredConnectorSupervisor {
 
   #writeToken(filePath: string, token: string): Promise<void> {
     return tokenFiles.run(filePath, async () => {
+      // One that was replaced while it prepared its start must not write over the next one's token.
+      if (this.#stopping) throw new Error("Opensteer Connect is stopping.");
       await this.#privateFiles.writeFileAtomic(filePath, token);
       tokenWriters.set(filePath, this);
     });
