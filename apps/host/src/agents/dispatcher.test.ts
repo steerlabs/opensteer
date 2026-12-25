@@ -7,7 +7,13 @@ import {
   createId,
   type Message,
 } from "@opensteer/core";
-import type { AttachmentRow, CommandRow, OpensteerStore } from "@opensteer/database";
+import {
+  createDatabase,
+  type AttachmentRow,
+  type CommandRow,
+  type OpensteerStore,
+} from "@opensteer/database";
+import { EventEmitter } from "node:events";
 import { CommandDispatchError } from "@opensteer/orchestration";
 import {
   HarnessModelDescriptorSchema,
@@ -34,6 +40,26 @@ const quietHome = (agentsOff = false) => {
     }),
   };
 };
+
+/** What a checkout really throws while PostgreSQL shuts down. */
+async function databaseRefusal(): Promise<Error> {
+  const pool = Object.assign(new EventEmitter(), {
+    connect: () =>
+      Promise.reject(
+        Object.assign(new Error("the database system is shutting down"), { code: "57P03" }),
+      ),
+    options: {},
+  }) as unknown as Parameters<typeof createDatabase>[1];
+  const database = createDatabase({ connectionString: "" }, pool);
+  return database
+    .selectFrom("runs")
+    .select("id")
+    .execute()
+    .then(
+      () => expect.unreachable(),
+      (error: Error) => error,
+    );
+}
 
 describe("HostCommandDispatcher Request responses", () => {
   it("decrypts the sealed response only at Runner dispatch", async () => {
@@ -170,6 +196,7 @@ describe("HostCommandDispatcher Request responses", () => {
       script: { interpreter: null, text: "console.log('ok')" },
       trigger: { createdBy: userId, id: triggerId, name: "V1 trigger" },
     };
+    const loadDispatchContext = vi.fn(async () => context);
     const runnerRefusal = new CommandDispatchError("Stopping could not be confirmed.", "retry", {
       cause: {
         code: "conflict",
@@ -209,7 +236,7 @@ describe("HostCommandDispatcher Request responses", () => {
       } as never,
       triggerControlTokens: { issue: () => "trigger-token" } as never,
       triggers: {
-        loadDispatchContext: async () => context,
+        loadDispatchContext,
         startExecution: async () => ({
           connectionId: null,
           context,
@@ -219,6 +246,15 @@ describe("HostCommandDispatcher Request responses", () => {
     });
 
     await expect(dispatcher.dispatch(command, new AbortController().signal)).rejects.toMatchObject({
+      disposition: "retry",
+      provenNotStarted: true,
+    });
+
+    // A firing whose first read found no database was not started either: it waits, not fails.
+    const refusal = await databaseRefusal();
+    loadDispatchContext.mockRejectedValueOnce(refusal);
+    await expect(dispatcher.dispatch(command, new AbortController().signal)).rejects.toMatchObject({
+      cause: refusal,
       disposition: "retry",
       provenNotStarted: true,
     });
@@ -896,6 +932,29 @@ describe("HostCommandDispatcher model selection", () => {
       expect(command.context.personLineage).toBe(personLineage);
     },
   );
+  it("never says a task's access ended when the database refused to say whether it did", async () => {
+    const connected = {
+      lineage: {
+        fromChat: false,
+        personLineage: false,
+        runConnectionId: "agentConnection_1",
+        taskOriginConnectionId: "agentConnection_1",
+      },
+      models: [gpt5],
+      modelSelection: { modelId: "gpt-5", options: {}, providerId: "openai" },
+    };
+    const refusal = await databaseRefusal();
+    const unanswered = dispatchRun({ ...connected, authorityFailure: refusal });
+    // The coordinator keeps a Run waiting for exactly this error.
+    await expect(unanswered.run()).rejects.toBe(refusal);
+    expect(unanswered.dispatch).not.toHaveBeenCalled();
+
+    const ended = dispatchRun({ ...connected, authorityFailure: new Error("no such binding") });
+    await expect(ended.run()).rejects.toMatchObject({
+      disposition: "failed",
+      message: "This task's access ended.",
+    });
+  });
   describe("where the Run works", () => {
     const plan = {
       models: [gpt5],
@@ -1099,6 +1158,7 @@ describe("HostCommandDispatcher model selection", () => {
       readonly runConnectionId: string | null;
       readonly taskOriginConnectionId: string | null;
     };
+    readonly authorityFailure?: Error;
     /** The Run's computer is not the Agent home computer. */
     readonly away?: boolean;
     readonly homeConnected?: boolean;
@@ -1180,6 +1240,7 @@ describe("HostCommandDispatcher model selection", () => {
       store: {
         database: quietHome(input.agentsOffAtSend),
         admitExecution: async () => {
+          if (input.authorityFailure) throw input.authorityFailure;
           if (input.lineage?.runConnectionId)
             return {
               agentConnection: {

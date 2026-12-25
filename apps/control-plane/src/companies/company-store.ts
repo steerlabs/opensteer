@@ -347,6 +347,14 @@ export class CompanyStore {
         .where("companyId", "=", id)
         .returning(["id", "provenAt"])
         .execute();
+      // Held in one order first, as whoever else takes several of them does.
+      await transaction
+        .selectFrom("authAccounts")
+        .select("id")
+        .where("providerId", "=", id)
+        .orderBy("id")
+        .forUpdate()
+        .execute();
       await transaction.deleteFrom("authAccounts").where("providerId", "=", id).execute();
       const bound = await transaction
         .selectFrom("users")
