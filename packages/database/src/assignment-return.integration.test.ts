@@ -7,6 +7,7 @@ import { readTranscriptItem, readTranscriptPage } from "./personal-sync-store.js
 import { lockPersonalSyncState } from "./personal-transaction.js";
 import {
   createId,
+  createToolOutput,
   harnessUsageLimitFailureCode,
   ModelSelectionSchema,
   type AssignmentId,
@@ -895,6 +896,30 @@ describeStore("Assignment result delivery", (it) => {
         .where("messageId", "=", returned!.id)
         .executeTakeFirstOrThrow(),
     ).toEqual({ runId: s.f.run.id, steerCommandId: expect.any(String) });
+  });
+
+  it("says that a child ended without a final reply instead of passing on its last remark", async ({
+    storeFixture,
+  }) => {
+    const s = await deliveryFixture(storeFixture, "return-no-final-reply");
+    const child = await s.delegate("Audit the site");
+    await child.reply(1, "I'll read the pages first.");
+    const callId = "read-pages";
+    await child.emit({
+      ordinal: 2,
+      type: "tool.started",
+      data: { callId, tool: { namespace: "codex", name: "exec_command" }, arguments: {} },
+    });
+    await child.emit({
+      ordinal: 3,
+      type: "tool.completed",
+      data: { callId, isError: false, output: createToolOutput("ok") },
+    });
+    await child.emit({ ordinal: 4, type: "run.completed", data: { status: "completed" } });
+    const { result } = await s.read(child.assignment.id);
+    expect(result).toBe(
+      "The task ended without a final reply, so its work may not be done. The last it wrote:\n\nI'll read the pages first.",
+    );
   });
 
   it("delivers child questions and results to the running assigner across a model change", async ({
