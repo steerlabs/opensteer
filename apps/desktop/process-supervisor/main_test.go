@@ -113,3 +113,17 @@ func TestReportTreeIsOptIn(t *testing.T) {
 		t.Fatalf("reporting launch = %#v, %v", reporting, err)
 	}
 }
+
+func TestGracefulInterruptIsOptIn(t *testing.T) {
+	target := absoluteTestPath("postgres")
+	plain, err := parseLaunch([]string{"--", target, "--graceful-interrupt"}, false)
+	if err != nil || plain.gracefulInterrupt || len(plain.arguments) != 1 {
+		t.Fatalf("ordinary launch = %#v, %v", plain, err)
+	}
+	for _, onWindows := range []bool{false, true} {
+		interrupted, err := parseLaunch([]string{"--graceful-interrupt", "--", target, "-p", "1"}, onWindows)
+		if err != nil || !interrupted.gracefulInterrupt || len(interrupted.arguments) != 2 {
+			t.Fatalf("interrupted launch = %#v, %v", interrupted, err)
+		}
+	}
+}

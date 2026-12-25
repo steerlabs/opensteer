@@ -1,6 +1,8 @@
 import { OpensteerError, createId, type CommandId } from "@opensteer/core";
 import type { CommandRow, PendingCommandRow } from "@opensteer/database";
 import { aPersonWaits } from "@opensteer/database/person-first";
+import { createDatabase } from "@opensteer/database/connection";
+import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import {
   CommandDispatchError,
@@ -597,7 +599,10 @@ describe("ExecutionCoordinator", () => {
         command.id,
         expect.objectContaining({ cause: refused }),
         // A call cannot wait for another try: the store ends it with this instead.
-        { failure: "The AI engine could not be started.", provenNotStarted: true },
+        {
+          failure: "Opensteer had a problem before it could start this. Send it again.",
+          provenNotStarted: true,
+        },
       );
     });
 
@@ -625,7 +630,7 @@ describe("ExecutionCoordinator", () => {
         expect(failCommand.mock.calls).toEqual([
           [
             command.id,
-            "The AI engine could not be started.",
+            "Opensteer had a problem before it could start this. Send it again.",
             undefined,
             undefined,
             { provenNotStarted: true },
@@ -641,6 +646,63 @@ describe("ExecutionCoordinator", () => {
       );
       const { failCommand } = await run(pendingCommand(), [...offline, refused]);
       expect(failCommand).not.toHaveBeenCalled();
+    });
+
+    describe("because it has no database connection", () => {
+      /** What a checkout really throws while PostgreSQL shuts down. */
+      const unavailable = async () => {
+        const pool = Object.assign(new EventEmitter(), {
+          connect: () =>
+            Promise.reject(
+              Object.assign(new Error("the database system is shutting down"), { code: "57P03" }),
+            ),
+          options: {},
+        }) as unknown as Parameters<typeof createDatabase>[1];
+        const database = createDatabase({ connectionString: "" }, pool);
+        return database
+          .selectFrom("runs")
+          .select("id")
+          .execute()
+          .then(
+            () => expect.unreachable(),
+            (error: Error) => error,
+          );
+      };
+
+      it("keeps a Run waiting for as long as that lasts, then sends it", async () => {
+        const failure = await unavailable();
+        const lastCheck = new CommandDispatchError(failure.message, "retry", {
+          cause: failure,
+          provenNotStarted: true,
+        });
+        const command = pendingCommand();
+        const { dispatch, failCommand, retryCommand } = await run(command, [
+          ...Array(20).fill(failure),
+          lastCheck,
+          // Its own failures still count from none.
+          ...Array(4).fill(refused),
+        ]);
+        expect(dispatch).toHaveBeenCalledTimes(26);
+        expect(failCommand).not.toHaveBeenCalled();
+        expect(retryCommand).toHaveBeenNthCalledWith(1, command.id, expect.anything(), {
+          failure: "Opensteer had a problem before it could start this. Send it again.",
+          provenNotStarted: true,
+        });
+      });
+
+      it("sends an answer or a stop again, and still ends a steer, which its task requeues", async () => {
+        const failure = await unavailable();
+        for (const type of ["request.respond", "run.interrupt", "node.stop"] as const) {
+          const { dispatch, failCommand } = await run(pendingCommand({ payload: { type }, type }), [
+            failure,
+          ]);
+          expect(dispatch).toHaveBeenCalledTimes(2);
+          expect(failCommand).not.toHaveBeenCalled();
+        }
+        const steer = pendingCommand({ payload: { type: "run.steer" }, type: "run.steer" });
+        const { dispatch } = await run(steer, [failure]);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+      });
     });
 
     it("leaves every other command to fail at once", async () => {
