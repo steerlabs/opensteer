@@ -52,7 +52,7 @@ export function readPersonalDetailSnapshot(
         input.anchorItemId,
         input.acceptDeferredWork,
       ),
-    resume: (tx, state, after) =>
-      resumedThreadValue(tx, state, input.viewerId, input.scope.threadId, after),
+    resume: (tx, state, after, contextSequence) =>
+      resumedThreadValue(tx, state, input.viewerId, input.scope.threadId, after, contextSequence),
   });
 }

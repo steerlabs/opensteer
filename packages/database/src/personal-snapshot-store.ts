@@ -250,19 +250,23 @@ export async function resumedThreadValue(
   viewerId: UserId,
   threadId: ThreadId,
   after: string,
+  /** As this cut already read it, null when there is none; undefined asks for it here. */
+  contextSequence: string | null | undefined,
 ) {
   const moved = (sequence: string | null | undefined) => BigInt(sequence ?? "0") > BigInt(after);
   const changed =
     [...returnHintResources].some((kind) => moved(state.resourceRevisions[kind])) ||
     moved(
-      (
-        await tx
-          .selectFrom("providerSessions")
-          .select(sql<string | null>`context_snapshot->>'sequence'`.as("sequence"))
-          .where("threadId", "=", threadId)
-          .where("active", "=", true)
-          .executeTakeFirst()
-      )?.sequence,
+      contextSequence === undefined
+        ? (
+            await tx
+              .selectFrom("providerSessions")
+              .select(sql<string | null>`context_snapshot->>'sequence'`.as("sequence"))
+              .where("threadId", "=", threadId)
+              .where("active", "=", true)
+              .executeTakeFirst()
+          )?.sequence
+        : contextSequence,
     );
   const value = changed ? await detailThreadValue(tx, viewerId, threadId) : undefined;
   // The task row did not change, its derived hint did: stamp the cut so a reader holding the

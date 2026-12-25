@@ -91,8 +91,9 @@ export function withPersonalSyncRead<Result>(
     });
 }
 
-export async function authorizedSyncState(tx: Read, viewerId: UserId) {
-  const state = await tx
+/** The sync state of the ready, active personal Deployment, for its enabled owner and nobody else. */
+function viewerSyncState(tx: Read, viewerId: UserId) {
+  return tx
     .selectFrom("clientSyncState as sync")
     .innerJoin("deployments as deployment", "deployment.id", "sync.deploymentId")
     .leftJoin("personalSettings as settings", (join) =>
@@ -122,14 +123,46 @@ export async function authorizedSyncState(tx: Read, viewerId: UserId) {
     .where("owner.disabledAt", "is", null)
     .where("deployment.lifecycle", "=", "active")
     .where("sync.ready", "=", true)
-    .limit(1)
+    .limit(1);
+}
+
+function unavailableToViewer(): never {
+  throw new OpensteerError({
+    code: "forbidden",
+    message: "Personal Opensteer is unavailable to this viewer",
+  });
+}
+
+export async function authorizedSyncState(tx: Read, viewerId: UserId) {
+  return (await viewerSyncState(tx, viewerId).executeTakeFirst()) ?? unavailableToViewer();
+}
+
+/**
+ * `authorizedSyncState`, whether `authorizedDetail` finds the task, and the commit its active
+ * session last measured its context in (null without one), in one statement: a task's replay asks
+ * all three for every change. A task that is not found leaves the viewer's row as it is.
+ */
+async function authorizedTaskReplay(tx: Read, viewerId: UserId, threadId: ThreadId) {
+  const row = await viewerSyncState(tx, viewerId)
+    .leftJoin("threads as task", (join) =>
+      join
+        .on("task.id", "=", threadId)
+        .on("task.removedAt", "is", null)
+        .on("task.createdBy", "=", viewerId),
+    )
+    .select("task.id as taskId")
+    .select((eb) =>
+      eb
+        .selectFrom("providerSessions as session")
+        .select(sql<string | null>`session.context_snapshot->>'sequence'`.as("sequence"))
+        .whereRef("session.threadId", "=", "task.id")
+        // Written out, so that any plan can use the index of active sessions.
+        .where("session.active", "=", sql.lit(true))
+        .as("contextSequence"),
+    )
     .executeTakeFirst();
-  if (!state)
-    throw new OpensteerError({
-      code: "forbidden",
-      message: "Personal Opensteer is unavailable to this viewer",
-    });
-  return state;
+  const { taskId, contextSequence, ...state } = row ?? unavailableToViewer();
+  return { state, found: taskId !== null, contextSequence };
 }
 
 type DetailScope = Exclude<PersonalReadScope, { kind: "shell" }>;
@@ -180,18 +213,26 @@ export async function readPersonalScopeCut<Snapshot>(
       tx: Read,
       state: Awaited<ReturnType<typeof authorizedSyncState>>,
     ) => Promise<Snapshot>;
-    /** Derived values a resumed reader must see even when no feed row carried them. */
+    /**
+     * Derived values a resumed reader must see even when no feed row carried them.
+     * `contextSequence` is undefined when this cut did not read it, null when there is none.
+     */
     readonly resume?: (
       tx: Read,
       state: Awaited<ReturnType<typeof authorizedSyncState>>,
       after: string,
+      contextSequence: string | null | undefined,
     ) => Promise<Omit<ReplayChange, "sequence" | "ordinal"> | null>;
   },
 ) {
   return withPersonalSyncRead(database, async (tx) => {
-    const state = await authorizedSyncState(tx, input.viewerId);
     const selected = input.scope;
     const cursor = input.cursor;
+    const task =
+      cursor && selected.kind === "thread"
+        ? await authorizedTaskReplay(tx, input.viewerId, selected.threadId)
+        : undefined;
+    const state = task?.state ?? (await authorizedSyncState(tx, input.viewerId));
     if (
       cursor &&
       (cursor.deploymentId !== state.deploymentId || cursor.viewerId !== input.viewerId)
@@ -200,8 +241,11 @@ export async function readPersonalScopeCut<Snapshot>(
         code: "forbidden",
         message: "The resume cursor belongs to another viewer or Deployment",
       });
-    if (selected.kind !== "shell" && !(await authorizedDetail(tx, input.viewerId, selected)))
-      return { kind: "removed" as const, state };
+    const found =
+      task?.found ??
+      (selected.kind === "shell" ||
+        (await authorizedDetail(tx, input.viewerId, selected)) !== null);
+    if (!found) return { kind: "removed" as const, state };
     const scopeKey = personalScopeKey(selected);
     // The Host repairs any scope it cannot replay with a snapshot on the same subscription.
     const snapshot = async () =>
@@ -298,7 +342,7 @@ export async function readPersonalScopeCut<Snapshot>(
     }
     if (previous !== state.sequence)
       commits.push({ fromSequence: previous, throughSequence: state.sequence, changes: [] });
-    const derived = await input.resume?.(tx, state, cursor.afterSequence);
+    const derived = await input.resume?.(tx, state, cursor.afterSequence, task?.contextSequence);
     const final = commits.at(-1)!;
     if (
       derived &&
