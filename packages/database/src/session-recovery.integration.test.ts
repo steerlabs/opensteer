@@ -797,6 +797,34 @@ describeStore("Broken provider session recovery", (it) => {
     const lost = await attempt("before-the-loss");
     await lost.report("run.started", { status: "running" });
     await lost.say("I look for the address.");
+    // The person's answers go to a call whose computer is already gone.
+    const ask = async (title: string, secret: boolean, answer: string | null) => {
+      const { request } = await store.requests.create({
+        callId: title,
+        kind: "person.question",
+        mode: "durable",
+        originatingRunId: turn.run.id,
+        originatingThreadId: thread.id,
+        requestedBy: userId,
+        requiredActor: "requester",
+        payload: { kind: "person.question" },
+        presentation: {
+          kind: "form",
+          title,
+          fields: [{ id: "it", prompt: `${title}?`, custom: true, multiSelect: false, secret }],
+        },
+      });
+      if (answer === null) return;
+      await store.requests.answerPersonQuestion({
+        requestId: request.id,
+        resolvedBy: userId,
+        expectedRevision: (await store.requests.revision(request.id))!,
+        response: { kind: "form", answers: { it: [answer] } },
+      });
+    };
+    await ask("Which address", false, "Harbour Street 4");
+    await ask("Which password", true, "hunter2");
+    await ask("Which colour", false, null);
     await lose();
 
     // The engine finds no conversation. The same Run goes on in a new one, and reads the note.
@@ -811,6 +839,9 @@ describeStore("Broken provider session recovery", (it) => {
     expect(anew.inputs).toMatch(
       /turn was cut off.*work before this one with: Alex is a customer\..*Answer the customer/u,
     );
+    expect(anew.inputs).toContain("'Which address' was answered: Which address? Harbour Street 4");
+    expect(anew.inputs).toMatch(/'Which password' was answered with a secret/u);
+    expect(anew.inputs).not.toMatch(/hunter2|'Which colour' was answered/u);
     const history = JSON.stringify(anew.initialContext?.messages);
     expect(history).toContain("Who is Alex?");
     expect(history).toContain("Alex is a customer.");

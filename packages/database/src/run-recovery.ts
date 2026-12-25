@@ -7,6 +7,8 @@ import {
 import { beginPersonalRunFinish, readFinishChildren } from "./personal-run-state.js";
 import { createHash } from "node:crypto";
 import {
+  answeredQuestion,
+  answeredQuestionWithin,
   createId,
   runTerminationUnprovenCode,
   utf8Prefix,
@@ -72,6 +74,7 @@ async function lostToPlannedStop(
 }
 
 const quotedInputs = 10;
+const answerQuoteBytes = 16 * 1_024;
 
 /**
  * Whether the computer itself may have gone down, and with it what its programs had not yet written
@@ -144,6 +147,39 @@ async function replyBefore(
       .content.flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("")
   );
+}
+
+/**
+ * What the person answered while the Run lasted. An answer goes to the call that waits for it, and
+ * counts as delivered there, also when the computer behind that call was already gone.
+ */
+async function answersGiven(
+  transaction: Transaction<DatabaseSchema>,
+  runId: RunId,
+): Promise<string | undefined> {
+  const settled = await transaction
+    .selectFrom("requests")
+    .select(["kind", "presentation", "response", "status"])
+    .where("originatingRunId", "=", runId)
+    .where("kind", "=", "person.question")
+    .where("mode", "=", "durable")
+    .where("status", "in", ["fulfilled", "declined"])
+    .orderBy("resolvedAt", "desc")
+    .limit(10)
+    .execute();
+  if (settled.length === 0) return undefined;
+  return [
+    "The person settled these questions of yours. Their answers may not have reached you:",
+    ...settled.reverse().map((request) => {
+      const title = utf8Prefix(request.presentation.title, 160);
+      const question = answeredQuestion(request);
+      if (!question)
+        return `- '${title}' was answered with a secret, which is not repeated here. Ask again if you do not have it.`;
+      if (question.outcome === "dismissed") return `- '${title}' was dismissed without an answer.`;
+      const { answers, truncated } = answeredQuestionWithin(question, answerQuoteBytes);
+      return `- '${title}' was answered: ${answers.map(({ prompt, answer }) => `${prompt} ${answer.join(", ")}`).join("; ")}${truncated ? " (cut; read it whole with opensteer_task_read)" : ""}`;
+    }),
+  ].join("\n");
 }
 
 /** What the Home saw the agent do last, for one whose own conversation may have lost its end. */
@@ -419,6 +455,8 @@ export async function recoverLostRunTransaction(
         text: summary,
       },
     ];
+    const answers = await answersGiven(transaction, run.id);
+    if (answers) content.push({ type: "text", text: answers });
     // An engine writes its conversation to its computer's disk without waiting for it. A computer
     // that loses power takes the last half minute with it: the message being worked on, too.
     if (!lost.firstEventAt || powerLoss) {
