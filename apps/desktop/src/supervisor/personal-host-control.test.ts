@@ -144,13 +144,16 @@ describe("NativePersonalHostControl bootstrap", () => {
     };
 
     /** A Host that takes `tookMs` over every answer, and gives none to a question given up before. */
-    function slowHost(tookMs: number) {
+    function slowHost(tookMs: number, claimMs = tookMs) {
       const asked: string[] = [];
       const fetch = (_deploymentId: string, input: URL | RequestInfo, init: RequestInit) =>
         new Promise<Response>((resolve, reject) => {
           const request = new Request(input, init);
           asked.push(new URL(request.url).pathname);
-          const timer = setTimeout(() => resolve(answers(request)), tookMs);
+          const timer = setTimeout(
+            () => resolve(answers(request)),
+            request.url.endsWith("/v1/rpc/auth.setup.claim") ? claimMs : tookMs,
+          );
           init.signal?.addEventListener("abort", () => {
             clearTimeout(timer);
             reject(init.signal?.reason);
@@ -184,6 +187,29 @@ describe("NativePersonalHostControl bootstrap", () => {
       await home;
       // Asked again with twice the time after 2 s and 4 s, not over and over.
       expect(host.asked.filter((path) => path.endsWith("personal.shell.get"))).toHaveLength(3);
+    });
+
+    it("waits for the claim that makes the owner for as long as the start does, and puts it once", async () => {
+      const deployment = { ...manifest(), ownerInitialized: false };
+      const host = slowHost(10, 240_000);
+      const control = new NativePersonalHostControl({ fetch: host.fetch });
+      const claims = () => host.asked.filter((path) => path.endsWith("auth.setup.claim")).length;
+
+      const claimed = expect(
+        control.bootstrap(hostOrigin, deployment, token, new AbortController().signal),
+      ).resolves.toEqual({ runnerEnrollmentToken: "runner-enrollment-token-12345" });
+      await vi.advanceTimersByTimeAsync(241_000);
+      await claimed;
+      expect(claims()).toBe(1);
+
+      const start = new AbortController();
+      const ended = expect(
+        control.bootstrap(hostOrigin, deployment, token, start.signal),
+      ).rejects.toThrow("The start ended.");
+      await vi.advanceTimersByTimeAsync(100_000);
+      start.abort(new Error("The start ended."));
+      await ended;
+      expect(claims()).toBe(2);
     });
 
     it("asks a starting Host again when a connection to it broke, and no other failure", async () => {

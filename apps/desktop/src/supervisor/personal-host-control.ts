@@ -348,14 +348,14 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     // session after every Host start; it grants no extra administrative powers.
     // The Host keeps the session this partition already holds instead of minting one.
     // The first claim makes the owner, and one put again while it still runs is refused for good:
-    // that one is put once and waited for.
+    // that one is put once and waited for, for as long as the start waits.
     if (manifest.ownerInitialized)
       await this.#ask(
         signal,
         (deadline) => this.#claim(origin, manifest, claimToken, deadline),
         unanswered,
       );
-    else await this.#claim(origin, manifest, claimToken, signal);
+    else await this.#claim(origin, manifest, claimToken, signal, { once: true });
     const afterClaim = await read(true);
     if (afterClaim.setupUrl !== null) throw new PersonalOwnerClaimRequiredError();
     return { runnerEnrollmentToken: afterClaim.runnerEnrollmentToken };
@@ -400,9 +400,10 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     manifest: PersonalDeploymentManifest,
     token: string,
     signal: AbortSignal,
-    options: { readonly present?: true } = {},
+    options: { readonly once?: true; readonly present?: true } = {},
   ): Promise<string> {
-    const claimed = await this.#hostApi(manifest.deploymentId, origin)["auth.setup.claim"](
+    const api = this.#hostApi(manifest.deploymentId, origin, options.once);
+    const claimed = await api["auth.setup.claim"](
       {
         kind: "local-machine-owner",
         token,
@@ -514,8 +515,9 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     );
   }
 
-  #hostApi(deploymentId: string, origin: string): HostApiClient {
+  #hostApi(deploymentId: string, origin: string, callerDeadline = false): HostApiClient {
     return createDesktopHostApi({
+      callerDeadline,
       origin,
       fetch: (input, init) => this.#fetch(deploymentId, input, init),
     });
