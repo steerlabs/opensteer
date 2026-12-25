@@ -36,6 +36,7 @@ export const nameBrowserInput = z.strictObject({
   browserId: z.string().min(1).max(255),
   name: browserName,
 });
+export const eraseBrowserInput = z.strictObject({ browserId: z.string().min(1).max(255) });
 /** One of a computer's browsers, as its Home and the person's own apps are told of it. */
 export interface ListedBrowser {
   readonly browserId: string;
