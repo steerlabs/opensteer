@@ -79,6 +79,15 @@ export const askedByItsAgent = (titles: readonly string[] = []) => sql<boolean>`
       and asked.arguments->>'title' = requests.presentation->>'title')))`;
 
 /**
+ * Whether the tool call `lost` was to bring the answer to a row of `requests`: the ask itself, or a
+ * later read of it.
+ */
+export const bringsAnswer = () => sql<boolean>`(lost.tool->>'namespace' = 'opensteer' and (
+  (lost.tool->>'name' = 'ask_person' and lost.arguments->>'title' = requests.presentation->>'title')
+  or (lost.tool->>'name' = 'opensteer_request_read'
+    and position(requests.id in lost.arguments->>'requestId') > 0)))`;
+
+/**
  * Whether an agent started a turn of this Run with a note that tells the answer to this Request in
  * full. The mark behind the answer says so. Such an answer is delivered, and nothing waits for it.
  */

@@ -1,4 +1,9 @@
-import { askedByItsAgent, runLiveAssignment, toldWithNote } from "./work-predicates.js";
+import {
+  askedByItsAgent,
+  bringsAnswer,
+  runLiveAssignment,
+  toldWithNote,
+} from "./work-predicates.js";
 import { lockRunProjectionRows } from "./run-projection-locks.js";
 import { redactToolArgumentsForStorage } from "@opensteer/protocol/command-table";
 import { outsideName } from "@opensteer/shared/outsideName";
@@ -1268,10 +1273,13 @@ async function lockReportedRows(
   together.rowsLocked = true;
 }
 
+/** How a tool's output calls a Request pending: as JSON, or as JSON in the text of a result. */
+const pendingInOutput = String.raw`status\\*"\s*:\s*\\*"pending`;
+
 /**
- * An engine reports a question's call as failed although its answer had left this Home: the line
- * between them broke. The answer is not delivered then. The next call that asks the same gets it,
- * or it comes as a message once the Run is over.
+ * An engine reports a call as failed that was to bring an answer, although the answer had left this
+ * Home: the line between them broke. The answer is not delivered then. The next call that asks the
+ * same gets it, or it comes as a message once the Run is over.
  */
 async function releaseLostAnswers(
   tx: Transaction<DatabaseSchema>,
@@ -1283,38 +1291,44 @@ async function releaseLostAnswers(
   );
   if (failed.length === 0) return;
   // A call that began and failed while its computer could not report has no row yet.
-  const titles = events.flatMap((event) =>
-    event.type === "tool.started" &&
-    failed.includes(event.data.callId) &&
-    event.data.tool.namespace === "opensteer" &&
-    event.data.tool.name === "ask_person" &&
-    isRecord(event.data.arguments) &&
-    typeof event.data.arguments.title === "string"
-      ? [event.data.arguments.title]
-      : [],
-  );
+  const begun = (name: string, argument: string) =>
+    events.flatMap((event) => {
+      if (event.type !== "tool.started" || !isRecord(event.data.arguments)) return [];
+      const { callId, tool, arguments: given } = event.data;
+      const value = given[argument];
+      return tool.namespace === "opensteer" && tool.name === name && typeof value === "string"
+        ? [{ failed: failed.includes(callId), value }]
+        : [];
+    });
+  const asked = begun("ask_person", "title");
+  const values = (calls: typeof asked) =>
+    calls.flatMap((call) => (call.failed ? [call.value] : []));
+  const titles = values(asked);
+  const reads = values(begun("opensteer_request_read", "requestId"));
   const lost = await tx
     .selectFrom("requestContinuations")
     .innerJoin("requests", "requests.id", "requestContinuations.requestId")
     .select("requestContinuations.requestId")
     .where("requests.originatingRunId", "=", runId)
-    .where(askedByItsAgent(titles))
+    .where(askedByItsAgent(asked.map(({ value }) => value)))
     .where("requestContinuations.status", "=", "delivered")
     .where(
-      sql<boolean>`(requests.presentation->>'title' = any(${titles}) or exists (
-        select 1 from tool_calls lost where lost.run_id = ${runId}
-          and lost.call_id = any(${failed})
-          and lost.tool->>'namespace' = 'opensteer' and lost.tool->>'name' = 'ask_person'
-          and lost.arguments->>'title' = requests.presentation->>'title'))`,
+      sql<boolean>`(requests.presentation->>'title' = any(${titles})
+        or exists (select 1 from unnest(${reads}::text[]) read(given)
+          where position(requests.id in read.given) > 0)
+        or exists (select 1 from tool_calls lost where lost.run_id = ${runId}
+          and lost.call_id = any(${failed}) and ${bringsAnswer()}))`,
     )
     .where(({ not }) =>
       not(toldWithNote(sql.ref("requests.id"), sql.ref("requests.originatingRunId"))),
     )
-    // Asked twice in the same words, and one of them came through.
+    // Asked twice in the same words, and one of them came through. One that came back before the
+    // person had answered names the Request, too, and calls it pending.
     .where(
       sql<boolean>`not exists (select 1 from tool_calls heard where heard.run_id = ${runId}
         and heard.status = 'completed' and not heard.is_error
-        and position(requests.id in heard.output::text) > 0)`,
+        and position(requests.id in heard.output::text) > 0
+        and heard.output::text !~ ${pendingInOutput})`,
     )
     .orderBy("requestContinuations.requestId")
     .forNoKeyUpdate("requestContinuations")

@@ -561,6 +561,114 @@ describeStore("Request continuation admission", (it) => {
       (await store.requests.listPendingContinuations()).map(({ request }) => request.id),
     ).toEqual([gone.id]);
   });
+  it("tells an answer again that was lost when the agent came back to read it", async ({
+    storeFixture: { store, startRunFixture },
+  }) => {
+    const fixture = await startRunFixture("lost-read");
+    const claims = (await store.runCapabilityScope(fixture.run.id))!;
+    let ordinal = 1;
+    const reports = (...events: { type: PendingAgentEventV2["type"]; data: object }[]) =>
+      store.commitRunnerEvents(
+        events.map((event) => ({
+          environmentId: fixture.environmentId,
+          runnerId: fixture.runnerId,
+          runnerBootId: fixture.runnerBootId,
+          event: pendingEvent({
+            bindingGeneration: fixture.bindingGeneration,
+            environmentId: fixture.environmentId,
+            runId: fixture.run.id,
+            threadId: fixture.thread.id,
+            ordinal: ordinal++,
+            ...event,
+          } as never),
+        })),
+      );
+    const create = (title: string, callId: string) =>
+      store.requests.create({
+        askedByAgent: true,
+        callId,
+        kind: "person.question",
+        mode: "durable",
+        originatingRunId: fixture.run.id,
+        originatingThreadId: fixture.thread.id,
+        requestedBy: fixture.userId,
+        requiredActor: "requester",
+        payload: { kind: "person.question" },
+        presentation: {
+          kind: "form",
+          title,
+          fields: [{ id: "it", prompt: title, custom: true, multiSelect: false, secret: false }],
+        },
+      });
+    const call = (callId: string, name: string, given: object, output: object, isError = false) => [
+      {
+        type: "tool.started" as const,
+        data: { callId, tool: { namespace: "opensteer", name }, arguments: given },
+      },
+      {
+        type: "tool.completed" as const,
+        data: {
+          callId,
+          tool: { namespace: "opensteer", name },
+          isError,
+          output: { text: isError ? "The response was lost" : JSON.stringify(output, null, 2) },
+        },
+      },
+    ];
+    /** The call that asked came back while the person had not answered yet. They do then. */
+    const askAndGoOn = async (title: string) => {
+      const { request } = await create(title, title);
+      const asked = call(
+        title,
+        "ask_person",
+        { title },
+        { requestId: request.id, status: "pending" },
+      );
+      const answer = async () =>
+        store.requests.answerPersonQuestion({
+          requestId: request.id,
+          resolvedBy: fixture.userId,
+          expectedRevision: (await store.requests.revision(request.id))!,
+          response: { kind: "form", answers: { it: ["blue"] } },
+        });
+      return { id: request.id, asked, answer };
+    };
+    const read = async (id: string, callId: string, isError: boolean) => {
+      expect(await store.requests.markToolDelivered(id as never, claims)).not.toBe("refused");
+      return call(
+        callId,
+        "opensteer_request_read",
+        { requestId: id, waitMs: 1_000 },
+        { request: { id, status: "fulfilled", question: { outcome: "answered" } } },
+        isError,
+      );
+    };
+
+    const lost = await askAndGoOn("Which colour?");
+    await reports(...lost.asked);
+    await lost.answer();
+    await reports(...(await read(lost.id, "lost read", true)));
+    // Nobody asks the person twice in the same words, either.
+    expect(await create("Which colour?", "again")).toMatchObject({
+      replayed: true,
+      request: { id: lost.id },
+    });
+    // The computer could report none of it until the line was back.
+    const gone = await askAndGoOn("Which shape?");
+    await gone.answer();
+    await reports(...gone.asked, ...(await read(gone.id, "gone read", true)));
+    // Read twice, and one of them came through.
+    const heard = await askAndGoOn("Which size?");
+    await reports(...heard.asked);
+    await heard.answer();
+    await reports(...(await read(heard.id, "heard read", false)));
+    await reports(...(await read(heard.id, "read once more", true)));
+
+    await finish(store, fixture, true);
+    expect(
+      (await store.requests.listPendingContinuations()).map(({ request }) => request.id).toSorted(),
+    ).toEqual([lost.id, gone.id].toSorted());
+  });
   it("gives back an answer to the agent's own question alone, and asks anew for all that needs approval", async ({
     storeFixture,
   }) => {

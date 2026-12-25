@@ -86,7 +86,7 @@ import {
 } from "./request-persistence.js";
 import { insertBrowserProfileOnLockedHome } from "./browser-session-store.js";
 import { runHasActiveGrant } from "./run-grants.js";
-import { askedByItsAgent, toldWithNote } from "./work-predicates.js";
+import { askedByItsAgent, bringsAnswer, toldWithNote } from "./work-predicates.js";
 import type { DatabaseSchema, RequestRow } from "./schema.js";
 import {
   jsonValue,
@@ -2828,9 +2828,7 @@ async function unheardAnswer(transaction: Transaction<DatabaseSchema>, input: Cr
     )
     .where(
       sql<boolean>`exists (select 1 from tool_calls lost where lost.run_id = requests.originating_run_id
-        and lost.tool->>'namespace' = 'opensteer' and lost.tool->>'name' = 'ask_person'
-        and lost.status = 'completed' and lost.is_error
-        and lost.arguments->>'title' = requests.presentation->>'title')`,
+        and lost.status = 'completed' and lost.is_error and ${bringsAnswer()})`,
     )
     .orderBy("requests.createdAt", "desc")
     .limit(1)
