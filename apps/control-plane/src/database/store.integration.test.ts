@@ -393,6 +393,44 @@ integration("control-plane PostgreSQL boundary", () => {
     ).resolves.toEqual(before);
   });
 
+  it("holds no database connection while a Host answers for its adoption", async ({
+    storeFixture,
+  }) => {
+    const { ownerId, databaseUrl } = storeFixture;
+    // An Account server has few connections. One Host that is slow to answer must not keep them.
+    const narrow = createControlPlaneDatabase({ connectionString: databaseUrl, maxConnections: 1 });
+    try {
+      const adoptionStore = new ControlPlaneStore(narrow, publicOrigin, {
+        adoptionCompletionGrantIssuer: { issue: async () => `${"a".repeat(64)}.b.c` as never },
+        adoptionOperationCipher: new AdoptionOperationCipher(config.adoptionOperationKey),
+        adoptionProofVerifier: {
+          verify: async (input) => {
+            await expect(
+              Promise.race([
+                adoptionStore.listDeployments(ownerId),
+                new Promise((resolve) => setTimeout(resolve, 2_000, "still waiting")),
+              ]),
+            ).resolves.toEqual([]);
+            return {
+              account: input.account,
+              authority: input.authority,
+              authorizedBy: { sessionId: createId("authSession"), userId: createId("user") },
+              consumedAt: new Date().toISOString(),
+              proofId: input.proofId,
+            };
+          },
+        },
+        portalOrigin: new URL(`https://${testDomain}`),
+      });
+      const request = adoptionRequest();
+      await expect(adoptionStore.adoptExistingDeployment(ownerId, request)).resolves.toMatchObject({
+        proofId: request.proof.proofId,
+      });
+    } finally {
+      await narrow.destroy();
+    }
+  });
+
   it("adopts an existing Host only with a fresh, one-use proof for the exact Account", async ({
     storeFixture,
   }) => {

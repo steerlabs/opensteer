@@ -431,73 +431,28 @@ export class ControlPlaneStore {
     let receipt: ConsumeHostAccountAdoptionProofResponse;
     let provisioningBundle: ReturnType<typeof adoptedHostProvisioningBundle>;
     let resultExpiresAt: Date;
-    const completed = await this.#completedAdoptionOperation(input.proof.proofId, fingerprint);
+    const lock = (transaction: Transaction<ControlPlaneDatabaseSchema>) =>
+      this.#lockAdoption(transaction, ownerAccountId, input, fingerprint);
+    await this.purgeExpiredAdoptionResults();
+    const { completed } = await this.#database.transaction().execute(lock);
     if (completed) {
       ({ receipt, provisioningBundle, resultExpiresAt } = completed);
     } else {
+      // The Host answers in its own time, so nothing here waits for it: no lock, no connection.
+      let verifiedReceipt: ConsumeHostAccountAdoptionProofResponse;
+      try {
+        verifiedReceipt = await this.#adoptionProofVerifier.verify({
+          proofId: input.proof.proofId,
+          proofCredential: input.proof.proofCredential,
+          account: { issuer: this.#issuer, subject: ownerAccountId },
+          authority: input.authority,
+        });
+      } catch {
+        throw new ControlPlaneError("forbidden", "Host adoption proof is invalid or expired");
+      }
       const result = await this.#database.transaction().execute(async (transaction) => {
-        await sql`
-          select pg_advisory_xact_lock(hashtextextended(${input.proof.proofId}, 2))
-        `.execute(transaction);
-        const operation = await transaction
-          .selectFrom("deploymentAdoptionOperations")
-          .selectAll()
-          .where("proofId", "=", input.proof.proofId)
-          .forNoKeyUpdate()
-          .executeTakeFirst();
-        if (operation && operation.requestFingerprint !== fingerprint) {
-          throw new ControlPlaneError(
-            "conflict",
-            "Account adoption proof was already used for a different request",
-          );
-        }
-        if (operation) {
-          return this.#readCurrentAdoptionOperation(
-            transaction,
-            operation,
-            fingerprint,
-            new Date(),
-          );
-        }
-        await lockAccountDeploymentCapacity(transaction, ownerAccountId);
-        await lockDeploymentIdentity(transaction, input.authority.deploymentId);
-        await lockDeploymentOrigin(transaction, input.authority.canonicalOrigin);
-        const existing = await transaction
-          .selectFrom("deployments")
-          .selectAll()
-          .where("id", "=", input.authority.deploymentId)
-          .executeTakeFirst();
-        if (
-          existing &&
-          (existing.ownerAccountId !== ownerAccountId ||
-            existing.lifecycle !== "active" ||
-            existing.reachability !== "canonical" ||
-            existing.canonicalOrigin !== input.authority.canonicalOrigin ||
-            existing.activeHostInstanceId !== input.authority.hostInstanceId ||
-            existing.hostKeyFingerprint !== input.authority.hostKeyFingerprint)
-        )
-          throw new ControlPlaneError(
-            "conflict",
-            "Account adoption authority is no longer current",
-          );
-        const owner = await requireAccount(transaction, ownerAccountId);
-        if (!existing) {
-          await requireDeploymentAuthorityAvailable(transaction, input.authority);
-          await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
-            excludingDeploymentId: input.authority.deploymentId,
-          });
-        }
-        let verifiedReceipt: ConsumeHostAccountAdoptionProofResponse;
-        try {
-          verifiedReceipt = await this.#adoptionProofVerifier!.verify({
-            proofId: input.proof.proofId,
-            proofCredential: input.proof.proofCredential,
-            account: { issuer: this.#issuer, subject: ownerAccountId },
-            authority: input.authority,
-          });
-        } catch {
-          throw new ControlPlaneError("forbidden", "Host adoption proof is invalid or expired");
-        }
+        const { completed: meanwhile, existing, owner } = await lock(transaction);
+        if (meanwhile) return meanwhile;
         let response: DeploymentProvisioningResult;
         if (existing) {
           if (!("admissionId" in verifiedReceipt.authorizedBy))
@@ -603,24 +558,70 @@ export class ControlPlaneStore {
     });
   }
 
-  async #completedAdoptionOperation(proofId: HostAccountAdoptionProofId, fingerprint: string) {
-    await this.purgeExpiredAdoptionResults();
-    return this.#database.transaction().execute(async (transaction) => {
-      const operation = await transaction
-        .selectFrom("deploymentAdoptionOperations")
-        .selectAll()
-        .where("proofId", "=", proofId)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      if (!operation) return undefined;
-      if (operation.requestFingerprint !== fingerprint) {
-        throw new ControlPlaneError(
-          "conflict",
-          "Account adoption proof was already used for a different request",
-        );
-      }
-      return this.#readCurrentAdoptionOperation(transaction, operation, fingerprint, new Date());
-    });
+  /**
+   * Locks this adoption and answers what it did already. If nothing yet, checks that the Account
+   * may take the Deployment in, and names the row it takes over, if any.
+   */
+  async #lockAdoption(
+    transaction: Transaction<ControlPlaneDatabaseSchema>,
+    ownerAccountId: ControlPlaneAccountId,
+    input: AdoptExistingDeploymentRequest,
+    fingerprint: string,
+  ) {
+    await sql`
+      select pg_advisory_xact_lock(hashtextextended(${input.proof.proofId}, 2))
+    `.execute(transaction);
+    const operation = await transaction
+      .selectFrom("deploymentAdoptionOperations")
+      .selectAll()
+      .where("proofId", "=", input.proof.proofId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (operation && operation.requestFingerprint !== fingerprint) {
+      throw new ControlPlaneError(
+        "conflict",
+        "Account adoption proof was already used for a different request",
+      );
+    }
+    if (operation) {
+      return {
+        completed: await this.#readCurrentAdoptionOperation(
+          transaction,
+          operation,
+          fingerprint,
+          new Date(),
+        ),
+      };
+    }
+    await lockAccountDeploymentCapacity(transaction, ownerAccountId);
+    await lockDeploymentIdentity(transaction, input.authority.deploymentId);
+    await lockDeploymentOrigin(transaction, input.authority.canonicalOrigin);
+    const existing = await transaction
+      .selectFrom("deployments")
+      .selectAll()
+      .where("id", "=", input.authority.deploymentId)
+      .executeTakeFirst();
+    if (
+      existing &&
+      (existing.ownerAccountId !== ownerAccountId ||
+        existing.lifecycle !== "active" ||
+        existing.reachability !== "canonical" ||
+        existing.canonicalOrigin !== input.authority.canonicalOrigin ||
+        existing.activeHostInstanceId !== input.authority.hostInstanceId ||
+        existing.hostKeyFingerprint !== input.authority.hostKeyFingerprint)
+    )
+      throw new ControlPlaneError(
+        "conflict",
+        "Account adoption authority is no longer current",
+      );
+    const owner = await requireAccount(transaction, ownerAccountId);
+    if (!existing) {
+      await requireDeploymentAuthorityAvailable(transaction, input.authority);
+      await requireAccountDeploymentCapacity(transaction, ownerAccountId, {
+        excludingDeploymentId: input.authority.deploymentId,
+      });
+    }
+    return { existing, owner };
   }
 
   async #readCurrentAdoptionOperation(
