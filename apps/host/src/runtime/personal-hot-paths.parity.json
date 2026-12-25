@@ -273,6 +273,7 @@
       "select pg_advisory_xact_lock(hashtextextended($1, 0))",
       "select pg_advisory_xact_lock(hashtextextended('opensteer-deployment-identity', 0))",
       "select pg_try_advisory_lock(hashtextextended($1, 0)) as locked",
+      "select plugin_id, version,\n        server->'launch' as launch, server->'launch'->>'packageDigest' as digest\n      from plugin_versions\n      where pruned_at is null and server->'launch'->>'packageDigest' is not null\n      order by plugin_id, version",
       "select settlement->>'deviceId' as \"device_id\", max(\"created_at\") as \"asked_at\" from \"requests\" where \"status\" = $1 and settlement->>'subjectKind' = $2 and settlement->'needs' @> '[{\"kind\":\"os-permission\"}]'::jsonb group by settlement->>'deviceId'",
       "select to_regclass($1) is not null as present",
       "select to_regclass($1) is not null as present",
