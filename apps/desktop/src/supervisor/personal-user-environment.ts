@@ -294,20 +294,20 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
       // A busy computer can need longer over a login shell than one that hangs is given. What the
       // same shell answered before is closer to the person's terminal than any other PATH.
       const kept = await this.#readCache(account.homedir, shell);
+      const fallbackPath = kept ? undefined : await this.#fallbackPosixPath(account.homedir);
       if (kept) {
         this.#log("personal.user_environment.login_shell_kept", failure);
-        return kept;
-      }
-      const fallbackPath = await this.#fallbackPosixPath(account.homedir);
-      if (!fallbackPath) {
+        resolved = { ...kept };
+      } else if (fallbackPath) {
+        this.#log("personal.user_environment.login_shell_fallback", failure);
+        resolved = { ...startEnvironment, PATH: fallbackPath };
+      } else {
         if (error instanceof PersonalUserEnvironmentError) throw error;
         throw new PersonalUserEnvironmentError(
           "Opensteer could not read the login-shell environment for local agents.",
           { cause: error },
         );
       }
-      this.#log("personal.user_environment.login_shell_fallback", failure);
-      resolved = { ...startEnvironment, PATH: fallbackPath };
     }
     resolved.HOME = account.homedir;
     resolved.LOGNAME = account.username;

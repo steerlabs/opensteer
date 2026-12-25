@@ -768,11 +768,12 @@ describe("Personal user environment", () => {
       const cachePath = path.join(directory, "shell-environment-cache.json");
       const log = vi.fn();
       let busy = false;
+      let installed = false;
       const environment = () =>
         new NativePersonalUserEnvironment({
           cachePath,
           environment: { PATH: "/minimal" },
-          isDirectory: () => false,
+          isDirectory: (directory) => installed && directory === "/Users/person/.local/bin",
           log,
           platform,
           probe: async () => {
@@ -789,7 +790,8 @@ describe("Personal user environment", () => {
           }),
         });
       await environment().refresh();
-      const kept = await readFile(cachePath, "utf8");
+      const cached = async () => JSON.parse(await readFile(cachePath, "utf8")) as unknown;
+      const kept = await cached();
 
       busy = true;
       // Failure mode: on Linux the whole start ends here, and on a Mac this session, and the next
@@ -797,11 +799,17 @@ describe("Personal user environment", () => {
       await expect(environment().refresh()).resolves.toMatchObject({
         PATH: "/opt/tool:/usr/bin",
       });
-      expect(await readFile(cachePath, "utf8")).toBe(kept);
+      expect(await cached()).toEqual(kept);
       expect(log).toHaveBeenCalledWith(
         "personal.user_environment.login_shell_kept",
         expect.objectContaining({ error: "The login-shell probe timed out." }),
       );
+
+      // A tool installed since then is found all the same.
+      installed = true;
+      await expect(environment().refresh()).resolves.toMatchObject({
+        PATH: "/opt/tool:/usr/bin:/Users/person/.local/bin",
+      });
     },
   );
 
