@@ -46,7 +46,6 @@ import {
   pluginFinalCutoverMigrationName,
   hostedBrowserTabsMigrationName,
   MigrationLineageError,
-  NewerDatabaseError,
   migrateToLatest,
   migrationProvider,
   personalTeamBaselineName,
@@ -1938,11 +1937,13 @@ describe("fresh personal/team lineage", () => {
     await useSnapshot(atLatest);
     await sql`insert into kysely_migration values('9999_future','future')`.execute(database);
     const before = await catalog();
-    await expect(migrateToLatest(database)).rejects.toBeInstanceOf(NewerDatabaseError);
+    await expect(migrateToLatest(database)).rejects.toMatchObject({ name: "NewerDatabaseError" });
     expect(await catalog()).toEqual(before);
     await sql`delete from kysely_migration where name = (
       select max(name) from kysely_migration where name <> '9999_future')`.execute(database);
-    await expect(migrateToLatest(database)).rejects.toBeInstanceOf(MigrationLineageError);
+    await expect(migrateToLatest(database)).rejects.toMatchObject({
+      name: "MigrationLineageError",
+    });
     expect(await catalog()).toEqual(before);
   });
 });
@@ -4130,5 +4131,5 @@ it("keeps every causal chain, its Runs and what its budget cancelled, and drops 
   // The release before this one refuses the database before writing, as after any migration.
   await expect(
     migrateToLatest(database, migrationsBefore(causalChainsWithoutBudgetsMigrationName)),
-  ).rejects.toBeInstanceOf(NewerDatabaseError);
+  ).rejects.toMatchObject({ name: "NewerDatabaseError" });
 });
