@@ -30,6 +30,18 @@ export interface MacosPostgresSpec {
   readonly url: string;
 }
 
+/** The oldest macOS the app installs on: `mac.minimumSystemVersion` in electron-builder.base.yml. */
+export const postgresMinimumMacos = "13.0";
+
+/**
+ * Without a target the compiler builds for the macOS it runs on, and PostgreSQL then calls what only
+ * that one has: on any older Mac the Home's database never starts. The compiler refuses such a call.
+ */
+const minimumMacosFlags = [
+  `CFLAGS=-O2 -mmacosx-version-min=${postgresMinimumMacos} -Werror=unguarded-availability-new`,
+  `LDFLAGS=-mmacosx-version-min=${postgresMinimumMacos}`,
+];
+
 export const MACOS_POSTGRES_SPECS: readonly [MacosPostgresSpec, MacosPostgresSpec] = [
   // Keep macOS system zlib (/usr/lib/libz.1.dylib) enabled on PostgreSQL 18 so
   // pg_dump/pg_restore support gzip-compressed custom archives matching Cloud Computers.
@@ -170,7 +182,11 @@ export async function buildRelocatablePostgres(options: {
   await rm(source, { recursive: true, force: true });
   await downloadVerified(run, spec.url, archive, spec.sha256);
   await run("tar", ["-xjf", archive, "-C", out]);
-  await run(path.join(source, "configure"), [`--prefix=${prefix}`, ...spec.configureFlags], source);
+  await run(
+    path.join(source, "configure"),
+    [`--prefix=${prefix}`, ...spec.configureFlags, ...minimumMacosFlags],
+    source,
+  );
   await run("make", ["-j4"], source);
   await run("make", ["install"], source);
   // Relocate our own build before the runtime's external-dependency gate checks it.
