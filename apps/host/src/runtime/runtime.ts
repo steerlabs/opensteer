@@ -5706,7 +5706,7 @@ export async function createHostRuntime(
               name,
               trees: copiedTrees(name, dataDirectory, (await homeWithAgents()).path),
             }),
-      // A computer from before copies, or one that is not connected: all goes in the archive.
+      // Not a computer from before copies, nor one that is not connected.
       reach: async (target, signal) => {
         if (target.kind === "device" && !copying(target.deviceId)) return false;
         if (!agentHomeApart) return true;
@@ -6203,7 +6203,7 @@ export async function createHostRuntime(
               const { machines } = await mainComputerReady(personReadHandlers).machines(
                 await personalOwnerId(database),
               );
-              requireReadyMoveDevice(machines, resolved.deviceId);
+              requireReadyMoveDevice(machines, resolved.deviceId, copying(resolved.deviceId));
             }
             return resolved;
           },

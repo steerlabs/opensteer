@@ -29,7 +29,7 @@ import {
   type MainComputerAccount,
 } from "./main-computer-account-client.js";
 import type { MainComputerState } from "./main-computer-state.js";
-import type { MainComputerSeal } from "./seal.js";
+import { SealStillInFlight, type MainComputerSeal } from "./seal.js";
 import {
   newTransferArchiveSecrets,
   writeFailureLasts,
@@ -111,8 +111,8 @@ interface StoredChange {
   readonly manifest?: ArchiveManifestSummary;
   readonly fraction: number;
   readonly startedAt: string;
-  /** Since when only the other computer is waited for: the files may have travelled for hours before. */
-  readonly waitingSince?: string;
+  /** Since when the agents stand still for this move: the files may have travelled for hours before. */
+  readonly pausedSince?: string;
   /** The Account already said the transfer is not open: unsealing needs no cancel there. */
   readonly ended?: true;
   /** Ended because this computer could not write the archive, or the Account would not take it. */
@@ -167,6 +167,14 @@ const firstPartsAskedMs = 15 * 60_000;
  * the pause is tried again.
  */
 const lastCopiesMs = 5 * 60_000;
+/** How long what was under way may take to end in a pause. What doesn't by then never does. */
+const sealWithinMs = 5 * 60_000;
+/**
+ * How long agents may stand still for a move at all, however far it is: then it ends, and they go on
+ * here. A database of 1.7 GB takes two minutes at 100 Mbit/s and 25 at 2 Mbit/s. Ending it is always
+ * safe: whether it ended or the other computer took over is one row at the Account.
+ */
+const pausedAtMostMs = 30 * 60_000;
 /**
  * How often writing the archive may fail for a reason that may pass before the move ends: never
  * sealed for good.
@@ -202,12 +210,12 @@ function archiveRefusalLasts(error: unknown): boolean {
 }
 
 /** Why the move ended, as the person reads it in this Home's log. */
-function copiesNeverFetched() {
+function staysHere(why: string, cause?: unknown) {
   return new OpensteerError({
     code: "conflict",
-    message:
-      "Your Cloud Computer never fetched Opensteer's files, so Opensteer stays here. Start the move again.",
+    message: `${why}, so Opensteer stays here. Start the move again.`,
     retryable: false,
+    ...(cause === undefined ? {} : { cause }),
   });
 }
 
@@ -226,8 +234,13 @@ function accountRefusedArchive(cause: unknown) {
 export function requireReadyMoveDevice(
   machines: readonly MachineSummary[],
   deviceId: string,
+  /** Whether its Opensteer brings the files over ahead: all of them in the pause takes too long. */
+  takesCopies: boolean,
 ): void {
-  const state = mainComputerDevices(machines).find((device) => device.deviceId === deviceId)?.state;
+  const listed = mainComputerDevices(machines).find(
+    (device) => device.deviceId === deviceId,
+  )?.state;
+  const state = listed === "ready" && !takesCopies ? "update" : listed;
   if (state === "ready") return;
   if (!state) throw raisedBeforeEffect(refused("Choose another computer in Devices."));
   const reasons = {
@@ -415,6 +428,7 @@ export class MainComputerChange {
   /**
    * What a renewed lease said about the open transfer. Ours cancelled, or no longer the open one
    * in an answer asked for after it was recorded, ends the move: the step that unseals runs in turn.
+   * So does an open one that has kept the agents waiting for too long (`pausedAtMostMs`).
    */
   onTransfer(transfer: TransferView | null, sentAt: Date): void {
     void this.#exclusive(async () => {
@@ -424,8 +438,17 @@ export class MainComputerChange {
       const ended = ours
         ? transfer.state === "cancelled"
         : sentAt.getTime() > Date.parse(change.transferRecordedAt);
-      if (!ended) return;
-      await this.#ports.state.writeChange({ ...change, step: "cancelling", ended: true });
+      const late =
+        !["beginning", "copying", "cancelling"].includes(change.step) &&
+        change.pausedSince !== undefined &&
+        this.#now() - Date.parse(change.pausedSince) > pausedAtMostMs;
+      if (!ended && !late) return;
+      if (!ended) this.#ports.onError?.(staysHere("The other computer took too long to take over"));
+      await this.#ports.state.writeChange({
+        ...change,
+        step: "cancelling",
+        ...(ended ? { ended: true } : { failure: "write-failed" }),
+      });
       this.#interrupt();
     }).catch((error: unknown) => this.#ports.onError?.(error));
   }
@@ -556,13 +579,27 @@ export class MainComputerChange {
           });
           throw error;
         }
-        const copies = await this.#ports.copies?.reach(change.target, signal);
-        await this.#transition(change, {
-          step: copies ? "copying" : "sealing",
-          transferId: begun.transferId,
-          transferRecordedAt: new Date(this.#now()).toISOString(),
-          ...(copies ? newTransferArchiveSecrets() : {}),
-        });
+        const recordedAt = new Date(this.#now()).toISOString();
+        const recorded = { transferId: begun.transferId, transferRecordedAt: recordedAt };
+        if (!this.#ports.copies) {
+          await this.#transition(change, { ...recorded, step: "sealing", pausedSince: recordedAt });
+        } else if (await this.#ports.copies.reach(change.target, signal)) {
+          await this.#transition(change, {
+            ...recorded,
+            step: "copying",
+            ...newTransferArchiveSecrets(),
+          });
+        } else {
+          // Everything in the archive would keep the agents waiting for as long as it travels.
+          this.#ports.onError?.(
+            staysHere("A computer of this move doesn't take part in its copies"),
+          );
+          await this.#transition(change, {
+            ...recorded,
+            step: "cancelling",
+            failure: "write-failed",
+          });
+        }
         return;
       }
       case "copying": {
@@ -578,23 +615,41 @@ export class MainComputerChange {
           });
         } catch (error) {
           if (accountUnavailable(error)) throw error;
-          // An Account from before copies, or the transfer is over: the lease's answer says which.
+          // Perhaps the transfer is over: the lease's answer says so, and ends the move first.
           await this.#ports.renewLease().catch(() => undefined);
-          await this.#transition(change, { step: "sealing", copied: false });
+          this.#ports.onError?.(
+            staysHere("Your Opensteer account didn't pass on the copies", error),
+          );
+          await this.#endAfterFailure(change, "write-failed");
           return;
         }
         if (!(await this.#untilCopied(change, signal))) {
           // Nothing paused yet, and nothing does: all of it in the archive would keep the agents
           // waiting for as long as it travels, for a computer that may not work at all.
-          this.#ports.onError?.(copiesNeverFetched());
+          this.#ports.onError?.(staysHere("Your Cloud Computer never fetched Opensteer's files"));
           await this.#endAfterFailure(change, "write-failed");
           return;
         }
-        await this.#transition(change, { step: "sealing", fraction: 0, copied: true });
+        await this.#transition(change, {
+          step: "sealing",
+          fraction: 0,
+          copied: true,
+          pausedSince: new Date(this.#now()).toISOString(),
+        });
         return;
       }
       case "sealing":
-        await this.#ports.seal.seal(change.transferId!, signal);
+        try {
+          await this.#ports.seal.seal(change.transferId!, signal);
+        } catch (error) {
+          const since = Date.parse(change.pausedSince ?? change.startedAt);
+          if (!(error instanceof SealStillInFlight) || this.#now() - since < sealWithinMs)
+            throw error;
+          // Its cause names what never ended. Everybody goes on; nothing left this computer.
+          this.#ports.onError?.(staysHere("Something here never finished", error));
+          await this.#endAfterFailure(change, "write-failed");
+          return;
+        }
         await this.#transition(change, {
           step: "backing-up",
           fraction: 0,
@@ -701,11 +756,7 @@ export class MainComputerChange {
           await this.#endAfterFailure(change, "archive-refused");
           return;
         }
-        await this.#transition(change, {
-          step: "waiting",
-          fraction: 1,
-          waitingSince: new Date(this.#now()).toISOString(),
-        });
+        await this.#transition(change, { step: "waiting", fraction: 1 });
         // From here on the lease's answers say when the other computer took over.
         void this.#ports.renewLease().catch(() => undefined);
         return;

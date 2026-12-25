@@ -24,6 +24,7 @@ import {
 } from "./main-computer-change.js";
 import { FakeMainComputerAccount, MemoryMainComputerState } from "./main-computer.test-support.js";
 import { MoveCopies } from "./move-copies.js";
+import { SealStillInFlight } from "./seal.js";
 
 const computer = {
   id: "desk",
@@ -34,8 +35,10 @@ const computer = {
 } as MachineSummary;
 
 it("rechecks the same device list before a move and marks refusals before effect", () => {
-  requireReadyMoveDevice([computer], computer.id);
-  for (const [patch, reason] of [
+  requireReadyMoveDevice([computer], computer.id, true);
+  for (const [patch, reason, takesCopies] of [
+    // Its files would all have to travel while the agents stand still.
+    [{}, "device-needs-update", false],
     [{ status: "offline" }, "device-offline"],
     [{ status: "offline", asleepSince: "2026-12-07T10:00:00.000Z" }, "device-asleep"],
     [{ status: "updating" }, "device-needs-update"],
@@ -45,7 +48,11 @@ it("rechecks the same device list before a move and marks refusals before effect
   ] as const) {
     let refusal: unknown;
     try {
-      requireReadyMoveDevice([{ ...computer, ...patch } as MachineSummary], computer.id);
+      requireReadyMoveDevice(
+        [{ ...computer, ...patch } as MachineSummary],
+        computer.id,
+        takesCopies ?? true,
+      );
     } catch (error) {
       refusal = error;
     }
@@ -411,21 +418,85 @@ describe("a move whose files travel first", () => {
     expect(steps).toEqual(["unseal:trf_1", "seal:trf_1", "write what is left"]);
   });
 
-  it("carries everything in the archive through an Account or to a Mac from before copies", async () => {
+  it("ends, and nobody ever paused, when the files can't go first", async () => {
     const copies = fakeCopies();
-    const old = new FakeMainComputerAccount();
-    old.takesCopies = false;
-    const { change, steps } = await harness({ copies, account: old });
+    const refusing = new FakeMainComputerAccount();
+    refusing.takesCopies = false;
+    for (const { change, state, steps, account } of [
+      await harness({ copies, account: refusing }),
+      await harness({ copies: { ...copies, reach: async () => false } }),
+    ]) {
+      await change.start(cloud);
+      await change.idle();
+      expect(steps.filter((step) => !step.startsWith("unseal"))).toEqual([]);
+      expect(account.calls).toContain("transfer.cancel");
+      expect(state.row!.change).toBeNull();
+      expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("write-failed");
+    }
+  });
+
+  it("asks first whether the move is over when its copies are refused", async () => {
+    const refusing = new FakeMainComputerAccount();
+    refusing.takesCopies = false;
+    const { ports, state } = await harness({ copies: fakeCopies(), account: refusing });
+    const change: MainComputerChange = new MainComputerChange({
+      ...ports,
+      renewLease: async () => {
+        change.onTransfer({ transferId: "trf_1", state: "cancelled" } as never, new Date());
+      },
+    });
     await change.start(cloud);
     await change.idle();
-    expect(steps).toEqual(["unseal:trf_1", "seal:trf_1", "write"]);
+    // Stopped elsewhere, by a person: nothing failed here.
+    expect(mainComputerStatus(await state.read())?.stayed).toBeUndefined();
+    expect(state.row!.change).toBeNull();
+  });
 
-    const toMac = await harness({ copies: { ...copies, reach: async () => false } });
-    await toMac.change.start(mac);
-    await toMac.change.idle();
-    expect(toMac.steps).toEqual(["seal:trf_1", "write"]);
-    expect(toMac.account.calls).not.toContain("transfer.copy");
-    expect(offeredMoveCopies(toMac.state.row, "trf_1")).toBeNull();
+  it("lets everybody go on when something here never ends, and says what", async () => {
+    const copies = fakeCopies();
+    copies.caughtUp = true;
+    const errors: unknown[] = [];
+    let advance = (_ms: number) => {};
+    const { ports, state, ...rest } = await harness({
+      copies,
+      seal: async () => {
+        advance(60_000);
+        throw new SealStillInFlight(["GET /* since yesterday"]);
+      },
+    });
+    advance = rest.advance;
+    const change = new MainComputerChange({ ...ports, onError: (error) => errors.push(error) });
+    await change.start(cloud);
+    await vi.waitFor(() => expect(state.row!.change).toBeNull());
+    expect(rest.steps.filter((step) => step === "seal:trf_1").length).toBe(5);
+    expect(rest.steps.at(-1)).toBe("unseal:trf_1");
+    expect(state.row!.sealedAt).toBeNull();
+    expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("write-failed");
+    const ended = errors.at(-1) as Error;
+    expect(((ended.cause as Error).cause as Error).message).toContain("GET /* since yesterday");
+  });
+
+  it("ends when the other computer doesn't take over in half an hour of standing still", async () => {
+    const copies = fakeCopies();
+    const { change, state, advance, account } = await harness({ copies });
+    const open = { transferId: "trf_1", state: "ready" } as never;
+    await change.start(mac);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    // Hours of copying before it count for nothing.
+    advance(5 * 60 * 60_000);
+    [copies.caughtUp, copies.done] = [true, "always"];
+    await change.idle();
+    expect(recorded(state).step).toBe("waiting");
+    advance(29 * 60_000);
+    change.onTransfer(open, new Date());
+    await change.idle();
+    expect(recorded(state).step).toBe("waiting");
+    advance(2 * 60_000);
+    change.onTransfer(open, new Date());
+    await vi.waitFor(() => expect(state.row!.change).toBeNull());
+    expect(account.calls).toContain("transfer.cancel");
+    expect(state.row!.sealedAt).toBeNull();
+    expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("write-failed");
   });
 
   it("stops at once when the person stops it, with nothing to unseal", async () => {
@@ -811,7 +882,7 @@ describe("MainComputerChange", () => {
       ...ports,
       resolveTarget: async (target) => {
         const resolved = await ports.resolveTarget(target);
-        if (resolved.kind === "device") requireReadyMoveDevice(machines(), resolved.deviceId);
+        if (resolved.kind === "device") requireReadyMoveDevice(machines(), resolved.deviceId, true);
         return resolved;
       },
     });

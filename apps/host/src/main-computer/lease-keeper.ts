@@ -312,7 +312,7 @@ export class MainComputerLeaseKeeper {
   async #nextRenewal(): Promise<number> {
     const change = (await this.#options.state.read())?.change;
     if (change?.step !== "waiting") return hostLeaseRenewIntervalMilliseconds;
-    const since = Date.parse(String(change.waitingSince ?? change.startedAt));
+    const since = Date.parse(String(change.pausedSince ?? change.startedAt));
     return Math.min(
       Math.max((this.#clock.wall() - since) / 10, clockCheckMs),
       hostLeaseRenewIntervalMilliseconds,

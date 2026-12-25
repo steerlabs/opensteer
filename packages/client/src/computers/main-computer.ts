@@ -88,7 +88,7 @@ export const mainComputerCopy = {
   "stayed.disk-full":
     "Opensteer didn’t move: the disk of the computer it runs on is full. Free up space there, then move it again.",
   "stayed.write-failed":
-    "Opensteer didn’t move: its files couldn’t be copied. Check that your computers are on and connected, then move it again.",
+    "Opensteer didn’t move: something kept it from finishing. Check that both computers are on, connected and up to date, then move it again.",
   "stayed.archive-refused":
     "Opensteer didn’t move: your Opensteer account didn’t accept the copy. Move it again.",
   "paused.title": "Opensteer is paused",

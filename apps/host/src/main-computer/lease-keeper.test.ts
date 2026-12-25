@@ -219,7 +219,7 @@ describe("MainComputerLeaseKeeper", () => {
     await state.writeChange({
       step: "waiting",
       startedAt: new Date(clock.wall() - 5 * 60 * 60_000).toISOString(),
-      waitingSince: new Date(clock.wall()).toISOString(),
+      pausedSince: new Date(clock.wall()).toISOString(),
     });
     await lease.renewNow();
     account.supersededAt = 2;
