@@ -229,6 +229,7 @@ describe("placing automations", () => {
 
   it("places a halted watch in attention with pause-and-resume instructions (AB3)", () => {
     const haltedWatch = automation({
+      latestOccurrence: { status: "failed" } as NonNullable<TriggerSummary["latestOccurrence"]>,
       source: { kind: "watch" },
       watch: {
         lastError:
