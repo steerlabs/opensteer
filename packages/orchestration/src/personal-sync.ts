@@ -125,11 +125,7 @@ interface Subscription {
   resources?: {
     interests: Watch["interests"];
     installed: Watch["installed"];
-    /**
-     * What a push may name: the kinds said to have changed, or every kind for an attach or watch. A
-     * kind that moved without a word is told in a notice of its own, so a push of another leaves it.
-     */
-    dirty: Set<PersonalResourceKind>;
+    dirty: boolean;
     /**
      * `reply: true` frames owed, one per attach or watch not yet answered, sent in order even when
      * nothing moved. A newer watch takes over what an older one still owed.
@@ -219,10 +215,9 @@ export class PersonalSyncSocket {
 
   resourcesChanged(kinds: ReadonlySet<PersonalResourceKind>) {
     const current = this.#subscriptions.get("shell");
-    const watched = current?.resources?.interests.filter((kind) => kinds.has(kind));
-    if (!watched?.length) return;
-    for (const kind of watched) current!.resources!.dirty.add(kind);
-    this.#schedule(current!);
+    if (!current?.resources?.interests.some((kind) => kinds.has(kind))) return;
+    current.resources.dirty = true;
+    this.#schedule(current);
   }
 
   watchResources(message: Watch) {
@@ -231,7 +226,7 @@ export class PersonalSyncSocket {
     current.resources = {
       interests: message.interests,
       installed: message.installed,
-      dirty: new Set(message.interests),
+      dirty: true,
       replies: (current.resources?.replies ?? 0) + 1,
     };
     this.#schedule(current);
@@ -274,7 +269,7 @@ export class PersonalSyncSocket {
       live: new Map(),
       liveBytes: 0,
       sentLive: new Map(),
-      ...(watch ? { resources: { ...watch, dirty: new Set(watch.interests) } } : {}),
+      ...(watch ? { resources: { ...watch, dirty: true } } : {}),
     };
     if (prior) this.#cancel(prior);
     this.#generations.set(request.subscriptionId, request.generation);
@@ -559,8 +554,7 @@ export class PersonalSyncSocket {
       current.synchronized &&
       !current.repair &&
       current.pendingHead <= BigInt(current.cursor?.afterSequence ?? 0) &&
-      !current.resources?.dirty.size &&
-      !current.resources?.replies &&
+      !current.resources?.dirty &&
       this.#readyLive(current).length === 0
     )
       return;
@@ -664,13 +658,14 @@ export class PersonalSyncSocket {
 
   async #sendResources(current: Subscription) {
     const watch = current.resources;
-    if (!watch || (!watch.dirty.size && !watch.replies)) return;
-    const kinds = watch.interests.filter((kind) => watch.dirty.has(kind));
-    watch.dirty.clear();
+    if (!watch?.dirty) return;
+    watch.dirty = false;
     const latest =
-      this.#port.resourceRevisions && kinds.length ? this.#port.resourceRevisions(kinds) : {};
+      this.#port.resourceRevisions && watch.interests.length
+        ? this.#port.resourceRevisions(watch.interests)
+        : {};
     const revisions = Object.fromEntries(
-      kinds.flatMap((kind) =>
+      watch.interests.flatMap((kind) =>
         latest[kind] && latest[kind] !== watch.installed[kind] ? [[kind, latest[kind]]] : [],
       ),
     );
@@ -692,7 +687,7 @@ export class PersonalSyncSocket {
         // Not delivered: what is still owed passes to whichever watch holds the socket now.
         const holder = current.resources ?? watch;
         holder.replies += owed - answered;
-        for (const kind of kinds) holder.dirty.add(kind);
+        holder.dirty = true;
         return;
       }
       watch.installed = { ...watch.installed, ...pending };

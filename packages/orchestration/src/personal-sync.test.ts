@@ -407,25 +407,16 @@ test("answers an attach and a watch once, marked, even when nothing moved, and p
     ]);
     expect(live()[0]).not.toHaveProperty("reply");
     expect(Object.keys((live()[0] as { revisions: object }).revisions)).toEqual(["machine"]);
-    // A kind that moved without a word stays out of a push of another.
-    current.set("machine", "9.0123456789abcdef.4");
-    current.set("settings", "5");
-    socket.resourcesChanged(new Set(["settings"]));
-    await vi.waitFor(() => expect(live()).toHaveLength(2));
-    expect((live()[1] as { revisions: object }).revisions).toEqual({ settings: "5" });
-    // A new watch is answered once more, with all it has not installed.
+    // A new watch is answered once more, with what it has not installed.
     socket.watchResources({
       type: "client.resources.watch",
       subscriptionId: "shell",
       generation: 1,
-      interests: ["settings", "machine"],
-      installed: { settings: "3", machine: "9.0123456789abcdef.3" },
+      interests: ["settings"],
+      installed: { settings: "3" },
     });
-    await vi.waitFor(() => expect(resources()).toHaveLength(4));
-    expect(resources()[3]).toMatchObject({
-      reply: true,
-      revisions: { settings: "5", machine: "9.0123456789abcdef.4" },
-    });
+    await vi.waitFor(() => expect(resources()).toHaveLength(3));
+    expect(resources()[2]).toMatchObject({ reply: true, revisions: { settings: "4" } });
   } finally {
     socket.close("test finished");
   }

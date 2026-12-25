@@ -675,9 +675,8 @@ export const ScopedHostMessageSchema = z
       ...address,
       subscriptionId: z.literal("shell"),
       /**
-       * The current revision of each watched kind that differs from what the client installed: on a
-       * reply of all of them, empty when nothing moved; on a live push of those that just changed,
-       * never empty, and without a kind whose change a notice of its own has told.
+       * The current revision of each watched kind that differs from what the client installed.
+       * Never empty on a live push; empty on a reply when nothing moved.
        */
       revisions: InstalledResourceRevisionsSchema,
       /**
