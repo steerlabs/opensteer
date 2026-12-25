@@ -888,6 +888,7 @@ async function runDesktop(
           resourcesPath: process.resourcesPath,
         }),
         packaged: app.isPackaged,
+        log: (line) => iphoneBridgeLog.append("stderr", line),
       });
       return IphoneBridgeClient.start({
         binary,

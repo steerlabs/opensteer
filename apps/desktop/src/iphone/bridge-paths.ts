@@ -48,10 +48,12 @@ export async function verifyIphoneBridge(input: {
   packaged: boolean;
   arch?: string;
   verifySignature?: (binary: string, requirement: string) => Promise<void>;
+  /** Told why the helper was refused: the person is only told to reinstall. */
+  log?: (line: string) => void;
 }): Promise<string> {
   try {
     if (!path.isAbsolute(input.binary) || (await realpath(input.binary)) !== input.binary)
-      throw new Error();
+      throw new Error("its path is a link or not absolute");
     const stat = await lstat(input.binary);
     if (
       !stat.isFile() ||
@@ -59,22 +61,22 @@ export async function verifyIphoneBridge(input: {
       (stat.mode & 0o111) === 0 ||
       stat.size > 128 * 1024 * 1024
     )
-      throw new Error();
+      throw new Error("it is not an executable file of a sensible size");
     const bytes = await readFile(input.binary);
     const arch = (input.arch ?? process.arch) === "x64" ? "amd64" : "arm64";
     const cpu = arch === "arm64" ? 0x0100000c : 0x01000007;
     if (bytes.length < 32 || bytes.readUInt32LE(0) !== 0xfeedfacf || bytes.readUInt32LE(4) !== cpu)
-      throw new Error();
+      throw new Error("it is not built for this Mac's processor");
     if (input.packaged) {
       const manifestPath = path.join(path.dirname(input.binary), "release.json");
       if ((await realpath(manifestPath)) !== manifestPath || !(await lstat(manifestPath)).isFile())
-        throw new Error();
+        throw new Error("its release.json is not a plain file");
       const release = releaseSchema.parse(JSON.parse(await readFile(manifestPath, "utf8")));
       if (
         release.architecture !== arch ||
         release.binarySha256 !== createHash("sha256").update(bytes).digest("hex")
       )
-        throw new Error();
+        throw new Error("it is not the file its release.json describes");
       const requirement = opensteerDeveloperIdRequirement(
         opensteerAppleTeamId,
         "com.opensteer.iphone-bridge",
@@ -88,7 +90,10 @@ export async function verifyIphoneBridge(input: {
         );
     }
     return input.binary;
-  } catch {
+  } catch (error) {
+    input.log?.(
+      `The iPhone helper was refused: ${error instanceof Error ? error.message : String(error)}`,
+    );
     throw new IphoneServiceError(input.packaged ? "bridge-signature-invalid" : "bridge-not-built");
   }
 }

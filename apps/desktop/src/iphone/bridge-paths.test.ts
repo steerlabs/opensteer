@@ -37,6 +37,22 @@ it.skipIf(process.platform === "win32")(
     await expect(
       verifyIphoneBridge({ binary, packaged: true, arch: "x64", verifySignature }),
     ).rejects.toMatchObject({ code: "bridge-signature-invalid" });
+    // The person is told to reinstall, so what codesign said has to be in the log.
+    const log = vi.fn();
+    await expect(
+      verifyIphoneBridge({
+        binary,
+        packaged: true,
+        arch: "arm64",
+        log,
+        verifySignature: async () => {
+          throw new Error("Command failed: codesign\ncode failed to satisfy specified requirement");
+        },
+      }),
+    ).rejects.toMatchObject({ code: "bridge-signature-invalid" });
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("code failed to satisfy specified requirement"),
+    );
     await writeFile(binary, Buffer.concat([bytes, Buffer.from("modified")]));
     await expect(
       verifyIphoneBridge({ binary, packaged: true, arch: "arm64", verifySignature }),
