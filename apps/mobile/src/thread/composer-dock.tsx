@@ -56,6 +56,8 @@ interface DockLayout {
   readonly height: SharedValue<number>;
   readonly progress: SharedValue<number>;
   readonly raised: SharedValue<boolean>;
+  /** A screen over this one has the keyboard, so nothing under the dock follows it. */
+  readonly away: SharedValue<boolean>;
   /** False where a parent already keeps the pane clear of the keyboard. */
   readonly follow: boolean;
   /** The bottom inset the dock gives up while the keyboard covers it. */
@@ -224,6 +226,7 @@ function useDockLayout(follow: boolean, settle: number, tabDock: boolean): DockL
   const progress = useSharedValue(0);
   const raised = useSharedValue(false);
   const active = useSharedValue(focused);
+  const away = useSharedValue(false);
   const { height: keyboardHeight, progress: keyboardProgress } = useKeyboardContext().reanimated;
   const frame = (event: NativeEvent) => {
     "worklet";
@@ -248,6 +251,7 @@ function useDockLayout(follow: boolean, settle: number, tabDock: boolean): DockL
         if (!active.value && event.height > 0) return;
         frame(event);
         raised.value = event.height > 0;
+        away.value = !active.value;
       },
     },
     [],
@@ -263,15 +267,20 @@ function useDockLayout(follow: boolean, settle: number, tabDock: boolean): DockL
       active.value = focused;
       // Keep the outgoing dock still during the fade. On return only restore a
       // native editor, never the Search field that is leaving over this screen.
-      if (!focused) return;
+      if (!focused) {
+        // The person's own keyboard still leaves this screen, with what it lifted.
+        if (height.value === 0) away.value = true;
+        return;
+      }
+      if (keyboardHeight.value === 0) away.value = false;
       height.value = restore ? keyboardHeight.value : 0;
       progress.value = restore ? keyboardProgress.value : 0;
       raised.value = height.value !== 0;
     });
-  }, [active, focused, height, keyboardHeight, keyboardProgress, progress, raised]);
+  }, [active, away, focused, height, keyboardHeight, keyboardProgress, progress, raised]);
   return useMemo(
-    () => ({ follow, settle, tabDock, height, progress, raised }),
-    [follow, settle, tabDock, height, progress, raised],
+    () => ({ follow, settle, tabDock, height, progress, raised, away }),
+    [follow, settle, tabDock, height, progress, raised, away],
   );
 }
 
@@ -330,6 +339,7 @@ export function DockScrollView(
     <KeyboardDockScrollView
       {...rest}
       {...(keyboardLiftBehavior === undefined ? {} : { keyboardLiftBehavior })}
+      freeze={layout.away}
       offset={layout.settle}
     />
   );
