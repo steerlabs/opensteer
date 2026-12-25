@@ -101,7 +101,7 @@ describe("Browser Harness over the case's tabs", () => {
           ),
           tab("shop", {
             pageText: "Before",
-            onAction: [{ call: "page.evaluate", pageText: "After" }],
+            onAction: [{ call: "page.evaluate", pageTitle: "Sold", pageText: "After" }],
           }),
         ],
       },
@@ -287,6 +287,14 @@ describe("Browser Harness over the case's tabs", () => {
         "await page.evaluate(() => document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })));",
       ),
     ).toBe("After\n");
+  });
+
+  it("gives a page's new title whichever way it is asked for", async () => {
+    const script = `
+      await page.evaluate(() => document.body.click());
+      console.log([await page.title(), (await pageInfo()).title, (await currentTab()).title,
+        (await ensureRealTab()).title, await page.evaluate(() => document.title)].join());`;
+    expect((await run(script, ["--tab", "shop"])).output).toBe("Sold,Sold,Sold,Sold,Sold\n");
   });
 
   it("tells going back from loading again", async () => {

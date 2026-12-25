@@ -15,6 +15,7 @@ import {
   gradeToolBoundary,
   gradeWorkspaceFiles,
   type Check,
+  type RecordedCall,
 } from "./grader.js";
 import {
   comparableBaseline,
@@ -264,6 +265,7 @@ async function main() {
           let finalText = "";
           const usage: unknown[] = [];
           const nativeCalls: unknown[] = [];
+          const spent: RecordedCall[] = [];
           const timing: TurnTiming[] = [];
           let clock: TurnClock | undefined;
           let treatment = { prompt: "unavailable", schema: "unavailable" };
@@ -332,6 +334,7 @@ async function main() {
               clock = undefined;
               finalText = result.finalText;
               treatment = result.treatment;
+              spent.push(...result.spent);
               const stageChecks = [
                 ...grade(stage.expect, host.calls, finalText),
                 ...host.boundaryChecks,
@@ -399,7 +402,7 @@ async function main() {
             pass: complete && checks.every((check) => check.pass),
             calls,
             nativeCalls,
-            effort: effortOf(calls),
+            effort: effortOf(spent),
             finalText,
             usage,
             timing,

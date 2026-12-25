@@ -95,7 +95,12 @@ class FixtureClient {
           return { sessionId: tab.tabId, dialog: null };
         case "Target.getTargetInfo":
           return {
-            targetInfo: { targetId: tab.tabId, type: "page", title: tab.title, url: tab.url },
+            targetInfo: {
+              targetId: tab.tabId,
+              type: "page",
+              title: tab.pageTitle ?? tab.title,
+              url: tab.url,
+            },
           };
         case "Target.detachFromTarget":
         case "Runtime.releaseObjectGroup":

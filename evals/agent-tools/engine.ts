@@ -34,6 +34,7 @@ import { syncMemoryPassPrompts } from "../../apps/runner/src/settings/memory-pas
 import { inputForCaseTurn, type EvalCase } from "./cases.js";
 import { withFixtureUrls, type startFakeHost } from "./host.js";
 import { isolate } from "./isolation.js";
+import type { RecordedCall } from "./grader.js";
 import { fingerprint } from "./report.js";
 
 import { prepareBrowserHarness } from "./browser-harness.js";
@@ -284,6 +285,8 @@ export async function runEngine(input: {
     // Consume real preceding turns in the same native session; only the last
     // turn's reply and calls are graded. All turns remain in the transcript.
     const turns = withFixtureUrls(c.turns, new Map(), p.workspace) as EvalCase["turns"];
+    /** The calls of every turn, for what the sample spent. */
+    const spent: RecordedCall[] = [];
     for (const turn of turns) {
       input.onTurnStart();
       finalText = "";
@@ -319,10 +322,11 @@ export async function runEngine(input: {
       await finished;
       host.calls.push(...(await browser.calls()));
       host.calls.sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+      spent.push(...host.calls);
       if (eventFailure) throw eventFailure;
       if (failure) throw new Error(failure);
     }
-    return { finalText, nativeApprovalRequested, treatment };
+    return { finalText, nativeApprovalRequested, treatment, spent };
   } finally {
     try {
       await session?.stop();
