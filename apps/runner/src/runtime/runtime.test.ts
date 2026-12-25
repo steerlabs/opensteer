@@ -1867,6 +1867,71 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  it("has several reports of every Run of a large team on the way at once", async () => {
+    const driverKind = HarnessIdSchema.parse("large-team-reports-test");
+    const registry = new HarnessRegistry();
+    const sessions: HeldHarnessSession[] = [];
+    const start = async () => {
+      const session = new HeldHarnessSession();
+      sessions.push(session);
+      return session;
+    };
+    registry.registerDriver({
+      ...catalogDriver(driverKind),
+      create: async ({ instanceId }) => ({
+        capabilities: fakeHarnessCapabilities,
+        accessModes: fakeHarnessAccessModes,
+        sources: fakeHarnessSources,
+        close: async () => undefined,
+        instanceId,
+        resumeSession: start,
+        startSession: start,
+      }),
+    });
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({ environmentId, registry });
+    const first = executeCommand(environmentId, driverKind);
+    const team = 200;
+    const each = 5;
+    // The Host reads everything and has committed nothing yet.
+    const said = new Map<string, number>();
+    const sink: RunnerMessageSink = {
+      send: async (message) => {
+        if (message.type === "runner.event" && message.event.type === "assistant.message")
+          said.set(message.event.runId, (said.get(message.event.runId) ?? 0) + 1);
+      },
+    };
+    try {
+      await reconcile(registry, first);
+      for (let index = 0; index < team; index += 1) {
+        const next = index === 0 ? first : executeCommand(environmentId, driverKind);
+        const { harness, harnessInstanceId } = first.context;
+        await expect(
+          runtime.handleCommand(
+            { ...next, context: { ...next.context, harness, harnessInstanceId } },
+            sink,
+          ),
+        ).resolves.toEqual({ status: "accepted" });
+      }
+      await waitUntil(() => sessions.length === team);
+      for (let index = 0; index < each; index += 1)
+        for (const session of sessions)
+          session.publish({
+            type: "assistant.message",
+            data: {
+              content: [{ type: "text", text: `Step ${index}` }],
+              messageId: createId("message"),
+            },
+          });
+      await waitUntil(
+        () => [...said.values()].reduce((sum, count) => sum + count, 0) === team * each,
+      );
+      expect([...said.values()]).toEqual(Array.from({ length: team }, () => each));
+    } finally {
+      await runtime.close();
+    }
+  });
+
   it("refuses to sign an AI engine out or remove it while a Run is executing on it", async () => {
     const driverKind = HarnessIdSchema.parse("profile-busy-test");
     const registry = new HarnessRegistry();
