@@ -123,6 +123,43 @@ describeStore("a task that comes back to an earlier AI", (it) => {
     await f.database.deleteFrom("harnessCatalogs").where("harnessInstanceId", "=", first).execute();
     expect(await turn(first, "seven")).toEqual({ session: one.session, told: ["six", "six!"] });
   });
+  it("keeps the account a waiting message names from being turned off", async ({
+    storeFixture: f,
+  }) => {
+    const { first, second, task } = await twoAccounts(f);
+    const { environmentId, runnerId, threadId, userId: requestedBy } = task;
+    const send = (text: string, harnessInstanceId: HarnessInstanceId) =>
+      f.store.enqueueThreadInput({
+        threadId,
+        requestedBy,
+        source: { kind: "human" },
+        policy: "queue",
+        content: [{ type: "text", text }],
+        idempotencyKey: text,
+        execution: { harnessInstanceId, modelSelection: testModelSelection },
+      });
+    const { run } = await send("one", first);
+    const started = await startPersonalQueuedRunFixture(f.store, run!.id);
+    await send("two", second);
+    await f.store.commitRunnerEvent({
+      environmentId,
+      runnerId,
+      runnerBootId: started.runnerBootId,
+      event: pendingEvent({
+        environmentId,
+        threadId,
+        runId: started.runId,
+        bindingGeneration: started.bindingGeneration,
+        ordinal: 1,
+        type: "run.completed",
+        data: { status: "completed" },
+      }),
+    });
+    // It has its own Run now, which nobody took up yet.
+    await expect(
+      f.store.updateHarnessInstance({ id: second, enabled: false }),
+    ).rejects.toMatchObject({ code: "conflict" });
+  });
   it("never brings back what a clear left behind", async ({ storeFixture: f }) => {
     const { first, second, turn } = await twoAccounts(f);
     const one = await turn(first, "one");
