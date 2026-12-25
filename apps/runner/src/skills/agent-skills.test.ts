@@ -218,8 +218,15 @@ describe("Runner Agent Skills", () => {
     );
     expect(skill).toContain("When the note lists no computers, it says why in one sentence.");
     expect(skill).not.toContain("Codex may offer to escalate");
-    // scp -O runs a remote command, so it is bounded by commands, not shares.
-    expect(skill).toContain("`scp -O` is the exception");
+    // "All files and commands": a copy reaches what a command does, short of what the Windows
+    // helper never opens. "Specific folders": the folders bound every copy, and what runs a
+    // remote command, scp -O among it, is refused with the commands.
+    expect(skill).toContain(
+      "Where commands are allowed, `sftp` and `scp` reach every file that account can, except, on Windows, links and network drives that hold no saved folder",
+    );
+    expect(skill).toContain(
+      "Where commands are off, `sftp` and plain `scp` work only inside the shared folders, and `scp -O`, `rsync` and `git` are refused",
+    );
     expect(skill).toContain("`~user` paths are refused");
   });
 

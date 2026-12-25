@@ -312,11 +312,12 @@ integration("Warm engines with machine access", () => {
     rig = await startRig();
     const active = rig;
     const machines: TargetMachine[] = [];
-    // Enough computers with long share lists that the note leaves some out.
+    // Enough computers with long share lists that the note leaves some out. It lists folders only
+    // where commands are off; the first takes the command below.
     for (const index of [1, 2, 3, 4, 5, 6]) {
       machines.push(
         await active.addMachine(`Mac ${index}`, {
-          commands: true,
+          commands: index === 1,
           forwarding: false,
           reach: "owner",
           shares: [1, 2, 3].map((share) => ({
@@ -358,7 +359,7 @@ integration("Warm engines with machine access", () => {
     expect(await active.sessions()).toHaveLength(before.length);
     await active.finish(live);
 
-    // Only shares change, but the note now fits every computer: the routes
+    // Only what is allowed changes, but the note now fits every computer: the routes
     // are different, so a new engine starts, and the computer the first one
     // refused is reachable through it.
     for (const machine of machines) await active.setPolicy(machine, commandsOnly);

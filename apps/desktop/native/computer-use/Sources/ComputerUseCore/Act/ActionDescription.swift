@@ -74,6 +74,30 @@ public enum ActionDescription {
     finish("Pressed \(keys(combo))")
   }
 
+  /// A key as it went out: `focused` is what had the keyboard focus at that moment, so an agent
+  /// sees whose message its Return went into. Nil when the app did not say.
+  static func keystroke(_ combo: KeyCombo, sentTo focused: ElementAttributes?) -> String {
+    finish("Pressed \(keys(combo))\(place(focused))")
+  }
+
+  /// Text sent as keys is counted, never repeated. `movedOn` when a Tab or Return in it led to
+  /// other elements, the last of which is `focused`.
+  static func typedByKeys(count: Int, into focused: ElementAttributes?, movedOn: Bool) -> String {
+    let typed = "Typed \(characters(count))"
+    guard movedOn else { return finish(typed + place(focused, "into")) }
+    return finish(typed + (focused.flatMap(object).map { ", ending in \($0)" } ?? ""))
+  }
+
+  private static func place(_ focused: ElementAttributes?, _ word: String = "in") -> String {
+    focused.flatMap(object).map { " \(word) \($0)" } ?? "; what had the keyboard focus is not known"
+  }
+
+  /// Fields a person writes in.
+  static let writingRoles: Set<String> = [
+    "AXTextField", "AXTextArea", "AXSecureTextField", "AXSearchField", "AXComboBox",
+    "AXDateField", "AXTimeField",
+  ]
+
   /// `field` is the element as observed and `current` what it reports now;
   /// the value is counted by the same rule as typed text.
   public static func setValue(
