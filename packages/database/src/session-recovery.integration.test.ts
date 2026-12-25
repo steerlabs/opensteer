@@ -874,7 +874,7 @@ describeStore("Broken provider session recovery", (it) => {
     const resumed = await attempt("after-the-loss");
     expect(resumed.providerSessionReference).toBe("written-nowhere");
     expect(resumed.initialContext).toBeNull();
-    expect(resumed.inputs).toMatch(/Failed in the present work: Bash .*send the mail/u);
+    expect(resumed.inputs).toMatch(/unknown whether it took effect: Bash .*send the mail/u);
     expect(resumed.inputs).toMatch(/Declined in the present work: Bash .*delete the list/u);
     expect(resumed.inputs).toContain("'Which address' was answered");
     expect(resumed.inputs).toContain("'Which street' was answered: Which street? Mill Lane");
