@@ -540,6 +540,17 @@ export async function confirmRunnerRegistration(
   return false;
 }
 
+export function agentHomeReady(
+  resourceRevisions: Pick<ResourceRevisions, "bump">,
+  ui: Pick<UiBuildService, "wake">,
+  followingWork: Pick<FollowingWork, "wake"> | undefined,
+): void {
+  // Registration may have reported the accounts before Agent home arrived.
+  followingWork?.wake();
+  resourceRevisions.bump("environment");
+  void ui.wake();
+}
+
 export function runnerAttachedReaction<T = void>(
   wake: (identity: T) => void,
   reconcile: (identity: T) => Promise<void>,
@@ -3641,10 +3652,7 @@ export async function createHostRuntime(
         },
         bindRunFileTransfer: (transfer, method, binding, signal) =>
           runFileRelay.bind(transfer, method, binding, signal, { allowHttpPeer: true }),
-        onAgentHomeReady: () => {
-          resourceRevisions.bump("environment");
-          void ui.wake();
-        },
+        onAgentHomeReady: () => agentHomeReady(resourceRevisions, ui, followingWork),
         onAgentHomeReport: async (identity, report, signal) => {
           if (report.environmentId !== personalConfig.environmentId) return false;
           const hosting = await database
