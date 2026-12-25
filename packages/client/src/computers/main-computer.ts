@@ -57,9 +57,11 @@ export const mainComputerCopy = {
   "change.stays.any": "Those that work in a folder of their own on {old} stay there.",
   "ready.title": "Your Cloud Computer is ready",
   "ready.detail":
-    "Nothing runs on it until you move Opensteer there. Your tasks and automations move along.",
-  "ready.move": "Move Opensteer…",
+    "When you switch, running tasks stop and Opensteer is back in a minute or two. Sign in to your AI accounts there once.",
+  "ready.move": "Switch",
   "ready.later": "Not now",
+  "ready.copyingTitle": "Getting your Cloud Computer ready",
+  "ready.copying": "Copying your files there while you work · {percent}%",
   "starting.title": "Your Cloud Computer is starting",
   "starting.detail": "You can start tasks when it’s ready. This goes away by itself.",
   "continue.action": "Continue on {main}",
@@ -268,6 +270,30 @@ export function waitingCloudComputer(
   status: MainComputerStatus | null | undefined,
 ): NonNullable<MainComputerStatus["waitingCloudComputer"]> | null {
   return status?.waitingCloudComputer ?? null;
+}
+
+/**
+ * What every app says of it, and whether there is anything to decide yet: not while its files are
+ * still on their way. A Home that copies nothing ahead always leaves it to the person.
+ */
+export function waitingCloudComputerView({
+  copied,
+}: NonNullable<MainComputerStatus["waitingCloudComputer"]>): {
+  readonly ready: boolean;
+  readonly title: string;
+  readonly detail: string;
+} {
+  if (copied === undefined || copied >= 1)
+    return {
+      ready: true,
+      title: mainComputerWords("ready.title"),
+      detail: mainComputerWords("ready.detail"),
+    };
+  return {
+    ready: false,
+    title: mainComputerWords("ready.copyingTitle"),
+    detail: mainComputerWords("ready.copying", { percent: Math.floor(copied * 100) }),
+  };
 }
 
 /** Why the last move ended by itself; null after any other, and once a new one starts. */

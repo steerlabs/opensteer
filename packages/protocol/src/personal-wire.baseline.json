@@ -58118,6 +58118,11 @@
         },
         "notNow": {
          "type": "boolean"
+        },
+        "copied": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 1
         }
        },
        "required": [
@@ -131710,6 +131715,11 @@
         },
         "notNow": {
          "type": "boolean"
+        },
+        "copied": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 1
         }
        },
        "required": [
@@ -131923,6 +131933,11 @@
         },
         "notNow": {
          "type": "boolean"
+        },
+        "copied": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 1
         }
        },
        "required": [
@@ -132136,6 +132151,11 @@
         },
         "notNow": {
          "type": "boolean"
+        },
+        "copied": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 1
         }
        },
        "required": [
@@ -142756,6 +142776,11 @@
             },
             "notNow": {
              "type": "boolean"
+            },
+            "copied": {
+             "type": "number",
+             "minimum": 0,
+             "maximum": 1
             }
            },
            "required": [
@@ -158700,6 +158725,11 @@
              },
              "notNow": {
               "type": "boolean"
+             },
+             "copied": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
              }
             },
             "required": [

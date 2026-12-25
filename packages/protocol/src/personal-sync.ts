@@ -508,10 +508,15 @@ export const MainComputerStatusSchema = z.object({
     .optional(),
   /**
    * A Cloud Computer of the account is ready and waits for this Opensteer. Nothing moves until the
-   * person starts it; `notNow` once they answered so, or stopped the move.
+   * person starts it; `notNow` once they answered so, or stopped the move. `copied` is how much of
+   * the files is there already, 1 once all are; absent while none go ahead, and from older Homes.
    */
   waitingCloudComputer: z
-    .object({ computerId: z.string().min(1).max(200), notNow: z.boolean() })
+    .object({
+      computerId: z.string().min(1).max(200),
+      notNow: z.boolean(),
+      copied: z.number().min(0).max(1).optional(),
+    })
     .optional(),
   /**
    * The last move ended by itself and Opensteer stayed here: why, until another one starts. Absent

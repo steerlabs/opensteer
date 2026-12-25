@@ -443,6 +443,7 @@
     "apps/host/src/main-computer/seal.ts",
     "apps/host/src/main-computer/sealed-edge.ts",
     "apps/host/src/main-computer/sealed-home.ts",
+    "apps/host/src/main-computer/spare-network.ts",
     "apps/host/src/main-computer/transfer-archive.ts",
     "apps/host/src/main.ts",
     "apps/host/src/mcp/agent-caller.ts",

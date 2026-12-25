@@ -402,6 +402,7 @@ import {
   requireReadyMoveDevice,
 } from "../main-computer/main-computer-change.js";
 import { MoveCopies, localCopy } from "../main-computer/move-copies.js";
+import { onNetworkToSpare } from "../main-computer/spare-network.js";
 import { agentHomeCopy } from "../transfer/agent-home-copy.js";
 import {
   removeTransferArchive,
@@ -5758,6 +5759,7 @@ export async function createHostRuntime(
         ?.identityForRunner(id as RunnerId)
         ?.capabilities.includes(agentHomeCopyCapability) === true;
     const moveCopies = new MoveCopies({
+      spareNetwork: onNetworkToSpare,
       open: async (offer, name) =>
         name === "agent-home" && agentHomeApart
           ? agentHomeCopy({
@@ -6329,6 +6331,10 @@ export async function createHostRuntime(
             void mainComputerState
               .recordWaitingCloudComputer(computer?.computerId ?? null)
               .catch(reportMainComputerError("Recording the waiting Cloud Computer failed"));
+            if (computer)
+              void mainComputerChange
+                ?.copyAhead(computer.computerId)
+                .catch(reportMainComputerError("Copying ahead to the Cloud Computer failed"));
           },
           onError: (error) => app.log.warn({ err: error }, "Main computer lease renewal failed"),
         })

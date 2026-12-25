@@ -216,6 +216,8 @@ interface ArchiveSecrets {
   readonly agentHome?: string;
   /** The Mac that asked for the copies after a recent sign-in, by the hash of its claimant key. */
   readonly copier?: string | undefined;
+  /** Everything is there and nobody has started the move: its machines fetch nothing, and may sleep. */
+  readonly resting?: true | undefined;
 }
 
 /**
@@ -355,6 +357,7 @@ export class DeploymentTransferService {
     // Its own transaction, as every other notification that makes that computer.
     if (
       target.kind === "cloud-computer" &&
+      !copy.resting &&
       !(await this.#cloudComputers?.prepareCopies?.(target.computerId))
     ) {
       await this.#database
@@ -460,8 +463,8 @@ export class DeploymentTransferService {
     origin: string,
     names: readonly TransferCopyName[],
   ): TransferCopyOffer | null {
-    const { archiveId, agentHome, ...secrets } = this.#openArchive(transfer);
-    if (!archiveId) return null;
+    const { archiveId, agentHome, resting, ...secrets } = this.#openArchive(transfer);
+    if (!archiveId || resting) return null;
     return TransferCopyOfferSchema.parse({
       transferId: transfer.id,
       deploymentId: transfer.deploymentId,
@@ -1154,11 +1157,11 @@ export class DeploymentTransferService {
   }
 
   #sealArchive(transfer: TransferRow, secrets: ArchiveSecrets): string {
-    const { dataKey, downloadToken, archiveId, agentHome, copier } = secrets;
+    const { dataKey, downloadToken, archiveId, agentHome, copier, resting } = secrets;
     return this.#cipher.seal(
       archiveContext(transfer.id),
       transfer.fromEpoch,
-      JSON.stringify({ dataKey, downloadToken, archiveId, agentHome, copier }),
+      JSON.stringify({ dataKey, downloadToken, archiveId, agentHome, copier, resting }),
     );
   }
 

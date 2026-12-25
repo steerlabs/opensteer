@@ -219,6 +219,213 @@ describe("a move whose files travel first", () => {
     expect(offeredMoveCopies(state.row, "trf_1")?.seal).toBe(state.row!.sealedAt!.toISOString());
   });
 
+  describe("files that go ahead", () => {
+    const offered = (state: MemoryMainComputerState) =>
+      mainComputerStatus(state.row)!.waitingCloudComputer;
+    /** A Cloud Computer is ready, and everything there is has reached it. */
+    async function copiedAhead() {
+      const copies = fakeCopies();
+      copies.done = "always";
+      const made = await harness({ copies });
+      await made.state.recordWaitingCloudComputer("cc_1");
+      await made.change.copyAhead("cc_1");
+      // The Account names no waiting computer while a transfer is open.
+      await made.state.recordWaitingCloudComputer(null);
+      copies.fraction = 0.4;
+      await vi.waitFor(() => expect(offered(made.state)?.copied).toBe(0.4));
+      copies.caughtUp = true;
+      await made.change.idle();
+      return { ...made, copies };
+    }
+
+    it("copies while everybody works, then rests until the person starts the move", async () => {
+      const { change, state, account, steps, copies } = await copiedAhead();
+      // To a Home from before this it is a move that waits, never one to go on with.
+      expect(recorded(state).step).toBe("waiting");
+      expect(mainComputerStatus(state.row)).toMatchObject({
+        state: "ok",
+        change: null,
+        target: null,
+        waitingCloudComputer: { computerId: "cc_1", notNow: false, copied: 1 },
+      });
+      expect(account.copies.map(({ resting }) => resting)).toEqual([undefined, true]);
+      expect(offeredMoveCopies(state.row, "trf_1")).toBeNull();
+      expect(steps).toEqual(["unseal:trf_1"]);
+      // Neither a restart nor the next word of the Account starts anything.
+      await change.resume();
+      await change.copyAhead("cc_1");
+      await change.idle();
+      expect(steps).toEqual(["unseal:trf_1"]);
+      expect(account.transfers).toHaveLength(1);
+
+      // What changed since goes first, while everybody still works.
+      copies.caughtUp = false;
+      const begun = vi.spyOn(copies, "begin");
+      expect((await change.start(cloud, "press")).change).toMatchObject({ whileWorking: true });
+      await vi.waitFor(() => expect(begun).toHaveBeenCalled());
+      expect(account.copies.at(-1)!.resting).toBeUndefined();
+      expect(offeredMoveCopies(state.row, "trf_1")).not.toBeNull();
+      expect(state.row!.sealedAt).toBeNull();
+      copies.caughtUp = true;
+      await change.idle();
+      expect(steps.slice(-2)).toEqual(["seal:trf_1", "write what is left"]);
+      expect(account.transfer?.state).toBe("ready");
+      expect(account.transfers).toHaveLength(1);
+    });
+
+    it("becomes the move at once when the person doesn't wait for the copy", async () => {
+      const copies = fakeCopies();
+      copies.done = "always";
+      const { change, state, account, steps } = await harness({ copies });
+      await change.copyAhead("cc_1");
+      await vi.waitFor(() => expect(recorded(state)).toMatchObject({ ahead: "copying" }));
+      await change.start(cloud);
+      copies.caughtUp = true;
+      await change.idle();
+      expect(steps.slice(-2)).toEqual(["seal:trf_1", "write what is left"]);
+      expect(account.copies.some(({ resting }) => resting)).toBe(false);
+      expect(account.transfers).toHaveLength(1);
+    });
+
+    it("stops at Not now and doesn't begin again, but keeps what is all there", async () => {
+      const kept = await copiedAhead();
+      await kept.change.notNow("cc_1");
+      await kept.change.idle();
+      expect(offered(kept.state)).toEqual({ computerId: "cc_1", notNow: true, copied: 1 });
+      expect(kept.account.transfer?.state).toBe("preparing");
+
+      const { change, state, account } = await harness({ copies: fakeCopies() });
+      await change.copyAhead("cc_1");
+      await vi.waitFor(() => expect(recorded(state)).toMatchObject({ ahead: "copying" }));
+      await change.notNow("cc_1");
+      await change.idle();
+      expect(account.transfer?.state).toBe("cancelled");
+      expect(state.row!.change).toBeNull();
+      await state.recordWaitingCloudComputer("cc_1");
+      await change.copyAhead("cc_1");
+      expect(offered(state)).toEqual({ computerId: "cc_1", notNow: true });
+      expect(account.transfers).toHaveLength(1);
+    });
+
+    it("is there for the press with an Account from before, which refuses to let anything rest", async () => {
+      const copies = fakeCopies();
+      copies.caughtUp = true;
+      copies.done = "always";
+      const account = new FakeMainComputerAccount();
+      const offer = account.offerTransferCopy.bind(account);
+      account.offerTransferCopy = async (transferId, request) => {
+        if (request.resting)
+          throw new AccountRequestError({ request: "Copy returned HTTP 400", status: 400 });
+        await offer(transferId, request);
+      };
+      const { change, state } = await harness({ copies, account });
+      await change.copyAhead("cc_1");
+      await change.idle();
+      expect(offered(state)).toMatchObject({ copied: 1 });
+      await change.start(cloud);
+      await change.idle();
+      expect(account.transfer?.state).toBe("ready");
+      expect(account.transfers).toHaveLength(1);
+    });
+
+    it("gives way to a move to another computer", async () => {
+      const { change, state, account } = await copiedAhead();
+      await change.start(mac);
+      await vi.waitFor(() => expect(account.transfers).toHaveLength(2));
+      expect(account.calls).toContain("transfer.cancel");
+      expect(recorded(state)).toMatchObject({ target: { kind: "device" } });
+      expect(state.row!.change).not.toHaveProperty("ahead");
+    });
+
+    it.each(["the press", "the copy"])(
+      "never moves to the Cloud Computer when another was chosen, with %s first by a hair",
+      async (first) => {
+        const { change, state, account } = await harness({ copies: fakeCopies() });
+        const both = [() => change.start(mac), () => change.copyAhead("cc_1")];
+        if (first === "the copy") both.reverse();
+        await Promise.all(both.map((begin) => begin()));
+        await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+        expect(recorded(state)).toMatchObject({ target: { kind: "device" } });
+        expect(account.transfer).toMatchObject({ state: "preparing", target: { kind: "device" } });
+      },
+    );
+
+    it("asks to try again when the copy can't be ended for a move elsewhere, and then moves", async () => {
+      const { change, state, account } = await copiedAhead();
+      account.reachable = false;
+      await expect(change.start(mac)).rejects.toMatchObject({ retryable: true });
+      expect(state.row!.sealedAt).toBeNull();
+      account.reachable = true;
+      await change.start(mac);
+      expect(recorded(state)).toMatchObject({ target: { kind: "device" } });
+    });
+
+    it("moves on a press right after Stop, once the copy that was stopped has ended", async () => {
+      const copies = fakeCopies();
+      copies.done = "always";
+      const { change, state, account } = await harness({ copies });
+      await change.copyAhead("cc_1");
+      await vi.waitFor(() => expect(recorded(state)).toMatchObject({ ahead: "copying" }));
+      copies.caughtUp = true;
+      await Promise.all([change.notNow("cc_1"), change.start(cloud)]);
+      await change.idle();
+      expect(account.transfers).toHaveLength(2);
+      expect(account.transfer).toMatchObject({ transferId: "trf_2", state: "ready" });
+    });
+
+    it("ends a move nobody here knows, as after a restore, or it would keep every other out", async () => {
+      const begin = async (made: Awaited<ReturnType<typeof harness>>) => {
+        await made.account.beginTransfer({
+          deploymentId,
+          hostInstanceId,
+          epoch: 1,
+          target: cloud,
+          archive: "source",
+        });
+        return made.account.transfer!;
+      };
+      const restored = await harness({ copies: fakeCopies() });
+      restored.change.onTransfer(await begin(restored), new Date("2026-12-07T12:00:00.000Z"));
+      await restored.change.idle();
+      expect(restored.account.transfer?.state).toBe("cancelled");
+      // The next answer names the Cloud Computer again.
+      expect(restored.renewals()).toBe(1);
+
+      // Not one whose archive is written: the other computer may be taking over.
+      const ready = await harness({ copies: fakeCopies() });
+      ready.change.onTransfer(
+        { ...(await begin(ready)), state: "ready" },
+        new Date("2026-12-07T12:00:00.000Z"),
+      );
+      await ready.change.idle();
+      expect(ready.account.calls).not.toContain("transfer.cancel");
+      // Nor this Home's own.
+      const { change, account } = await copiedAhead();
+      change.onTransfer(account.transfer, new Date("2026-12-07T12:00:00.000Z"));
+      await change.idle();
+      expect(account.calls).not.toContain("transfer.cancel");
+    });
+
+    it("says nothing when it fails, and waits for the person when nobody wanted it for days", async () => {
+      const failing = fakeCopies();
+      failing.reach = async () => false;
+      const failed = await harness({ copies: failing });
+      await failed.change.copyAhead("cc_1");
+      await failed.change.idle();
+      expect(failed.state.row!.change).toBeNull();
+      expect(failed.state.row!.stayed ?? null).toBeNull();
+      await failed.change.copyAhead("cc_1");
+      expect(failed.account.transfers).toHaveLength(1);
+
+      const { change, state, advance } = await copiedAhead();
+      advance(60_000);
+      change.onTransfer(null, new Date("2026-12-07T12:01:00.000Z"));
+      await change.idle();
+      expect(state.row!.change).toBeNull();
+      expect(state.row!.declinedCloudComputerIds).toEqual(["cc_1"]);
+    });
+  });
+
   it("tells the Account nothing is ready until the last of the files is in place", async () => {
     const copies = fakeCopies();
     copies.caughtUp = true;

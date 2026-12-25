@@ -33,9 +33,11 @@ let root: string;
 let app: FastifyInstance;
 let copies: MoveCopies;
 let offer: MoveCopyOffer | null;
+let spare: boolean;
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "move-copies-"));
+  spare = false;
   for (const name of ["host", "agent-home"]) {
     await mkdir(join(root, name));
     await writeFile(join(root, name, "file"), `of ${name}\n`);
@@ -62,6 +64,7 @@ beforeEach(async () => {
     reach: async () => true,
     agentHome: async () => join(root, "agent-home"),
     migrations: ["0001_first", "0002_second"],
+    spareNetwork: async () => spare,
   });
   app = Fastify();
   registerMoveCopies(app, copies, async (transferId) =>
@@ -137,6 +140,23 @@ it("hands nothing to a computer whose Opensteer is too old for this Home's data"
   expect(copies.tooOld("dtr_1")).toBe(true);
   // The next move is judged by what its own target says.
   expect(copies.tooOld("dtr_2")).toBe(false);
+});
+
+it("keeps files that only go ahead off a phone's hotspot, never those of a move", async () => {
+  const answered = async () => (await ask("agent-home")).headers.get(copyAnswerHeader);
+  offer = { ...offer!, ahead: true };
+  spare = true;
+  expect(await answered()).toBe("unchanged");
+  // It works, and only waits: nobody takes it for one that never asked, or for done.
+  expect((await ask("host")).status).toBe(204);
+  expect(copies.asked).toBe(true);
+  expect(copies.caughtUp).toBe(false);
+  spare = false;
+  expect(await answered()).toBe("part");
+  spare = true;
+  const { ahead: _ahead, ...move } = offer;
+  offer = move;
+  expect(await answered()).toBe("part");
 });
 
 it("knows whether every target ever asked, not only one", async () => {
