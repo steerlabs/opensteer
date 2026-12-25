@@ -1355,6 +1355,36 @@ it("gives a computer whose saved sign-in can't be read a way to try again", asyn
   expect(chooserNotice(own, unread, bridge)).toBeNull();
 });
 
+it("never tells the person to wake this Mac when the Cloud Computer Opensteer moved to is silent", () => {
+  // The place still has the name of the Mac it began on.
+  const place: DeploymentAccessDeployment = {
+    ...accessDeployment("offline"),
+    name: "Studio Mac",
+    source: "account",
+    statusInfo: { reason: "Studio Mac is asleep. Wake it up.", status: "offline" },
+  };
+  const nothing = async () => undefined;
+  const bridge = { cancel: nothing, checkDeployments: nothing, select: nothing, signIn: nothing };
+  const silent = (kind: "cloud" | "computer") =>
+    chooserNotice(
+      place,
+      snapshot({
+        account: { available: true, email: "a@example.test", status: "signed-in" } as never,
+        mainComputer: {
+          accountKnown: true,
+          elsewhere: { deploymentId: place.id, kind, name: "Studio Mac" },
+          here: "none",
+          hereName: null,
+          online: true,
+        } as never,
+      }),
+      bridge,
+    );
+  expect(silent("cloud")?.title).toBe("Your Cloud Computer isn’t responding");
+  expect(`${silent("cloud")?.title} ${silent("cloud")?.body}`).not.toMatch(/Studio Mac|wake/iu);
+  expect(silent("computer")?.title).toBe("Studio Mac is asleep");
+});
+
 it("asks a Mac that joined an Opensteer to sign in again, then reopens that one", async () => {
   const joined: DeploymentAccessDeployment = {
     ...accessDeployment("idle"),
