@@ -5,6 +5,8 @@ import { dirname, join, normalize } from "node:path";
 const code = /\.[cm]?[jt]sx?$/;
 const specifier =
   /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*|\bvi\.mock\s*\(\s*)["']([^"'\n]+)["']/g;
+// A file read from beside the module, `new URL("../x", import.meta.url)`; a template names a folder.
+const beside = /\bnew URL\(\s*(["'`])(\.[^"'`$]*)(\$\{)?[^"'`]*\1,\s*import\.meta\.url\s*,?\s*\)/g;
 // Vitest configs name setup files, runners and reporters as plain "./" strings.
 const configString = /["'](\.\/[^"'\n]+\.[cm]?[jt]sx?)["']/g;
 const candidates = (path) => {
@@ -32,6 +34,12 @@ const packageOf = (name) =>
 export function importEdges(files, read) {
   const tracked = new Set(files);
   const edges = { files: new Map(), packages: new Map(), bare: new Map() };
+  const within = (path) => {
+    const folder = `${path.replace(/\/$/u, "")}/`;
+    return folder === "./" || folder.startsWith("../")
+      ? []
+      : files.filter((file) => file.startsWith(folder));
+  };
   for (const file of files) {
     if (!code.test(file)) continue;
     const text = read(file);
@@ -53,6 +61,15 @@ export function importEdges(files, read) {
         packages.add(packageOf(name));
       }
     }
+    for (const [, , path, template] of text.matchAll(beside)) {
+      const base = normalize(join(dirname(file), path));
+      const hit = template
+        ? undefined
+        : candidates(base).find((candidate) => tracked.has(candidate));
+      if (hit) targets.add(hit);
+      else for (const inside of within(base)) targets.add(inside);
+    }
+    targets.delete(file);
     edges.files.set(file, [...targets]);
     edges.packages.set(file, [...packages]);
     edges.bare.set(file, [...bare]);

@@ -149,10 +149,8 @@ const integrationArtifactPackages = {
   "apps/host/src/browser/browser-source-journey.integration.test.ts":
     "@opensteer/browser-extension",
 };
-// What an app's browser tests run although no import of the app names it.
-const appExtraInputs = {
-  "@opensteer/browser-extension": ["apps/desktop/chrome-native-host"],
-};
+// A test that finds files by where it stands may read any of its package: its imports do not tell.
+const byPlace = /\bimport\.meta\.(?:dirname|filename|url)\b|\bprocess\.cwd\(\)|\bls-files\b/u;
 // This standalone Gradle project intentionally has no Node workspace manifest; the
 // Kotlin modules beside it and the shared fixtures its tests read select it too.
 const androidSource = (p) =>
@@ -617,8 +615,9 @@ export function decide(
     const changed = new Set();
     const entire = new Set(relocked);
     for (const file of files) {
-      if (code(file) && tracked.has(file)) changed.add(file);
-      else for (const owner of ownerOf(file)) entire.add(owner.name);
+      changed.add(file);
+      if (!code(file) || !tracked.has(file))
+        for (const owner of ownerOf(file)) entire.add(owner.name);
     }
     for (const file of across.files.keys())
       if (
@@ -630,6 +629,8 @@ export function decide(
   };
   const reaches = (lane) => packages.some((p) => p.coverage.includes(lane) && affected.has(p.name));
   const selection = { tests: [], integration: [] };
+  // Unit tests of an affected package that a pull request leaves out, for main to run.
+  let unreached = [];
   let rootBrowser = false;
   if (repo.tracked.length && (affected.size || direct.size || whole.tests || whole.integration)) {
     const { edges, universe } = index();
@@ -656,6 +657,7 @@ export function decide(
       return !reached.owned && !reached.names.size;
     };
     const guards = [];
+    const { text } = index();
     for (const lane of ["tests", "integration"]) {
       for (const file of universe[lane]) {
         const owners = ownerOf(file);
@@ -663,16 +665,22 @@ export function decide(
           lane === "integration" && affected.has(integrationArtifactPackages[file]);
         if (whole[lane] || direct.has(file) || artifactChanged) selection[lane].push(file);
         else if (owners.length) {
-          if (owners.some((p) => affected.has(p.name))) selection[lane].push(file);
+          if (!owners.some((p) => affected.has(p.name))) continue;
+          // Integration tests start whole builds, which no import of theirs names.
+          const left =
+            lane === "tests" && byFile && !reached().has(file) && !byPlace.test(text(file));
+          (left ? unreached : selection[lane]).push(file);
         } else if (lane === "tests" && isGuard(file)) guards.push(file);
         else if (rootSelected(file)) selection[lane].push(file);
       }
     }
     // Root guards that import no workspace scan the repository's files; they run whenever
-    // the unit lane does.
-    if (selection.tests.length) selection.tests.push(...guards);
+    // a package's unit tests could be affected, reached or not.
+    if (selection.tests.length || unreached.length) selection.tests.push(...guards);
     for (const lane of ["tests", "integration"])
       selection[lane] = expandFilters(selection[lane], universe[lane]).sort();
+    const taken = new Set(selection.tests);
+    unreached = unreached.filter((file) => !taken.has(file)).sort();
     rootBrowser = realBrowserTests.some(
       (file) => direct.has(file) || (!ownerOf(file).length && rootSelected(file)),
     );
@@ -709,7 +717,6 @@ export function decide(
   const reachesApp = (name) =>
     !byFile ||
     !packages.some((p) => p.name === name) ||
-    files.some((file) => (appExtraInputs[name] ?? []).some((input) => under(file, input))) ||
     repo.tracked.some(
       (file) =>
         reached().has(file) &&
@@ -717,12 +724,12 @@ export function decide(
         !isSmoke(file) &&
         ownerOf(file).some((owner) => owner.name === name),
     );
-  const browserLane = whole["browser-journeys"] || reaches("browser-journeys") || rootBrowser;
+  const suites = whole["browser-journeys"] || reaches("browser-journeys") || rootBrowser;
+  const appTest = (name) => suites && (whole["browser-journeys"] || reachesApp(name));
   const browser = {
-    chromium: browserLane,
-    extension:
-      browserLane && (whole["browser-journeys"] || reachesApp("@opensteer/browser-extension")),
-    web: browserLane && (whole["browser-journeys"] || reachesApp("@opensteer/web")),
+    chromium: suites,
+    extension: appTest("@opensteer/browser-extension"),
+    web: appTest("@opensteer/web"),
   };
   const macTasks = nativeMacTasks(files, { full, narrow });
   const unit = selection.tests.length > 0;
@@ -766,6 +773,7 @@ export function decide(
     nativeMac: macTasks,
     androidTasks,
     files: selection,
+    unreached,
     whole: { tests: whole.tests && unit, integration: whole.integration && integration },
     shards: {
       tests: shardCount("tests", selection.tests, universe.tests),
@@ -785,7 +793,7 @@ export function decide(
       "native-mac": macTasks.length > 0,
       "native-windows": nativeWindowsSelected(files, { full, narrow }),
       android: Object.values(androidTasks).some(Boolean),
-      "browser-journeys": browserLane,
+      "browser-journeys": browserShards(browser) > 0,
       "electron-contract": electronContract,
     },
   };
@@ -805,6 +813,7 @@ export function androidTaskOutputs(plan) {
 }
 const idle = () => ({
   files: { tests: [], integration: [] },
+  unreached: [],
   whole: { tests: false, integration: false },
   shards: { tests: 0, integration: 0, "browser-journeys": 0 },
   browser: { chromium: false, extension: false, web: false },
@@ -885,14 +894,16 @@ export function detect({
   }
 }
 /** In one line, what a pull request leaves out although its packages own it, and why. */
-export function leftOut({ browser, lanes }) {
-  if (!lanes["browser-journeys"]) return undefined;
+export function leftOut({ browser, files, lanes, unreached }) {
+  const inLane = lanes["browser-journeys"];
   const parts = [
-    !browser.web && "the web app's journeys",
-    !browser.extension && "the browser extension's test",
+    unreached.length > 0 &&
+      `${unreached.length} of ${unreached.length + files.tests.length} unit test files (\`unreached\` in the plan artifact)`,
+    inLane && !browser.web && "the web app's journeys",
+    inLane && !browser.extension && "the browser extension's test",
   ].filter(Boolean);
   return parts.length
-    ? `Left out here and run on main: ${parts.join(" and ")}. No changed file is part of them.`
+    ? `Left out here and run on main, as the change reaches none of them through an import: ${parts.join(", ")}.`
     : undefined;
 }
 /**
@@ -979,6 +990,9 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, line);
   }
   const left = process.env.EVENT_NAME === "pull_request" ? leftOut(plan) : undefined;
-  if (left && process.env.GITHUB_STEP_SUMMARY)
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${left}\n`);
+  if (left) {
+    console.log(left);
+    if (process.env.GITHUB_STEP_SUMMARY)
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${left}\n`);
+  }
 }
