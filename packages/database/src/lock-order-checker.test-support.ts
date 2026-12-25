@@ -312,6 +312,26 @@ function locksRows(ts: readonly Token[]): boolean {
       text === "for" && ["update", "no", "share", "key"].includes(ts[i + 1]?.text ?? ""),
   );
 }
+/** Columns that say when an attempt's end was seen, never that it ended. */
+const attemptEvidence = new Set(["terminal_evidence_at", "contact_lost_at"]);
+/** Whether a statement writes attempts, and more of them than when their end was seen. */
+function changesAttempts(ts: readonly Token[]): boolean {
+  return ts.some(({ text, depth }, start) => {
+    const writes =
+      text === "update" || text === "into" || (text === "from" && ts[start - 1]?.text === "delete");
+    if (!writes || relation(ts, start + 1)?.table !== "run_attempts") return false;
+    if (text !== "update") return true;
+    let assigns = false;
+    for (let i = start + 1; i < ts.length && ts[i]!.depth >= depth; i++) {
+      if (ts[i]!.depth !== depth) continue;
+      if (ts[i]!.text === "set") assigns = true;
+      else if (ts[i]!.text === "where" || ts[i]!.text === "returning") break;
+      else if (!assigns || ts[i]!.text !== ",") continue;
+      if (!attemptEvidence.has(ts[i + 1]?.text ?? "")) return true;
+    }
+    return false;
+  });
+}
 const modeStrength: Record<RowLockMode, number> = {
   "KEY SHARE": 0,
   SHARE: 1,
@@ -1010,6 +1030,31 @@ function exemptLoneStatement(sql: string, issuer: StatementOrigin): boolean {
     issuer.stack.includes("recoverConnectionCdpAttempts")
   );
 }
+/**
+ * Attempts are created, replaced and ended in line, each under the deployment's sync lock, so what
+ * a Runner's report reads of its attempt under that lock stays true until it commits.
+ */
+function requireSyncLock(
+  state: State | undefined,
+  ts: readonly Token[],
+  statement: string,
+  issuer: StatementOrigin,
+): void {
+  if (!changesAttempts(ts) || !issuedInProduct(issuer)) return;
+  for (const [row, { mode }] of state?.held ?? [])
+    if (row.startsWith("client_sync_state:") && modeStrength[mode] >= modeStrength["NO KEY UPDATE"])
+      return;
+  violation("run_attempts written without the client_sync_state lock", state?.high, {
+    resource: "run_attempts",
+    key: "",
+    mode: "NO KEY UPDATE",
+    statement,
+    stack: issuer.stack,
+  });
+}
+function issuedInProduct(issuer: StatementOrigin): boolean {
+  return !issuer.fromMigration && (productScope.getStore() === true || issuer.fromProduct);
+}
 async function checked(
   client: Client,
   config: QueryConfig,
@@ -1122,10 +1167,10 @@ async function checked(
   const state = states.get(client);
   if (!state) {
     const issuer = holds.getStore()?.origin ?? origin;
+    requireSyncLock(undefined, statementTokens, sql, issuer);
     if (
       locksRows(statementTokens) &&
-      !issuer.fromMigration &&
-      (productScope.getStore() || issuer.fromProduct) &&
+      issuedInProduct(issuer) &&
       !exemptLoneStatement(sql, issuer)
     ) {
       // A lone statement is a transaction of its own, and locks its rows like any other.
@@ -1174,6 +1219,7 @@ async function checked(
   state.statementViolations.clear();
   await trackAdvisories(client, config, origin, state);
   const classification = classify(sql);
+  requireSyncLock(state, classification.ts, sql, holds.getStore()?.origin ?? origin);
   if (classification.mutation) state.mutatedTables.add(classification.mutation.table);
   const flushingDeferred = /^set\s+constraints\s+all\s+immediate\s*;?$/iu.test(sql);
   // pgrowlocks reports physical order. Recognize the verified placement cursor only when

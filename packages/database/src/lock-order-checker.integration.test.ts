@@ -539,6 +539,76 @@ integration("PostgreSQL global lock order checker", () => {
     // A test arranging its rows is not product code.
     await client.query("update threads set name=upper(id)");
   });
+  describe("a write to run_attempts", () => {
+    const unlocked = /run_attempts written without the client_sync_state lock/u;
+    const upsert = `insert into run_attempts (id, status) values ('a', 'current')
+      on conflict (id) do update set status = excluded.status`;
+    const end = 'update "run_attempts" set "ended_at" = now(), "status" = $1 where "id" = \'a\'';
+    const evidence = `update run_attempts as attempt set terminal_evidence_at = coalesce(attempt.ended_at, now()),
+      contact_lost_at = null where id = 'a' and status in ('current', 'superseded')`;
+    const both = `update run_attempts set terminal_evidence_at = now(), ended_at = now() where id = 'a'`;
+    const product = (text: string, values?: unknown[]) =>
+      checker.issuedByProduct(() => client.query(text, values));
+    /** Each write in a transaction of its own, after what that holds. */
+    const holding = async (lock: string | undefined, text: string, values?: unknown[]) => {
+      await client.query("begin");
+      try {
+        if (lock) await product(lock);
+        return (await product(text, values)).rowCount;
+      } finally {
+        await client.query("rollback");
+      }
+    };
+    const syncRow = "select id from client_sync_state where id = 'a'";
+
+    beforeAll(async () => {
+      await client.query(`create temporary table run_attempts (id text primary key, status text,
+        ended_at timestamptz, terminal_evidence_at timestamptz, contact_lost_at timestamptz)`);
+      await client.query("insert into run_attempts values ('a', 'current')");
+    });
+
+    it.each([
+      { name: "an end", text: end, values: ["superseded"] },
+      { name: "an upsert", text: upsert },
+      { name: "an insert", text: "insert into run_attempts (id) select 'b'" },
+      { name: "a removal", text: "delete from only run_attempts where id = 'a'" },
+      { name: "evidence with an end", text: both },
+    ])("needs the sync row for $name", async ({ text, values }) => {
+      await expect(product(text, values)).rejects.toThrow(unlocked);
+      await expect(holding(undefined, text, values)).rejects.toThrow(unlocked);
+      // Shared, it keeps no other writer out.
+      await expect(holding(`${syncRow} for share`, text, values)).rejects.toThrow(unlocked);
+      expect(await holding(`${syncRow} for no key update`, text, values)).toBe(1);
+      expect(
+        await holding("update client_sync_state set name = 'A' where id = 'a'", text, values),
+      ).toBe(1);
+    });
+
+    it("may say without it when the attempt's end was seen, and nothing else", async () => {
+      expect(await holding(undefined, evidence)).toBe(1);
+      expect((await product(evidence)).rowCount).toBe(1);
+      // Attempts that are only read, or locked, are not written.
+      const read = "select id from run_attempts order by id for no key update of run_attempts";
+      expect(await holding(undefined, read)).toBe(1);
+      expect(
+        await holding(undefined, "insert into commands select 'c', status from run_attempts"),
+      ).toBe(1);
+    });
+
+    it("is refused alone inside a WITH", async () => {
+      await expect(
+        product(`with ended as (${both} returning id) select id from ended`),
+      ).rejects.toThrow(unlocked);
+      expect(
+        (await product(`with seen as (${evidence} returning id) select id from seen`)).rowCount,
+      ).toBe(1);
+    });
+
+    it("is a test's own to arrange", async () => {
+      expect((await client.query(end, ["current"])).rowCount).toBe(1);
+      expect((await client.query(upsert)).rowCount).toBe(1);
+    });
+  });
   it("rolls back a lone statement when checker setup fails after BEGIN", async () => {
     // Shadow the catalog for this session so the checker's first read after BEGIN fails.
     await client.query("create temporary table pg_attribute (dummy int)");
