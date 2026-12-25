@@ -1343,6 +1343,13 @@ function nativeViewer(phone: boolean, generation = 1): TabViewer {
   return (phone ? { kind: "phone", view } : { kind: "window", view }) as unknown as TabViewer;
 }
 
+/** The style a view was drawn with. */
+function styleOf(container: HTMLElement, selector: string): Record<string, unknown> {
+  const found = container.querySelector<HTMLElement>(selector);
+  if (found === null) throw new Error(`Nothing matches ${selector}.`);
+  return JSON.parse(found.dataset["style"] ?? "{}") as Record<string, unknown>;
+}
+
 /** Lets the Host's answers land: activation, and anything it started. */
 async function settle(): Promise<void> {
   for (let index = 0; index < 4; index += 1) await act(async () => undefined);
@@ -2315,6 +2322,45 @@ describe("mobile pages", () => {
     );
     expect(state.dispatch).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["a Mac app", false],
+    ["a phone", true],
+  ] as const)(
+    "leaves %s its pane whole on iPhone Duo's cover screen, its pins rising beside the rail",
+    async (_place, phone) => {
+      state.safeArea = { bottom: 20, left: 0, right: 84, top: 0 };
+      state.metrics = {
+        bottomBarInset: 14,
+        hasHinge: true,
+        height: 678,
+        horizontalSizeClass: "compact",
+        reservedRegions: [],
+        safeArea: state.safeArea,
+        verticalBarEdge: "right",
+        verticalBarInset: 24,
+        width: 466,
+      };
+      const held = vi.fn<(props: TabsHoldProps) => void>();
+      state.pins = {
+        Hold: (props) => {
+          held(props);
+          return props.children({});
+        },
+        holds: () => true,
+        say: vi.fn(),
+        stands: () => () => undefined,
+      };
+      state.extraTabs = [nativeTab(phone)];
+      state.activate = async () => nativeViewer(phone);
+      const { container } = await setup({ tabId: "tab_native" }, { snapshot: withAgents([]) });
+      expect(container.textContent).toContain("view owner-view:1");
+      expect(held.mock.lastCall![0].beside).toBe(true);
+      // The viewer keeps clear of the edges itself, so its rail can stand in the column beside it.
+      for (const edge of ["paddingRight", "paddingEnd", "paddingBottom"])
+        expect(styleOf(container, '[data-testid="page-content"]')).not.toHaveProperty(edge);
+    },
+  );
 
   it("has no Pin for a Guest page", async () => {
     state.pins = {
@@ -3796,7 +3842,7 @@ describe("a page beside its agent's thread", () => {
       width: 466,
     };
     const { container, render } = await openPage();
-    const rail = () => container.querySelector<HTMLElement>('[data-testid="page-rail"]');
+    const rail = () => container.querySelector<HTMLElement>('[data-testid="place-rail"]');
     expect(headerShown()).toBe(false);
     expect(element(rail()!, "Back")).not.toBeNull();
     expect(chatButton()).not.toBeNull();
@@ -4240,11 +4286,6 @@ describe("a page and its agent's thread around what the system reserves", () => 
     ]);
     await opened.render();
     return opened;
-  }
-  function styleOf(container: HTMLElement, selector: string): Record<string, unknown> {
-    const found = container.querySelector<HTMLElement>(selector);
-    if (found === null) throw new Error(`Nothing matches ${selector}.`);
-    return JSON.parse(found.dataset["style"] ?? "{}") as Record<string, unknown>;
   }
   const conversationInsets = (container: HTMLElement) =>
     JSON.parse(container.querySelector<HTMLElement>("[data-insets]")?.dataset["insets"] ?? "{}");
@@ -5341,11 +5382,6 @@ describe("a page this phone draws itself", () => {
       connection: "reconnecting",
       network: "offline",
     }) as unknown as HostSnapshot;
-  function styleOf(container: HTMLElement, selector: string): Record<string, unknown> {
-    const found = container.querySelector<HTMLElement>(selector);
-    if (found === null) throw new Error(`Nothing matches ${selector}.`);
-    return JSON.parse(found.dataset["style"] ?? "{}") as Record<string, unknown>;
-  }
   async function openLocal(patch: Record<string, unknown> = {}) {
     const local = phone(patch);
     state.hostClient = { sendBrowserCommand: vi.fn() };
@@ -6079,7 +6115,7 @@ describe("a page this phone draws itself", () => {
       });
     });
 
-    it("iPhone Duo cover rail (local & streamed): moves the page's history, chat and Tabs to page-rail, and supports left rail", async () => {
+    it("iPhone Duo cover rail (local & streamed): moves the page's history, chat and Tabs to place-rail, and supports left rail", async () => {
       state.window = { height: 678, width: 466 };
       state.pair = { height: 678, width: 466 };
       state.safeArea = { bottom: 20, left: 0, right: 84, top: 0 };
@@ -6096,7 +6132,7 @@ describe("a page this phone draws itself", () => {
         width: 466,
       };
       const local = await openLocal();
-      const rail = local.container.querySelector<HTMLElement>('[data-testid="page-rail"]')!;
+      const rail = local.container.querySelector<HTMLElement>('[data-testid="place-rail"]')!;
       const toolbar = local.container.querySelector<HTMLElement>('[data-testid="page-toolbar"]')!;
       expect(rail).not.toBeNull();
       const labels = (bar: HTMLElement) =>
@@ -6122,7 +6158,7 @@ describe("a page this phone draws itself", () => {
         { sessionId: "chosen" },
         { snapshot: snapshot([session("chosen", "ready", [listedPage])]) },
       );
-      const leftRail = streamed.container.querySelector<HTMLElement>('[data-testid="page-rail"]')!;
+      const leftRail = streamed.container.querySelector<HTMLElement>('[data-testid="place-rail"]')!;
       expect(leftRail).not.toBeNull();
       expect(JSON.parse(leftRail.dataset["style"]!)).toHaveProperty("start");
       expect(JSON.parse(leftRail.dataset["style"]!)).not.toHaveProperty("end");

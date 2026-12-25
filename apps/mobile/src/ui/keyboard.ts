@@ -4,6 +4,7 @@ import * as ReactNative from "react-native";
 const listeners = new Set<() => void>();
 let showSub: { remove: () => void } | null = null;
 let hideSub: { remove: () => void } | null = null;
+let goneSub: { remove: () => void } | null = null;
 let visible = false;
 
 function readKeyboard(): typeof ReactNative.Keyboard | undefined {
@@ -36,6 +37,11 @@ function subscribe(listener: () => void): () => void {
       keyboard?.addListener?.(ios ? "keyboardWillHide" : "keyboardDidHide", () =>
         setVisible(false),
       ) ?? null;
+    // Whoever starts listening while the keyboard is leaving has missed that it will hide, and
+    // React Native still counts it as shown.
+    goneSub = ios
+      ? (keyboard?.addListener?.("keyboardDidHide", () => setVisible(false)) ?? null)
+      : null;
   }
   listeners.add(listener);
   return () => {
@@ -43,8 +49,10 @@ function subscribe(listener: () => void): () => void {
     if (listeners.size === 0) {
       showSub?.remove();
       hideSub?.remove();
+      goneSub?.remove();
       showSub = null;
       hideSub = null;
+      goneSub = null;
     }
   };
 }

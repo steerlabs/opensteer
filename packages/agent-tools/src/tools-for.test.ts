@@ -24,6 +24,7 @@ it("offers discovery for both browser grants and reserves saved fills for profil
     "opensteer_request_read",
     "opensteer_state",
     "saved_login_request",
+    "show_to_person",
   ]);
 });
 

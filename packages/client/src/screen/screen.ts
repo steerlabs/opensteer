@@ -17,10 +17,9 @@ import type { VoiceView } from "@opensteer/protocol/voice";
 import type { HostClient } from "../host/client.js";
 import type { ReferenceDestination } from "../references/contracts.js";
 import { refTarget } from "../references/destination.js";
-import type { VoiceCallIdentity } from "./contract.js";
 
-/** The platform's projection of the foreground workspace, never page or draft text. */
-export interface WorkspaceView {
+/** The platform's projection of what is on this window, never page or draft text. */
+export interface ScreenView {
   readonly threadId: string | null;
   readonly tabId: string | null;
   readonly screen?: string;
@@ -32,25 +31,35 @@ export interface WorkspaceView {
   readonly viewKey?: string;
   readonly overlay?: string;
   readonly draft?: boolean;
+  /** False when the app cannot answer: signed out, another Home's, or suspended. */
   readonly foreground?: boolean;
+  /** The window is there and answers, but the person cannot see it now. */
+  readonly hidden?: boolean;
+  /**
+   * Of the tab and the task it names, the one the person cannot see: the other covers it, or it
+   * is not drawn yet. Absent, the two stand side by side, wherever the keyboard is.
+   */
+  readonly covered?: "tab" | "task" | undefined;
 }
 
-export type WorkspaceNavigation =
+export type ScreenNavigation =
   | { kind: "action"; action: string }
   | { kind: "agent"; connectionId: string }
   | { kind: "reference"; destination: ReferenceDestination };
 
-export interface WorkspacePort {
-  readonly currentView?: () => WorkspaceView;
+export interface ScreenPort {
+  readonly currentView?: () => ScreenView;
   /** Only app navigation, never the person's click, approval or submit handler. */
-  readonly navigate?: (target: WorkspaceNavigation) => boolean;
+  readonly navigate?: (target: ScreenNavigation) => boolean;
 }
 
 type Position = NonNullable<WorkspaceSnapshot["atSpeech"]>;
 
-function position(view: WorkspaceView, client: HostClient, identity: VoiceCallIdentity) {
+function position(view: ScreenView, client: HostClient) {
+  // Voice's own conversation is hidden: it is where a call's agent speaks from, never a task.
+  const { voiceThreadId } = client.getSnapshot();
   const visibleIds = view.visibleIds?.slice(0, workspaceItemLimit).flatMap((id) => {
-    if (id === identity.threadId) return [];
+    if (id === voiceThreadId) return [];
     const parsed = WorkspaceReferenceIdSchema.safeParse(id);
     return parsed.success
       ? [parsed.data]
@@ -62,12 +71,12 @@ function position(view: WorkspaceView, client: HostClient, identity: VoiceCallId
     screen: view.screen ? WorkspaceNameSchema.safeParse(view.screen).data : undefined,
     overlay: view.overlay ? WorkspaceNameSchema.safeParse(view.overlay).data : undefined,
     taskId:
-      !view.threadId || view.threadId === identity.threadId
+      !view.threadId || view.threadId === voiceThreadId
         ? null
         : (ThreadIdSchema.safeParse(view.threadId).data ?? null),
     tabId: view.tabId ? (TabIdSchema.safeParse(view.tabId).data ?? null) : null,
     focusedId:
-      !view.focusedId || view.focusedId === identity.threadId
+      !view.focusedId || view.focusedId === voiceThreadId
         ? undefined
         : WorkspaceReferenceIdSchema.safeParse(view.focusedId).data,
     visibleIds,
@@ -75,10 +84,16 @@ function position(view: WorkspaceView, client: HostClient, identity: VoiceCallId
   };
 }
 
-function visible(view: WorkspaceSnapshot, target: WorkspaceTarget): boolean {
+function visible(
+  view: WorkspaceSnapshot,
+  target: WorkspaceTarget,
+  covered: ScreenView["covered"],
+): boolean {
   if ("action" in target) return false;
-  if ("tabId" in target) return view.tabId === target.tabId && !view.overlay;
-  const id = "taskId" in target ? target.taskId : target.referenceId;
+  if ("tabId" in target) return view.tabId === target.tabId && !view.overlay && covered !== "tab";
+  if ("taskId" in target)
+    return view.taskId === target.taskId && !view.overlay && covered !== "task";
+  const id = target.referenceId;
   if (
     view.screen === "task" &&
     !view.overlay &&
@@ -86,55 +101,90 @@ function visible(view: WorkspaceSnapshot, target: WorkspaceTarget): boolean {
     view.visibleIds?.includes(id)
   )
     return true;
-  return (
-    view.focusedId === id || (!view.overlay && !view.tabId && view.taskId === id && !view.focusedId)
-  );
+  return view.focusedId === id;
 }
 
-/** One call, one foreground window. No host state is inferred from navigation. */
-export class WorkspaceControl {
-  readonly #port: WorkspacePort;
+/** Settles with the work, or with nothing as soon as it is called off. */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+  return new Promise((resolve, reject) => {
+    const stop = () => resolve(undefined);
+    signal.addEventListener("abort", stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}
+
+/** How often a navigation is checked for, and how long, once the app has accepted it. */
+const arrivalCheckMs = 50;
+const arrivalWaitMs = 1_200;
+
+/**
+ * This app's window as agents see it: what is on it now, and what they put there. One per window,
+ * for as long as it is attached to its Home, in a voice call or not. No Home state is inferred
+ * from navigation. The platform owns what each request does; every one of them is answered.
+ */
+export class AppScreen {
+  readonly #port: ScreenPort;
   readonly #client: HostClient;
-  readonly #identity: VoiceCallIdentity;
-  readonly #owner: string | undefined;
-  readonly #deployment: string | null;
+  readonly #name = Date.now().toString(36);
+  readonly #changed = new Set<() => void>();
+  readonly #shown = new Set<() => void>();
+  readonly #unbind: (() => void) | undefined;
   #viewKey = "";
   #waitingKey = "";
   #revision = 0;
   #speech: Position | undefined;
-  #pending: ((view: WorkspaceSnapshot | undefined) => void) | undefined;
+  #arrived: (() => void) | undefined;
   #navigation: AbortSignal | undefined;
 
-  constructor(port: WorkspacePort, client: HostClient, identity: VoiceCallIdentity) {
+  constructor(port: ScreenPort, client: HostClient) {
     this.#port = port;
     this.#client = client;
-    this.#identity = identity;
-    const snapshot = client.getSnapshot();
-    this.#owner = snapshot.user?.id;
-    this.#deployment = snapshot.deploymentId;
+    this.#unbind = client.bindScreen?.((request, signal) => this.handle(request, signal));
+  }
+
+  dispose() {
+    this.#unbind?.();
+    this.#changed.clear();
+    this.#shown.clear();
+  }
+
+  /** What is on screen may have changed. Platforms say so; whoever follows the screen hears it. */
+  refresh() {
+    this.#arrived?.();
+    for (const listener of this.#changed) listener();
+  }
+
+  subscribe(listener: () => void) {
+    this.#changed.add(listener);
+    return () => void this.#changed.delete(listener);
+  }
+
+  /** Fires each time an agent changed what is on screen. */
+  subscribeShown(listener: () => void) {
+    this.#shown.add(listener);
+    return () => void this.#shown.delete(listener);
+  }
+
+  #view(): ScreenView | undefined {
+    const snapshot = this.#client.getSnapshot();
+    if (!snapshot.user || !snapshot.deploymentId || snapshot.session !== "authenticated") return;
+    try {
+      const view = this.#port.currentView?.();
+      return view?.foreground === false ? undefined : view;
+    } catch {
+      // A page can unmount during a read.
+      return;
+    }
   }
 
   #read(): WorkspaceSnapshot | undefined {
-    const snapshot = this.#client.getSnapshot();
-    if (
-      !this.#owner ||
-      !this.#deployment ||
-      snapshot.deploymentId !== this.#deployment ||
-      snapshot.user?.id !== this.#owner ||
-      snapshot.session !== "authenticated"
-    )
-      return;
-    let input;
-    try {
-      input = this.#port.currentView?.();
-    } catch {
-      // A page can unmount during a read. Keep the audio call independent of it.
-    }
-    if (!input || input.foreground === false) {
+    const input = this.#view();
+    if (!input) {
       this.#viewKey = "";
       return;
     }
-    const current = position(input, this.#client, this.#identity);
+    const snapshot = this.#client.getSnapshot();
+    const current = position(input, this.#client);
     const actions = this.#port.navigate
       ? [...new Set(input.actions?.filter((a) => WorkspaceNameSchema.safeParse(a).success))].slice(
           0,
@@ -150,14 +200,15 @@ export class WorkspaceControl {
     const waitingRequestIds = snapshot.waitingRequests
       .slice(0, workspaceItemLimit)
       .flatMap(({ request }) => (request.status === "pending" ? [request.id] : []));
-    const key = JSON.stringify([current, actions, labels, input.viewKey]);
+    const { user, deploymentId } = snapshot;
+    const key = JSON.stringify([user?.id, deploymentId, current, actions, labels, input.viewKey]);
     const waitingKey = waitingRequestIds.join(",");
     if (this.#viewKey !== key || this.#waitingKey !== waitingKey) {
       this.#viewKey = key;
       this.#waitingKey = waitingKey;
       this.#revision++;
     }
-    const revision = this.#identity.runId + "/" + this.#revision;
+    const revision = `${this.#name}/${this.#revision}`;
     return {
       ...current,
       revision,
@@ -168,10 +219,13 @@ export class WorkspaceControl {
     };
   }
 
+  #has(target: WorkspaceTarget, view: WorkspaceSnapshot): boolean {
+    return visible(view, target, this.#view()?.covered);
+  }
+
   /** Never include user-authored labels or the contents of an ordered list in a context note. */
   orientation(): VoiceView {
-    const view = this.#read();
-    this.#pending?.(view);
+    const view = this.#view()?.hidden ? undefined : this.#read();
     if (!view) return { threadId: null, tabId: null };
     return {
       threadId: view.taskId,
@@ -185,13 +239,7 @@ export class WorkspaceControl {
     };
   }
 
-  /** Observe pending navigation immediately. Ordinary UI changes coalesce in the controller. */
-  refresh() {
-    if (!this.#navigation) return;
-    const view = this.#read();
-    this.#pending?.(view);
-  }
-
+  /** Keeps what was on screen as the person began to speak, for what they say about it. */
   speechBegan() {
     const view = this.#read();
     if (!view) {
@@ -208,10 +256,14 @@ export class WorkspaceControl {
     this.#speech = snapshot;
   }
 
+  callEnded() {
+    this.#speech = undefined;
+  }
+
   async #resolve(
     target: WorkspaceTarget,
     signal: AbortSignal,
-  ): Promise<WorkspaceNavigation | undefined> {
+  ): Promise<ScreenNavigation | undefined> {
     if ("action" in target) return { kind: "action", action: target.action };
     if ("tabId" in target) {
       const tab = this.#client.getSnapshot().tabs.get(target.tabId);
@@ -241,26 +293,23 @@ export class WorkspaceControl {
     return;
   }
 
-  async handle(request: WorkspaceRequest, signal: AbortSignal): Promise<WorkspaceResult> {
-    if (
-      signal.aborted ||
-      request.runId !== this.#identity.runId ||
-      request.threadId !== this.#identity.threadId
-    )
-      return { status: "unavailable" };
+  async handle(
+    { target }: Pick<WorkspaceRequest, "target">,
+    signal: AbortSignal,
+  ): Promise<WorkspaceResult> {
+    if (signal.aborted) return { status: "unavailable" };
     const view = this.#read();
     if (!view) return { status: "unavailable" };
-    const { target } = request;
     if (!target) return { status: "observed", view };
     if (this.#navigation && !this.#navigation.aborted) return { status: "busy", view };
     if ("action" in target) {
       if (target.revision !== view.revision) return { status: "stale", view };
       if (!view.actions.includes(target.action)) return { status: "unavailable", view };
-    } else if (visible(view, target)) return { status: "already-visible", view };
+    } else if (this.#has(target, view)) return { status: "already-visible", view };
 
     this.#navigation = signal;
     try {
-      const navigation = await this.#resolve(target, signal);
+      const navigation = await untilAborted(this.#resolve(target, signal), signal);
       if (signal.aborted || !navigation) return { status: "unavailable" };
       const before = this.#read();
       if (!before || before.revision !== view.revision) return { status: "stale", view: before };
@@ -275,24 +324,27 @@ export class WorkspaceControl {
       // A successful dispatch only says the app accepted it. Observe the destination.
       return await new Promise<WorkspaceResult>((resolve) => {
         const finish = (result: WorkspaceResult) => {
+          clearInterval(check);
           clearTimeout(timer);
           signal.removeEventListener("abort", unknown);
-          this.#pending = undefined;
+          this.#arrived = undefined;
           resolve(result);
         };
         const unknown = () =>
           finish({ status: "sent-unconfirmed", view: signal.aborted ? undefined : this.#read() });
-        const timer = setTimeout(unknown, 1200);
-        signal.addEventListener("abort", unknown, { once: true });
-        this.#pending = (after) => {
-          if (
-            after &&
-            this.#viewKey !== beforeKey &&
-            ("action" in target || visible(after, target))
-          )
-            finish({ status: "changed", view: after });
+        const look = () => {
+          const after = this.#read();
+          if (!after || this.#viewKey === beforeKey) return;
+          if (!("action" in target) && !this.#has(target, after)) return;
+          finish({ status: "changed", view: after });
+          for (const listener of this.#shown) listener();
         };
-        this.refresh();
+        const timer = setTimeout(unknown, arrivalWaitMs);
+        // The platform says when it moved; what a row or a dialog draws after that is looked for.
+        const check = setInterval(look, arrivalCheckMs);
+        signal.addEventListener("abort", unknown, { once: true });
+        this.#arrived = look;
+        look();
       });
     } finally {
       if (this.#navigation === signal) this.#navigation = undefined;

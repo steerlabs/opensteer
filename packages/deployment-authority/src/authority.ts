@@ -221,9 +221,12 @@ export const HostCapabilitySchema = z.enum([
   /** No longer advertised: no app a Home still serves reads it. Older Homes and saved lists carry it. */
   "tool-output-detail-v1",
   "place-events-v1",
+  /** No longer advertised: agents show things through `screens-v1`. Saved lists carry it. */
   "person-show-v1",
   /** The foreground client can lend an agent its workspace over its attached socket. */
   "workspace-v1",
+  /** Every open app window answers agents (`client.workspace` takes `screen`), in a call or not. */
+  "screens-v1",
   /**
    * The Host moves quiet tasks to Done (`Thread.doneReason`), lists Done
    * tasks newest Done first (`tasks.list` `done`), keeps each person's

@@ -28,7 +28,6 @@ import {
   MessageContentSchema,
   MessageIdSchema,
   PersonMessageSchema,
-  PersonShowTargetSchema,
   RequestIdSchema,
   RunIdSchema,
   RequestKindSchema,
@@ -70,11 +69,6 @@ const ProductToolRequestUnionSchema = z.discriminatedUnion("type", [
     type: z.literal("person.message"),
     requestId: z.uuid(),
     message: PersonMessageSchema,
-  }),
-  z.strictObject({
-    ...requestBase,
-    type: z.literal("person.show"),
-    target: PersonShowTargetSchema,
   }),
   z.strictObject({
     ...requestBase,
@@ -170,12 +164,6 @@ const ProductToolResultUnionSchema = z.discriminatedUnion("type", [
     type: z.literal("person.message.result"),
     requestId: z.uuid(),
     messageId: MessageIdSchema,
-  }),
-  z.strictObject({
-    ...responseBase,
-    type: z.literal("person.show.result"),
-    status: z.enum(["sent-unconfirmed", "no-device-connected", "already-requested"]),
-    connectedDevices: z.number().int().nonnegative(),
   }),
   ThreadUpdateOutputSchema.safeExtend({ ...responseBase, type: z.literal("thread.update.result") }),
   ThreadInterruptOutputSchema.safeExtend({
@@ -417,7 +405,6 @@ export class ProductToolsTestClient {
       "thread.update": "opensteer_task_update",
       "task.cancel": "opensteer_delegation_cancel",
       "person.message": "send_to_person",
-      "person.show": "show_to_person",
       "request.withdraw": "opensteer_request_withdraw",
     };
     name = taskNames[request.type] ?? name;
@@ -502,8 +489,6 @@ export class ProductToolsTestClient {
     }
     if (request.type === "request.list")
       input = { limit: request.limit, ...(request.before ? { cursor: request.before } : {}) };
-    if (request.type === "person.show" && "threadId" in request.target)
-      input = { target: { taskId: request.target.threadId } };
     const result = await this.service.callTool(token, name, input, { operationKey: requestId });
     if (typeof result === "string") throw new Error(`${name} returned text, not a record`);
     let fields: Record<string, unknown> = result;

@@ -157,15 +157,32 @@ export interface IntegrationTestOptions {
  * Outputs the integration suite drives, each built from the current source
  * while the launcher holds the checkout's outputs: a missing one fails a fresh
  * checkout, and a stale one puts old bytes under a new proof. A lifecycle hook
- * would run before that hold.
+ * would run before that hold. They build side by side, but for one that reads
+ * another's output (`after`).
  */
 export const integrationPrerequisites = [
-  { filter: "apps", script: "build", output: "packages/plugin-engine/apps/dist/runtime.json" },
-  { filter: "@opensteer/host", script: "build", output: "apps/host/dist/plugin-engine.js" },
+  // The two files of the framework a Host reads, without the package's declarations.
+  {
+    filter: "apps",
+    script: "build:runtime",
+    output: "packages/plugin-engine/apps/dist/runtime.json",
+  },
+  {
+    filter: "apps",
+    script: "build:reference",
+    output: "packages/plugin-engine/apps/dist/framework-reference.json",
+  },
+  {
+    filter: "@opensteer/host",
+    script: "build",
+    output: "apps/host/dist/plugin-engine.js",
+    after: "apps build:runtime",
+  },
   {
     filter: "@opensteer/host",
     script: "build:plugin-bridge",
     output: "apps/host/node_modules/.cache/plugin-engine-bridge.json",
+    after: "apps build:runtime",
   },
   {
     filter: "@opensteer/browser-runtime",
@@ -216,22 +233,36 @@ async function buildPrerequisites(
 ): Promise<void> {
   await invalidateIntegrationBundles(root);
   const pending: Awaited<ReturnType<typeof prepareIntegrationBundle>>[] = [];
+  // The first failure stops the other builds; all of them have ended before it is thrown.
+  const failed = new AbortController();
+  const either = AbortSignal.any([signal, failed.signal]);
+  const builds = new Map<string, Promise<void>>();
   try {
     for (const prerequisite of integrationPrerequisites) {
-      signal.throwIfAborted();
-      if ("bundle" in prerequisite)
-        pending.push(await prepareIntegrationBundle(root, prerequisite.bundle, signal));
-      await run(
-        process.execPath,
-        [packageManager, "--filter", prerequisite.filter, prerequisite.script],
-        {
-          cwd: root,
-          inherit: true,
-          signal,
-          timeoutMs: 300_000,
-        },
+      const build = async () => {
+        if ("after" in prerequisite) await builds.get(prerequisite.after);
+        either.throwIfAborted();
+        if ("bundle" in prerequisite)
+          pending.push(await prepareIntegrationBundle(root, prerequisite.bundle, either));
+        await run(
+          process.execPath,
+          [packageManager, "--filter", prerequisite.filter, prerequisite.script],
+          {
+            cwd: root,
+            inherit: true,
+            signal: either,
+            timeoutMs: 300_000,
+          },
+        );
+      };
+      const name = `${prerequisite.filter} ${prerequisite.script}`;
+      builds.set(
+        name,
+        build().catch((error: unknown) => failed.abort(error)),
       );
     }
+    await Promise.all(builds.values());
+    either.throwIfAborted();
     const missing = [];
     for (const prerequisite of integrationPrerequisites) {
       try {

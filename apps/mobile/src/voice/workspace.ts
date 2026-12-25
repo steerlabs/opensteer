@@ -1,9 +1,6 @@
 import type { HostSnapshot } from "@opensteer/client/host";
-import {
-  isVoiceThread,
-  type WorkspaceNavigation,
-  type WorkspaceView,
-} from "@opensteer/client/voice";
+import type { ScreenNavigation, ScreenView } from "@opensteer/client/screen";
+import { isVoiceThread } from "@opensteer/client/voice";
 import { AgentConnectionIdSchema, ThreadIdSchema } from "@opensteer/core";
 import { workspaceItemLimit, WorkspaceReferenceIdSchema } from "@opensteer/protocol";
 import { isRecord } from "@opensteer/shared/isRecord";
@@ -88,6 +85,8 @@ export interface MobileWorkspace {
   readonly items: ReadonlyMap<string, WorkspaceList>;
   readonly sidebar: Omit<WorkspaceSidebar, "hostClient"> | null;
   readonly state: StackView;
+  /** The keyboard is up, outside a call. */
+  readonly typing: boolean;
 }
 
 function focusedId(route: Route): string | undefined {
@@ -109,7 +108,7 @@ function focusedId(route: Route): string | undefined {
 }
 
 /** Read the native stack, including Home's nested tab switcher and the screen beneath a sheet. */
-export function workspaceView(input: MobileWorkspace | null): WorkspaceView {
+export function workspaceView(input: MobileWorkspace | null): ScreenView {
   const unavailable = { threadId: null, tabId: null, foreground: false };
   if (!input) return unavailable;
   const { state, deploymentId, userId, voiceThreadId } = input;
@@ -215,6 +214,8 @@ export function workspaceView(input: MobileWorkspace | null): WorkspaceView {
 
   return {
     foreground: true,
+    // A list or a sheet can be about a task without showing it.
+    covered: beside || base.name === "Thread" ? undefined : "task",
     screen,
     threadId: history ? null : threadId,
     tabId,
@@ -231,11 +232,12 @@ export function workspaceView(input: MobileWorkspace | null): WorkspaceView {
 /** Recheck the current deployment, top screen and offered actions at dispatch. */
 export function navigateWorkspace(
   input: MobileWorkspace | null,
-  target: WorkspaceNavigation,
+  target: ScreenNavigation,
 ): boolean {
   if (!input || !navigationRef.isReady()) return false;
   const view = workspaceView(input);
-  if (!view.foreground) return false;
+  // Whatever opens here covers the message being typed. In a call the person says where to go.
+  if (!view.foreground || (input.typing && view.draft)) return false;
   const { deploymentId, voiceThreadId } = input;
   if (target.kind === "action") {
     const { action } = target;

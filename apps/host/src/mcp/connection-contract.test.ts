@@ -48,6 +48,7 @@ const common = [
   "opensteer_plugin_catalog",
   "opensteer_request_read",
   "ask_person",
+  "show_to_person",
   "discover",
   "opensteer_commands",
   "opensteer_command",
@@ -246,6 +247,7 @@ describe("the connection's actual MCP listing", () => {
                 "sessions",
                 "browser-sources",
                 "remote-access",
+                "view",
               ]),
           ...(!selectedGrant || apps ? ["devices"] : []),
           ...(!selectedGrant ||

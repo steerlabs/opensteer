@@ -1,3 +1,4 @@
+import { AppScreen } from "../screen/screen.js";
 import { createId } from "@opensteer/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostApiClient } from "@opensteer/protocol";
@@ -466,12 +467,12 @@ describe("Codex voice provider", () => {
   it("keeps mute during setup and binds the caller's view before a handoff can beat the first caption", async () => {
     const f = setup();
     const { host } = voiceHost();
-    const bind = vi.fn<NonNullable<HostClient["bindWorkspace"]>>(() => () => {});
-    const { threadId, runId } = started;
+    const bind = vi.fn<NonNullable<HostClient["bindScreen"]>>(() => () => {});
+    const { threadId } = started;
     const account = voiceAccount(host.getSnapshot())!;
     Object.defineProperties(host, {
       workspaceAvailable: { value: true },
-      bindWorkspace: { value: bind },
+      bindScreen: { value: bind },
       rpc: {
         value: {
           ...f.rpc,
@@ -484,9 +485,12 @@ describe("Codex voice provider", () => {
     let visibleIds = [first, second];
     const controller = new VoiceController({
       hostClient: host,
+      screen: new AppScreen(
+        { currentView: () => ({ threadId: null, tabId: null, visibleIds }) },
+        host,
+      ),
       media: f.media,
       createId: () => voiceTestId,
-      currentView: () => ({ threadId: null, tabId: null, visibleIds }),
     });
     const attached = vi.fn(() => f.track.enabled);
     f.peer.addTransceiver.mockImplementation(attached);
@@ -497,13 +501,7 @@ describe("Codex voice provider", () => {
     expect(f.track.enabled).toBe(false);
     controller.setMuted(false);
     expect(f.track.enabled).toBe(true);
-    const read = async () =>
-      (
-        await bind.mock.calls[0]![1](
-          { type: "host.workspace", threadId, runId, id: crypto.randomUUID() },
-          f.abort.signal,
-        )
-      ).view;
+    const read = async () => (await bind.mock.calls[0]![0]({}, f.abort.signal)).view;
 
     f.peer.receive({ type: "turn.created", turn: { id: "u1", role: "user" } });
     visibleIds = [second, first];

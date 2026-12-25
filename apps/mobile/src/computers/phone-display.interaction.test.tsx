@@ -61,9 +61,27 @@ const state = vi.hoisted(() => ({
   /** Frames the native decoder received, as bytes or as base64 for an older binary. */
   decoded: [] as { epoch: string; bytes?: number[]; data?: string }[],
   decodeResult: null as null | (() => Promise<boolean>),
+  insets: { bottom: 0, left: 0, right: 0, top: 0 },
+  metrics: null as import("../../modules/native-layout/index.js").NativeLayoutMetrics | null,
+  keyboardUp: false,
 }));
-vi.mock("../ui/pane.js", () => ({ usePaneGeometry: () => state.geometry }));
+vi.mock("../ui/pane.js", () => ({
+  InsetView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  useContentInsets: () => state.insets,
+  usePaneClearance: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
+  usePaneGeometry: () => state.geometry,
+}));
+vi.mock("../ui/native-layout.js", async (load) => ({
+  ...(await load<typeof import("../ui/native-layout.js")>()),
+  useDuoBottomBarInset: () => state.metrics?.bottomBarInset ?? null,
+  useNativeLayoutMetrics: () => state.metrics,
+}));
+vi.mock("../ui/keyboard.js", async (load) => ({
+  ...(await load<typeof import("../ui/keyboard.js")>()),
+  useKeyboardVisible: () => state.keyboardUp,
+}));
 vi.mock("react-native", () => ({
+  I18nManager: { isRTL: false },
   Platform: {
     get OS() {
       return state.os;
@@ -208,6 +226,7 @@ vi.mock("../../modules/remote-text-input/src/remote-text-input.js", () => ({
   },
 }));
 vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaFrame: () => ({ height: 844, width: 390, x: 0, y: 0 }),
   useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
 vi.mock("@react-navigation/native", () => ({
@@ -268,6 +287,7 @@ vi.mock("../ui/primitives.js", () => ({
     </button>
   ),
 }));
+import { PlaceBarProvider } from "../browser/place-bar.js";
 import { ComputerDisplay, ComputerOwnerView, decodeDisplayFrame } from "./phone-display.js";
 class Socket implements WebSocketClient {
   readyState = 0;
@@ -323,7 +343,25 @@ afterEach(async () => {
   state.retentionSupported = true;
   state.mediaTarget = null;
   state.reportMedia = null;
+  state.insets = { bottom: 0, left: 0, right: 0, top: 0 };
+  state.metrics = null;
+  state.keyboardUp = false;
 });
+/** iPhone Duo's cover screen, the system's own bar standing in a column at its right. */
+function onDuoCover() {
+  state.insets = { bottom: 20, left: 0, right: 84, top: 0 };
+  state.metrics = {
+    bottomBarInset: 14,
+    hasHinge: true,
+    height: 678,
+    horizontalSizeClass: "compact",
+    reservedRegions: [],
+    safeArea: state.insets,
+    verticalBarEdge: "right",
+    verticalBarInset: 24,
+    width: 466,
+  };
+}
 async function setup(
   phone = true,
   os = "android",
@@ -563,17 +601,23 @@ async function setup(
             }}
           />
         ) : screen === "owner" ? (
-          <ComputerOwnerView
-            active={active}
-            hostClient={client}
-            viewId="owner-view"
-            generation={1}
-            machineId="machine"
-            appKey={phone ? null : "com.apple.notes"}
-            onReopen={state.reopen}
-            onTyping={noop}
-            tabId={phoneTab.tabId}
-          />
+          <PlaceBarProvider
+            chat={null}
+            tabs={<button aria-label="Tabs" />}
+            verticalBar={state.metrics !== null}
+          >
+            <ComputerOwnerView
+              active={active}
+              hostClient={client}
+              viewId="owner-view"
+              generation={1}
+              machineId="machine"
+              appKey={phone ? null : "com.apple.notes"}
+              onReopen={state.reopen}
+              onTyping={noop}
+              tabId={phoneTab.tabId}
+            />
+          </PlaceBarProvider>
         ) : (
           <ComputerDisplay
             bar={{
@@ -1665,6 +1709,83 @@ it("moves a window's Keyboard into More where its bar would leave its name no ro
   expect(inBar()).toBeNull();
   expect(inMore()).toContain("Keyboard");
 });
+
+it.each([
+  ["a Mac app", false],
+  ["a phone", true],
+] as const)(
+  "stands chat and Tabs in iPhone Duo's rail beside %s, as beside a page, and puts them away while the keyboard is up",
+  async (_place, phone) => {
+    onDuoCover();
+    const { render, setDisplay } = await setup(phone, "ios", true, true, "owner");
+    await act(async () => setDisplay({ input: "available", power: "available" }));
+    await viewerWidth(382);
+    const part = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    const dock = '[aria-label="Tabs"]';
+    expect(part("place-rail")!.querySelector(dock)).not.toBeNull();
+    expect(part("display-toolbar")!.querySelector(dock)).toBeNull();
+    expect(container.querySelectorAll(dock)).toHaveLength(1);
+    // The room they leave keeps a window's Keyboard in its bar, at a width that would send it to More.
+    expect(inBar()).not.toBeNull();
+    expect(inMore()).not.toContain("Keyboard");
+    expect(part("place-rail")!.dataset["pointerEvents"]).toBe("box-none");
+
+    state.keyboardUp = true;
+    await render();
+    expect(part("place-rail")!.dataset["pointerEvents"]).toBe("none");
+    expect(part("display-toolbar")!.querySelector(dock)).toBeNull();
+  },
+);
+
+it.each([
+  ["a Mac app", false],
+  ["a phone", true],
+] as const)(
+  "keeps %s's live picture, and one Tabs button, as iPhone Duo's keyboard comes and goes and it unfolds and folds",
+  async (_place, phone) => {
+    onDuoCover();
+    const cover = { insets: state.insets, metrics: state.metrics };
+    const { connect, render, setDisplay } = await setup(phone, "ios", true, true, "owner");
+    await act(async () => setDisplay({ input: "available", power: "available" }));
+    const picture = () =>
+      container.querySelector(phone ? "[data-native-display]" : "[data-native-media]");
+    const first = picture();
+    const streams = connect.mock.calls.length;
+    const resets = state.resets.length;
+    expect(first).not.toBeNull();
+    const stands = (where: "place-rail" | "display-toolbar") => {
+      expect(container.querySelectorAll('[aria-label="Tabs"]')).toHaveLength(1);
+      expect(
+        container.querySelector(`[data-testid="${where}"] [aria-label="Tabs"]`),
+      ).not.toBeNull();
+      // Nothing about the stream starts over: the same view, on the same connection.
+      expect(picture()).toBe(first);
+      expect(connect.mock.calls).toHaveLength(streams);
+      expect(state.resets).toHaveLength(resets);
+    };
+    stands("place-rail");
+    for (const up of [true, false]) {
+      state.keyboardUp = up;
+      await render();
+      stands("place-rail");
+    }
+    state.insets = { bottom: 20, left: 0, right: 0, top: 24 };
+    state.metrics = {
+      ...cover.metrics!,
+      height: 951,
+      safeArea: state.insets,
+      verticalBarEdge: "none",
+      width: 669,
+    };
+    await render();
+    await viewerWidth(669);
+    stands("display-toolbar");
+    Object.assign(state, cover);
+    await render();
+    await viewerWidth(382);
+    stands("place-rail");
+  },
+);
 
 it("does not resubscribe or reset the decoder when only the cosmetic label prop changes", async () => {
   const view = await setup(true, "android", true, false, "live");

@@ -26,7 +26,6 @@ import {
   chromeCookiesAgentResult,
 } from "../../browser/agent-request-results.js";
 import type { TabServicePort } from "../../tabs/ports.js";
-import { liveWorkspace } from "./workspace.js";
 type DelegationCall = ToolCall<"opensteer_task_delegate"> & {
   input: ToolCall<"opensteer_task_delegate">["input"] & {
     create?: true;
@@ -81,12 +80,7 @@ import {
 } from "@opensteer/database";
 import { assertThreadCaller } from "@opensteer/database";
 import type { RealtimeHub } from "@opensteer/orchestration";
-import {
-  AgentThreadStartSchema,
-  WorkspaceTargetSchema,
-  type HostApiCommand,
-  type PersonShowMessage,
-} from "@opensteer/protocol";
+import { AgentThreadStartSchema, type HostApiCommand } from "@opensteer/protocol";
 import type { CommandAuthority } from "../../commands/dispatch.js";
 import type { Command } from "@opensteer/protocol/command-table";
 import { CommandTools } from "./commands.js";
@@ -95,7 +89,6 @@ import {
   chosenOn,
   isPlaceContentPart,
   zeroSequence,
-  taskLineageMaxDepth,
   OpensteerError,
   hiddenTarget,
   refused,
@@ -124,7 +117,6 @@ import {
   type BrowserUsageCredit,
   type OpensteerStore,
   type RequestOriginInput,
-  type ThreadCallerAuthority,
 } from "@opensteer/database";
 import { MANAGED_MEMORY_WAKE_SKIPPED, TriggerScriptEventSchema } from "@opensteer/triggers";
 import type { CommandService } from "@opensteer/orchestration";
@@ -149,6 +141,7 @@ import {
   taskTargetId,
   type AgentCaller,
   callerTaskList,
+  connectionAuthorityForLineage,
 } from "../agent-caller.js";
 import type { ToolCall } from "./types.js";
 import {
@@ -306,12 +299,8 @@ export class ProductToolHandlers {
 
   readonly #deploymentId: DeploymentId;
   readonly #threads: ThreadService;
-  readonly #realtime: Pick<RealtimeHub, "observe" | "observeScopes" | "sendToUsers"> &
-    Partial<Pick<RealtimeHub, "workspace">>;
-  readonly #tabs: Pick<TabServicePort, "authorizeShow" | "get"> | undefined;
-  readonly #personShow:
-    | ((userId: RunToolScope["requestedBy"], message: PersonShowMessage) => Promise<number>)
-    | undefined;
+  readonly #realtime: Pick<RealtimeHub, "observe" | "observeScopes" | "sendToUsers">;
+  readonly #tabs: Pick<TabServicePort, "get"> | undefined;
   readonly #supportsLoginFill: (scope: RunToolScope) => boolean;
   readonly #browserSources: Pick<BrowserSourceService, "agentCopyChromeCookies">;
   readonly #savedLogins: Pick<SavedLoginService, "useSavedLogin" | "useCard">;
@@ -344,11 +333,9 @@ export class ProductToolHandlers {
   constructor(options: {
     readonly deploymentId: DeploymentId;
     readonly threads: ThreadService;
-    readonly realtime: Pick<RealtimeHub, "observe" | "observeScopes" | "sendToUsers"> &
-      Partial<Pick<RealtimeHub, "workspace">>;
+    readonly realtime: Pick<RealtimeHub, "observe" | "observeScopes" | "sendToUsers">;
     readonly computerUse?: Pick<ComputerUseService, "sessionsForRunner" | "authorizeDisplay">;
-    readonly personShow?: (userId: UserId, message: PersonShowMessage) => Promise<number>;
-    readonly tabs?: Pick<TabServicePort, "authorizeShow" | "get">;
+    readonly tabs?: Pick<TabServicePort, "get">;
     readonly supportsLoginFill?: (scope: RunToolScope) => boolean;
     readonly browserSources: Pick<BrowserSourceService, "agentCopyChromeCookies">;
     readonly savedLogins: Pick<SavedLoginService, "useSavedLogin" | "useCard">;
@@ -384,7 +371,6 @@ export class ProductToolHandlers {
     this.#memoryPasses = options.memoryPasses;
     this.#realtime = options.realtime;
     this.#tabs = options.tabs;
-    this.#personShow = options.personShow;
     this.#supportsLoginFill = options.supportsLoginFill ?? (() => false);
     this.#browserSources = options.browserSources;
     this.#savedLogins = options.savedLogins;
@@ -433,75 +419,6 @@ export class ProductToolHandlers {
       }),
     }));
   }
-  async preparePersonShow({ caller, input }: ToolCall<"show_to_person">) {
-    const target = WorkspaceTargetSchema.parse(input.target);
-    const run = requireRun(caller);
-    const claims = run.claims;
-    if ("action" in target || "referenceId" in target) {
-      if (run.thread.purpose !== "voice" || run.agentConnection)
-        throw badRequest("Only a live call can navigate its foreground app.");
-      return target;
-    }
-    if (!this.#personShow) throw badRequest("Showing tabs is unavailable on this Host.");
-    if ("tabId" in target) {
-      if (!this.#tabs) throw badRequest("Tabs are unavailable on this Host.");
-      await this.#tabs.authorizeShow(claims, target.tabId);
-    } else if (
-      !(await this.#store.readTask(callerReader(caller), target.taskId, claims.requestedBy))
-    )
-      throw hiddenTarget("Task not found.", "not_found");
-    return target;
-  }
-
-  async show_to_person(call: ToolCall<"show_to_person">) {
-    const { caller, input, operationKey } = call;
-    const claims = requireRun(caller).claims;
-    const requestId = operationId(caller, operationKey, "show_to_person");
-    const target = await this.preparePersonShow(call);
-    if (!this.#personShow) throw badRequest("Showing places is unavailable on this Host.");
-    const admission = await this.#store.admitRunToolCall(
-      runAdmission(caller, "show_to_person", input, requestId),
-    );
-    if (!admission.wasDuplicate && "tabId" in target)
-      await this.#tabs!.authorizeShow(claims, target.tabId);
-    if (admission.wasDuplicate) return { status: "already-requested" };
-    const result = await liveWorkspace(
-      this.#store.database,
-      this.#realtime,
-      caller,
-      call.signal,
-      target,
-    );
-    if (result) return { ...result, connectedDevices: 1 };
-    if (
-      requireRun(caller).thread.purpose === "voice" ||
-      "action" in target ||
-      "referenceId" in target
-    )
-      return { status: "unavailable", connectedDevices: 0 };
-    // A device showing a task above this one shows this Run's work too. The frame holds the
-    // nearest `taskLineageMaxDepth`: work done for two tasks at once can have more above it.
-    const above = await this.#store.delegationAbove(claims.threadId);
-    const connectedDevices = await this.#personShow(claims.requestedBy, {
-      type: "host.show",
-      threadId: claims.threadId,
-      runId: claims.runId,
-      ...(above?.threadIds.length
-        ? { aboveThreadIds: above.threadIds.slice(0, taskLineageMaxDepth) }
-        : {}),
-      ...(above?.runIds.length ? { aboveRunIds: above.runIds.slice(0, taskLineageMaxDepth) } : {}),
-      target,
-    });
-    return {
-      connectedDevices,
-      status: connectedDevices > 0 ? "sent-unconfirmed" : "no-device-connected",
-      next:
-        connectedDevices > 0
-          ? "Sent. Display is unconfirmed."
-          : "No device is following this task.",
-    };
-  }
-
   async send_to_person({ caller, input, operationKey }: ToolCall<"send_to_person">) {
     const requestId = operationId(caller, operationKey, "send_to_person");
     if (caller.kind === "program") {
@@ -2754,17 +2671,3 @@ function lineageOption(caller: AgentCaller): { readonly lineageConnectionId?: st
  * task only as its caller.
  */
 export type AgentToolStore = Omit<OpensteerStore, "getThreadForOwner">;
-
-/** Connection authority for any caller in a connected agent's lineage; undefined for native work. */
-function connectionAuthorityForLineage(
-  caller: AgentCaller,
-): Extract<ThreadCallerAuthority, { kind: "connection" }> | undefined {
-  const lineage = callerLineage(caller);
-  if (!lineage) return undefined;
-  return {
-    kind: "connection",
-    userId: caller.userId,
-    connectionId: lineage.agentConnectionId,
-    accessMode: caller.accessMode,
-  };
-}

@@ -39,7 +39,6 @@ import {
   opensteer_task_send,
   opensteer_task_list,
   opensteer_task_configure,
-  show_to_person,
   opensteer_task_queue,
   opensteer_task_delegate,
   opensteer_task_update,
@@ -78,11 +77,7 @@ import {
   type StoreFixture,
 } from "@opensteer/database/test-support/store";
 import { CommandService, KeyedAdmissionQueue, RealtimeHub } from "@opensteer/orchestration";
-import {
-  createBrowserSessionId,
-  type PendingAgentEvent,
-  type PersonShowMessage,
-} from "@opensteer/protocol";
+import { createBrowserSessionId, type PendingAgentEvent } from "@opensteer/protocol";
 import { BrowserService } from "../browser/browser-service.js";
 import { ThreadService } from "../threads/thread-service.js";
 import { ThreadWaitService } from "../threads/thread-wait.js";
@@ -95,7 +90,6 @@ import { openRequestResponse, sealRequestResponse } from "../identity/request-re
 type Fixture = Awaited<ReturnType<StoreFixture["startRunFixture"]>>;
 function setup(storeFixture: StoreFixture, f: Fixture) {
   const { store } = storeFixture;
-  const frames: PersonShowMessage[] = [];
   const realtime = new RealtimeHub();
   const detach = storeFixture.observePersonalCommits((head, scopes) => realtime.wake(head, scopes));
   onTestFinished(detach);
@@ -160,14 +154,6 @@ function setup(storeFixture: StoreFixture, f: Fixture) {
         if (!row) throw new OpensteerError({ code: "not_found", message: "Tab not found" });
         return {} as import("@opensteer/core").Tab;
       },
-      authorizeShow: async (claims, id) => {
-        if (!(await new TabStore(store.database).get(claims.requestedBy, id)))
-          throw new OpensteerError({ code: "not_found", message: "Tab not found" });
-      },
-    },
-    personShow: async (_userId, frame) => {
-      frames.push(frame);
-      return 1;
     },
     isEnvironmentConnected: () => true,
     takesWork: () => true,
@@ -205,19 +191,11 @@ function setup(storeFixture: StoreFixture, f: Fixture) {
       input: opensteer_task_read.input.parse(input),
       operationKey: randomUUID(),
     });
-  const show = (target: unknown, actor: RunCaller = caller) =>
-    product.show_to_person({
-      caller: actor,
-      input: show_to_person.input.parse({ target }),
-      operationKey: randomUUID(),
-    });
   return {
     product,
     threads,
     caller,
     read,
-    show,
-    frames,
     browser,
     computerUse,
     commands,
@@ -2884,11 +2862,6 @@ describeStore("shaped agent task tools", (it) => {
       },
       { kind: "browser", sessionId, surfaceId: tabId },
     );
-    await s.show({ tabId });
-    expect(s.frames.at(-1)).toMatchObject({
-      runId: f.run.id,
-      target: { tabId },
-    });
     const next = await s.product.opensteer_task_delegate({
       caller: s.caller,
       input: opensteer_task_delegate.input.parse({
@@ -3631,28 +3604,6 @@ describeStore("person tools from delegated work", (it) => {
       assignerThreadId: f.thread.id,
       open: true,
     });
-  });
-
-  it("shows to devices on any task above the Run: its parents and the delegator of a task at the top", async ({
-    storeFixture,
-  }) => {
-    const { f, s, delegate, worker } = await delegation(storeFixture, "show-above");
-    const inside = await delegate(s.caller, "Check the page");
-    const insideCaller = await worker(inside);
-    const deeper = await delegate(insideCaller, "Check the form");
-    const deeperCaller = await worker(deeper);
-    const top = await delegate(s.caller, "Pay the bill", true);
-    const topCaller = await worker(top);
-    const above = async (caller: RunCaller) => {
-      await s.show({ taskId: caller.thread.id }, caller);
-      const frame = s.frames.at(-1)!;
-      expect(frame).toMatchObject({ threadId: caller.thread.id, runId: caller.claims.runId });
-      return frame.aboveThreadIds;
-    };
-    expect(await above(s.caller)).toBeUndefined();
-    expect(await above(insideCaller)).toEqual([f.thread.id]);
-    expect(await above(deeperCaller)).toEqual([inside.threadId, f.thread.id]);
-    expect(await above(topCaller)).toEqual([f.thread.id]);
   });
 
   it("lets a Run inside the delegator message the person in its own task and ask them there", async ({

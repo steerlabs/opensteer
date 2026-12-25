@@ -10,7 +10,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import type { OpensteerStore } from "@opensteer/database";
-import type { RealtimeHub, RunnerRegistry } from "@opensteer/orchestration";
+import type { RunnerRegistry } from "@opensteer/orchestration";
 import {
   rpcSuccess,
   VoiceRefusalReasonSchema,
@@ -51,7 +51,6 @@ export function createVoiceHandlers(dependencies: {
     RunnerRegistry,
     "voice" | "identityForEnvironment" | "canRunHarness" | "takesNewRuns"
   >;
-  readonly realtime?: Pick<RealtimeHub, "legacyVoice">;
   readonly threads: Pick<ThreadService, "configure">;
 }): Pick<
   HostApiHandlers,
@@ -291,8 +290,6 @@ export function createVoiceHandlers(dependencies: {
             reason: "voice-ended",
             message: "The engine returned no voice answer.",
           });
-        if (!input.workspace && context.session)
-          dependencies.realtime?.legacyVoice(ownerId, context.session.id, call.runId);
         return rpcSuccess({
           answer: result.answer,
           threadId: call.threadId,

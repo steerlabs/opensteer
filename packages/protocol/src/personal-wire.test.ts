@@ -59,6 +59,15 @@ const retiredHostFrames = new Set([
   "host.tasks-changed",
 ]);
 
+/**
+ * A `host.workspace` leaves out who asks only when that is a connected agent, whose requests go to
+ * registered screens alone (`screens-v1`), never to an app that knows only its calls.
+ */
+const askedByConnection = new Set([
+  "output host frame host.workspace/properties/threadId became optional",
+  "output host frame host.workspace/properties/runId became optional",
+]);
+
 interface ChangeRows {
   readonly properties: {
     readonly changes: { readonly items: { readonly anyOf: readonly ChangeRow[] } };
@@ -191,7 +200,9 @@ function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
   // computer or moves it. No released phone app sends it, and the desktop's interface comes from
   // its own Home. Every other field and command is still checked across that cut.
   return [...new Set(breaks)].filter(
-    (issue) => !/^(input|output) command plugins\.server\.place was removed$/u.test(issue),
+    (issue) =>
+      !/^(input|output) command plugins\.server\.place was removed$/u.test(issue) &&
+      !askedByConnection.has(issue),
   );
 }
 
