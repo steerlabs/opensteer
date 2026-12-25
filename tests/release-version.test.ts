@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -159,6 +159,17 @@ it("refuses nonlinear history for derivation and the dirty-workspace exception",
   expect(() => requireCanonicalReleaseIdentity(root, { OPENSTEER_SOURCE_REVISION: sha })).toThrow(
     "linear",
   );
+});
+
+it("the CLI follows root version changes even when invoked in a subdirectory", async () => {
+  const root = await history();
+  const cwd = path.join(root, "nested");
+  await mkdir(cwd);
+  await changeVersion(root, "2.0.0");
+  const sha = await addCommit(root, "advance the base");
+  const cli = path.resolve("scripts/release-version.cjs");
+  const result = execFileSync(process.execPath, [cli, sha], { cwd, encoding: "utf8" });
+  expect(result).toBe("2.0.0\n");
 });
 
 it("the CommonJS CLI emits exactly one version line and fails closed for unknown or short revisions", async () => {

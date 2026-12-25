@@ -29,7 +29,15 @@ function deriveVersion(root, sha) {
   // Count every commit, but only start a git show when the root manifest changed.
   // Keep the unfiltered walk below so a merge that left it untouched still fails.
   const edits = new Set(
-    sourceGit(root, "rev-list", "--first-parent", sha, "--", "package.json").split("\n"),
+    sourceGit(
+      root,
+      "--no-literal-pathspecs",
+      "rev-list",
+      "--first-parent",
+      sha,
+      "--",
+      ":/package.json",
+    ).split("\n"),
   );
   let base;
   let derived;
