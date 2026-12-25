@@ -3329,6 +3329,29 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
+  it("counts a file somebody opens there, and not the building of an interface", async () => {
+    const host = await fakeAgentsHost({ acceptsHomeFiles: true });
+    const runner = engineRecheckRunner(host.url, () => true);
+    const asked = vi.spyOn(runner.runtime, "asked");
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.until(() => host.attaches.length === 1, "first attach");
+      const revision = "a".repeat(40);
+      const build = { type: "host.home-files.interface", custom: revision, release: revision };
+      host.send(1, { ...build, requestId: randomUUID() });
+      const read = { type: "host.home-files.resolve", path: "~/notes.md", allowTilde: true };
+      host.send(1, { ...read, requestId: randomUUID() });
+      await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+      expect(asked).toHaveBeenCalledOnce();
+    } finally {
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
   it("knocks after a wake until one connection comes through, and goes over that one", async () => {
     const host = await fakeAgentsHost();
     const runner = engineRecheckRunner(host.url, () => true);
@@ -3720,6 +3743,7 @@ async function fakeAgentsHost(
         readonly legacyAgentHome?: string;
         readonly usageWindowProviderIds?: true;
         readonly catalogSignInAge?: true;
+        readonly acceptsHomeFiles?: true;
       },
 ) {
   const legacyAgentHome = typeof arg === "string" ? arg : arg?.legacyAgentHome;
@@ -3832,6 +3856,7 @@ async function fakeAgentsHost(
             ...(agentHome ? { agentHome: { computerId: fence.runnerId, path: agentHome } } : {}),
             connectionLeaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
             environmentIds: runnerEnvironmentIds(message.descriptor),
+            ...(options.acceptsHomeFiles ? { acceptsHomeFiles: true } : {}),
             heartbeatIntervalMs: 1_000,
             serverTime: new Date().toISOString(),
             type: "host.welcome",

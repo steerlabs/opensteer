@@ -833,8 +833,8 @@ export class RunnerRuntime {
   /** When an automation script last began here, and until when the next one is expected. */
   #lookedAt = -Infinity;
   #nextLookBy = -Infinity;
-  /** When a Run last ended here, on the process's own clock. */
-  #lastRunAt: number | undefined;
+  /** When a Run last ended here or a file was last asked for, on the process's own clock. */
+  #askedAt: number | undefined;
   readonly #bootId: string;
   readonly #endedAttempts = new Map<string, ExecutionEndReport | "ended" | "never-seen">();
   readonly #unverifiedTriggerEnds = new Map<
@@ -1203,13 +1203,17 @@ export class RunnerRuntime {
     return [...this.#runs.keys()];
   }
 
-  /** Automation scripts are all it has run since it started, or since a Run ended five minutes ago. */
+  /**
+   * Nobody has asked anything of it for five minutes: it woke for an automation's look, or for a
+   * person who opened a task and left. A computer that has just started may have a person waiting.
+   */
   onlyLooked(): boolean {
-    return (
-      this.#ranScripts &&
-      this.#runs.size === 0 &&
-      (this.#lastRunAt === undefined || performance.now() - this.#lastRunAt >= 5 * 60_000)
-    );
+    return this.runsQuietMs() >= 5 * 60_000 && (this.#askedAt !== undefined || this.#ranScripts);
+  }
+
+  /** Somebody opened a file here, and may open the next. */
+  asked(): void {
+    this.#askedAt = performance.now();
   }
 
   /**
@@ -1222,10 +1226,10 @@ export class RunnerRuntime {
     return left > 0 && left <= closeLooksMs + 30_000;
   }
 
-  /** How long no Run has been here. */
+  /** How long no Run has been here, and nobody asked for a file. */
   runsQuietMs(): number {
     if (this.#runs.size > 0) return 0;
-    return this.#lastRunAt === undefined ? Infinity : performance.now() - this.#lastRunAt;
+    return this.#askedAt === undefined ? Infinity : performance.now() - this.#askedAt;
   }
 
   /** Containment execution IDs of idle warm or shared engines this boot owns. */
@@ -6302,8 +6306,7 @@ export class RunnerRuntime {
           force: true,
         });
       this.#runs.delete(context.runId);
-      this.#lastRunAt = performance.now();
-      this.#ranScripts = false;
+      this.#askedAt = performance.now();
       this.#activityChanged();
       if (this.#threads.get(context.threadId) === context.runId) {
         this.#threads.delete(context.threadId);

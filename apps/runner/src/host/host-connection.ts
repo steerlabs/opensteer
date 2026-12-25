@@ -2582,6 +2582,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       case "host.home-files.copy":
       case "host.home-files.cancel":
         if (!this.#options.signFileTransfer) return;
+        if (message.type !== "host.home-files.interface") this.#options.agents?.runtime.asked();
         void this.#answerHomeFileRequest(message).catch(() =>
           this.#options.fail("Home file response failed"),
         );
