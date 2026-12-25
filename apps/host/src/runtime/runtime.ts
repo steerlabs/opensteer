@@ -950,8 +950,7 @@ export async function createHostRuntime(
     let react = (_reaction: PersonalCommitReaction): void => undefined;
     let browserTabsChanged = (_tabIds: ReadonlySet<string>): void => undefined;
     let wakeExecutionCoordinator = (): void => undefined;
-    let wakeEnvironmentDispatch = (_environmentId: EnvironmentId): void => undefined;
-    let retryBackedOffDispatches = (): void => undefined;
+    let computerBack = (_runnerId: RunnerId): void => undefined;
     let syncHead = "0";
     // Assigned once the interface builds are read; a Disconnect can put the stock one back.
     let uiBuilds: UiBuildService | undefined;
@@ -3460,7 +3459,6 @@ export async function createHostRuntime(
         onAgentWork: (identity, stoppedSince) => {
           void runnerChanged(true);
           for (const environmentId of identity.environmentIds) {
-            if (stoppedSince === null) wakeEnvironmentDispatch(environmentId);
             if (identity.modules.agents) {
               administrationCatalogs?.clearEnvironment(
                 environmentId,
@@ -3973,10 +3971,7 @@ export async function createHostRuntime(
         onRegistered: runnerRegistrationHook(
           (identity: RunnerIdentity) => {
             registeringRunners.delete(identity.connectionId);
-            // The Home's own Runner reads Agent home's AGENTS.md for Runs on other computers:
-            // those held while it could not answer start now, not at their backoff.
-            if (identity.runnerKind === "main") retryBackedOffDispatches();
-            else wakeExecutionCoordinator();
+            computerBack(identity.runnerId);
           },
           async (identity) => {
             registeringRunners.add(identity.connectionId);
@@ -4809,8 +4804,7 @@ export async function createHostRuntime(
     // Registration is the earliest proof that queued execution can make
     // progress. The hook is profile-neutral and changes only dispatch latency.
     wakeExecutionCoordinator = () => coordinator.wake();
-    wakeEnvironmentDispatch = (environmentId) => coordinator.wakeEnvironment(environmentId);
-    retryBackedOffDispatches = () => coordinator.retryBackedOffDispatches();
+    computerBack = (runnerId) => coordinator.computerBack(runnerId);
     dispatchingRunIds = () => coordinator.dispatchingRunIds();
     // Commands run concurrently across Threads, and a few at a time so the
     // database pool keeps room for Runner events, dispatch and reads.

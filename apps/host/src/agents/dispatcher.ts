@@ -932,6 +932,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       throw new CommandDispatchError(
         `Agent home's AGENTS.md could not be read from the Home computer: ${message}`,
         "retry",
+        { waitsFor: agentHome.computerId },
       );
     }
   }
