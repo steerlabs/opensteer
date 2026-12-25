@@ -1677,11 +1677,11 @@ it("keeps a browser the Account no longer names, with its tabs, until the person
     // The person signs out in a way this process never hears of. Only the database tells it.
     expect(ended).not.toContain(sessionId);
     const other = createDatabase({ connectionString: database.url, maxConnections: 1 });
-    await other
-      .deleteFrom("authSessions")
-      .where("id", "=", sessionId)
-      .execute()
-      .finally(() => other.destroy());
+    try {
+      await other.deleteFrom("authSessions").where("id", "=", sessionId).execute();
+    } finally {
+      await other.destroy();
+    }
     await expect.poll(() => ended, { timeout: 5_000 }).toContain(sessionId);
   } finally {
     main?.socket.close();
