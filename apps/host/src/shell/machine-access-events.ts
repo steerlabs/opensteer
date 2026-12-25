@@ -29,6 +29,7 @@ export function notifyComputerPresence(
   }[],
 ): void {
   if (sessions.length === 0) return;
+  revisions.bump("machine");
   realtime.sendToUsers([ownerUserId], {
     sessions: sessions.map((session) => ({
       actingAppKeys: [...session.actingAppKeys],
@@ -37,7 +38,6 @@ export function notifyComputerPresence(
     })),
     type: "host.computer-presence",
   });
-  revisions.bump("machine");
 }
 
 export interface MachineAccessNotifier {

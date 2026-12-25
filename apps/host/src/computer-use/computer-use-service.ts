@@ -2748,7 +2748,12 @@ export class ComputerUseService {
 
   /** The agent observed or acted in this app just now. */
   #noteActing(session: Session, appKey: string): void {
-    session.actedAt.set(appKey, this.#now());
+    const now = this.#now();
+    // Its time ran out and the timer has not looked yet, as after this computer slept. A list
+    // answered in between said it was quiet, so that it goes on is told again.
+    if (now - (session.actedAt.get(appKey) ?? now) >= this.#actingWindowMs)
+      session.announcedActing = "";
+    session.actedAt.set(appKey, now);
     if (!session.actingTimer) this.#scheduleActingEnd(session, this.#actingWindowMs);
     this.#announceActing(session);
   }

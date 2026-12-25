@@ -158,9 +158,12 @@ it("shows what the agent does now though an older list of the computers lands la
         ...init,
         headers: { ...Object.fromEntries(new Headers(init?.headers)), ...host.ownerHeaders },
       });
-      const held = `${String(url)} ${String(init?.body)}`.includes("resources.detail.get")
-        ? hold
-        : undefined;
+      const asked = new URL(String(url));
+      const held =
+        asked.pathname.endsWith("resources.detail.get") &&
+        asked.searchParams.get("input")?.includes('"kind":"machine"')
+          ? hold
+          : undefined;
       if (held) {
         hold = undefined;
         held.answered();
@@ -228,10 +231,11 @@ it("shows what the agent does now though an older list of the computers lands la
 
   // The other way round: the list says it acts, and it is quiet before that list lands.
   const actingList = await lateList();
+  expect(watched()?.acting).toBe(true);
   later += computerUseActingWindowMs;
   expect(looksAgain).toHaveLength(1);
   looksAgain[0]![0]();
   await vi.waitFor(() => expect(watched()?.acting).toBe(false));
   await actingList();
-  expect(watched()?.acting).toBe(false);
+  await vi.waitFor(() => expect(watched()?.acting).toBe(false));
 });

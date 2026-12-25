@@ -45,6 +45,7 @@ import type {
 import {
   ComputerUseError,
   ComputerUseService,
+  computerUseActingWindowMs,
   computerUseBusyNextStep,
   computerUseDeadlineMs,
   computerUseInputSeatHolderKey,
@@ -810,6 +811,23 @@ describe("ComputerUseService", () => {
 
     await test.service.releaseSession(context, runnerId);
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(2);
+  });
+
+  // Failure mode: this computer sleeps, a list answered as it wakes says the agent is quiet, the
+  // agent goes on in the same app before the timer looked, and Watch says quiet from then on.
+  it("tells again of an agent that goes on after its time ran out", async () => {
+    const told: number[] = [];
+    const going = harness({
+      onPresenceChanged: (_owner, [session]) => told.push(session!.actingAppKeys.length),
+    });
+    await observe(going.service, callable, context);
+    going.now += computerUseActingWindowMs - 1;
+    await observe(going.service, callable, context);
+    expect(told).toEqual([1]);
+    going.now += computerUseActingWindowMs;
+    expect(going.service.sessionsForRunner(runnerId)[0]?.actingAppKeys).toEqual([]);
+    await observe(going.service, callable, context);
+    expect(told).toEqual([1, 1]);
   });
 
   // Failure mode: a change of what the session holds waits for some later change to be seen, so a
