@@ -1086,6 +1086,11 @@ describeStore("restoring a backup", (test) => {
       .execute();
 
     await restore(f);
+    // The same restore once more, at another time.
+    await f.database
+      .updateTable("mainComputer")
+      .set({ leaseRenewedAt: new Date("2026-12-24T19:52:45.000Z") })
+      .execute();
     await resumeAfterRestore(f.database, await restore(f));
 
     const outcome = async (threadId: ThreadId) => {
@@ -1103,6 +1108,7 @@ describeStore("restoring a backup", (test) => {
         .where("runs.threadId", "=", threadId)
         .where("runs.status", "=", "queued")
         .where("commands.type", "=", "run.execute")
+        .where("commands.status", "=", "pending")
         .executeTakeFirstOrThrow();
       const claimed = await f.store.claimCommand(run.commandId, "resumed");
       expect(claimed === null).toBe(inputQueuePaused);
@@ -1111,13 +1117,13 @@ describeStore("restoring a backup", (test) => {
         .innerJoin("messages", "messages.id", "threadInputs.messageId")
         .select("messages.content")
         .where("threadInputs.runId", "=", run.id)
-        .where(sql<boolean>`messages.author->>'cause' = 'restored-from-backup'`)
+        .where(sql<boolean>`messages.author->>'cause' in ('restored-from-backup', 'run-recovery')`)
         .execute();
       return { inputQueuePaused, notes: notes.map(({ content }) => JSON.stringify(content)) };
     };
     const warned = {
       inputQueuePaused: false,
-      notes: [expect.stringMatching(/restored from a backup.*Check/u)],
+      notes: [expect.stringMatching(/brought back to its state of.*as you judge best/u)],
     };
     const held = { inputQueuePaused: true, notes: [] };
     expect(await outcome(idle.threadId)).toEqual(warned);
@@ -1200,8 +1206,16 @@ describeStore("restoring a backup", (test) => {
     await device.bind(await session(f, task.userId));
     await expect(f.store.authenticateRunnerConnection(device.descriptor)).resolves.toBeDefined();
   });
-  test("does not resend messages or repeat unconfirmed work", async ({ storeFixture: f }) => {
+  test("does not resend messages, and lets what it was running go on with the gap named", async ({
+    storeFixture: f,
+  }) => {
     const running = await f.startRunFixture("restore-running");
+    const backup = { leaseRenewedAt: new Date("2026-12-24T19:52:45.000Z") };
+    await f.database
+      .insertInto("mainComputer")
+      .values({ singletonKey: "primary", change: null, ...backup })
+      .onConflict((one) => one.column("singletonKey").doUpdateSet(backup))
+      .execute();
     const { configured, conversationId } = await f.createChannelDeliveryFixture("adopt-change");
     const delivery = (status: "pending" | "leased" | "attempt-started" | "retryable-failed") =>
       f.insertChannelDelivery({ accountId: configured.account.id, conversationId, status });
@@ -1213,6 +1227,13 @@ describeStore("restoring a backup", (test) => {
     };
 
     const id = await restore(f);
+    const [waiting] = await f.database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", running.run.id)
+      .where("status", "=", "pending")
+      .execute();
+    expect(await f.store.claimCommand(waiting!.id, "before-resume")).toBeNull();
     await resumeAfterRestore(f.database, id);
     const rows = await f.database
       .selectFrom("bridgeDeliveries")
@@ -1220,14 +1241,23 @@ describeStore("restoring a backup", (test) => {
       .where("id", "in", Object.values(ids))
       .execute();
     expect(rows).toEqual(Array(4).fill({ status: "unknown", claimOwner: null }));
-    expect(
-      (
-        await f.database
-          .selectFrom("runs")
-          .select("failure")
-          .where("id", "=", running.run.id)
-          .executeTakeFirstOrThrow()
-      ).failure,
-    ).toMatchObject({ code: runTerminationUnprovenCode });
+    const run = await f.database
+      .selectFrom("runs")
+      .innerJoin("commands", "commands.runId", "runs.id")
+      .innerJoin("messages", "messages.runId", "runs.id")
+      .select(["runs.status", "commands.id as commandId", "messages.content"])
+      .where("runs.id", "=", running.run.id)
+      .where("commands.status", "=", "pending")
+      .where(sql<boolean>`messages.author->>'cause' = 'run-recovery'`)
+      .executeTakeFirstOrThrow();
+    expect(run.status).toBe("queued");
+    expect(JSON.stringify(run.content)).toMatch(
+      /state of about 2026-12-24 19:52 UTC.*mails you may have sent.*as you judge best/u,
+    );
+    await f.database
+      .updateTable("mainComputer")
+      .set({ leaseUntil: new Date(Date.now() + 60_000) })
+      .execute();
+    expect(await f.store.claimCommand(run.commandId, "resumed")).not.toBeNull();
   });
 });

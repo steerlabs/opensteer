@@ -215,6 +215,19 @@ async function lastSeen(
   ].join("\n");
 }
 
+/** A Home that was brought back from a copy: older than the world it goes on in. */
+export interface RestoredHome {
+  /** The last moment the copy knows of, where the Home records one. */
+  readonly from: Date | null;
+  readonly at: Date;
+}
+
+/** What an agent has to know of the gap, and nothing it must not do. */
+export function restoredHomeNotice({ from, at }: RestoredHome): string {
+  const when = (time: Date) => `${time.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  return `This Opensteer was brought back to its state of ${from ? `about ${when(from)}` : "an earlier time"}. Anything done between then and ${when(at)} is not in what it shows you, including messages and mails you may have sent. Your own files and conversation may know more.`;
+}
+
 export async function recoverLostRunTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: {
@@ -225,6 +238,7 @@ export async function recoverLostRunTransaction(
     readonly now: Date;
     readonly runId: RunId;
     readonly statement?: FinishIntent["statement"];
+    readonly restored?: RestoredHome;
   },
 ): Promise<{
   readonly status: "recovered" | "terminal" | "unchanged";
@@ -401,15 +415,26 @@ export async function recoverLostRunTransaction(
     (message) => message.author.kind === "platform" && message.author.cause === "run-recovery",
   );
   if (!reusable) {
+    // A restored Home is the one that forgot: the agent's own conversation went on without it.
     const powerLoss =
-      !plannedStop && (await computerMayHaveStopped(transaction, lost, input.failure));
+      !input.restored &&
+      !plannedStop &&
+      (await computerMayHaveStopped(transaction, lost, input.failure));
     const facts = [
-      plannedStop || input.failure.code === "runner_restarted"
-        ? "Opensteer restarted while you were working on this, and your turn was cut off."
-        : "The computer running this task stopped responding, and your turn was cut off.",
-      "",
-      `Continue the task from where you left off. ${powerLoss ? "The end of your conversation may be missing, or all of it." : "Your conversation is kept, but its last steps may be missing from it."}`,
-      "Everything below was running then and was stopped. It may already have taken effect: check before repeating anything with side effects.",
+      ...(input.restored
+        ? [
+            restoredHomeNotice(input.restored),
+            "",
+            "Your turn was cut off then. Look, go on or ask, as you judge best. This was running at that time:",
+          ]
+        : [
+            plannedStop || input.failure.code === "runner_restarted"
+              ? "Opensteer restarted while you were working on this, and your turn was cut off."
+              : "The computer running this task stopped responding, and your turn was cut off.",
+            "",
+            `Continue the task from where you left off. ${powerLoss ? "The end of your conversation may be missing, or all of it." : "Your conversation is kept, but its last steps may be missing from it."}`,
+            "Everything below was running then and was stopped. It may already have taken effect: check before repeating anything with side effects.",
+          ]),
       "",
       ...(run.phase === "background"
         ? ["- Your previous reply was already sent; background work you left running was stopped."]
