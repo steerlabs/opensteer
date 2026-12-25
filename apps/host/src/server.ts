@@ -295,11 +295,7 @@ import { HealthCheckLogController } from "@opensteer/shared/healthCheckLogs";
 import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
 import { processStopTimeoutMs } from "@opensteer/shared/processControl";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
-import Fastify, {
-  type FastifyInstance,
-  type FastifyReply,
-  type FastifyRequest,
-} from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { createHash, randomUUID } from "node:crypto";
 import { STATUS_CODES, type IncomingMessage } from "node:http";
 import { Readable, type Duplex } from "node:stream";
