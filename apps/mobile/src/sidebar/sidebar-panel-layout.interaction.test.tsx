@@ -102,6 +102,7 @@ vi.mock("../account/person-avatar.js", async () => {
 });
 vi.mock("../ui/agent-orb.js", () => ({ AgentOrb: () => null }));
 vi.mock("../ui/placeholder.js", () => ({ PlaceholderRows: () => null }));
+vi.mock("../ui/mark-picker.js", () => ({ TaskIconPicker: () => null }));
 vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => null }));
 vi.mock("../screens/external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
 vi.mock("../ui/action-line.js", () => ({ ActionLine: () => null, RowSubtitle: () => null }));

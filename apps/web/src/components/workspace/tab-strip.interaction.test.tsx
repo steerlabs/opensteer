@@ -178,21 +178,29 @@ describe("a task that asks", () => {
   });
 });
 
-describe("the task switcher", () => {
-  it.each([
-    ["beside the open sidebar", false],
-    ["under the tab strip", true],
-  ])("switches the conversation %s and leaves the tab in the middle", async (_, collapsed) => {
-    if (collapsed) putAway();
+describe("the way to another task", () => {
+  const button = '[aria-label="Switch task"]';
+
+  it("is the sidebar while it stands, with no second list beside it", async () => {
     const [page] = pages();
-    const task = quietTask();
-    await mount(`/tasks/${task.threadId}${tabSearch(page!)}`);
+    await mount(`/tasks/${quietTask().threadId}${tabSearch(page!)}`);
+    expect(document.querySelector(button)).toBeNull();
+    // Nor in the menu under the name, or beside the toggle once the conversation is away.
     await click(element(".conv-header__menu"));
+    expect(document.querySelector(".task-switcher")).toBeNull();
+    await click(element(".chat-toggle__main"));
+    expect(document.querySelector(button)).toBeNull();
+  });
+
+  it("stands in the conversation's own bar once the sidebar is away, and leaves the tab in the middle", async () => {
+    putAway();
+    const [page] = pages();
+    await mount(`/tasks/${quietTask().threadId}${tabSearch(page!)}`);
+    await click(element(`.conv-header ${button}`));
     const rows = [...document.querySelectorAll<HTMLElement>(".task-switcher__row")];
     expect(rows.find((row) => row.getAttribute("aria-current") === "true")).toBeTruthy();
     const other = rows.find((row) => row.getAttribute("aria-current") !== "true")!;
-    const listed = taskList(client.getSnapshot());
-    const target = listed.open.find((row) => row.title === other.title)!;
+    const target = taskList(client.getSnapshot()).open.find((row) => row.title === other.title)!;
     await click(other);
     await until("The conversation never changed", () =>
       expect(history.at(-1)!.path).toBe(`/tasks/${target.threadId}`),
@@ -201,13 +209,13 @@ describe("the task switcher", () => {
     expect(document.querySelector(".task-switcher")).toBeNull();
   });
 
-  it("opens the conversation that was put away on the task chosen", async () => {
+  it("brings the conversation that was put away back on the task chosen", async () => {
     putAway();
     const [page] = pages();
     const task = quietTask();
     await mount(`/tasks/${task.threadId}${tabSearch(page!)}`);
     await click(element(".chat-toggle__main"));
-    await click(element(".chat-toggle__switch"));
+    await click(element(`.chat-toggle ${button}`));
     const other = [...document.querySelectorAll<HTMLElement>(".task-switcher__row")].find(
       (row) => row.getAttribute("aria-current") !== "true",
     )!;
@@ -219,10 +227,11 @@ describe("the task switcher", () => {
     expect(shown()).toBe(page!.key);
   });
 
-  it("opens on Home with the sidebar put away", async () => {
+  it("stands on a new task's page too, whose name opens nothing", async () => {
     putAway();
     await mount("/");
-    await click(element(".conv-header--area .conv-header__menu"));
+    expect(document.querySelector(".conv-header--area .conv-header__menu")).toBeNull();
+    await click(element(`.conv-header--area ${button}`));
     expect(document.querySelector(".task-switcher")).toBeTruthy();
   });
 });

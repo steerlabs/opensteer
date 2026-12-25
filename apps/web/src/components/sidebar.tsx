@@ -1785,14 +1785,17 @@ const TaskRowItem = memo(function TaskRowItem({
           label="Task actions"
           onClose={() => setMenuAt(null)}
         >
-          {remindable && !row.unread ? (
+          {row.canBeDone ? (
             <button
               className="picker__row"
               role="menuitem"
               type="button"
-              onClick={() => change(markTaskUnread(hostClient, threadId), "mark this task unread")}
+              onClick={() => {
+                setMenuAt(null);
+                onSetDone(threadId, !row.done);
+              }}
             >
-              Mark unread
+              {row.done ? "Reopen" : "Mark Done"}
             </button>
           ) : null}
           {remindable && !row.done ? (
@@ -1809,32 +1812,14 @@ const TaskRowItem = memo(function TaskRowItem({
               {row.snoozedUntil ? "Wake now" : "Remind me…"}
             </button>
           ) : null}
-          {canRename ? (
+          {remindable && !row.unread ? (
             <button
               className="picker__row"
               role="menuitem"
-              data-action="rename"
               type="button"
-              onClick={() => {
-                setMenuAt(null);
-                setEditing(true);
-              }}
+              onClick={() => change(markTaskUnread(hostClient, threadId), "mark this task unread")}
             >
-              Rename
-            </button>
-          ) : null}
-          {canChangeIcon ? (
-            <button
-              className="picker__row"
-              role="menuitem"
-              data-action="change-icon"
-              type="button"
-              onClick={() => {
-                setMenuAt(null);
-                setChangingIcon(true);
-              }}
-            >
-              Change icon…
+              Mark unread
             </button>
           ) : null}
           {placeable ? (
@@ -1872,6 +1857,34 @@ const TaskRowItem = memo(function TaskRowItem({
                 setNamingGroup(true);
               }}
             />
+          ) : null}
+          {canRename ? (
+            <button
+              className="picker__row"
+              role="menuitem"
+              data-action="rename"
+              type="button"
+              onClick={() => {
+                setMenuAt(null);
+                setEditing(true);
+              }}
+            >
+              Rename…
+            </button>
+          ) : null}
+          {canChangeIcon ? (
+            <button
+              className="picker__row"
+              role="menuitem"
+              data-action="change-icon"
+              type="button"
+              onClick={() => {
+                setMenuAt(null);
+                setChangingIcon(true);
+              }}
+            >
+              Change icon…
+            </button>
           ) : null}
           {onArrange && placeable ? (
             <button
@@ -1913,19 +1926,6 @@ const TaskRowItem = memo(function TaskRowItem({
                 );
               })
             : null}
-          {row.canBeDone ? (
-            <button
-              className="picker__row"
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                setMenuAt(null);
-                onSetDone(threadId, !row.done);
-              }}
-            >
-              {row.done ? "Reopen" : "Mark Done"}
-            </button>
-          ) : null}
           {unsent ? (
             <button
               className="picker__row"

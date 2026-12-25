@@ -369,7 +369,7 @@ const drawerFadeTint = "rgba(8, 8, 8, 0.9)";
  * The sidebar, where the person's tasks are: the places to go (New task, Tabs
  * and the connected agents, one kind of row), the open tasks under "Tasks", and round
  * controls that float over them — Close at the top trailing corner level with
- * New task, and a glass capsule of Search and the person at the foot. Home is
+ * New task, and a glass capsule of Voice, Search and the person at the foot. Home is
  * a new task's composer, so New task is the way back to it. As the drawer it
  * has no ground of its own: it stands on the glass the drawer lays over the
  * screen, its parts arriving on it as the drawer comes (`Arrive`, `Lift`), and
@@ -463,6 +463,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     [hostClient],
   );
   const footer = useFooterIdentity(deploymentId, hostClient);
+  const voice = useVoiceAction();
   const footerName = footer.person?.name ?? "Opensteer";
   const userId = useHostUserId(hostClient);
   const replies = useUnsentReplies(deploymentId, userId);
@@ -696,6 +697,11 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     deploymentId === null ? null : (
       <RoundButton icon="magnifyingglass" label="Search tasks" onPress={actions.onSearch} />
     );
+  // A call starts from here on every screen, and from Home's empty message box.
+  const talk =
+    deploymentId === null || voice === null ? null : (
+      <RoundButton icon={voice.icon} label={voice.label} onPress={voice.onPress} />
+    );
   const capsule = (
     <GlassSurface interactive shape="capsule" style={rail ? styles.capsuleRail : styles.capsule}>
       {deploymentId === null ? (
@@ -709,9 +715,11 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         <>
           {person}
           {search}
+          {talk}
         </>
       ) : (
         <>
+          {talk}
           {search}
           {person}
         </>
@@ -1116,7 +1124,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             <VoiceRows
               hostClient={hostClient}
               compact={compact}
-              docked={docked}
               onOpen={openTask}
               selected={selectedThreadId}
             />
@@ -1391,11 +1398,10 @@ const TabsRow = memo(function TabsRow(props: {
   );
 });
 
-/** A drawer covers the native Talk button. Keep the call here until the person asks to move. */
+/** The calls so far. */
 function VoiceRows(props: {
   readonly hostClient: HostClient;
   readonly compact: boolean;
-  readonly docked: boolean;
   readonly onOpen: (threadId: string) => void;
   readonly selected: string | null;
 }) {
@@ -1404,19 +1410,8 @@ function VoiceRows(props: {
     props.hostClient,
     (snapshot) => snapshot.personalSettings?.voiceHistories,
   );
-  const voice = useVoiceAction();
   return (
     <>
-      {voice && !props.docked ? (
-        <DestinationRow
-          accessibilityHint="Starts a call here"
-          compact={props.compact}
-          current={false}
-          icon={voice.icon}
-          label={voice.label}
-          onPress={voice.onPress}
-        />
-      ) : null}
       {threadId ? (
         <DestinationRow
           accessibilityHint="Opens your previous calls"

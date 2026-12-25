@@ -469,6 +469,45 @@ describe("request surface connectivity", () => {
   });
 });
 
+it("keeps Stop while a secret form stands in the message box's place, and only while work runs", async () => {
+  const node = document.createElement("div");
+  root = createRoot(node);
+  const form = request({
+    kind: "form",
+    title: "Enter the token",
+    fields: [{ custom: false, id: "token", multiSelect: false, prompt: "Token", secret: true }],
+  });
+  const stop = vi.fn(async () => undefined);
+  const render = (running: boolean) =>
+    act(() =>
+      root.render(
+        <MemoryRouter>
+          <InputSurface
+            disabled={false}
+            onStop={stop}
+            placeholder="Reply…"
+            requests={[form]}
+            running={running}
+            stopLabel="Stop the task"
+            threadId="thread"
+          />
+        </MemoryRouter>,
+      ),
+    );
+  const shown = () =>
+    [...node.querySelectorAll<HTMLButtonElement>("button")].filter(
+      (button) =>
+        button.closest("[hidden]") === null &&
+        (button.getAttribute("aria-label") ?? button.textContent) === "Stop the task",
+    );
+  render(true);
+  expect(shown()).toHaveLength(1);
+  await act(async () => shown()[0]!.click());
+  expect(stop).toHaveBeenCalledOnce();
+  render(false);
+  expect(shown()).toHaveLength(0);
+});
+
 describe("answering a question", () => {
   beforeEach(() => {
     resetQuestionSessionsForTests();

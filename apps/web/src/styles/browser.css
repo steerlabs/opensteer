@@ -72,7 +72,7 @@
 }
 
 /* The conversation's toggle: one neutral panel button, and while the
-   conversation is away a slim chevron beside it for the task switcher. */
+   conversation is away the way to another task beside it. */
 .chat-toggle {
   position: relative;
   display: inline-flex;
@@ -84,17 +84,7 @@
   position: relative;
 }
 
-.chat-toggle__switch.icon-btn {
-  width: 18px;
-  min-width: 18px;
-}
-
-.chat-toggle__switch.icon-btn > svg {
-  width: 12px;
-  height: 12px;
-}
-
-.chat-toggle__switch[aria-expanded="true"] {
+.chat-toggle .icon-btn[aria-haspopup][aria-expanded="true"] {
   color: var(--text);
   background-color: var(--fill-quiet);
 }

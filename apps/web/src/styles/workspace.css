@@ -3368,13 +3368,18 @@
 
 /* ---- The menu under a conversation's name ---- */
 
-.popover.popover--conversation-menu {
+.popover:is(.popover--conversation-menu, .popover--tasks) {
   display: flex;
   flex-direction: column;
-  width: min(340px, calc(100vw - 24px));
+  width: min(260px, calc(100vw - 24px));
   max-height: min(560px, 84dvh);
   padding: 0;
   overflow: hidden;
+}
+
+/* Wide enough for a task's name and its state. */
+.popover.popover--tasks {
+  width: min(320px, calc(100vw - 24px));
 }
 
 .conversation-menu {
@@ -3393,20 +3398,21 @@
   padding: var(--space-10) var(--space-16);
 }
 
-/* The list scrolls in the room left by the current task and its actions. */
+/* ---- The tasks, by the conversation while the sidebar is away ---- */
+
 .task-switcher {
   display: flex;
   flex-direction: column;
+  min-height: 0;
   padding: var(--space-6);
 }
 
-/* Leave room for a task and New task even in a short, docked window. */
-.task-switcher:has(.task-switcher__row) {
-  min-height: 8rem;
-}
-
+/* The list scrolls behind the rule over New task, which stays. */
 .task-switcher__list {
-  max-height: min(320px, 45vh);
+  min-height: 0;
+  margin-bottom: var(--space-6);
+  padding-bottom: var(--space-6);
+  border-bottom: 1px solid var(--line);
   overflow-y: auto;
 }
 
@@ -3438,14 +3444,12 @@
   margin-left: auto;
 }
 
+/* ---- The menu's own rows ---- */
+
 .conversation-menu__actions {
   display: grid;
   flex: none;
   padding: var(--space-6);
-}
-
-.conversation-menu__actions .kbd {
-  margin-left: auto;
 }
 
 .conversation-menu__confirm {

@@ -185,6 +185,7 @@ vi.mock("../ui/page-presence.js", () => ({
 }));
 vi.mock("./settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
+vi.mock("../ui/bar-new-task.js", () => ({ useBarNewTask: () => true }));
 vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 // A thread can show a passive view. It never mounts the full page or its native menus.
 vi.mock("../browser/browser-page.js", () => ({
@@ -3925,7 +3926,7 @@ describe("a conversation's own title in its bar", () => {
   // Ways the conversation's actions can go missing: its title answers a tap
   // with nothing, or moving them to the title strands them beside a page,
   // where there is no title; or they appear twice where there is one.
-  it("offers Find and the link in the title, which a page beside it keeps, and never on the composer", async () => {
+  it("offers Find in the title, which a page beside it keeps, and never on the composer", async () => {
     const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: conversationId }));
     const chat = await mount(host, conversationId, { header: true });
     const named = (name: string) =>
@@ -3933,16 +3934,12 @@ describe("a conversation's own title in its bar", () => {
         (candidate) => candidate.textContent === name,
       );
     expect(named("Find…")).toHaveLength(1);
-    expect(named("Copy thread link")).toHaveLength(1);
 
     await press(chat.container, "Find…");
     expect(harness.navigate).toHaveBeenCalledWith("ThreadFind", {
       deploymentId,
       threadId: conversationId,
     });
-    await press(chat.container, "Copy thread link");
-    const { setStringAsync } = await import("expo-clipboard");
-    expect(setStringAsync).toHaveBeenCalledWith(expect.stringContaining(conversationId));
 
     const beside = await mount(
       fakeHost(snapshotFor({ entries: [], run: null, threadId: workId })),
@@ -3950,7 +3947,6 @@ describe("a conversation's own title in its bar", () => {
       { withPage: { page: null, showTab: null } },
     );
     expect(hasButton(beside.container, "Find…")).toBe(false);
-    expect(hasButton(beside.container, "Copy thread link")).toBe(false);
   });
 
   it("gives a lost connection no line of its own on a docked Request", async () => {
@@ -5538,74 +5534,27 @@ describe("renaming a task on a phone", () => {
 });
 
 describe("task marks on a phone", () => {
-  it("projects icon-only changes into the header and lets a person choose an icon or Use default without changing the title", async () => {
+  it("projects an icon-only change into the header without changing the title", async () => {
     const client = new MockHostClient({ latencyMs: 0, automations: "absent" });
     try {
       await client.load();
-      const original = client.getSnapshot().threads.find(({ id }) => id === workId)!;
-      const dispatch = vi.spyOn(client, "dispatch");
+      const { color, title } = client.getSnapshot().threads.find(({ id }) => id === workId)!;
       const { container, headers } = await mount({ client }, workId, { header: true });
-      await press(container, "Change icon…");
-      expect(container.querySelector('[aria-label="Search icons"]')).not.toBeNull();
-      const focus = (await import("react-native")).AccessibilityInfo.setAccessibilityFocus;
-      const opener = container.querySelector('[aria-label$="Actions"]');
-      vi.mocked(focus).mockClear();
-      await press(container, "Plane");
-      await settle();
-      expect(container.querySelector('[data-modal-visible="false"]')).not.toBeNull();
-      expect(focus).not.toHaveBeenCalled();
-      expect(harness.dismissModal).not.toBeNull();
-      await act(async () => harness.dismissModal?.());
-      expect(focus).toHaveBeenCalledOnce();
-      expect(harness.handles.get(vi.mocked(focus).mock.calls[0]![0])).toBe(opener);
-      expect(container.querySelector("[data-modal-visible]")).toBeNull();
-      expect(dispatch).toHaveBeenCalledWith(
-        expect.objectContaining({
+      // Its row in the list is where the icon is changed.
+      expect(hasButton(container, "Change icon…")).toBe(false);
+      await act(async () => {
+        await client.dispatch({
           type: "thread.icon.set",
           threadId: workId,
           icon: "plane",
-        }),
-      );
-      expect(headers.at(-1)).toMatchObject({
-        icon: "plane",
-        color: original.color,
-        title: original.title,
+          idempotencyKey: "icon-plane",
+        });
       });
-      await press(container, "Change icon…");
-      await press(container, "Use default");
       await settle();
-      await act(async () => harness.dismissModal?.());
-      expect(dispatch).toHaveBeenCalledWith(
-        expect.objectContaining({ type: "thread.icon.set", icon: null }),
-      );
-      expect(headers.at(-1)).toMatchObject({ icon: "document", title: original.title });
-      dispatch.mockRejectedValueOnce(new Error("Icon refused"));
-      await press(container, "Change icon…");
-      await press(container, "Plane");
-      // An unvalidated failure may have landed: it is never said as a refusal or in its own words.
-      expect(text(container)).toContain("Couldn't confirm the icon changed.");
-      expect(text(container)).not.toContain("Icon refused");
-      expect(client.getSnapshot().threads.find(({ id }) => id === workId)?.icon).toBe("document");
-      vi.mocked(focus).mockClear();
-      await press(container, "Close");
-      expect(container.querySelector('[data-modal-visible="false"]')).not.toBeNull();
-      expect(focus).not.toHaveBeenCalled();
-      await act(async () => harness.dismissModal?.());
-      expect(focus).toHaveBeenCalledOnce();
-      expect(harness.handles.get(vi.mocked(focus).mock.calls[0]![0])).toBe(opener);
-      expect(container.querySelector("[data-modal-visible]")).toBeNull();
+      expect(headers.at(-1)).toMatchObject({ icon: "plane", color, title });
     } finally {
       client.dispose();
     }
-  });
-
-  it("hides Change icon on an old Host", async () => {
-    const host = fakeHost({
-      ...snapshotFor({ entries: [], run: null, threadId: workId }),
-      taskMarksAvailable: false,
-    });
-    const { container } = await mount(host, workId, { header: true });
-    expect(hasButton(container, "Change icon…")).toBe(false);
   });
 });
 
@@ -6627,7 +6576,7 @@ async function mountDockedReply() {
   return { container, editor, release, shape, yieldRow };
 }
 
-it("keeps the task's computer in the title menu and its offline status in the header", async () => {
+it("says nothing of the main computer while it is there, and its offline status in the header", async () => {
   const initial = snapshotFor({ entries: [], run: null, threadId: workId });
   const host = fakeHost(initial);
   const { container, headers } = await mount(host, workId, { header: true });
@@ -6638,7 +6587,8 @@ it("keeps the task's computer in the title menu and its offline status in the he
     environment.name;
   const menu = () =>
     container.querySelector("header [data-menu-title]")?.getAttribute("data-menu-title");
-  expect(menu()).toContain(`Runs on ${name}`);
+  // The main computer is where a task is expected to run, so nothing says it.
+  expect(menu()).not.toContain("Runs on");
   expect(headers.at(-1)?.connectionLabel).toBeNull();
   await focus(container);
   const bar = container.querySelector('[aria-label="Composer"]')!;
@@ -6653,7 +6603,6 @@ it("keeps the task's computer in the title menu and its offline status in the he
   });
   await settle();
   expect(container.querySelector("header")?.textContent).toContain(`${name} offline`);
-  expect(menu()).toContain(`Runs on ${name}`);
   // A Cloud Computer that a task wakes is asleep, not gone.
   host.move({
     ...initial,

@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   listedRowThreadId,
   listItemRows,
@@ -12,15 +12,71 @@ import {
 } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import { Icon } from "../icon.js";
+import { Popover } from "../popover.js";
+import { useSidebarPutAway } from "../sidebar-chrome.js";
 import { TaskMark, TaskState, WorkingRing, taskStateWords } from "./task-mark.js";
 import { useWorkspace } from "./workspace-context.js";
+
+/**
+ * The way to another task while the sidebar, which lists them, does not stand beside the
+ * conversation: put away on a wide window, or a drawer on a narrow one. It stays by the
+ * conversation, wherever that is, so switching never crosses the page beside it. Nothing while
+ * the sidebar stands, and on a phone's width, where the sidebar's own button is right there.
+ */
+export function TasksButton({
+  hostClient,
+  threadId,
+}: {
+  readonly hostClient: HostClient;
+  /** The conversation open now, if any. */
+  readonly threadId: string | null;
+}) {
+  const { drawer, phone } = useWorkspace();
+  const putAway = useSidebarPutAway();
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement | null>(null);
+  if (phone || !(putAway || drawer)) return null;
+  return (
+    <>
+      <button
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label="Switch task"
+        className="icon-btn"
+        onClick={() => setOpen((shown) => !shown)}
+        ref={button}
+        title="Switch task"
+        type="button"
+      >
+        <Icon name="list" />
+      </button>
+      {open && button.current ? (
+        <Popover
+          align="end"
+          anchor={button.current}
+          below
+          className="popover--tasks"
+          label="Tasks"
+          onClose={() => setOpen(false)}
+          role="dialog"
+        >
+          <TaskSwitcher
+            hostClient={hostClient}
+            onChoose={() => setOpen(false)}
+            threadId={threadId}
+          />
+        </Popover>
+      ) : null}
+    </>
+  );
+}
 
 /**
  * The person's tasks under way, the list ⌥⌘↑/↓ walks, in their own order:
  * Pinned, then the rest. Choosing one changes the conversation only; the tab
  * in the middle stays exactly as it is.
  */
-export function TaskSwitcher({
+function TaskSwitcher({
   hostClient,
   onChoose,
   threadId,

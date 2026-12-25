@@ -30,6 +30,7 @@ import { listItemRows, taskGroupDeletion, taskList } from "@opensteer/client/hos
  */
 
 const harness = vi.hoisted(() => ({
+  talk: null as (() => void) | null,
   alert: vi.fn(),
   scrollTo: vi.fn(),
   /** Where the sidebar's scroll view stands on screen; its rows stand at 0 here. */
@@ -129,6 +130,12 @@ vi.mock("react-native", () => ({
     </span>
   ),
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("../voice/use-voice-action.js", () => ({
+  useVoiceAction: () =>
+    harness.talk === null
+      ? null
+      : { icon: "waveform", label: "Talk to Opensteer", onPress: harness.talk },
 }));
 vi.mock("../ui/glass.js", () => ({
   GlassSurface: ({ children }: { children?: ReactNode }) => <div data-glass>{children}</div>,
@@ -773,6 +780,20 @@ function labelOf(button: Element): string {
 }
 
 describe("the places to go", () => {
+  it("starts a call from the foot, beside Search, wherever this Opensteer takes calls", async () => {
+    const none = await panel();
+    expect(none.container.querySelector('[aria-label="Talk to Opensteer"]')).toBeNull();
+    harness.talk = vi.fn();
+    try {
+      const { container } = await panel();
+      const foot = [...container.querySelectorAll("button")].map(labelOf);
+      expect(foot.indexOf("Talk to Opensteer")).toBe(foot.indexOf("Search tasks") - 1);
+      act(() => control(container, /^Talk to Opensteer$/u).click());
+      expect(harness.talk).toHaveBeenCalledOnce();
+    } finally {
+      harness.talk = null;
+    }
+  });
   it("offers voice history only after the first call and opens it explicitly", async () => {
     const first = await panel();
     expect(first.container.textContent).not.toContain("Voice history");
