@@ -142,9 +142,9 @@ async function syncOnce(input: SyncMemoryPassPromptsInput): Promise<SyncMemoryPa
     return { seeded, updated, unchanged, preserved, skipped };
   }
 
-  const memoryDir = join(input.agentHomePath, "memory");
-  const promptsDir = join(memoryDir, "prompts");
-  if (!(await ensureRealDirectory(memoryDir)) || !(await ensureRealDirectory(promptsDir))) {
+  const memoryDir = await memoryDirectory(input.agentHomePath);
+  const promptsDir = memoryDir && join(memoryDir, "prompts");
+  if (!promptsDir || !(await ensureRealDirectory(promptsDir))) {
     return {
       seeded,
       updated,
@@ -264,6 +264,18 @@ async function readMemoryOffState(agentHomePath: string): Promise<"on" | "off" |
   const text = decodeUtf8(bytes);
   if (text === null) return "unsafe";
   return memoryOffPattern.test(text) ? "off" : "on";
+}
+
+/** `memory/`, or the folder inside Agent home it links to, as in homes that moved from an older place. */
+async function memoryDirectory(agentHomePath: string): Promise<string | null> {
+  const directory = join(agentHomePath, "memory");
+  if (await ensureRealDirectory(directory)) return directory;
+  const home = await realpath(agentHomePath).catch(() => null);
+  const target = await realpath(directory).catch(() => null);
+  if (!home || !target) return null;
+  const inside = relative(home, target);
+  if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) return null;
+  return (await ensureRealDirectory(target)) ? target : null;
 }
 
 async function ensureRealDirectory(directory: string): Promise<boolean> {
