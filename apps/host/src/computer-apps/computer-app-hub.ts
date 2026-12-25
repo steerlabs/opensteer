@@ -2273,7 +2273,9 @@ export class ComputerAppHub {
       return { type: "unavailable" };
     const parsed = PasswordSignInAuthorityCommandSchema.parse(command);
     const requestId = RunnerAuxiliaryRequestIdSchema.parse(`cai:${randomUUID()}`);
-    const timeoutMs = command.type === "signin.probe" ? 5_000 : 60_000;
+    // Longer than the Mac's own deadlines: its first call after an update installs and starts the
+    // Passwords helper before it answers.
+    const timeoutMs = 60_000;
     return new Promise((resolve) => {
       const finish = (result: PasswordSignInAuthorityResult) => {
         if (!entry.pendingPasswords.delete(requestId)) return;

@@ -643,6 +643,8 @@ describe("ComputerAppHub", () => {
     const frame = peer.sent.find((frame) => frame.type === "host.integrations.password-sign-in");
     if (!frame || frame.type !== "host.integrations.password-sign-in")
       throw new Error("No probe frame");
+    // The Mac installs and starts its Passwords helper first, as after every app update.
+    await vi.advanceTimersByTimeAsync(20_000);
     await hub.handleMessage(peer, stream, {
       ...stream.fence,
       module: "integrations",
