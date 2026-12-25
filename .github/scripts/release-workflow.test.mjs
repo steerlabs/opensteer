@@ -1211,6 +1211,41 @@ test("publication needs no certificate and verifies the resolved source", () => 
   }
 });
 
+test("drafting and publishing install the root alone, which holds all their commands load", () => {
+  for (const name of ["draft", "publish-insider", "publish-stable"]) {
+    const { steps } = workflow.jobs[name];
+    const install = steps.findIndex(
+      (step) => step.run === "pnpm install --frozen-lockfile --filter .",
+    );
+    const used = steps.findIndex((step) => step.run?.includes("pnpm desktop:public-release"));
+    assert.ok(install >= 0 && install < used, name);
+  }
+  // Another import would first fail there, after every app is built.
+  const root = new URL("../../", import.meta.url);
+  const read = (file) => readFileSync(new URL(file, root), "utf8");
+  const { devDependencies } = JSON.parse(read("package.json"));
+  const shared = JSON.parse(read("packages/shared/package.json")).exports;
+  // `publish` runs the second one.
+  const files = new Set(
+    ["scripts/desktop-public-release.ts", ".github/scripts/ci-released-api.mjs"].map(
+      (file) => new URL(file, root).href,
+    ),
+  );
+  for (const file of files)
+    for (const [, from] of read(file).matchAll(
+      /^(?:import|export) (?!type )[^;]*?from "([^"]+)";$/gm,
+    )) {
+      if (from.startsWith("node:")) continue;
+      const [, name, entry] = /^((?:@[^/]+\/)?[^/]+)(.*)$/.exec(from);
+      if (from.startsWith(".")) files.add(new URL(from.replace(/\.js$/, ".ts"), file).href);
+      else if (name === "@opensteer/shared")
+        files.add(new URL(shared[`.${entry}`], new URL("packages/shared/", root)).href);
+      else assert.match(devDependencies[name] ?? "missing", /^(?:\d|catalog:)/, `${file}: ${from}`);
+    }
+  for (const file of ["scripts/command-runner.ts", "packages/shared/src/nodeError.ts"])
+    assert.ok(files.has(new URL(file, root).href), file);
+});
+
 test("ignored paths exclude only documentation and CI, preserving all desktop/APK source inputs", () => {
   const ignored = unreleasedPaths;
   const sourceFiles = execFileSync(
@@ -1925,6 +1960,7 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
     name: "desktop-windows-${{ needs.preflight.outputs.channel }}",
     path: "${{ runner.temp }}/prepared-windows/",
     "if-no-files-found": "error",
+    "compression-level": 0,
   });
   assert.ok(steps.indexOf(prepared) < steps.indexOf(upload));
   assert.equal(steps[named("Launch failure artifacts")].if, "failure()");

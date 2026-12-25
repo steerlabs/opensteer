@@ -361,6 +361,7 @@ jobs:
           name: desktop-${{ needs.preflight.outputs.channel }}
           path: ${{ runner.temp }}/prepared/
           if-no-files-found: error
+          compression-level: 0
       - name: Delete signing material
         if: always()
         run: |
@@ -732,6 +733,7 @@ jobs:
           name: desktop-windows-${{ needs.preflight.outputs.channel }}
           path: ${{ runner.temp }}/prepared-windows/
           if-no-files-found: error
+          compression-level: 0
       - name: Clear Azure signing session
         if: always()
         continue-on-error: true
@@ -903,9 +905,12 @@ jobs:
         with:
           ref: ${{ needs.preflight.outputs.tooling_sha }}
           persist-credentials: false
-      - uses: ./.github/actions/ci-setup
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          go: "false"
+          node-version: "24.24.0"
+      - run: corepack enable
+      # The root's own packages are all that merge, add-home, draft and publish load.
+      - run: pnpm install --frozen-lockfile --filter .
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: desktop-${{ needs.preflight.outputs.channel }}
@@ -958,15 +963,19 @@ jobs:
     steps:
       # Publishing tooling comes from preflight's verified main commit so a
       # source that predates a publisher flag can still be published. The publisher
-      # verifies the draft against the source preflight resolved.
+      # verifies the draft against the source preflight resolved, and reads that source's
+      # API version from the history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.preflight.outputs.tooling_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/ci-setup
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          go: "false"
+          node-version: "24.24.0"
+      - run: corepack enable
+      # The root's own packages are all that merge, add-home, draft and publish load.
+      - run: pnpm install --frozen-lockfile --filter .
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ needs.preflight.outputs.tag }}
@@ -982,15 +991,19 @@ jobs:
     steps:
       # Publishing tooling comes from preflight's verified main commit so a
       # source that predates a publisher flag can still be published. The publisher
-      # verifies the draft against the source preflight resolved.
+      # verifies the draft against the source preflight resolved, and reads that source's
+      # API version from the history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.preflight.outputs.tooling_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/ci-setup
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          go: "false"
+          node-version: "24.24.0"
+      - run: corepack enable
+      # The root's own packages are all that merge, add-home, draft and publish load.
+      - run: pnpm install --frozen-lockfile --filter .
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           TAG: ${{ needs.preflight.outputs.tag }}
