@@ -49,6 +49,7 @@ import {
   ConsumePersonalHostAccountLinkRequestSchema,
   PersonalRemoteAccessStatusSchema,
   PublishPersonalConnectProjectionRequestSchema,
+  type PublishPersonalConnectProjectionRequest,
   sessionExchangeDeliveryForClientSurface,
   ResumePersonalHostAccountLinkRequestSchema,
   type ConfigurePersonalRemoteAccessRequest,
@@ -129,6 +130,8 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
   readonly #now: () => Date;
   readonly #fetch: typeof globalThis.fetch;
   readonly #accountOperations = new Map<string, Promise<RevokeConnectResponse | undefined>>();
+  #lastReport: Promise<void> = Promise.resolve();
+  #waitingReport: { send: () => Promise<void>; sent: Promise<void> } | undefined;
   readonly #disconnectRunners: () => Promise<void>;
   readonly #accountLinkChanged: () => void;
   readonly #routeChanged: (routeOrigin: string | null) => void;
@@ -550,6 +553,10 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
    */
   async publishManagedProjection(state: "ready" | "offline"): Promise<void> {
     if (!this.#managed) throw new Error("Only a Cloud Computer's Home keeps its own Connect route");
+    await this.#reportReach(() => this.#publishManagedProjection(state));
+  }
+
+  async #publishManagedProjection(state: "ready" | "offline"): Promise<void> {
     await this.#resumeAccountOperation();
     const admitted = await this.#database.transaction().execute(async (transaction) => {
       await lockRemoteAccess(transaction);
@@ -1069,6 +1076,14 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
   ): Promise<void> {
     await requirePersonalAdministrator(this.#database, caller.session);
     const request = PublishPersonalConnectProjectionRequestSchema.parse(input);
+    const publish = () => this.#publishConnectProjection(caller, request);
+    await (request.state === "disabled" ? publish() : this.#reportReach(publish));
+  }
+
+  async #publishConnectProjection(
+    caller: { readonly session: AuthenticatedSession },
+    request: PublishPersonalConnectProjectionRequest,
+  ): Promise<void> {
     const admitted = await this.#database.transaction().execute(async (transaction) => {
       await lockRemoteAccess(transaction);
       const status = await this.#readStatus(transaction);
@@ -1414,19 +1429,16 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     // The caller has acquired the access/link locks and the shared session
     // fence. Commit the exact external step before releasing that authority.
     if (link.accountOperation) {
-      const { id: pendingId, ...pending } = link.accountOperation;
+      const { id: _id, ...pending } = link.accountOperation;
       if (isDeepStrictEqual(pending, input)) return link;
       // Unlink may cancel an activation whose response was lost, and turning Connect
       // off or unlinking may replace a projection the Account will never accept.
-      // A newer report replaces one that never got through. One still on its way is not
-      // overtaken, or the older report could reach the Account last.
+      // A newer report of the Home's reach replaces one that never got through.
       // A replaced step's finalizer is fenced by its id, so it cannot land later.
       const replaces =
         (input.kind === "unlink" && pending.kind === "activate") ||
         ((input.kind === "unlink" || input.kind === "revoke") && pending.kind === "projection") ||
-        (input.kind === "projection" &&
-          isReachReport(pending) &&
-          !this.#accountOperations.has(pendingId));
+        (input.kind === "projection" && isReachReport(pending));
       if (!replaces)
         throw new OpensteerError({
           code: "conflict",
@@ -1443,6 +1455,27 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     return { ...link, accountOperation };
   }
 
+  /**
+   * Sends one report of the Home's reach at a time, so the newest is also the last one sent. Only
+   * the newest ever waits; whoever asked for an older one meanwhile hears how the newest went.
+   */
+  #reportReach(send: () => Promise<void>): Promise<void> {
+    if (this.#waitingReport) {
+      this.#waitingReport.send = send;
+      return this.#waitingReport.sent;
+    }
+    const waiting = { send, sent: Promise.resolve() };
+    waiting.sent = this.#lastReport
+      .catch(() => undefined)
+      .then(() => {
+        this.#waitingReport = undefined;
+        return waiting.send();
+      });
+    this.#waitingReport = waiting;
+    this.#lastReport = waiting.sent;
+    return waiting.sent;
+  }
+
   async #resumeAccountOperation(cancellingActivation = false): Promise<void> {
     const linked = await this.#database
       .selectFrom("personalRemoteAccountLink")
@@ -1454,7 +1487,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     if (cancellingActivation && pending.kind === "activate") return;
     // Nothing waits for an old report: the next one says how it is now. Its address may even be
     // one the Account no longer takes.
-    if (isReachReport(pending) && !this.#accountOperations.has(pending.id)) return;
+    if (isReachReport(pending)) return;
     await this.#executeAccountOperation(linked);
   }
 

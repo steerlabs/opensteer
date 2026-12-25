@@ -6,7 +6,7 @@ import {
 import { createId, HostInstanceIdSchema } from "@opensteer/core";
 import { hostKeyFingerprint } from "@opensteer/deployment-authority";
 import type { IdentityService } from "@opensteer/identity";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { PersonalRemoteAccessService } from "./personal-remote-access-service.js";
 import type { AuthenticatedHostSession, HostCredentialKind } from "../identity/auth.js";
 import { signHostDiscovery, signPersonalHostAccessRoute } from "../identity/host-keys.js";
@@ -1202,88 +1202,171 @@ describe("PersonalRemoteAccessService", () => {
     expect(await restartedService.remoteOrigins()).toEqual([rehomedOrigin]);
   });
 
-  describe("a report of whether the Home can be reached", () => {
-    const routeOrigin = "https://home.connect.opensteer.test";
-    function linkedHome(answer: (state: string) => Promise<void> | void, managed = false) {
-      const sent: string[] = [];
-      const database = ownerAuthority(
+  it("reports a Mac as back although its last report was lost", async () => {
+    let online = true;
+    const sent: string[] = [];
+    const service = new PersonalRemoteAccessService({
+      authority,
+      database: ownerAuthority(
         projectionDatabase("https://accounts.opensteer.test", `osc_${"h".repeat(43)}`, {
           generation: 2,
           mode: "connect",
-          routeOrigin,
+          routeOrigin: "https://home.connect.opensteer.test",
         }),
-      );
+      ) as never,
+      fetch: async (_input, init) => {
+        const { state, answer } = readReport(init);
+        sent.push(state);
+        if (!online) throw new TypeError("fetch failed");
+        return answer();
+      },
+      grantVerifier: { issuer: "https://accounts.opensteer.test" } as never,
+      identity: fakeIdentity(),
+      keys: generateKeyPairSync("ed25519"),
+    });
+    const report = async (state: "ready" | "offline") =>
+      service.publishConnectProjection(ownerSession(), {
+        expectedAccessRoute: (await service.status()).route,
+        schemaVersion: 2,
+        state,
+      });
+    await report("ready");
+    online = false;
+    await expect(report("offline")).rejects.toThrow();
+    online = true;
+    await report("ready");
+    expect(sent).toEqual(["ready", "offline", "ready"]);
+    service.administration.close();
+  });
+
+  describe("a Cloud Computer's reports of its reach, on a real database", () => {
+    const issuer = "https://accounts.opensteer.test";
+    const first = "https://first.connect.opensteer.test";
+    let fixture: typeof owner;
+    const services: PersonalRemoteAccessService[] = [];
+    beforeAll(async () => {
+      fixture = await (
+        await import("../runtime/personal-owner.test-support.js")
+      ).createPersonalOwnerFixture(createId("user"));
+    });
+    afterEach(() => {
+      for (const service of services.splice(0)) service.administration.close();
+    });
+    afterAll(async () => {
+      await fixture?.close();
+    });
+
+    async function linkedHome(account: (report: Report) => Promise<Response> | Response) {
+      const { database } = fixture;
+      await database.deleteFrom("personalRemoteAccountLink").execute();
+      await database
+        .insertInto("personalRemoteAccountLink")
+        .values({
+          accountOperation: null,
+          challengeId: `phc_${crypto.randomUUID()}`,
+          grantId: `phg_${crypto.randomUUID()}`,
+          hostCredential: `osc_${"h".repeat(43)}`,
+          issuer,
+          linkGeneration: "g".repeat(43),
+          singletonKey: "opensteer-account",
+          state: "active",
+          subject: `acct_${crypto.randomUUID()}`,
+        })
+        .execute();
+      await database
+        .updateTable("personalRemoteAccess")
+        .set({ generation: 1, mode: "connect", routeOrigin: first })
+        .execute();
+      const keys = generateKeyPairSync("ed25519");
+      let provisioned = first;
       const service = new PersonalRemoteAccessService({
         authority,
-        database: database as never,
-        fetch: async (_input, init) => {
-          const { accessRoute, generation, origin, state } = JSON.parse(String(init?.body)) as {
-            readonly accessRoute: unknown;
-            readonly generation: number;
-            readonly origin: string;
-            readonly state: string;
-          };
-          sent.push(state);
-          await answer(state);
-          return Response.json({ accessRoute, generation, lastSeenAt: null, origin, state });
-        },
-        grantVerifier: { issuer: "https://accounts.opensteer.test" } as never,
+        database,
+        fetch: async (input, init) =>
+          String(input).endsWith("/connect/provision")
+            ? Response.json({
+                canonicalOrigin: authority.canonicalOrigin,
+                connectorCredentialGeneration: 1,
+                deploymentId: authority.deploymentId,
+                hostInstanceId: authority.hostInstanceId,
+                hostKeyFingerprint: hostKeyFingerprint(
+                  keys.publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
+                ),
+                routeOrigin: provisioned,
+                tunnelToken: "t".repeat(48),
+              })
+            : account(readReport(init)),
+        grantVerifier: { issuer } as never,
         identity: fakeIdentity(),
-        keys: generateKeyPairSync("ed25519"),
-        managed,
+        keys,
+        managed: true,
       });
-      const report = async (state: "ready" | "offline") =>
-        service.publishConnectProjection(ownerSession(), {
-          expectedAccessRoute: (await service.status()).route,
-          schemaVersion: 2,
-          state,
-        });
-      return { report, sent, service };
+      services.push(service);
+      return {
+        moveTo: async (origin: string) => {
+          provisioned = origin;
+          await service.ensureManagedConnect("http://127.0.0.1:4310");
+        },
+        owed: async () =>
+          (
+            await database
+              .selectFrom("personalRemoteAccountLink")
+              .select("accountOperation")
+              .executeTakeFirstOrThrow()
+          ).accountOperation,
+        service,
+      };
     }
 
-    it("gets through although an older one was lost", async () => {
-      let online = true;
-      const { report, sent } = linkedHome(() => {
-        if (!online) throw new TypeError("fetch failed");
+    it("tells of its new address although the Account never takes the last report of the old one", async () => {
+      const second = "https://second.connect.opensteer.test";
+      const sent: string[] = [];
+      const { moveTo, owed, service } = await linkedHome(({ answer, origin, state }) => {
+        sent.push(`${state} ${origin}`);
+        return origin === first ? new Response(null, { status: 409 }) : answer();
       });
-      await report("ready");
-      online = false;
-      await expect(report("offline")).rejects.toThrow();
-      online = true;
-      await report("ready");
-      expect(sent).toEqual(["ready", "offline", "ready"]);
-      // The other way round as well: a lost "ready" holds up no "offline".
-      online = false;
-      await expect(report("ready")).rejects.toThrow();
-      online = true;
-      await report("offline");
-      expect(sent).toEqual(["ready", "offline", "ready", "ready", "offline"]);
-    });
-
-    it("of a Cloud Computer gets through although the Account refuses an older one for good", async () => {
-      let refused = true;
-      const { sent, service } = linkedHome(() => {
-        if (refused) throw new TypeError("this address is not taken any more");
-      }, true);
       await expect(service.publishManagedProjection("offline")).rejects.toThrow();
-      // Nothing else the Home owes its Account waits for that report either.
-      await expect(service.publishManagedProjection("ready")).rejects.toThrow();
-      refused = false;
+      await moveTo(second);
       await service.publishManagedProjection("ready");
-      expect(sent).toEqual(["offline", "ready", "ready"]);
+      expect(sent).toEqual([`offline ${first}`, `ready ${second}`]);
+      expect(await owed()).toBeNull();
     });
 
-    it("never overtakes one that is still on its way", async () => {
+    it("sends one at a time, and of those that waited only the newest", async () => {
       const slow = Promise.withResolvers<void>();
-      const { report, sent } = linkedHome((state) =>
-        state === "offline" ? slow.promise : undefined,
-      );
-      const offline = report("offline");
-      await vi.waitFor(() => expect(sent).toEqual(["offline"]));
-      await expect(report("ready")).rejects.toMatchObject({ code: "conflict" });
+      const sent: string[] = [];
+      const { owed, service } = await linkedHome(async ({ answer, state }) => {
+        sent.push(state);
+        if (sent.length === 1) await slow.promise;
+        return answer();
+      });
+      // The second is asked for before the first is even written down.
+      const reports = [
+        service.publishManagedProjection("offline"),
+        service.publishManagedProjection("ready"),
+        service.publishManagedProjection("offline"),
+        service.publishManagedProjection("ready"),
+      ];
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      reports.push(service.publishManagedProjection("offline"));
+      reports.push(service.publishManagedProjection("ready"));
       slow.resolve();
-      await offline;
-      await report("ready");
+      await Promise.all(reports);
+      expect(sent).toEqual(["ready", "ready"]);
+      expect(await owed()).toBeNull();
+    });
+
+    it("goes on after a report that failed, whoever waited behind it", async () => {
+      const sent: string[] = [];
+      const { service } = await linkedHome(({ answer, state }) => {
+        sent.push(state);
+        if (state === "offline") throw new TypeError("fetch failed");
+        return answer();
+      });
+      const lost = expect(service.publishManagedProjection("offline")).rejects.toThrow();
+      await vi.waitFor(() => expect(sent).toEqual(["offline"]));
+      await service.publishManagedProjection("ready");
+      await lost;
       expect(sent).toEqual(["offline", "ready"]);
     });
   });
@@ -1851,6 +1934,23 @@ function accountMutationDatabase(
 }
 
 const remoteLoginId = "ses_00000000-0000-4000-8000-000000000042";
+
+type Report = ReturnType<typeof readReport>;
+
+/** What the Home told its Account about its reach, and the Account's answer that it took it. */
+function readReport(init: RequestInit | undefined) {
+  const { accessRoute, generation, origin, state } = JSON.parse(String(init?.body)) as {
+    readonly accessRoute: unknown;
+    readonly generation: number;
+    readonly origin: string;
+    readonly state: string;
+  };
+  return {
+    answer: () => Response.json({ accessRoute, generation, lastSeenAt: null, origin, state }),
+    origin,
+    state,
+  };
+}
 
 function fakeIdentity() {
   return { announceSessionsEnded: vi.fn() } as unknown as IdentityService & {
