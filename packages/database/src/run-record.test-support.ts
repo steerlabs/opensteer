@@ -171,6 +171,16 @@ export class RunRecordReporter {
   }
 }
 
+/**
+ * The record alone, to name on a command line: `--reporter` replaces the configuration's
+ * reporters, and the launcher then adds this one to those it was given.
+ */
+export default class RunRecordOnlyReporter extends RunRecordReporter {
+  constructor() {
+    super([]);
+  }
+}
+
 /** Runs the global teardown, then records that it finished and what failed. */
 export async function recordTeardown(teardown: () => Promise<void>): Promise<void> {
   const errors: string[] = [];
