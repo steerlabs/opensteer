@@ -318,6 +318,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Pull the integration PostgreSQL image
+        id: postgres
+        # Beside the installs, which it needs nothing from.
+        background: true
+        # Hosted runners come logged in to Docker Hub, and Docker Hub can refuse that login
+        # ("too many failed login attempts"); Google's Docker Hub mirror refuses it too. The image
+        # is public and pinned by digest, so pull it with no login, from the mirror first: Docker
+        # Hub limits pulls without a login from the runners' shared addresses.
+        # Pulled here so a registry problem fails this step, not the launcher's 60 s bound.
+        shell: bash
+        run: |
+          daemon=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
+          jq '."registry-mirrors" = ["https://mirror.gcr.io"]' <<< "$daemon" | sudo tee /etc/docker/daemon.json > /dev/null
+          sudo systemctl restart docker
+          image=$(yq -er .services.postgres.image deploy/compose/compose.yaml)
+          docker --config "$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX")" pull "$image"
       - id: setup
         uses: ./.github/actions/ci-setup
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -339,22 +355,12 @@ jobs:
       - run: |
           kept=$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)
           sudo sysctl -w net.ipv4.ip_local_reserved_ports="${kept:+$kept,}48612"
-      - name: Pull the integration PostgreSQL image
-        # Hosted runners come logged in to Docker Hub, and Docker Hub can refuse that login
-        # ("too many failed login attempts"); Google's Docker Hub mirror refuses it too. The image
-        # is public and pinned by digest, so pull it with no login, from the mirror first: Docker
-        # Hub limits pulls without a login from the runners' shared addresses.
-        # Pulled here so a registry problem fails this step, not the launcher's 60 s bound.
-        shell: bash
-        run: |
-          daemon=$(sudo cat /etc/docker/daemon.json 2>/dev/null || echo '{}')
-          jq '."registry-mirrors" = ["https://mirror.gcr.io"]' <<< "$daemon" | sudo tee /etc/docker/daemon.json > /dev/null
-          sudo systemctl restart docker
-          docker --config "$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX")" pull "$(node -p 'require("yaml").parse(require("node:fs").readFileSync("deploy/compose/compose.yaml", "utf8")).services.postgres.image')"
       - shell: bash
         run: |
           mapfile -t files < "$RUNNER_TEMP/files"
           pnpm exec vitest list --config vitest.integration.config.ts --filesOnly --json "$CI_DISCOVERY_PATH" "${files[@]}"
+      - name: Wait for the PostgreSQL image
+        wait: postgres
       - shell: bash
         run: |
           set -o pipefail
