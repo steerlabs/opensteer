@@ -3871,7 +3871,12 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     ready.connection.onSend = (message, callback) => {
       if (message.type === "cdp.command") {
         blockedSent.resolve();
-        releaseBlockedSend = () => callback();
+        // Sent after all, and answered as any command is: its asker does not wait out its limit.
+        releaseBlockedSend = () => {
+          releaseBlockedSend = undefined;
+          delete ready.connection.onSend;
+          ready.connection.send(JSON.stringify(message), { binary: false }, callback);
+        };
         return true;
       }
       return false;
@@ -3917,16 +3922,17 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
         vi.useRealTimers();
       }
 
-      // Now unblock `#commandTail` and drain microtasks: the timed-out `state.import` must NEVER be sent.
+      // Now unblock the lane. It sends in order, so the answer to a later command means that the
+      // timed-out `state.import` has had its turn: it must NEVER be sent.
       releaseBlockedSend?.();
       await blocked;
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await cdpClient.request({ method: "Target.getTargets" });
       expect(ready.connection.imports()).toHaveLength(0);
     } finally {
       releaseBlockedSend?.();
       cdpClient.close();
     }
-  }, 60_000); // 18 s on GitHub's machines when all is well
+  });
 
   it("C (Sol 8): unknown sign-in outcome durably settles the Request as unconfirmed so cards clear and restarts never replay", async () => {
     const ready = await scene();

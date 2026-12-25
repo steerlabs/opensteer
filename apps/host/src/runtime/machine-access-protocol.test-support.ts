@@ -17,8 +17,10 @@ import {
   type ThreadId,
   macPluginAppsCapability,
 } from "@opensteer/core";
-import { createDatabase, migrateToLatest } from "@opensteer/database";
-import { ownTestDatabaseProducer } from "@opensteer/database/test-support/database";
+import {
+  ownTestDatabaseProducer,
+  recreateTestDatabase,
+} from "@opensteer/database/test-support/database";
 import { apiVersionQueryParameter, hostApiVersion } from "@opensteer/deployment-authority";
 import {
   agentHomeFilesCapability,
@@ -279,26 +281,9 @@ export async function startMachineAccessWireHost(
     }
   });
 }
+/** A new copy of the template: truncating every table of the schema took several times as long. */
 export async function resetMachineAccessDatabase(databaseUrl: string): Promise<void> {
-  const database = createDatabase({ connectionString: databaseUrl });
-  try {
-    await migrateToLatest(database);
-    const tables = await sql<{
-      tablename: string;
-    }>`select tablename from pg_tables where schemaname='public' and tablename not in ('kysely_migration','kysely_migration_lock','personal_remote_access')`.execute(
-      database,
-    );
-    if (tables.rows.length)
-      await sql`truncate ${sql.join(tables.rows.map((row) => sql.id(row.tablename)))} restart identity cascade`.execute(
-        database,
-      );
-    await database
-      .updateTable("personalRemoteAccess")
-      .set({ generation: 0, mode: "off", routeOrigin: null, updatedAt: new Date() })
-      .execute();
-  } finally {
-    await database.destroy();
-  }
+  await recreateTestDatabase("host", databaseUrl);
 }
 /** The person's side of a Home. */
 export type MachineAccessOwner = Pick<

@@ -377,6 +377,9 @@ integration.sequential("Run recovery acceptance", () => {
       release: () => writeFile(release, ""),
     };
     fixtureState = value;
+    // Each heartbeat renews the lease, and a lease outlasts three that are lost.
+    const welcome = active.wire!.frames.find(({ frame }) => frame.type === "host.welcome");
+    expect(welcome?.frame.heartbeatIntervalMs).toBe((options.leaseMs ?? 60_000) / 4);
     return value;
   }
   async function queue(current: Fixture, text = "Finish the recovery acceptance task.") {
@@ -2377,6 +2380,8 @@ integration.sequential("Run recovery acceptance", () => {
   it("dispatches another task's queued work at once beside a Run whose outcome the Host settles later", async () => {
     let retiredRun: RunId | undefined;
     const current = await start({
+      // For a heartbeat every three seconds. No lease runs out here: its clock stands still.
+      leaseMs: 12_000,
       filter(direction, frame) {
         if (direction !== "runner" || frame.type !== "runner.event") return true;
         const event = eventSchema.parse(frame.event);
@@ -2407,17 +2412,20 @@ integration.sequential("Run recovery acceptance", () => {
     const first = eventSchema.parse(original.event);
     await current.release();
     const before = wire.frames.length;
-    await waitFor(
-      async () =>
-        wire.frames
-          .slice(before)
-          .some(
-            ({ frame }) =>
-              frame.type === "runner.heartbeat" &&
-              !z.array(z.string()).parse(frame.activeRunIds).includes(runId),
-          ),
-      "Runner keeps heartbeating after its unreported outcome",
-    );
+    // The Host takes heartbeats one at a time and answers each: with its second answer it is done
+    // with the first heartbeat that left the Run out.
+    await waitFor(async () => {
+      const since = wire.frames.slice(before).map(({ frame }) => frame);
+      const without = since.findIndex(
+        (frame) =>
+          frame.type === "runner.heartbeat" &&
+          !z.array(z.string()).parse(frame.activeRunIds).includes(runId),
+      );
+      const answers = since.filter(
+        (frame, index) => index > without && frame.type === "host.connection.lease-renewed",
+      );
+      return without >= 0 && answers.length >= 2;
+    }, "Runner keeps heartbeating after its unreported outcome");
     expect((await row(current.active, runId)).status).toBe("running");
     await current.active.host.store.failRunForRefusedRunnerEvent({
       bindingGeneration: first.bindingGeneration,
