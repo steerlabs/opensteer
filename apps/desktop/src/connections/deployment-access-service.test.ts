@@ -797,6 +797,61 @@ describe("DeploymentAccessService", () => {
     service.dispose();
   });
 
+  it("opens the place it was in once Opensteer moved onto this computer, unless the person left it", async () => {
+    const elsewhere = deployment({ source: "account" });
+    const here = {
+      ...deployment({ id: elsewhere.id, onThisComputer: true, source: "this-device" }),
+      key: "owner:here",
+    };
+    const ready = { ...readyPersonalStatus, deploymentId: here.id };
+    for (const leaves of [false, true]) {
+      const fixture = fakePorts({ deployments: [elsewhere], selectedDeploymentId: elsewhere.id });
+      fixture.currentState.mockResolvedValue(signedInAccount());
+      let move: ReturnType<NonNullable<DeploymentAccessPorts["moves"]>["move"]> = null;
+      let moveChanged = () => {};
+      const service = new DeploymentAccessService({
+        ...fixture.ports,
+        moves: {
+          startNewOffer: () => null,
+          move: () => move,
+          notice: () => null,
+          subscribe: (listener) => {
+            moveChanged = listener;
+            return () => {};
+          },
+        },
+      });
+      await service.initialize();
+      await service.select(elsewhere.id);
+      await settle();
+      const status = () => service.snapshot().deployments[0]?.status;
+      expect(status()).toBe("connected");
+
+      move = { kind: "change", step: "adopting", until: null, problem: null };
+      moveChanged();
+      // Its Host is set up here, but doesn't run yet.
+      fixture.replaceCatalog({
+        deployments: [{ ...here, access: "native", key: "native" }],
+        selectedDeploymentId: here.id,
+      });
+      fixture.emitPersonal({ ...ready, canStart: true, state: "stopped", step: null });
+      await settle();
+      expect(status()).toBe("connecting");
+      if (leaves) await service.cancel();
+      const before = fixture.establish.mock.calls.length;
+
+      fixture.replaceCatalog({ deployments: [here], selectedDeploymentId: here.id });
+      fixture.emitPersonal(ready);
+      await settle();
+      move = null;
+      moveChanged();
+      await settle();
+      expect(fixture.establish).toHaveBeenCalledTimes(before + (leaves ? 0 : 1));
+      expect(status()).toBe(leaves ? "idle" : "connected");
+      service.dispose();
+    }
+  });
+
   it("attaches a restarted local Host once, whatever order its reads and Retry finish in", async () => {
     const owner = deployment({
       attachmentKey: "owner",

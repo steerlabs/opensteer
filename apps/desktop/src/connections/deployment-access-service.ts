@@ -1723,9 +1723,10 @@ export class DeploymentAccessService {
     this.#requestSelectedAttachment(this.#interactiveAttachment);
   }
 
-  /** Whether this computer's supervisor is still bringing that Host up. */
+  /** Whether this computer's supervisor, or a move onto it, is still bringing that Host up. */
   #localHostComingBack(deploymentId: string): boolean {
     if (this.#personal?.deploymentId !== deploymentId) return true;
+    if (this.#ports.moves?.move()) return true;
     return ["checking", "starting", "degraded"].includes(this.#personal.state);
   }
 
