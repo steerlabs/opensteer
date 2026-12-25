@@ -1,6 +1,7 @@
 import {
   ContentPartSchema,
   contentSaysSomething,
+  isHousekeepingTool,
   isThinReply,
   retainedAnswerIds,
   selectNotificationAnswerId,
@@ -317,6 +318,52 @@ export async function runAnswers(
     sequence: loaded.terminal.sequence,
   });
   return ordered;
+}
+
+/**
+ * Whether a completed Run ended without a final reply: the last thing its agent wrote was a progress
+ * remark, as its engine says or as the real work after it shows. Whoever waits for the result must
+ * not take that remark for one.
+ */
+export async function endedWithoutFinalReply(
+  transaction: Transaction<DatabaseSchema>,
+  run: { readonly id: RunId; readonly threadId: ThreadId },
+  lastMessageId: MessageId,
+): Promise<boolean> {
+  const message = await transaction
+    .selectFrom("messages")
+    .leftJoin("transcriptItems as item", (join) =>
+      join
+        .onRef("item.messageId", "=", "messages.id")
+        .onRef("item.threadId", "=", "messages.threadId")
+        .on("item.kind", "=", "message"),
+    )
+    .select(["messages.phase", "item.position"])
+    .where("messages.id", "=", lastMessageId)
+    .executeTakeFirst();
+  if (message?.phase === "commentary") return true;
+  if (!message?.position || message.phase === "final_answer") return false;
+  const later = await transaction
+    .selectFrom("transcriptItems")
+    .select("view")
+    .where("threadId", "=", run.threadId)
+    .where("runId", "=", run.id)
+    .where("kind", "=", "tool")
+    .where("visible", "=", true)
+    .where("nodeId", "is", null)
+    .where("position", ">", message.position)
+    .orderBy("position", "asc")
+    .limit(stretchTranscriptLimit)
+    .execute();
+  return later.some(
+    ({ view }) =>
+      !isHousekeepingTool({
+        kind: "tool",
+        namespace: view.tool?.namespace,
+        name: view.tool?.name,
+        stepKind: view.step?.kind,
+      }),
+  );
 }
 
 /**
