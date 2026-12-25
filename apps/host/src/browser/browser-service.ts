@@ -2306,9 +2306,12 @@ export class BrowserService {
         : null;
     const homes = await this.#repository.listEligibleBrowserRunners(ownerId);
     const main = this.#personal ? homes.find((home) => home.kind === "main") : undefined;
+    // A Cloud Computer runs no browser itself. Until it has a cloud browser, a person's Guest page
+    // opens where an agent's does: on the one connected computer that has a browser.
+    const elsewhere = this.#cloudComputer && !this.hosted && !agent;
     const intended: BrowserPlacementSelector | null =
       (boundRunnerId ? { kind: "runner" as const, runnerId: boundRunnerId } : command.placement) ??
-      (main && !profile
+      (main && !profile && !elsewhere
         ? { kind: "runner" as const, runnerId: main.id }
         : holder
           ? placementOf(holder)
@@ -2321,15 +2324,19 @@ export class BrowserService {
           ? "Create this tab in the cloud browser."
           : "Guest is unavailable on this Cloud Computer.",
       );
-    // There is nothing to wait for.
+    // There is nothing to wait for. The apps word this reason themselves.
+    const noBrowser = () =>
+      new OpensteerError({
+        code: "conflict",
+        reason: "cloud-browser-missing",
+        message:
+          "This Cloud Computer has no browser yet. Pages open in a browser on one of your Macs.",
+      });
     if (
       this.#cloudComputer &&
       homes.some((home) => home.id === intended?.runnerId && home.kind === "main")
     )
-      throw this.#tabOpenRefusal(
-        "browser-placement-unavailable",
-        "This Cloud Computer has no browser yet. Pages open in a browser on one of your Macs.",
-      );
+      throw noBrowser();
     if (intended?.runnerId && this.#shouldWaitForBrowser(homes, intended.runnerId)) {
       if (agent) {
         const runnerId = intended.runnerId;
@@ -2371,6 +2378,7 @@ export class BrowserService {
     }
     let placement = intended;
     if (!placement) {
+      if (elsewhere && eligible.length === 0) throw noBrowser();
       if (eligible.length > 1)
         throw this.#tabOpenRefusal(
           "browser-placement-ambiguous",
