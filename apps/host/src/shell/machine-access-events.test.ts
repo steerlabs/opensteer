@@ -94,17 +94,20 @@ describe("machine access session notifications", () => {
   });
 });
 
-// Failure mode: an app reads the machines list while an agent acts, the agent goes quiet, the answer
-// comes last, and Watch shows it acting until something else about the computers changes.
-it("wakes every client to read the machines list, also when an agent goes quiet", () => {
+// Failure mode: each time an agent begins or goes quiet every app reads the machines list again,
+// or an app that was away then never learns of it.
+it("moves the machines list with who acts where, and wakes nobody to read it", () => {
   const told: HostToClientMessage[] = [];
   const woken = vi.fn();
+  const revisions = new ResourceRevisions(woken);
+  const before = revisions.get("machine");
   notifyComputerPresence(
     { sendToUsers: (_users, message) => void told.push(message) },
-    new ResourceRevisions(woken),
+    revisions,
     createId("user"),
     [{ actingAppKeys: [], sessionId: mintComputerUseSessionId() }],
   );
   expect(told).toHaveLength(1);
-  expect(woken).toHaveBeenCalledExactlyOnceWith(new Set(["machine"]));
+  expect(revisions.get("machine")).not.toBe(before);
+  expect(woken).not.toHaveBeenCalled();
 });

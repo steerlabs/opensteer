@@ -2750,7 +2750,7 @@ export class ComputerUseService {
   #noteActing(session: Session, appKey: string): void {
     const now = this.#now();
     // Its time ran out and the timer has not looked yet, as after this computer slept. A list
-    // answered in between said it was quiet, so that it goes on is told again.
+    // answered in between said it was quiet, so it is told that it goes on.
     if (now - (session.actedAt.get(appKey) ?? now) >= this.#actingWindowMs)
       session.announcedActing = "";
     session.actedAt.set(appKey, now);

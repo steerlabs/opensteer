@@ -12,15 +12,13 @@ import type { ResourceRevisions } from "../runtime/personal-resource-revisions.j
  * Which apps on a Mac an agent is acting in now, for each changed session.
  * Unlike the list notice, it carries facts about one machine, so it goes only
  * to the Mac's owner, whose machines list is where those sessions are shown,
- * and shows them at once.
- *
- * The list moves as well, also when an agent goes quiet. Nothing more is said of
- * it while it stays as it is, so an answer read before this change and delivered
- * after it would keep showing what is over: every client reads the list again.
+ * and patches those sessions in place rather than reading the list again. The
+ * list's revision moves without a word: one that was away misses this, and reads
+ * the list when it attaches.
  */
 export function notifyComputerPresence(
   realtime: Pick<RealtimeHub, "sendToUsers">,
-  revisions: Pick<ResourceRevisions, "bump">,
+  revisions: Pick<ResourceRevisions, "advance">,
   ownerUserId: UserId,
   sessions: readonly {
     readonly actingAppKeys: readonly string[];
@@ -29,7 +27,7 @@ export function notifyComputerPresence(
   }[],
 ): void {
   if (sessions.length === 0) return;
-  revisions.bump("machine");
+  revisions.advance("machine");
   realtime.sendToUsers([ownerUserId], {
     sessions: sessions.map((session) => ({
       actingAppKeys: [...session.actingAppKeys],
