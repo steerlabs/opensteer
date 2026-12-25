@@ -167,6 +167,7 @@ const brandOf: Readonly<Record<string, keyof typeof brands>> = {
   "spotify-rest": "spotify",
   "stripe-mcp": "stripe",
   "stripe-rest": "stripe",
+  vercel: "vercel",
   "vercel-rest": "vercel",
 };
 

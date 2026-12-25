@@ -525,11 +525,9 @@ function AppScreens({
     );
   }
 
-  // A first run's moment before the Host has written the agent's home, never an empty app.
-  if (settingsAbsent) {
-    if (continuingSetup && !interrupted) return <SetupOpening />;
-    return interrupted ? gate : <Splash detail="Preparing your agent’s home…" />;
-  }
+  // Setup goes on into an app whose agent's home is written. Anybody else keeps the app they see:
+  // on a new Cloud Computer the settings are found absent after it is on screen.
+  if (settingsAbsent && continuingSetup) return interrupted ? gate : <SetupOpening />;
 
   return (
     <PopUpProvider>

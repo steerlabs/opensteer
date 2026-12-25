@@ -2082,7 +2082,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       return request;
     });
     try {
-      passwords.authorityChanged();
+      const reconciling = passwords.settleDeadlines();
       await withTimeout(entered.promise, 1000, {
         timeoutError: () => new Error("Password authority reconciliation did not read the Request"),
       });
@@ -2098,7 +2098,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       );
       release.resolve();
       await returned.promise;
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await reconciling;
       expect(passwords.leaseForOperation(ready.start.operationId)?.loginRef).toBe(
         authorized().loginRef,
       );
@@ -3926,7 +3926,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       releaseBlockedSend?.();
       cdpClient.close();
     }
-  });
+  }, 60_000); // 18 s on GitHub's machines when all is well
 
   it("C (Sol 8): unknown sign-in outcome durably settles the Request as unconfirmed so cards clear and restarts never replay", async () => {
     const ready = await scene();

@@ -1,5 +1,5 @@
 import type { EnvironmentSummary, HarnessSummary, ThreadSummary } from "./client.js";
-import { accountDisplayName } from "./account-name.js";
+import { accountDisplayName, addressBefore } from "./account-name.js";
 import { observedAccountConnection } from "./connection-usage.js";
 import {
   automaticallyRunnable,
@@ -200,14 +200,20 @@ export function threadAccountPreparing(
   environments: readonly EnvironmentSummary[],
   thread: Pick<ThreadSummary, "environmentId" | "harnessInstanceId">,
 ): boolean {
+  return threadAccountStatus(environments, thread) === "preparing";
+}
+
+/** What a connected computer last said of the account a Thread runs on. */
+export function threadAccountStatus(
+  environments: readonly EnvironmentSummary[],
+  thread: Pick<ThreadSummary, "environmentId" | "harnessInstanceId">,
+): EnvironmentSummary["harnessCatalogs"][number]["status"] | undefined {
   const environment = environments.find(({ id }) => id === thread.environmentId);
-  return (
-    environment?.connected === true &&
-    environment.harnessCatalogs.some(
-      (catalog) =>
-        catalog.harnessInstanceId === thread.harnessInstanceId && catalog.status === "preparing",
-    )
-  );
+  return environment?.connected
+    ? environment.harnessCatalogs.find(
+        ({ harnessInstanceId }) => harnessInstanceId === thread.harnessInstanceId,
+      )?.status
+    : undefined;
 }
 
 /** Whether an existing Thread can move here without abandoning its native conversation. */
@@ -265,6 +271,16 @@ export function environmentWakesForTask(
   return (
     !environment.connected && environment.can.executeTasks && environment.can.wakeWorkspace === true
   );
+}
+
+/** What is said of a sleeping computer while something waits for it. */
+export function wakingWords({
+  name,
+  startsAnew,
+}: Pick<EnvironmentSummary, "name" | "startsAnew">): string {
+  return startsAnew
+    ? `There was no room to wake ${name}, so it starts anew. Your files are there, programs that were open are not.`
+    : `Waking ${name}.`;
 }
 
 function placementOption(
@@ -418,7 +434,9 @@ function placementOption(
       detail:
         asleep && catalog?.status === "authentication-required"
           ? "Asleep. Wake this computer to sign in"
-          : (catalog?.detail ?? "Checking models on this work location"),
+          : catalog?.status === "authentication-required"
+            ? [catalog.detail, addressBefore(harness, null)].filter(Boolean).join(" · ")
+            : (catalog?.detail ?? "Checking models on this work location"),
       models: [],
       modelSelection: unavailableSelection,
       observedConnections: catalog?.connections ?? [],
@@ -466,6 +484,8 @@ function placementOption(
       (advertised?.readiness === "runtime-check" ? "Checked when work starts" : "Ready"),
     models: runnableModels,
     unavailableModels: catalog.models.filter((model) => model.unavailableReason),
+    // Nothing here to start on by itself, but its models can be picked.
+    ...(defaultSelection ? {} : { automaticEligible: false }),
     modelSelection: defaultSelection ?? unavailableSelection,
     observedConnections: catalog.connections,
     ...setup(catalog.setupMethods),

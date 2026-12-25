@@ -10,7 +10,7 @@ default_home_dir=/etc/opensteer-home
 # sandbox policies and the database dump taken before it. `current` names the one the Home runs.
 # The Home's own state (config.env, volumes.env, secrets, backups, results) lives beside
 # releases/, never in it. The packager, the installer and an update all read this one list.
-release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.managed.yaml compose.local-runner.yaml compose.local-browser.yaml compose.personal-linux.yaml compose.adopt.yaml)
+release_files=(install.sh managed-boot.sh managed-adopt.sh managed-adopt.py install-managed-unit.sh common.sh firewall.sh backup.sh update.sh machine-status.sh opensteer-home install-scheduler.sh compose.yaml compose.egress.yaml compose.apparmor.yaml compose.ipv6.yaml compose.bbr.yaml compose.managed.yaml compose.local-runner.yaml compose.local-browser.yaml compose.personal-linux.yaml compose.adopt.yaml)
 # The release this code belongs to: its own directory.
 release_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -18,6 +18,12 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 lock_home() {
   exec 9>"$home_dir/operation.lock"
   flock -x 9
+}
+
+# The kernel's own list decides: where a module is barred, modprobe can say yes and load nothing.
+kernel_has_bbr() {
+  local list=/proc/sys/net/ipv4/tcp_available_congestion_control
+  grep -qsw bbr "$list" || { modprobe -q tcp_bbr 2>/dev/null && grep -qsw bbr "$list"; }
 }
 
 compose() {
@@ -41,14 +47,18 @@ compose() {
   if [[ " up create start restart run " == *" ${1:-} "* ]]; then
     # S3: validate once and pass through env -i so Host and the generated Caddyfile never disagree.
     app_host_suffix=$(configured_app_host_suffix) || return
+    # Asked at every start: a container that asks for one the kernel lacks does not start at all.
+    if kernel_has_bbr; then args+=(-f "$release_dir/compose.bbr.yaml"); fi
   fi
   if [[ -f "$home_dir/managed" ]]; then
     # Only what creates or starts containers needs this machine's limits: an operator can stop,
     # inspect, back up or uninstall a Home on any machine, so the rest gets placeholders that
     # are never applied.
     if [[ " up create start restart run " == *" ${1:-} "* ]]; then
+      local runs=here
+      if [[ -f "$home_dir/personal-linux" ]]; then runs=elsewhere; fi
       # shellcheck disable=SC2046 # machine_size prints two numbers.
-      sized=$(home_limits $(machine_size)) || return
+      sized=$(home_limits $(machine_size) "$runs") || return
     else
       sized=$(home_limits_unused)
     fi
@@ -95,11 +105,12 @@ machine_size() {
 # clamp <value> <lowest> <highest>
 clamp() { if (($1 < $2)); then echo "$2"; elif (($1 > $3)); then echo "$3"; else echo "$1"; fi; }
 
-# home_limits <memory MiB> <cpus>: the CPU and memory limit of each service that runs on a Cloud
-# Computer's Home (no Browser Runtime or egress proxy
-# runs here). The rule: the machine keeps an eighth of itself, at least 768 MiB, for the kernel,
-# Docker, the system and the page cache, and every part's ordinary peak must fit beside that, the
-# plugin engine's and one Run's at the same time included. On a machine short of that, the
+# home_limits <memory MiB> <cpus> [here|elsewhere]: the CPU and memory limit of each service that
+# runs on a Cloud Computer's Home (no Browser Runtime or egress proxy runs here), where its Runs
+# are on this machine too (the default) or on a computer of their own. The rule: the machine keeps
+# an eighth of itself, at least 768 MiB, for the kernel, Docker, the system and the page cache, and
+# every part's ordinary peak must fit beside that, the plugin engine's and one Run's (where there
+# are any) at the same time included. On a machine short of that, the
 # shortfall comes out of the kept room, said in one line at each start; a machine under
 # machine_floor MiB, where the kept room would fall below 486 MiB, is of another class and is
 # refused. A memory limit is a ceiling that stops a runaway, well above the part's ordinary peak,
@@ -115,8 +126,16 @@ clamp() { if (($1 < $2)); then echo "$2"; elif (($1 > $3)); then echo "$3"; else
 # are at their ordinary peaks, so V8 collects before the kernel kills; the rest is its young
 # generation, code and buffers. The Runner's own process is the exception: its container is the
 # Runs' too, so its old space is a constant sized for the Runner itself.
+#
+# PostgreSQL grows with what the person has ever done, and its limit holds its page cache too.
+# Where no Run is on the machine it has what the others leave, as the Runner has beside it;
+# beside Runs it has an eighth. A quarter of the limit is its shared buffers, an eighth what it may
+# use to build an index. It builds one alone, for each helper takes that much again: at 256 MiB, a
+# year's messages indexed so beside 100 agents at work ended PostgreSQL (2026-12-24). Its
+# connections follow the Host's pool (compose.yaml), not the memory: two processors serve no more.
 home_limits() {
-  local memory=$1 cpus=$2 reserve budget ordinary postgres host gateway channel agents two
+  local memory=$1 cpus=$2 runs=${3:-here}
+  local reserve budget ordinary postgres host gateway channel agents two
   # Ordinary peaks (MiB), measured on a scratch e2-medium Cloud Computer (3,908 MiB) on Nov 25,
   # cgroup v2 sampled every half second. The Host serving connected agents' browser and
   # computer_use calls (in-process worker threads): 324 (its node 346); the packaged Host 281 at
@@ -141,6 +160,11 @@ home_limits() {
   # (2 or 3 GB) is refused, never the machine Opensteer sells after a kernel update.
   local machine_floor=3584
   [[ $memory =~ ^[0-9]+$ ]] || fail "Invalid machine memory: $memory"
+  case $runs in
+    here) ;;
+    elsewhere) run_allowance=0 runner_itself=0 ;;
+    *) fail "Invalid place of the Runs: $runs" ;;
+  esac
   if [[ ! $cpus =~ ^[0-9]+$ ]] || ((cpus < 1)); then fail "Invalid machine CPU count: $cpus"; fi
   # An eighth of the machine, at least 768 MiB: about 570 to 670 were in use outside the
   # containers, and the rest is page cache.
@@ -159,7 +183,10 @@ home_limits() {
   budget=$((memory - reserve))
   # Ceilings: about two and a half times or more each ordinary peak, and a share of a bigger
   # machine. The Host's holds its own peak and the plugin engine's together.
-  postgres=$(clamp $((budget / 16)) 256 2048)
+  postgres=$(clamp $((budget / 8)) 256 2048)
+  if [[ $runs == elsewhere ]]; then
+    postgres=$(clamp $((budget - host_peak - plugin_peak - channel_peak - gateway_peak)) 256 4096)
+  fi
   host=$(clamp $((budget / 8)) 1536 2048)
   gateway=$(clamp $((budget / 64)) 64 256)
   channel=$(clamp $((budget / 32)) 256 512)
@@ -174,6 +201,8 @@ home_limits() {
     "OPENSTEER_HOME_HEAP_HOST=$heap_host" "OPENSTEER_HOME_HEAP_PLUGIN_ENGINE=$heap_engine" \
     "OPENSTEER_HOME_HEAP_RUNNER=$heap_runner" "OPENSTEER_HOME_HEAP_CHANNEL=$heap_channel" \
     "OPENSTEER_HOME_PG_SHARED_BUFFERS=$((postgres / 4))MB" \
+    "OPENSTEER_HOME_PG_MAINTENANCE_MEMORY=$(clamp $((postgres / 8)) 64 1024)MB" \
+    "OPENSTEER_HOME_PG_MAINTENANCE_HELPERS=0" \
     "OPENSTEER_HOME_LIMIT_POSTGRES_CPUS=$two" "OPENSTEER_HOME_LIMIT_POSTGRES_MEMORY=${postgres}m" \
     "OPENSTEER_HOME_LIMIT_HOST_CPUS=$two" "OPENSTEER_HOME_LIMIT_HOST_MEMORY=${host}m" \
     "OPENSTEER_HOME_LIMIT_GATEWAY_CPUS=1" "OPENSTEER_HOME_LIMIT_GATEWAY_MEMORY=${gateway}m" \
@@ -801,6 +830,19 @@ stranded_services() {
     awk -v host="container:$1" '$2 ~ /^container:/ && $2 != host { print $1 }' | sort -u
 }
 
+# await_pod: the whole pod healthy within 240 s; fails as soon as a container of it stops. Compose's own
+# --wait goes on waiting for the services beside a Host that died meanwhile.
+await_pod() {
+  local end=$((SECONDS + 240)) snapshot
+  while ((SECONDS < end)); do
+    snapshot=$(pod_snapshot) || return
+    pod_healthy "$snapshot" && return 0
+    [[ $snapshot != *" exited "* && $snapshot != *" dead "* ]] || return 1
+    sleep 1
+  done
+  return 1
+}
+
 # start_pod: PostgreSQL and the Host, the Host's firewall, then every other service. When the Host
 # was created anew (its configuration, limits or image changed, or none ran), each service that
 # joins its network namespace and still joins the old one is created anew in the same start, after
@@ -815,8 +857,8 @@ start_pod() {
     [[ $(host_pid) == "$pid" && $(readlink "/proc/$pid/ns/net") == "$namespace" ]] &&
     host=$(host_container) && stranded=$(stranded_services "$host") &&
     { [[ -z $stranded ]] || { mapfile -t joined <<< "$stranded" &&
-      compose up -d --wait --wait-timeout 240 --force-recreate --no-deps --pull never "${joined[@]}"; }; } &&
-    compose up -d --wait --wait-timeout 240 --no-recreate --pull never &&
+      compose up -d --force-recreate --no-deps --pull never "${joined[@]}"; }; } &&
+    compose up -d --no-recreate --pull never && await_pod &&
     [[ $(host_pid) == "$pid" && $(readlink "/proc/$pid/ns/net") == "$namespace" ]] &&
     check_firewall "$pid" && printf '%s\n' "$pid" > "$home_dir/host.pid"; then
     return 0
@@ -824,6 +866,26 @@ start_pod() {
   compose logs --no-color --tail 20 >&2 || true
   compose down
   return 1
+}
+
+# mend_pod SNAPSHOT HOST_WELL: starts again what died and what stands on it, and leaves the rest running.
+# PostgreSQL outlives its Host. What stopped is started again, not made anew, so its log stays. The
+# services that join the Host's network namespace go with a Host that stopped (its namespace is
+# gone) and are made anew after it. When the mending fails, the whole Home starts from nothing.
+mend_pod() {
+  local service state health database=true host=$2 wanted broken=()
+  wanted=" $(running_services | tr '\n' ' ')"
+  while read -r service state health _; do
+    [[ $state != running || $health != healthy || "$wanted postgres " != *" $service "* ]] || continue
+    case $service in postgres) database=false ;; host) host=false ;; ?*) broken+=("$service") ;; esac
+  done <<< "$1"
+  $database || host=false
+  if ! $host; then mapfile -t broken < <(running_services | grep -vx host); fi
+  if ! { { ((${#broken[@]} == 0)) || compose rm --stop --force "${broken[@]}"; } &&
+    { $host || compose stop host; } && { $database || compose stop postgres; }; }; then
+    compose down
+  fi
+  start_pod
 }
 
 local_discovery() {
@@ -970,16 +1032,23 @@ owns_operator_command() {
 # the files its own list names and its version, each a regular file. PINNED (a managed Home)
 # fetches only from public addresses.
 fetch_recipe() {
-  local url=$1 sha=$2 directory=$3 pinned=$4 bundle="$3/.bundle" archive="$3/.bundle.tgz" name list args=()
+  local url=$1 sha=$2 directory=$3 pinned=$4 bundle="$3/.bundle" archive="$3/.bundle.tgz" name list args=() hop
   [[ ${#url} -le 2048 && $url =~ ^https://[^@/?#[:space:]]+(/[^?#[:space:]]*)?$ && $sha =~ ^[0-9a-f]{64}$ ]] ||
     { echo 'The release names an invalid recipe.' >&2; return 1; }
-  if $pinned; then
-    name=$(public_address_resolution "$url") || { echo 'The recipe must resolve only to public HTTPS addresses.' >&2; return 1; }
-    args=(--noproxy '*' --resolve "$name")
-  fi
-  curl -q --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
-    --max-filesize 16777216 "${args[@]}" --output "$bundle" -- "$url" ||
-    { echo 'The recipe could not be downloaded.' >&2; return 1; }
+  # GitHub answers for a release's file with the address where it lies for some minutes. Followed
+  # once, and by hand, so that a managed Home checks that address like the first.
+  for hop in first second; do
+    if $pinned; then
+      name=$(public_address_resolution "${url%%\?*}") || { echo 'The recipe must resolve only to public HTTPS addresses.' >&2; return 1; }
+      args=(--noproxy '*' --resolve "$name")
+    fi
+    url=$(curl -q --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
+      --max-filesize 16777216 "${args[@]}" --output "$bundle" --write-out '%{redirect_url}' --globoff -- "$url") ||
+      { echo 'The recipe could not be downloaded.' >&2; return 1; }
+    [[ -n $url ]] || break
+    [[ $hop == first && ${#url} -le 4096 && $url =~ ^https://[^@/?#[:space:]]+/[^#[:space:]]*$ ]] ||
+      { echo 'The recipe leads somewhere else.' >&2; return 1; }
+  done
   [[ $(openssl dgst -sha256 -r "$bundle" | cut -d' ' -f1) == "$sha" ]] ||
     { echo 'The recipe does not match its SHA-256.' >&2; return 1; }
   sed -n "/^base64 -d <<'OPENSTEER_HOME_FILES'/,/^OPENSTEER_HOME_FILES\$/p" "$bundle" | sed '1d;$d' |

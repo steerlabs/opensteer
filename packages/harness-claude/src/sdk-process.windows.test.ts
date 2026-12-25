@@ -13,7 +13,11 @@ import { claudeSdkProcess } from "./sdk-process.js";
 
 const roots: string[] = [];
 afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+  await Promise.all(
+    roots
+      .splice(0)
+      .map((root) => rm(root, { force: true, maxRetries: 10, recursive: true, retryDelay: 100 })),
+  );
 });
 
 function inheritedEnvironment(): Record<string, string> {

@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createId } from "@opensteer/core";
 import type { HarnessSetupMethod, HostApiCommandOutput } from "@opensteer/protocol";
-import type { HarnessAuthenticationEnvelope, HostSnapshot } from "./client.js";
 import {
+  HostClientRequestError,
+  type HarnessAuthenticationEnvelope,
+  type HostSnapshot,
+} from "./client.js";
+import {
+  signedInWords,
   startAccountSignIn,
   type AccountSignInTarget,
   type RequestedSignIn,
@@ -37,6 +42,7 @@ function deferred<Value>() {
 function fixture(
   options: {
     existing?: boolean;
+    wasSignedInAs?: string;
     requested?: RequestedSignIn;
     selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined;
     holdCreate?: boolean;
@@ -56,6 +62,7 @@ function fixture(
     localRunnerId?: string | null;
     refuseBrowse?: string;
     authentication?: HarnessAuthenticationEnvelope["authentication"];
+    mcpServer?: string;
   } = {},
 ) {
   const harness = {
@@ -68,6 +75,7 @@ function fixture(
     runtimeRevision: 1,
     sourceId: "openai",
     stateKind: "isolated" as const,
+    ...(options.wasSignedInAs ? { wasSignedInAs: options.wasSignedInAs } : {}),
   };
   let accounts = options.existing ? [harness] : [];
   if (options.duplicate)
@@ -162,7 +170,16 @@ function fixture(
           slots.push(command.connectionSlot ?? "");
           return { ...envelope, type: command.type };
         }
+        case "harness.mcpServer.signIn":
+          attempts.add(command.mcpServer);
+          return { ...envelope, type: command.type };
         case "harness.authentication.submit":
+          if (command.value === "mistyped")
+            throw new HostClientRequestError({
+              code: "bad_request",
+              message: "That isn't it",
+              status: 400,
+            });
           return { ...envelope, type: command.type };
         case "harness.authentication.browse": {
           browsed.push(command.harnessInstanceId);
@@ -199,12 +216,16 @@ function fixture(
         environmentId,
         harnessInstanceId: harness.id,
         ...(options.requested ? { request: options.requested } : {}),
+        ...(options.mcpServer ? { mcpServer: options.mcpServer } : {}),
       }
     : { kind: "create", request };
   const flow = startAccountSignIn({
     client,
     target,
-    errorMessage: (cause) => (cause instanceof Error ? cause.message : "Failed"),
+    errorMessage: (cause) =>
+      cause instanceof Error && !(cause instanceof HostClientRequestError)
+        ? cause.message
+        : "Failed",
     ...(options.selectMethod ? { selectMethod: options.selectMethod } : {}),
     ...(options.localRunnerId === undefined ? {} : { localRunnerId: options.localRunnerId }),
   });
@@ -408,6 +429,69 @@ describe("sign-in from a request", () => {
   });
 });
 
+describe("signing in to one of an account's MCP servers", () => {
+  const page = {
+    challenge: {
+      authorizationUrl:
+        "https://service.example/authorize?state=s&redirect_uri=http%3A%2F%2Flocalhost%3A4100%2Fcallback",
+      inputPrompt: "Paste the address your browser ended on",
+      kind: "browser-code",
+    },
+    status: "pending",
+  } as const;
+
+  it("goes straight to the server's page, whatever the account itself still needs", async () => {
+    const test = fixture({ authentication: page, existing: true, mcpServer: "natural" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect([...test.attempts]).toEqual(["natural"]);
+    expect(test.flow.getState()).toMatchObject({
+      kind: "signing-in",
+      methods: [],
+      session: { view: { kind: "pending", returnsToComputer: true } },
+    });
+    // The account is as it was, so there is nothing to wait for or read again.
+    test.status("connected", "ready");
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(test.flow.getState()).toMatchObject({ accountLabel: null, kind: "done" });
+    expect(test.client.refresh).not.toHaveBeenCalled();
+  });
+
+  it("says what was wrong with a mistyped address until another one is tried", async () => {
+    const test = fixture({ authentication: page, existing: true, mcpServer: "natural" });
+    await vi.advanceTimersByTimeAsync(0);
+    await test.flow.submit("mistyped");
+    const waiting = { kind: "signing-in", session: { view: { kind: "pending" } } };
+    expect(test.flow.getState()).toMatchObject({ ...waiting, error: "That isn't it" });
+    // The sign-in goes on waiting, and its next readings say nothing of the address.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(test.flow.getState()).toMatchObject({ ...waiting, error: "That isn't it" });
+    await test.flow.submit("http://localhost:4100/callback?code=1&state=s");
+    expect(test.flow.getState()).toMatchObject({ ...waiting, error: null });
+    await test.flow.cancel();
+  });
+
+  it("starts over when it failed, and stops for good when canceled", async () => {
+    const test = fixture({
+      authentication: { detail: "access denied", status: "failed" },
+      existing: true,
+      mcpServer: "natural",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.flow.getState()).toMatchObject({ error: "access denied", kind: "signing-in" });
+    test.challenge(page);
+    test.flow.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.flow.getState()).toMatchObject({
+      error: null,
+      session: { view: { kind: "pending" } },
+    });
+    await test.flow.cancel();
+    expect(test.flow.getState()).toEqual({ kind: "cancelled" });
+    expect(test.attempts.size).toBe(0);
+    expect(test.accounts()).toHaveLength(1);
+  });
+});
+
 describe("account sign-in ownership", () => {
   it("removes an account whose create committed though its answer was lost", async () => {
     const test = fixture({ loseCreateAnswer: true });
@@ -565,6 +649,19 @@ describe("account completion", () => {
         accountLabel: "person@example.com",
       });
     }
+  });
+
+  it.each([
+    ["person@example.com", "Signed in as person@example.com"],
+    ["me@example.test", "Signed in as person@example.com. Before the move: me@example.test"],
+  ])("lets anybody sign in to an account that was %s, and says so", async (was, words) => {
+    const test = fixture({ existing: true, wasSignedInAs: was });
+    await flush();
+    test.status("connected", "ready");
+    await vi.advanceTimersByTimeAsync(1_500);
+    const state = test.flow.getState();
+    if (state.kind !== "done") throw new Error(`Expected the end, not ${state.kind}`);
+    expect(signedInWords(state)).toBe(words);
   });
 
   it("never reports the old identity when another client signs in again on a ready account", async () => {

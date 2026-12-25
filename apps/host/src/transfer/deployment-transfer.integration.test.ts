@@ -6,10 +6,12 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  readlink,
   realpath,
   rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,15 +21,30 @@ import { pipeline } from "node:stream/promises";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { sql, type Kysely } from "kysely";
 import { expect, it, vi } from "vitest";
-import { createId, type DeploymentId, type EnvironmentId } from "@opensteer/core";
+import {
+  createId,
+  type DeploymentId,
+  type EnvironmentId,
+  type HostInstanceId,
+} from "@opensteer/core";
 import type { HostConfig } from "@opensteer/config";
+import {
+  HostTransferCopyRequestSchema,
+  hostTransferCopyPath,
+  transferCopyDownloadPath,
+  type HostTransferCopyRequest,
+  type TransferCopyName,
+} from "@opensteer/control-plane-protocol/main-computer";
+import { transferCopySecrets } from "@opensteer/control-plane-protocol/transfer-copy-secrets";
 import {
   acquireDeploymentAuthorityLease,
   beginDeploymentAdoption,
+  buildMessageSearchIndex,
   databaseIsEmpty,
   deploymentAdoptionUnfinished,
   deploymentPredecessorPublicOrigins,
   deploymentPredecessorVerificationKeys,
+  messageSearchIndexName,
   DeploymentAdoptionUnfinishedError,
   ensureDeployment,
   ensureMainComputerRow,
@@ -44,9 +61,12 @@ import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
 } from "@opensteer/database/test-support/database";
+import { seedPersonalOwnerResources } from "@opensteer/database/test-support/personal";
 import { createStoreFixture, enrollTestRunner } from "@opensteer/database/test-support/store";
 import {
+  agentHomeArrival,
   archiveTreeRoots,
+  arriveAgentHome,
   packArchive,
   sealArchive,
   unpackArchive,
@@ -64,9 +84,12 @@ import { PluginService } from "../plugins/plugin-service.js";
 import { PluginUpdater } from "../plugins/plugin-updater.js";
 import { ServerPart } from "../plugins/parts/server-part.js";
 import { UsageLimitRecoveryService } from "../agents/usage-limit-recovery-service.js";
+import { FollowingWork } from "../main-computer/following-work.js";
+import { UiBuildService } from "../ui/ui-build-service.js";
 import { createHostRuntime } from "../runtime/runtime.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { ensureArchivedHostTrees } from "./archived-trees.js";
+import { receiveHostCopy } from "./arrived-copies.js";
 import {
   claimPrivateMachineOwner,
   freePort,
@@ -172,13 +195,20 @@ it(
     const scratch = await realpath(await mkdtemp(join(tmpdir(), "opensteer-transfer-")));
     try {
       const bin = await postgresTools(scratch);
-      const { run, occurrence, source, credentialKey, hostKeys } = await seedSource(bin, "change");
+      const { fixture, run, occurrence, source, credentialKey, hostKeys } = await seedSource(
+        bin,
+        "change",
+      );
       const interfaceFile = "a".repeat(64);
       await mkdir(join(source.config.dataDirectory, "ui-builds"));
       await writeFile(
         join(source.config.dataDirectory, "ui-builds", interfaceFile),
         "<title>Mine</title>\n",
       );
+      const sourceHome = source.config.personal!.agentHome;
+      await mkdir(join(sourceHome, "skills"));
+      await symlink("../MEMORY.md", join(sourceHome, "skills", "notes"));
+      await symlink("/nowhere/on/this/computer", join(sourceHome, "elsewhere"));
       const archivePath = join(scratch, "home.osarchive");
       // Deletions in the trees wait while the export runs, and go on once it has finished.
       const hold = archivedTreeDeletions.hold.bind(archivedTreeDeletions);
@@ -222,6 +252,10 @@ it(
         occurrencesCanceled: 0,
         automationsSkipped: [],
       });
+      const movedHome = destination.config.personal!.agentHome;
+      expect(await readlink(join(movedHome, "skills", "notes"))).toBe("../MEMORY.md");
+      expect(await readFile(join(movedHome, "skills", "notes"), "utf8")).toBe("remember\n");
+      expect(await readlink(join(movedHome, "elsewhere"))).toBe("/nowhere/on/this/computer");
 
       const deployment = await target.database
         .selectFrom("deployments")
@@ -243,6 +277,22 @@ it(
           deploymentShape: destination.config.deploymentShape,
         }),
       ).resolves.toMatchObject({ id: run.deploymentId });
+
+      // Every index is there but the one that takes longest: a running Home builds it.
+      const indexes = (database: Kysely<DatabaseSchema>) =>
+        sql<{ definition: string }>`
+          select indexdef as definition from pg_indexes where schemaname = 'public' order by 1
+        `
+          .execute(database)
+          .then(({ rows }) => rows.map((row) => row.definition));
+      const before = await indexes(fixture.store.database);
+      const search = before.filter((definition) => definition.includes(messageSearchIndexName));
+      expect(search).toHaveLength(1);
+      expect(await indexes(target.database)).toEqual(
+        before.filter((definition) => definition !== search[0]),
+      );
+      await buildMessageSearchIndex(target.database).done;
+      expect(await indexes(target.database)).toEqual(before);
 
       // Credentials signed by the Host it moved from keep verifying; its private key never moved.
       expect(await deploymentPredecessorVerificationKeys(target.database)).toEqual([
@@ -558,6 +608,7 @@ it(
         join(source.config.personal!.agentHome, "noise.bin"),
         randomBytes(512 * 1024),
       );
+      await symlink("MEMORY.md", join(source.config.personal!.agentHome, "CLAUDE.md"));
       const options = { quiesced: true, agentHome: source.config.personal!.agentHome };
       const first = join(scratch, "first.osarchive");
       const second = join(scratch, "second.osarchive");
@@ -592,12 +643,24 @@ it(
       await expect(adoptDeployment(destination.config, sealedFile(second), {})).rejects.toThrow(
         /did not finish/u,
       );
+      // A link placed before is kept as one of the archive's; one the person changed stops it.
+      const placedLink = join(destination.config.personal!.agentHome, "CLAUDE.md");
+      expect(await readlink(placedLink)).toBe("MEMORY.md");
+      await rm(placedLink);
+      await symlink("mine.md", placedLink);
+      await expect(adoptDeployment(destination.config, sealedFile(first), {})).rejects.toThrow(
+        /Opensteer didn't put .+CLAUDE\.md there/u,
+      );
+      expect(await readlink(placedLink)).toBe("mine.md");
+      await rm(placedLink);
+      await symlink("MEMORY.md", placedLink);
 
       // The same archive again discards all of that and completes.
       const adopted = await adoptDeployment(destination.config, sealedFile(first), {});
       expect(adopted.adoption).toMatchObject({ epoch: 2, formerMainRunnerIds: [run.runnerId] });
       expect(await deploymentAdoptionUnfinished(target.database)).toBe(false);
       expect(await readFile(memory, "utf8")).toBe("remember\n");
+      expect(await readlink(placedLink)).toBe("MEMORY.md");
       expect(
         (
           await loadOrCreateCredentialKey({ dataDirectory: destination.config.dataDirectory })
@@ -1494,6 +1557,7 @@ it(
 
       const transferId = "dtr_mac_1";
       let begun: unknown = null;
+      let offered: HostTransferCopyRequest | null = null;
       let ready: {
         readonly dataKey: string;
         readonly downloadToken: string;
@@ -1529,6 +1593,10 @@ it(
           begun = JSON.parse(String(init.body));
           return answer({ transferId, state: "preparing" });
         }
+        if (url.pathname === hostTransferCopyPath(transferId) && init?.method === "POST") {
+          offered = HostTransferCopyRequestSchema.parse(JSON.parse(String(init.body)));
+          return new Response(null, { status: 204 });
+        }
         if (
           url.pathname === `/v1/host/transfers/${transferId}/archive` &&
           init?.method === "POST"
@@ -1546,6 +1614,19 @@ it(
 
         // 1. Owner archive download (POST /maintenance/v1/archive) exports with the in-memory key.
         const ownerHeaders = await claimPrivateMachineOwner(runtime, config);
+        const owner = await runtime.store.database
+          .selectFrom("users")
+          .select("id")
+          .executeTakeFirstOrThrow();
+        const { id: deploymentId } = await runtime.store.database
+          .selectFrom("deployments")
+          .select("id")
+          .executeTakeFirstOrThrow();
+        await seedPersonalOwnerResources(runtime.store.database, {
+          deploymentId,
+          userId: owner.id,
+          path: agentHome,
+        });
         const move = {
           type: "mainComputer.change.start",
           idempotencyKey: "move-to-cloud",
@@ -1610,8 +1691,10 @@ it(
         );
         expect(unpackedDownload.credentialKey.equals(credentialKey)).toBe(true);
 
-        // 2. A move writes its sealed archive here, with the same key, and serves it to the
-        // computer it moves to: only with the download token it told the Account.
+        // 2. A move offers its files first, for the two computers it moves to; then it writes its
+        // sealed archive here, with the same key, and serves it to the one that takes the Home:
+        // only with the download token it told the Account.
+        await runtime.app.listen({ host: "127.0.0.1", port });
         const started = await runtime.app.inject({
           method: "POST",
           url: "/v1/rpc/commands.dispatch",
@@ -1619,6 +1702,24 @@ it(
           payload: move,
         });
         expect(started.statusCode, started.body).toBe(200);
+        await vi.waitFor(() => expect(offered).not.toBeNull(), { timeout: 60_000 });
+        expect(ready).toBeNull();
+        const { archiveId, dataKey, downloadToken } = offered!;
+        const copy = (name: TransferCopyName) => ({
+          name,
+          url: `http://127.0.0.1:${port}${transferCopyDownloadPath(transferId, name)}`,
+          ...transferCopySecrets({ dataKey, downloadToken }, name),
+        });
+        const offer = { transferId, deploymentId, archiveId };
+        const linuxHome = join(scratch, "linux", "Opensteer");
+        await expect(
+          Promise.all([
+            receiveHostCopy(join(scratch, "arrived"), { ...offer, copies: [copy("host")] }),
+            arriveAgentHome(linuxHome, { ...offer, ...copy("agent-home") }),
+          ]),
+        ).resolves.toEqual([0, 0]);
+        const there = agentHomeArrival(linuxHome, archiveId).directories["agent-home"];
+        expect(await readFile(join(there, "NOTE.md"), "utf8")).toBe("mac note\n");
         await vi.waitFor(() => expect(ready).not.toBeNull(), { timeout: 60_000 });
         expect(begun).toMatchObject({ archive: "source" });
         const moved = ready!;
@@ -1726,8 +1827,95 @@ it(
   wholeLoopMs,
 );
 
+it.each(["connect", "off"] as const)(
+  "readies the copy a Mac kept of a Home that moved away: the next instance, waiting for the Account and the owner (reached by %s)",
+  async (mode) => {
+    const fixture = await createStoreFixture();
+    await fixture.createRunFixture("kept-home");
+    const source = await computer("kept", fixture.databaseUrl, "/unused");
+    try {
+      const { database } = fixture;
+      const before = await database.selectFrom("deployments").selectAll().executeTakeFirstOrThrow();
+      // As the move left it: sealed, and told that another computer took over.
+      const left = {
+        sealedTransferId: "dtr_away",
+        sealedAt: new Date(),
+        supersededAt: new Date(),
+        supersededEpoch: before.epoch + 1,
+      };
+      await database
+        .insertInto("mainComputer")
+        .values({ singletonKey: "primary", change: null, ...left })
+        .onConflict((conflict) => conflict.column("singletonKey").doUpdateSet(left))
+        .execute();
+      const token = join(source.config.dataDirectory, "../completion.token");
+      const completionToken = `otc_${"k".repeat(43)}`;
+      await writeFile(token, `${completionToken}\n`, { mode: 0o600 });
+      const hostInstanceId = createId("hostInstance") as HostInstanceId;
+      const config = {
+        ...source.config,
+        deploymentIdentity: { deploymentId: before.id, hostInstanceId },
+      } as HostConfig;
+      const reclaim = (fromEpoch: number) =>
+        prepareRestoredDeployment(config, undefined, {
+          transferId: "dtr_back",
+          completionToken,
+          fromEpoch,
+          connectGeneration: 9,
+        });
+      const route = {
+        generation: 4,
+        mode,
+        routeOrigin: mode === "connect" ? "https://kept.connect.test.invalid" : null,
+        updatedAt: new Date(),
+      };
+      await database
+        .insertInto("personalRemoteAccess")
+        .values({ singletonKey: "personal", ...route })
+        .onConflict((conflict) => conflict.column("singletonKey").doUpdateSet(route))
+        .execute();
+      // Not a copy of a Home that moved away: the Account is still where this one was.
+      await expect(reclaim(before.epoch)).rejects.toThrow("not a copy");
+      await reclaim(before.epoch + 1);
+      await expect(
+        database.selectFrom("deployments").selectAll().executeTakeFirstOrThrow(),
+      ).resolves.toMatchObject({
+        id: before.id,
+        activeHostInstanceId: hostInstanceId,
+        epoch: before.epoch + 2,
+        canonicalOrigin: before.canonicalOrigin,
+      });
+      const main = await readMainComputer(database);
+      expect(main).toMatchObject({
+        pendingCompletionTransferId: "dtr_back",
+        pendingCompletionToken: completionToken,
+        sealedAt: null,
+        supersededEpoch: null,
+      });
+      expect(main?.restoreId).toBeTruthy();
+      // After every route the Opensteer had since, not only after the copy's own.
+      await expect(
+        database
+          .selectFrom("personalRemoteAccess")
+          .select(["generation", "mode"])
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({ generation: "10", mode });
+      await expect(
+        database
+          .selectFrom("deploymentPredecessors")
+          .select(["hostInstanceId", "epoch"])
+          .orderBy("epoch", "desc")
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({ hostInstanceId: before.activeHostInstanceId, epoch: before.epoch });
+    } finally {
+      await source.close();
+    }
+  },
+  wholeLoopMs,
+);
+
 it(
-  "waits for the owner before starting plugins, their updates and removals, hosted jobs and usage-limit recovery",
+  "waits for the owner before starting plugins, their updates and removals, hosted jobs, usage-limit recovery, following tasks and interface updates",
   async () => {
     const directory = await mkdtemp(join(tmpdir(), "restore-background-"));
     const clone = await cloneTestDatabase("host");
@@ -1753,6 +1941,10 @@ it(
         vi.spyOn(PluginUpdater.prototype, "check").mockReturnValue(),
         vi.spyOn(PluginUpdater.prototype, "wake").mockReturnValue(),
       ];
+      const wakes = [
+        vi.spyOn(FollowingWork.prototype, "wake"),
+        vi.spyOn(UiBuildService.prototype, "wake"),
+      ];
       try {
         const runtime = await createHostRuntime(config, {
           logger: false,
@@ -1762,7 +1954,8 @@ it(
           const headers = await claimPrivateMachineOwner(runtime, config);
           const restoreId = (await readMainComputer(runtime.store.database))?.restoreId;
           expect(restoreId).toBeTruthy();
-          for (const start of [...starts, ...updates]) expect(start).not.toHaveBeenCalled();
+          for (const start of [...starts, ...updates, ...wakes])
+            expect(start).not.toHaveBeenCalled();
           const response = await runtime.app.inject({
             method: "POST",
             url: "/v1/rpc/commands.dispatch",
@@ -1777,7 +1970,7 @@ it(
           await vi.waitFor(
             () => {
               for (const start of starts) expect(start).toHaveBeenCalledOnce();
-              expect(updates[0]).toHaveBeenCalled();
+              for (const started of [updates[0], ...wakes]) expect(started).toHaveBeenCalled();
             },
             { timeout: 10000 },
           );
@@ -1785,7 +1978,7 @@ it(
           await runtime.close();
         }
       } finally {
-        for (const spy of [...starts, ...updates]) spy.mockRestore();
+        for (const spy of [...starts, ...updates, ...wakes]) spy.mockRestore();
       }
     } finally {
       await clone.drop();

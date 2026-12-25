@@ -29,6 +29,19 @@ const credentialRenewalCloseCode = 1001;
 /** How long before the handshake deadline the session is checked again. */
 const sessionRecheckLeadMilliseconds = 60_000;
 const socketBudget = personalSocketBudget;
+/**
+ * What the app's socket offers to compress with (`permessage-deflate`). A task's cut is 20 to 50 KB
+ * of JSON, which far from the Home takes two or three round trips where a tenth of it takes one.
+ * Only `host.snapshot` is sent compressed: the same content as the reads in `compressedReads`,
+ * under the same rule. Each message stands alone, and the small window keeps an open socket's
+ * share of the Host's memory under 100 KB.
+ */
+export const personalSocketCompression = {
+  clientNoContextTakeover: true,
+  serverNoContextTakeover: true,
+  serverMaxWindowBits: 13,
+  zlibDeflateOptions: { level: 3, memLevel: 7 },
+} as const;
 const attachVersion = z.object({
   type: z.literal("client.attach"),
   apiVersion: z.int().positive(),
@@ -87,6 +100,7 @@ export function attachPersonalSocket(options: {
     data: string,
     guard: () => boolean,
     signal: AbortSignal,
+    type?: string,
   ): Promise<boolean> => {
     if (signal.aborted || socket.readyState !== socket.OPEN) return false;
     if (socket.bufferedAmount + Buffer.byteLength(data) > socketBudget) {
@@ -102,7 +116,7 @@ export function attachPersonalSocket(options: {
     return new Promise((resolve, reject) => {
       const aborted = () => reject(signal.reason);
       signal.addEventListener("abort", aborted, { once: true });
-      socket.send(data, (error) => {
+      socket.send(data, { compress: type === "host.snapshot" }, (error) => {
         signal.removeEventListener("abort", aborted);
         if (error) reject(error);
         else resolve(true);
@@ -142,21 +156,13 @@ export function attachPersonalSocket(options: {
     resourceRevisions: (kinds) => resources.revisions(kinds),
     send,
     close: (reason) => {
-      if (socket.readyState === socket.OPEN)
-        socket.close(
-          reason.startsWith("Personal authority changed") ? authorityCloseCode : 1011,
-          reason,
-        );
+      if (socket.readyState === socket.OPEN) socket.close(1011, reason);
     },
   });
   const sink = {
     id: randomUUID(),
     send: async (message: HostToClientMessage, encoded?: () => string) => {
-      const scopes = ["shell", `session:${session.id}`];
-      if ("threadId" in message && typeof message.threadId === "string")
-        scopes.push(`thread:${message.threadId}`);
-      if ("threadIds" in message) scopes.push(...message.threadIds.map((id) => `thread:${id}`));
-      const guard = realtime.guardRead(scopes);
+      const guard = realtime.guardRead(session.id);
       try {
         await send(
           encoded?.() ?? JSON.stringify(message),
@@ -208,6 +214,7 @@ export function attachPersonalSocket(options: {
     cancelRecheck();
     unregister();
     sync.close("Personal socket closed");
+    options.liveText?.followReaders();
   };
   socket.once("close", close);
   socket.once("error", close);
@@ -255,6 +262,7 @@ export function attachPersonalSocket(options: {
             ...(message.selected ? { selected: { ...message.selected, cursor: undefined } } : {}),
           });
         } else sync.attach(message);
+        options.liveText?.followReaders();
         for (const notice of options.attachedNotices?.(session.user.id) ?? [])
           void sink.send(notice).catch(() => undefined);
         return;
@@ -262,16 +270,18 @@ export function attachPersonalSocket(options: {
       if (!attached) throw new Error("Attach before subscribing");
       switch (message.type) {
         case "client.workspace":
-          realtime.bindWorkspace(sink, message.sessionId);
+          realtime.setAnswers(sink, message.sessionId, message.screen ?? null);
           break;
         case "client.workspace.result":
-          realtime.workspaceResult(sink, message.id, message.result);
+          realtime.answered(sink, message.id, message.result);
           break;
         case "client.subscribe":
           sync.subscribe(message);
+          options.liveText?.followReaders();
           break;
         case "client.unsubscribe":
           sync.unsubscribe(message);
+          options.liveText?.followReaders();
           break;
         case "client.ack":
           sync.ack(message);

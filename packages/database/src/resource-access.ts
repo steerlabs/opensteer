@@ -2771,6 +2771,7 @@ function startsWork(command: Command, reach: CommandReach): boolean {
     case "thread.inputQueue.resume":
     case "trigger.create":
     case "trigger.update":
+    case "trigger.reschedule":
     case "trigger.run":
     // A secret set, removed or proposed restarts an active watch of the automation.
     case "trigger.secrets.set":
@@ -3513,6 +3514,48 @@ async function commandReach(
     };
     return { reach: true, ownWork: tabs.every(opened) };
   };
+  if (command.type === "browser.sign-in.copy") {
+    if (command.from === command.to) return outOfReach;
+    const profileAllowed = async (profileId: string) => {
+      if (!(await profile(profileId))) return false;
+      const host = await database
+        .selectFrom("browserProfiles")
+        .leftJoin("runners", (j) =>
+          j
+            .onRef("runners.id", "=", "browserProfiles.homeRunnerId")
+            .on("runners.revokedAt", "is", null),
+        )
+        .leftJoin("deviceDrivers", (j) =>
+          j
+            .onRef("deviceDrivers.runnerId", "=", "runners.id")
+            .on("deviceDrivers.role", "=", "self")
+            .on("deviceDrivers.detachedAt", "is", null),
+        )
+        .leftJoin("devices", (j) =>
+          j.onRef("devices.id", "=", "deviceDrivers.deviceId").on("devices.removedAt", "is", null),
+        )
+        .select(["browserProfiles.homeRunnerId", "devices.accessPolicy"])
+        .where("browserProfiles.id", "=", profileId as never)
+        .executeTakeFirst();
+      if (!host) return false;
+      if (host.homeRunnerId === null) return true;
+      return host.accessPolicy != null && deviceSwitchAdmits(host.accessPolicy, "browser");
+    };
+    if (!(await profileAllowed(command.to))) return outOfReach;
+    if (command.from.startsWith("bsr_")) {
+      if (selected) return outOfReach;
+      const src = await database
+        .selectFrom("browserSources")
+        .select("id")
+        .where("id", "=", command.from as never)
+        .where("ownerId", "=", owner)
+        .where("revokedAt", "is", null)
+        .where(deviceLendsToAgents(sql.ref("browserSources.deviceId")))
+        .executeTakeFirst();
+      return src ? { reach: true, ownWork: false } : outOfReach;
+    }
+    return (await profileAllowed(command.from)) ? { reach: true, ownWork: true } : outOfReach;
+  }
   if (row.scope === "home") return inReach;
   if (row.scope === "other-connection") return connection ? outOfReach : inReach;
   switch (resource.kind) {

@@ -399,10 +399,10 @@ it("exports while an interface is still arriving, with finished files only", asy
     try {
       for (let times = 0; times < 20; times++) {
         send(4_096);
-        const report = { skipped: [], files: 0, bytes: 0 };
+        const report = { skipped: [], left: [], files: 0, bytes: 0 };
         for await (const part of packTree("host/ui-builds", buildsDirectory, spool, report))
           expect(part.byteLength).toBeGreaterThan(0);
-        expect(report).toEqual({ skipped: [], files: 0, bytes: 0 });
+        expect(report).toEqual({ skipped: [], left: [], files: 0, bytes: 0 });
       }
     } finally {
       send(size);

@@ -151,9 +151,12 @@ export const RunnerCapabilitySchema = z.enum([
   // Takes over Agent home from the Host after a move (a welcome's `agentHomeHandover`) and gives
   // the Host a copy of it (`host.home-files.pack`): a main Runner on its own machine.
   "agent-home-transfer-v1",
+  // Takes part in a move's copies, which travel while everybody works (`host.home-files.copy`).
+  "agent-home-copy-v1",
   "interface-update-v1",
   "task-files-v1",
   "file-search-v1",
+  "file-pieces-v1",
   // Reports computer power transitions (such as going to sleep) on the primary connection.
   "runner-power-state-v1",
   // Says it was asked to stop (update, quit, restart) before it starts stopping.
@@ -190,6 +193,8 @@ export const RunnerCapabilitySchema = z.enum([
   "execution-plane-v2",
   "filesystem",
   "model-server-discovery-v1",
+  // Lists an account's own MCP servers, leaves chosen ones out and signs in to one.
+  "mcp-servers-v1",
   // Executes a voice call as its Run's one execution (`voiceCall` on run.execute).
   "voice-run-v1",
   // Accepts compact screen and request facts on the live call.
@@ -218,6 +223,8 @@ export const RunnerCapabilitySchema = z.enum([
   "message-phase-v1",
   // Reports when a starting Run finished engine startup and dispatched its prompt (`runner.run-working`).
   "run-working-v1",
+  // Keeps a Run's live text to itself while the Host says nobody reads it (`host.live.readers`).
+  "live-readers-v1",
   "run-placement-v1",
   // Reads the task's title on a Run's context.
   "task-title-v1",

@@ -1,39 +1,70 @@
 import { isPlayableMedia, visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { TextDecoder } from "node:util";
 import {
+  filePieceMaxBytes,
   rpcSuccess,
   TranscriptFileContentSchema,
   fileOpenResponse,
   transcriptFileContentMaxBytes,
   transcriptFilePreviewMaxBytes,
   type HostApiServerContext,
+  type FilePutAnswer,
+  type FilePutInput,
   type FileSearchAnswer,
   type FileSearchInput,
   type TranscriptFileOpenInput,
   type TranscriptFileOpen,
   type TranscriptFileContentInput,
 } from "@opensteer/protocol";
-import { OpensteerError } from "@opensteer/core";
+import { OpensteerError, type RunnerId } from "@opensteer/core";
 import { requireSession } from "../server/rpc-context.js";
 import { AssetService } from "../assets/asset-service.js";
+import { AgentHomeFiles } from "./agent-home-files.js";
 import { TranscriptFileAccess, type FileActor } from "./transcript-file-access.js";
-import { fileUnavailable } from "./rooted-file-reader.js";
+import { ComputerWoke, fileUnavailable } from "./rooted-file-reader.js";
+
+async function onceAwake<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (!(error instanceof ComputerWoke)) throw error;
+  }
+  return read().catch((error: unknown) => {
+    throw error instanceof ComputerWoke ? fileUnavailable() : error;
+  });
+}
+
+/** Why a task's folder cannot be reached, where that is what went wrong. */
+function folderAway(
+  error: OpensteerError,
+): "asleep" | "offline" | "unavailable" | "update-required" | null {
+  if (error.code === "runner_offline")
+    return error.reason === "device-asleep" ? "asleep" : "offline";
+  if (error.reason === "unsupported-runner") return "update-required";
+  return error.code === "not_found" || error.code === "folder_unavailable" ? "unavailable" : null;
+}
 
 export class TranscriptFiles {
   readonly access: TranscriptFileAccess;
   readonly assets: AssetService;
-  constructor(access: TranscriptFileAccess, assets: AssetService) {
+  /** For what the person opens or brings: it starts a sleeping computer. Searching does not. */
+  readonly #opening: TranscriptFileAccess;
+  constructor(access: TranscriptFileAccess, assets: AssetService, opening = access) {
     this.access = access;
     this.assets = assets;
+    this.#opening = opening;
   }
-  async open(
+  open(input: TranscriptFileOpenInput, actor: FileActor, signal?: AbortSignal) {
+    return onceAwake(() => this.#open(input, actor, signal));
+  }
+  async #open(
     input: TranscriptFileOpenInput,
     actor: FileActor,
     signal?: AbortSignal,
   ): Promise<TranscriptFileOpen> {
     try {
       const context = { userId: actor.userId, threadId: input.threadId };
-      const f = await this.access.resolve(input.source, context, signal);
+      const f = await this.#opening.resolve(input.source, context, signal);
       if (!f) return { status: "unavailable" };
       if (f.mediaType.startsWith("image/") && f.mediaType !== "image/svg+xml") {
         const image = await this.assets.urlForResource(f, "preview", actor, input.threadId, signal);
@@ -49,7 +80,7 @@ export class TranscriptFiles {
           ...f,
           preview: { kind: "download" },
         });
-      const { bytes, metadata } = await this.access.read(
+      const { bytes, metadata } = await this.#opening.read(
         f.resource,
         context,
         { maxBytes: transcriptFilePreviewMaxBytes },
@@ -86,26 +117,46 @@ export class TranscriptFiles {
       return found ? { status: "ok", ...found } : { status: "unavailable" };
     } catch (e) {
       signal.throwIfAborted();
+      const status = e instanceof OpensteerError && folderAway(e);
+      if (!status) throw e;
+      return { status };
+    }
+  }
+  async put(
+    input: FilePutInput,
+    bytes: Uint8Array,
+    actor: FileActor,
+    signal: AbortSignal,
+  ): Promise<FilePutAnswer> {
+    try {
+      const receipt = await onceAwake(() => this.#opening.put(input, bytes, actor.userId, signal));
+      return receipt ? { status: "ok", ...receipt } : { status: "unavailable" };
+    } catch (e) {
+      signal.throwIfAborted();
       if (!(e instanceof OpensteerError)) throw e;
-      if (e.code === "runner_offline")
-        return { status: e.reason === "device-asleep" ? "asleep" : "offline" };
-      if (e.reason === "unsupported-runner") return { status: "update-required" };
-      if (e.code === "not_found" || e.code === "folder_unavailable")
-        return { status: "unavailable" };
-      throw e;
+      if (e.reason === "disk-full") return { status: "disk-full" };
+      const status = folderAway(e);
+      if (!status) throw e;
+      return { status };
     }
   }
   async content(input: TranscriptFileContentInput, actor: FileActor, signal?: AbortSignal) {
-    const result = await this.access.read(
-      input.resource,
-      { userId: actor.userId, threadId: input.threadId },
-      { maxBytes: transcriptFileContentMaxBytes, full: true },
-      signal,
+    const result = await onceAwake(() =>
+      this.#opening.read(
+        input.resource,
+        { userId: actor.userId, threadId: input.threadId },
+        {
+          maxBytes: transcriptFileContentMaxBytes,
+          full: true,
+          ...(input.range ? { range: input.range } : {}),
+        },
+        signal,
+      ),
     );
     if (result.metadata.truncated) throw fileUnavailable();
     return TranscriptFileContentSchema.parse({
       bytes: result.bytes,
-      metadata: { ...result.metadata, truncated: false },
+      metadata: { ...result.metadata, sizeBytes: result.bytes.byteLength, truncated: false },
     });
   }
 }
@@ -125,6 +176,18 @@ export function createTranscriptFileHandlers(files: TranscriptFiles | undefined)
         await files.search(input, { userId: s.user.id, sessionId: s.id }, context.signal),
       );
     },
+    "file.put": async (input: FilePutInput, context: HostApiServerContext) => {
+      const s = requireSession(context);
+      if (!files || !context.binaryBody) throw fileUnavailable();
+      const pieces: Uint8Array[] = [];
+      for await (const bytes of context.binaryBody) pieces.push(bytes);
+      const bytes = Buffer.concat(pieces);
+      if (bytes.byteLength > filePieceMaxBytes)
+        throw new OpensteerError({ code: "bad_request", message: "This piece is too large." });
+      return rpcSuccess(
+        await files.put(input, bytes, { userId: s.user.id, sessionId: s.id }, context.signal),
+      );
+    },
     "file.content": async (input: TranscriptFileContentInput, context: HostApiServerContext) => {
       const s = requireSession(context);
       if (!files) throw fileUnavailable();
@@ -134,18 +197,43 @@ export function createTranscriptFileHandlers(files: TranscriptFiles | undefined)
     },
   };
 }
-export function createTranscriptFileServices(
-  options: ConstructorParameters<typeof AssetService>[0],
-) {
+export function createTranscriptFileServices({
+  wake,
+  ...options
+}: ConstructorParameters<typeof AssetService>[0] & {
+  /** Waits for a sleeping computer; false where it is awake or does not come. */
+  readonly wake?: (runnerId: RunnerId, signal: AbortSignal) => Promise<boolean>;
+}) {
+  const { access } = options;
   const assets = new AssetService(options);
-  const files = new TranscriptFiles(options.access, assets);
+  // Opening a file starts the computer it is on. Showing the transcript around it does not.
+  const { home } = access.options;
+  const { transport } = home.options;
+  const opened =
+    wake &&
+    new AgentHomeFiles({
+      ...home.options,
+      transport: {
+        ...transport,
+        requestHomeFile: async (runnerId, request, signal, ...rest) => {
+          if (await wake(runnerId, signal)) throw new ComputerWoke();
+          return transport.requestHomeFile(runnerId, request, signal, ...rest);
+        },
+      },
+    });
+  const files = new TranscriptFiles(
+    access,
+    assets,
+    opened && new TranscriptFileAccess({ ...access.options, home: opened }),
+  );
   return {
-    access: options.access,
+    access,
     assets,
     files,
     close: () => {
-      options.access.close();
-      options.access.options.home.close();
+      access.close();
+      home.close();
+      opened?.close();
     },
   };
 }

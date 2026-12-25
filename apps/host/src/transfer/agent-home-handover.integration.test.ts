@@ -1,8 +1,18 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  readlink,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { sql } from "kysely";
@@ -18,6 +28,8 @@ import {
 import {
   hostLeasePath,
   HostLeaseRequestSchema,
+  transferCopyDownloadPath,
+  type TransferCopyName,
 } from "@opensteer/control-plane-protocol/main-computer";
 import { createId, ModelIdSchema, ModelProviderIdSchema } from "@opensteer/core";
 import { createDatabase, findPersonalSettings } from "@opensteer/database";
@@ -25,11 +37,18 @@ import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
 } from "@opensteer/database/test-support/database";
-import { unpackArchive, type ArchiveTreeRoot } from "@opensteer/deployment-archive";
+import {
+  agentHomeArrival,
+  agentHomePlace,
+  arriveAgentHome,
+  unpackArchive,
+  type ArchiveTreeRoot,
+} from "@opensteer/deployment-archive";
 import {
   HostTransferCompleteRequestSchema,
   hostTransferCompletePath,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
+import { transferCopySecrets } from "@opensteer/control-plane-protocol/transfer-copy-secrets";
 import { HarnessRegistry } from "@opensteer/harness";
 import { RunnerBootIdSchema } from "@opensteer/protocol";
 import { createHostTransport } from "@opensteer/runner-client";
@@ -40,6 +59,7 @@ import {
   FileRunnerIdentityStore,
   loadAgentSkillBundle,
   providerContinuationIdentityProjector,
+  receiveAgentHomeMain,
   ReconnectingHostConnection,
   RunnerRuntime,
 } from "@opensteer/runner";
@@ -59,6 +79,7 @@ import {
 import { createHostRuntime, type PersonalHostRuntime } from "../runtime/runtime.js";
 import type { HostServerDependencies } from "../server.js";
 import { agentHomeHandoverDirectory } from "./agent-home-handover.js";
+import { receiveCopies, receiveHostCopy } from "./arrived-copies.js";
 import { postgresTools } from "./postgres-tools.test-support.js";
 import { adoptDeployment } from "./deployment-transfer.js";
 
@@ -104,6 +125,7 @@ function managedLinuxConfig(
   port: number,
   environmentId: string,
   bin: string,
+  agentHome = join(directory, "linux", "workspace"),
 ): HostConfig {
   return parseHostConfig({
     OPENSTEER_MODE: "development",
@@ -116,7 +138,7 @@ function managedLinuxConfig(
     OPENSTEER_CANONICAL_ORIGIN: home,
     OPENSTEER_HOSTING_ENVIRONMENT_ID: environmentId,
     // The path the Linux computer keeps Agent home at; never a folder of the Host's own.
-    OPENSTEER_AGENT_HOME: join(directory, "linux", "workspace"),
+    OPENSTEER_AGENT_HOME: agentHome,
     OPENSTEER_NATIVE_FS_HELPER: resolve("apps/runner/native-fs-helper/opensteer-native-fs"),
     OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN: setupCode,
     OPENSTEER_LOCAL_PASSWORD_ENABLED: "false",
@@ -144,7 +166,20 @@ async function emptyDatabase(url: string) {
   }
 }
 
-it("moves Agent home from a Mac to personal Linux and back through two sealed archives", async () => {
+it(
+  "moves Agent home from a Mac to personal Linux, back, and there again",
+  () => moveThereBackAndAgain(false),
+  180_000,
+);
+
+it(
+  "does so with the files ahead, while everybody works",
+  () => moveThereBackAndAgain(true),
+  180_000,
+);
+
+/** With `filesFirst`, both Macs have Agent home on another disk, and a link where it would be. */
+async function moveThereBackAndAgain(filesFirst: boolean) {
   const original = await cloneTestDatabase("host");
   const database = await cloneTestDatabase("host");
   let destination: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
@@ -195,6 +230,14 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
     }
     if (String(url) === accountOrigin + managedWorkspaceWakePath(id)) return wake();
     return new Response(null, { status: 404 });
+  };
+  const onAnotherDisk = async (agentHome: string) => {
+    if (!filesFirst) return agentHome;
+    const elsewhere = join(root, "disk", randomUUID(), "Opensteer");
+    await mkdir(elsewhere, { recursive: true });
+    await mkdir(dirname(agentHome), { recursive: true });
+    await symlink(elsewhere, agentHome);
+    return elsewhere;
   };
   const hosts: { runtime: PersonalHostRuntime; close: () => Promise<void> }[] = [];
   const startHost = async (settings = config) => {
@@ -337,6 +380,103 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
       );
     };
   };
+  let bringAgentHomeAgain = async (): Promise<number> => 0;
+  /** The same, with the files brought over before anything stops. */
+  const sealAfterCopies = async (source: HostConfig, fromEpoch: number, mac?: string) => {
+    const { state } = captured.change!;
+    const transferId = `dtr_${randomUUID()}`;
+    const { dataKey, archiveId, downloadToken } = newTransferArchiveSecrets();
+    const offer = {
+      transferId,
+      archiveId,
+      dataKey,
+      downloadToken,
+      target: mac
+        ? { kind: "device", deviceId: "studio-mac", name: "Studio Mac" }
+        : { kind: "cloud-computer", computerId: cloudComputerId },
+    };
+    const written = join(source.personal!.agentHome, "AGENTS.md");
+    const last = await readFile(written, "utf8");
+    await writeFile(written, "not yet\n");
+    await state.writeChange({ ...offer, step: "copying" });
+    const deployment = await hosts
+      .at(-1)!
+      .runtime.store.database.selectFrom("deployments")
+      .select("id")
+      .executeTakeFirstOrThrow();
+    const copies = (...names: TransferCopyName[]) => ({
+      transferId,
+      deploymentId: deployment.id,
+      archiveId,
+      copies: names.map((name) => ({
+        name,
+        url: `http://127.0.0.1:${port}${transferCopyDownloadPath(transferId, name)}`,
+        ...transferCopySecrets({ dataKey, downloadToken }, name),
+      })),
+    });
+    const arrived = join(root, `arrived-${transferId}`);
+    // To a Mac both go to one computer; to a Cloud Computer each to its own.
+    const bringing = mac
+      ? [receiveCopies(arrived, mac, copies("host", "agent-home"))]
+      : [
+          receiveHostCopy(arrived, copies("host")),
+          receiveAgentHomeMain([linuxHome], Readable.from([JSON.stringify(copies("agent-home"))])),
+        ];
+    const place = await agentHomePlace(mac ?? linuxHome);
+    const there = agentHomeArrival(place, archiveId).directories["agent-home"];
+    await vi.waitFor(
+      async () => expect(await readFile(join(there, "AGENTS.md"), "utf8")).toBe("not yet\n"),
+      { timeout: 20_000, interval: 50 },
+    );
+    // Somebody goes on writing: that comes with the last look, after the seal.
+    await writeFile(written, last);
+    await writeFile(join(source.dataDirectory, "attachments", "note.txt"), "attached\n");
+    await captured.change!.seal.seal(transferId);
+    await state.writeChange({ ...offer, step: "backing-up", copied: true });
+    await captured.change!.archive.write({
+      transferId,
+      archiveId,
+      dataKey: Buffer.from(dataKey, "base64"),
+      copied: true,
+    });
+    expect(new Set(await Promise.all(bringing))).toEqual(new Set([0]));
+    // Its service starts it again while the move may still be given up, and so after the switch too,
+    // when the Opensteer that moved answers at the same address and knows no copy.
+    bringAgentHomeAgain = () => {
+      const { copies: offered, ...offer } = copies("agent-home");
+      return arriveAgentHome(mac ?? linuxHome, { ...offer, ...offered[0]! });
+    };
+    const completionToken = `otc_${randomBytes(32).toString("base64url")}`;
+    moves.set(transferId, {
+      fromEpoch,
+      completionToken,
+      credential: `osc_${randomBytes(32).toString("base64url")}`,
+    });
+    return async (target: HostConfig) => {
+      const adopt = (folder?: string) =>
+        adoptDeployment(
+          target,
+          {
+            sealed: createReadStream(transferArchiveFile(source.dataDirectory, transferId)),
+            dataKey: Buffer.from(dataKey, "base64"),
+          },
+          {
+            completion: { transferId, completionToken, fromEpoch },
+            ...(folder ? { arrived: folder } : {}),
+          },
+        );
+      await emptyDatabase(target.databaseUrl);
+      // Without the files that came first the archive alone is refused, and nothing is adopted.
+      await expect(adopt()).rejects.toThrow(/have not all arrived/u);
+      const adopted = await adopt(arrived);
+      expect(await readFile(join(target.dataDirectory, "attachments", "note.txt"), "utf8")).toBe(
+        "attached\n",
+      );
+      return adopted;
+    };
+  };
+  const sealFor = (source: HostConfig, fromEpoch: number, mac?: string) =>
+    filesFirst ? sealAfterCopies(source, fromEpoch, mac) : seal(source, fromEpoch);
   try {
     // Start with a Mac signed in to the test Account. Each move rotates its credential.
     const source: HostConfig = {
@@ -344,6 +484,8 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
       postgresBinDirectory: bin,
       mainComputer: "mac",
     };
+    // The folder agents there work in, and write into their links.
+    const macHome = await onAnotherDisk(source.personal!.agentHome);
     const first = await startHost(source);
     await claimPrivateMachineOwner(first.host, source);
     const now = new Date();
@@ -377,10 +519,10 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
         ).toBe(originalId),
       { timeout: 20_000, interval: 50 },
     );
-    const macHome = source.personal!.agentHome;
     await mkdir(join(macHome, "memory"), { recursive: true });
     await writeFile(join(macHome, "AGENTS.md"), "from the Mac\n", { mode: 0o640 });
     await writeFile(join(macHome, "memory", "MEMORY.md"), "remember the Mac\n");
+    await symlink("AGENTS.md", join(macHome, "CLAUDE.md"));
     const ownerId = (await findPersonalSettings(initial.host.store.database))!.ownerId;
     const store = initial.host.store;
     const originalEnvironment = source.personal!.environmentId;
@@ -453,17 +595,27 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
       }
     };
     await checkLinks("from the Mac\n");
-    const toCloud = await seal(source, 1);
+    const toCloud = await sealFor(source, 1);
     await sourceRunner.stop();
     await initial.close();
     await writeFile(join(macHome, "AGENTS.md"), "stale on the Mac\n");
     const adopted = await toCloud(config);
     expect(adopted.adoption.formerMainRunnerIds).toEqual([originalId]);
     const handover = agentHomeHandoverDirectory(config.dataDirectory);
-    expect(await readFile(join(handover, "AGENTS.md"), "utf8")).toBe("from the Mac\n");
-    expect(existsSync(linuxHome)).toBe(false);
+    if (filesFirst) {
+      // It never waits on the Home's disk: it is beside the place where it belongs.
+      expect(existsSync(handover)).toBe(false);
+      expect(existsSync(linuxHome)).toBe(false);
+      expect(await readdir(join(linuxHome, ".."))).toContainEqual(
+        expect.stringContaining(".arriving-arc_"),
+      );
+    } else {
+      expect(await readFile(join(handover, "AGENTS.md"), "utf8")).toBe("from the Mac\n");
+      expect(existsSync(linuxHome)).toBe(false);
+    }
     const { host, close } = await startHost();
     await vi.waitFor(() => expect(completed).toEqual(["cloud-computer"]), { timeout: 10_000 });
+    expect(await bringAgentHomeAgain()).toBe(0);
     const enrollment = await host.app.inject({
       method: "POST",
       url: managedWorkspaceEnrollmentPath,
@@ -484,25 +636,30 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
       { timeout: 20_000, interval: 50 },
     );
     expect(await readFile(join(linuxHome, "AGENTS.md"), "utf8")).toBe("from the Mac\n");
+    expect(await readlink(join(linuxHome, "CLAUDE.md"))).toBe("AGENTS.md");
     await checkLinks("from the Mac\n");
     expect(await readFile(join(linuxHome, "memory", "MEMORY.md"), "utf8")).toBe(
       "remember the Mac\n",
     );
-    expect((await readdir(linuxHome)).sort()).toEqual(["AGENTS.md", "memory"]);
+    expect((await readdir(linuxHome)).sort()).toEqual(["AGENTS.md", "CLAUDE.md", "memory"]);
     // The Linux computer remembers it placed this handover, so a retry never places it again.
     expect(await readdir(join(runnerDataDir, "agent-home-handovers"))).toEqual([
       expect.stringMatching(/^ahs_[A-Za-z0-9_-]+\.placed$/),
     ]);
     // Agent home is served from the Linux computer.
     const page = await host.files.list({ parentKey: "", limit: 50 });
-    expect(page.entries.map((entry) => entry.name).sort()).toEqual(["AGENTS.md", "memory"]);
+    expect(page.entries.map((entry) => entry.name).sort()).toEqual([
+      "AGENTS.md",
+      "CLAUDE.md",
+      "memory",
+    ]);
 
     // The Host offers nothing more: a reconnect binds as any established Agent home does.
     await runner.stop();
     runner = await startRunner();
     await vi.waitFor(
       async () =>
-        expect((await host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(2),
+        expect((await host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(3),
       {
         timeout: 20_000,
         interval: 50,
@@ -575,15 +732,10 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
     runner = await startRunner();
     await vi.waitFor(
       async () => {
-        expect((await host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(2);
+        expect((await host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(3);
       },
       { timeout: 20_000, interval: 50 },
     );
-    const toMac = await seal(config, 2);
-    await runner.stop();
-    await close();
-    await writeFile(join(linuxHome, "AGENTS.md"), "stale after the move\n");
-
     destination = await cloneTestDatabase("host");
     const local: HostConfig = {
       ...privateMachineHostConfig(port, join(root, "mac"), destination.url),
@@ -591,36 +743,119 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
       mainComputer: "mac",
     };
     const localHome = local.personal!.agentHome;
+    const localPlace = await onAnotherDisk(localHome);
+    const toMac = await sealFor(config, 2, localHome);
+    await runner.stop();
+    await close();
+    await writeFile(join(linuxHome, "AGENTS.md"), "stale after the move\n");
+
     const moved = await toMac(local);
     expect(moved.adoption.formerMainRunnerIds).toEqual([runnerId]);
     const back = await startHost(local);
     await vi.waitFor(() => expect(completed).toEqual(["cloud-computer", "mac"]), {
       timeout: 10_000,
     });
+    expect(await bringAgentHomeAgain()).toBe(0);
     const token = await localToken(back.host, local);
     const mac = createId("runner");
-    await startRunner(token, { config: local, data: join(root, "mac-runner"), id: mac });
+    const macRunner = await startRunner(token, {
+      config: local,
+      data: join(root, "mac-runner"),
+      id: mac,
+    });
     await vi.waitFor(
       async () => {
         const settings = await back.host.store.database
           .selectFrom("personalSettings")
           .select(["agentHomeRebind", "agentHomePath"])
           .executeTakeFirstOrThrow();
-        expect(settings).toEqual({ agentHomeRebind: false, agentHomePath: localHome });
+        expect(settings).toEqual({ agentHomeRebind: false, agentHomePath: localPlace });
         expect(await setupTime(back.host.store)).toEqual(originalSetup);
         expect((await findPersonalSettings(back.host.store.database))?.agentHome.computerId).toBe(
           mac,
         );
-        expect((await back.host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(2);
+        expect((await back.host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(3);
       },
       { timeout: 15_000, interval: 100 },
     );
     expect(await readFile(join(localHome, "AGENTS.md"), "utf8")).toBe("survived sleep\n");
+    expect(await readlink(join(localHome, "CLAUDE.md"))).toBe("AGENTS.md");
+    expect(await realpath(localHome)).toBe(localPlace);
     await checkLinks("survived sleep\n");
     expect(await readFile(join(localHome, "memory", "MEMORY.md"), "utf8")).toBe(
       "remember the Mac\n",
     );
     expect(wake).toHaveBeenCalledTimes(2);
+
+    // There again. The Linux computer slept meanwhile and still has everything of its first stay.
+    // The Home beside it is a new one, which drew another place for its main computer.
+    await writeFile(join(localHome, "AGENTS.md"), "edited on the Mac again\n");
+    // A move that was given up left its files there: they go once this one has all of its own.
+    await mkdir(`${linuxHome}.arriving-arc_${randomUUID()}`);
+    const toCloudAgain = await sealFor(local, 3);
+    await macRunner.stop();
+    await back.close();
+    const again = managedLinuxConfig(
+      database.url,
+      join(root, "again"),
+      port,
+      createId("environment"),
+      bin,
+      linuxHome,
+    );
+    expect((await toCloudAgain(again)).adoption).toMatchObject({
+      formerMainRunnerIds: [mac],
+      promotedRunnerId: runnerId,
+    });
+    const returned = await startHost(again);
+    await vi.waitFor(() => expect(completed).toEqual(["cloud-computer", "mac", "cloud-computer"]), {
+      timeout: 10_000,
+    });
+    expect(await bringAgentHomeAgain()).toBe(0);
+    const renewed = await returned.host.app.inject({
+      method: "POST",
+      url: managedWorkspaceEnrollmentPath,
+      headers: { host: "cc-home.example.test", "x-forwarded-proto": "https" },
+      payload: permit,
+    });
+    expect(renewed.statusCode, renewed.body).toBe(200);
+    // The same computer in the same place, so its folder and its sign-ins are still its own.
+    const grant = renewed.json<{ token: string; runnerId?: string; mainEnvironment: string }>();
+    expect(grant).toMatchObject({ runnerId, mainEnvironment: environmentId });
+    await startRunner(grant.token);
+    await vi.waitFor(
+      async () => {
+        const settings = await returned.host.store.database
+          .selectFrom("personalSettings")
+          .select(["agentHomeRebind", "agentHomeComputerId"])
+          .executeTakeFirstOrThrow();
+        expect(settings).toEqual({ agentHomeRebind: false, agentHomeComputerId: runnerId });
+        expect((await returned.host.files.list({ parentKey: "", limit: 5 })).entries).toHaveLength(
+          3,
+        );
+      },
+      { timeout: 20_000, interval: 50 },
+    );
+    expect(await readFile(join(linuxHome, "AGENTS.md"), "utf8")).toBe("edited on the Mac again\n");
+    const beside = await readdir(join(linuxHome, ".."));
+    expect(beside.filter((name) => name.includes(".arriving-"))).toEqual([]);
+    const aside = beside.find((name) => name.includes(".before-ahs_"))!;
+    expect(await readFile(join(linuxHome, "..", aside, "AGENTS.md"), "utf8")).toBe(
+      "stale after the move\n",
+    );
+    // No second computer stands for the one that came back.
+    const computers = await returned.host.store.database
+      .selectFrom("runners")
+      .select(["id", "kind"])
+      .where("revokedAt", "is", null)
+      .where("kind", "!=", "managed")
+      .orderBy("kind", "desc")
+      .orderBy("id")
+      .execute();
+    expect(computers).toEqual([
+      { id: runnerId, kind: "main" },
+      ...[originalId, mac].sort().map((id) => ({ id, kind: "local" })),
+    ]);
   } finally {
     for (const runner of runners) await runner.stop().catch(() => undefined);
     for (const owned of hosts) await owned.close().catch(() => undefined);
@@ -629,4 +864,4 @@ it("moves Agent home from a Mac to personal Linux and back through two sealed ar
     await database.drop();
     await rm(root, { recursive: true, force: true });
   }
-}, 180_000);
+}

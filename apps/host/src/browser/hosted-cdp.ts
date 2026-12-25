@@ -1,11 +1,16 @@
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { isPageCloseCommand, siteCookieReplacementBatch } from "@opensteer/browser-runtime-core";
-import type { BrowserCookie } from "@opensteer/browser-profile/cookies";
+import {
+  isPageCloseCommand,
+  siteCookieReplacementBatch,
+  SiteStorage,
+} from "@opensteer/browser-runtime-core";
+import { browserCookiesFromCdp, type BrowserCookie } from "@opensteer/browser-profile/cookies";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { readsBrowserCommand } from "../browser-use/reads-browser-command.js";
 import { pinnedTabRefusal } from "../tabs/pinned-tabs.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
 import { z } from "zod";
 import {
@@ -26,7 +31,7 @@ import {
   type TabId,
   type TabOpenedBy,
 } from "@opensteer/core";
-import { HostedHintSchema } from "@opensteer/protocol";
+import { HostedHintSchema, hostedIdentity } from "@opensteer/protocol";
 import { browserNotOpened, isBrowserNotOpened } from "./browser-not-opened.js";
 import type { HostedCatalog, GuestTarget } from "./hosted-catalog.js";
 import { RawCdpRequestSchema, type StandardCdpTransport } from "./standard-cdp-transport.js";
@@ -50,12 +55,32 @@ type Options = {
   standard?: boolean;
   isolated?: boolean;
   abandonedContexts?: Set<string>;
+  /** Internal override for trusted Host-side cookie transfer frames above the agent CDP cap. */
+  maxPayload?: number;
   /**
    * The browser ended an open connection. Pages and channels bound through it are gone: whoever
    * holds one binds again, and that asks for a new address.
    */
   lost?: () => void;
 };
+
+export interface ApplySitesCookiesResult {
+  readonly status: "applied" | "session-closed" | "runtime-outdated";
+  readonly copied: number;
+  readonly skipped: readonly {
+    readonly site: string;
+    readonly reason: "unsupported" | "too-large";
+  }[];
+}
+
+const maxCloudCookieChunkCount = 500;
+const maxCloudCookieChunkBytes = 512 * 1_024;
+
+function partialTransferUnknownWords(copiedBefore: number, fallback: string): string {
+  if (copiedBefore <= 0) return fallback;
+  const label = copiedBefore === 1 ? "site" : "sites";
+  return `Copied ${copiedBefore} ${label} before the browser stopped confirming. Later sign-ins may have been applied. Check the page before trying again.`;
+}
 const inventory = z.object({
   tabs: z
     .array(
@@ -85,6 +110,7 @@ const unconfirmed = () =>
   new OperationOutcomeUnknown(
     "The browser did not confirm the outcome. The action may have happened. Observe the page before trying again.",
   );
+const asChild = z.object({ parentId: z.string() });
 const asSession = z.object({ sessionId: z.string() });
 const asTarget = z.object({ targetId: z.string() });
 const asCookies = z.object({ cookies: z.array(z.unknown()) });
@@ -99,6 +125,11 @@ const siteCookieTimeout = () =>
     retryable: true,
   });
 type Budget = { maxBytes: number; maxDepth: number; maxEntries: number };
+type Pending = PromiseWithResolvers<unknown> & {
+  mayHaveEffect: boolean;
+  inputTarget?: string;
+  departure?: NodeJS.Timeout;
+};
 type Listener = (method: string, params: CdpParameters) => void;
 const files = new Set(["Opensteer.stageFile", "Opensteer.downloads", "Opensteer.readDownload"]);
 
@@ -112,7 +143,7 @@ export class HostedCdp {
   #queued = Promise.resolve();
 
   readonly #options: Options;
-  readonly #pending = new Map<number, PromiseWithResolvers<unknown> & { mayHaveEffect: boolean }>();
+  readonly #pending = new Map<number, Pending>();
   readonly #events = new Map<string, Listener>();
   readonly #staged = new Set<string>();
   readonly #scriptId = randomUUID();
@@ -124,6 +155,10 @@ export class HostedCdp {
   #opening: Promise<void> | undefined;
   #socket: WebSocket | undefined;
   #inventory: z.infer<typeof inventory>["tabs"] = [];
+  /** Targets Chrome has said are gone, until the browser's own list has been seen without them. */
+  readonly #destroyed = new Set<string>();
+  /** The tab of each target that has left the list without a word of why, until Chrome says it. */
+  readonly #left = new Map<string, string>();
   #stopObserving: (() => void) | undefined;
   #refreshing: Promise<void> = Promise.resolve();
   #context: string | undefined;
@@ -149,6 +184,8 @@ export class HostedCdp {
     this.#staged.clear();
     this.#events.clear();
     this.#inventory = [];
+    this.#destroyed.clear();
+    this.#left.clear();
     this.#owners.clear();
     this.#standard = undefined;
     const router = this.#router;
@@ -176,7 +213,13 @@ export class HostedCdp {
         });
     } else this.#disconnect(socket);
   }
-  async #wire(method: string, params?: CdpParameters, sessionId?: string, mayHaveEffect = false) {
+  async #wire(
+    method: string,
+    params?: CdpParameters,
+    sessionId?: string,
+    mayHaveEffect = false,
+    attachedTarget?: string,
+  ) {
     const socket = this.#socket;
     if (
       !socket ||
@@ -188,19 +231,36 @@ export class HostedCdp {
     const frame = JSON.stringify({ id, method, params, sessionId });
     if (Buffer.byteLength(frame) + socket.bufferedAmount > standardCdpBufferedMaxBytes)
       throw lost();
-    const pending = Promise.withResolvers<unknown>();
+    const pending: Pending = { ...Promise.withResolvers<unknown>(), mayHaveEffect };
+    if (
+      attachedTarget &&
+      (method === "Input.dispatchKeyEvent" || method === "Input.dispatchMouseEvent")
+    )
+      pending.inputTarget = attachedTarget;
     // Only a submitted command can be uncertain. Setup and inventory requests stay ordinary failures.
-    this.#pending.set(id, { ...pending, mayHaveEffect });
+    this.#pending.set(id, pending);
     try {
       socket.send(frame, (error) => {
         if (error) this.#disconnect(socket);
       });
       return await pending.promise;
     } finally {
+      clearTimeout(pending.departure);
       this.#pending.delete(id);
     }
   }
-  #refresh(destroyed?: string) {
+  // A renderer swap can strand the acknowledgement. A real reply often follows
+  // the frame event, so give only the input already on its way a second to answer.
+  #frameLeft(target: string) {
+    for (const pending of this.#pending.values()) {
+      if (pending.inputTarget !== target || pending.departure) continue;
+      pending.departure = setTimeout(() => pending.reject(unconfirmed()), 1000);
+      pending.departure.unref();
+    }
+  }
+  /** Looks at the browser's own list. A tab counts as closed only once Chrome has said that its
+   * target is gone, and the list no longer has it, in whichever order the two come. */
+  #refresh() {
     const socket = this.#socket;
     const next = this.#refreshing.then(async () => {
       if (!socket || socket !== this.#socket) throw lost();
@@ -208,9 +268,16 @@ export class HostedCdp {
       const tabs = all.tabs.filter((t) => t.contextId === "");
       if (socket !== this.#socket) throw lost();
       const previous = this.#inventory;
-      const closed = previous
-        .filter((p) => !p.popup && p.targetId === destroyed && !tabs.some((t) => t.id === p.id))
-        .map((t) => t.id);
+      for (const { targetId, id, popup } of previous)
+        if (!popup && !tabs.some((t) => t.targetId === targetId)) this.#left.set(targetId, id);
+      const closed: string[] = [];
+      for (const targetId of this.#destroyed) {
+        if (tabs.some((t) => t.targetId === targetId)) continue;
+        const id = this.#left.get(targetId);
+        if (id !== undefined && !tabs.some((t) => t.id === id)) closed.push(id);
+        this.#left.delete(targetId);
+        this.#destroyed.delete(targetId);
+      }
       const owners = new Map<string, TabOpenedBy>();
       for (const t of tabs) {
         const actor = this.#owners.get(t.targetId);
@@ -267,13 +334,14 @@ export class HostedCdp {
   async #send(method: string, params?: CdpParameters, sessionId?: string, attachedTarget?: string) {
     const socket = this.#socket;
     const catalog = this.#options.catalog;
-    if (
-      catalog &&
-      !this.#context &&
-      (method === "Target.closeTarget" || isPageCloseCommand(method, params))
-    ) {
-      const target = method === "Target.closeTarget" ? params?.targetId : attachedTarget;
-      const tab = this.#inventory.find((row) => row.targetId === target);
+    const closing =
+      !this.#context && (method === "Target.closeTarget" || isPageCloseCommand(method, params))
+        ? method === "Target.closeTarget"
+          ? params?.targetId
+          : attachedTarget
+        : undefined;
+    if (catalog && closing !== undefined) {
+      const tab = this.#inventory.find((row) => row.targetId === closing);
       if (tab && (await catalog.tabs.isPinned(catalog.ownerId, catalog.id(tab.id))))
         throw pinnedTabRefusal("close");
     }
@@ -289,12 +357,16 @@ export class HostedCdp {
       params,
       sessionId,
       !!command && !readsBrowserCommand(method, params),
+      attachedTarget,
     );
     command?.written();
     const value = await reply;
     // A page reply stands even if the socket closed in the same turn. A channel
     // belongs to its socket, and opening a Home tab still needs the catalog.
     if (method === "Target.attachToTarget" && this.#socket !== socket) throw lost();
+    // An agent's script may end with its close. The Home has to hear of it while the connection
+    // stands, or the tab stays in the person's list. A page that asks before it closes stays open.
+    if (closing !== undefined) await this.#leaves(closing);
     if (method === "Target.createTarget" && !this.#context) {
       const target = asTarget.safeParse(value);
       if (!target.success || this.#socket !== socket) throw unconfirmed();
@@ -302,6 +374,23 @@ export class HostedCdp {
       await this.#confirmTabChange();
     }
     return value;
+  }
+  /** Chrome can say that a target is gone while the browser's list still has its tab, and nothing
+   * more may come of it. So the list is looked at until it has lost the tab. */
+  async #lookGone(targetId: string) {
+    this.#destroyed.add(targetId);
+    await this.#refresh();
+    for (const until = Date.now() + 1_500; this.#destroyed.has(targetId) && Date.now() < until;) {
+      await delay(50, undefined, { ref: false });
+      if (this.#destroyed.has(targetId)) await this.#refresh();
+    }
+  }
+  async #leaves(targetId: unknown) {
+    for (const until = Date.now() + 1_500; Date.now() < until; await delay(25)) {
+      const listed = this.#inventory.some((tab) => tab.targetId === targetId);
+      if (!this.#socket || (!listed && !this.#left.has(targetId as string))) break;
+    }
+    await this.#refreshing;
   }
   async #confirmTabChange() {
     try {
@@ -363,9 +452,14 @@ export class HostedCdp {
       new WebSocket(url, {
         origin: "https://" + new URL(url).host,
         handshakeTimeout: 5000,
-        maxPayload: standardCdpMessageMaxBytes,
+        maxPayload: options.maxPayload ?? standardCdpMessageMaxBytes,
         perMessageDeflate: false,
+        // One message a turn, also of several in one packet. An answer passes through promises and
+        // an event does not, so in one turn an event would overtake the answer sent before it.
+        allowSynchronousEvents: false,
       }));
+    // Discovery is always on. Destroyed and crashed events carry only the id.
+    const parents = new Map<string, string>();
     socket.on("message", (data) => {
       if (socket !== this.#socket) return;
       try {
@@ -382,16 +476,32 @@ export class HostedCdp {
           msg.params?.targetInfo
         )
           return;
-        if (
-          !options.isolated &&
-          !msg.sessionId &&
-          ["Target.targetCreated", "Target.targetDestroyed", "Target.targetInfoChanged"].includes(
-            msg.method,
-          )
-        )
-          void this.#refresh(
-            msg.method === "Target.targetDestroyed" ? msg.params?.targetId : undefined,
-          ).catch(() => this.#disconnect(socket));
+        if (!msg.sessionId && msg.method.startsWith("Target.target")) {
+          const info = msg.params?.targetInfo;
+          const id = info?.targetId ?? msg.params?.targetId;
+          const created = msg.method === "Target.targetCreated";
+          const changed = msg.method === "Target.targetInfoChanged";
+          const destroyed = msg.method === "Target.targetDestroyed";
+          if ((created || changed) && info?.type === "iframe") {
+            const parent = info.parentId ?? info.parentFrameId;
+            if (parent) parents.set(id, parent);
+          }
+          // Iframes are not tabs. Asking for inventory here would disconnect
+          // a full attachment before the outstanding input could settle.
+          if (parents.has(id)) {
+            if (changed || destroyed || msg.method === "Target.targetCrashed") {
+              let parent = parents.get(id);
+              for (let depth = 0; parent && depth < parents.size; depth++) {
+                this.#frameLeft(parent);
+                parent = parents.get(parent);
+              }
+            }
+            if (destroyed) parents.delete(id);
+          } else if (!options.isolated && (created || changed || destroyed)) {
+            const look = destroyed ? this.#lookGone(id) : this.#refresh();
+            void look.catch(() => this.#disconnect(socket));
+          }
+        }
         this.#events.get(msg.sessionId ?? "")?.(msg.method, msg.params ?? {});
       } catch {
         this.#disconnect(socket);
@@ -462,7 +572,16 @@ export class HostedCdp {
           );
           return {
             send: (method, params) => this.#send(method, params, sessionId, targetId),
-            onEvent: (listener) => listen(sessionId, listener),
+            onEvent: (listener) =>
+              listen(sessionId, (method, params) => {
+                // When the client enabled Page, the channel identifies the page directly.
+                if (
+                  method === "Page.frameDetached" ||
+                  (method === "Page.frameNavigated" && asChild.safeParse(params.frame).success)
+                )
+                  this.#frameLeft(targetId);
+                listener(method, params);
+              }),
             close: async () => {
               this.#events.delete(sessionId);
               if (this.#socket === socket)
@@ -630,29 +749,35 @@ export class HostedCdp {
     if (!tab) throw unconfirmed();
     return tab.id;
   }
-  async closeTab(id: TabId) {
+  #has(id: TabId) {
+    const guestId = hostedIdentity(id)?.id;
+    return this.#inventory.some((tab) => tab.id === guestId);
+  }
+  /** Whether the browser itself still has this tab, by the list it gives now. */
+  async has(id: TabId) {
     await this.open();
+    return this.#has(id);
+  }
+  /** Closes the tab. One the browser no longer has is closed, whatever the Home still lists. */
+  async closeTab(id: TabId) {
+    if (!(await this.has(id))) return;
     const targetId = await this.#target(id);
     const answer = await this.request({ method: "Target.closeTarget", parameters: { targetId } });
     const closed = z.object({ success: z.boolean() }).safeParse(answer);
     if (!closed.success) throw unconfirmed();
     if (!closed.data.success) throw lost();
     await this.#confirmTabChange();
-    if (this.#inventory.some((tab) => this.#options.catalog!.id(tab.id) === id))
-      throw unconfirmed();
+    if (this.#has(id)) throw unconfirmed();
   }
   /**
    * Replaces one site's cookies in the person's context and flushes the jar on
    * an open web tab when one exists (otherwise Chromium's ~30 s commit and the
    * cloud browser's sleep/shutdown flush cover it).
    */
-  async applySiteCookies(
-    site: string,
-    cookies: readonly BrowserCookie[],
-    unknownOutcomeWords: string,
-    timeoutMs = hostedSiteCookiesTimeoutMs,
-  ): Promise<"applied" | "session-closed" | "runtime-outdated"> {
-    siteCookieReplacementBatch(site, [], cookies);
+  async #withCookieConnection<T>(
+    timeoutMs: number,
+    run: (deadline: AbortSignal) => Promise<T>,
+  ): Promise<T> {
     const deadline = new AbortController();
     const timer = setTimeout(() => {
       deadline.abort();
@@ -667,58 +792,323 @@ export class HostedCdp {
       const ready = this.#ready(deadline.signal);
       ready.catch(() => {});
       await Promise.race([ready, onAbort]);
-      const { cookies: live } = asCookies.parse(await this.#wire("Storage.getCookies", {}));
-      const batch = siteCookieReplacementBatch(site, live, cookies);
-      if (batch.length === 0) return "applied";
-
-      const flushTab =
-        this.#inventory.find((t) => /^https?:\/\//iu.test(t.url.trim())) ??
-        this.#inventory.find((t) => /^about:blank(?:[?#]|$)/iu.test(t.url.trim()));
-      const flushSessionId = flushTab
-        ? asSession.safeParse(
-            await this.#wire("Target.attachToTarget", {
-              targetId: flushTab.targetId,
-              flatten: true,
-            }).catch((error) => {
-              if (error instanceof BrowserConnectionLost) throw error;
-            }),
-          ).data?.sessionId
-        : undefined;
-
-      await this.#options.authorize();
-      if (deadline.signal.aborted) throw siteCookieTimeout();
-      if (this.#closed) return "session-closed";
-      try {
-        await this.#wire("Storage.setCookies", { cookies: batch }, undefined, true);
-      } catch (error) {
-        if (cdpCode(error) === -32601) return "runtime-outdated";
-        if (error instanceof BrowserConnectionLost) throw error;
-        throw new OperationOutcomeUnknown(unknownOutcomeWords);
-      }
-      if (flushSessionId) {
-        try {
-          await this.#wire(
-            "Storage.clearDataForOrigin",
-            { origin: `https://${randomUUID()}.invalid`, storageTypes: "cookies" },
-            flushSessionId,
-            true,
-          );
-        } catch {
-          throw new OperationOutcomeUnknown(unknownOutcomeWords);
-        }
-        await this.#wire("Target.detachFromTarget", { sessionId: flushSessionId }).catch(() => {});
-      }
-      return "applied";
+      return await run(deadline.signal);
     } catch (error) {
       if (error instanceof OperationOutcomeUnknown) throw error;
       if (deadline.signal.aborted) throw siteCookieTimeout();
-      if (cdpCode(error) === -32601) return "runtime-outdated";
+      if (cdpCode(error) === -32601)
+        throw new OpensteerError({
+          code: "conflict",
+          reason: "runtime-outdated",
+          message: "Cloud browser unavailable.",
+        });
       if (cdpCode(error) !== undefined)
         throw new OpensteerError({ code: "runner_offline", message: "Cloud browser unavailable." });
       throw error;
     } finally {
       clearTimeout(timer);
       this.close();
+    }
+  }
+
+  /** Lends what this browser's sites keep, through a page the person is not told of. */
+  async withStorage<T>(run: (storage: SiteStorage) => Promise<T>): Promise<T> {
+    let ours: string | undefined;
+    const storage = new SiteStorage({
+      openStoragePage: async () => {
+        const { targetId } = asTarget.parse(
+          await this.#wire("Target.createTarget", { hidden: true, url: "about:blank" }),
+        );
+        ours = targetId;
+        const { sessionId } = asSession.parse(
+          await this.#wire("Target.attachToTarget", { flatten: true, targetId }).catch(
+            async (error: unknown) => {
+              await this.#wire("Target.closeTarget", { targetId }).catch(() => {});
+              throw error;
+            },
+          ),
+        );
+        const listeners = new Map<string, (parameters: CdpParameters) => void>();
+        this.#events.set(sessionId, (method, parameters) => listeners.get(method)?.(parameters));
+        return {
+          send: (method, parameters) => this.#wire(method, parameters, sessionId),
+          on: (method, listener) => void listeners.set(method, listener),
+          close: () => {
+            this.#events.delete(sessionId);
+            return this.#wire("Target.closeTarget", { targetId });
+          },
+        };
+      },
+      openAddresses: async () => {
+        await this.#refresh();
+        return this.#inventory.filter(({ targetId }) => targetId !== ours).map(({ url }) => url);
+      },
+    });
+    try {
+      await this.#ready();
+      return await run(storage);
+    } finally {
+      await storage.close();
+      this.close();
+    }
+  }
+
+  /** Reads the cloud browser's cookie jar without modifying or closing any tab. */
+  async readCookies(timeoutMs = hostedSiteCookiesTimeoutMs): Promise<readonly BrowserCookie[]> {
+    try {
+      return await this.#withCookieConnection(timeoutMs, async () =>
+        browserCookiesFromCdp(asCookies.parse(await this.#wire("Storage.getCookies", {})).cookies),
+      );
+    } catch (error) {
+      throw error instanceof Error ? raisedBeforeEffect(error) : error;
+    }
+  }
+
+  /** Replaces one site's cookies; shares the cloud write road with bulk transfer. */
+  async applySiteCookies(
+    site: string,
+    cookies: readonly BrowserCookie[],
+    unknownOutcomeWords: string,
+    timeoutMs = hostedSiteCookiesTimeoutMs,
+  ): Promise<"applied" | "session-closed" | "runtime-outdated"> {
+    try {
+      siteCookieReplacementBatch(site, [], cookies);
+    } catch (error) {
+      throw error instanceof Error ? raisedBeforeEffect(error) : error;
+    }
+    const result = await this.#applySitesCookies(
+      [{ site, cookies }],
+      unknownOutcomeWords,
+      timeoutMs,
+      false,
+    );
+    return result.status;
+  }
+
+  /**
+   * Replaces cookies for one or more sites in one cloud connection and one flush.
+   * Invalid sites are skipped without costing valid sites; if a multi-site batch
+   * hits a synchronous CDP cookie refusal, that batch falls back site by site.
+   */
+  applySitesCookies(
+    entries: readonly { readonly site: string; readonly cookies: readonly BrowserCookie[] }[],
+    unknownOutcomeWords: string,
+    timeoutMs = hostedSiteCookiesTimeoutMs,
+  ): Promise<ApplySitesCookiesResult> {
+    return this.#applySitesCookies(entries, unknownOutcomeWords, timeoutMs, true);
+  }
+
+  async #applySitesCookies(
+    entries: readonly { readonly site: string; readonly cookies: readonly BrowserCookie[] }[],
+    unknownOutcomeWords: string,
+    timeoutMs: number,
+    skipBadSites: boolean,
+  ): Promise<ApplySitesCookiesResult> {
+    if (entries.length === 0) return { status: "applied", copied: 0, skipped: [] };
+    const validEntries: { readonly site: string; readonly cookies: readonly BrowserCookie[] }[] =
+      [];
+    const skipped: { readonly site: string; readonly reason: "unsupported" | "too-large" }[] = [];
+    for (const entry of entries) {
+      try {
+        siteCookieReplacementBatch(entry.site, [], entry.cookies);
+        validEntries.push(entry);
+      } catch (error) {
+        if (!skipBadSites) throw error instanceof Error ? raisedBeforeEffect(error) : error;
+        skipped.push({ site: entry.site, reason: "unsupported" });
+      }
+    }
+    if (validEntries.length === 0) return { status: "applied", copied: 0, skipped };
+    let writeEntered = false;
+    try {
+      return await this.#withCookieConnection(timeoutMs, async (signal) => {
+        const { cookies: live } = asCookies.parse(await this.#wire("Storage.getCookies", {}));
+        const siteBatches: {
+          readonly site: string;
+          readonly cookies: ReturnType<typeof siteCookieReplacementBatch>;
+        }[] = [];
+        let emptyCopied = 0;
+        for (const { site, cookies } of validEntries) {
+          try {
+            const batch = siteCookieReplacementBatch(site, live, cookies);
+            if (batch.length === 0) emptyCopied++;
+            else siteBatches.push({ site, cookies: batch });
+          } catch (error) {
+            if (!skipBadSites) throw error;
+            skipped.push({ site, reason: "unsupported" });
+          }
+        }
+        if (siteBatches.length === 0) return { status: "applied", copied: emptyCopied, skipped };
+        const flushTab =
+          this.#inventory.find((t) => /^https?:\/\//iu.test(t.url.trim())) ??
+          this.#inventory.find((t) => /^about:blank(?:[?#]|$)/iu.test(t.url.trim()));
+        const flushSessionId = flushTab
+          ? asSession.safeParse(
+              await this.#wire("Target.attachToTarget", {
+                targetId: flushTab.targetId,
+                flatten: true,
+              }).catch((error) => {
+                if (error instanceof BrowserConnectionLost) throw error;
+              }),
+            ).data?.sessionId
+          : undefined;
+        await this.#options.authorize();
+        if (signal.aborted) throw siteCookieTimeout();
+        if (this.#closed) return { status: "session-closed", copied: 0, skipped };
+
+        // Pack site-aligned chunks under both the 500-cookie and 512 KiB limits so a synchronous
+        // CDP cookie refusal on one site can be isolated cleanly by replaying only that chunk
+        // site by site.
+        const splitSiteChunks = (cookies: ReturnType<typeof siteCookieReplacementBatch>) => {
+          const parts: ReturnType<typeof siteCookieReplacementBatch>[] = [];
+          let current: ReturnType<typeof siteCookieReplacementBatch> = [];
+          let currentBytes = 0;
+          for (const item of cookies) {
+            const itemBytes = Buffer.byteLength(JSON.stringify(item)) + 1;
+            if (
+              current.length > 0 &&
+              (current.length >= maxCloudCookieChunkCount ||
+                currentBytes + itemBytes > maxCloudCookieChunkBytes)
+            ) {
+              parts.push(current);
+              current = [];
+              currentBytes = 0;
+            }
+            current.push(item);
+            currentBytes += itemBytes;
+          }
+          if (current.length > 0) parts.push(current);
+          return parts;
+        };
+        const groups: {
+          readonly sites: typeof siteBatches;
+          readonly cookies: ReturnType<typeof siteCookieReplacementBatch>;
+        }[] = [];
+        let accSites: typeof siteBatches = [];
+        let accCookies: ReturnType<typeof siteCookieReplacementBatch> = [];
+        let accBytes = 0;
+        const flushAcc = () => {
+          if (accSites.length === 0) return;
+          groups.push({ sites: accSites, cookies: accCookies });
+          accSites = [];
+          accCookies = [];
+          accBytes = 0;
+        };
+        for (const item of siteBatches) {
+          const itemBytes = Buffer.byteLength(JSON.stringify(item.cookies));
+          if (
+            item.cookies.length > maxCloudCookieChunkCount ||
+            itemBytes > maxCloudCookieChunkBytes
+          ) {
+            flushAcc();
+            groups.push({ sites: [item], cookies: item.cookies });
+            continue;
+          }
+          if (
+            accSites.length > 0 &&
+            (accCookies.length + item.cookies.length > maxCloudCookieChunkCount ||
+              accBytes + itemBytes > maxCloudCookieChunkBytes)
+          ) {
+            flushAcc();
+          }
+          accSites.push(item);
+          accCookies.push(...item.cookies);
+          accBytes += itemBytes;
+        }
+        flushAcc();
+
+        writeEntered = true;
+        let sentAny = false;
+        let confirmedSites = emptyCopied;
+        const sendOneSite = async (item: (typeof siteBatches)[number]): Promise<boolean> => {
+          const parts = splitSiteChunks(item.cookies);
+          let sentForSite = false;
+          for (const part of parts) {
+            try {
+              await this.#wire("Storage.setCookies", { cookies: part }, undefined, true);
+              sentAny = true;
+              sentForSite = true;
+            } catch (error) {
+              if (!sentAny && cdpCode(error) === -32601) throw error;
+              if (!sentAny && error instanceof BrowserConnectionLost)
+                throw raisedBeforeEffect(error);
+              if (
+                skipBadSites &&
+                !sentForSite &&
+                cdpCode(error) !== undefined &&
+                cdpCode(error) !== -32601
+              ) {
+                skipped.push({ site: item.site, reason: "unsupported" });
+                return false;
+              }
+              throw new OperationOutcomeUnknown(
+                partialTransferUnknownWords(confirmedSites, unknownOutcomeWords),
+              );
+            }
+          }
+          confirmedSites++;
+          return true;
+        };
+
+        try {
+          for (const group of groups) {
+            if (group.sites.length === 1) {
+              await sendOneSite(group.sites[0]!);
+              continue;
+            }
+            try {
+              await this.#wire("Storage.setCookies", { cookies: group.cookies }, undefined, true);
+              sentAny = true;
+              confirmedSites += group.sites.length;
+            } catch (error) {
+              if (!sentAny && cdpCode(error) === -32601)
+                return { status: "runtime-outdated", copied: 0, skipped };
+              if (!sentAny && error instanceof BrowserConnectionLost)
+                throw raisedBeforeEffect(error);
+              if (skipBadSites && cdpCode(error) !== undefined && cdpCode(error) !== -32601) {
+                // One cookie in a multi-site batch was refused by CDP: isolate it site by site.
+                for (const item of group.sites) await sendOneSite(item);
+                continue;
+              }
+              throw new OperationOutcomeUnknown(
+                partialTransferUnknownWords(confirmedSites, unknownOutcomeWords),
+              );
+            }
+          }
+        } catch (error) {
+          if (!sentAny && cdpCode(error) === -32601)
+            return { status: "runtime-outdated", copied: 0, skipped };
+          if (error instanceof OperationOutcomeUnknown) throw error;
+          if (!sentAny && error instanceof BrowserConnectionLost) throw raisedBeforeEffect(error);
+          throw new OperationOutcomeUnknown(
+            partialTransferUnknownWords(confirmedSites, unknownOutcomeWords),
+          );
+        }
+
+        if (flushSessionId && confirmedSites > emptyCopied) {
+          try {
+            await this.#wire(
+              "Storage.clearDataForOrigin",
+              { origin: `https://${randomUUID()}.invalid`, storageTypes: "cookies" },
+              flushSessionId,
+              true,
+            );
+          } catch {
+            throw new OperationOutcomeUnknown(
+              partialTransferUnknownWords(confirmedSites, unknownOutcomeWords),
+            );
+          }
+          await this.#wire("Target.detachFromTarget", { sessionId: flushSessionId }).catch(
+            () => {},
+          );
+        }
+        return { status: "applied", copied: confirmedSites, skipped };
+      });
+    } catch (error) {
+      if (error instanceof OpensteerError && error.reason === "runtime-outdated")
+        return { status: "runtime-outdated", copied: 0, skipped };
+      if (!writeEntered && error instanceof Error && !(error instanceof OperationOutcomeUnknown))
+        throw raisedBeforeEffect(error);
+      throw error;
     }
   }
 }

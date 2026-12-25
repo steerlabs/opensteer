@@ -1361,20 +1361,17 @@ export class TabService implements TabServicePort {
     const confirmed = new Set<TabId>();
     const { database } = this.options.store;
     for (const id of ids) {
-      if (
-        !id.startsWith("hbt:") ||
-        actor.kind === "person" ||
-        !this.options.pages.confirmHostedClose
-      )
-        continue;
+      if (!id.startsWith("hbt:") || !this.options.pages.confirmHostedClose) continue;
       try {
         const row = await this.#row(actor, id);
+        if (actor.kind === "person" && !row.pageBinding) continue;
         if (expectedGeneration !== undefined && row.generation !== expectedGeneration) conflict();
         await this.options.authorizeMembership(actor, database);
         if ((await this.options.deniedRows?.(actor, [row], database))?.has(id)) continue;
         // Refuse before sending a command to the guest. The locked check in
         // #close also protects the pin if the layout changes during that call.
-        if (await this.options.store.isPinned(owner(actor), id)) continue;
+        if (actor.kind !== "person" && (await this.options.store.isPinned(owner(actor), id)))
+          continue;
         await this.options.pages.confirmHostedClose(actor, row);
         confirmed.add(id);
       } catch (error) {
@@ -2353,7 +2350,7 @@ export class TabService implements TabServicePort {
   ) {
     const store = this.options.store;
     const rows = await store.resourceTabs(database, ownerId, input);
-    const groups = await store.resourceTabGroups(
+    const groups = await store.resourcePageGroups(
       database,
       ownerId,
       rows.map(({ id }) => id),
@@ -2453,8 +2450,7 @@ export class TabService implements TabServicePort {
     await this.#row({ kind: "run", claims }, tabId);
   }
 
-  async authorizeShow(claims: RunToolScope, tabId: TabId): Promise<void> {
-    const actor = { kind: "run", claims } as const;
+  async authorizeShow(actor: TabActor, tabId: TabId): Promise<Tab> {
     const database = this.options.store.database;
     const row = await this.#row(actor, tabId);
     const { tabs } = await this.#projectRows(
@@ -2468,6 +2464,7 @@ export class TabService implements TabServicePort {
     if (!tab) notFound();
     if (tab.state === "unavailable")
       throw new OpensteerError({ code: "conflict", message: tab.unavailableReason! });
+    return tab;
   }
 }
 

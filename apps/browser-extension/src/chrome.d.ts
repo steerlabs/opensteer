@@ -44,6 +44,7 @@ interface ChromeNotificationOptions {
 
 interface ChromeApi {
   action?: {
+    openPopup?(): Promise<void>;
     setBadgeBackgroundColor(details: { color: string }): Promise<void>;
     setBadgeText(details: { text: string }): Promise<void>;
     setBadgeTextColor?(details: { color: string }): Promise<void>;
@@ -55,7 +56,7 @@ interface ChromeApi {
   cookies: {
     getAll(details: {
       domain?: string;
-      partitionKey?: { hasCrossSiteAncestor?: boolean; topLevelSite: string };
+      partitionKey?: { hasCrossSiteAncestor?: boolean; topLevelSite?: string };
     }): Promise<ChromeCookie[]>;
   };
   management?: {
@@ -66,6 +67,7 @@ interface ChromeApi {
     create(id: string, options: ChromeNotificationOptions): Promise<string>;
     getAll?(): Promise<Record<string, unknown>>;
     onButtonClicked: ChromeEvent<(id: string, buttonIndex: number) => void>;
+    onClicked?: ChromeEvent<(id: string) => void>;
   };
   permissions: {
     contains(permissions: { origins: string[] }): Promise<boolean>;
@@ -73,7 +75,7 @@ interface ChromeApi {
   runtime: {
     reload(): void;
     id: string;
-    getManifest?(): { version?: string };
+    getManifest?(): { action?: { default_popup?: string }; version?: string };
     getPlatformInfo(): Promise<{ os: string }>;
     getURL(path: string): string;
     onInstalled: ChromeEvent<() => void>;

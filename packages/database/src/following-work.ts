@@ -1,11 +1,12 @@
 import {
   isAbsoluteThreadFolder,
-  ModelSelectionSchema,
+  ExecutionPreferencesSchema,
   nonTerminalRunStatuses,
   OpensteerError,
+  sameExecutionChoice,
   type EnvironmentId,
   type HarnessInstanceId,
-  type ModelSelection,
+  type HarnessInstanceStateKind,
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
@@ -83,16 +84,36 @@ function folderInAgentHome(folder: string | null, agentHome: string): string | n
   return inside === null ? undefined : inside || null;
 }
 
-/** An account of the former main computer that following tasks run on. */
+/** An account of the former main computer that following tasks, or the person's choices, name. */
 export interface FollowedAccount {
   readonly harnessInstanceId: HarnessInstanceId;
+  readonly environmentId: EnvironmentId;
+  readonly config: unknown;
   readonly driverKind: string;
+  readonly name: string;
   readonly sourceId: string;
+  readonly stateKind: HarnessInstanceStateKind;
+  readonly cameFrom: HarnessInstanceId | null;
+  readonly wasSignedInAs: string | null;
 }
+
+/** A choice that came along to a computer its account is not on (`keepComputerChoices`). */
+const choiceCameAlong = sql<boolean>`harness_instances.removed_at is null and exists (
+  select 1 from personal_settings,
+    jsonb_array_elements(personal_settings.execution_preferences->'history') choice
+  where choice->>'harnessInstanceId' = harness_instances.id
+    and choice->>'environmentId' <> harness_instances.environment_id)`;
+
+/** Agent home's settings.json names it for background work, or keeps it out of that. */
+const namedInSettings = sql<boolean>`exists (
+  select 1 from agent_home_settings
+  where agent_home_settings.environment_id = harness_instances.environment_id
+    and strpos(agent_home_settings.settings::text, harness_instances.id) > 0)`;
 
 /**
  * The accounts that following tasks, or one task, name: their own and those picked for a message
- * that waits. Empty when no task waits to be placed.
+ * that waits; those of the person's choices that follow; and with following tasks every account the
+ * person added on that computer or named in settings.json. Empty when nothing waits to be placed.
  */
 export async function followedAccounts(
   database: Kysely<DatabaseSchema>,
@@ -108,7 +129,17 @@ export async function followedAccounts(
       );
   return database
     .selectFrom("harnessInstances")
-    .select(["id as harnessInstanceId", "driverKind", "sourceId"])
+    .select([
+      "id as harnessInstanceId",
+      "environmentId",
+      "config",
+      "driverKind",
+      "name",
+      "sourceId",
+      "stateKind",
+      "cameFrom",
+      "wasSignedInAs",
+    ])
     .where((eb) =>
       eb.or([
         eb("id", "in", tasks().select("threads.harnessInstanceId")),
@@ -121,6 +152,16 @@ export async function followedAccounts(
             .where("threadInputs.state", "=", "pending")
             .where("threadInputs.execution", "is not", null),
         ),
+        ...(threadId === undefined
+          ? [
+              choiceCameAlong,
+              eb.and([
+                eb.or([eb("stateKind", "=", "isolated"), namedInSettings]),
+                eb("removedAt", "is", null),
+                eb("environmentId", "in", tasks().select("threads.environmentId")),
+              ]),
+            ]
+          : []),
       ]),
     )
     .orderBy("id")
@@ -130,11 +171,49 @@ export async function followedAccounts(
 /** The account a person picked for one message (`MessageExecution`). */
 const pickedAccount = sql<HarnessInstanceId>`thread_inputs.execution->>'harnessInstanceId'`;
 
-/** Where a task goes on: an account of the main computer, and its own model there or another. */
+/** The account of the main computer a task goes on with, on the model it has. */
 export interface FollowingAccount {
   readonly harnessInstanceId: HarnessInstanceId;
-  /** Absent: the model the task has. */
-  readonly modelSelection?: ModelSelection;
+}
+
+/** Names the account that takes the place of a former one in what the person chose. */
+export async function placeChoices(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly environmentId: EnvironmentId;
+    readonly accounts: ReadonlyMap<HarnessInstanceId, FollowingAccount>;
+  },
+): Promise<void> {
+  await commitPersonalMutation(database, async (tx, mutation) => {
+    const row = await tx
+      .selectFrom("personalSettings")
+      .select("executionPreferences")
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
+    const preferences = ExecutionPreferencesSchema.parse(row.executionPreferences);
+    let placed = false;
+    const history = preferences.history.map((choice) => {
+      const account = input.accounts.get(choice.harnessInstanceId);
+      if (choice.environmentId !== input.environmentId || !account) return choice;
+      placed = true;
+      return { ...choice, harnessInstanceId: account.harnessInstanceId };
+    });
+    if (!placed) return;
+    await tx
+      .updateTable("personalSettings")
+      .set({
+        executionPreferences: jsonValue({
+          ...preferences,
+          // The person may have chosen that account there before.
+          history: history.filter(
+            (choice, index) =>
+              history.findIndex((other) => sameExecutionChoice(other, choice)) === index,
+          ),
+        }),
+      })
+      .execute();
+    mutation.bumpResource("settings");
+  });
 }
 
 const placedAtOnce = 100;
@@ -314,7 +393,7 @@ async function placeTasks(
       .updateTable("threads")
       .set({
         environmentId,
-        ...choiceOf(account),
+        harnessInstanceId: account.harnessInstanceId,
         ...(leaving.folder ? { folder: null } : {}),
         ...(leaving.unconfirmedStop
           ? { unconfirmedStopRunId: null, runStartHoldReason: null }
@@ -335,7 +414,7 @@ async function placeTasks(
         .updateTable("runs")
         .set({
           environmentId,
-          ...choiceOf(counterpart(run.harnessInstanceId, account)),
+          harnessInstanceId: counterpart(run.harnessInstanceId, account).harnessInstanceId,
           ...(leaving.unconfirmedStop ? { startHoldReason: null } : {}),
         })
         .where("id", "=", run.id)
@@ -391,19 +470,10 @@ async function placeTasks(
     .execute();
   for (const { messageId, threadId, execution } of picked) {
     const { account } = moving.find((task) => task.threadId === threadId)!;
-    const { harnessInstanceId, modelSelection } = counterpart(
-      execution!.harnessInstanceId,
-      account,
-    );
+    const { harnessInstanceId } = counterpart(execution!.harnessInstanceId, account);
     await tx
       .updateTable("threadInputs")
-      .set({
-        execution: jsonValue({
-          ...execution!,
-          harnessInstanceId,
-          ...(modelSelection ? { modelSelection } : {}),
-        }),
-      })
+      .set({ execution: jsonValue({ ...execution!, harnessInstanceId }) })
       .where("messageId", "=", messageId)
       .execute();
   }
@@ -424,15 +494,6 @@ async function placeTasks(
   await wakeTriggerSchedules(tx);
   for (const id of environments) await wakeWatches(tx, id);
   return moving.length;
-}
-
-function choiceOf(account: FollowingAccount) {
-  return {
-    harnessInstanceId: account.harnessInstanceId,
-    ...(account.modelSelection
-      ? { modelSelection: jsonValue(ModelSelectionSchema.parse(account.modelSelection)) }
-      : {}),
-  };
 }
 
 /**

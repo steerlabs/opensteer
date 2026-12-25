@@ -147,12 +147,16 @@ export class HomeUiBuildCache {
       await mkdir(this.#builds, { recursive: true, mode: 0o700 });
       const unique = [...new Map(manifest.files.map((file) => [file.sha256, file])).values()];
       let next = 0;
+      // One file that fails ends the store: the other workers stop too, and have ended before
+      // it does, so nothing is fetched for nobody or written beside the next store.
+      const failed = new AbortController();
+      const signal = AbortSignal.any([options.signal, failed.signal]);
       const worker = async () => {
         while (next < unique.length) {
           const file = unique[next++]!;
-          options.signal.throwIfAborted();
+          signal.throwIfAborted();
           if (await this.#hasBlob(file)) continue;
-          const bytes = await fetch(file, options.signal);
+          const bytes = await fetch(file, signal);
           if (
             bytes.byteLength !== file.sizeBytes ||
             createHash("sha256").update(bytes).digest("hex") !== file.sha256
@@ -162,9 +166,11 @@ export class HomeUiBuildCache {
         }
       };
       await Promise.all(
-        Array.from({ length: Math.min(this.#concurrency, unique.length) }, () => worker()),
+        Array.from({ length: Math.min(this.#concurrency, unique.length) }, () =>
+          worker().catch((error: unknown) => failed.abort(error)),
+        ),
       );
-      options.signal.throwIfAborted();
+      signal.throwIfAborted();
       await this.#writeRecord({
         deploymentId,
         buildId: manifest.buildId,

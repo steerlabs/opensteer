@@ -26,6 +26,7 @@ import {
   interfaceUpdateCapability,
   interfaceUpdateTimeoutMs,
   taskFilesCapability,
+  filePiecesCapability,
   fileSearchCapability,
   hostPluginsSyncMaxVersionsPerChunk,
   pluginServersCapability,
@@ -56,6 +57,7 @@ import {
   CorrelationIdSchema,
   messagePhaseCapability,
   runRetryCapability,
+  liveReadersCapability,
   runWorkingCapability,
   runPlacementCapability,
   RunnerCommandSchema,
@@ -72,6 +74,7 @@ import {
   type RunnerModuleReadiness,
   type RunnerModuleReadinessReport,
   type HarnessAuthenticationState,
+  type McpServer,
   type ModelServer,
   type HarnessInstanceCatalog,
   type LiveMachineFacts,
@@ -173,6 +176,16 @@ export type RunnerCommandReceipt = Omit<RunnerCommandAccepted, keyof RunnerConne
  * the Runner's Runs are gone; a lost or superseded connection, or a stopping
  * Host, leaves them to their leases and to reattachment.
  */
+/**
+ * What an AI account's Runs wait for: its engine being prepared, or somebody signing in to it. The
+ * same object for as long as the account's answers say the same, and another one after that.
+ */
+export interface HarnessWait {
+  readonly status: Extract<
+    HarnessInstanceCatalog["status"],
+    "preparing" | "authentication-required"
+  >;
+}
 export type RunnerDisconnectReason = "lost" | "replaced" | "revoked" | "shutdown" | "superseded";
 export interface RunnerDisconnectScope {
   readonly reason: RunnerDisconnectReason;
@@ -272,6 +285,11 @@ export interface RunnerRegistryHooks {
   onCommandAccepted?(identity: RunnerIdentity, receipt: RunnerCommandAccepted): Promise<void>;
   onEvent(identity: RunnerIdentity, event: PendingAgentEvent): Promise<number>;
   /**
+   * Reports of one Run that waited together (`reportsWithOthers`), recorded all or none. After a
+   * failure each is handed to `onEvent` alone.
+   */
+  onEvents?(identity: RunnerIdentity, events: readonly PendingAgentEvent[]): Promise<number>;
+  /**
    * The Host refused a durable event as invalid for its Run, not because the
    * store was unavailable. The hook settles the Run as its owner sees fit; the
    * registry then tells this Runner to stop the Run and ignores what it still
@@ -354,7 +372,7 @@ export interface RunnerRegistryHooks {
   ): Promise<RunnerProxyTokenRenewAnswer>;
   /** The Runner's Runs are settled and new work may be dispatched to it. */
   onAttached?(identity: RunnerIdentity): Promise<void>;
-  /** A held Run slot or a preparing harness became available for dispatch. */
+  /** A held Run slot or an AI account that Runs waited for became available for dispatch. */
   onRunDispatchAvailable?(): void;
   onHarnessCatalogInvalidated?(
     identity: RunnerIdentity,
@@ -511,6 +529,10 @@ interface PendingBackgroundText {
   readonly reject: (error: unknown) => void;
   readonly resolve: (result: BackgroundTextResult) => void;
 }
+interface PendingMcpServers {
+  readonly reject: (error: unknown) => void;
+  readonly resolve: (servers: readonly McpServer[]) => void;
+}
 interface PendingModelServers {
   readonly reject: (error: unknown) => void;
   readonly resolve: (servers: readonly ModelServer[]) => void;
@@ -524,6 +546,10 @@ interface OwnedRunBinding {
 }
 interface RunnerConnection {
   agentHomeReady: boolean;
+  /** Opensteer moved to it: its Agent home was offered to this Runner and is not confirmed yet. */
+  agentHomeArriving: boolean;
+  /** The Runs this Runner was last told somebody reads. */
+  liveReaders?: string;
   /**
    * Whether this connection's Runner has said which Runs it holds and the Host
    * has answered. Nothing is dispatched to it before: a Run sent earlier could
@@ -564,6 +590,7 @@ interface RunnerConnection {
   >;
   readonly pendingBackgroundText: Map<string, PendingBackgroundText>;
   readonly pendingModelServers: Map<string, PendingModelServers>;
+  readonly pendingMcpServers: Map<string, PendingMcpServers>;
   readonly pendingTriggerPrograms: Map<TriggerOccurrenceId, PendingTriggerProgram>;
   readonly pendingAppSyncs: Map<
     string,
@@ -660,6 +687,7 @@ interface RunnerConnection {
    * `maximumConcurrentCatalogRequests` and late replies are dropped cleanly.
    */
   readonly abandonedCatalogs: Map<string, () => void>;
+  readonly sleptInMemory: boolean;
   readonly catalogCache: Map<
     string,
     {
@@ -671,10 +699,11 @@ interface RunnerConnection {
     }
   >;
   /**
-   * AI accounts whose last answer was that they are still preparing. Their
-   * Runs wait undispatched until the Runner reports preparation settled.
+   * AI accounts that could take no Run at their last answer, and why. Their
+   * Runs wait undispatched until an answer says something else; one still
+   * preparing also until its Runner reports preparation settled.
    */
-  readonly preparingHarnesses: Set<HarnessInstanceId>;
+  readonly waitingHarnesses: Map<HarnessInstanceId, HarnessWait>;
   catalogRequestRevision: number;
   readonly catalogGenerations: Map<HarnessInstanceId, number>;
   lastSeenAt: number;
@@ -726,12 +755,36 @@ interface RunnerSleep {
   readonly generation: number;
   /** The Home can wake it: it is asleep for as long as nothing does. */
   readonly wakeable: boolean;
+  /** There was no room to wake it, so it comes back without what was open. */
+  readonly startsAnew?: true;
   /** What it said of its tasks and engines when it was last connected. */
   readonly agents: RunnerDescriptor["modules"]["agents"];
+  /** What this Runner process had confirmed. It holds if the same one comes back. */
+  readonly confirmed?: {
+    readonly bootId: RunnerIdentity["bootId"];
+    readonly catalogs: RunnerConnection["catalogCache"];
+  };
 }
 /** Of the computers that report sleep, the Linux ones are Cloud Computers, which their Home wakes. */
 function homeWakes(platform: string | null): boolean {
   return platform === "linux";
+}
+/**
+ * The ready engines of a Runner that slept in its computer's memory. Nothing there changed or grew
+ * older meanwhile, so its next task does not wait for them to be read again.
+ */
+function catalogsAfterSleep(
+  catalogs: RunnerConnection["catalogCache"],
+  sleptMs: number,
+): RunnerConnection["catalogCache"] {
+  return new Map(
+    [...catalogs].flatMap(([id, cached]) =>
+      cached.catalog.status === "ready"
+        ? // Every answer on the new connection is newer than this one.
+          [[id, { ...cached, expiresAt: cached.expiresAt + sleptMs, revision: 0 }]]
+        : [],
+    ),
+  );
 }
 function sleepExpired(sleep: RunnerSleep, now: number): boolean {
   return !sleep.wakeable && now - sleep.since >= runnerMaxAsleepDurationMs;
@@ -750,6 +803,9 @@ const sleepAnnouncementHeartbeatClearMs = 5_000;
  * Deployment is unreachable.
  */
 export const interactiveRunnerRequestTimeoutMs = 20_000;
+/** The computer starts every one of the account's servers to answer, and says so itself by then. */
+const mcpServersRequestTimeoutMs = 45_000;
+const mcpServersNeedUpdate = "Update Opensteer on this computer to manage its MCP servers.";
 interface AuxiliaryStream {
   readonly admittedAt: number;
   readonly auxiliaryStreamId: RunnerAuxiliaryStreamId;
@@ -763,6 +819,8 @@ interface AuxiliaryStream {
   leaseTimer: NodeJS.Timeout | undefined;
 }
 export class RunnerRegistry {
+  /** The Runs whose live text somebody reads now. */
+  #liveReaders: ReadonlySet<RunId> = new Set();
   readonly #hooks: RunnerRegistryHooks;
   readonly #commandAckTimeoutMs: number;
   readonly #connectionLeaseMs: number;
@@ -889,6 +947,8 @@ export class RunnerRegistry {
     const settled = deferred<void>();
     const now = this.#now();
     const previouslyStopped = this.#agentsStopped.has(identity.runnerId);
+    const sleep = this.#asleep.get(identity.runnerId);
+    const confirmed = sleep?.confirmed;
     const connection: RunnerConnection = {
       attached: false,
       auxiliaryStreams: new Map(),
@@ -906,8 +966,12 @@ export class RunnerRegistry {
       catalogSlotsActive: 0,
       catalogSlotQueue: [],
       abandonedCatalogs: new Map(),
-      catalogCache: new Map(),
-      preparingHarnesses: new Set(),
+      sleptInMemory: confirmed?.bootId === identity.bootId,
+      catalogCache:
+        sleep && confirmed?.bootId === identity.bootId
+          ? catalogsAfterSleep(confirmed.catalogs, now - sleep.since)
+          : new Map(),
+      waitingHarnesses: new Map(),
       catalogGenerations: new Map(),
       catalogRequestRevision: 0,
       lastHeartbeatSentAt: undefined,
@@ -924,6 +988,7 @@ export class RunnerRegistry {
       pendingCatalogs: new Map(),
       pendingHarnessAuthentications: new Map(),
       pendingModelServers: new Map(),
+      pendingMcpServers: new Map(),
       pendingVoice: new Map(),
       pendingBackgroundText: new Map(),
       pendingTriggerPrograms: new Map(),
@@ -933,6 +998,7 @@ export class RunnerRegistry {
       pendingHomeFiles: new Map(),
       pendingTaskAnswers: new Map(),
       agentHomeReady: false,
+      agentHomeArriving: agentHome?.agentHomeHandover !== undefined,
       ownedRunIds: new Set(),
       ownedRunBindings: new Map(),
       ownedTriggerOccurrenceIds: new Set(),
@@ -1050,6 +1116,10 @@ export class RunnerRegistry {
   }
   identityForRunner(runnerId: RunnerId): RunnerIdentity | undefined {
     return this.#byRunner.get(runnerId)?.identity;
+  }
+  /** Whether this computer still takes over Agent home after a move, so its work waits. */
+  isAgentHomeArriving(runnerId: RunnerId): boolean {
+    return this.#byRunner.get(runnerId)?.agentHomeArriving === true;
   }
   isAgentHomeReady(runnerId: RunnerId): boolean {
     const connection = this.#byRunner.get(runnerId);
@@ -1197,6 +1267,17 @@ export class RunnerRegistry {
     );
     for (const { runnerId } of off) this.#asleep.delete(runnerId);
     return off;
+  }
+
+  /** The computer the Home wakes comes back without what was open. Whether that is news. */
+  wakeStartsAnew(): boolean {
+    const known = [...this.#asleep].filter(([, sleep]) => sleep.wakeable && !sleep.startsAnew);
+    for (const [runnerId, sleep] of known)
+      this.#asleep.set(runnerId, { ...sleep, startsAnew: true });
+    return known.length > 0;
+  }
+  startsAnew(runnerId: RunnerId): boolean {
+    return this.wakesForWork(runnerId) && this.#asleep.get(runnerId)?.startsAnew === true;
   }
 
   /**
@@ -1563,10 +1644,12 @@ export class RunnerRegistry {
       );
     }
   }
-  isHarnessPreparing(environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId): boolean {
-    return (
-      this.#byEnvironment.get(environmentId)?.preparingHarnesses.has(harnessInstanceId) ?? false
-    );
+  /** Why Runs on this AI account wait, or undefined when nothing it last answered holds them. */
+  harnessWait(
+    environmentId: EnvironmentId,
+    harnessInstanceId: HarnessInstanceId,
+  ): HarnessWait | undefined {
+    return this.#byEnvironment.get(environmentId)?.waitingHarnesses.get(harnessInstanceId);
   }
   canRunHarness(environmentId: EnvironmentId, driverKind: HarnessId): boolean {
     const connection = this.#byEnvironment.get(environmentId);
@@ -1808,6 +1891,11 @@ export class RunnerRegistry {
     return this.#cachedCatalog(connection, harness);
   }
 
+  /** This Runner slept in its computer's memory and is the same process it was before. */
+  sleptInMemory(runnerId: RunnerId): boolean {
+    return this.#byRunner.get(runnerId)?.sleptInMemory === true;
+  }
+
   /** Convergence and dispatch share the deadline of the last actual Runner answer. */
   harnessCatalogRetryAt(
     environmentId: EnvironmentId,
@@ -2007,10 +2095,14 @@ export class RunnerRegistry {
       return catalogs.map((catalog) => {
         const cached = connection.catalogCache.get(catalog.harnessInstanceId);
         if (cached && cached.revision > revision) return cached.catalog;
-        if (catalog.status === "preparing")
-          connection.preparingHarnesses.add(catalog.harnessInstanceId);
-        else if (connection.preparingHarnesses.delete(catalog.harnessInstanceId))
-          this.#hooks.onRunDispatchAvailable?.();
+        const waited = connection.waitingHarnesses.get(catalog.harnessInstanceId);
+        if (waited?.status !== catalog.status) {
+          const { status } = catalog;
+          if (status === "preparing" || status === "authentication-required")
+            connection.waitingHarnesses.set(catalog.harnessInstanceId, { status });
+          else connection.waitingHarnesses.delete(catalog.harnessInstanceId);
+          if (waited) this.#hooks.onRunDispatchAvailable?.();
+        }
         const definitionFingerprint = definitionFingerprints.get(catalog.harnessInstanceId);
         if (!definitionFingerprint) {
           throw new Error("Runner returned a catalog for an unrequested AI account");
@@ -2212,8 +2304,14 @@ export class RunnerRegistry {
         retryable: true,
       });
     }
+    if (
+      request.action === "start-mcp-server" &&
+      !connection.identity.capabilities.includes("mcp-servers-v1")
+    ) {
+      throw new OpensteerError({ code: "conflict", message: mcpServersNeedUpdate });
+    }
     const target =
-      request.action === "start" || request.action === "logout" || request.action === "remove"
+      "harness" in request
         ? {
             driverKind: request.harness.driverKind,
             harnessInstanceId: request.harness.id,
@@ -2348,6 +2446,51 @@ export class RunnerRegistry {
       );
     } finally {
       connection.pendingModelServers.delete(requestId);
+    }
+  }
+
+  /**
+   * One account's own MCP servers, as its engine finds them now; with `change`, one is turned on
+   * or off first and nothing is listed.
+   */
+  async mcpServers(
+    environmentId: EnvironmentId,
+    request: Pick<
+      Extract<HostToRunnerMessage, { readonly type: "host.mcp-servers" }>,
+      "change" | "harness"
+    >,
+    signal: AbortSignal,
+  ): Promise<readonly McpServer[]> {
+    const connection = this.#byEnvironment.get(environmentId);
+    if (!connection) {
+      throw new OpensteerError({
+        code: "conflict",
+        message: "This computer is not connected. Reconnect it, then try again.",
+        retryable: true,
+      });
+    }
+    if (!connection.identity.capabilities.includes("mcp-servers-v1")) {
+      throw new OpensteerError({ code: "conflict", message: mcpServersNeedUpdate });
+    }
+    const requestId = CorrelationIdSchema.parse(`mcp-servers:${randomUUID()}`);
+    const pending = deferred<readonly McpServer[]>();
+    connection.pendingMcpServers.set(requestId, pending);
+    try {
+      return await withDeadline(
+        connection.peer
+          .send({
+            ...connection.identity.fence,
+            ...request,
+            requestId,
+            type: "host.mcp-servers",
+          })
+          .then(() => pending.promise),
+        mcpServersRequestTimeoutMs,
+        signal,
+        "This computer didn't answer in time. Try again.",
+      );
+    } finally {
+      connection.pendingMcpServers.delete(requestId);
     }
   }
 
@@ -2642,7 +2785,9 @@ export class RunnerRegistry {
     if (
       (task && !connection.identity.capabilities.includes(taskFilesCapability)) ||
       (request.type === "host.home-files.search" &&
-        !connection.identity.capabilities.includes(fileSearchCapability))
+        !connection.identity.capabilities.includes(fileSearchCapability)) ||
+      ((request.type === "host.home-files.put" || ("range" in request && request.range)) &&
+        !connection.identity.capabilities.includes(filePiecesCapability))
     )
       throw new OpensteerError({
         code: "conflict",
@@ -2743,6 +2888,35 @@ export class RunnerRegistry {
     } finally {
       connection.pendingBackgroundText.delete(request.attemptId);
     }
+  }
+
+  /**
+   * Says which Runs' live text somebody reads, to each Runner that can keep the rest back, and
+   * returns the Runs that are kept back.
+   */
+  setLiveReaders(read: ReadonlySet<RunId>): ReadonlySet<RunId> {
+    this.#liveReaders = read;
+    const unread = new Set<RunId>();
+    for (const connection of this.#byPeer.values())
+      if (this.#sayLiveReaders(connection))
+        for (const runId of connection.ownedRunBindings.keys())
+          if (!read.has(runId)) unread.add(runId);
+    return unread;
+  }
+
+  /** False for a Runner that knows no readers: it sends the live text of every Run. */
+  #sayLiveReaders(connection: RunnerConnection): boolean {
+    const { attached, identity, ownedRunBindings, peer } = connection;
+    if (!attached || !identity.capabilities.includes(liveReadersCapability)) return false;
+    const runIds = [...this.#liveReaders].filter((runId) => ownedRunBindings.has(runId)).sort();
+    const said = runIds.join(" ");
+    if (connection.liveReaders !== said) {
+      connection.liveReaders = said;
+      void peer
+        .send({ ...identity.fence, runIds: runIds.slice(0, 1_000), type: "host.live.readers" })
+        .catch(() => undefined);
+    }
+    return true;
   }
 
   requestLiveProgress(runId: RunId): void {
@@ -3072,6 +3246,8 @@ export class RunnerRegistry {
         environmentId: command.context.environmentId,
         threadId: command.context.threadId,
       });
+      // Before the Run's own frame: a task that is open already is read from the first word.
+      this.#sayLiveReaders(connection);
     }
     if (completion && occurrenceId) {
       connection.pendingTriggerPrograms.set(occurrenceId, completion);
@@ -3300,7 +3476,10 @@ export class RunnerRegistry {
             (await this.#runHook(() =>
               this.#hooks.onAgentHomeReport?.(connection.identity, message, signal),
             )) === true;
-          if (connection.agentHomeReady) this.#hooks.onAgentHomeReady?.();
+          if (connection.agentHomeReady) {
+            connection.agentHomeArriving = false;
+            this.#hooks.onAgentHomeReady?.();
+          }
         }
         break;
       case "runner.output-image.publish":
@@ -3572,53 +3751,9 @@ export class RunnerRegistry {
           }
         }
         break;
-      case "runner.event": {
-        if (!connection.identity.environmentIds.includes(message.event.environmentId)) {
-          throw new OpensteerError({
-            code: "forbidden",
-            message: "Runner emitted an event for another environment",
-          });
-        }
-        const { event } = message;
-        // The Runner sends acceptance before its effects, but receipts and events use
-        // independent lanes. A completion must not cancel the answer that enabled it.
-        // Never wait for a future receipt or for a different Run's transaction.
-        const binding = connection.ownedRunBindings.get(event.runId);
-        if (binding?.bindingGeneration === event.bindingGeneration && binding.accepting?.size) {
-          await Promise.all(binding.accepting);
-          // A lost connection replays its unacknowledged events on attach.
-          if (connection.ownedRunBindings.get(event.runId) !== binding) break;
-        }
-        const terminal =
-          event.type === "run.completed" ||
-          event.type === "run.failed" ||
-          event.type === "run.interrupted";
-        if (!terminal && connection.revokedRunIds.has(event.runId)) break;
-        let throughOrdinal: number;
-        try {
-          throughOrdinal = await this.#runHook(() =>
-            this.#hooks.onEvent(connection.identity, event),
-          );
-        } catch (error) {
-          // Only a refusal of this event isolates to its Run. Anything else —
-          // the store unreachable, a commit whose outcome is unknown — says
-          // nothing about the event, and is answered by the connection.
-          if (!isRunnerEventRefusal(error)) throw error;
-          await this.#refuseEvent(connection, event, error);
-          break;
-        }
-
-        this.#acknowledge(
-          connection,
-          event.runId,
-          {
-            ordinal: throughOrdinal,
-          },
-          terminal,
-        );
-        if (terminal) this.#releaseRunBinding(connection, event.runId, event.bindingGeneration);
+      case "runner.event":
+        await this.#handleEvents(connection, [message.event]);
         break;
-      }
       case "runner.live": {
         const { progress } = message;
         // Progress is forwarded only for a Run the Host dispatched on this
@@ -3851,6 +3986,14 @@ export class RunnerRegistry {
         connection.pendingVoice.get(message.requestId)?.resolve(message.result);
         break;
       }
+      case "runner.mcp-servers": {
+        const pending = connection.pendingMcpServers.get(message.requestId);
+        // A late answer to a request the Host gave up on, as for sign-in above.
+        if (!pending) break;
+        if (message.error === undefined) pending.resolve(message.servers);
+        else pending.reject(new OpensteerError({ code: "conflict", message: message.error }));
+        break;
+      }
       case "runner.model-servers": {
         const pending = connection.pendingModelServers.get(message.requestId);
         // A late answer to a request the Host gave up on, as for sign-in above.
@@ -3916,9 +4059,12 @@ export class RunnerRegistry {
         );
         connection.catalogCache.delete(message.harnessInstanceId);
         // Preparation settled, so work waiting on it may be dispatched; the
-        // inspection that follows says what the account is now.
-        if (connection.preparingHarnesses.delete(message.harnessInstanceId))
+        // inspection that follows says what the account is now. Whether somebody
+        // signed in only that inspection knows.
+        if (connection.waitingHarnesses.get(message.harnessInstanceId)?.status === "preparing") {
+          connection.waitingHarnesses.delete(message.harnessInstanceId);
           this.#hooks.onRunDispatchAvailable?.();
+        }
         // Existing callers still own their request, but a recapture prompted by
         // this signal must observe the state after preparation completed.
         for (const [fingerprint, entry] of connection.inFlightCatalogs) {
@@ -3998,6 +4144,80 @@ export class RunnerRegistry {
       type: "host.runs.revoked",
     });
   }
+  /** Reports of one Run that waited together (`reportsWithOthers`), handled as one. */
+  async handleReports(
+    peer: RunnerPeer,
+    messages: readonly Extract<RunnerOperationalMessage, { readonly type: "runner.event" }>[],
+  ): Promise<void> {
+    this.#assertOpen();
+    const connection = this.#byPeer.get(peer.id);
+    if (!connection)
+      throw new OpensteerError({ code: "forbidden", message: "Runner is not registered" });
+    for (const message of messages) this.#assertFence(connection, connectionFenceOf(message));
+    connection.lastSeenAt = this.#now();
+    await this.#handleEvents(
+      connection,
+      messages.map(({ event }) => event),
+    );
+  }
+
+  async #handleEvents(
+    connection: RunnerConnection,
+    events: readonly PendingAgentEvent[],
+  ): Promise<void> {
+    for (const event of events) {
+      if (!connection.identity.environmentIds.includes(event.environmentId)) {
+        throw new OpensteerError({
+          code: "forbidden",
+          message: "Runner emitted an event for another environment",
+        });
+      }
+      // The Runner sends acceptance before its effects, but receipts and events use
+      // independent lanes. A completion must not cancel the answer that enabled it.
+      // Never wait for a future receipt or for a different Run's transaction.
+      const binding = connection.ownedRunBindings.get(event.runId);
+      if (binding?.bindingGeneration === event.bindingGeneration && binding.accepting?.size) {
+        await Promise.all(binding.accepting);
+        // A lost connection replays its unacknowledged events on attach.
+        if (connection.ownedRunBindings.get(event.runId) !== binding) return;
+      }
+    }
+    const event = events.at(-1);
+    if (!event) return;
+    if (events.length > 1 && !this.#hooks.onEvents) {
+      for (const one of events) await this.#handleEvents(connection, [one]);
+      return;
+    }
+    const terminal =
+      event.type === "run.completed" ||
+      event.type === "run.failed" ||
+      event.type === "run.interrupted";
+    if (!terminal && connection.revokedRunIds.has(event.runId)) return;
+    let throughOrdinal: number;
+    try {
+      throughOrdinal = await this.#runHook(() =>
+        events.length > 1 && this.#hooks.onEvents
+          ? this.#hooks.onEvents(connection.identity, events)
+          : this.#hooks.onEvent(connection.identity, event),
+      );
+    } catch (error) {
+      // Nothing of a group was recorded, or all of it was and only the answer is lost: alone, each
+      // is recorded, found already recorded, or refused for what it says itself.
+      if (events.length > 1) {
+        for (const one of events) await this.#handleEvents(connection, [one]);
+        return;
+      }
+      // Only a refusal of this event isolates to its Run. Anything else —
+      // the store unreachable, a commit whose outcome is unknown — says
+      // nothing about the event, and is answered by the connection.
+      if (!isRunnerEventRefusal(error)) throw error;
+      await this.#refuseEvent(connection, event, error);
+      return;
+    }
+    this.#acknowledge(connection, event.runId, { ordinal: throughOrdinal }, terminal);
+    if (terminal) this.#releaseRunBinding(connection, event.runId, event.bindingGeneration);
+  }
+
   async #refuseEvent(
     connection: RunnerConnection,
     event: RefusedRunnerReport,
@@ -4251,6 +4471,10 @@ export class RunnerRegistry {
           since: connection.sleepAnnouncedAtMs,
           wakeable: homeWakes(connection.identity.device?.platform ?? null),
           agents: connection.identity.modules.agents,
+          confirmed: {
+            bootId: connection.identity.bootId,
+            catalogs: connection.catalogCache,
+          },
         });
         if (this.#hooks.onSleepRecorded) {
           const asleepDate = new Date(connection.sleepAnnouncedAtMs);
@@ -4297,6 +4521,7 @@ export class RunnerRegistry {
     for (const pending of connection.pendingCatalogs.values()) pending.reject(error);
     for (const pending of connection.pendingHarnessAuthentications.values()) pending.reject(error);
     for (const pending of connection.pendingModelServers.values()) pending.reject(error);
+    for (const pending of connection.pendingMcpServers.values()) pending.reject(error);
     for (const pending of connection.pendingVoice.values()) pending.reject(error);
     for (const pending of connection.pendingBackgroundText.values()) pending.reject(error);
     for (const pending of connection.pendingTriggerPrograms.values()) pending.reject(error);
@@ -4308,6 +4533,7 @@ export class RunnerRegistry {
     connection.pendingCatalogs.clear();
     connection.pendingHarnessAuthentications.clear();
     connection.pendingModelServers.clear();
+    connection.pendingMcpServers.clear();
     connection.pendingVoice.clear();
     connection.pendingBackgroundText.clear();
     connection.pendingTriggerPrograms.clear();

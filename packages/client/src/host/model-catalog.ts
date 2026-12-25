@@ -1,9 +1,5 @@
 import type { EnvironmentSummary } from "./client.js";
-import {
-  catalogDefaultModelSelection,
-  findModel,
-  resolveExecutionSelection,
-} from "@opensteer/core";
+import { catalogDefaultModel, findModel, isPersonsChoice } from "@opensteer/core";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
   harnessDisplayRank,
@@ -410,45 +406,13 @@ export function routeOnAccount(
     wanted ? findModel(placement.models, wanted) : undefined;
   const model =
     offered(current?.modelSelection) ??
-    offered(history.find((entry) => samePlacement(placement, entry))?.modelSelection) ??
-    placement.models.find((candidate) => candidate.isDefault) ??
+    offered(
+      history.find((entry) => samePlacement(placement, entry) && isPersonsChoice(entry))
+        ?.modelSelection,
+    ) ??
+    catalogDefaultModel({ status: "ready", models: placement.models }) ??
     placement.models[0];
   return model ? { model, placement } : null;
-}
-
-/**
- * The composer's execution choice, in precedence order: an explicit pick this
- * visit, else what the person chose last, else the default placement.
- *
- * A pick and a remembered choice are both decisions, not hints: when the
- * account, work location or model they name stops being runnable the answer
- * is null — the composer blocks, keeps naming the choice and says why —
- * because quietly starting work on a different account or a different machine
- * is not what the person asked for. Only option values are clamped to the live
- * descriptors, and the picker shows the values that result. The default
- * placement is consulted only when nothing was ever chosen.
- */
-export function composerExecutionSelection(options: {
-  readonly chosen: ExecutionSelection | null;
-  readonly defaultPlacement: ThreadPlacementOption | null | undefined;
-  readonly placements: readonly ThreadPlacementOption[];
-  readonly remembered: ExecutionSelection | null | undefined;
-}): ExecutionSelection | null {
-  const decision = options.chosen ?? options.remembered ?? null;
-  if (decision) return resolveExecutionSelection(decision, options.placements);
-  const placement = options.defaultPlacement;
-  if (!placement) return null;
-  const modelSelection = catalogDefaultModelSelection({
-    status: "ready",
-    models: placement.models,
-  });
-  return modelSelection
-    ? {
-        environmentId: placement.environmentId,
-        harnessInstanceId: placement.harnessInstanceId,
-        modelSelection,
-      }
-    : null;
 }
 
 /** Everything about a Thread that decides what sending into it will do. */

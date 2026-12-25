@@ -1,7 +1,13 @@
 import { EnvironmentIdSchema, ThreadFolderSchema, ThreadIdSchema } from "@opensteer/core";
 import { z } from "zod";
 import { ImageUrlSchema } from "./assets.js";
-import { FileSearchResultSchema, fileSearchQueryMax } from "./home-files.js";
+import {
+  FilePieceReceiptSchema,
+  FileRangeSchema,
+  FileSearchResultSchema,
+  filePieceShape,
+  fileSearchQueryMax,
+} from "./home-files.js";
 import {
   FileSourceSchema,
   FileResourceSchema,
@@ -15,12 +21,14 @@ export const TranscriptFileOpenInputSchema = z.strictObject({
   threadId: ThreadIdSchema.nullable(),
   source: FileSourceSchema,
 });
-/** Files of a task's folder by name, or of the folder a task not started yet would work in. */
+/** A task's folder, or the one a task not started yet would work in. */
+const FilePlaceSchema = z.union([
+  z.strictObject({ threadId: ThreadIdSchema }),
+  z.strictObject({ environmentId: EnvironmentIdSchema, folder: ThreadFolderSchema.optional() }),
+]);
+/** Files of a task's folder by name. */
 export const FileSearchInputSchema = z.strictObject({
-  place: z.union([
-    z.strictObject({ threadId: ThreadIdSchema }),
-    z.strictObject({ environmentId: EnvironmentIdSchema, folder: ThreadFolderSchema.optional() }),
-  ]),
+  place: FilePlaceSchema,
   query: z.string().max(fileSearchQueryMax),
 });
 export type FileSearchInput = z.infer<typeof FileSearchInputSchema>;
@@ -32,6 +40,20 @@ export const FileSearchAnswerSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("unavailable") }),
 ]);
 export type FileSearchAnswer = z.infer<typeof FileSearchAnswerSchema>;
+/**
+ * One piece of a file for a task's folder, sent as the request's body; an empty body only asks how
+ * much is there. A piece that does not belong where the file ends now is not taken: the answer says
+ * where to go on, so a repeated one does no harm.
+ */
+export const FilePutInputSchema = z.strictObject({ ...filePieceShape, place: FilePlaceSchema });
+export type FilePutInput = z.infer<typeof FilePutInputSchema>;
+export const FilePutAnswerSchema = z.discriminatedUnion("status", [
+  z.object({ ...FilePieceReceiptSchema.shape, status: z.literal("ok") }),
+  z.object({
+    status: z.enum(["offline", "asleep", "update-required", "unavailable", "disk-full"]),
+  }),
+]);
+export type FilePutAnswer = z.infer<typeof FilePutAnswerSchema>;
 
 const fileOpen = <T extends z.ZodType>(resource: T) =>
   z.discriminatedUnion("status", [
@@ -66,6 +88,8 @@ export const fileOpenResponse = (input: TranscriptFileOpenInput) =>
 export const TranscriptFileContentInputSchema = z.strictObject({
   threadId: ThreadIdSchema.nullable(),
   resource: FileResourceSchema,
+  /** Only this part, of a file of any size: `sizeBytes` is then the part's. */
+  range: FileRangeSchema.optional(),
 });
 export const TranscriptFileContentSchema = z.object({
   bytes: z

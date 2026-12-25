@@ -3,8 +3,10 @@ import { createReadStream, createWriteStream, constants as fsConstants } from "n
 import { link, lstat, open, readFile, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { Writable } from "node:stream";
+import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import { parseHostConfig } from "@opensteer/config";
+import { TransferCopyOfferSchema } from "@opensteer/control-plane-protocol/main-computer-completion";
 import { OpensteerError, RunnerIdSchema } from "@opensteer/core";
 import { ArchiveFormatError, SealedArchiveError } from "@opensteer/deployment-archive";
 import { noFollowFlag, syncDirectory } from "@opensteer/shared/privateFiles";
@@ -15,18 +17,28 @@ import {
   exportDeployment,
   prepareRestoredDeployment,
 } from "./deployment-transfer.js";
+import { receiveCopies, receiveHostCopy } from "./arrived-copies.js";
 
 const usage = `Usage, with the Host's own configuration in the environment:
-  deployment-transfer restored [--epoch <n> --host-credential-file <0600-file>]
+  deployment-transfer restored [--epoch <n> --host-credential-file <0600-file>
+      | --transfer-id <id> --completion-token-file <0600-file> --from-epoch <n>
+        --connect-generation <n>]
+  deployment-transfer receive --into <folder> [--agent-home <dir>]
   deployment-transfer export --output <file|-> [--quiesced] [--agent-home <dir>]
   deployment-transfer adopt --input <file|->
       (--data-key-file <file> | --unauthenticated-plain-archive)
       [--promote-runner <runnerId>] [--agent-home <dir>] [--credential-key-out <file>]
-      [--transfer-id <id> (--completion-token-file <0600-file> | --completion-token <token>)
+      [--arrived <folder>] [--transfer-id <id> (--completion-token-file <0600-file> | --completion-token <token>)
        --from-epoch <n>]
 
 restored readies a database that came back from a backup, before its Host starts; a Cloud
-Computer's takes the epoch and credential its Account gave it. Repeat it until it exits 0.
+Computer's takes the epoch and credential its Account gave it. The copy a Mac kept of a Home that
+moved away takes the transfer its Account opened for it; after a failure, start from a fresh copy.
+Repeat any other until it exits 0.
+receive brings the Home's own files of a move into a folder here while the person still works on the
+old computer. It reads the offer of the move's copies as JSON from stdin, and goes on where it stopped
+when it is run again. adopt then takes them from there: --arrived. With --agent-home it brings Agent
+home too, beside that folder, where the main computer's Runner puts it in place after adopt.
 export writes this Home's plaintext archive. adopt runs before the Host first starts on this
 computer, into its empty database and folders, and takes only an archive written after its Home
 was sealed for a move. It takes a sealed archive and the file holding its data key (32 bytes,
@@ -35,7 +47,9 @@ so adopting one takes --unauthenticated-plain-archive. A summary goes to stderr 
 line.
 Exit 3: the archive needs a newer Opensteer ("Update Opensteer on this computer").
 Exit 4: the archive did not authenticate under its key, or is not an archive: nothing was placed,
-and a fresh download of it may go through.`;
+and a fresh download of it may go through.
+Exit 6: the disk is full. Exit 8: nobody offers the copies at the old address now; what arrived stays.
+Exit 7: Agent home has no place here now, as when the disk it is on is not connected.`;
 
 async function readSecretFile(path: string, name: string): Promise<string> {
   const handle = await open(path, fsConstants.O_RDONLY | noFollowFlag());
@@ -131,14 +145,33 @@ export async function deploymentTransferMain(
 ): Promise<number> {
   const [command, ...rest] = argv;
   if (command === "restored") {
-    const { epoch, "host-credential-file": file } = parseArgs({
+    const {
+      epoch,
+      "host-credential-file": file,
+      "transfer-id": transferId,
+      "completion-token-file": tokenFile,
+      "from-epoch": fromEpoch,
+      "connect-generation": connectGeneration,
+    } = parseArgs({
       args: rest,
-      options: { epoch: { type: "string" }, "host-credential-file": { type: "string" } },
+      options: {
+        epoch: { type: "string" },
+        "host-credential-file": { type: "string" },
+        "transfer-id": { type: "string" },
+        "completion-token-file": { type: "string" },
+        "from-epoch": { type: "string" },
+        "connect-generation": { type: "string" },
+      },
       strict: true,
     }).values;
     if (
       (epoch === undefined) !== (file === undefined) ||
-      !/^[1-9][0-9]{0,8}$/u.test(epoch ?? "1")
+      (transferId === undefined) !== (tokenFile === undefined) ||
+      (transferId === undefined) !== (fromEpoch === undefined) ||
+      (transferId === undefined) !== (connectGeneration === undefined) ||
+      (epoch !== undefined && fromEpoch !== undefined) ||
+      !/^[1-9][0-9]{0,8}$/u.test(epoch ?? fromEpoch ?? "1") ||
+      !/^[0-9]{1,15}$/u.test(connectGeneration ?? "0")
     ) {
       process.stderr.write(`${usage}\n`);
       return 2;
@@ -147,8 +180,34 @@ export async function deploymentTransferMain(
       file === undefined
         ? undefined
         : { epoch: Number(epoch), hostCredential: await readSecretFile(file, "Host credential") };
-    await prepareRestoredDeployment(parseHostConfig(environment), fence);
+    const reclaim =
+      transferId === undefined
+        ? undefined
+        : {
+            transferId,
+            completionToken: await readSecretFile(tokenFile!, "completion token"),
+            fromEpoch: Number(fromEpoch),
+            connectGeneration: Number(connectGeneration),
+          };
+    await prepareRestoredDeployment(parseHostConfig(environment), fence, reclaim);
     return 0;
+  }
+  if (command === "receive") {
+    const { into, "agent-home": agentHome } = parseArgs({
+      args: rest,
+      options: { into: { type: "string" }, "agent-home": { type: "string" } },
+      strict: true,
+    }).values;
+    if (!into) {
+      process.stderr.write(`${usage}\n`);
+      return 2;
+    }
+    const offer = TransferCopyOfferSchema.parse(JSON.parse(await text(process.stdin)));
+    const stop = new AbortController();
+    process.once("SIGTERM", () => stop.abort(new Error("Stopped")));
+    return agentHome
+      ? receiveCopies(into, agentHome, offer, stop.signal)
+      : receiveHostCopy(into, offer, stop.signal);
   }
   const { values } = parseArgs({
     args: rest,
@@ -163,6 +222,7 @@ export async function deploymentTransferMain(
       "completion-token": { type: "string" },
       "completion-token-file": { type: "string" },
       "from-epoch": { type: "string" },
+      arrived: { type: "string" },
       "data-key-file": { type: "string" },
       "unauthenticated-plain-archive": { type: "boolean", default: false },
       help: { type: "boolean", default: false },
@@ -242,6 +302,7 @@ export async function deploymentTransferMain(
           ? { promoteRunnerId: RunnerIdSchema.parse(values["promote-runner"]) }
           : {}),
         ...(values["agent-home"] ? { agentHome: values["agent-home"] } : {}),
+        ...(values.arrived ? { arrived: values.arrived } : {}),
         ...(values["credential-key-out"] ? { credentialKeyOut: values["credential-key-out"] } : {}),
         ...(completion ? { completion } : {}),
       },

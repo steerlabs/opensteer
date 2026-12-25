@@ -189,6 +189,13 @@ export async function readThreadHistory(
   );
 }
 
+/** How many of the 40 hits may be tasks found by their name, the most recently asked first. */
+const maxNamedTasks = 20;
+
+/**
+ * The person's tasks that a search finds: those whose name holds every word, each at its newest
+ * message, then messages that say the words.
+ */
 // Limit before extracting text. In particular a common word needn't rank a million messages.
 export function searchTaskMessages(
   database: Kysely<DatabaseSchema>,
@@ -197,7 +204,39 @@ export function searchTaskMessages(
 ) {
   return withPersonalReadTransaction(database, async (tx) => {
     await requirePersonalOwner(tx, ownerId);
-    return tx
+    const words = query.toLowerCase().split(/\s+/u).filter(Boolean);
+    const named = await tx
+      .selectFrom("threads")
+      .innerJoinLateral(
+        (eb) =>
+          eb
+            .selectFrom("messages")
+            .whereRef("messages.threadId", "=", "threads.id")
+            .where(sql<boolean>`messages.published and messages.kind <> 'continuation'`)
+            .where(keptMessageSql())
+            .orderBy("messages.sequence", "desc")
+            .limit(1)
+            .select([
+              "messages.id as messageId",
+              sql<string>`coalesce(left((
+                select string_agg(part->>'text', ' ') from jsonb_array_elements(messages.content) part
+                where part->>'type'='text'
+              ), 320), '')`.as("excerpt"),
+            ])
+            .as("newest"),
+        (join) => join.onTrue(),
+      )
+      .where("threads.createdBy", "=", ownerId)
+      .where("threads.removedAt", "is", null)
+      .where(sidebarTaskSql())
+      .where((eb) =>
+        eb.and(words.map((word) => sql<boolean>`strpos(lower(threads.title), ${word}) > 0`)),
+      )
+      .orderBy("threads.askedAt", (order) => order.desc().nullsLast())
+      .limit(maxNamedTasks)
+      .select(["threads.id as threadId", "threads.title", "newest.messageId", "newest.excerpt"])
+      .execute();
+    const said = await tx
       .selectFrom("messages")
       .innerJoin("threads", "threads.id", "messages.threadId")
       .where("threads.createdBy", "=", ownerId)
@@ -218,5 +257,12 @@ export function searchTaskMessages(
       ])
       .limit(40)
       .execute();
+    const shown = new Set(named.map(({ messageId }) => messageId));
+    return [
+      ...named.map((hit) => ({ ...hit, byTitle: true as const })),
+      ...said
+        .filter(({ messageId }) => !shown.has(messageId))
+        .map((hit) => ({ ...hit, byTitle: undefined })),
+    ].slice(0, 40);
   });
 }

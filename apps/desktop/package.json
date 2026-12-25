@@ -109,6 +109,7 @@
     "@opensteer/media": "workspace:*",
     "@opensteer/runner-auth": "workspace:*",
     "@opensteer/runner-client": "workspace:*",
+    "@opensteer/deployment-archive": "workspace:*",
     "@opensteer/deployment-authority": "workspace:*",
     "@opensteer/shared": "workspace:*",
     "fflate": "catalog:",

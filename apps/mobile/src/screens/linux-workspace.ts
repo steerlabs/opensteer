@@ -5,11 +5,8 @@ import {
   linuxWakeDetail,
   personalComputerPower,
   linuxWorkspaceTitles,
-  workerAccessView,
-  workerConsent,
-  workerDurations,
-  workerSelectionSummary,
-  type WorkerSelection,
+  workersTitle,
+  workersView,
 } from "@opensteer/client/computers";
 import type {
   LinuxWorkspace,
@@ -22,11 +19,9 @@ export function linuxWorkspaceSection(
   workspace: LinuxWorkspace,
   pending: boolean,
   submit: (request: LinuxWorkspaceChangeRequest) => void,
-  editWorkers: (selection: WorkerSelection) => void,
-  reviewWorkers: () => void,
   personalLinux = false,
 ): NativeSettingsSection {
-  const { state, device, revision, alwaysOn, activeWorkers, workerAccess } = workspace;
+  const { state, device, revision, alwaysOn, activeWorkers } = workspace;
   const power = personalLinux ? personalComputerPower(workspace) : null;
   const setup = state === "available";
   const running = state === "running";
@@ -193,56 +188,28 @@ export function linuxWorkspaceSection(
       });
   }
 
-  const view = workerAccessView(workspace);
-  if (view) {
+  const workers = workersView(workspace);
+  if (workers) {
+    const flip = () => {
+      if (workers.change) change(workers.change);
+    };
     rows.push({
       key: "workers",
-      kind: "text",
-      label: "Workers",
-      detail: view.detail,
-    });
-    if (view.workers.length && workerAccess)
-      rows.push({
-        key: "active-workers",
-        kind: "button",
-        label: "Active workers",
-        opens: true,
-        disabled: pending,
-        onPress: () => {
-          if (!pending) reviewWorkers();
-        },
-      });
-    if (view.canAllow)
-      rows.push({
-        key: "allow-workers",
-        kind: "button",
-        label: view.allowed ? "Change limits" : "Allow workers",
-        opens: true,
-        disabled: waiting,
-        onPress: () => {
-          if (!waiting) editWorkers(view.initial);
-        },
-      });
-    if (view.canStop && workerAccess)
-      rows.push({
-        key: "stop-workers",
-        kind: "button",
-        label: "Turn off workers",
-        destructive: true,
-        disabled: pending,
-        onPress: () => {
-          if (pending) return;
-          Alert.alert("Turn off workers?", view.stopNotice, [
+      kind: "toggle",
+      label: workersTitle,
+      value: workers.on,
+      disabled: pending || !workers.change,
+      detail: workers.detail,
+      onChange: (value) => {
+        if (value === workers.on) return;
+        if (!workers.warning) flip();
+        else
+          Alert.alert("Turn off extra computers?", workers.warning, [
             { text: "Cancel", style: "cancel" },
-            {
-              text: "Turn off workers",
-              style: "destructive",
-              onPress: () =>
-                change({ kind: "stop-workers", accessRevision: workerAccess.revision }),
-            },
+            { text: "Turn off", style: "destructive", onPress: flip },
           ]);
-        },
-      });
+      },
+    });
   }
   if (state === "stopped" || failed) {
     rows.push({
@@ -313,145 +280,12 @@ export function linuxWorkspaceSection(
   };
 }
 
-/** A worker can finish and another take its place without changing the count or either revision. */
-export function sameWorkerAccess(before: LinuxWorkspace, now: LinuxWorkspace, workerId?: string) {
-  if (workerId !== undefined) {
-    if (!now.workers || now.workers.length !== now.activeWorkers) return false;
-    const worker = before.workers?.find((item) => item.id === workerId);
-    const current = now.workers.find((item) => item.id === workerId);
-    if (
-      !worker ||
-      !current ||
-      worker.startedAt !== current.startedAt ||
-      worker.state !== current.state
-    )
-      return false;
-  }
+/** Whether the switch still means what it meant when the person touched it. */
+export function sameWorkerAccess(before: LinuxWorkspace, now: LinuxWorkspace) {
   return (
-    before.revision === now.revision &&
-    before.state === now.state &&
-    before.activeWorkers === now.activeWorkers &&
-    before.workerLimit === now.workerLimit &&
     before.workerAccess !== undefined &&
-    now.workerAccess !== undefined &&
-    before.workerAccess.revision === now.workerAccess.revision &&
+    before.workerAccess.revision === now.workerAccess?.revision &&
     before.workerAccess.limit === now.workerAccess.limit &&
-    before.workerAccess.expiresAt === now.workerAccess.expiresAt
+    before.workerLimit === now.workerLimit
   );
-}
-
-/** Keep the main Linux controls within reach even when many workers are active. */
-export function activeWorkersSection(
-  workspace: LinuxWorkspace,
-  pending: boolean,
-  submit: (request: LinuxWorkspaceChangeRequest) => void,
-): NativeSettingsSection {
-  const workers = workerAccessView(workspace)?.workers;
-  const access = workspace.workerAccess;
-  if (!access || !workers?.length)
-    return {
-      key: "active-workers",
-      title: "",
-      rows: [
-        {
-          key: "empty",
-          kind: "text",
-          label: workspace.activeWorkers ? "Worker details are unavailable." : "No active workers.",
-        },
-      ],
-    };
-  return {
-    key: "active-workers",
-    title: "",
-    rows: workers.map((worker) => ({
-      key: worker.id,
-      kind: "button",
-      label: `Stop ${worker.title}`,
-      detail: worker.detail,
-      destructive: true,
-      disabled: pending,
-      onPress: () => {
-        if (pending) return;
-        Alert.alert(worker.title, worker.notice, [
-          { text: "Cancel", style: "cancel" },
-          {
-            text: "Stop worker",
-            style: "destructive",
-            onPress: () =>
-              submit({
-                revision: workspace.revision,
-                change: {
-                  kind: "stop-worker",
-                  accessRevision: access.revision,
-                  workerId: worker.id,
-                },
-              }),
-          },
-        ]);
-      },
-    })),
-  };
-}
-
-export function workerLimitsSection(
-  workspace: LinuxWorkspace | undefined,
-  selection: WorkerSelection,
-  pending: boolean,
-  select: (value: WorkerSelection) => void,
-  confirm: () => void,
-): NativeSettingsSection {
-  const view = workspace && workerAccessView(workspace);
-  if (!view?.canAllow)
-    return {
-      key: "worker-limits",
-      title: "",
-      rows: [
-        {
-          key: "changed",
-          kind: "text",
-          label: "Linux changed. Close this sheet and check the latest limits.",
-        },
-      ],
-    };
-  return {
-    key: "worker-limits",
-    title: "",
-    rows: [
-      {
-        key: "limit",
-        kind: "chips",
-        label: "Maximum workers at once",
-        menu: true,
-        choices: view.limits,
-        value: String(selection.limit),
-        onChange: (value) => {
-          if (!pending && view.limits.some((limit) => limit.value === value))
-            select({ ...selection, limit: Number(value) });
-        },
-      },
-      {
-        key: "duration",
-        kind: "chips",
-        label: "Allow for",
-        menu: true,
-        choices: workerDurations,
-        value: String(selection.durationHours ?? "always"),
-        onChange: (value) => {
-          const duration = workerDurations.find((entry) => entry.value === value);
-          if (!pending && duration) select({ ...selection, durationHours: duration.hours });
-        },
-      },
-      { key: "consent", kind: "text", label: workerConsent(selection) },
-      {
-        key: "confirm",
-        kind: "button",
-        label: view.allowed ? "Update limits" : "Allow access",
-        detail: workerSelectionSummary(selection),
-        disabled: pending,
-        onPress: () => {
-          if (!pending) confirm();
-        },
-      },
-    ],
-  };
 }

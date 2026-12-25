@@ -8,6 +8,8 @@ import {
   open,
   readFile,
   readdir,
+  readlink,
+  rename,
   rm,
   stat,
   symlink,
@@ -139,7 +141,7 @@ async function sourceArchive(): Promise<Buffer> {
     output,
   );
   const archive = await archived;
-  expect(report.skipped).toEqual(["agent-home/link"]);
+  expect(report.skipped).toEqual([]);
   expect(await readdir(join(root, "spool"))).toEqual([]);
   return archive;
 }
@@ -174,7 +176,7 @@ describe("the plaintext container", () => {
     expect(await readFile(join(out, "host-plugins", "data", "packages", "a.json"), "utf8")).toBe(
       "{}",
     );
-    await expect(stat(join(home, "link"))).rejects.toThrow();
+    expect(await readlink(join(home, "link"))).toBe("/etc/passwd");
   });
 
   it("refuses to export a tree whose folder is missing, naming it", async () => {
@@ -192,6 +194,27 @@ describe("the plaintext container", () => {
         new PassThrough(),
       ),
     ).rejects.toThrow(`The agent-home folder ${join(root, "gone")} does not exist`);
+  });
+
+  it("never takes a tree whose disk was pulled out while it was read for one that was emptied", async () => {
+    // As on a Mac, where a folder is read by its name.
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+    vi.resetModules();
+    try {
+      const { treeEntries } = await import("./container.js");
+      const tree = join(root, "disk");
+      await mkdir(tree);
+      await writeFile(join(tree, "notes.md"), "mine");
+      const report = { skipped: [], left: [], files: 0, bytes: 0 };
+      const entries = treeEntries({ root: "agent-home", directory: tree }, root, report);
+      expect((await entries.next()).done).toBe(false);
+      await rename(tree, `${tree}-away`);
+      await expect(entries.next()).rejects.toThrow("agent-home moved while it was being archived");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      vi.resetModules();
+    }
   });
 
   it("refuses trees the manifest does not list", async () => {
@@ -355,35 +378,36 @@ describe("the plaintext container", () => {
     }
   });
 
-  it("fails naming the path and never leaks bytes when a regular file is hard-linked outside the tree", async () => {
+  it("carries a file that also has a name outside the tree, as a file of its own", async () => {
     const home = join(root, "home-ext-link");
     const outside = join(root, "outside-ext-link");
     await mkdir(home);
     await mkdir(outside);
-    await writeFile(join(outside, "host-private.pem"), "PRIVATE");
-    await link(join(outside, "host-private.pem"), join(home, "linked.pem"));
+    // As a local `git clone` shares its objects, or a package manager its store.
+    await writeFile(join(outside, "object"), "shared", { mode: 0o444 });
+    await link(join(outside, "object"), join(home, "object"));
+    await link(join(outside, "object"), join(home, "again"));
     await writeFile(join(root, "dump"), Buffer.from("PGDMP-fake"));
     await mkdir(join(root, "spool"));
-    const chunks: Buffer[] = [];
-    const output = new Writable({
-      write: (chunk: Buffer, _encoding, callback) => {
-        chunks.push(Buffer.from(chunk));
-        callback();
+    const output = new PassThrough();
+    const archived = buffer(output);
+    const report = await packArchive(
+      {
+        manifest: { ...manifest, trees: ["agent-home"] },
+        databaseDumpPath: join(root, "dump"),
+        trees: [{ root: "agent-home", directory: home }],
+        credentialKey: Buffer.alloc(32, 9),
+        spoolDirectory: join(root, "spool"),
       },
-    });
-    await expect(
-      packArchive(
-        {
-          manifest: { ...manifest, trees: ["agent-home"] },
-          databaseDumpPath: join(root, "dump"),
-          trees: [{ root: "agent-home", directory: home }],
-          credentialKey: Buffer.alloc(32, 9),
-          spoolDirectory: join(root, "spool"),
-        },
-        output,
-      ),
-    ).rejects.toThrow(/agent-home\/linked\.pem.*hard-linked outside the archived tree/u);
-    expect(Buffer.concat(chunks).includes(Buffer.from("PRIVATE"))).toBe(false);
+      output,
+    );
+    expect(report).toMatchObject({ skipped: [], files: 2, bytes: 12 });
+    const out = join(root, "out");
+    await unpackPlain(Readable.from([await archived]), out);
+    for (const name of ["object", "again"]) {
+      expect(await readFile(join(out, "agent-home", name), "utf8")).toBe("shared");
+      expect((await stat(join(out, "agent-home", name))).nlink).toBe(1);
+    }
   });
 
   it("omits a file whose directory entry vanishes mid-walk without failing the backup", async () => {
@@ -490,8 +514,11 @@ describe("the plaintext container", () => {
     }
   });
 
-  it("skips symlinked folders, fifos and sockets without archiving outside data", async () => {
+  it("skips fifos, sockets and links in the Home's own folders, without archiving outside data", async () => {
     const home = join(root, "home");
+    const plugins = join(root, "plugins");
+    await mkdir(plugins);
+    await symlink(join(root, "outside"), join(plugins, "elsewhere"));
     const outside = join(root, "outside");
     await mkdir(home);
     await mkdir(outside);
@@ -508,9 +535,12 @@ describe("the plaintext container", () => {
       const archived = buffer(output);
       const report = await packArchive(
         {
-          manifest: { ...manifest, trees: ["agent-home"] },
+          manifest: { ...manifest, trees: ["host/plugins", "agent-home"] },
           databaseDumpPath: join(root, "dump"),
-          trees: [{ root: "agent-home", directory: home }],
+          trees: [
+            { root: "host/plugins", directory: plugins },
+            { root: "agent-home", directory: home },
+          ],
           credentialKey: Buffer.alloc(32, 9),
           spoolDirectory: join(root, "spool"),
         },
@@ -518,12 +548,14 @@ describe("the plaintext container", () => {
       );
       const archive = await archived;
       expect(report.skipped.sort()).toEqual([
-        "agent-home/elsewhere",
         "agent-home/pipe",
         "agent-home/socket",
+        "host/plugins/elsewhere",
       ]);
       expect(report.files).toBe(1);
       expect(gunzipSync(archive).includes(Buffer.from("PRIVATE"))).toBe(false);
+      await unpackPlain(Readable.from([archive]), join(root, "out"));
+      expect(await readlink(join(root, "out", "agent-home", "elsewhere"))).toBe(outside);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
@@ -736,7 +768,7 @@ describe("the plaintext container", () => {
       ["an absolute path", entry("/etc/passwd", "File", Buffer.from("x"))],
       ["a parent segment", entry("agent-home/../../escape", "File", Buffer.from("x"))],
       ["a path outside the roots", entry("host/keys/host-private.pem", "File", Buffer.from("x"))],
-      ["a symlink", entry("agent-home/link", "SymbolicLink", undefined, "/etc/passwd")],
+      ["a symlink outside the roots", entry("keys/link", "SymbolicLink", undefined, "/etc/passwd")],
       ["a hard link", entry("agent-home/link", "Link", undefined, "agent-home/run.sh")],
       ["a device", entry("agent-home/tty", "CharacterDevice")],
       ["a fifo", entry("agent-home/pipe", "FIFO")],
@@ -781,6 +813,32 @@ describe("the plaintext container", () => {
       const archive = archiveOf(entry("agent-home/a", "File", Buffer.from("x")));
       await expect(unpackPlain(Readable.from([archive]), join(root, "out"))).rejects.toThrow(
         /before its tree's root/u,
+      );
+    });
+
+    it.each([
+      [
+        "a symlink in a folder of the Home's own",
+        [entry("host/plugins/a", "SymbolicLink", undefined, "/etc")],
+      ],
+      [
+        "a file under a symlink of its own",
+        [
+          entry("agent-home/", "Directory"),
+          entry("agent-home/a", "SymbolicLink", undefined, "/etc"),
+          entry("agent-home/a/planted", "File", Buffer.from("x")),
+        ],
+      ],
+    ])("%s", async (_name, bad) => {
+      const archive = archiveOf(
+        entry("host/plugins/", "Directory"),
+        entry("host/attachments/", "Directory"),
+        ...bad,
+        ...(bad.length === 1 ? [entry("agent-home/", "Directory")] : []),
+        entry("keys/credential-key", "File", Buffer.alloc(32, 9)),
+      );
+      await expect(unpackPlain(Readable.from([archive]), join(root, "out"))).rejects.toThrow(
+        ArchiveFormatError,
       );
     });
 

@@ -54,6 +54,8 @@ import {
 import {} from "./apps.js";
 import { MessageOriginSchema, TabViewSchema, ThreadFolderSchema } from "@opensteer/core";
 import {
+  FilePutAnswerSchema,
+  FilePutInputSchema,
   FileSearchAnswerSchema,
   FileSearchInputSchema,
   TranscriptFileOpenInputSchema,
@@ -171,7 +173,6 @@ import {
   IsoDateTimeSchema,
   ThreadTitleSchema,
   ThreadViewSchema,
-  TimeZoneSchema,
   QuietTaskDaysSchema,
   PersonNameSchema,
   TriggerIdSchema,
@@ -207,6 +208,7 @@ import { AssetUrlsInputSchema, AssetUrlsSchema } from "./assets.js";
 import { AttachmentContentSchema, AttachmentReferenceInputSchema } from "./attachments.js";
 import { IdentityConfigViewSchema, OwnerProfileViewSchema } from "./bootstrap.js";
 import {
+  BrowserSignInCopyResultSchema,
   BrowserSignInDecisionSchema,
   BrowserSignInOutcomeSchema,
   BrowserSourceInspectionSchema,
@@ -279,7 +281,10 @@ import {
   HarnessModelSettingsMapViewSchema,
   HarnessModelSettingsSchema,
   HarnessSourceIdSchema,
+  McpServerNameSchema,
+  McpServerViewSchema,
   ModelServerViewSchema,
+  maxMcpServers,
   maxModelServers,
 } from "./runner.js";
 import {
@@ -965,12 +970,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     keyId: NotificationPreviewKeyIdSchema,
     key: NotificationPreviewKeySchema,
   }),
-  // Sent by apps from before `message-origin-v1`; accepted and ignored.
-  z.strictObject({
-    type: z.literal("viewer.timeZone.update"),
-    idempotencyKey: idempotencyKeySchema,
-    timeZone: TimeZoneSchema,
-  }),
   z.strictObject({
     type: z.literal("settings.aiSetup.finish"),
     idempotencyKey: idempotencyKeySchema,
@@ -1003,14 +1002,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
       .describe("Publish without switching by default. Only a direct owner action can activate."),
   }),
   InterfaceChoiceSchema.partial({ expectedActiveBuildId: true }),
-  /** Starts a task that updates the custom interface: the button of an interface from before this. */
-  z.strictObject({
-    type: z.literal("ui.update"),
-    request: z.string().trim().min(1).max(1600).optional(),
-    expectedActiveBuildId: UiBuildIdSchema.optional(),
-    idempotencyKey: idempotencyKeySchema,
-    platform: z.literal("web"),
-  }),
   // How many untouched days move the reader's tasks to Done. Needs `quiet-tasks-v1`.
   z.strictObject({
     type: z.literal("viewer.quietTasks.update"),
@@ -1197,6 +1188,23 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("harness.install"),
   }),
   HarnessSignInProposalSchema.extend({ methodId: z.string().min(1).max(100) }),
+  /** Signs in to one of the account's MCP servers; the rest of the flow is the account's own. */
+  z.strictObject({
+    environmentId: EnvironmentIdSchema,
+    harnessInstanceId: HarnessInstanceIdSchema,
+    idempotencyKey: idempotencyKeySchema,
+    mcpServer: McpServerNameSchema,
+    type: z.literal("harness.mcpServer.signIn"),
+  }),
+  /** Whether the account's engine loads one of the person's own MCP servers in Opensteer. */
+  z.strictObject({
+    enabled: z.boolean(),
+    environmentId: EnvironmentIdSchema,
+    harnessInstanceId: HarnessInstanceIdSchema,
+    idempotencyKey: idempotencyKeySchema,
+    mcpServer: McpServerNameSchema,
+    type: z.literal("harness.mcpServer.set"),
+  }),
   z.strictObject({
     environmentId: EnvironmentIdSchema,
     harnessInstanceId: HarnessInstanceIdSchema,
@@ -1270,11 +1278,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   AccountUnlinkSchema.extend({
     step: z.enum(["revoke-sessions", "remove-link"]).optional(),
   }),
-  /**
-   * Kept so older apps still parse: a Home refuses it with `conflict`, since Opensteer keeps no
-   * copy in the account; Export is the person's copy. The person's own: agents never run it.
-   */
-  z.strictObject({ idempotencyKey: idempotencyKeySchema, type: z.literal("backup.run") }),
   /**
    * Starts moving Opensteer to another main computer: one of this Opensteer's Macs, or a Cloud
    * Computer the account bought. The person's own: agents never run it.
@@ -1536,6 +1539,18 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     surfaceId: BrowserSurfaceIdSchema.optional(),
     url: z.string().min(1).max(2_048),
   }),
+  z
+    .strictObject({
+      from: z.union([BrowserProfileIdSchema, BrowserSourceIdSchema]),
+      idempotencyKey: idempotencyKeySchema,
+      sites: z.array(z.string().min(1).max(2_048)).min(1).max(500).optional(),
+      to: BrowserProfileIdSchema,
+      type: z.literal("browser.sign-in.copy"),
+    })
+    .refine((command) => command.from !== command.to, {
+      message: "Choose two different browsers.",
+      path: ["to"],
+    }),
   z.strictObject({
     decision: BrowserSignInDecisionSchema,
     idempotencyKey: idempotencyKeySchema,
@@ -1602,27 +1617,6 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     expectedVersion: ExitRevision,
     setting: BrowserExitSettingSchema,
   }),
-  /**
-   * The owner's Restart browser on a Cloud Computer's pooled browser: its pages and saved state
-   * are discarded and it starts fresh. Sent only to a Home that reports that pooled browser;
-   * every other Home refuses it.
-   */
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    runnerId: z.string().min(1).max(200),
-    type: z.literal("browser.pool.restart"),
-  }),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    sessionId: z.string().min(1),
-    type: z.literal("browser.session.dismiss"),
-  }),
-  z.strictObject({
-    idempotencyKey: idempotencyKeySchema,
-    surfaceId: z.string().min(1).max(200),
-    noticeId: z.string().min(1).max(200),
-    type: z.literal("browser.pool.notice.seen"),
-  }),
   /** Forgets one address from the person's own profile's history, and its site's icon when unused. */
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
@@ -1652,6 +1646,12 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     status: z.enum(["active", "paused", "archived"]),
     triggerId: TriggerIdSchema,
     type: z.literal("trigger.status.set"),
+  }),
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    nextFireAt: IsoDateTimeSchema,
+    triggerId: TriggerIdSchema,
+    type: z.literal("trigger.reschedule"),
   }),
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
@@ -1831,7 +1831,6 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     keyId: NotificationPreviewKeyIdSchema,
     registered: z.literal(true),
   }),
-  z.object({ timeZone: TimeZoneSchema, type: z.literal("viewer.timeZone.update") }),
   z.object({ type: z.literal("settings.aiSetup.finish") }),
   z.object({
     policy: IdleCompactionPolicyViewSchema,
@@ -1847,7 +1846,6 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     platform: UiPlatformSchema,
     active: UiBuildSchema.nullable(),
   }),
-  z.object({ type: z.literal("ui.update"), platform: z.literal("web"), taskId: ThreadIdSchema }),
   z.object({ quietTaskDays: QuietTaskDaysSchema, type: z.literal("viewer.quietTasks.update") }),
   // `applied` is false when the Account already had a newer name, which `profile` then shows.
   z.object({
@@ -1892,6 +1890,8 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ harness: harnessRecordSchema, type: z.literal("harness.default.set") }),
   z.object({ type: z.literal("harness.delete") }),
   harnessAuthenticationEnvelopeSchema.extend({ type: z.literal("harness.authentication.begin") }),
+  harnessAuthenticationEnvelopeSchema.extend({ type: z.literal("harness.mcpServer.signIn") }),
+  z.object({ enabled: z.boolean(), type: z.literal("harness.mcpServer.set") }),
   harnessAuthenticationEnvelopeSchema.extend({ type: z.literal("harness.authentication.submit") }),
   harnessAuthenticationEnvelopeSchema.extend({ type: z.literal("harness.authentication.logout") }),
   harnessAuthenticationEnvelopeSchema.extend({ type: z.literal("harness.authentication.cancel") }),
@@ -1920,7 +1920,6 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     access: PersonalRemoteAccessStatusSchema,
   }),
   z.object({ type: z.literal("personal.accountLink.unlink") }),
-  z.object({ type: z.literal("backup.run") }),
   z.object({
     type: z.literal("mainComputer.change.start"),
     mainComputer: MainComputerStatusSchema,
@@ -2007,6 +2006,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("browser.source.revoke") }),
   z.object({ type: z.literal("browser.site.remove") }),
   z.object({ type: z.literal("browser.session.sign-in"), outcome: BrowserSignInOutcomeSchema }),
+  BrowserSignInCopyResultSchema,
   /** `outcome` is null after a decline. A pending Request stays pending on any problem. */
   z.object({
     type: z.literal("browser.sign-in.respond"),
@@ -2026,12 +2026,9 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     deletion: BrowserProfileDeletionSchema.optional().catch(undefined),
   }),
   z.object({ type: z.literal("browser.session.close") }),
-  z.object({ type: z.literal("browser.session.dismiss") }),
   z.object({ type: z.literal("device.exit.enable") }),
   z.object({ type: z.literal("device.exit.disable") }),
   z.object({ type: z.literal("browser.exit.set") }),
-  z.object({ type: z.literal("browser.pool.restart") }),
-  z.object({ type: z.literal("browser.pool.notice.seen") }),
   z.object({ type: z.literal("browser.history.remove") }),
   z.object({ type: z.literal("browser.history.clear") }),
   z.object({
@@ -2052,6 +2049,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     type: z.literal("trigger.update"),
   }),
   z.object({ trigger: TriggerViewSchema, type: z.literal("trigger.status.set") }),
+  z.object({ trigger: TriggerViewSchema, type: z.literal("trigger.reschedule") }),
   z.object({ occurrence: TriggerOccurrenceViewSchema, type: z.literal("trigger.run") }),
   z.object({
     canceledOccurrenceIds: z.array(z.string().min(1)).max(100),
@@ -2391,6 +2389,19 @@ const hostApiGroup3 = defineRpc({
     z.object({ servers: z.array(ModelServerViewSchema).max(maxModelServers) }),
   ),
   /**
+   * The person's own MCP servers one account's engine loads, asked of the engine now: it starts
+   * them, so read this when someone looks. Only for an engine whose `harnessDrivers` entry says
+   * `mcpServers`.
+   */
+  "harness.mcpServers.list": declaration(
+    "POST",
+    z.strictObject({
+      environmentId: EnvironmentIdSchema,
+      harnessInstanceId: HarnessInstanceIdSchema,
+    }),
+    z.object({ servers: z.array(McpServerViewSchema).max(maxMcpServers) }),
+  ),
+  /**
    * A voice call on one of the person's ChatGPT accounts on that computer,
    * as one Run on the person's Voice Thread. The client's offer
    * goes to the Runner, which creates the call; audio then flows between the
@@ -2504,6 +2515,8 @@ const hostApiGroup4 = defineRpc({
             messageId: MessageIdSchema,
             title: z.string(),
             excerpt: z.string(),
+            /** The task's name holds the words; this is its newest message. */
+            byTitle: z.literal(true).optional(),
           }),
         )
         .max(40),
@@ -2544,6 +2557,10 @@ const hostApiGroup4 = defineRpc({
   "asset.urls": declaration("POST", AssetUrlsInputSchema, AssetUrlsSchema),
   "file.open": declaration("POST", TranscriptFileOpenInputSchema, TranscriptFileOpenSchema),
   "file.search": declaration("POST", FileSearchInputSchema, FileSearchAnswerSchema),
+  "file.put": {
+    ...declaration("POST", FilePutInputSchema, FilePutAnswerSchema),
+    binaryRequest: true,
+  },
   "file.content": declaration(
     "GET",
     TranscriptFileContentInputSchema,
@@ -2862,6 +2879,7 @@ export const hostFeatureCapabilities: Readonly<
 > = {
   "rpc automaticModels.get": "automatic-models-v1",
   "rpc browser.searchSuggestions.get": "browser-search-suggestions-v1",
+  "command browser.sign-in.copy": "browser-sign-in-copy-v1",
   "command device.exit.enable": "hosted-browser-exit-v1",
   "command device.exit.disable": "hosted-browser-exit-v1",
   "command browser.exit.set": "hosted-browser-exit-v1",
@@ -2890,7 +2908,8 @@ export const hostFeatureCapabilities: Readonly<
   "command thread.limitRecovery.set": "usage-limit-recovery-v1",
   "command settings.aiSetup.finish": "ai-setup-v1",
   "command settings.usageLimitRecovery.set": "usage-limit-recovery-v1",
-  // These shipped together. An older Home starts a task with `thread.create`.
+  "command trigger.reschedule": "automation-reschedule-v1",
+  // These shipped together.
   "command thread.start": "message-execution-v1",
   "command thread.fork": "message-execution-v1",
   "command thread.rewind": "message-execution-v1",
@@ -2900,7 +2919,11 @@ export const hostFeatureCapabilities: Readonly<
   "rpc thread.backgroundWork.get": "message-execution-v1",
   "rpc tasks.search": "message-execution-v1",
   "rpc file.search": "message-execution-v1",
+  "rpc file.put": "file-pieces-v1",
   "command harness.extraModels.set": "message-execution-v1",
+  "rpc harness.mcpServers.list": "mcp-servers-v1",
+  "command harness.mcpServer.signIn": "mcp-servers-v1",
+  "command harness.mcpServer.set": "mcp-servers-v1",
 };
 
 export interface HostApiServerContext {

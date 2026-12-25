@@ -342,6 +342,7 @@ export class PersonalResources {
           rows.map((harness) => ({
             ...harnessView(harness),
             ...(harness.reportedSignedOut ? { reportedSignedOut: true } : {}),
+            ...(harness.wasSignedInAs ? { wasSignedInAs: harness.wasSignedInAs } : {}),
             automaticEligible: automaticallyEligible(harness, excluded),
           })),
           (harnesses) => ({ kind: "harness", harnesses }),
@@ -405,6 +406,9 @@ export class PersonalResources {
         }),
         status: runner ? "connected" : "disconnected",
         ...(managedWorkspace ? { managedWorkspace: true as const } : {}),
+        ...(environment.runnerId && this.#dependencies.runners.startsAnew(environment.runnerId)
+          ? { startsAnew: true as const }
+          : {}),
         can: {
           // Every computer of the person's that runs tasks (the rows are admitted already),
           // connected or woken by a task, and with its Agents switch on.
@@ -419,6 +423,9 @@ export class PersonalResources {
           const stopped = runnerId ? this.#dependencies.runners.agentsStoppedSince(runnerId) : null;
           return stopped ? { agentsStoppedSince: stopped.toISOString() } : {};
         })(),
+        ...(runner && this.#dependencies.runners.isAgentHomeArriving(runner.runnerId)
+          ? { filesArriving: true as const }
+          : {}),
       };
     });
   }

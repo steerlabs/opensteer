@@ -107,19 +107,20 @@ describe("SealedHome", () => {
     const { rule } = await harness(false);
     let during = -1;
     await expect(
-      rule.count(async () => {
+      rule.count("a change", async () => {
         during = rule.running();
         return "done";
       }),
     ).resolves.toBe("done");
     expect(during).toBe(1);
     await expect(
-      rule.count(async () => {
+      rule.count("a change", async () => {
         throw new Error("refused at the door");
       }),
     ).rejects.toThrow("refused at the door");
     expect(rule.running()).toBe(0);
-    const release = rule.enter();
+    const release = rule.enter("another change");
+    expect(rule.holders()).toEqual([expect.stringMatching(/^another change since \d{4}-/u)]);
     release();
     release();
     expect(rule.running()).toBe(0);
@@ -130,7 +131,7 @@ describe("SealedHome", () => {
     const seal = new MainComputerSeal({
       state,
       inFlight: async () => nothingInFlight,
-      commandsRunning: () => rule.running(),
+      changesRunning: () => rule.holders(),
       fence: (sealed) => rule.fence(sealed),
       stopRun: async () => {},
       settle: async () => {},
@@ -138,19 +139,19 @@ describe("SealedHome", () => {
       pollMs: 1,
       sleep: () => new Promise((resolve) => setImmediate(resolve)),
     });
-    const before = rule.admit();
+    const before = rule.admit("a send");
     expect(before).toBeTypeOf("function");
     before!();
     await seal.seal("trf_1");
     expect(rule.sealed()).toBe(true);
-    expect(rule.admit()).toBeUndefined();
+    expect(rule.admit("a send")).toBeUndefined();
     await seal.unseal("trf_1");
-    expect(rule.admit()).toBeTypeOf("function");
+    expect(rule.admit("a send")).toBeTypeOf("function");
     // A Home that restarted sealed is sealed from its first request.
     await state.seal({ transferId: "trf_2", at: new Date() });
     const restarted = new SealedHome({ read: () => state.read(), stopMove: async () => {} });
     await restarted.load();
-    expect(restarted.admit()).toBeUndefined();
+    expect(restarted.admit("a send")).toBeUndefined();
   });
 
   it("holds the seal's drain until a change that passed the rule before the seal finishes", async () => {
@@ -179,7 +180,7 @@ describe("SealedHome", () => {
         if (polls === 2) finish();
         return nothingInFlight;
       },
-      commandsRunning: () => rule.running(),
+      changesRunning: () => rule.holders(),
       fence: (sealed) => rule.fence(sealed),
       stopRun: async () => {},
       settle: async () => {},

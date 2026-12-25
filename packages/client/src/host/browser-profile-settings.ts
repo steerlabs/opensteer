@@ -7,6 +7,7 @@ import {
   type ComputerGlyph,
   type DeviceElsewhere,
 } from "../computers/computers.js";
+import { browserSiteLabel } from "./browser-sign-in.js";
 import { hostedMissingWords, hostedPlaces } from "./browser-controller.js";
 import type { BrowserProfileSummary, HostSnapshot } from "./client.js";
 
@@ -79,6 +80,150 @@ export function browserProfileSettingsRows(
         profile.homeRunnerId === null,
       ),
     );
+}
+
+/**
+ * Default From/To pair when opening "Copy sign-ins…" on a browser profile row.
+ * Uses the already-sorted Settings rows: when this computer has one local
+ * profile and there is one cloud profile — and the person opened the action on
+ * one of those two profiles — pre-fills local → cloud so the common move is one
+ * click; otherwise defaults from the clicked profile into the first other
+ * profile (or from the first connected Chrome into the clicked profile when
+ * there is only one profile).
+ */
+export function browserSignInCopyDefaults(
+  rows: readonly BrowserProfileSettingsRow[],
+  snapshot: Pick<HostSnapshot, "browserPlacements" | "machines">,
+  hereId: string | null,
+  rowProfileId: string,
+  chromeSources: readonly { readonly id: string; readonly connected: boolean }[] = [],
+): { readonly from: string; readonly to: string } | null {
+  if (rows.length === 0) return null;
+  const cloudProfileIds = new Set(
+    hostedPlaces(snapshot.browserPlacements)
+      .map((place) => place.profileId)
+      .filter((id): id is string => Boolean(id)),
+  );
+  const cloudRows = rows.filter((entry) => cloudProfileIds.has(entry.profile.id));
+  const hereMachine = hereId
+    ? snapshot.machines.find(
+        (machine) => machine.id === hereId || machineSelfRunnerId(machine) === hereId,
+      )
+    : null;
+  const hereRunnerId = hereMachine ? machineSelfRunnerId(hereMachine) : null;
+  const localRows = rows.filter((entry) => {
+    if (cloudProfileIds.has(entry.profile.id)) return false;
+    return hereRunnerId ? entry.profile.homeRunnerId === hereRunnerId : true;
+  });
+  if (
+    localRows.length === 1 &&
+    cloudRows.length === 1 &&
+    localRows[0]!.profile.id !== cloudRows[0]!.profile.id &&
+    (rowProfileId === localRows[0]!.profile.id || rowProfileId === cloudRows[0]!.profile.id)
+  ) {
+    return { from: localRows[0]!.profile.id, to: cloudRows[0]!.profile.id };
+  }
+  const other = rows.find((entry) => entry.profile.id !== rowProfileId);
+  if (other) return { from: rowProfileId, to: other.profile.id };
+  const connectedChrome = chromeSources.find((source) => source.connected);
+  if (connectedChrome) return { from: connectedChrome.id, to: rowProfileId };
+  return null;
+}
+
+export interface BrowserSignInCopyStorageIssue {
+  readonly site: string;
+  readonly reason: "open" | "may-ask-again" | "unknown";
+}
+
+function formatSiteList(sites: readonly string[]): {
+  readonly count: number;
+  readonly text: string;
+} {
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  for (const site of sites) {
+    const label = browserSiteLabel(site);
+    if (seen.has(label)) continue;
+    seen.add(label);
+    labels.push(label);
+  }
+  if (labels.length === 0) return { count: 0, text: "" };
+  if (labels.length === 1) return { count: 1, text: labels[0]! };
+  if (labels.length === 2) return { count: 2, text: `${labels[0]} and ${labels[1]}` };
+  if (labels.length === 3)
+    return { count: 3, text: `${labels[0]}, ${labels[1]}, and ${labels[2]}` };
+  return {
+    count: labels.length,
+    text: `${labels.slice(0, 3).join(", ")} and ${labels.length - 3} more`,
+  };
+}
+
+/** Plain summary for a completed `browser.sign-in.copy` command. */
+export function browserSignInCopyResultWords(
+  result: {
+    readonly copied: number;
+    readonly limitedAccess?: readonly string[] | undefined;
+    readonly skipped: readonly { readonly site: string; readonly reason: string }[];
+    readonly storage?: readonly BrowserSignInCopyStorageIssue[] | undefined;
+  },
+  targetProfileName?: string | null,
+): { readonly summary: string; readonly note: string | null } {
+  const { copied, limitedAccess = [], skipped, storage = [] } = result;
+  const skippedPart = skipped.length > 0 ? ` (${skipped.length} skipped)` : "";
+  const summary =
+    copied === 0
+      ? storage.length > 0
+        ? `Some site data may not have come over${skippedPart}.`
+        : skipped.length > 0
+          ? `No sign-ins were copied${skippedPart}.`
+          : "No sign-ins to copy."
+      : `Copied sign-ins for ${copied} ${copied === 1 ? "site" : "sites"}${skippedPart}.`;
+
+  const unknown = formatSiteList(
+    storage.filter((item) => item.reason === "unknown").map((item) => item.site),
+  );
+  const open = formatSiteList(
+    storage.filter((item) => item.reason === "open").map((item) => item.site),
+  );
+  const mayAskAgain = formatSiteList(
+    storage.filter((item) => item.reason === "may-ask-again").map((item) => item.site),
+  );
+  const limited = formatSiteList(limitedAccess);
+  const skippedNames = formatSiteList(skipped.map((item) => item.site));
+
+  const notes: string[] = [];
+  if (unknown.count > 0) {
+    const pronoun = unknown.count === 1 ? "it" : "them";
+    notes.push(
+      `We can’t tell whether everything came over for ${unknown.text}. Check ${pronoun} before you copy ${pronoun} again.`,
+    );
+  }
+  if (open.count > 0) {
+    const target = targetProfileName?.trim();
+    const prefix = target
+      ? `Already open in ${target}: ${open.text}.`
+      : `Already open: ${open.text}.`;
+    notes.push(
+      open.count === 1
+        ? `${prefix} If it asks you to sign in, close its tab and copy again.`
+        : `${prefix} If they ask you to sign in, close their tabs and copy again.`,
+    );
+  }
+  if (mayAskAgain.count > 0) {
+    notes.push(`${mayAskAgain.text} may ask you to sign in again.`);
+  }
+  if (limited.count > 0) {
+    notes.push(
+      `Chrome’s “On specific sites” access may have hidden some cookies for ${limited.text}. Switch it to “On all sites” in Chrome and copy again if ${limited.count === 1 ? "it asks" : "they ask"} you to sign in.`,
+    );
+  }
+  if (skippedNames.count > 0) {
+    notes.push(`Skipped ${skippedNames.text}.`);
+  }
+  if (copied > 0 && mayAskAgain.count === 0 && limited.count === 0) {
+    notes.push("Some sites may ask you to sign in again.");
+  }
+  return { summary, note: notes.length > 0 ? notes.join(" ") : null };
 }
 
 /** Erase-only AI engine sign-in storage rows, one per device, kept separate from person profiles. */

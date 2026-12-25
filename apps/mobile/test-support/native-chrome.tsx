@@ -94,8 +94,10 @@ export const motion = { reduced: true };
 
 export const reanimated = {
   default: {
-    View: (props: Children & { readonly testID?: string }) => (
-      <div data-testid={props.testID}>{props.children}</div>
+    View: (props: Children & { readonly pointerEvents?: string; readonly testID?: string }) => (
+      <div data-pointer-events={props.pointerEvents} data-testid={props.testID}>
+        {props.children}
+      </div>
     ),
   },
   cancelAnimation: () => undefined,

@@ -5,11 +5,12 @@ import {
   type RunId,
   type ThreadId,
   type UserId,
+  mainComputerDefaultName,
 } from "@opensteer/core";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { sql, type Kysely, type Selectable } from "kysely";
 import { commitPersonalMutation, type PersonalMutationTransaction } from "./personal-mutation.js";
-import type { DatabaseSchema, MainComputerTable } from "./schema.js";
+import type { DatabaseSchema, MainComputerStayed, MainComputerTable } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 
 /**
@@ -47,7 +48,7 @@ export function mainComputerStanding(
 
 /** The steps of a move this Home started, as recorded so a restart resumes it. */
 export type MainComputerChangeStep =
-  "beginning" | "sealing" | "backing-up" | "attaching" | "waiting" | "cancelling";
+  "beginning" | "copying" | "sealing" | "backing-up" | "attaching" | "waiting" | "cancelling";
 
 /**
  * What the apps read about the main computer; undefined on a Home the Account does not manage. It
@@ -75,6 +76,10 @@ export function mainComputerStatus(
   return {
     state,
     ...(row.restoreId ? { restoreId: row.restoreId } : {}),
+    // No renewal is recorded until the owner resumes it, so this is still the copy's own.
+    ...(row.restoreId && row.leaseRenewedAt
+      ? { restoredFrom: row.leaseRenewedAt.toISOString() }
+      : {}),
     ...(state === "waiting-to-confirm" && row.clockWrongAt !== null ? { clockWrong: true } : {}),
     ...(state === "waiting-to-confirm" && row.leaseTakenAt != null
       ? { startedElsewhere: true }
@@ -88,14 +93,16 @@ export function mainComputerStatus(
         ? { step: "waiting-for-other-computer" }
         : change.step === "cancelling"
           ? { step: "stopping" }
-          : change.step === "backing-up" || change.step === "attaching"
+          : change.step === "copying" || change.step === "backing-up" || change.step === "attaching"
             ? {
                 step: "backing-up",
                 fraction:
                   change.step === "attaching" ? 1 : Math.min(Math.max(change.fraction ?? 0, 0), 1),
+                ...(change.step === "copying" ? { whileWorking: true as const } : {}),
               }
             : { step: "preparing" },
     target: change?.step ? target : null,
+    ...(row.stayed ? { stayed: row.stayed } : {}),
     ...(state === "ok" && !change?.step && row.waitingCloudComputerId
       ? {
           waitingCloudComputer: {
@@ -421,16 +428,18 @@ export async function unsealMainComputer(
   return result.numUpdatedRows > 0n;
 }
 
-/** The move this Home started, as one JSON record, or null once it ended. */
+/** The move this Home started, as one JSON record, or null once it ended, with why if by itself. */
 export async function writeMainComputerChange(
   database: Kysely<DatabaseSchema>,
   change: Readonly<Record<string, unknown>> | null,
+  stayed: MainComputerStayed | null = null,
 ): Promise<void> {
   await writeMainComputer(database, (transaction) =>
     transaction
       .updateTable("mainComputer")
       .set({
         change: change === null ? null : jsonValue(change),
+        stayed: stayed && jsonValue(stayed),
         updatedAt: new Date(),
       })
       .where("singletonKey", "=", "primary")
@@ -501,7 +510,8 @@ export async function readMainComputerName(
     .orderBy("runners.createdAt", "desc")
     .limit(1)
     .executeTakeFirst();
-  return row?.deviceName?.trim() || row?.runnerName?.trim() || null;
+  const name = row?.deviceName?.trim() || row?.runnerName?.trim();
+  return name && name !== mainComputerDefaultName ? name : null;
 }
 
 export interface HomeWorkInFlight {

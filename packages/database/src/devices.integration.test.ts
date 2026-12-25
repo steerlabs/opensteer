@@ -37,7 +37,6 @@ beforeEach(async () => {
   fixture = await seedPersonalFixture(db, "/tmp/device-test-home");
   installPersonalMutationHooks(db, {
     wake() {},
-    suspend: () => ({ committed() {}, rolledBack() {} }),
     onFailure(error) {
       throw error;
     },

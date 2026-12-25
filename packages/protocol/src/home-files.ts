@@ -1,4 +1,6 @@
 import {
+  AttachmentNameSchema,
+  DeploymentIdSchema,
   EnvironmentIdSchema,
   ThreadFolderSchema,
   ToolOutputImageMediaTypeSchema,
@@ -21,6 +23,28 @@ import { RunnerConnectionFenceSchema } from "./runner-identity.js";
 export const interfaceUpdateTimeoutMs = 15 * 60_000;
 export const interfaceUpdateCapability = "interface-update-v1" as const;
 export const agentHomeFilesCapability = "agent-home-files-v1" as const;
+/** A file of any size crosses in pieces: `host.home-files.put`, and `range` of a download. */
+export const filePiecesCapability = "file-pieces-v1" as const;
+export const filePieceMaxBytes = 8 * 1_024 * 1_024;
+export const FileRangeSchema = z.strictObject({
+  length: z.number().int().min(1).max(filePieceMaxBytes),
+  offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+});
+export type FileRange = z.infer<typeof FileRangeSchema>;
+/** One piece of a file a person brings to a task's folder; `offset` is where it belongs. */
+export const filePieceShape = {
+  name: AttachmentNameSchema,
+  offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  sizeBytes: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  uploadId: z.uuid(),
+};
+export const FilePieceReceiptSchema = z.object({
+  /** How much of the file is there: where to go on. */
+  received: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  /** From the task's folder, with `/` on every platform, once the whole file is in it. */
+  path: z.string().min(1).max(4_096).nullable(),
+});
+export type FilePieceReceipt = z.infer<typeof FilePieceReceiptSchema>;
 export const homeFilesMaxBytes = 32 * 1_024 * 1_024;
 export const homeFilesExportMaxBytes = 24 * 1_024 * 1_024;
 export const homeFilesExportMaxFiles = 10_000;
@@ -86,6 +110,7 @@ export const HomeFileErrorCodeSchema = z.enum([
   "bad_request",
   "file_too_large",
   "revision_mismatch",
+  "disk_full",
   "unavailable",
 ]);
 export type HomeFileErrorCode = z.infer<typeof HomeFileErrorCodeSchema>;
@@ -117,6 +142,14 @@ export type AgentHomeSeedId = z.infer<typeof AgentHomeSeedIdSchema>;
 export const AgentHomeHandoverOfferSchema = z.strictObject({
   seedId: AgentHomeSeedIdSchema,
   token: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
+  /**
+   * The archive whose move already brought Agent home to that computer (`receive-agent-home`):
+   * there is nothing to fetch, only to put in place.
+   */
+  arrivedBy: z
+    .string()
+    .regex(/^arc_[0-9a-f-]{36}$/u)
+    .optional(),
 });
 export type AgentHomeHandoverOffer = z.infer<typeof AgentHomeHandoverOfferSchema>;
 export const agentHomeHandoverRoute = "/v1/runner/agent-home-handover/:seedId";
@@ -126,6 +159,16 @@ export const agentHomeHandoverPath = (seedId: AgentHomeSeedId): string =>
 export const agentHomeTreeContentType = "application/x-opensteer-agent-home-tree";
 /** At most this much of Agent home rides one `host.home-files.pack` part. */
 export const agentHomePackPartBytes = 8 * 1_024 * 1_024;
+/**
+ * A Runner whose computer takes part in a move's copies: its Agent home goes ahead of a move away
+ * from it (`host.home-files.copy`), and its app brings over what goes ahead of a move to it.
+ */
+export const agentHomeCopyCapability = "agent-home-copy-v1" as const;
+/** Where a copy's target is: the last part it holds, and the chain of all until then. */
+export const AgentHomeCopyPositionSchema = z.strictObject({
+  part: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  chain: z.string().regex(/^[0-9a-f]{64}$/u),
+});
 
 /** The hosting Runner created and canonicalized Agent home and reports its root identity. */
 export const RunnerAgentHomeReportSchema = z.strictObject({
@@ -192,6 +235,8 @@ export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
     root: HomeFileRootKindSchema.optional(),
     transfer: RunFileTransferSchema,
     purpose: z.enum(["app-html", "ui-build"]).optional(),
+    /** Only this part of the file; `metadata` still tells its whole size. */
+    range: FileRangeSchema.optional(),
     type: z.literal("host.home-files.download"),
   }),
   z.strictObject({
@@ -200,6 +245,15 @@ export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
     maxBytes: z.number().int().min(1).max(homeFilesExportMaxBytes),
     transfer: RunFileTransferSchema,
     type: z.literal("host.home-files.write"),
+  }),
+  /** Takes one piece of a file into a task's folder; without `transfer` it only asks. */
+  z.strictObject({
+    ...base,
+    ...filePieceShape,
+    /** Agent home without one. */
+    root: TaskFileRootSchema.optional(),
+    transfer: RunFileTransferSchema.optional(),
+    type: z.literal("host.home-files.put"),
   }),
   /**
    * Agent home's AGENTS.md, read by the Agent home computer's Runner with the same read a Run there
@@ -220,6 +274,30 @@ export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
     part: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
     transfer: RunFileTransferSchema,
     type: z.literal("host.home-files.pack"),
+  }),
+  /**
+   * What follows `position` in a move's copy of Agent home, made on the computer that has it while
+   * everybody works there. With `send`, `length` of that very part's bytes go to the Host too, from
+   * `start` on: a larger part goes in several requests.
+   */
+  z.strictObject({
+    ...base,
+    archiveId: z.string().regex(/^arc_[0-9a-f-]{36}$/u),
+    deploymentId: DeploymentIdSchema,
+    /** Seals this copy alone, never the move's archive. */
+    dataKey: z.string().regex(/^[A-Za-z0-9+/]{43}=$/u),
+    position: AgentHomeCopyPositionSchema,
+    /** The seal under which nothing changes in Agent home any more; null while it is in use. */
+    seal: z.string().min(1).max(64).nullable(),
+    send: z
+      .strictObject({
+        digest: z.string().regex(/^[0-9a-f]{64}$/u),
+        start: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+        length: z.number().int().min(1).max(homeFilesMaxBytes),
+        transfer: RunFileTransferSchema,
+      })
+      .optional(),
+    type: z.literal("host.home-files.copy"),
   }),
   z.strictObject({
     ...base,
@@ -268,6 +346,7 @@ export const RunnerHomeFileDataSchema = z.discriminatedUnion("kind", [
     rootScope: LocalFileRevisionSchema,
   }),
   z.strictObject({ ...FileSearchResultSchema.shape, kind: z.literal("search") }),
+  z.strictObject({ ...FilePieceReceiptSchema.shape, kind: z.literal("put") }),
   z.strictObject({
     kind: z.literal("download"),
     length: z.number().int().nonnegative().max(uiBuildMaximumBytes),
@@ -294,6 +373,25 @@ export const RunnerHomeFileDataSchema = z.discriminatedUnion("kind", [
       .string()
       .regex(/^[a-f0-9]{64}$/u)
       .optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("copy"),
+    next: z.union([
+      // `lost`: this computer knows nothing of that position, so the target has to start over.
+      z.enum(["making", "unchanged", "complete", "lost"]),
+      z.strictObject({
+        digest: z.string().regex(/^[0-9a-f]{64}$/u),
+        final: z.boolean(),
+        sizeBytes: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      }),
+    ]),
+    progress: z.strictObject({
+      caughtUp: z.boolean(),
+      completed: z.string().max(64).nullable(),
+      looks: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+      sentBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+      totalBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+    }),
   }),
   z.strictObject({
     kind: z.literal("cancel"),

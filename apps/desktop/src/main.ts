@@ -21,10 +21,14 @@ import {
 import { PresenceWindow, shutPresenceWindowOn } from "./app/presence-window.js";
 import {
   AccountDeploymentAbandonResponseSchema,
+  AccountDeploymentReclaimResponseSchema,
   AccountTransferViewSchema,
   TransferClaimSchema,
   accountDeploymentAbandonPath,
+  accountDeploymentReclaimPath,
   accountTransferClaimPath,
+  accountTransferCopyPath,
+  AccountTransferCopyResponseSchema,
   accountTransferPath,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type {
@@ -265,6 +269,7 @@ import {
 } from "./connections/remote-administration-executor.js";
 import { ConnectOperationIdSchema } from "@opensteer/control-plane-protocol";
 import { DesktopPersonalRemoteAccessService } from "./connections/personal-remote-access.js";
+import { SilentHomeWatch } from "./connections/silent-home-watch.js";
 import { TailscaleShare, tailscaleCommand } from "./connections/tailscale.js";
 import { DesktopConnectCredentialStore } from "./secrets/connect-credential-store.js";
 import { waitForProtectedStorage } from "./secrets/protected-storage-wait.js";
@@ -1346,6 +1351,14 @@ async function runDesktop(
     localRuntime: personal,
     supervisedDeploymentId: async () => (await personalFiles.load())?.deploymentId ?? null,
   });
+  const sessionLost = async ({
+    resolved: { access, deploymentId, origin },
+  }: import("@opensteer/client/auth").SelectedAttachment) => {
+    if (access !== "owner")
+      await deviceLifecycle?.sessionLost(deploymentId, () =>
+        hostNetwork.hasDeploymentCookies(deploymentId, origin),
+      );
+  };
   const deviceSessionOptions = {
     assertSessionAllowed: async (deploymentId: string) => {
       if (!deviceLifecycle) throw new Error("Device membership is still loading.");
@@ -1357,14 +1370,10 @@ async function runDesktop(
       if (attachment.resolved.access !== "owner")
         await deviceLifecycle?.sessionEstablished(attachment.resolved.deploymentId);
     },
-    onSessionEnded: async (attachment: import("@opensteer/client/auth").SelectedAttachment) => {
-      if (attachment.resolved.access !== "owner")
-        await deviceLifecycle?.sessionLost(attachment.resolved.deploymentId);
-    },
-    onUnauthorized: async (attachment: import("@opensteer/client/auth").SelectedAttachment) => {
-      if (attachment.resolved.access !== "owner")
-        await deviceLifecycle?.sessionLost(attachment.resolved.deploymentId);
-    },
+    onSessionEnded: (attachment: import("@opensteer/client/auth").SelectedAttachment) =>
+      sessionLost(attachment),
+    onUnauthorized: (attachment: import("@opensteer/client/auth").SelectedAttachment) =>
+      sessionLost(attachment),
   };
   const sessionsForAttachment = (attachment: import("@opensteer/client/auth").HostAttachment) => {
     const sessions: HostSession = new HostSession({
@@ -1403,8 +1412,10 @@ async function runDesktop(
       if (!deviceLifecycle) throw new Error("Device membership is still loading.");
       return deviceLifecycle.withPreparedEnrollment(deploymentId, command, operation);
     },
-    observeCommand: async (deploymentId, command, result) =>
-      deviceLifecycle?.observeHostCommand(deploymentId, command, result),
+    observeCommand: async (deploymentId, command, result) => {
+      if (command.type === "mainComputer.change.start") mainComputerMove.expectChange();
+      await deviceLifecycle?.observeHostCommand(deploymentId, command, result);
+    },
     catalog: deploymentCatalog,
     log: reportEvent,
     credentials: nativeAuth,
@@ -2008,6 +2019,10 @@ async function runDesktop(
             method: "GET",
           }),
         ),
+      copy: async (transferId, body) =>
+        AccountTransferCopyResponseSchema.parse(
+          await accountPost(accountTransferCopyPath(transferId), body),
+        ).copy,
       claim: async (transferId, body) =>
         TransferClaimSchema.parse(await accountPost(accountTransferClaimPath(transferId), body)),
       cancel: async (transferId) => {
@@ -2019,12 +2034,18 @@ async function runDesktop(
         AccountDeploymentAbandonResponseSchema.parse(
           await accountPost(accountDeploymentAbandonPath(deploymentId)),
         ),
+      reclaim: async (deploymentId, body) =>
+        AccountDeploymentReclaimResponseSchema.parse(
+          await accountPost(accountDeploymentReclaimPath(deploymentId), body),
+        ),
     },
     files: new NativeMoveFiles({
       dataDirectory: loaded.config.dataDirectory,
       fetch: serviceNetwork.fetch.bind(serviceNetwork),
     }),
     home: {
+      receive: (offer, arrivedPath, signal) => personal.receiveArriving(offer, arrivedPath, signal),
+      forgetArrived: (archiveId) => personal.forgetArriving(archiveId),
       adopt: async (input) => {
         const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
         const environmentId = input.promoteRunnerId
@@ -2067,7 +2088,8 @@ async function runDesktop(
         await personal.start();
       },
       hostState: (hostInstanceId) => personal.hostState(hostInstanceId),
-      park: (hostInstanceId) => personal.parkAdopted(hostInstanceId),
+      park: (hostInstanceId, kept) => personal.parkAdopted(hostInstanceId, kept),
+      kept: async (deploymentId) => (await personalShelf?.kept(deploymentId)) ?? null,
       resume: async () => {
         // Back to a device of that Opensteer, and whatever Home this Mac kept before is back.
         await localRunner.reconcile().catch(() => undefined);
@@ -2080,7 +2102,8 @@ async function runDesktop(
       runnerFor: async (deploymentId) =>
         localRunner.runnerIdFor(DeploymentIdSchema.parse(deploymentId)),
     },
-    opened: () => {
+    opened: (deploymentId) => {
+      access.movedHere(deploymentId);
       void accountDirectoryRefresh.request("app-focus").catch(() => undefined);
       void settleDeviceBecameMain().catch((error: unknown) =>
         reportNonFatal("desktop.main-computer-move.device-settle-failed", error),
@@ -2092,7 +2115,6 @@ async function runDesktop(
     log: reportNonFatal,
   });
   shutdown.signal.addEventListener("abort", () => mainComputerMove.dispose(), { once: true });
-  let lastListed: ListedOpensteer | null = null;
   /**
    * The old main computer is an ordinary device of that Opensteer now, with its own key: this Mac
    * carries on as that device, never added again. The shelf wrote the handoff down before the
@@ -2114,9 +2136,10 @@ async function runDesktop(
   }) => {
     if (mainComputerMove.active) return;
     await personal.retireMoved(home);
-    mainComputerMove.movedAway(lastListed?.mainComputer?.name ?? null);
+    mainComputerMove.movedAway(home.hostInstanceId);
     await finishHandoff();
-    await accountDirectoryRefresh.request("app-focus").catch(() => undefined);
+    // Not throttled: the list read before the move still names this Mac.
+    await accountDirectoryRefresh.refreshNow("app-focus").catch(() => undefined);
   };
   /** A Change made this Mac the main computer of an Opensteer it was a device of. */
   const settleDeviceBecameMain = async () => {
@@ -2125,6 +2148,12 @@ async function runDesktop(
     const manifest = await personalFiles.load();
     if (manifest) await localRunner.becameMain(manifest.deploymentId, manifest.runnerId);
   };
+  // A move here may also be asked for on a phone, while nobody is at this computer. The refresh's own
+  // cooldown keeps this to one read in five minutes.
+  setInterval(
+    () => void accountDirectoryRefresh.request("app-focus").catch(() => undefined),
+    60_000,
+  ).unref();
   onPersonalSuperseded = (home) => {
     void retireMovedHome(home).catch((error: unknown) =>
       reportNonFatal("desktop.main-computer.retire-failed", error),
@@ -2132,7 +2161,6 @@ async function runDesktop(
   };
   observeMainComputers = (facts) => {
     const listed = listedOf(facts[0]);
-    lastListed = listed;
     mainComputerMove.observe(listed);
     // A Mac that was off while Opensteer moved learns it here: the account pins another Host
     // for this Mac's own Opensteer. Its Host is not asked: it may not be running.
@@ -2152,13 +2180,17 @@ async function runDesktop(
     })().catch((error: unknown) => reportNonFatal("desktop.main-computer.retire-failed", error));
   };
   /** A Start new the Account wanted a recent sign-in for goes again, by itself, after one. */
-  const withRecentSignIn = async <T>(deploymentId: string, operation: () => Promise<T>) => {
+  const withRecentSignIn = async <T>(
+    deploymentId: string,
+    operation: () => Promise<T>,
+    fromKept?: boolean,
+  ) => {
     try {
       return await operation();
     } catch (error) {
       if (classifyAccountFailure(error) !== "sign-in") throw error;
       await nativeAuth.beginAccountReauthorization();
-      mainComputerMove.afterSignIn(deploymentId);
+      mainComputerMove.afterSignIn(deploymentId, fromKept);
       return null;
     }
   };
@@ -2188,7 +2220,7 @@ async function runDesktop(
           ? {
               kind: notice.kind,
               computerName: notice.kind === "moved-away" ? notice.computerName : null,
-              until: notice.kind === "start-new-later" ? notice.until : null,
+              until: "until" in notice ? notice.until : null,
             }
           : null;
       },
@@ -2697,9 +2729,14 @@ async function runDesktop(
     presencePrompt: homePresencePrompt,
     presenceWindow,
     mainComputerMoves: {
-      startNewHere: async (deploymentId) => {
-        const answer = await withRecentSignIn(deploymentId, () =>
-          mainComputerMove.startNew(deploymentId),
+      startNewHere: async (deploymentId, fromKept) => {
+        const answer = await withRecentSignIn(
+          deploymentId,
+          async () =>
+            fromKept
+              ? await mainComputerMove.reclaim(deploymentId)
+              : await mainComputerMove.startNew(deploymentId),
+          fromKept,
         );
         if (answer?.status === "lease-active")
           return { outcome: "lease-active", leaseEndsAt: answer.leaseEndsAt };
@@ -3506,6 +3543,17 @@ async function runDesktop(
       desktopNotifications.setWindowOpen(false);
     }
   });
+  const silentHome = new SilentHomeWatch({
+    account: () => {
+      const identity = nativeAuth.accountIdentity();
+      return identity ? JSON.stringify([identity.issuer, identity.subject]) : null;
+    },
+    kept: async (deploymentId) => Boolean(await personalShelf?.kept(deploymentId)),
+    look: () => access.checkDeployments(),
+  });
+  const detachSilentHome = hostTransport.observeRealtimeSockets((event) =>
+    silentHome.observe(event),
+  );
   const detachNotificationAccess = access.subscribe(() => desktopNotifications.sync());
   const detachNotificationPersonal = personal.subscribe(() => desktopNotifications.sync());
   desktopNotifications.sync();
@@ -3806,6 +3854,8 @@ async function runDesktop(
       detachUsbDevices();
       if (activeMainProcess === mainProcess) activeMainProcess = null;
       detachNotificationRealtime();
+      detachSilentHome();
+      silentHome.dispose();
       detachNotificationAccess();
       detachNotificationPersonal();
       desktopNotifications.dispose();

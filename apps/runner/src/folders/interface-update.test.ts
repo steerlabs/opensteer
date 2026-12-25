@@ -14,10 +14,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HomeFilesHandler } from "./home-files.js";
 import { interfaceUpdates } from "./interface-update.js";
 
@@ -31,6 +31,21 @@ const fence = RunnerConnectionFenceSchema.parse({
   connectionLeaseId: `rls_${randomUUID()}`,
   runnerId: createId("runner"),
 });
+// The Runner looks for its tools beside its own Node first. Here that is a folder with a pnpm that
+// has no dependencies to install: the real one takes seconds to say so on a busy machine.
+const { execPath } = process;
+let tools: string;
+beforeEach(async () => {
+  tools = await realpath(await mkdtemp(join(tmpdir(), "interface-tools-")));
+  await symlink(execPath, join(tools, "node"));
+  await writeFile(join(tools, "pnpm"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  process.execPath = join(tools, "node");
+});
+afterEach(async () => {
+  process.execPath = execPath;
+  await rm(tools, { recursive: true, force: true });
+});
+
 /** As the Home asks for one, with the Runner's own data beside Agent home. */
 function runner(agentHomePath: string) {
   const dataDirectory = join(agentHomePath, "private");
@@ -119,6 +134,50 @@ it("reports missing source and a real conflict without touching the dirty checko
   }
 });
 
+it("has npm bring the release's own pnpm on a computer that has none", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "interface-npm-")));
+  const cwd = join(home, "ui", "opensteer");
+  const asked = join(home, "asked");
+  // As on a Cloud Computer: git and npm, and no pnpm anywhere.
+  await rm(join(tools, "pnpm"));
+  await writeFile(join(tools, "npm"), `#!/bin/sh\necho "$@" >> "${asked}"\n`, { mode: 0o755 });
+  const git = (await promisify(execFile)("which", ["git"])).stdout.trim();
+  await symlink(git, join(tools, "git"));
+  vi.stubEnv("PATH", [tools, "/usr/bin", "/bin"].join(delimiter));
+  try {
+    await mkdir(cwd, { recursive: true });
+    const commit = async (name: string, text: string) => {
+      const run = async (...args: string[]) =>
+        (
+          await promisify(execFile)(
+            "git",
+            ["-c", "user.name=Test", "-c", "user.email=test@localhost", ...args],
+            { cwd },
+          )
+        ).stdout.trim();
+      if (name === "package.json") await run("init", "-q");
+      await writeFile(join(cwd, name), text);
+      await run("add", name);
+      await run("-c", "commit.gpgsign=false", "commit", "-qm", name);
+      return run("rev-parse", "HEAD");
+    };
+    const release = await commit(
+      "package.json",
+      JSON.stringify({ packageManager: "pnpm@10.34.10+sha512.abc" }),
+    );
+    const custom = await commit("mine", "mine");
+    await runner(home).update(custom, release);
+    const lines = (await readFile(asked, "utf8")).trim().split("\n");
+    expect(lines[0]).toBe(
+      "exec --yes --ignore-scripts --package=pnpm@10.34.10 -- pnpm install --frozen-lockfile --ignore-scripts",
+    );
+    expect(lines[1]).toContain("-- pnpm --filter @opensteer/web exec vite build --outDir");
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 it("runs nothing the checkout's settings name, and writes through no link a task left", async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), "interface-hostile-")));
   const elsewhere = await realpath(await mkdtemp(join(tmpdir(), "interface-elsewhere-")));
@@ -176,8 +235,6 @@ it("builds the merge with this computer's own tools, and the build names the mer
   const home = await realpath(await mkdtemp(join(tmpdir(), "interface-build-")));
   const { update, updates } = runner(home);
   const cwd = join(home, "ui", "opensteer");
-  const bin = join(home, "bin");
-  const { execPath } = process;
   try {
     const authority = join(cwd, "packages", "deployment-authority", "src");
     await mkdir(authority, { recursive: true });
@@ -205,10 +262,8 @@ it("builds the merge with this computer's own tools, and the build names the mer
     await git("commit", "-qm", "release", "--allow-empty");
     const release = await git("rev-parse", "HEAD");
     // Stands in for the install and for Vite, and stamps its output with the repository's own code.
-    await mkdir(bin);
-    await symlink(execPath, join(bin, "node"));
     await writeFile(
-      join(bin, "pnpm"),
+      join(tools, "pnpm"),
       `#!${execPath}
 const at = process.argv.indexOf("--outDir");
 if (at > 0) {
@@ -224,11 +279,10 @@ if (at > 0) {
     // Every commit is of one moment, so the same merge made again is the same commit.
     const real = (await promisify(execFile)("which", ["git"])).stdout.trim();
     await writeFile(
-      join(bin, "git"),
+      join(tools, "git"),
       `#!/bin/sh\nGIT_AUTHOR_DATE="@1700000000 +0000" GIT_COMMITTER_DATE="@1700000000 +0000" exec "${real}" "$@"\n`,
       { mode: 0o755 },
     );
-    process.execPath = join(bin, "node");
     const updated = await update(custom, release);
     expect(updated).not.toHaveProperty("reason");
     const built = join(updates, updated.path!);
@@ -244,7 +298,6 @@ if (at > 0) {
     expect(again.path).not.toBe(updated.path);
     expect(await readdir(updates)).toEqual([again.path!.split("/")[0]]);
   } finally {
-    process.execPath = execPath;
     await rm(home, { recursive: true, force: true });
   }
 });

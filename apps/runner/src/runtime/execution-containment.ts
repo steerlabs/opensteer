@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
+  isEngineQuestion,
   runningSupervisedProcesses,
   type HarnessProcessLaunch,
   type HarnessProcessLaunchWrapper,
@@ -122,6 +123,30 @@ interface ProcessInventory {
 
 /** Every process of the Runner's user, with the marker each carries. */
 type ProcessLister = (variable: string) => Promise<readonly ListedProcess[] | ProcessInventory>;
+
+/**
+ * Lets everybody who asks while a listing is read share the next one: executions that end together
+ * cost one, not one each. A listing reads every process of the computer on the Runner's one thread,
+ * and with some hundred agents that thread did little else while many of them ended.
+ *
+ * Each answer still comes from a listing that began after its question, so no proof that an
+ * execution is gone rests on an older look.
+ */
+function sharedLister(list: ProcessLister): ProcessLister {
+  let last: Promise<unknown> = Promise.resolve();
+  let next: ReturnType<ProcessLister> | undefined;
+  return (variable) => {
+    if (next) return next;
+    const listing = last.then(() => {
+      // It begins now: whoever asks from here on gets the one after it.
+      next = undefined;
+      return list(variable);
+    });
+    next = listing;
+    last = listing.catch(() => undefined);
+    return listing;
+  };
+}
 
 type ProcessProbe = (pid: number) => "alive" | "gone" | "unknown";
 
@@ -331,7 +356,8 @@ export class ExecutionContainment {
       .digest("base64url")
       .slice(0, 16);
     const platform = options.platform ?? process.platform;
-    this.#list = options.listProcesses ?? processListerFor(platform);
+    const list = options.listProcesses ?? processListerFor(platform);
+    this.#list = list && sharedLister(list);
     this.#probeAlive =
       options.probeAlive ??
       (options.listProcesses === undefined && (platform === "linux" || platform === "darwin")
@@ -361,11 +387,15 @@ export class ExecutionContainment {
   /**
    * Marks every process a launch starts as belonging to `executionId`, and on Linux starts it
    * first to go under memory pressure: a Run, a program or an engine several Runs share is what
-   * the kernel ends, never the Host or PostgreSQL.
+   * the kernel ends, never the Host or PostgreSQL. `asked` gives it more of a busy processor.
    */
-  wrap(executionId: string, inner: HarnessProcessLaunchWrapper): HarnessProcessLaunchWrapper {
+  wrap(
+    executionId: string,
+    inner: HarnessProcessLaunchWrapper,
+    asked = false,
+  ): HarnessProcessLaunchWrapper {
     const scope = this.scope(executionId);
-    const cgroupPath = this.#cgroups?.prepare(this.#bootId, executionId) ?? null;
+    const cgroupPath = this.#cgroups?.prepare(this.#bootId, executionId, asked) ?? null;
     const oomShell = this.#oomShell;
     return (launch) => {
       const marked = inner({
@@ -563,6 +593,9 @@ export class ExecutionContainment {
    * supervisor in the Runner leaf and a single non-zombie engine process in
    * its own execution leaf whose `ppid` is that supervisor).
    *
+   * What the Runner started only to ask an engine something may run in the
+   * Runner leaf as well, with everything below it.
+   *
    * Any other process anywhere under the service cgroup — a detached `nohup`
    * program inside a leaf or re-parented to the supervisor, a process that
    * moved itself into the service root or a sibling cgroup, an active app
@@ -583,11 +616,15 @@ export class ExecutionContainment {
     }
 
     const allowedSupervisors = new Set<number>();
+    const questions = new Set<number>();
     const supervisorsByLeaf = new Map<string, Set<number>>();
     for (const running of this.#supervisedProcesses()) {
       if (running.pid <= 0) continue;
       const scope = running.environment[executionScopeVariable];
-      if (!scope) continue;
+      if (!scope) {
+        if (isEngineQuestion(running)) questions.add(running.pid);
+        continue;
+      }
       const leafDir = leafByScope.get(scope);
       if (!leafDir) continue;
       allowedSupervisors.add(running.pid);
@@ -605,7 +642,12 @@ export class ExecutionContainment {
       if (pids.length === 0) continue;
       if (dir === rootDir || dir === runnerDir) {
         for (const pid of pids) {
-          if (pid !== this.#selfPid && !allowedSupervisors.has(pid)) return false;
+          if (
+            pid !== this.#selfPid &&
+            !allowedSupervisors.has(pid) &&
+            !this.#startedBy(pid, questions)
+          )
+            return false;
         }
         continue;
       }
@@ -633,6 +675,20 @@ export class ExecutionContainment {
       if (!leafSupervisors.has(ppid)) return false;
     }
     return true;
+  }
+
+  /** Whether a process is one of `roots` or came from one, by the kernel's own word. */
+  #startedBy(pid: number, roots: ReadonlySet<number>): boolean {
+    for (let depth = 0; depth < 8 && pid > 1; depth++) {
+      if (roots.has(pid)) return true;
+      try {
+        const stat = this.#readProcStat(pid);
+        pid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+      } catch {
+        return false;
+      }
+    }
+    return false;
   }
 
   /** Reaps a stopped owner's boot without touching a replacement already running. */

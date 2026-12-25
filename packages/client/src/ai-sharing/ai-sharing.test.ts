@@ -83,6 +83,45 @@ it("names account and model companies while retaining an honest fallback for cus
   expect(aiCompanies(snapshot)).toEqual(["Google", "OpenAI", genericAiCompany]);
 });
 
+it("names only who gets something: the free starter's OpenCode, not accounts nobody signed in to", () => {
+  const account = (id: string, driverKind: string, sourceId: string) => ({
+    enabled: true,
+    driverKind,
+    sourceId,
+    environmentId: "computer",
+    id,
+  });
+  const signedOut = { models: [], status: "authentication-required" };
+  const own = { models: [{ providerId: "anthropic" }], status: "ready" };
+  const shared = (claude: object) =>
+    aiCompanies({
+      harnesses: [
+        account("cursor", "cursor", "cursor"),
+        account("codex", "codex", "openai"),
+        account("claude", "claude", "anthropic"),
+        account("starter", "opencode", "local"),
+      ],
+      environments: [
+        {
+          id: "computer",
+          harnessCatalogs: [
+            { harnessInstanceId: "cursor", ...signedOut },
+            { harnessInstanceId: "codex", ...signedOut },
+            { harnessInstanceId: "claude", ...claude },
+            {
+              harnessInstanceId: "starter",
+              models: [{ providerId: "opencode" }],
+              status: "ready",
+            },
+          ],
+        },
+      ],
+    } as unknown as Parameters<typeof aiCompanies>[0]);
+  expect(shared(signedOut)).toEqual(["OpenCode"]);
+  // Signing in adds its company, which the person has not agreed to yet, so they are asked.
+  expect(shared(own)).toEqual(["Anthropic", "OpenCode"]);
+});
+
 it("uses the generic fallback for unknown ids that are also object property names", () => {
   const snapshot = {
     harnesses: [

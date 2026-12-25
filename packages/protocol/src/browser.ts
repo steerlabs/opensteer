@@ -470,6 +470,17 @@ export const BrowserSessionStateSchema = z.strictObject({
 });
 export type BrowserSessionState = z.infer<typeof BrowserSessionStateSchema>;
 
+/** An address as `location.origin` says it: one site keeps its storage apart for each. */
+const BrowserStorageOriginSchema = z
+  .string()
+  .max(300)
+  .refine((value) => /^https?:/u.test(value) && URL.parse(value)?.origin === value);
+const BrowserStorageWriteSchema = z.strictObject({
+  part: z.string().max(1_000_000),
+  size: z.number().int().nonnegative().max(96_000_000),
+});
+const BrowserStorageReadSchema = BrowserStorageWriteSchema.extend({ partial: z.boolean() });
+
 const BaselineBrowserClientMessageSchema = z
   .discriminatedUnion("type", [
     z.strictObject({ ...browserBase, type: z.literal("tabs.resync") }),
@@ -815,6 +826,32 @@ const BaselineBrowserClientMessageSchema = z
       operationId: z.uuid(),
       site: BrowserSiteSchema,
       type: z.literal("state.import"),
+    }),
+    /**
+     * Host-only; the Host never relays it from a viewer or an agent. Exports the
+     * browser context's cookie jar in site-aligned chunks under the frame limit
+     * without modifying or closing anything.
+     */
+    z.strictObject({
+      ...browserBase,
+      afterSite: BrowserSiteSchema.optional(),
+      operationId: z.uuid(),
+      sites: z.array(BrowserSiteSchema).min(1).max(2_000).optional(),
+      type: z.literal("state.export"),
+    }),
+    /**
+     * Host-only; the Host never relays it from a viewer or an agent. One part of what a site
+     * address keeps in localStorage and IndexedDB: read, or with `write` written, which empties
+     * the address first and happens only with the last part. `origin: null` lets go of what waits.
+     * Sent only to a Runtime that advertised `siteStorage`.
+     */
+    z.strictObject({
+      ...browserBase,
+      offset: z.number().int().nonnegative(),
+      operationId: z.uuid(),
+      origin: BrowserStorageOriginSchema.nullable(),
+      type: z.literal("state.storage"),
+      write: BrowserStorageWriteSchema.optional(),
     }),
     /**
      * Host-only. Asks a Runtime that advertised `signIn` what Opensteer
@@ -1186,6 +1223,31 @@ const BaselineBrowserServerMessageSchema = z.discriminatedUnion("type", [
     error: ProtocolErrorSchema.nullable(),
     operationId: z.uuid(),
     type: z.literal("state.import.result"),
+  }),
+  z.strictObject({
+    ...browserBase,
+    cookies: z.array(BrowserCookieSchema).max(20_000).optional(),
+    error: ProtocolErrorSchema.nullable(),
+    nextAfterSite: BrowserSiteSchema.optional(),
+    operationId: z.uuid(),
+    skipped: z
+      .array(
+        z.strictObject({
+          reason: z.literal("too-large"),
+          site: BrowserSiteSchema,
+        }),
+      )
+      .max(2_000)
+      .optional(),
+    type: z.literal("state.export.result"),
+  }),
+  z.strictObject({
+    ...browserBase,
+    error: ProtocolErrorSchema.nullable(),
+    operationId: z.uuid(),
+    read: BrowserStorageReadSchema.optional(),
+    type: z.literal("state.storage.result"),
+    written: z.enum(["more", "written", "open", "unknown"]).optional(),
   }),
   z.strictObject({
     ...browserBase,
@@ -1646,11 +1708,6 @@ export const HostedBrowserSessionSchema = z.object({
   profileId: BrowserProfileIdSchema.nullable(),
   runtimeId: z.string().min(1).max(255),
   state: HostedBrowserSessionStateSchema,
-  /**
-   * W15: Stop never got its replaced browser's confirmation; kept closing honestly until the
-   * person removes it from their list.
-   */
-  closeUnconfirmed: z.literal(true).optional(),
   attachedRunIds: z.array(RunIdSchema).max(browserSessionMaxAttachedRuns).optional(),
   /**
    * An agent is acting in this browser now: it sent a command within the last
@@ -1675,7 +1732,6 @@ export const AgentBrowserSessionSummarySchema = HostedBrowserSessionSchema.omit(
   tabRestoreVersion: true,
   mediaPlaneVersion: true,
   acting: true,
-  closeUnconfirmed: true,
   opener: true,
   attachedRunIds: true,
   page: true,
@@ -1699,62 +1755,6 @@ export const BrowserProfileDeletionsViewSchema = z
   .optional();
 export const BrowserPlacementsViewSchema = z.array(BrowserPlacementSchema).max(129);
 
-/**
- * A Cloud Computer's pooled browser, as its Home reports it with the placements. Only a Home
- * with a pooled browser sends it; every field is additive and optional on the wire.
- */
-export const BrowserPoolReportSchema = z.object({
-  runnerId: z.string().min(1).max(200),
-  phase: z.enum(["running", "preparing", "parked", "waking", "starting", "restarting", "failed"]),
-  /** When the phase began, by the Home's clock. */
-  since: z.string().max(64),
-  start: z
-    .object({
-      reason: z.enum(["expired", "host", "update", "security-update", "person"]),
-      /** Identifies that start, so each note about it is said once. */
-      at: z.string().max(200),
-    })
-    .optional(),
-  failures: z.number().int().nonnegative().optional(),
-  /** Pages that did not come back as they were, until the person has seen them. */
-  pages: z
-    .array(
-      z.object({
-        surfaceId: z.string().min(1).max(200),
-        /** The notice's id: a client sends it back once the person has seen the note. */
-        noticeId: z.string().min(1).max(200).optional(),
-        outcome: z.enum(["reloaded", "lost"]),
-        /** Whether the page held typed text that was not sent: known yes, known no, or not known. */
-        typed: z.enum(["yes", "no", "unknown"]),
-      }),
-    )
-    .max(500)
-    .optional(),
-  /**
-   * Why the browser cannot be used now, while it cannot: `setting-up` (no browser placed yet, or
-   * a new place awaited), `egress-required`, `profile-disk-missing`, `unreachable` (nothing has
-   * answered for long), or a reason this client does not know. Optional; a released client
-   * ignores it.
-   */
-  notReady: z
-    .object({ reason: z.string().min(1).max(64), savedStateKept: z.boolean().optional() })
-    .optional(),
-  /**
-   * W15: sessions of a replaced browser whose Stop never confirmed, with their open tabs, until
-   * the person removes them from their list.
-   */
-  unconfirmedClosings: z
-    .array(
-      z.object({
-        sessionId: BrowserSessionIdSchema,
-        surfaceIds: z.array(z.string().min(1).max(200)).max(128),
-      }),
-    )
-    .max(128)
-    .optional(),
-});
-export type BrowserPoolReportView = z.infer<typeof BrowserPoolReportSchema>;
-export const BrowserPoolReportsViewSchema = z.array(BrowserPoolReportSchema).max(129);
 export const BrowserProfileHomesViewSchema = z.array(RunnerIdSchema).max(129).optional();
 export const BrowserProfilesViewSchema = z.array(BrowserProfileSchema).max(128);
 
@@ -1913,11 +1913,6 @@ export const BrowserTabOpenRefusalReasonSchema = z.enum([
   "browser-profile-unavailable",
   "browser-profile-home-unavailable",
   "browser-placement-unavailable",
-  "browser-pool-refused",
-  "browser-pool-start-refused",
-  "browser-pool-setting-up",
-  "browser-pool-unreachable",
-  "browser-pool-disconnected",
   "browser-placement-ambiguous",
   "browser-tab-open-outcome-unknown",
   "browser-tab-open-failed",

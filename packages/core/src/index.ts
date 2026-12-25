@@ -11,6 +11,7 @@ export * from "./desktop-return.js";
 export * from "./errors.js";
 export * from "./events.js";
 export * from "./execution-preferences.js";
+export * from "./account-name.js";
 export * from "./harness-catalog.js";
 export * from "./home-auth-failure.js";
 export * from "./engine-version.js";
@@ -50,6 +51,7 @@ export * from "./agent-operation-endings.js";
 export * from "./background-models.js";
 
 export * from "./model-selection.js";
+export * from "./free-models.js";
 export * from "./model-candidates.js";
 export * from "./task-selection.js";
 export * from "./personal.js";

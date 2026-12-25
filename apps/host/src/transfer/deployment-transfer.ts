@@ -8,9 +8,11 @@ import {
   open,
   readdir,
   readFile,
+  readlink,
   rename,
   rm,
   rmdir,
+  symlink,
   unlink,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -21,6 +23,8 @@ import { settleRestoredPluginWork } from "../plugins/engine-storage.js";
 import type { HostConfig } from "@opensteer/config";
 import { OpensteerError, type ComputerFolder, type RunnerId } from "@opensteer/core";
 import {
+  archiveCopyRoots,
+  agentHomePlace,
   archiveTreeRoots,
   dumpDatabase,
   packArchive,
@@ -48,9 +52,12 @@ import {
   clearRestoredMainComputer,
   holdAfterRestore,
   installRestoreFence,
+  type KeptHomeReclaim,
+  reclaimKeptHome,
   type RestoreFence,
   settleRestoredWork,
   withDatabaseTransaction,
+  messageSearchIndexName,
   migrateToLatest,
   OpensteerStore,
   type DatabaseSchema,
@@ -69,9 +76,15 @@ import { CredentialService, loadCredentialKey } from "../identity/credential-ser
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
 import { homeMigrations } from "../runtime/home-migrations.js";
-import { agentHomeHandoverDirectory, agentHomeHandoverPending } from "./agent-home-handover.js";
+import {
+  agentHomeHandoverDirectory,
+  agentHomeHandoverPending,
+  arrivedAgentHome,
+  recordAgentHomeArrival,
+} from "./agent-home-handover.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { archivedTreeDirectories } from "./archived-trees.js";
+import { arrivedHostCopy, type ArrivedHostCopy } from "./arrived-copies.js";
 
 /**
  * The archive needs a newer Opensteer than this one: its database was migrated further, or made
@@ -117,14 +130,18 @@ function openDatabase(config: HostConfig) {
 
 /**
  * Run only against an isolated restored database, before starting its Host. A Cloud Computer's
- * comes with the fence its Account gave this machine alone.
+ * comes with the fence its Account gave this machine alone. With `reclaim` it is the copy a Mac
+ * kept of a Home that moved away, which completes that transfer at the Account once it starts.
  */
 export async function prepareRestoredDeployment(
   config: HostConfig,
   fence?: RestoreFence,
+  reclaim?: KeptHomeReclaim,
 ): Promise<void> {
   if (Boolean(config.managedHome) !== Boolean(fence))
     throw new Error("A Cloud Computer's restore needs its Account's fence, and only that one.");
+  if (reclaim && (fence || !config.deploymentIdentity))
+    throw new Error("Only a Mac's own copy of a Home that moved away can be reclaimed.");
   const database = openDatabase(config);
   let authority: DeploymentAuthorityLease | undefined;
   try {
@@ -133,14 +150,18 @@ export async function prepareRestoredDeployment(
       throw new Error("Expected a restored Home database.");
     await migrateToLatest(database, homeMigrations);
     const now = new Date();
-    if (fence) await clearRestoredMainComputer(database, now);
+    if (fence || reclaim) await clearRestoredMainComputer(database, now);
     await settleRestoredWork(database, now);
     await withDatabaseTransaction(database, settleRestoredPluginWork);
     await withDatabaseTransaction(database, (tx) =>
       holdAfterRestore(
         tx,
         now,
-        fence && ((held) => installRestoreFence(held, fence, now)),
+        fence
+          ? (held) => installRestoreFence(held, fence, now)
+          : reclaim &&
+              ((held) =>
+                reclaimKeptHome(held, config.deploymentIdentity!.hostInstanceId, reclaim, now)),
         config.managedHome?.personalLinux === true,
       ),
     );
@@ -182,6 +203,8 @@ export async function exportDeployment(
       signal: AbortSignal,
     ) => Promise<AsyncIterable<Uint8Array>>;
     readonly hostVersion?: string;
+    /** The move's copies brought every tree: the archive carries the database and the key. */
+    readonly copied?: boolean;
     /** The archive's id, when the caller seals it and so names it first; a new one otherwise. */
     readonly archiveId?: ArchiveId;
     /**
@@ -241,6 +264,16 @@ export async function exportDeployment(
     // Agent home on its own machine is read there. Until that machine has it after a move, the
     // copy the move left here is the only one.
     const remoteAgentHome = config.managedHome?.personalLinux === true;
+    // Brought here by a move, and not in its place yet: whatever is there is not Agent home.
+    if (
+      (await arrivedAgentHome(dataDirectory)) !== null &&
+      (await agentHomeHandoverPending(database))
+    )
+      throw new OpensteerError({
+        code: "folder_unavailable",
+        message: "Agent home has just moved here and is still being put in place. Try again soon.",
+        retryable: true,
+      });
     if (remoteAgentHome && options.agentHome !== undefined)
       throw new OpensteerError({
         code: "folder_unavailable",
@@ -278,7 +311,7 @@ export async function exportDeployment(
       },
     };
     const agentHomeTree =
-      remoteAgentHome && !handoverPending
+      remoteAgentHome && !handoverPending && !options.copied
         ? await options.agentHomeTree!(settings!.agentHome, reading.signal)
         : undefined;
     reading.signal.throwIfAborted();
@@ -289,6 +322,7 @@ export async function exportDeployment(
       binDirectory,
       connection: postgresConnection(config.databaseUrl),
       outputPath: dumpPath,
+      signal: reading.signal,
     });
     const spool = join(work, "spool");
     await mkdir(spool, { mode: 0o700 });
@@ -310,7 +344,10 @@ export async function exportDeployment(
     });
     const manifest: ArchiveManifest = {
       ...described,
-      trees: archiveTreeRoots.filter((root) => root !== "host/ui-builds" || interfaces.length > 0),
+      ...(options.copied ? { copied: true as const } : {}),
+      trees: archiveTreeRoots.filter(
+        (root) => !options.copied && (root !== "host/ui-builds" || interfaces.length > 0),
+      ),
     };
     const trees = manifest.trees.map((root): ArchiveTreeSource | ArchiveTreeStream =>
       root === "agent-home" && agentHomeTree
@@ -347,6 +384,8 @@ export interface DeploymentAdoptOptions {
    * (`OPENSTEER_CREDENTIAL_KEY_PATH=desktop`): the app keeps it, never the Host's data folder.
    */
   readonly credentialKeyOut?: string;
+  /** Where the move's copies brought this Home's own files (`receiveHostCopy`), if they came first. */
+  readonly arrived?: string;
   /**
    * Pending transfer completion for an account-managed move: stored durably so the target
    * Host completes the transfer at the Account before starting any work. Never logged.
@@ -431,7 +470,7 @@ export async function adoptDeployment(
     : (options.agentHome ?? config.personal?.agentHome);
   if (!agentHome || !config.personal) throw new Error("A Personal Home needs an Agent home");
   const environmentId = config.personal.environmentId;
-  const directories = treeDirectories(config, agentHome);
+  const directories = treeDirectories(config, await agentHomePlace(agentHome));
   const keyFromDesktop = config.credentialKeyPath === personalCredentialKeySource;
   const keyPath = keyFromDesktop
     ? options.credentialKeyOut
@@ -474,6 +513,7 @@ export async function adoptDeployment(
     await assertCredentialKeyFolder(keyPath);
     const known = new Set(Object.keys(await homeMigrations.getMigrations()));
     const localMajor = await serverMajor(database);
+    let arrived: ArrivedHostCopy | undefined;
     const { manifest, credentialKey, directoryModes } = await unpackArchive(
       archive,
       async (manifest) => {
@@ -495,7 +535,7 @@ export async function adoptDeployment(
         // An archive says nothing of custom interfaces when there are none, or when it is from
         // before archives carried them. Then this computer's folder starts empty.
         const missing = archiveTreeRoots.filter(
-          (root) => root !== "host/ui-builds" && !manifest.trees.includes(root),
+          (root) => root !== "host/ui-builds" && !manifest.trees.includes(root) && !manifest.copied,
         );
         if (missing.length > 0)
           throw new OpensteerError({
@@ -510,11 +550,16 @@ export async function adoptDeployment(
             code: "conflict",
             message: "This computer is set up for a different Opensteer than this archive",
           });
+        if (manifest.copied) arrived = await arrivedHostCopy(options.arrived, manifest.archiveId);
         const work = adoptionWorkDirectory(dataDirectory, manifest.archiveId);
+        // Agent home of a move whose copies came first is with the main computer's Runner, which puts
+        // it in place once the Home runs (`AgentHomeHandover`): nothing of it here.
         const trees = Object.fromEntries(
           archiveTreeRoots.map((root) => [
             root,
-            stagingDirectory(directories[root], manifest.archiveId),
+            arrived && root === "agent-home"
+              ? join(work, "no-agent-home")
+              : stagingDirectory(directories[root], manifest.archiveId),
           ]),
         ) as Record<ArchiveTreeRoot, string>;
         const own: NonNullable<typeof cleanup> = { work, treeStaging: [], createdAncestors: [] };
@@ -543,11 +588,12 @@ export async function adoptDeployment(
           cleanup = own;
           await mkdir(work, { recursive: true, mode: 0o700 });
         }
-        for (const root of archiveTreeRoots) {
+        for (const root of arrived ? archiveCopyRoots.host : archiveTreeRoots) {
           const made = await mkdir(directories[root], { recursive: true, mode: 0o700 });
           if (made) own.createdAncestors.push({ leaf: directories[root], firstCreated: made });
           own.treeStaging.push(trees[root]);
-          if (!manifest.trees.includes(root)) await mkdir(trees[root], { mode: 0o700 });
+          if (arrived) await arrived.copyTree(root, trees[root]);
+          else if (!manifest.trees.includes(root)) await mkdir(trees[root], { mode: 0o700 });
         }
         return { databaseDumpPath: join(work, "database.dump"), trees };
       },
@@ -560,19 +606,29 @@ export async function adoptDeployment(
     const work = adoptionWorkDirectory(dataDirectory, manifest.archiveId);
     const placed = indexPlaced(await readPlaced(work));
     const verifiedTrees = new Map<ArchiveTreeRoot, VerifiedTree>();
-    for (const root of archiveTreeRoots) {
+    const roots = arrived ? archiveCopyRoots.host : archiveTreeRoots;
+    for (const root of roots) {
       const target = directories[root];
       const staging = stagingDirectory(target, manifest.archiveId);
       verifiedTrees.set(root, await verifyTargetTree(target, manifest.archiveId, placed, staging));
     }
     const keyAlreadyPlaced = await verifyTargetKey(keyPath, placed, keyFileDigest(credentialKey));
+    const compressions = await sql<{ lz4: boolean }>`
+      select 'lz4' = any(enumvals) as lz4 from pg_settings where name = 'default_toast_compression'
+    `.execute(database);
     await restoreDatabase({
       binDirectory,
       connection: postgresConnection(config.databaseUrl),
       dump: join(work, "database.dump"),
+      // The Host builds it once it runs. A migration still to come may expect it.
+      withoutIndexes:
+        manifest.database.latestMigration === [...known].sort().at(-1)
+          ? [messageSearchIndexName]
+          : [],
+      lz4: compressions.rows[0]?.lz4 === true,
     });
     await rm(join(work, "database.dump"));
-    for (const root of archiveTreeRoots) {
+    for (const root of roots) {
       const target = directories[root];
       const staging = stagingDirectory(target, manifest.archiveId);
       await placeTree(work, target, staging, verifiedTrees.get(root)!);
@@ -603,6 +659,8 @@ export async function adoptDeployment(
       ...restoredKeys,
       ...manifest.source.verificationKeys,
     ]).filter((key) => !restored.has(key.spki));
+    // Written before the adoption counts as done: the Home then knows its Agent home came by itself.
+    if (manifest.copied) await recordAgentHomeArrival(dataDirectory, manifest.archiveId);
     const origin = config.canonicalOrigin.origin;
     // Links name Opensteer's stable address when it has one, which the move does not change.
     const route = await database
@@ -629,6 +687,7 @@ export async function adoptDeployment(
           environmentId,
         },
         ...(options.promoteRunnerId ? { promoteRunnerId: options.promoteRunnerId } : {}),
+        linuxMain: config.managedHome?.personalLinux === true,
         ...(options.completion ? { completion: options.completion } : {}),
         links: { threadUrl: (threadId) => `${linkOrigin}/tasks/${threadId}` },
       },
@@ -636,7 +695,7 @@ export async function adoptDeployment(
     );
     // Apply archived directory modes deepest-first (nested directories first, then tree roots) now
     // that all files are placed and no retry will need to stage inside these folders.
-    for (const entry of directoryModes) {
+    for (const entry of [...directoryModes, ...(arrived?.directoryModes ?? [])]) {
       await setPrivateDirectoryMode(join(directories[entry.root], ...entry.segments), entry.mode);
     }
     cleanup = undefined;
@@ -665,9 +724,10 @@ const journalName = "placed.json";
 
 /**
  * What an adoption put on this computer, journaled before it is placed: every directory created,
- * every regular file by its device, inode and SHA-256 content digest, and the credential key file
- * by its digest. A retry verifies already-placed entries against this journal and continues
- * idempotently without deleting anything outside private staging.
+ * every regular file by its device, inode and SHA-256 content digest, every link by where it
+ * points, and the credential key file by its digest. A retry verifies already-placed entries
+ * against this journal and continues idempotently without deleting anything outside private
+ * staging.
  */
 const PlacedEntrySchema = z.discriminatedUnion("kind", [
   z.object({
@@ -684,6 +744,12 @@ const PlacedEntrySchema = z.discriminatedUnion("kind", [
     sha256: z.string(),
   }),
   z.object({
+    kind: z.literal("link"),
+    tree: z.string().min(1),
+    path: z.string().min(1),
+    target: z.string().min(1),
+  }),
+  z.object({
     kind: z.literal("key"),
     file: z.string().min(1),
     sha256: z.string(),
@@ -694,11 +760,13 @@ type PlacedEntry = z.infer<typeof PlacedEntrySchema>;
 interface PlacedIndex {
   readonly dirs: ReadonlySet<string>;
   readonly files: ReadonlyMap<string, Extract<PlacedEntry, { kind: "file" }>>;
+  readonly links: ReadonlyMap<string, string>;
   readonly keys: ReadonlyMap<string, Extract<PlacedEntry, { kind: "key" }>>;
 }
 
 interface VerifiedTree {
   readonly dirs: ReadonlySet<string>;
+  /** Regular files and links. */
   readonly files: ReadonlySet<string>;
 }
 
@@ -710,13 +778,15 @@ function entryKey(entry: PlacedEntry): string {
 function indexPlaced(entries: readonly PlacedEntry[]): PlacedIndex {
   const dirs = new Set<string>();
   const files = new Map<string, Extract<PlacedEntry, { kind: "file" }>>();
+  const links = new Map<string, string>();
   const keys = new Map<string, Extract<PlacedEntry, { kind: "key" }>>();
   for (const entry of entries) {
     if (entry.kind === "dir") dirs.add(`${entry.tree}\0${entry.path}`);
     else if (entry.kind === "file") files.set(`${entry.tree}\0${entry.path}`, entry);
+    else if (entry.kind === "link") links.set(`${entry.tree}\0${entry.path}`, entry.target);
     else keys.set(entry.file, entry);
   }
-  return { dirs, files, keys };
+  return { dirs, files, links, keys };
 }
 
 async function fileIdentityAndDigest(
@@ -769,6 +839,21 @@ export async function placeFileNoReplace(source: string, destination: string): P
   await unlink(source);
 }
 
+/** Makes a link anew where its staged one goes, without ever replacing an entry already there. */
+async function placeLinkNoReplace(
+  source: string,
+  destination: string,
+  target: string,
+): Promise<void> {
+  try {
+    await symlink(target, destination);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw notOurs(destination);
+    throw error;
+  }
+  await unlink(source);
+}
+
 /** Creates a directory without ever replacing an existing entry at `destination`. */
 async function createDirectoryNoReplace(destination: string): Promise<void> {
   try {
@@ -785,6 +870,7 @@ async function clearPrivateStaging(work: string, treeStaging: readonly string[])
     await rm(staging, { recursive: true, force: true });
   }
   await rm(join(work, "database.dump"), { force: true });
+  await rm(join(work, "database.dump.list"), { force: true });
   await rm(join(work, `${journalName}.next`), { force: true });
 }
 
@@ -870,11 +956,27 @@ async function verifyTargetTree(
         files.add(relPath);
         continue;
       }
+      if (entryStat.isSymbolicLink()) {
+        const points = placed.links.get(`${target}\0${relPath}`);
+        if (points === undefined || (await readlink(fullPath)) !== points) throw notOurs(fullPath);
+        if (staging && (await linkTarget(join(staging, ...relPath.split("/")))) !== points)
+          throw notOurs(fullPath);
+        files.add(relPath);
+        continue;
+      }
       throw notOurs(fullPath);
     }
   };
   await walk(target, "");
   return { dirs, files };
+}
+
+/** Where the link at `path` points; null when there is none. */
+async function linkTarget(path: string): Promise<string | null> {
+  return readlink(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "EINVAL") return null;
+    throw error;
+  });
 }
 
 /** Verifies an existing credential key file matches what this adoption journaled. */
@@ -898,8 +1000,8 @@ async function verifyTargetKey(
 }
 
 /**
- * Places every directory and file from `staging` into `target` without ever replacing an existing
- * entry. Entries already verified at `target` from an interrupted attempt of this archive are kept
+ * Places every directory, file and link from `staging` into `target` without ever replacing an
+ * existing entry. Entries already verified at `target` from an interrupted attempt of this archive are kept
  * untouched and their staged duplicates are unlinked.
  */
 async function placeTree(
@@ -913,6 +1015,11 @@ async function placeTree(
     readonly relPath: string;
     readonly source: string;
     readonly destination: string;
+  }[] = [];
+  const linksToPlace: {
+    readonly source: string;
+    readonly destination: string;
+    readonly target: string;
   }[] = [];
   const filesAlreadyPresent: string[] = [];
   const journalEntries: PlacedEntry[] = [];
@@ -940,6 +1047,16 @@ async function placeTree(
         if (!info) throw new Error(`Staged entry ${source} is not a regular file`);
         journalEntries.push({ kind: "file", tree: target, path: relPath, ...info });
         filesToPlace.push({ relPath, source, destination });
+        continue;
+      }
+      if (entryStat.isSymbolicLink()) {
+        if (verified.files.has(relPath)) {
+          filesAlreadyPresent.push(source);
+          continue;
+        }
+        const points = await readlink(source);
+        journalEntries.push({ kind: "link", tree: target, path: relPath, target: points });
+        linksToPlace.push({ source, destination, target: points });
       }
     }
   };
@@ -952,6 +1069,11 @@ async function placeTree(
   const touchedDirs = new Set<string>();
   for (const { source, destination } of filesToPlace) {
     await placeFileNoReplace(source, destination);
+    touchedDirs.add(dirname(destination));
+  }
+  // Links last: nothing here is ever placed through one.
+  for (const { source, destination, target } of linksToPlace) {
+    await placeLinkNoReplace(source, destination, target);
     touchedDirs.add(dirname(destination));
   }
   for (const source of filesAlreadyPresent) {

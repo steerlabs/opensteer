@@ -57,6 +57,8 @@ export const cloudComputerCopy = {
     "Shutting down discards any work still in memory. To save it first, cancel and wake your computer. Files and installed apps stay on disk. Automatic wake stays off until you start the computer again.",
   "cloud.personal.noWake":
     "Shut down to prevent automatic wake until you start the computer again.",
+  "cloud.personal.startsAnew":
+    "There was no room to wake your computer, so it starts anew. Your files are there, programs that were open are not.",
   "cloud.personal.keepRunning": "Keep computer running",
   "cloud.linux.stopWorkers":
     "Shutting down stops and erases all running workers. Unsaved work will be lost.",
@@ -176,8 +178,9 @@ export const cloudComputerCopy = {
   "cloud.ip.title": "Browser IP",
   "cloud.ip.assigned": "Assigned",
   "cloud.ip.assignedDetail": "Sites see one steady address for this computer.",
-  "cloud.ip.pending": "Being set up",
-  "cloud.ip.pendingDetail": "Browsing waits until its address is ready.",
+  "cloud.ip.pending": "Not set up yet",
+  "cloud.ip.pendingDetail":
+    "This computer has no browser until then. Agents can browse on your other computers.",
   "cloud.ip.paused": "Browsing unavailable",
   "cloud.ip.pausedDetail":
     "Its Browser IP isn’t available. Opensteer keeps trying and waits for this IP before loading pages.",
@@ -317,7 +320,9 @@ export function personalLinuxStatus(workspace?: LinuxWorkspace): {
       return {
         label:
           workspace.state === "available" ? "Setting up Ubuntu" : "Starting your Cloud Computer",
-        reason: "Opensteer will connect automatically. You don’t need an SSH key.",
+        reason: workspace.startsAnew
+          ? cloudWords("cloud.personal.startsAnew")
+          : "Opensteer will connect automatically. You don’t need an SSH key.",
         tone: "neutral",
         pending: true,
       };

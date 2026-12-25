@@ -12,7 +12,14 @@ import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import { useConnectedAgents } from "@opensteer/client/react";
 import { createId, deviceFeatures, DeviceIdSchema } from "@opensteer/core";
 import { useNavigation, usePreventRemove, type StaticScreenProps } from "@react-navigation/native";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Platform } from "react-native";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { useIphoneApps, useIphoneAppsState } from "../iphone-apps/context.js";
@@ -180,6 +187,12 @@ function SetupForm({
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
   usePreventRemove(busy, () => undefined);
+  // Leaving is prevented until the screen has drawn that it is no longer busy, so it leaves after.
+  const [enrolled, setEnrolled] = useState<AccessDeviceView | null>(null);
+  const leave = useEffectEvent(onAdded);
+  useEffect(() => {
+    if (enrolled) leave(enrolled);
+  }, [enrolled]);
   const device = view.devices[0]!;
   const setup = setupAccessView(device, home, agents);
   const editor: AccessEditor = {
@@ -208,7 +221,7 @@ function SetupForm({
     }
     running.current = false;
     setBusy(false);
-    if (issue === null) onAdded(chosen);
+    if (issue === null) setEnrolled(chosen);
     else setFailure(issue);
   };
   const sections: Section[] = [

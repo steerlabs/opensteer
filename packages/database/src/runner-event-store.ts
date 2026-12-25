@@ -19,7 +19,11 @@ import {
   wakeWatches,
   type PersonalMutation,
 } from "./personal-mutation.js";
-import { acceptPersonalRunnerStatement } from "./personal-runner-receipts.js";
+import {
+  acceptPersonalRunnerStatement,
+  recordReceipts,
+  type ReportsInOneCommit,
+} from "./personal-runner-receipts.js";
 import { beginPersonalRunFinish, readFinishChildren } from "./personal-run-state.js";
 import { completePersonalToolCall, startPersonalToolCall } from "./personal-tool-calls.js";
 import {
@@ -30,6 +34,7 @@ import {
 } from "./execution-changes.js";
 import {
   describeTranscriptMessage,
+  toolCallId,
   transcriptIdentity,
   transcriptPreview,
 } from "./transcript-store.js";
@@ -54,6 +59,7 @@ import { type RunRow, type DatabaseSchema } from "./schema.js";
 import {
   type PendingAgentEventV2 as PendingAgentEvent,
   PendingAgentEventV2Schema,
+  reportsWithOthers,
   runTakesEvent,
 } from "@opensteer/protocol";
 import {
@@ -146,12 +152,22 @@ function assertRunnerEventTransition(
 }
 type StatementThread = Awaited<ReturnType<typeof lockStatementThread>>;
 
-/** lockThreadRow, also reading what a Runner message needs from the locked task. */
+/** lockThreadRow, reading only what recording a report uses of the locked task: most use nothing. */
 async function lockStatementThread(tx: Transaction<DatabaseSchema>, threadId: ThreadId) {
   return tx
     .selectFrom("threads")
-    .selectAll("threads")
     .select((eb) => [
+      "threads.nextMessageSequence",
+      // What a started Run's waiting messages are handed over with (`InputDeliveryThread`).
+      "threads.id",
+      "threads.environmentId",
+      "threads.inputQueuePaused",
+      "threads.status",
+      "threads.purpose",
+      "threads.originConnectionId",
+      "threads.harnessInstanceId",
+      "threads.accessMode",
+      "threads.modelSelection",
       eb
         .selectFrom("principals")
         .select("displayName")
@@ -240,6 +256,9 @@ async function applyEventProjection(
   attempt: RunnerStatementAttempt,
   run: RunRow,
   thread: StatementThread,
+  /** When it happened by this Host's clock. */
+  at: Date,
+  currentAttemptId: RunnerStatementAttempt["id"] | undefined,
   integration?: IntegrationCallSubject,
 ): Promise<{ duplicateRunUsage: boolean; revokedGrants: readonly RevokedRunGrant[] }> {
   let duplicateRunUsage = false;
@@ -696,7 +715,6 @@ async function applyEventProjection(
         }
         // What the person wrote while the engine was starting is the started
         // turn's to take now.
-        const { assistantName: _assistantName, ...threadRow } = thread;
         const handed = await deliverConversationInputsInTransaction(
           transaction,
           event.runId,
@@ -708,7 +726,7 @@ async function applyEventProjection(
               startedAt: run.startedAt ?? now,
               status: "running",
             },
-            thread: threadRow,
+            thread,
           },
         );
         const deferredRevoked = activateDeferredRestart
@@ -897,10 +915,11 @@ async function applyEventProjection(
             ...key,
             tool: event.data.tool,
             arguments: redactToolArgumentsForStorage(event.data.arguments, event.data.tool),
+            at,
             ...(integration ? { integration } : {}),
             ...(event.data.provisional ? { provisional: true } : {}),
           },
-          run,
+          { run, currentAttemptId },
         );
       } else {
         const { call, completed } = await completePersonalToolCall(
@@ -911,8 +930,9 @@ async function applyEventProjection(
             output: event.data.output,
             isError: event.data.isError,
             outcome: event.data.outcome,
+            at,
           },
-          run,
+          { run, currentAttemptId },
         );
         // A subagent's list is its own; the task shows its agent's.
         if (completed && call.step.kind === "plan" && !call.nodeId && !event.data.isError)
@@ -956,37 +976,29 @@ async function applyEventProjection(
       break;
     }
     case "run.context-measured": {
-      const run = await transaction
-        .selectFrom("runs")
-        .select(["providerSessionId", "maintenance"])
-        .where("id", "=", event.runId)
-        .executeTakeFirstOrThrow();
+      const { bindingGeneration, ordinal, runId: sourceRunId } = event;
       if (run.providerSessionId && !run.maintenance) {
-        const current = await transaction
-          .selectFrom("providerSessions")
-          .select("contextSnapshot")
+        // Only a newer measurement replaces the one there.
+        const { numUpdatedRows } = await transaction
+          .updateTable("providerSessions")
+          .set({
+            contextSnapshot: {
+              ...event.data,
+              sourceRunId,
+              bindingGeneration,
+              ordinal,
+              sequence: mutation.sequence,
+            },
+          })
           .where("id", "=", run.providerSessionId)
-          .executeTakeFirstOrThrow();
-        const prior = current.contextSnapshot;
-        const generation = event.bindingGeneration;
-        if (
-          !prior ||
-          generation > prior.bindingGeneration ||
-          (generation === prior.bindingGeneration && event.ordinal > prior.ordinal)
-        ) {
-          await transaction
-            .updateTable("providerSessions")
-            .set({
-              contextSnapshot: {
-                ...event.data,
-                sourceRunId: event.runId,
-                bindingGeneration: generation,
-                ordinal: event.ordinal,
-              },
-            })
-            .where("id", "=", run.providerSessionId)
-            .execute();
-        }
+          .where(
+            sql<boolean>`(context_snapshot is null
+              or ((context_snapshot->>'bindingGeneration')::int, (context_snapshot->>'ordinal')::int)
+                < (${bindingGeneration}::int, ${ordinal}::int))`,
+          )
+          .executeTakeFirst();
+        // It shows only where the task is open, and those readers take it in their own cut.
+        if (numUpdatedRows) mutation.derivedChanged(`thread:${event.threadId}`);
       }
       break;
     }
@@ -1150,18 +1162,125 @@ async function projectRunPhase(
   }
 }
 
+interface RunnerEventInput {
+  readonly environmentId: EnvironmentId;
+  readonly event: PendingAgentEvent;
+  readonly integration?: IntegrationCallSubject;
+  readonly verifiedContainment?: boolean;
+  readonly runnerBootId: string;
+  readonly runnerId: RunnerId;
+}
+
+interface EventsInOneCommit extends ReportsInOneCommit {
+  readonly events: readonly PendingAgentEvent[];
+  thread?: StatementThread;
+  /** The attempt they were all made under, locked and found current. */
+  currentAttemptId?: RunnerStatementAttempt["id"];
+  rowsLocked?: true;
+  /** When the Runner said the newest of them. */
+  readonly newestAt: number;
+}
+
+/**
+ * Locks the rows these reports write, each kind once and in the declared order. Locked as each
+ * report comes, the rows of a later one would follow rows that rank behind them.
+ */
+async function lockReportedRows(
+  tx: Transaction<DatabaseSchema>,
+  together: EventsInOneCommit,
+  run: RunRow,
+  attempt: RunnerStatementAttempt,
+) {
+  const { events } = together;
+  const tools = events.filter(
+    (event) => event.type === "tool.started" || event.type === "tool.completed",
+  );
+  if (run.providerSessionId && events.some(({ type }) => type === "run.context-measured"))
+    await tx
+      .selectFrom("providerSessions")
+      .select("id")
+      .where("id", "=", run.providerSessionId)
+      .forNoKeyUpdate()
+      .execute();
+  const nodeIds = [...new Set(tools.flatMap(({ data }) => (data.nodeId ? [data.nodeId] : [])))];
+  if (nodeIds.length)
+    await tx
+      .selectFrom("executionNodes")
+      .select("id")
+      .where(sql<boolean>`id = any(${nodeIds}::text[])`)
+      .where("runId", "=", run.id)
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
+  const current = await tx
+    .selectFrom("runAttempts")
+    .select("id")
+    .where("id", "=", attempt.id)
+    .where("status", "=", "current")
+    .where("endedAt", "is", null)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (current) together.currentAttemptId = current.id;
+  const callIds = new Set(
+    tools.map(({ data, bindingGeneration }) =>
+      toolCallId({
+        runId: run.id,
+        attemptId: attempt.id,
+        bindingGeneration,
+        nodeId: data.nodeId ?? null,
+        callId: data.callId,
+      }),
+    ),
+  );
+  if (callIds.size)
+    await tx
+      .selectFrom("toolCalls")
+      .select("id")
+      .where(sql<boolean>`id = any(${[...callIds]}::text[])`)
+      .orderBy("id")
+      .forNoKeyUpdate()
+      .execute();
+  together.rowsLocked = true;
+}
+
+/**
+ * What one Run reported while an earlier write was under way, in one commit: all of it is recorded
+ * or none is. The caller hands each in alone after a failure, so only the one at fault is refused.
+ */
+export async function commitRunnerEvents(
+  database: Kysely<DatabaseSchema>,
+  links: ChannelLinks,
+  inputs: readonly RunnerEventInput[],
+  executionNow: () => number = Date.now,
+) {
+  if (!inputs.every(({ event }) => reportsWithOthers(event.type)))
+    throw new Error("Only a Run's reports can be recorded together");
+  return commitPersonalMutation(
+    database,
+    async (tx, mutation) => {
+      const together: EventsInOneCommit = {
+        events: inputs.map(({ event }) => event),
+        receipts: [],
+        newestAt: Math.max(...inputs.map(({ event }) => Date.parse(event.emittedAt))),
+      };
+      const results = [];
+      for (const input of inputs)
+        results.push(await commitRunnerEvent(tx, links, input, executionNow, together));
+      if (!(await recordReceipts(tx, mutation, together.receipts, true)))
+        throw new Error("Runner ordinal changed before receipt");
+      return results;
+    },
+    undefined,
+    "run-report",
+  );
+}
+
 export async function commitRunnerEvent(
   database: Kysely<DatabaseSchema>,
   links: ChannelLinks,
-  input: {
-    readonly environmentId: EnvironmentId;
-    readonly event: PendingAgentEvent;
-    readonly integration?: IntegrationCallSubject;
-    readonly verifiedContainment?: boolean;
-    readonly runnerBootId: string;
-    readonly runnerId: RunnerId;
-  },
+  input: RunnerEventInput,
   executionNow: () => number = Date.now,
+  together?: EventsInOneCommit,
 ) {
   const event = storableJson(PendingAgentEventV2Schema.parse(input.event));
   if (event.environmentId !== input.environmentId)
@@ -1312,7 +1431,7 @@ export async function commitRunnerEvent(
           (!lostExecution && !context.threadAdmitted)
         )
           refuseExecutionBinding();
-        const thread = await lockStatementThread(tx, event.threadId);
+        const thread = together?.thread ?? (await lockStatementThread(tx, event.threadId));
         if (lostExecution) {
           assertRunnerEventTransition(run, event);
           const recovery = await recoverLostRunTransaction(tx, {
@@ -1466,6 +1585,7 @@ export async function commitRunnerEvent(
           });
           return "applied";
         }
+        if (together && !together.rowsLocked) await lockReportedRows(tx, together, run, attempt);
         const projection = await applyEventProjection(
           tx,
           mutation,
@@ -1474,8 +1594,19 @@ export async function commitRunnerEvent(
           attempt,
           run,
           thread,
+          // Reports that waited together keep the time between them.
+          new Date(
+            mutation.state.now.getTime() -
+              (together ? together.newestAt - Date.parse(event.emittedAt) : 0),
+          ),
+          together?.currentAttemptId,
           integration,
         );
+        // A message took the task's next sequence, so the task is read again after one.
+        if (together) {
+          if (event.type === "assistant.message") delete together.thread;
+          else together.thread = thread;
+        }
         duplicateRunUsage = projection.duplicateRunUsage;
         revokedGrants = projection.revokedGrants;
         // While a Run waits in the background phase, every non-terminal durable progress event
@@ -1518,11 +1649,7 @@ export async function commitRunnerEvent(
           });
           if (run.assignmentId) await assignmentActivityEventsForRun(tx, run.id);
         }
-        if (
-          event.type === "run.context-measured" ||
-          event.type === "run.compaction" ||
-          event.type === "run.retry"
-        )
+        if (event.type === "run.compaction" || event.type === "run.retry")
           await publishThreadSummary(tx, run.threadId);
         return "applied";
       },
@@ -1533,12 +1660,15 @@ export async function commitRunnerEvent(
         },
         allowExpiredLease: event.type === "run.interrupted" && event.data.cause === "lease-lost",
         verifiedContainment: input.verifiedContainment,
+        together,
       },
     );
-  const accept = () => commitPersonalMutation(database, runAccept);
+  const accept = () => commitPersonalMutation(database, runAccept, undefined, "run-report");
   try {
     let result = await accept();
     if ("finishing" in result) {
+      // The finish is commits of its own, never part of this one.
+      if (together) throw new Error("The Run is finishing");
       await drainRunFinish(database, links, event.runId);
       result = await accept();
       if ("finishing" in result) throw new Error("Run finish did not commit its Runner receipt");

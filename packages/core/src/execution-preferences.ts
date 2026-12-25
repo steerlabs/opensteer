@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isFreeModel } from "./free-models.js";
 import { EnvironmentIdSchema, HarnessInstanceIdSchema } from "./ids.js";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
@@ -27,6 +28,11 @@ export const ExecutionSelectionViewSchema = z.object({
   modelSelection: ModelSelectionViewSchema,
 });
 export type ExecutionSelection = z.infer<typeof ExecutionSelectionSchema>;
+
+/** `picked` when the person named the model, not only started a task on what stood there. */
+const rememberedShape = { picked: z.literal(true).optional() } as const;
+export const RememberedExecutionSchema = ExecutionSelectionSchema.extend(rememberedShape);
+export type RememberedExecution = z.infer<typeof RememberedExecutionSchema>;
 
 /** A task message keeps its model on the chosen account. The task owns its computer. */
 export const MessageExecutionSchema = ExecutionSelectionSchema.omit({ environmentId: true }).extend(
@@ -139,7 +145,8 @@ export const executionHiddenModelsLimit = 512;
  * (work location, account, model): the first entry is the selection a new
  * Thread starts from without a `defaultModel`; the first entry naming a model is the account that
  * model lands on when picked; the first entry naming a model on an account
- * carries the option values that model comes back with there. History is a hint about
+ * carries the option values that model comes back with there. A free model nobody `picked` says
+ * only which computer was used (`chosenOn`). History is a hint about
  * intent. The Home applies allowedModels to every catalog and rechecks
  * the live model before dispatch.
  */
@@ -151,7 +158,7 @@ const executionPreferencesShape = {
   defaultModel: ModelDefaultSchema.optional(),
   favorites: z.array(ModelPreferenceEntrySchema).max(executionFavoritesLimit).default([]),
   hiddenModels: z.array(ModelPreferenceEntrySchema).max(executionHiddenModelsLimit).default([]),
-  history: z.array(ExecutionSelectionSchema).max(executionHistoryLimit),
+  history: z.array(RememberedExecutionSchema).max(executionHistoryLimit),
 } as const;
 export const ExecutionPreferencesSchema = z.strictObject(executionPreferencesShape);
 export const ExecutionPreferencesViewSchema = z.object({
@@ -164,7 +171,7 @@ export const ExecutionPreferencesViewSchema = z.object({
   defaultModel: ModelDefaultViewSchema.optional(),
   favorites: z.array(ModelPreferenceEntryViewSchema).max(executionFavoritesLimit).default([]),
   hiddenModels: z.array(ModelPreferenceEntryViewSchema).max(executionHiddenModelsLimit).default([]),
-  history: z.array(ExecutionSelectionViewSchema).max(executionHistoryLimit),
+  history: z.array(ExecutionSelectionViewSchema.extend(rememberedShape)).max(executionHistoryLimit),
 });
 export type ExecutionPreferences = z.infer<typeof ExecutionPreferencesSchema>;
 
@@ -183,9 +190,34 @@ export interface ExecutionChoice {
   readonly favorite?: { readonly entry: ModelPreferenceEntry; readonly pinned: boolean };
   readonly hiddenModel?: { readonly entry: ModelPreferenceEntry; readonly hidden: boolean };
   readonly selection?: ExecutionSelection;
+  /** The person named `selection`'s model. Absent, a task only started on it. */
+  readonly picked?: boolean | undefined;
 }
 
-export function sameExecutionChoice(left: ExecutionSelection, right: ExecutionSelection): boolean {
+interface NamedExecution {
+  readonly environmentId: string;
+  readonly harnessInstanceId: string;
+  readonly modelSelection: { readonly modelId: string; readonly providerId: string };
+  readonly picked?: boolean | undefined;
+}
+
+/**
+ * Whether what is kept is the person's choice. Opensteer starts a first task on a free model by
+ * itself, so one nobody picked is none: their own AI account takes over once they add it.
+ */
+export function isPersonsChoice(entry: NamedExecution): boolean {
+  return entry.picked === true || !isFreeModel(entry.modelSelection);
+}
+
+/** What the person chose on a computer, newest first. */
+export function chosenOn<T extends NamedExecution>(
+  history: readonly T[],
+  environmentId: string,
+): T[] {
+  return history.filter((entry) => entry.environmentId === environmentId && isPersonsChoice(entry));
+}
+
+export function sameExecutionChoice(left: NamedExecution, right: NamedExecution): boolean {
   return (
     left.environmentId === right.environmentId &&
     left.harnessInstanceId === right.harnessInstanceId &&
@@ -229,12 +261,18 @@ export function rememberExecutionChoice(
   preferences: ExecutionPreferences,
   choice: ExecutionChoice,
 ): ExecutionPreferences {
-  const history = choice.selection
-    ? [
-        choice.selection,
-        ...preferences.history.filter((entry) => !sameExecutionChoice(entry, choice.selection!)),
-      ].slice(0, executionHistoryLimit)
-    : preferences.history;
+  const { selection } = choice;
+  let history = preferences.history;
+  if (selection) {
+    const others = history.filter((entry) => !sameExecutionChoice(entry, selection));
+    const picked =
+      choice.picked ||
+      history.some((entry) => entry.picked && sameExecutionChoice(entry, selection));
+    history = [{ ...selection, ...(picked ? { picked: true as const } : {}) }, ...others].slice(
+      0,
+      executionHistoryLimit,
+    );
+  }
   const allowedModels =
     choice.allowedModels === undefined ? preferences.allowedModels : choice.allowedModels;
   const defaultModel =

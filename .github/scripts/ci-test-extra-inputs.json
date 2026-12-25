@@ -1,4 +1,25 @@
 {
+  "apps/host/src/browser-use/browser-script-service.test.ts": [
+    "apps/host/src/browser-use",
+    "apps/host/src/computer-use/computer-repl"
+  ],
+  "apps/host/src/devices/device-service.test.ts": [
+    "apps/host/src/browser-use",
+    "apps/host/src/computer-use/computer-repl"
+  ],
+  "apps/host/src/mcp/handlers/devices.test.ts": [
+    "apps/host/src/browser-use",
+    "apps/host/src/computer-use/computer-repl"
+  ],
+  "apps/runner/src/folders/file-search.test.ts": ["apps/runner"],
+  "tests/plugin-agent-approvals.integration.test.ts": [
+    "apps/host/src/plugins",
+    "scripts/host-build-options.ts",
+    "apps/host/tsup.config.ts",
+    "scripts/plugin-engine",
+    "packages/plugin-engine",
+    "packages/plugin-source"
+  ],
   "tests/plugin-agent.integration.test.ts": [
     "apps/host/src/plugins",
     "scripts/host-build-options.ts",

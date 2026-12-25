@@ -36,7 +36,8 @@ import { CredentialProxy } from "./credential-proxy.js";
  *   call still waiting on the Host;
  * - a refused CONNECT is answered and left for its peer to end, and a peer
  *   that never does keeps the close waiting;
- * - a close while the proxy is starting leaves it listening.
+ * - a close while the proxy is starting leaves it listening;
+ * - it closes an idle connection just as the engine sends its next call on it.
  */
 describe("credential proxy", () => {
   const servers: Server[] = [];
@@ -205,6 +206,20 @@ describe("credential proxy", () => {
     });
     expect(response.status).toBe(200);
     await expect(response.text()).rejects.toThrow();
+  });
+
+  it("never says it will close a connection the engine may still use", async () => {
+    const { origin } = await upstream((_request, response) => response.end("{}"));
+    const { secret, urls } = await proxyFor(origin, { current: "host-token" });
+    const answer = await fetch(urls["agent-tools"], {
+      body: "{}",
+      headers: { authorization: `Bearer ${secret}` },
+      method: "POST",
+    });
+    await answer.text();
+    // Node announces here after how many idle seconds it closes the connection.
+    expect(answer.headers.get("keep-alive")).toBeNull();
+    expect(answer.headers.get("connection")).toBe("keep-alive");
   });
 
   it("refuses a missing or wrong secret without contacting the Host", async () => {
@@ -569,6 +584,22 @@ describe("credential proxy", () => {
       );
       expect(gwBody.error.message, `gateway ${status}`).not.toContain("could not be reached");
     }
+  });
+
+  it("hands on a call the Home refused before starting it, in the Home's own words", async () => {
+    const refusal = '{"error":{"code":-32000,"message":"This one was not started"},"id":null}';
+    const host = await upstream((_request, response) => {
+      response.writeHead(429, { "content-type": "application/json" });
+      response.end(refusal);
+    });
+    const proxy = await proxyFor(host.origin, { current: "host-token" });
+    const response = await fetch(proxy.urls["agent-tools"], {
+      body: '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pay","arguments":{}}}',
+      headers: { authorization: `Bearer ${proxy.secret}`, "content-type": "application/json" },
+      method: "POST",
+    });
+    expect(response.status).toBe(429);
+    expect(await response.text()).toBe(refusal);
   });
 
   it("translates HTTP 421 at the loopback boundary so built-in fetch never replays a POST", async () => {

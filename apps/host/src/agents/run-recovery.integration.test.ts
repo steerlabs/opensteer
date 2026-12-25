@@ -501,7 +501,10 @@ integration.sequential("Run recovery acceptance", () => {
     expect(executeFrames(current.active).at(-1)!.inputs).toHaveLength(1);
     expect(nativeMessageInputs(resumed.input)).toHaveLength(1);
     expect(textOf(resumed.input)).toContain(textOf(message.content));
-    expect(textOf(resumed.input)).not.toContain("Finish the recovery acceptance task.");
+    // The engine's own file may lack it: only an orderly stop leaves the time to write it.
+    expect(textOf(resumed.input)).toMatch(
+      /Quoted input .*\n.*Finish the recovery acceptance task\./u,
+    );
     await finish(current, runId);
     expect((await attempts(current.active, runId))[1]).toMatchObject({
       outcome: "completed",
@@ -729,7 +732,7 @@ integration.sequential("Run recovery acceptance", () => {
       await current.active.restartRunner();
       const message = await recovery(current, queued.runId);
       expect(textOf(message.content)).toContain(seed);
-      expect(textOf(message.content)).toMatch(/could not confirm|unconfirmed/iu);
+      expect(textOf(message.content)).toContain("You may have worked on them all the same");
       await waitFor(
         async () => (await current.captures()).filter((entry) => entry.recoveryTurn).length === 2,
         "recovery receives quote",
@@ -772,12 +775,75 @@ integration.sequential("Run recovery acceptance", () => {
     const child = (await current.captures()).find((entry) => entry.recoveryChild)!.recoveryChild!;
     expect(alive(child.pid)).toBe(true);
     expect(child.scope).toBeTruthy();
+    // What leaves often stands at the end of a command, after what it writes down first.
+    const command = `echo "${"about to send ".repeat(40)}" >> sent.md; sleep 600 # recovery acceptance`;
+    await current.active.host.store.database
+      .updateTable("toolCalls")
+      .set({ arguments: JSON.stringify({ command }) })
+      .where("runId", "=", runId)
+      .where("status", "=", "open")
+      .execute();
     await current.active.restartRunner();
     const message = await recovery(current, runId);
     expect(textOf(message.content)).toContain("Started, completion unknown:");
     expect(textOf(message.content)).toContain("sleep 600 # recovery acceptance");
     expect(textOf(message.content)).toMatch(/Check before repeating anything with side effects/iu);
+    // The computer ran on, and yet its engine may not have written everything, on a full disk say.
+    expect(textOf(message.content)).toContain("Quoted input");
+    expect(textOf(message.content)).not.toContain("Your conversation is kept");
     expect(alive(child.pid)).toBe(false);
+    await finish(current, runId);
+  }, 120_000);
+  it("4a. says after a crash what a conversation without its last minute lacks", async () => {
+    const current = await start({ child: true, engineArguments: ["--recovery-tool"] });
+    const { runId } = await held(current);
+    await current.active.waitForToolStart(runId);
+    const { database } = current.active.host.store;
+    const input = await database
+      .selectFrom("threadInputs")
+      .innerJoin("messages", "messages.id", "threadInputs.messageId")
+      .select("messages.content")
+      .where("threadInputs.runId", "=", runId)
+      .executeTakeFirstOrThrow();
+    // The Home saw this step end, and the engine's own file may not have it.
+    const open = await database
+      .selectFrom("toolCalls")
+      .selectAll()
+      .where("runId", "=", runId)
+      .where("status", "=", "open")
+      .executeTakeFirstOrThrow();
+    await database
+      .insertInto("toolCalls")
+      .values({
+        ...open,
+        id: `${open.id}-done`,
+        callId: `${open.callId}-done`,
+        tool: JSON.stringify(open.tool) as never,
+        step: JSON.stringify(open.step) as never,
+        integration: null,
+        arguments: JSON.stringify({ command: "send-the-mail --to alex" }) as never,
+        status: "completed",
+        completedAt: new Date(),
+        isError: false,
+        output: JSON.stringify({ text: "sent" }) as never,
+        completionOrder: "1",
+      })
+      .execute();
+    await current.active.crashRunner(async () => {}, { killSupervisors: true });
+    const said = textOf((await recovery(current, runId)).content);
+    expect(said).toContain("Your conversation may have lost the messages below");
+    expect(said).toContain(textOf(input.content));
+    expect(said).toMatch(/Finished in the present work: .*send-the-mail --to alex/u);
+    // A second crash says it again, and does not quote the first note.
+    const first = (await recovery(current, runId)).id;
+    await waitFor(
+      async () => (await inputState(current.active, first)).state === "delivered",
+      "the note is read",
+    );
+    await current.active.crashRunner(async () => {}, { killSupervisors: true });
+    const again = textOf((await recovery(current, runId, 3)).content);
+    expect(again).toContain(textOf(input.content));
+    expect(again.match(/Quoted input/gu)).toHaveLength(1);
     await finish(current, runId);
   }, 120_000);
   it("5. cancels a lost live approval and accepts a fresh approval", async () => {
@@ -931,39 +997,57 @@ integration.sequential("Run recovery acceptance", () => {
     );
     expect(await recoveryMessages(current.active, current.threadId)).toHaveLength(0);
   }, 180_000);
-  it("8. queues an expired execution and runs its recovery once after reattach", async () => {
-    const current = await start({
-      leaseMs: 12_000,
-      contained: false,
-    });
-    const { runId } = await held(current);
-    current.active.network.block();
-    await expireDisconnected(current, runId);
-    await recovery(current, runId);
-    expect(await row(current.active, runId)).toMatchObject({
-      status: "queued",
-      bindingGeneration: null,
-    });
-    const before = await snapshot(current.active, runId);
-    checkpoints.push({
-      stage: "offline",
-      snapshot: before,
-    });
-    current.active.network.unblock();
-    await waitFor(
-      async () => (await current.captures()).filter((entry) => entry.recoveryTurn).length === 2,
-      "same-boot recovery executes",
-    );
-    const attached = current.active.wire!.frames.filter(
-      ({ frame }) => frame.type === "host.executions.attached",
-    );
-    expect(JSON.stringify(attached)).toContain('"status":"revoked"');
-    await finish(current, runId);
-    expect(await attempts(current.active, runId)).toHaveLength(2);
-    expect(
-      textOf((await recoveryMessages(current.active, current.threadId))[0]!.content),
-    ).toContain("stopped responding");
-  }, 120_000);
+  for (const known of [true, false]) {
+    it(`8${known ? "" : "′"}. queues an expired execution ${known ? "" : "whose conversation the Home never heard of "}and runs its recovery once after reattach`, async () => {
+      let cut = false;
+      const current = await start({
+        leaseMs: 12_000,
+        contained: false,
+        filter: (direction, frame) =>
+          known || cut || direction !== "runner" || frame.type !== "runner.session-bound",
+      });
+      const { runId } = known ? await held(current) : await queue(current);
+      await waitFor(
+        async () => (await current.captures()).some((entry) => entry.recoveryTurn),
+        "the engine works",
+      );
+      // The line is cut. The Runner and its engine work on behind it.
+      current.active.network.block();
+      await expireDisconnected(current, runId);
+      await recovery(current, runId);
+      // The lease alone starts nothing: the Run waits for its computer.
+      expect(await row(current.active, runId)).toMatchObject({
+        status: "queued",
+        bindingGeneration: null,
+      });
+      expect((await current.captures()).filter((entry) => entry.recoveryTurn)).toHaveLength(1);
+      const before = await snapshot(current.active, runId);
+      checkpoints.push({
+        stage: "offline",
+        snapshot: before,
+      });
+      cut = true;
+      current.active.network.unblock();
+      await waitFor(
+        async () => (await current.captures()).filter((entry) => entry.recoveryTurn).length === 2,
+        "same-boot recovery executes",
+      );
+      // The same Runner is back. Its old engine was told to stop before the new turn began.
+      const calls = await current.captures();
+      const stopped = calls.findIndex((entry) => entry.method === "turn/interrupt");
+      expect(stopped).toBeGreaterThan(-1);
+      expect(stopped).toBeLessThan(calls.findLastIndex((entry) => entry.recoveryTurn));
+      const attached = current.active.wire!.frames.filter(
+        ({ frame }) => frame.type === "host.executions.attached",
+      );
+      expect(JSON.stringify(attached)).toContain('"status":"revoked"');
+      await finish(current, runId);
+      expect(await attempts(current.active, runId)).toHaveLength(2);
+      expect(
+        textOf((await recoveryMessages(current.active, current.threadId))[0]!.content),
+      ).toContain("stopped responding");
+    }, 120_000);
+  }
   it("9. refuses cross-boot recovery dispatch without the containment capability", async () => {
     const current = await start({
       contained: false,
@@ -1658,7 +1742,7 @@ integration.sequential("Run recovery acceptance", () => {
     expect((await row(current.active, runId)).status).toBe("completed");
   }, 120_000);
   for (const mode of ["no native reference", "resume failure"] as const) {
-    it(`17. fails visibly on ${mode} without silently starting a fresh conversation`, async () => {
+    it(`17. begins a new conversation on ${mode}, and it reads what was lost`, async () => {
       let lostBoot: unknown;
       const current = await start(
         mode === "resume failure"
@@ -1682,19 +1766,22 @@ integration.sequential("Run recovery acceptance", () => {
         "initial conversation opened",
       );
       await current.active.restartRunner();
-      await waitFor(
-        async () => terminal.includes((await row(current.active, runId)).status),
-        "visible resume failure",
-      );
-      expect((await row(current.active, runId)).status).toBe("failed");
+      await recovery(current, runId);
+      await finish(current, runId);
+      // What the new conversation reads first holds the person's own words.
+      expect(
+        textOf(
+          (await current.captures()).filter((e) => e.recoveryTurn).at(-1)!.recoveryTurn!.input,
+        ),
+      ).toContain("Finish the recovery acceptance task.");
       expect(
         (await current.captures()).filter((entry) => entry.method === "thread/start"),
-      ).toHaveLength(1);
+      ).toHaveLength(2);
       if (mode === "no native reference") {
         expect(
           (await current.captures()).filter((entry) => entry.method === "thread/resume"),
         ).toHaveLength(0);
-        expect(await attempts(current.active, runId)).toHaveLength(1);
+        expect(await attempts(current.active, runId)).toHaveLength(2);
       } else {
         expect((await attempts(current.active, runId))[1]).toMatchObject({
           reason: "recovery",
@@ -1703,9 +1790,7 @@ integration.sequential("Run recovery acceptance", () => {
         expect(
           (await current.captures()).filter((entry) => entry.method === "thread/resume"),
         ).toHaveLength(1);
-        expect(JSON.stringify((await row(current.active, runId)).failure)).toMatch(
-          /resume|rollout|conversation/iu,
-        );
+        expect(await attempts(current.active, runId)).toHaveLength(3);
       }
     }, 120_000);
   }

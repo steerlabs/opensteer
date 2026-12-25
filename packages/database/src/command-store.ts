@@ -40,6 +40,7 @@ import {
 import {
   attemptForBinding,
   pendingReplacementAttempt,
+  runAccount,
   type RunAttemptRow,
 } from "./run-attempts.js";
 import {
@@ -1719,12 +1720,16 @@ export async function listPendingCommands(
       .leftJoin("threads", "threads.id", "commands.threadId")
       .leftJoin("runs", "runs.id", "commands.runId")
       .selectAll("commands")
-      // The account it will run on: a Run not yet claimed starts on its task's choice.
       .select(
-        sql<PendingCommandRow["runHarnessInstanceId"]>`case when runs.id is null then null
-          when runs.report_context is null and runs.maintenance is null
-          then threads.harness_instance_id else runs.harness_instance_id end`.as(
-          "runHarnessInstanceId",
+        sql<
+          PendingCommandRow["runHarnessInstanceId"]
+        >`case when runs.id is not null then ${runAccount} end`.as("runHarnessInstanceId"),
+      )
+      .select("runs.personWaited as runPersonWaited")
+      // A voice call and a compaction fail at once where a message waits for its account's sign-in.
+      .select(
+        sql<boolean>`(runs.voice_session_id is not null or runs.maintenance is not null)`.as(
+          "runCannotWait",
         ),
       )
       .where("commands.status", "=", "pending")
@@ -1808,6 +1813,7 @@ export async function listPendingCommands(
           expression.not(homeWorkHeld()),
         ]),
       )
+      .orderBy(sql`runs.person_waited is true`, "desc")
       .orderBy("commands.createdAt", "asc")
       .limit(Math.min(Math.max(limit, 1), 20_000))
       .execute()

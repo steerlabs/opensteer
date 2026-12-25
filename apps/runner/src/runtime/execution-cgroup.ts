@@ -22,6 +22,13 @@ const pageSizeBytes = 4096;
 export const runsMemoryReserveBytes = 1_280 * mebibyte;
 const minRunsMemoryLimitBytes = 512 * mebibyte;
 
+/**
+ * What a Run a person asked for gets of a busy processor, against the kernel's 100 for a Run an
+ * agent or a schedule started. It counts only while there is not enough for all.
+ */
+const askedCpuWeight = 1_000;
+const plainCpuWeight = 100;
+
 const defaultKillSettleMs = 3_000;
 const defaultPollMs = 50;
 
@@ -63,7 +70,6 @@ export interface LinuxExecutionCgroupsOptions {
   readonly root: string;
   readonly leafRoot?: string | undefined;
   readonly memoryMaxBytes?: number | undefined;
-  readonly oomGroupOnDedicatedLeaf?: boolean | undefined;
   readonly shell?: string | undefined;
   readonly fs?: ExecutionCgroupFs | undefined;
   readonly killPid?: ((pid: number, signal: NodeJS.Signals) => void) | undefined;
@@ -150,13 +156,33 @@ export function serviceMemory(root: string, fs = nodeExecutionCgroupFs) {
   };
 }
 
+const controllersIn = (fs: ExecutionCgroupFs, file: string) => fs.readFile(file).split(/\s+/u);
+
+/**
+ * Shares the processor by group below `dir`, where the kernel offers it. Without it every thread
+ * counts the same, and the one Runner among a hundred starting engines hardly gets a turn.
+ */
+function shareProcessor(dir: string, fs: ExecutionCgroupFs): void {
+  try {
+    const file = path.posix.join(dir, "cgroup.subtree_control");
+    if (controllersIn(fs, file).includes("cpu")) return;
+    if (!controllersIn(fs, path.posix.join(dir, "cgroup.controllers")).includes("cpu")) return;
+    fs.writeFile(file, "+cpu");
+  } catch {
+    // Memory and containment stand without it.
+  }
+}
+
 // A cgroup v2 domain can distribute memory only while it has no resident
 // processes. Move only this Runner, never another member of the service.
 export function enableExecutionMemory(root: string, fs = nodeExecutionCgroupFs) {
   try {
     const file = path.posix.join(root, "cgroup.subtree_control");
-    const hasMemory = (name: string) => fs.readFile(name).split(/\s+/u).includes("memory");
-    if (hasMemory(file)) return true;
+    const hasMemory = (name: string) => controllersIn(fs, name).includes("memory");
+    if (hasMemory(file)) {
+      shareProcessor(root, fs);
+      return true;
+    }
     if (!hasMemory(path.posix.join(root, "cgroup.controllers"))) return false;
     const members = fs.readFile(path.posix.join(root, "cgroup.procs")).trim();
     if (members) {
@@ -166,6 +192,7 @@ export function enableExecutionMemory(root: string, fs = nodeExecutionCgroupFs) 
       fs.writeFile(path.posix.join(leaf, "cgroup.procs"), String(process.pid));
     }
     fs.writeFile(file, "+memory");
+    shareProcessor(root, fs);
     return hasMemory(file);
   } catch {
     // The delegated root can still provide process containment and RSS.
@@ -189,13 +216,37 @@ export function runsMemoryLimitBytes(totalBytes: number): number | undefined {
 }
 
 /**
+ * What `runs/memory.max` is on a computer of `totalBytes` whose Runner may use `memoryBytes`.
+ *
+ * With no swap, Runs that reach a cgroup's limit rarely end: the kernel evicts the programs' own
+ * pages, reads them back from the disk, counts that as progress and lets every Run stand still.
+ * `lru_gen/min_ttl_ms` makes it end a process instead, but the kernel looks at it only while the
+ * whole computer runs short. Where it is on, `runs/` therefore has no limit of its own; the Runner
+ * and the system are safe because every Run starts at `oom_score_adj` 1000.
+ */
+export function runsMemoryMax(
+  memoryBytes: number,
+  totalBytes: number,
+  fs = nodeExecutionCgroupFs,
+): number | "max" | undefined {
+  const limit = runsMemoryLimitBytes(memoryBytes);
+  if (limit === undefined || memoryBytes < totalBytes) return limit;
+  try {
+    const read = (name: string) => Number(fs.readFile(`/sys/kernel/mm/lru_gen/${name}`).trim());
+    return read("enabled") & 1 && read("min_ttl_ms") > 0 ? "max" : limit;
+  } catch {
+    return limit;
+  }
+}
+
+/**
  * Creates a dedicated `runs/` memory domain under the delegated service cgroup,
  * distributes `+memory` to its per-run leaves, and sets `runs/memory.max` while
  * keeping `runner/` outside it and uncapped.
  */
 export function enableRunsMemoryDomain(
   root: string,
-  memoryMaxBytes: number,
+  memoryMax: number | "max",
   fs = nodeExecutionCgroupFs,
 ): string | null {
   try {
@@ -203,15 +254,16 @@ export function enableRunsMemoryDomain(
     fs.mkdir(runsDir);
     const subtreeControl = path.posix.join(runsDir, "cgroup.subtree_control");
     const controllers = path.posix.join(runsDir, "cgroup.controllers");
-    const hasMemory = (name: string) => fs.readFile(name).split(/\s+/u).includes("memory");
+    const hasMemory = (name: string) => controllersIn(fs, name).includes("memory");
     if (!hasMemory(subtreeControl)) {
       if (!hasMemory(controllers)) return null;
       fs.writeFile(subtreeControl, "+memory");
       if (!hasMemory(subtreeControl)) return null;
     }
+    shareProcessor(runsDir, fs);
     const memoryMaxPath = path.posix.join(runsDir, "memory.max");
     if (!fs.exists(memoryMaxPath)) return null;
-    fs.writeFile(memoryMaxPath, `${memoryMaxBytes}\n`);
+    fs.writeFile(memoryMaxPath, `${memoryMax}\n`);
     return runsDir;
   } catch {
     return null;
@@ -303,7 +355,6 @@ export class LinuxExecutionCgroups {
   readonly #root: string;
   readonly #leafRoot: string;
   readonly #memoryMaxBytes: number | undefined;
-  readonly #oomGroupOnDedicatedLeaf: boolean;
   readonly #shell: string;
   readonly #fs: ExecutionCgroupFs;
   readonly #killPid: (pid: number, signal: NodeJS.Signals) => void;
@@ -315,7 +366,6 @@ export class LinuxExecutionCgroups {
     this.#root = options.root;
     this.#leafRoot = options.leafRoot ?? options.root;
     this.#memoryMaxBytes = options.memoryMaxBytes;
-    this.#oomGroupOnDedicatedLeaf = options.oomGroupOnDedicatedLeaf ?? false;
     this.#shell = options.shell ?? "/bin/sh";
     this.#fs = options.fs ?? nodeExecutionCgroupFs;
     this.#killPid = options.killPid ?? ((pid, signal) => process.kill(pid, signal));
@@ -388,13 +438,24 @@ export class LinuxExecutionCgroups {
 
   /**
    * Creates the per-execution cgroup directory and applies `memory.max` when
-   * configured and supported by the delegated subtree. Returns `null` if the
-   * directory could not be prepared so the caller falls back cleanly.
+   * configured and supported by the delegated subtree. `asked` says a person waits
+   * for this execution; an engine that serves many Runs at once always counts as one.
+   * Returns `null` if the directory could not be prepared so the caller falls back cleanly.
    */
-  prepare(bootId: string, executionId: string): string | null {
+  prepare(bootId: string, executionId: string, asked = false): string | null {
     const dir = this.directoryPath(bootId, executionId);
     try {
       this.#fs.mkdir(dir);
+      const cpuWeightPath = path.posix.join(dir, "cpu.weight");
+      if (this.#fs.exists(cpuWeightPath)) {
+        try {
+          // Written each time: an engine kept warm goes from an agent's Run to a person's and back.
+          const more = asked || executionId.startsWith("engine-");
+          this.#fs.writeFile(cpuWeightPath, `${more ? askedCpuWeight : plainCpuWeight}\n`);
+        } catch {
+          // The kernel's equal share stands.
+        }
+      }
       if (this.#memoryMaxBytes !== undefined) {
         const memoryMaxPath = path.posix.join(dir, "memory.max");
         if (this.#fs.exists(memoryMaxPath)) {
@@ -402,16 +463,6 @@ export class LinuxExecutionCgroups {
             this.#fs.writeFile(memoryMaxPath, `${this.#memoryMaxBytes}\n`);
           } catch {
             // Memory controller may not be enabled in subtree_control; keep cgroup isolation.
-          }
-        }
-      }
-      if (this.#oomGroupOnDedicatedLeaf && !executionId.startsWith("engine-")) {
-        const oomGroupPath = path.posix.join(dir, "memory.oom.group");
-        if (this.#fs.exists(oomGroupPath)) {
-          try {
-            this.#fs.writeFile(oomGroupPath, "1\n");
-          } catch {
-            // Keep cgroup isolation if the kernel lacks memory.oom.group.
           }
         }
       }

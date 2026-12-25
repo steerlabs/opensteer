@@ -31,6 +31,7 @@ import {
   validClaims,
 } from "@opensteer/browser-runtime-core/test-support";
 import { runPasskeyPolicyScenario } from "@opensteer/browser-runtime-core/test-support/passkey-policy";
+import { runSiteStorageScenario } from "@opensteer/browser-runtime-core/test-support/site-storage";
 import { runStateImportScenario } from "@opensteer/browser-runtime-core/test-support/state-import";
 import {
   BrowserSessionIdSchema,
@@ -1960,6 +1961,24 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
     expect(report.fixtureCookieHeader).not.toMatch(/anon|tracker/u);
   }, 60_000);
 
+  it("carries what sites keep from one native profile into another", async () => {
+    const proxy = new PublicBrowserEgressProxy({
+      port: 0,
+      resolveAddress: async () => ({ address: "127.0.0.1", family: 4 }),
+    });
+    const proxyAddress = await proxy.start();
+    cleanup.push(() => proxy.close());
+    const report = await runSiteStorageScenario({
+      launcher: new PlaywrightChromiumLauncher({
+        chromiumSandbox: false,
+        executablePath,
+        headless: true,
+        proxyUrl: `http://127.0.0.1:${proxyAddress.port}`,
+      }),
+    });
+    expect(report.big.parts).toBeGreaterThan(1);
+  }, 60_000);
+
   it(
     "preserves native profile cookies and origin stores across close and process crash",
     verifyNativeProfilePersistence,
@@ -2207,17 +2226,7 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
     const binding = ledger.binding(id)!;
     const post = async (action: string) => {
       const loaded = Promise.withResolvers<void>();
-      // The woken page's own load can still arrive: only a load after the
-      // post's navigation commits is the post's.
-      let navigated = false;
-      const committed = (parameters: unknown) => {
-        const frame = (parameters as { frame?: { parentId?: string } } | undefined)?.frame;
-        if (frame && !frame.parentId) navigated = true;
-      };
-      const finished = () => {
-        if (navigated) loaded.resolve();
-      };
-      binding.cdp.on("Page.frameNavigated", committed);
+      const finished = () => loaded.resolve();
       binding.cdp.on("Page.loadEventFired", finished);
       try {
         await binding.cdp.send("Runtime.evaluate", {
@@ -2227,10 +2236,14 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
           timeoutError: () => new Error("POST navigation never finished"),
         });
       } finally {
-        binding.cdp.off("Page.frameNavigated", committed);
         binding.cdp.off("Page.loadEventFired", finished);
       }
     };
+    // Chromium can drop a form submitted while its page still loads: let the woken page finish.
+    await binding.cdp.send("Runtime.evaluate", {
+      awaitPromise: true,
+      expression: `new Promise((loaded) => document.readyState === "complete" ? setTimeout(loaded) : addEventListener("load", () => setTimeout(loaded)))`,
+    });
     await post("/post");
     expect(await binding.page.keepAwake?.()).toBe("post");
     expect(await ledger.sleep(id, () => null)).toBe(false);

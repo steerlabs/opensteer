@@ -5,6 +5,7 @@ import {
   assertSupportsOldestApi,
   hostApiVersions,
   minimumHostApiVersion,
+  minimumServedApiVersion,
 } from "@opensteer/deployment-authority";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -15,13 +16,7 @@ import { ScopedClientMessageSchema, ScopedHostMessageSchema } from "./personal-s
 import { assetUrlsResponse } from "./assets.js";
 import { fileOpenResponse } from "./transcript-files.js";
 import { hostApi, hostFeatureCapabilities } from "./host-api.js";
-import {
-  AgentBrowserSessionSummarySchema,
-  BrowserAttachTicketClaimsSchema,
-  BrowserBridgeAttachedSchema,
-  BrowserPoolReportSchema,
-  HostedBrowserSessionSchema,
-} from "./browser.js";
+import { BrowserAttachTicketClaimsSchema, BrowserBridgeAttachedSchema } from "./browser.js";
 import {
   json,
   wireUnionMembers,
@@ -33,6 +28,8 @@ import {
 
 interface PersonalWire extends Wire {
   readonly minimumHostApiVersion: number;
+  /** Absent from a baseline whose Home answered only what an app opens. */
+  readonly minimumServedApiVersion?: number;
   readonly capabilities?: typeof hostFeatureCapabilities;
 }
 
@@ -60,6 +57,15 @@ const retiredHostFrames = new Set([
   "host.browser-sessions-changed",
   "host.requests-changed",
   "host.tasks-changed",
+]);
+
+/**
+ * A `host.workspace` leaves out who asks only when that is a connected agent, whose requests go to
+ * registered screens alone (`screens-v1`), never to an app that knows only its calls.
+ */
+const askedByConnection = new Set([
+  "output host frame host.workspace/properties/threadId became optional",
+  "output host frame host.workspace/properties/runId became optional",
 ]);
 
 interface ChangeRows {
@@ -125,6 +131,7 @@ function personalWire(): PersonalWire {
     );
   return {
     minimumHostApiVersion,
+    minimumServedApiVersion,
     capabilities: hostFeatureCapabilities,
     input: {
       ...Object.fromEntries(
@@ -193,7 +200,9 @@ function windowBreaks(baseline: PersonalWire, current: PersonalWire): string[] {
   // computer or moves it. No released phone app sends it, and the desktop's interface comes from
   // its own Home. Every other field and command is still checked across that cut.
   return [...new Set(breaks)].filter(
-    (issue) => !/^(input|output) command plugins\.server\.place was removed$/u.test(issue),
+    (issue) =>
+      !/^(input|output) command plugins\.server\.place was removed$/u.test(issue) &&
+      !askedByConnection.has(issue),
   );
 }
 
@@ -220,39 +229,14 @@ describe("personal wire compatibility", () => {
     expect(BrowserAttachTicketClaimsSchema.safeParse(ending).success).toBe(false);
   });
 
-  it("adds the pooled browser's report and loss notice as optional fields both ways", () => {
-    // A Home without a pooled browser sends the placement resource exactly as before.
+  it("keeps ordinary placement, activation and viewer bytes unchanged", () => {
     const ordinary = '{"kind":"browser-placement","placements":[]}';
     expect(JSON.stringify(PersonalResourceDataSchema.parse(JSON.parse(ordinary)))).toBe(ordinary);
-    // A released client reads the placements and ignores the report it does not know.
-    const pooled = {
-      kind: "browser-placement",
-      placements: [],
-      pools: [
-        {
-          runnerId: "rnr_cloud",
-          phase: "waking",
-          since: "2026-11-21T00:00:00.000Z",
-          start: { reason: "expired", at: "start-1" },
-          failures: 0,
-          pages: [{ surfaceId: "surface_a", outcome: "lost", typed: "yes" }],
-          notReady: { reason: "unreachable" },
-        },
-      ],
-    };
-    const releasedPlacement = z.object({
-      kind: z.literal("browser-placement"),
-      placements: z.array(z.unknown()),
-    });
-    expect(releasedPlacement.parse(pooled)).toEqual({ kind: "browser-placement", placements: [] });
-    expect(PersonalResourceDataSchema.parse(pooled)).toEqual(pooled);
-    // A released client's activation, and a released Home's viewer, carry no notice fields.
     const activate = '{"idempotencyKey":"k","type":"tab.activate","tabId":"tab_1"}';
     expect(JSON.stringify(TabCommandSchema.parse(JSON.parse(activate)))).toBe(activate);
     const viewer =
       '{"kind":"page","sessionId":"bsn_00000000-0000-4000-8000-000000000002","surfaceId":"surface_a"}';
     expect(JSON.stringify(TabViewerSchema.parse(JSON.parse(viewer)))).toBe(viewer);
-    // A pooled browser's notes travel only in the placement report: an activation names none.
     expect(
       TabCommandSchema.safeParse({ ...JSON.parse(activate), recoveryNoticeSeen: "note-1" }).success,
     ).toBe(false);
@@ -278,13 +262,46 @@ describe("personal wire compatibility", () => {
           )
         : baseline;
     expect(minimumHostApiVersion).toBeGreaterThanOrEqual(previous.minimumHostApiVersion);
-    if (previous.minimumHostApiVersion === minimumHostApiVersion)
+    // Only a Home that stops answering an app may drop what that app sends or reads.
+    if (
+      minimumServedApiVersion <=
+      (previous.minimumServedApiVersion ?? previous.minimumHostApiVersion)
+    ) {
+      // Beta 0.2.121 sends none of these commands to an API 81 Home. Compare
+      // the exact removals on that transition. A refreshed baseline expects none.
+      const retired: string[] = [];
+      if (previous.minimumHostApiVersion === 81) {
+        for (const name of [
+          "viewer.timeZone.update",
+          "ui.update",
+          "backup.run",
+          "browser.pool.restart",
+          "browser.pool.notice.seen",
+          "browser.session.dismiss",
+        ]) {
+          if (previous.input[`command ${name}`])
+            retired.push(`input command ${name} was removed`, `output command ${name} was removed`);
+        }
+        if (previous.input["command browser.pool.restart"])
+          retired.push(
+            "output rpc resources.detail.get/properties/data/oneOf[kind=browser-placement]/properties/pools was removed",
+            "output command browser.session.start/properties/session/properties/closeUnconfirmed was removed",
+          );
+      }
+      // The App Store app 0.2.20 opens a task with it. No app of this tree sends it, so nothing asks
+      // for a capability.
+      if (!previous.input["command thread.create"])
+        retired.push(
+          "input command thread.create needs a Home capability in hostFeatureCapabilities",
+        );
       expect(
-        windowBreaks(previous, current),
+        windowBreaks(previous, current).sort(),
         "A supported app or Home would break. Preserve the old shape and gate new features on capabilities.",
-      ).toEqual([]);
+      ).toEqual(retired.sort());
+    }
     if (process.env[updateVariable] === "1") {
-      writeFileSync(baselinePath, `${JSON.stringify(current)}\n`);
+      // One property a line, so that git joins the changes of two branches by itself.
+      writeFileSync(baselinePath, `${JSON.stringify(current, null, 1)}\n`);
       return;
     }
     expect(
@@ -378,46 +395,6 @@ describe("personal wire compatibility", () => {
     ).toEqual([]);
     expect(surfaceBreaks(before, item({}), "output").join("\n")).toContain(
       "oneOf[kind=request]/properties/title",
-    );
-  });
-
-  it("carries unconfirmed-closing pooled sessions and browser.session.dismiss additively (X2)", () => {
-    const session = {
-      access: "read-write" as const,
-      closeUnconfirmed: true as const,
-      createdAt: "2026-01-01T00:00:00.000Z",
-      id: "bsn_11111111-1111-4111-8111-111111111111",
-      origin: "person" as const,
-      placement: { kind: "runner" as const, runnerId: "rnr_11111111-1111-4111-8111-111111111111" },
-      profileId: null,
-      runtimeId: "rt-1",
-      state: "closing" as const,
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    };
-    expect(HostedBrowserSessionSchema.parse(session).closeUnconfirmed).toBe(true);
-    expect("closeUnconfirmed" in AgentBrowserSessionSummarySchema.shape).toBe(false);
-    const report = BrowserPoolReportSchema.parse({
-      runnerId: "rnr_11111111-1111-4111-8111-111111111111",
-      phase: "running",
-      since: "2026-01-01T00:00:00.000Z",
-      unconfirmedClosings: [
-        {
-          sessionId: "bsn_11111111-1111-4111-8111-111111111111",
-          surfaceIds: ["tab-1"],
-        },
-      ],
-    });
-    expect(report.unconfirmedClosings).toEqual([
-      { sessionId: "bsn_11111111-1111-4111-8111-111111111111", surfaceIds: ["tab-1"] },
-    ]);
-    const command = hostApi["commands.dispatch"].payload.parse({
-      idempotencyKey: "dismiss-x2-1",
-      sessionId: "bsn_11111111-1111-4111-8111-111111111111",
-      type: "browser.session.dismiss",
-    });
-    expect(command.type).toBe("browser.session.dismiss");
-    expect(hostApi["commands.dispatch"].success.parse({ type: "browser.session.dismiss" })).toEqual(
-      { type: "browser.session.dismiss" },
     );
   });
 });

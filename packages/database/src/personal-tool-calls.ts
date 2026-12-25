@@ -31,6 +31,8 @@ type ToolResult = {
   readonly isError: boolean;
   /** What the engine said beyond `isError` (`tool.completed`'s `outcome`). */
   readonly outcome?: "declined" | "cancelled" | undefined;
+  /** When it finished by this Host's clock; now, unless the report waited. */
+  readonly at?: Date;
 };
 // Everything but arguments: a card and its callers never read them back.
 const callColumns = [
@@ -58,10 +60,17 @@ export interface HostToolEffectHandle {
 }
 
 /**
- * `locked` is a Run the caller already locked, with its task locked after it and known to be
- * present; the Runner statement path passes the rows it admitted the statement against.
+ * What the caller already locked: a Run, with its task locked after it and known to be present (the
+ * Runner statement path passes the rows it admitted the statement against), and perhaps the
+ * attempt, found current and not ended.
  */
-async function lockToolScope(tx: Transaction, key: ToolKey, locked?: RunRow) {
+interface HeldToolScope {
+  readonly run: RunRow;
+  readonly currentAttemptId?: ToolKey["attemptId"] | undefined;
+}
+
+async function lockToolScope(tx: Transaction, key: ToolKey, held?: HeldToolScope) {
+  const locked = held?.run;
   const run =
     locked?.id === key.runId
       ? locked
@@ -119,16 +128,18 @@ async function lockToolScope(tx: Transaction, key: ToolKey, locked?: RunRow) {
   if (key.bindingGeneration !== null) {
     const attempt =
       key.attemptId &&
-      (await tx
-        .selectFrom("runAttempts")
-        .select("id")
-        .where("id", "=", key.attemptId)
-        .where("runId", "=", key.runId)
-        .where("bindingGeneration", "=", key.bindingGeneration)
-        .where("status", "=", "current")
-        .where("endedAt", "is", null)
-        .forNoKeyUpdate()
-        .executeTakeFirst());
+      (run === locked && held?.currentAttemptId === key.attemptId
+        ? { id: key.attemptId }
+        : await tx
+            .selectFrom("runAttempts")
+            .select("id")
+            .where("id", "=", key.attemptId)
+            .where("runId", "=", key.runId)
+            .where("bindingGeneration", "=", key.bindingGeneration)
+            .where("status", "=", "current")
+            .where("endedAt", "is", null)
+            .forNoKeyUpdate()
+            .executeTakeFirst());
     if (!attempt)
       throw new OpensteerError({ code: "conflict", message: "Tool call binding has ended" });
     if (key.origin !== "runner") {
@@ -174,15 +185,45 @@ async function allocatePosition(tx: Transaction, key: ToolKey, revision: string)
   return thread.nextTranscriptPosition;
 }
 
+/** `position` is a new card's place; null for a card that has one. */
 async function storeToolCard(
   tx: Transaction,
   mutation: PersonalMutation,
   call: CallCard,
-  position: string,
+  newPosition: string | null,
 ) {
   const id = `tool:${call.id}`;
   const view = toolCardView(call);
   const held = mutation.transcriptPlacement(id);
+  const publish = (row: Parameters<typeof itemView>[0]) =>
+    mutation.change(
+      {
+        scopeKey: call.nodeId ? `node:${call.nodeId}` : `thread:${call.threadId}`,
+        entityKind: "item",
+        entityId: id,
+        operation: "upsert",
+      },
+      () => itemView(row),
+    );
+  // A card this same commit has yet to write is written once, as it stands last.
+  const position = held?.position ?? newPosition;
+  if (position === null) {
+    mutation.stageTranscript(
+      id,
+      undefined,
+      async () =>
+        publish(
+          await tx
+            .updateTable("transcriptItems")
+            .set({ revision: mutation.sequence, view })
+            .where("id", "=", id)
+            .returning(itemColumns)
+            .executeTakeFirstOrThrow(),
+        ),
+      true,
+    );
+    return;
+  }
   mutation.stageTranscript(
     id,
     held ?? {
@@ -217,16 +258,9 @@ async function storeToolCard(
         )
         .returning(itemColumns)
         .executeTakeFirstOrThrow();
-      mutation.change(
-        {
-          scopeKey: call.nodeId ? `node:${call.nodeId}` : `thread:${call.threadId}`,
-          entityKind: "item",
-          entityId: id,
-          operation: "upsert",
-        },
-        () => itemView(row),
-      );
+      publish(row);
     },
+    true,
   );
 }
 
@@ -249,8 +283,10 @@ export async function startPersonalToolCall(
     readonly argumentDigest?: Buffer;
     readonly integration?: IntegrationCallSubject;
     readonly provisional?: true;
+    /** When it started by this Host's clock; now, unless the report waited. */
+    readonly at?: Date;
   },
-  locked?: RunRow,
+  locked?: HeldToolScope,
 ) {
   const run = await lockToolScope(tx, input, locked);
   const tool = ToolIdentitySchema.parse(input.tool);
@@ -285,29 +321,8 @@ export async function startPersonalToolCall(
         code: "conflict",
         message: "Tool call identity was already used",
       });
-    const matches = (
-      existing.argumentDigest ??
-      personalArgumentDigest(
-        (
-          await tx
-            .selectFrom("toolCalls")
-            .select("arguments")
-            .where("id", "=", id)
-            .executeTakeFirstOrThrow()
-        ).arguments,
-      )
-    ).equals(digest);
     requireToolAdmission(run);
-    if (input.origin !== "runner" && matches)
-      return {
-        call: existing,
-        started: false,
-        outcome:
-          existing.status === "completed" ? ("result" as const) : ("outcome-unknown" as const),
-      };
-    if (existing.status !== "open")
-      throw new OpensteerError({ code: "conflict", message: "Tool call has already finished" });
-    if (existing.provisional && !input.provisional) {
+    if (existing.status === "open" && existing.provisional && !input.provisional) {
       const updated = await tx
         .updateTable("toolCalls")
         .set({
@@ -323,18 +338,30 @@ export async function startPersonalToolCall(
         .where("id", "=", id)
         .returning([...callColumns, "output"])
         .executeTakeFirstOrThrow();
-      const position =
-        mutation.transcriptPlacement(`tool:${id}`)?.position ??
-        (
-          await tx
-            .selectFrom("transcriptItems")
-            .select("position")
-            .where("toolCallId", "=", id)
-            .executeTakeFirstOrThrow()
-        ).position!;
-      await storeToolCard(tx, mutation, updated, position);
+      await storeToolCard(tx, mutation, updated, null);
       return { call: updated, started: false };
     }
+    const matches = (
+      existing.argumentDigest ??
+      personalArgumentDigest(
+        (
+          await tx
+            .selectFrom("toolCalls")
+            .select("arguments")
+            .where("id", "=", id)
+            .executeTakeFirstOrThrow()
+        ).arguments,
+      )
+    ).equals(digest);
+    if (input.origin !== "runner" && matches)
+      return {
+        call: existing,
+        started: false,
+        outcome:
+          existing.status === "completed" ? ("result" as const) : ("outcome-unknown" as const),
+      };
+    if (existing.status !== "open")
+      throw new OpensteerError({ code: "conflict", message: "Tool call has already finished" });
     if (matches && (existing.provisional || !input.provisional))
       return { call: existing, started: false };
     throw new OpensteerError({
@@ -367,7 +394,7 @@ export async function startPersonalToolCall(
       argumentDigest: input.origin === "runner" ? null : digest,
       provisional: input.provisional ?? false,
       status: "open",
-      startedAt: mutation.state.now,
+      startedAt: input.at ?? mutation.state.now,
       output: null,
       isError: null,
       completedAt: null,
@@ -391,7 +418,7 @@ export async function completePersonalToolCall(
   tx: Transaction,
   mutation: PersonalMutation,
   input: ToolKey & ToolResult & { readonly origin: "runner" },
-  locked?: RunRow,
+  locked?: HeldToolScope,
 ) {
   return completeToolCall(tx, mutation, toolCallId(input), input, locked);
 }
@@ -436,7 +463,7 @@ async function completeToolCall(
   mutation: PersonalMutation,
   id: string,
   input: ToolKey & ToolResult,
-  locked?: RunRow,
+  locked?: HeldToolScope,
 ) {
   const run = await lockToolScope(tx, input, locked);
   const call = await currentCall(tx, id);
@@ -468,14 +495,15 @@ async function completeToolCall(
   // A call the engine gave up on never returned: what it did is unknown, so it is interrupted,
   // never completed or failed, and keeps whatever output the engine gave.
   const cut = input.outcome === "cancelled";
+  const at = input.at ?? mutation.state.now;
   const final = cut
-    ? { status: "interrupted" as const, output, step, completedAt: mutation.state.now }
+    ? { status: "interrupted" as const, output, step, completedAt: at }
     : {
         status: "completed" as const,
         output,
         isError: input.isError,
         step,
-        completedAt: mutation.state.now,
+        completedAt: at,
         completionOrder: order,
       };
   const completed = call
@@ -505,7 +533,7 @@ async function completeToolCall(
         })
         .returning(callColumns)
         .executeTakeFirstOrThrow();
-  await storeToolCard(tx, mutation, completed, order);
+  await storeToolCard(tx, mutation, completed, call ? null : order);
   const images = cut ? [] : retainedToolImages(completed, output.images ?? [], order);
   if (images.length) await tx.insertInto("toolOutputImages").values(images).execute();
   mutation.react({

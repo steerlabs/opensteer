@@ -22,7 +22,7 @@ await win.observe({ screenshot: true });
 
 ## Show & refusals
 
-Outside a delegation, show your work without being asked: call `show_to_person({ target: { tabId: win.tabId } })` once a requested/actionable window or phone is ready and when moving to another (`sent-unconfirmed` = delivered, not seen; don't repeat to force focus). On delegations, `queue` the `tabId` and reason to the delegating task unless told to show the person directly.
+`show_to_person({ target: { tabId: win.tabId } })` puts a window or phone on the person's screen, in place of the tab they have there. Do it when they asked to see it or it needs them now; otherwise mention it with its link. `opensteer_state` with `area: "view"` says what they are looking at.
 
 - `busy`: another task is acting on that computer or phone.
 - `stale-observation` or ended before sent: nothing ran.

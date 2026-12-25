@@ -47,3 +47,4 @@ export {
   holdDesktopRunnerIdle,
   type DesktopRunnerReady,
 } from "./runtime/desktop-control.js";
+export { receiveAgentHomeMain } from "./receive-agent-home-main.js";

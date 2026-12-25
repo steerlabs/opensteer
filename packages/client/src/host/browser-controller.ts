@@ -328,13 +328,20 @@ export function createWorkspaceBrowsers(
       else groups.set(browser, [id]);
     }
     const closed = new Set<TabId>();
+    const gone: TabId[] = [];
     for (const [browser, group] of groups) {
       if (!browser) continue;
       const results = await Promise.allSettled(group.map((id) => browser.close(id, waitForHome)));
       results.forEach((result, i) => {
         if (result.status === "fulfilled") closed.add(group[i]!);
+        else if (browser.lacks(group[i]!)) gone.push(group[i]!);
       });
     }
+    // The browser no longer has these pages, so only the Home can take them off the list. It asks
+    // the browser itself first.
+    if (gone.length)
+      for (const id of (await client.closeTabs(gone).catch(() => null))?.closed ?? [])
+        closed.add(id);
     return closed;
   }
   const workspace: WorkspaceBrowsers = {

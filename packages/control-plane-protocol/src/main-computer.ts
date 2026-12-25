@@ -54,9 +54,9 @@ export const HostLeaseRequestSchema = z.strictObject({
    */
   leaseStart: z.string().min(16).max(64).optional(),
   /**
-   * Nothing but this lease holds this Home's work: no restore waits for its owner's Resume, and no
-   * move is under way. Only a Cloud Computer's Home says it, for the owner's separate Linux
-   * computer, which is let in and woken only then.
+   * This Home is its owner's, and no restore waits for their Resume nor a move here for its end. Only
+   * a Cloud Computer's Home says it, for the owner's separate Linux computer, which is let in and
+   * woken only then: also while Opensteer moves away, which takes Agent home along from there.
    */
   workReady: z.literal(true).optional(),
   /** The computer's own name as its owner sees it ("Tim's MacBook Pro"), for other devices. */
@@ -99,8 +99,8 @@ export type WaitingCloudComputer = z.infer<typeof WaitingCloudComputerSchema>;
 
 export const TransferIdSchema = z.string().min(1).max(128);
 /**
- * Every transfer opened now is a `change`. `restore` names transfers earlier releases opened from
- * a stored backup; none is opened any more, and it stays so their rows still read.
+ * `restore`: a Mac takes this Opensteer back from the copy it kept (`accountDeploymentReclaimPath`).
+ * Earlier releases also opened it from a stored backup.
  */
 export const TransferKindSchema = z.enum(["change", "restore"]);
 export const TransferStateSchema = z.enum([
@@ -191,6 +191,14 @@ export const ArchiveManifestSummarySchema = z.strictObject({
 export type ArchiveManifestSummary = z.infer<typeof ArchiveManifestSummarySchema>;
 
 /**
+ * The copies that travel before a move's archive, while the source is still at work: each goes to
+ * the computer that keeps it. `host` is the Home's own files; `agent-home` is Agent home.
+ */
+export const transferCopyNames = ["host", "agent-home"] as const;
+export const TransferCopyNameSchema = z.enum(transferCopyNames);
+export type TransferCopyName = z.infer<typeof TransferCopyNameSchema>;
+
+/**
  * Moving Opensteer to another computer.
  *
  * A change is started by the main computer itself after its owner asks for it there: the Home
@@ -198,6 +206,10 @@ export type ArchiveManifestSummary = z.infer<typeof ArchiveManifestSummarySchema
  * (`@opensteer/deployment-archive`) to its own disk, sealed with a key it makes, and tells the
  * Account it is ready. The target computer then fetches that archive straight from the source,
  * over the Deployment's own address, adopts it, and the Account flips the epoch to it in one step.
+ *
+ * To a Cloud Computer the files go first, while everybody works: the source offers its copies
+ * (`hostTransferCopyPath`), the target's computers bring them over part by part, and only then does
+ * the Home seal. Its archive then holds what is left, the database and the credential key.
  * Until that flip the source is still the main computer, and if the transfer is cancelled it
  * unseals and carries on. The archive never rests with the Account: it holds only the key and the
  * download token, sealed, for as long as the transfer is open, to hand to the computer that claims
@@ -206,6 +218,8 @@ export type ArchiveManifestSummary = z.infer<typeof ArchiveManifestSummarySchema
 export const hostTransfersPath = "/v1/host/transfers";
 export const hostTransferArchivePath = (transferId: string) =>
   `${hostTransfersPath}/${encodeURIComponent(transferId)}/archive`;
+export const hostTransferCopyPath = (transferId: string) =>
+  `${hostTransfersPath}/${encodeURIComponent(transferId)}/copy`;
 export const hostTransferPath = (transferId: string) =>
   `${hostTransfersPath}/${encodeURIComponent(transferId)}`;
 
@@ -216,6 +230,15 @@ export const hostTransferPath = (transferId: string) =>
  */
 export const transferArchiveDownloadPath = (transferId: string) =>
   `/maintenance/v1/transfers/${encodeURIComponent(transferId)}/archive`;
+
+/**
+ * Where the source's own Host serves the parts of a copy (not an Account route):
+ * `GET ?part=<n>&chain=<hex>` names the last part the target holds, with the same bearer token as
+ * the archive. Answers the part after it, with its digest as `ETag`, or says in
+ * `x-opensteer-copy` why there is none. Served from the offer until the move ends.
+ */
+export const transferCopyDownloadPath = (transferId: string, copy: TransferCopyName) =>
+  `/maintenance/v1/transfers/${encodeURIComponent(transferId)}/copies/${copy}`;
 
 /** Lets its holder download one transfer's sealed archive from the source; useless without the key. */
 export const TransferDownloadTokenSchema = z.string().regex(/^otd_[A-Za-z0-9_-]{43}$/u);
@@ -234,6 +257,24 @@ export const HostTransferBeginRequestSchema = z.strictObject({
 export type HostTransferBeginRequest = z.infer<typeof HostTransferBeginRequestSchema>;
 /** Starting the same change again returns the transfer already open for it. */
 export const HostTransferBeginResponseSchema = z.strictObject({
+  transferId: TransferIdSchema,
+  state: TransferStateSchema,
+});
+
+/**
+ * The source serves this transfer's copies, sealed with the key its archive will have. Saying so
+ * again with the same key is a no-op. An Account without it answers 404, and the move goes on with
+ * everything in the archive.
+ */
+export const HostTransferCopyRequestSchema = z.strictObject({
+  archiveId: z.string().min(1).max(128),
+  dataKey: Base64KeySchema,
+  downloadToken: TransferDownloadTokenSchema,
+  /** Agent home's full name on this computer, which agents wrote into their own files. */
+  agentHome: z.string().min(1).max(4_096),
+});
+export type HostTransferCopyRequest = z.infer<typeof HostTransferCopyRequestSchema>;
+export const HostTransferCopyResponseSchema = z.strictObject({
   transferId: TransferIdSchema,
   state: TransferStateSchema,
 });

@@ -5,7 +5,7 @@ import {
   HarnessInstanceIdSchema,
 } from "@opensteer/core";
 import { act } from "react";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { composerField } from "../composer-editor.test-support.js";
 import { composerDraftKey, composerDrafts, homeDraftId } from "../composer-drafts.js";
 import {
@@ -120,6 +120,24 @@ it("keeps the first-run account prompt when there are no accounts", async () => 
   );
 });
 
+it("says that a Cloud Computer is starting, not that an account is missing", async () => {
+  await mount("/", {
+    mock: { world: "first-run" },
+    hostClient: (source) => {
+      const { identityConfig, ...snapshot } = source.getSnapshot();
+      vi.spyOn(source, "getSnapshot").mockReturnValue({
+        ...snapshot,
+        harnesses: [],
+        identityConfig: { ...identityConfig!, homeKind: "cloud-computer" },
+        machines: [],
+      });
+      return source;
+    },
+  });
+  expect(document.body.textContent).toContain("Your Cloud Computer is starting");
+  expect(document.querySelector(".tasks-home__hero .hero__subtitle")).toBeNull();
+});
+
 it("names a drafted folder by its name, and starts there on Send with nothing more to answer", async () => {
   await mount("/?folder=/Users/person/Clients/acme");
   const create = watchStarts();
@@ -207,8 +225,14 @@ it("restores the last used computer directly from pre-populated executionPrefere
   expect(create.mock.calls[0]![0]).toMatchObject({ environmentId: macBookEnv.id });
 });
 
-it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake to the Home", async () => {
-  const wake = vi.fn<(typeof client.rpc)["machines.wakeWorkspace"]>();
+it("starts a sleeping Cloud Computer with the first words, and sends the task at once", async () => {
+  const press = (isActive: boolean) =>
+    Object.defineProperty(navigator, "userActivation", { configurable: true, value: { isActive } });
+  press(false);
+  onTestFinished(() => void Reflect.deleteProperty(navigator, "userActivation"));
+  const wake = vi
+    .fn<(typeof client.rpc)["machines.wakeWorkspace"]>()
+    .mockResolvedValue({ ok: true, data: {} });
   await mount("/", {
     hostClient(source) {
       const { environments, harnesses } = source.getSnapshot();
@@ -237,10 +261,15 @@ it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake t
   const main = client.getSnapshot().environments.find((env) => env.kind === "main")!;
   const chosen = client.getSnapshot().executionPreferences.history[0]!;
   const create = watchStarts();
-  await write(await until("no composer", () => composerField(document.body)), "Compile the app");
+  const field = await until("no composer", () => composerField(document.body));
   expect(document.body.textContent).toContain(
-    "Your Cloud Computer is asleep. Sending wakes it and can incur charges.",
+    "Your Cloud Computer is asleep. It wakes when you start a task, which can incur charges.",
   );
+  // The app's first page starts nothing.
+  expect(wake).not.toHaveBeenCalled();
+  await write(field, "Compile");
+  expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
+  await write(field, "Compile the app");
   const send = element<HTMLButtonElement>('button[aria-label="Start task"]');
   expect(send.disabled).toBe(false);
   await click(send);
@@ -249,7 +278,11 @@ it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake t
     environmentId: main.id,
     execution: { harnessInstanceId: chosen.harnessInstanceId },
   });
-  expect(wake).not.toHaveBeenCalled();
+  expect(wake).toHaveBeenCalledOnce();
+  // Opened by the person, the page itself does.
+  press(true);
+  await mount("/", { sameHost: true });
+  await until("opening New task started nothing", () => expect(wake).toHaveBeenCalledTimes(2));
 });
 
 it("can wake the only Cloud Computer explicitly, with no picker or second device", async () => {

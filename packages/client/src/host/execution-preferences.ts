@@ -50,7 +50,7 @@ export interface ExecutionChoice {
 export interface ExecutionHistory {
   /** The model set for new tasks, which comes before the history. */
   readonly defaultModel?: import("@opensteer/core").ModelDefault | undefined;
-  readonly history: readonly ExecutionSelection[];
+  readonly history: readonly (ExecutionSelection & { readonly picked?: boolean | undefined })[];
 }
 
 /** The selection a new Thread starts from, or null when nothing was ever chosen. */

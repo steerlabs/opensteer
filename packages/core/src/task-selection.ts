@@ -1,5 +1,10 @@
-import type { ModelDefault } from "./execution-preferences.js";
-import type { SelectionModelDescriptor } from "./model-candidates.js";
+import { chosenOn, isPersonsChoice, type ModelDefault } from "./execution-preferences.js";
+import { isFreeModel } from "./free-models.js";
+import {
+  catalogDefaultModel,
+  type SelectionCatalog,
+  type SelectionModelDescriptor,
+} from "./model-candidates.js";
 import { findModel } from "./model-selection.js";
 import {
   ModelSelectionSchema,
@@ -140,6 +145,42 @@ export function automaticallyRunnable(
   return placement.available && placement.automaticEligible !== false;
 }
 
+type Remembered = TaskSelection & { readonly picked?: boolean | undefined };
+
+/**
+ * Whether Opensteer may start this person on a free model by itself: only somebody who has no AI
+ * of their own on any computer and never chose one. Everyone else gets there by picking it.
+ */
+export function startsOnFreeModels(person: {
+  readonly defaultModel?: ModelDefault | undefined;
+  readonly history: readonly Remembered[];
+  /** What the AI accounts on all of the person's computers last reported. */
+  readonly catalogs: readonly SelectionCatalog[];
+}): boolean {
+  // By what an account starts on, for not every free model says so by its name.
+  const theirOwn = (catalog: SelectionCatalog) => {
+    if (catalog.status !== "ready") return false;
+    const start = catalogDefaultModel(catalog);
+    if (start) return !isFreeModel(start);
+    const usable = catalog.models.filter((model) => !model.unavailableReason);
+    return usable.length > 0 && !usable.some(isFreeModel);
+  };
+  return (
+    !person.defaultModel && !person.history.some(isPersonsChoice) && !person.catalogs.some(theirOwn)
+  );
+}
+
+/** Where new work starts when nobody chose: the default account, else any a default may use. */
+function startingPlacement(
+  placements: readonly TaskPlacement[],
+  freeModels: boolean,
+): TaskPlacement | undefined {
+  const usable = placements.filter(automaticallyRunnable);
+  const own = usable.filter(({ modelSelection }) => !isFreeModel(modelSelection));
+  const among = own.length > 0 || !freeModels ? own : usable;
+  return among.find((option) => option.defaultAccount) ?? among[0];
+}
+
 /**
  * Re-validates a (possibly stale) selection against the current placements:
  * the placement must be available, the model must still be in its catalog,
@@ -206,28 +247,46 @@ export function selectionForDefaultModel(input: {
   return null;
 }
 
+/** What new work runs on, or the person's choice it waits for: never another one in its place. */
+export interface NewWorkChoice {
+  readonly selection: TaskSelection | null;
+  readonly blocked: TaskSelection | null;
+}
+
 /**
- * The account and model for new work on a computer: the model the person set for new tasks when an
- * account there has it, else the newest choice remembered there while it can still run, else that
- * computer's default account, else any account a default may use. Null when nothing on that
- * computer can run yet (for example before signing in).
+ * What new work on a computer runs on. The Home and every app ask here:
+ *
+ * 1. what the person picked for it;
+ * 2. the model they set for new tasks, where an account there has it;
+ * 3. what they chose there before: that same model while its account can't run, else the newest;
+ * 4. where they chose nothing yet, an account of their own, or a free model (`startsOnFreeModels`).
+ *
+ * A choice is a decision, not a hint. One that can't run now is `blocked`: it stays, says what is
+ * missing, and only the person puts another AI in its place.
  */
-export function selectionForExecutionComputer(input: {
+export function newWorkChoice(input: {
   readonly environmentId: string;
+  readonly picked?: TaskSelection | null | undefined;
   readonly defaultModel?: ModelDefault | undefined;
-  readonly history: readonly TaskSelection[];
+  readonly history: readonly Remembered[];
+  /** Every account there, whether or not it can run. */
   readonly placements: readonly TaskPlacement[];
-}): TaskSelection | null {
-  const envPlacements = input.placements.filter(
-    (placement) => placement.environmentId === input.environmentId,
-  );
-  const preferred = selectionForDefaultModel(input);
-  if (preferred) return preferred;
-  const remembered = input.history.find((entry) => entry.environmentId === input.environmentId);
-  const resolved = resolveExecutionSelection(remembered, envPlacements);
-  if (resolved) return resolved;
-  const fallback =
-    envPlacements.find((option) => automaticallyRunnable(option) && option.defaultAccount) ??
-    envPlacements.find((option) => automaticallyRunnable(option));
-  return fallback ? executionSelectionForPlacement(fallback) : null;
+  readonly freeModels: boolean;
+}): NewWorkChoice {
+  const { defaultModel, environmentId, picked } = input;
+  const there = input.placements.filter((option) => option.environmentId === environmentId);
+  const set = picked ? null : selectionForDefaultModel(input);
+  if (set) return { blocked: null, selection: set };
+  const before = chosenOn(input.history, environmentId);
+  const waits = ({ harnessInstanceId, modelSelection }: TaskSelection) =>
+    defaultModel?.modelSelection.modelId === modelSelection.modelId &&
+    defaultModel.modelSelection.providerId === modelSelection.providerId &&
+    !there.some((option) => option.available && option.harnessInstanceId === harnessInstanceId);
+  const choice = picked ?? before.find(waits) ?? before[0];
+  if (choice) {
+    const selection = resolveExecutionSelection(choice, there);
+    return { blocked: selection ? null : choice, selection };
+  }
+  const start = startingPlacement(there, input.freeModels);
+  return { blocked: null, selection: start ? executionSelectionForPlacement(start) : null };
 }

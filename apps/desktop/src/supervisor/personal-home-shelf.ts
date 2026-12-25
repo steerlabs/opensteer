@@ -1,12 +1,18 @@
-import { lstat, readdir, readFile, rename, rm, rmdir } from "node:fs/promises";
+import { constants } from "node:fs";
+import { cp, lstat, mkdir, readdir, readFile, rename, rm, rmdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { agentHomePlace } from "@opensteer/deployment-archive";
 import {
   readPrivateFileText,
   replacePrivateFileAtomically,
 } from "@opensteer/shared/atomicPrivateFile";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { syncDirectory } from "@opensteer/shared/privateFiles";
-import { desktopDeploymentPaths } from "../app/application-paths.js";
+import {
+  desktopConnectSecretsPath,
+  desktopDeploymentPaths,
+  desktopPersonalAccountLinkSecretsPath,
+} from "../app/application-paths.js";
 
 const manifestName = "personal-deployment.v1.json";
 const handoffName = "main-computer-handoff.v1.json";
@@ -28,16 +34,20 @@ export interface ShelvedHome {
  *   `*.unfinished-<new host instance>`, and what was set aside for it is put back. Its Host may
  *   have started and written work there, so it is never deleted either.
  *
+ * Agent home may be a link, to another disk say. The link stays as the person made it: what it leads
+ * to is what is renamed, on its own disk, and an empty folder takes its place there.
+ *
  * Which Home a record names decides what starts, so a record is always the first thing set aside
  * and the last thing put back: no record on this Mac ever names a folder that isn't its own.
  */
 export class PersonalHomeShelf {
   readonly #dataDirectory: string;
-  readonly #agentHome: string;
+  /** Where this Mac's own Opensteer has its Agent home, or the link that leads there. */
+  readonly agentHome: string;
 
   constructor(options: { readonly dataDirectory: string; readonly agentHome: string }) {
     this.#dataDirectory = path.resolve(options.dataDirectory);
-    this.#agentHome = path.resolve(options.agentHome);
+    this.agentHome = path.resolve(options.agentHome);
   }
 
   get manifestPath(): string {
@@ -110,9 +120,76 @@ export class PersonalHomeShelf {
     );
   }
 
+  /** The Home of `deploymentId` that moved away from here last and is still kept aside, and when. */
+  async kept(deploymentId: string): Promise<(ShelvedHome & { readonly movedAt: string }) | null> {
+    const label = `${manifestName}.moved-`;
+    let newest: (ShelvedHome & { readonly movedAt: string }) | null = null;
+    for (const name of await readdir(this.#dataDirectory).catch(() => [] as string[])) {
+      if (!name.startsWith(label)) continue;
+      const file = path.join(this.#dataDirectory, name);
+      const home = await readFile(file, "utf8")
+        .then(homeOf)
+        .catch(() => null);
+      if (home?.deploymentId !== deploymentId) continue;
+      if (!(await exists(`${this.#root(deploymentId)}.moved-${home.hostInstanceId}`))) continue;
+      // Its record was renamed as it moved away, and is never written again.
+      const movedAt = (await stat(file)).ctime.toISOString();
+      if (!newest || movedAt > newest.movedAt) newest = { ...home, movedAt };
+    }
+    return newest;
+  }
+
+  /**
+   * Makes the Home that goes on as `hostInstanceId` from a copy of `home`, which `setAsideMoved`
+   * kept and which stays as it is. Agent home never left this Mac and stays in its place. On the
+   * same disk the copy is a clone: it takes no time and no room.
+   */
+  async copyKept(home: ShelvedHome, hostInstanceId: string): Promise<void> {
+    await this.clearForAdoption(home.deploymentId, hostInstanceId, { agentHomeStays: true });
+    const root = this.#root(home.deploymentId);
+    const label = `.moved-${home.hostInstanceId}`;
+    const copying = `${root}.copying-${hostInstanceId}`;
+    await rm(copying, { force: true, recursive: true });
+    // The copy is another Host instance, which its first program writes down. What the Account gave
+    // the instance before, to be reached from outside or linked, is that one's alone: it was
+    // withdrawn when Opensteer moved away, and this one asks for its own.
+    const paths = desktopDeploymentPaths(this.#dataDirectory, home.deploymentId);
+    const stays = new Set(
+      [
+        path.join(paths.hostDataDirectory, "host-instance.json"),
+        desktopConnectSecretsPath(this.#dataDirectory, home.deploymentId),
+        desktopPersonalAccountLinkSecretsPath(this.#dataDirectory, home.deploymentId),
+        paths.runtimeDirectory,
+      ].map((file) => path.join(`${root}${label}`, path.relative(root, file))),
+    );
+    await cp(`${root}${label}`, copying, {
+      filter: async (source) => {
+        if (stays.has(source)) return false;
+        const entry = await lstat(source);
+        return !entry.isSocket() && !entry.isFIFO();
+      },
+      mode: constants.COPYFILE_FICLONE,
+      preserveTimestamps: true,
+      recursive: true,
+      verbatimSymlinks: true,
+    });
+    await rename(copying, root);
+    const record = JSON.parse(await readFile(`${this.manifestPath}${label}`, "utf8")) as object;
+    await replacePrivateFileAtomically(
+      this.manifestPath,
+      JSON.stringify({ ...record, hostInstanceId }),
+    );
+  }
+
   /** Clears the way for the Home made with `hostInstanceId`, for `deploymentId`. */
-  async clearForAdoption(deploymentId: string, hostInstanceId: string): Promise<void> {
+  async clearForAdoption(
+    deploymentId: string,
+    hostInstanceId: string,
+    { agentHomeStays = false } = {},
+  ): Promise<void> {
     const label = `.before-${hostInstanceId}`;
+    // Known first: with its disk away nothing here is touched.
+    const agentHome = await agentHomePlace(this.agentHome);
     const current = await this.current();
     if (current?.hostInstanceId === hostInstanceId) {
       // An adoption of this same attempt that didn't finish: it starts over on an empty Home.
@@ -122,18 +199,14 @@ export class PersonalHomeShelf {
       await rm(this.manifestPath, { force: true });
       await syncDirectory(this.#dataDirectory);
       // Each try's Agent home is kept under its own name: an earlier try's is never in the way.
-      if (!(await emptyOrAbsent(this.#agentHome)))
-        await moveAside(
-          this.#agentHome,
-          await unused(`${this.#agentHome}.unfinished-${hostInstanceId}`),
-        );
+      if (!agentHomeStays)
+        await emptied(agentHome, await unused(`${agentHome}.unfinished-${hostInstanceId}`));
       return;
     }
     if (current) await moveAside(this.manifestPath, `${this.manifestPath}${label}`);
     const root = this.#root(deploymentId);
     await moveAside(root, `${root}${label}`);
-    if (!(await emptyOrAbsent(this.#agentHome)))
-      await moveAside(this.#agentHome, `${this.#agentHome}${label}`);
+    if (!agentHomeStays) await emptied(agentHome, `${agentHome}${label}`);
   }
 
   /**
@@ -147,11 +220,14 @@ export class PersonalHomeShelf {
    *    `*.unfinished-<id>`; then its record is. From here on, nothing of it is touched again.
    * 3. What adoption set aside comes back, every folder first and the record last, each only
    *    into an empty place: the record put back never names a folder that isn't its own.
+   *
+   * With `agentHomeStays` it was made from what this Mac kept (`copyKept`), around the Agent home here.
    */
-  async parkAdopted(hostInstanceId: string): Promise<void> {
+  async parkAdopted(hostInstanceId: string, { agentHomeStays = false } = {}): Promise<void> {
     const label = `.before-${hostInstanceId}`;
     const parked = `.unfinished-${hostInstanceId}`;
     const parking = `${this.manifestPath}.parking-${hostInstanceId}`;
+    const agentHome = await agentHomePlace(this.agentHome);
     if ((await this.current())?.hostInstanceId === hostInstanceId)
       await moveAside(this.manifestPath, parking);
     if (await exists(parking)) {
@@ -159,8 +235,7 @@ export class PersonalHomeShelf {
       const root = this.#root(adopted.deploymentId);
       await moveAside(root, `${root}${parked}`);
       // Each try's Agent home is kept under its own name: an earlier try's is never in the way.
-      if (!(await emptyOrAbsent(this.#agentHome)))
-        await moveAside(this.#agentHome, await unused(`${this.#agentHome}${parked}`));
+      if (!agentHomeStays) await emptied(agentHome, await unused(`${agentHome}${parked}`));
       await putBack(parking, `${this.manifestPath}${parked}`);
     }
     const deployments = path.join(this.#dataDirectory, "deployments");
@@ -170,7 +245,7 @@ export class PersonalHomeShelf {
           path.join(deployments, name),
           path.join(deployments, name.slice(0, -label.length)),
         );
-    await putBack(`${this.#agentHome}${label}`, this.#agentHome);
+    await putBack(`${agentHome}${label}`, agentHome);
     await putBack(`${this.manifestPath}${label}`, this.manifestPath);
   }
 
@@ -236,6 +311,12 @@ async function emptyDirectory(file: string): Promise<boolean> {
     if (nodeErrorCode(error) === "ENOTDIR") return false;
     throw error;
   }
+}
+
+/** Sets a full Agent home aside; an empty one is there in any case, for a link to lead to. */
+async function emptied(agentHome: string, aside: string): Promise<void> {
+  if (!(await emptyOrAbsent(agentHome))) await moveAside(agentHome, aside);
+  await mkdir(agentHome, { recursive: true, mode: 0o700 });
 }
 
 /** Renames `source` to `destination` when only the source exists; otherwise does nothing. */

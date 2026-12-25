@@ -128,7 +128,7 @@ async function installedLaunchCheck(installerPath) {
   if (install.error) throw new Error(`The installer did not run: ${install.error.message}`);
   if (install.status !== 0) throw new Error(`The installer exited with ${install.status}.`);
 
-  const installed = inspect("installation", { executable, uninstaller });
+  const installed = inspect("installation", { executable, uninstaller, signatures: true });
   if (!existsSync(executable)) throw new Error(`The installer did not install ${executable}.`);
   const expectedSignatureStatus = unsignedInstaller ? "NotSigned" : "Valid";
   for (const name of ["Opensteer.exe", "Uninstall Opensteer.exe"])
@@ -178,25 +178,22 @@ async function installedLaunchCheck(installerPath) {
   });
   if (uninstall.error) throw new Error(`The uninstaller did not run: ${uninstall.error.message}`);
   if (uninstall.status !== 0) throw new Error(`The uninstaller exited with ${uninstall.status}.`);
-  // The uninstaller removes its entry last, after the files. Skip Authenticode checks while
-  // polling so `Test-Path` / `Get-AuthenticodeSignature` never hit `STATUS_DELETE_PENDING`
-  // (`Access is denied`) on binaries the background NSIS uninstaller is actively deleting.
+  // The uninstaller removes its entry last, after the files and the shortcuts, and tries each
+  // shortcut once. Until the entry is gone, open nothing it deletes: a shortcut whose target is
+  // being read stays for good, and a program whose signature is read denies access.
   const deadline = Date.now() + 3 * 60_000;
-  let remaining = inspect("installation", { executable, uninstaller, checkSignatures: false });
-  while (
-    (remaining.uninstall.length > 0 || remaining.shortcuts.length > 0 || existsSync(executable)) &&
-    Date.now() < deadline
-  ) {
+  let remaining = inspect("installation", { uninstaller });
+  while ((remaining.uninstall.length > 0 || existsSync(executable)) && Date.now() < deadline) {
     await sleep(1_000);
-    remaining = inspect("installation", { executable, uninstaller, checkSignatures: false });
+    remaining = inspect("installation", { uninstaller });
   }
   if (existsSync(executable)) throw new Error(`The uninstaller left ${executable}.`);
   if (remaining.uninstall.length > 0) throw new Error("The uninstaller left its uninstall entry.");
+  const { shortcuts } = inspect("installation", { executable, uninstaller });
   // The launch check ends the app's process tree by force, so a runtime process can outlive it
   // and keep a file busy; that leaves the directory, which is reported rather than failed.
   if (existsSync(directory)) say(`Note: the uninstaller left ${directory} behind.`);
-  if (remaining.shortcuts.length > 0)
-    throw new Error(`The uninstaller left ${remaining.shortcuts.join(", ")}.`);
+  if (shortcuts.length > 0) throw new Error(`The uninstaller left ${shortcuts.join(", ")}.`);
   if (!existsSync(marker)) throw new Error(`The uninstaller deleted the app data in ${data}.`);
   say("Installed, launched and uninstalled Opensteer; the app data stayed.");
   return 0;
@@ -510,7 +507,8 @@ function verifyUpstreamWindowsSignatures(executable) {
 
 /**
  * Read what Windows itself says about this user: the known folders (not the variables a step
- * may pass through), or the uninstall entries and Start menu shortcuts for an installation.
+ * may pass through), or an installation: the uninstall entries for its `uninstaller`, and only
+ * when asked, as that opens files, the Start menu shortcuts to `executable` and `signatures`.
  */
 function inspect(subject, paths = {}) {
   const script =
@@ -524,17 +522,22 @@ function inspect(subject, paths = {}) {
             "Where-Object { ([string]$_.UninstallString).StartsWith([char]34 + $env:OPENSTEER_SMOKE_UNINSTALLER + [char]34, [StringComparison]::OrdinalIgnoreCase) } | " +
             "ForEach-Object { [pscustomobject]@{ displayName = [string]$_.DisplayName; " +
             "displayVersion = [string]$_.DisplayVersion; quietUninstallString = [string]$_.QuietUninstallString } })",
-          "$shell = New-Object -ComObject WScript.Shell",
-          "$shortcuts = [string[]]@(Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('Programs')) -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | " +
-            "Where-Object { try { [string]::Equals($shell.CreateShortcut($_.FullName).TargetPath, $env:OPENSTEER_SMOKE_EXECUTABLE, [StringComparison]::OrdinalIgnoreCase) } catch { $false } } | " +
-            "ForEach-Object { $_.FullName })",
+          "$shortcuts = @()",
+          ...(paths.executable
+            ? [
+                "$shell = New-Object -ComObject WScript.Shell",
+                "$shortcuts = [string[]]@(Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('Programs')) -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | " +
+                  "Where-Object { try { [string]::Equals($shell.CreateShortcut($_.FullName).TargetPath, $env:OPENSTEER_SMOKE_EXECUTABLE, [StringComparison]::OrdinalIgnoreCase) } catch { $false } } | " +
+                  "ForEach-Object { $_.FullName })",
+              ]
+            : []),
           "$signatures = [ordered]@{}",
-          ...(paths.checkSignatures === false
-            ? []
-            : [
+          ...(paths.signatures
+            ? [
                 "foreach ($file in @($env:OPENSTEER_SMOKE_EXECUTABLE, $env:OPENSTEER_SMOKE_UNINSTALLER)) { " +
                   "if (Test-Path -LiteralPath $file -ErrorAction SilentlyContinue) { $signatures[[IO.Path]::GetFileName($file)] = [string](Get-AuthenticodeSignature -LiteralPath $file).Status } }",
-              ]),
+              ]
+            : []),
           "[pscustomobject]@{ uninstall = $entries; shortcuts = $shortcuts; signatures = [pscustomobject]$signatures }",
         ].join("; ");
   const result = spawnSync(

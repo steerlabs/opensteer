@@ -132,10 +132,10 @@ async function startToolServer(token: string) {
             content: [{ type: "text", text: JSON.stringify(data) }],
           });
           if (name === "opensteer_state" && args?.area === "view")
-            return result({ area: "view", view: { status: "observed", ...view() } });
+            return result({ area: "view", view: { screens: [{ call: true, ...view() }] } });
           if (name === "show_to_person") {
             shown.push(args?.target?.taskId);
-            return result({ status: "changed", view: view(), connectedDevices: 1 });
+            return result({ status: "changed", view: view() });
           }
           if (name === "opensteer_task_read" && args?.taskId === second)
             return result({ task: { id: second }, latestNote: toolFact });

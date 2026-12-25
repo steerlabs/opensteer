@@ -81,9 +81,10 @@ export class ReferenceStore {
         version: 0,
         explicit: false,
       };
+      // Added once and never moved: a reader told of a change reads at once, while the entries are
+      // being gone through, and one that moved to the end would be gone through again without end.
+      this.#entries.set(canonical, entry);
     }
-    this.#entries.delete(canonical);
-    this.#entries.set(canonical, entry);
     this.#local(entry);
     return entry;
   }

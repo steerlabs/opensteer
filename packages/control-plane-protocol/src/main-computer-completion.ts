@@ -5,10 +5,12 @@ import {
   HostLeaseRequestSchema,
   HostTransferBeginResponseSchema,
   MainComputerKindSchema,
+  TransferCopyNameSchema,
   TransferDownloadTokenSchema,
   TransferIdSchema,
   TransferKindSchema,
   TransferStateSchema,
+  transferCopyNames,
   hostTransferPath,
 } from "./main-computer.js";
 
@@ -117,6 +119,41 @@ export type AccountTransferClaimRequest = z.infer<typeof AccountTransferClaimReq
 export const TransferCompletionTokenSchema = z.string().regex(/^otc_[A-Za-z0-9_-]{43}$/u);
 
 /**
+ * A Mac this Opensteer moved away from takes it back from the copy it kept, asked from an app with
+ * a recent sign-in, once the main computer has not renewed its lease in time. A `restore` transfer
+ * like any other from here on: the Host started from that copy completes it, as a new instance.
+ * The main computer's next renewal cancels it.
+ */
+export const accountDeploymentReclaimPath = (deploymentId: string) =>
+  `/v1/account/deployments/${encodeURIComponent(deploymentId)}/reclaim`;
+export const AccountDeploymentReclaimRequestSchema = z.strictObject({
+  claimantKey: TransferClaimantKeySchema,
+  /** The Host instance the copy was, one this Opensteer moved away from. */
+  hostInstanceId: HostInstanceIdSchema,
+});
+export type AccountDeploymentReclaimRequest = z.infer<typeof AccountDeploymentReclaimRequestSchema>;
+export const AccountDeploymentReclaimResponseSchema = z.discriminatedUnion("status", [
+  z.strictObject({
+    status: z.literal("claimed"),
+    transferId: TransferIdSchema,
+    fromEpoch: z.number().int().min(1),
+    completionToken: TransferCompletionTokenSchema,
+    /**
+     * The number of the last route published here. The copy knows only the one it had when it was
+     * set aside, and the Account takes another computer's route only under a later number.
+     */
+    connectGeneration: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  }),
+  z.strictObject({
+    status: z.literal("lease-active"),
+    leaseEndsAt: z.iso.datetime({ offset: true }),
+  }),
+]);
+export type AccountDeploymentReclaimResponse = z.infer<
+  typeof AccountDeploymentReclaimResponseSchema
+>;
+
+/**
  * What a claim hands the target: where the source serves the archive, what opens it, and the one
  * token that completes the transfer.
  */
@@ -143,6 +180,50 @@ export const TransferClaimSchema = z.strictObject({
 export type TransferClaim = z.infer<typeof TransferClaimSchema>;
 
 /**
+ * What brings a transfer's copies over while its source is still at work. Nothing is claimed with
+ * it: it moves files, never the Opensteer.
+ */
+export const TransferCopyOfferSchema = z.strictObject({
+  transferId: TransferIdSchema,
+  deploymentId: DeploymentIdSchema,
+  archiveId: z.string().min(1).max(128),
+  /** With Agent home: its full name on the computer it comes from. */
+  from: z.string().min(1).max(4_096).optional(),
+  /** Each copy meant for the asker, with what opens that copy alone (`transferCopySecrets`). */
+  copies: z
+    .array(
+      z.strictObject({
+        name: TransferCopyNameSchema,
+        /** `transferCopyDownloadPath` at the Deployment's own address. */
+        url: z.url(),
+        /** The key every part of it is sealed with. */
+        dataKey: Base64KeySchema,
+        downloadToken: TransferDownloadTokenSchema,
+      }),
+    )
+    .min(1)
+    .max(transferCopyNames.length),
+});
+export type TransferCopyOffer = z.infer<typeof TransferCopyOfferSchema>;
+
+/**
+ * The Mac a change is aimed at asks here, with a recent sign-in, for what brings the copies over
+ * while the change is prepared: null until they are offered, and once the archive is ready. Its
+ * claimant key then stands for that sign-in, here and for the claim: the claim comes when everybody
+ * waits, perhaps hours later.
+ */
+export const accountTransferCopyPath = (transferId: string) =>
+  `${accountTransferPath(transferId)}/copy`;
+export const AccountTransferCopyRequestSchema = AccountTransferClaimRequestSchema.pick({
+  claimantKey: true,
+}).extend({ deviceId: z.string().min(1).max(255) });
+export type AccountTransferCopyRequest = z.infer<typeof AccountTransferCopyRequestSchema>;
+export const AccountTransferCopyResponseSchema = z.strictObject({
+  copy: TransferCopyOfferSchema.nullable(),
+});
+export type AccountTransferCopyResponse = z.infer<typeof AccountTransferCopyResponseSchema>;
+
+/**
  * A Cloud Computer waiting to adopt this account's Opensteer asks here, with its managed Home's
  * OIDC client credentials (HTTP Basic, as its other `/v1/cloud-computers/:id/*` calls), whether a
  * transfer is ready for it, and claims it when one is. `claim` is null while none is ready.
@@ -152,6 +233,8 @@ export const cloudComputerTransferClaimPath = (computerId: string) =>
 export const CloudComputerTransferClaimRequestSchema = z.strictObject({
   /** Absent on older adopters (from before direct source downloads): the Account refuses cleanly. */
   archive: z.literal("source").optional(),
+  /** This computer brings copies over: the answer may carry an offer of them. */
+  copies: z.literal(true).optional(),
 });
 export type CloudComputerTransferClaimRequest = z.infer<
   typeof CloudComputerTransferClaimRequestSchema
@@ -162,6 +245,15 @@ export const CloudComputerTransferClaimResponseSchema = z.strictObject({
 export type CloudComputerTransferClaimResponse = z.infer<
   typeof CloudComputerTransferClaimResponseSchema
 >;
+/**
+ * The answer to an asker that brings copies (`copies`), and to nobody else: a computer from before
+ * them refuses the whole answer over a field it does not know.
+ */
+export const CloudComputerTransferCopyingClaimResponseSchema =
+  CloudComputerTransferClaimResponseSchema.extend({
+    /** Only while there is nothing to claim yet. */
+    copy: TransferCopyOfferSchema.optional(),
+  });
 
 /**
  * An adopted Cloud Computer whose local Host is still waiting reconciles the transfer with the

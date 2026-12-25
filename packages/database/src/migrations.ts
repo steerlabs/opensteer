@@ -1,3 +1,4 @@
+import { messageSearchIndexDefinition, messageSearchIndexName } from "./message-search-index.js";
 import { applyUiSelection, uiSelectionMigrationName } from "./ui-selection-migration.js";
 export { uiSelectionMigrationName } from "./ui-selection-migration.js";
 import {
@@ -214,9 +215,16 @@ export const taskListMigrationName = "0255_task_list";
 import { applyExtraModels, extraModelsMigrationName } from "./extra-models-migration.js";
 export { extraModelsMigrationName };
 import { applyAiSetup, aiSetupMigrationName } from "./ai-setup-migration.js";
+import { accountOriginMigrationName, applyAccountOrigin } from "./account-origin-migration.js";
+import { applyHistoryIndexes, historyIndexesMigrationName } from "./history-indexes-migration.js";
 export { aiSetupMigrationName };
 import { applyHostedName, hostedNameMigrationName } from "./hosted-name-migration.js";
 export { hostedNameMigrationName };
+import {
+  applyMainComputerStayed,
+  mainComputerStayedMigrationName,
+} from "./main-computer-stayed-migration.js";
+export { mainComputerStayedMigrationName };
 import {
   applyCausalChainsWithoutBudgets,
   causalChainsWithoutBudgetsMigrationName,
@@ -1994,9 +2002,7 @@ export function migrationProvider(options?: {
                       add column rewind_ordinal integer not null default 0,
                       add column marked_unread_at timestamptz, add column snoozed_until timestamptz;
                     create index threads_due_reminders on threads(snoozed_until) where snoozed_until is not null;
-                    create index messages_conversation_search on messages using gin (
-                      jsonb_to_tsvector('simple', jsonb_path_query_array(content, '$[*] ? (@.type == "text").text'), '["string"]')
-                    ) where published and kind <> 'continuation'
+                    create index ${sql.raw(messageSearchIndexName)} ${sql.raw(messageSearchIndexDefinition)}
                   `.execute(database);
                 },
               },
@@ -2012,6 +2018,9 @@ export function migrationProvider(options?: {
                     options?.defaultPlugins,
                   ),
               },
+              [mainComputerStayedMigrationName]: { up: applyMainComputerStayed },
+              [historyIndexesMigrationName]: { up: applyHistoryIndexes },
+              [accountOriginMigrationName]: { up: applyAccountOrigin },
             }
           : {}),
       };

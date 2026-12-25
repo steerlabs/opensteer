@@ -90,6 +90,11 @@ export class CredentialProxy {
     this.#server = createServer((request, response) => {
       void this.#handle(request, response);
     });
+    // An engine thinks for some seconds between two tool calls and sends the next one on the same
+    // connection. Node would close it after five idle seconds, and a call that sets off in that
+    // moment breaks: the agent hears a reset and cannot know whether it took effect. The engine
+    // closes its connections itself, and `close` ends what is left.
+    this.#server.keepAliveTimeout = 0;
     // A tunnel would let the engine reach anything with this listener's help.
     this.#server.on("connect", (_request, socket) => {
       refuseConnection(socket, 405, "Method Not Allowed");

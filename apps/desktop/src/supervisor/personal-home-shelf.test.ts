@@ -1,8 +1,20 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createId } from "@opensteer/core";
+import { agentHomeArrival } from "@opensteer/deployment-archive";
 import { PersonalHomeShelf } from "./personal-home-shelf.js";
 
 let directory: string;
@@ -88,6 +100,49 @@ describe("this Mac's Opensteer set aside, never deleted", () => {
     expect(await listing(directory)).toContain(`Opensteer.unfinished-${moving.hostInstanceId}`);
   });
 
+  it("makes a Home from a copy of the one kept here, which stays as it is, around the Agent home here", async () => {
+    await home(older, "kept");
+    const root = path.join(data, "deployments", older.deploymentId);
+    await mkdir(path.join(root, "host"));
+    // Only the instance before ever had these: its number, its way in from outside, its link.
+    await mkdir(path.join(root, "runtime", "connect"), { recursive: true });
+    const oldOnes = [
+      "host/host-instance.json",
+      "connect.v1.json",
+      "personal-account-link.v1.json",
+      "runtime/connect/token.v1",
+    ];
+    for (const file of oldOnes) await writeFile(path.join(root, file), "the old one");
+    await writeFile(path.join(root, "personal-secrets.v1.json"), "the Home's own");
+    await mkdir(agentHome, { recursive: true });
+    await writeFile(path.join(agentHome, "notes.md"), "mine");
+    const shelf = new PersonalHomeShelf({ dataDirectory: data, agentHome });
+    expect(await shelf.kept(older.deploymentId)).toBeNull();
+    await shelf.setAsideMoved(older);
+    const kept = await shelf.kept(older.deploymentId);
+    expect(kept).toMatchObject(older);
+    expect(Date.now() - Date.parse(kept!.movedAt)).toBeLessThan(60_000);
+    expect(await shelf.kept(moving.deploymentId)).toBeNull();
+
+    const next = createId("hostInstance");
+    const marker = (folder: string) => path.join(folder, "postgres", "marker");
+    for (const attempt of ["first", "again after a quit"]) {
+      await shelf.copyKept(older, next);
+      expect(await shelf.current()).toEqual({ ...older, hostInstanceId: next });
+      expect(await readFile(marker(root), "utf8")).toBe("kept");
+      expect(await listing(path.join(root, "host"))).toEqual([]);
+      expect(await listing(root)).toEqual(["host", "personal-secrets.v1.json", "postgres"]);
+      // Whatever is done to the copy never reaches the one kept.
+      await writeFile(marker(root), attempt);
+      expect(await readFile(marker(`${root}.moved-${older.hostInstanceId}`), "utf8")).toBe("kept");
+    }
+    await shelf.parkAdopted(next, { agentHomeStays: true });
+    expect(await shelf.current()).toBeNull();
+    expect(await shelf.kept(older.deploymentId)).toMatchObject(older);
+    expect(await readFile(path.join(agentHome, "notes.md"), "utf8")).toBe("mine");
+    expect(await listing(directory)).toEqual(["Opensteer", "data"]);
+  });
+
   it("starts a repeated adoption of the same attempt over, and never touches an older Home", async () => {
     await home(older, "older");
     const shelf = new PersonalHomeShelf({ dataDirectory: data, agentHome });
@@ -115,6 +170,60 @@ describe("this Mac's Opensteer set aside, never deleted", () => {
     const aside = `Opensteer.unfinished-${moving.hostInstanceId}`;
     expect(await readFile(path.join(directory, aside, "notes.txt"), "utf8")).toBe("second");
     expect(await readFile(path.join(directory, `${aside}-2`, "notes.txt"), "utf8")).toBe("third");
+  });
+
+  describe("with Agent home a link to another disk", () => {
+    const archiveId = "arc_0192f4a1-1111-4000-8000-000000000001";
+    let disk: string;
+    let shelf: PersonalHomeShelf;
+    beforeEach(async () => {
+      disk = path.join(await realpath(directory), "disk");
+      await mkdir(path.join(disk, "Opensteer"), { recursive: true });
+      await symlink(path.join(disk, "Opensteer"), agentHome);
+      await writeFile(path.join(agentHome, "notes.md"), "mine");
+      shelf = new PersonalHomeShelf({ dataDirectory: data, agentHome });
+    });
+
+    it("leaves the link, and the way clear where the Runner looks for what arrived", async () => {
+      // What travels ahead is beside the folder the link leads to.
+      const arrived = agentHomeArrival(await realpath(agentHome), archiveId).folder;
+      await mkdir(arrived);
+      await shelf.clearForAdoption(moving.deploymentId, moving.hostInstanceId);
+      expect(await readlink(agentHome)).toBe(path.join(disk, "Opensteer"));
+      expect(await listing(agentHome)).toEqual([]);
+      expect(agentHomeArrival(await realpath(agentHome), archiveId).folder).toBe(arrived);
+      const aside = `Opensteer.before-${moving.hostInstanceId}`;
+      expect(await listing(disk)).toEqual(["Opensteer", path.basename(arrived), aside].sort());
+      expect(await listing(directory)).toEqual(["Opensteer", "disk"]);
+
+      // The adoption stops: all is as it was, on the disk it was on.
+      await home(moving, "adopted");
+      await writeFile(path.join(agentHome, "from-archive.md"), "theirs");
+      await shelf.parkAdopted(moving.hostInstanceId);
+      expect(await readlink(agentHome)).toBe(path.join(disk, "Opensteer"));
+      expect(await readFile(path.join(agentHome, "notes.md"), "utf8")).toBe("mine");
+      expect(
+        await listing(path.join(disk, `Opensteer.unfinished-${moving.hostInstanceId}`)),
+      ).toEqual(["from-archive.md"]);
+    });
+
+    it("goes on after a quit between setting aside and making room", async () => {
+      const aside = path.join(disk, `Opensteer.before-${moving.hostInstanceId}`);
+      await rename(path.join(disk, "Opensteer"), aside);
+      await shelf.clearForAdoption(moving.deploymentId, moving.hostInstanceId);
+      expect(await listing(agentHome)).toEqual([]);
+      expect(await readFile(path.join(aside, "notes.md"), "utf8")).toBe("mine");
+    });
+
+    it("touches nothing while that disk is not connected", async () => {
+      await home(older, "older");
+      await rename(disk, `${disk}-away`);
+      await expect(
+        shelf.clearForAdoption(moving.deploymentId, moving.hostInstanceId),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await shelf.current()).toEqual(older);
+      expect(await readlink(agentHome)).toBe(path.join(disk, "Opensteer"));
+    });
   });
 
   it("sets nothing aside when this Mac's record names another Home", async () => {
@@ -172,7 +281,6 @@ describe("a quit at any point of setting an adopted Home aside", () => {
       await home(same, "adopted");
       await mkdir(agentHome, { recursive: true });
       await writeFile(path.join(agentHome, "from-archive.md"), "theirs");
-      const { rename } = await import("node:fs/promises");
       for (const [from, to] of renames().slice(0, done)) await rename(from!, to!);
 
       const shelf = new PersonalHomeShelf({ dataDirectory: data, agentHome });

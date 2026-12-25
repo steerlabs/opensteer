@@ -20,6 +20,7 @@ import {
   type DeviceFacts,
   type DeviceId,
   type DeviceDriverIdentity,
+  mainComputerDefaultName,
 } from "@opensteer/core";
 import { getRunnerHomeDeviceId, upsertSelfDeviceInTransaction } from "./device-inventory-store.js";
 import { isDeepStrictEqual } from "node:util";
@@ -193,6 +194,22 @@ async function presentMainRunner(transaction: Transaction<DatabaseSchema>) {
     .where("revokedAt", "is", null)
     .executeTakeFirst(databaseOperationOptions());
 }
+
+/** Where the Deployment's main computer runs its work; undefined until there is one. */
+export async function mainRunnerEnvironment(
+  database: Kysely<DatabaseSchema>,
+): Promise<EnvironmentId | undefined> {
+  const row = await database
+    .selectFrom("executionEnvironments")
+    .innerJoin("runners", "runners.id", "executionEnvironments.runnerId")
+    .select("executionEnvironments.id")
+    .where("runners.ownerKind", "=", "deployment")
+    .where("runners.ownerUserId", "is", null)
+    .where("runners.kind", "=", "main")
+    .where("runners.revokedAt", "is", null)
+    .executeTakeFirst();
+  return row?.id;
+}
 async function lockMainRunnerEnrollment(transaction: Transaction<DatabaseSchema>): Promise<void> {
   const lockKey = "deployment-main-runner-enrollment";
   await sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`.execute(
@@ -200,11 +217,19 @@ async function lockMainRunnerEnrollment(transaction: Transaction<DatabaseSchema>
     databaseOperationOptions(),
   );
 }
+/** The enrollments an Account confirmed for a Cloud Computer's own computer are kept under. */
+export const managedWorkspaceEnrollmentPrefix = "managed-workspace-";
+
 async function bindRunnerEnvironments(
   transaction: Transaction<DatabaseSchema>,
   descriptor: RunnerDescriptor,
-  name: string,
 ): Promise<void> {
+  // A computer and its place have one name, also when it enrolls again after its person named it.
+  const { name } = await transaction
+    .selectFrom("runners")
+    .select("name")
+    .where("id", "=", descriptor.runnerId)
+    .executeTakeFirstOrThrow(databaseOperationOptions());
   const assigned = await transaction
     .selectFrom("executionEnvironments")
     .select("id")
@@ -410,7 +435,7 @@ async function activateRunnerConnection(
   // refuses an agents module the enrollment never granted — and until now it
   // simply had no environment to name.
   if (bound.length === 0 && advertised.length > 0) {
-    await bindRunnerEnvironments(transaction, descriptor, existing.name);
+    await bindRunnerEnvironments(transaction, descriptor);
     // A new place tasks can run.
     await commitPersonalMutation(transaction, async (_tx, mutation) => {
       mutation.bumpResource("environment");
@@ -1778,7 +1803,7 @@ export async function ensureBootstrapRunnerEnrollment(
       expiresAt: new Date(createdAt.getTime() + configuredBootstrapEnrollmentLifetimeMs),
       id: input.id,
       idempotencyKey: "bootstrap-main",
-      name: "Main computer",
+      name: mainComputerDefaultName,
       ownerKind: "deployment",
       ownerUserId: null,
       requestFingerprint: input.tokenHash,
@@ -1807,7 +1832,7 @@ export async function ensureBootstrapRunnerEnrollment(
     !sameStringSet(existing.allowedModules, input.allowedModules) ||
     existing.createdBy !== input.createdBy ||
     existing.expiresAt === null ||
-    existing.name !== "Main computer" ||
+    existing.name !== mainComputerDefaultName ||
     existing.requestFingerprint !== input.tokenHash ||
     existing.runnerKind !== "main" ||
     existing.tokenHash !== input.tokenHash
@@ -2261,6 +2286,7 @@ export async function enrollRunnerConnection(
         "createdBy",
         "ephemeral",
         "expiresAt",
+        "idempotencyKey",
         "name",
         "ownerKind",
         "ownerUserId",
@@ -2313,6 +2339,12 @@ export async function enrollRunnerConnection(
       isAndroidScreenDescriptor(input.descriptor)
         ? "android-screen"
         : null);
+    // Agents have full rights on a Cloud Computer's own computer, so it does not name itself.
+    const name =
+      enrollment.runnerKind === "main" &&
+      enrollment.idempotencyKey.startsWith(managedWorkspaceEnrollmentPrefix)
+        ? "Cloud Computer"
+        : enrollment.name;
     const existing = enrollment.runnerId
       ? await transaction
           .selectFrom("runners")
@@ -2413,7 +2445,7 @@ export async function enrollRunnerConnection(
             id: input.descriptor.runnerId,
             kind: input.descriptor.runnerKind,
             lastSeenAt: null,
-            name: enrollment.name,
+            name,
             ownerKind: enrollment.ownerKind,
             ownerUserId: enrollment.ownerUserId,
             revokedAt: null,
@@ -2467,7 +2499,7 @@ export async function enrollRunnerConnection(
         policy,
       });
     }
-    await bindRunnerEnvironments(transaction, input.descriptor, enrollment.name);
+    await bindRunnerEnvironments(transaction, input.descriptor);
     const connection = await activateRunnerConnection(transaction, input.descriptor);
     mutation.bumpResource("machine");
     mutation.bumpResource("environment");

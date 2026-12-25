@@ -14,6 +14,7 @@ import {
   type Transaction,
 } from "kysely";
 import { createHash } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { addAbortListener } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client, Pool, type PoolClient } from "pg";
@@ -36,6 +37,20 @@ interface DatabaseConnectionOptions {
 
 const databaseHolders = new WeakMap<object, () => string>();
 const databasePools = new WeakMap<object, Pool>();
+/** Errors that kept a statement from a connection, so that it never ran. */
+const refusedCheckouts = new WeakSet<object>();
+
+/**
+ * Whether an error is this process failing to get a database connection at all: PostgreSQL is
+ * stopping, starting or gone, or every connection of the pool stayed busy. Nothing the caller asked
+ * for ran, and what it asked for is not the reason. A connection lost under a statement is not
+ * this: that statement may be what ended it.
+ */
+export function isDatabaseUnavailable(error: unknown): boolean {
+  return (
+    error instanceof Error && (refusedCheckouts.has(error) || isDatabaseUnavailable(error.cause))
+  );
+}
 
 /** The name each statement of `executePrepared` is sent under, by its text. */
 const preparedNames = new Map<string, string>();
@@ -59,13 +74,74 @@ export function executePrepared<Schema, Row>(
   statement: Compilable<Row>,
 ): Promise<QueryResult<Row>> {
   const query = statement.compile();
-  // Named by its text: one name never stands for two statements.
-  if (!preparedNames.has(query.sql))
-    preparedNames.set(
-      query.sql,
-      `prepared_${createHash("sha256").update(query.sql).digest("hex")}`.slice(0, 63),
-    );
+  if (!preparedNames.has(query.sql)) preparedNames.set(query.sql, nameOf(query.sql));
   return database.executeQuery(query);
+}
+
+/** Named by its text: one name never stands for two statements. */
+function nameOf(text: string) {
+  return `prepared_${createHash("sha256").update(`${plansOutdated}${text}`).digest("hex")}`.slice(
+    0,
+    63,
+  );
+}
+
+/** How often the schema changed under statements that connections still held prepared. */
+let plansOutdated = 0;
+
+/**
+ * Another process changed the schema, as a newer Host does while this one still runs: a statement
+ * that returns whole rows no longer fits what a connection prepared under its name, and fails there
+ * for good. From now on each is sent under a new name, which every connection prepares again.
+ */
+function isOutdatedPlan(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    error.code === "0A000" &&
+    error.message.includes("cached plan must not change result type")
+  );
+}
+
+function renamePrepared() {
+  plansOutdated += 1;
+  frequentNames.clear();
+  for (const text of preparedNames.keys()) preparedNames.set(text, nameOf(text));
+}
+
+const namingOften = new AsyncLocalStorage<true>();
+/** Names given by `namingFrequentStatements`, and how often each other statement was sent there. */
+const frequentNames = new Map<string, string>();
+const sentCounts = new Map<string, number>();
+/** What a Run's reports send all the time, not what starting some tasks sends once each. */
+const sentOften = 1_000;
+/** Each name keeps about 100 KB on every server connection that used it. */
+const maxFrequentNames = 40;
+const maxCountedStatements = 2_000;
+
+/**
+ * Prepares, as `executePrepared` does, whatever `action` sends often, and only there. For a write
+ * that holds others back until it commits: PostgreSQL otherwise takes longer to plan its statements
+ * than to run them. Not for a transaction that changes the schema: its kept plans would not fit.
+ */
+export function namingFrequentStatements<Result>(action: () => Result): Result {
+  return namingOften.run(true, action);
+}
+
+function statementName(text: string): string | undefined {
+  const explicit = preparedNames.get(text);
+  if (explicit || !namingOften.getStore()) return explicit;
+  const frequent = frequentNames.get(text);
+  if (frequent || frequentNames.size >= maxFrequentNames) return frequent;
+  const sent = (sentCounts.get(text) ?? 0) + 1;
+  if (sent < sentOften) {
+    if (sent > 1 || sentCounts.size < maxCountedStatements) sentCounts.set(text, sent);
+    return undefined;
+  }
+  sentCounts.delete(text);
+  const name = nameOf(text);
+  frequentNames.set(text, name);
+  return name;
 }
 
 /** A pool's client as Kysely uses it: Kysely has no named statements, so the name is given here. */
@@ -87,11 +163,14 @@ class NamingClient implements PostgresPoolClient {
     parameters: ReadonlyArray<unknown> = [],
   ): unknown {
     if (typeof statement !== "string") throw new Error("This database has no cursors");
-    const name = preparedNames.get(statement);
+    const name = statementName(statement);
     const values = [...parameters];
-    return name
-      ? this.#client.query({ name, text: statement, values })
-      : this.#client.query(statement, values);
+    if (!name) return this.#client.query(statement, values);
+    return this.#client.query({ name, text: statement, values }).catch((error: unknown) => {
+      // The first to meet it renames; one sent under the old name may still fail after that.
+      if (isOutdatedPlan(error) && statementName(statement) === name) renamePrepared();
+      throw error;
+    });
   }
 
   release() {
@@ -256,6 +335,7 @@ export function createDatabase<Schema = DatabaseSchema>(
             return naming;
           } catch (error) {
             holders.delete(token);
+            if (error instanceof Error) refusedCheckouts.add(error);
             throw error;
           }
         },
@@ -282,13 +362,14 @@ export function createDatabase<Schema = DatabaseSchema>(
 }
 
 /**
- * Whether an error is a transaction that lost to a concurrent one: a deadlock
- * or a serialization failure. PostgreSQL rolled it back whole, so running it
- * again is safe and usually succeeds.
+ * Whether an error is a transaction that lost to a concurrent one: a deadlock,
+ * a serialization failure, or a schema change under a plan it had kept.
+ * PostgreSQL rolled it back whole, so running it again is safe and usually
+ * succeeds.
  */
 export function isTransactionConflict(error: unknown): boolean {
   const code = error instanceof Error && "code" in error ? error.code : undefined;
-  return code === "40P01" || code === "40001";
+  return code === "40P01" || code === "40001" || isOutdatedPlan(error);
 }
 
 /**

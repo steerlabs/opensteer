@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import type { WebSocket } from "@fastify/websocket";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ServedApiVersions } from "@opensteer/deployment-authority";
+import type { RealtimeHub } from "@opensteer/orchestration";
 import { unsupportedVersionCloseCode } from "@opensteer/protocol";
 import type { AuthenticatedHostSession } from "../identity/auth.js";
 import { attachPersonalSocket } from "./personal-socket.js";
@@ -41,6 +42,7 @@ function attach(
   } as unknown as AuthenticatedHostSession["session"];
   const closeSession = vi.fn();
   const socket = new FakeSocket();
+  const registerConnection = vi.fn<RealtimeHub["registerConnection"]>(() => () => {});
   attachPersonalSocket({
     socket: socket as unknown as WebSocket,
     logFailure: () => {},
@@ -50,7 +52,7 @@ function attach(
       surface: "canonical",
     } as unknown as AuthenticatedHostSession,
     realtime: {
-      registerConnection: () => () => {},
+      registerConnection,
       closeSession,
       guardRead: () => ({ current: () => true, release: () => {} }),
     } as unknown as Parameters<typeof attachPersonalSocket>[0]["realtime"],
@@ -63,7 +65,7 @@ function attach(
     ...(reauthenticate ? { reauthenticate } : {}),
     ...(serves ? { serves } : {}),
   });
-  return { session, socket, closeSession };
+  return { session, socket, closeSession, registerConnection };
 }
 
 it("attaches an app a release behind this Host, and tells one outside the window to update", () => {
@@ -86,6 +88,17 @@ it("attaches an app a release behind this Host, and tells one outside the window
     return socket.close.mock.calls.some(([code]) => code === unsupportedVersionCloseCode);
   };
   expect([78, 79, 80, 81, 82].map(refused)).toEqual([true, false, false, false, true]);
+});
+
+it("sends a notice as it is: only a scope's whole cut is compressed", () => {
+  const { socket, registerConnection } = attach(minute);
+  const { sink } = registerConnection.mock.calls[0]![0];
+  void sink.send({ type: "host.pong", nonce: "n" });
+  expect(socket.send).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("host.pong"),
+    { compress: false },
+    expect.any(Function),
+  );
 });
 
 it("keeps a realtime socket open past its handshake deadline when use renewed the session", async () => {

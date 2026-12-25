@@ -1,5 +1,4 @@
 import { voiceAccountReady, type ThreadAccessMode, type ThreadId } from "@opensteer/core";
-import type { PersonShowMessage } from "@opensteer/protocol";
 import { VoiceSessionIdSchema, type VoiceView } from "@opensteer/protocol/voice";
 import {
   callPasswordsOffer,
@@ -18,7 +17,6 @@ import {
   type VoiceAsk,
   type VoiceCall,
   type VoiceCallEvent,
-  type VoiceCallIdentity,
   type VoiceLevels,
   type VoiceMediaPort,
   type VoiceNotice,
@@ -26,7 +24,7 @@ import {
   type VoiceProvider,
   type VoiceSnapshot,
 } from "./contract.js";
-import { WorkspaceControl, type WorkspacePort } from "./workspace.js";
+import type { AppScreen } from "../screen/screen.js";
 import { voiceTimers, type VoiceTimer, type VoiceTimers } from "./timers.js";
 
 type VoiceInventory = Pick<HostSnapshot, "environments" | "harnesses">;
@@ -219,8 +217,10 @@ const heardWorkingMs = 8_000;
 const stepGapMs = 1_500;
 const viewDebounceMs = 250;
 
-export interface VoiceControllerInput extends VoiceTimers, WorkspacePort {
+export interface VoiceControllerInput extends VoiceTimers {
   readonly hostClient: HostClient;
+  /** This window, which the call's agent reads and changes like any other. */
+  readonly screen?: AppScreen;
   readonly media: VoiceMediaPort | null;
   readonly createId: () => string;
   readonly authorize?: (account: VoiceAccount) => Promise<boolean>;
@@ -236,7 +236,6 @@ interface VoiceSession {
 
   account: VoiceAccount | null;
   call: VoiceCall | null;
-  workspace: WorkspaceControl | null;
   waiting: HostSnapshot["waitingRequests"];
   releaseThread: (() => void) | null;
   speech: "started" | "hearing" | null;
@@ -265,6 +264,7 @@ export class VoiceController {
   readonly #metering = new Set<(active: boolean) => void>();
   readonly #shown = new Set<() => void>();
   readonly #unsubscribe: () => void;
+  readonly #unfollow: (() => void) | undefined;
   #session: VoiceSession | null = null;
   #disposed = false;
   #snapshot: VoiceSnapshot;
@@ -277,6 +277,7 @@ export class VoiceController {
       ...this.#availability(input.hostClient.getSnapshot()),
     };
     this.#unsubscribe = input.hostClient.subscribe(() => this.#hostChanged());
+    this.#unfollow = input.screen?.subscribe(() => this.#screenChanged());
   }
 
   getSnapshot = (): VoiceSnapshot => this.#snapshot;
@@ -313,18 +314,6 @@ export class VoiceController {
     };
   };
 
-  /** The live call's Thread and Run, or null when none is connected. */
-  call(): VoiceCallIdentity | null {
-    return this.#session?.call?.identity ?? null;
-  }
-
-  /** Platforms call this after acting on a `host.show`; only the live call's own counts. */
-  showed(message: PersonShowMessage): void {
-    const call = this.call();
-    if (!call || call.runId !== message.runId || call.threadId !== message.threadId) return;
-    for (const listener of this.#shown) listener();
-  }
-
   start(): Promise<void> {
     return this.#start();
   }
@@ -348,7 +337,6 @@ export class VoiceController {
       baseline,
       account: null,
       call: null,
-      workspace: null,
       waiting: baseline.waitingRequests,
       releaseThread: null,
       speech: null,
@@ -478,16 +466,14 @@ export class VoiceController {
           this.#readWork(session, client.getSnapshot());
         }
       });
-      const workspace = new WorkspaceControl(this.#input, client, call.identity);
-      session.workspace = workspace;
-      const unbind = client.bindWorkspace?.(session.id, async (request, signal) => {
-        const result = await workspace.handle(request, signal);
-        if (this.#session === session && !signal.aborted && result.status === "changed")
-          for (const listener of this.#shown) listener();
-        return result;
+      const letGo = client.holdCall?.(session.id);
+      const unfollow = this.#input.screen?.subscribeShown(() => {
+        for (const listener of this.#shown) listener();
       });
       session.releaseThread = () => {
-        unbind?.();
+        letGo?.();
+        unfollow?.();
+        this.#input.screen?.callEnded();
         unsubscribe?.();
         release();
       };
@@ -499,7 +485,7 @@ export class VoiceController {
       this.#readActivity(session);
       this.#readWork(session, this.#input.hostClient.getSnapshot());
       this.#settlePhase(session);
-      this.refreshContext(true);
+      this.#readView(session);
     } catch (error) {
       if (this.#session === session)
         await this.#end(
@@ -558,27 +544,24 @@ export class VoiceController {
     this.#disposed = true;
     void this.stop();
     this.#unsubscribe();
+    this.#unfollow?.();
     this.#listeners.clear();
     this.#levels.clear();
     this.#shown.clear();
   }
 
   /**
-   * Platforms call this after what is on screen changes. Changes within a
-   * moment coalesce, and only a view that differs from the last one the call
-   * accepted is sent.
+   * What is on screen may have changed. Changes within a moment coalesce, and only a view that
+   * differs from the last one the call accepted is sent.
    */
-  refreshContext(immediate = false): void {
-    const session = this.#session;
-    if (!session?.call) return;
-    if (!immediate) {
-      session.workspace?.refresh();
-      this.#scheduleView(session);
-      return;
-    }
+  #screenChanged(): void {
+    if (this.#session?.call) this.#scheduleView(this.#session);
+  }
+
+  #readView(session: VoiceSession): void {
     this.#timers.clear(session.viewTimer);
     session.viewTimer = null;
-    const orientation = session.workspace?.orientation() ?? { threadId: null, tabId: null };
+    const orientation = this.#input.screen?.orientation() ?? { threadId: null, tabId: null };
     const { threadId, tabId } = orientation;
     const view = this.#input.hostClient.workspaceAvailable ? orientation : { threadId, tabId };
     session.view = { key: JSON.stringify(view), view };
@@ -588,7 +571,7 @@ export class VoiceController {
   #scheduleView(session: VoiceSession, delay = viewDebounceMs) {
     session.viewTimer ??= this.#timers.set(() => {
       session.viewTimer = null;
-      if (this.#session === session) this.refreshContext(true);
+      if (this.#session === session && session.call) this.#readView(session);
     }, delay);
   }
 
@@ -840,13 +823,13 @@ export class VoiceController {
         // A handoff can precede the first words. Save their context without
         // leaving the orb in “hearing” if no caption ever follows.
         if (session.speech !== "hearing") {
-          session.workspace?.speechBegan();
+          this.#input.screen?.speechBegan();
           session.speech = "started";
         }
         break;
       case "hearing":
         this.dismissNotice();
-        if (!session.speech) session.workspace?.speechBegan();
+        if (!session.speech) this.#input.screen?.speechBegan();
         this.#touch(session);
         session.speech = "hearing";
         this.#publish({ heard: event.text });
@@ -854,7 +837,7 @@ export class VoiceController {
         break;
       case "heard":
         this.dismissNotice();
-        if (!session.speech) session.workspace?.speechBegan();
+        if (!session.speech) this.#input.screen?.speechBegan();
         this.#touch(session);
         session.speech = null;
         this.#publish({ heard: event.text });

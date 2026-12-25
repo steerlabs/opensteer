@@ -3,14 +3,17 @@ import { OpensteerError, type UserId } from "@opensteer/core";
 import type { Kysely } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 
-/** The owner with their Home's own computer; null while that has yet to bring the Home's settings. */
+/**
+ * The owner with their Home's own computer; null while that has yet to connect: the first one, which
+ * brings the Home's settings, or the new one after a move.
+ */
 async function readPersonalOwner(database: Kysely<DatabaseSchema>, ownerId: UserId) {
   await requirePersonalOwner(database, ownerId);
   const owner = await database
     .selectFrom("personalSettings")
     .innerJoin("users", "users.id", "personalSettings.ownerId")
     .innerJoin("deployments", (join) => join.on("deployments.singletonKey", "=", "primary"))
-    .innerJoin("runners as hostComputer", (join) =>
+    .leftJoin("runners as hostComputer", (join) =>
       join
         .on("hostComputer.ownerKind", "=", "deployment")
         .on("hostComputer.kind", "=", "main")
@@ -40,7 +43,8 @@ async function readPersonalOwner(database: Kysely<DatabaseSchema>, ownerId: User
       return null;
     throw new OpensteerError({ code: "forbidden", message: "Personal owner access is required" });
   }
-  return owner;
+  const { hostingComputerId } = owner;
+  return hostingComputerId === null ? null : { ...owner, hostingComputerId };
 }
 
 /** What needs the Home's own computer: until it has connected, the answer is "not ready". */
@@ -52,7 +56,7 @@ export async function assertPersonalOwner(database: Kysely<DatabaseSchema>, owne
 
 /**
  * What needs only the owner of an active Home. A phone may be its first device, and agents may use
- * that phone, before the Home's own computer has ever connected.
+ * that phone, before the Home's own computer has connected.
  */
 export async function assertHomeOwner(
   database: Kysely<DatabaseSchema>,

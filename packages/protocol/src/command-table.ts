@@ -355,14 +355,14 @@ export const commandTable: CommandTable = {
   "thread.stop.recheck": {
     family: "tasks",
     scope: "task",
-    faces: [personView],
+    faces: one("narrow", { lineage: true }),
     governsKinds: ["task"],
     governs: task,
   },
   "thread.backgroundWork.stop": {
     family: "tasks",
     scope: "task",
-    faces: [personView],
+    faces: one("narrow", { lineage: true }),
     governsKinds: ["task"],
     governs: task,
     effect: "database",
@@ -633,14 +633,6 @@ export const commandTable: CommandTable = {
     governs: home("defaults"),
     effect: "database",
   },
-  "viewer.timeZone.update": {
-    family: "settings",
-    scope: "home",
-    faces: [personView],
-    governsKinds: ["home"],
-    governs: home("time-zone"),
-    effect: "database",
-  },
   "ui.publish": {
     family: "home",
     scope: "home",
@@ -674,14 +666,6 @@ export const commandTable: CommandTable = {
     },
     editor: { screen: "general-settings" },
     faces: one("preference"),
-    governsKinds: ["home"],
-    governs: (command) => home(`ui-${command.platform}`)(),
-    effect: "database",
-  },
-  "ui.update": {
-    family: "home",
-    scope: "home",
-    faces: [personView],
     governsKinds: ["home"],
     governs: (command) => home(`ui-${command.platform}`)(),
     effect: "database",
@@ -821,6 +805,21 @@ export const commandTable: CommandTable = {
       next: "The person signs in from the Request on their device. Starting sign-in leaves it pending. opensteer_state engines shows the account’s connection status.",
     },
     faces: one("secret"),
+    governsKinds: ["engine"],
+    governs: (c) => resource("engine", c.harnessInstanceId),
+  },
+  // Both act on the list the person has open: an agent has no list to name a server from.
+  "harness.mcpServer.signIn": {
+    family: "engines",
+    scope: "home",
+    faces: one("secret", { personOnly: true }),
+    governsKinds: ["engine"],
+    governs: (c) => resource("engine", c.harnessInstanceId),
+  },
+  "harness.mcpServer.set": {
+    family: "engines",
+    scope: "home",
+    faces: [personView],
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
   },
@@ -1047,13 +1046,6 @@ export const commandTable: CommandTable = {
     faces: one("identity"),
     governsKinds: ["home"],
     governs: home("account-link"),
-  },
-  "backup.run": {
-    family: "home",
-    scope: "home",
-    faces: one("identity", { personOnly: true }),
-    governsKinds: ["home"],
-    governs: home("main-computer"),
   },
   "mainComputer.change.start": {
     family: "home",
@@ -1568,14 +1560,6 @@ export const commandTable: CommandTable = {
     governsKinds: ["browser-session"],
     governs: (c) => resource("browser-session", c.sessionId),
   },
-  "browser.session.dismiss": {
-    family: "browser",
-    scope: "task",
-    faces: [personView],
-    governsKinds: ["browser-session"],
-    governs: (c) => resource("browser-session", c.sessionId),
-    effect: "database",
-  },
   "browser.profile.create": {
     family: "browser",
     scope: "new",
@@ -1652,6 +1636,18 @@ export const commandTable: CommandTable = {
     governsKinds: ["chrome"],
     governs: (c) => resource("chrome", c.sourceId),
   },
+  "browser.sign-in.copy": {
+    family: "browser",
+    scope: "task",
+    faces: two({ class: "widen-self", readWrite: true }, { class: "approve" }),
+    face: (c) => (c.from.startsWith("bsr_") ? 1 : 0),
+    governsKinds: ["browser-profile", "chrome"],
+    governs: (c) =>
+      c.from.startsWith("bsr_")
+        ? { ...resource("chrome", c.from), ids: [c.to] }
+        : { ...resource("browser-profile", c.to), ids: sorted([c.from, c.to]) },
+    after: () => "Some sites will ask you to sign in again.",
+  },
   "browser.sign-in.respond": {
     family: "browser",
     scope: "task",
@@ -1698,21 +1694,6 @@ export const commandTable: CommandTable = {
         ? resource("device", c.setting.deviceId)
         : resource("home", "browser"),
   },
-  "browser.pool.restart": {
-    family: "browser",
-    scope: "home",
-    faces: one("destroy"),
-    governsKinds: ["device"],
-    governs: (c) => resource("device", c.runnerId),
-  },
-  "browser.pool.notice.seen": {
-    family: "browser",
-    scope: "home",
-    faces: [personView],
-    governsKinds: ["home"],
-    governs: home("notices"),
-  },
-
   // Tabs and apps
   "tab.open": {
     family: "tabs-apps",
@@ -1829,6 +1810,15 @@ export const commandTable: CommandTable = {
     // the task (T2); resuming widens, starting the automation again in its own lineage (X11).
     faces: [{ class: "narrow" }, { class: "narrow" }, { class: "widen-self", lineage: true }],
     face: (c) => (c.status === "paused" ? 0 : c.status === "archived" ? 1 : 2),
+    governsKinds: ["automation"],
+    governs: (c) => resource("automation", c.triggerId),
+    effect: "database",
+  },
+  "trigger.reschedule": {
+    family: "automations",
+    scope: "task",
+    // Moving the next firing can start work sooner. Use the same lineage rule as resume.
+    faces: one("widen-self", { lineage: true }),
     governsKinds: ["automation"],
     governs: (c) => resource("automation", c.triggerId),
     effect: "database",

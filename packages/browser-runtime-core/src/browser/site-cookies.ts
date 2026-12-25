@@ -32,12 +32,14 @@ export function siteCookieReplacementBatch(
   } catch (error) {
     throw new BrowserRuntimeError("bad_message", "The sign-in site is not a schemeful site.", {
       cause: error,
+      unsent: true,
     });
   }
   if (cookies.some((cookie) => !browserSiteCookieMatches(site, cookie))) {
     throw new BrowserRuntimeError(
       "bad_message",
       "The sign-in contains cookies outside the requested site.",
+      { unsent: true },
     );
   }
   const replaced = new Set(cookies.map(cookieSlot));

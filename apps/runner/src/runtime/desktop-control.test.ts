@@ -1,7 +1,8 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   holdDesktopRunnerIdle,
   runnerCgroupIdleHeader,
+  runnerOnlyLookedHeader,
   startDesktopRunnerControl,
 } from "./desktop-control.js";
 
@@ -50,6 +51,109 @@ it("observes idle only on opt-in workspaces and rechecks before a hold", async (
     } finally {
       control.close();
     }
+  }
+});
+
+it("says on /idle and /hold when only automation scripts have run", async () => {
+  let onlyLooked = false;
+  const control = await startDesktopRunnerControl(
+    () => true,
+    true,
+    true,
+    undefined,
+    () => onlyLooked,
+  );
+  const looked = async (path: "/idle" | "/hold") =>
+    (
+      await fetch("http://127.0.0.1:" + control.ready.port + path, {
+        method: "POST",
+        headers: { authorization: "Bearer " + control.ready.token },
+      })
+    ).headers.get(runnerOnlyLookedHeader);
+  try {
+    expect(await looked("/idle")).toBeNull();
+    onlyLooked = true;
+    expect(await looked("/idle")).toBe("1");
+    expect(await looked("/hold")).toBe("1");
+  } finally {
+    control.close();
+  }
+});
+
+it("sleeps only under a hold, takes nothing until the wake, and wakes by itself if no sleep came", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance", "Date"] });
+  const said: string[] = [];
+  const control = await startDesktopRunnerControl(() => true, true, true, undefined, undefined, {
+    sleep: async () => void said.push("sleep"),
+    wake: () => said.push("wake"),
+  });
+  const post = async (path: string) =>
+    (
+      await fetch("http://127.0.0.1:" + control.ready.port + path, {
+        method: "POST",
+        headers: { authorization: "Bearer " + control.ready.token },
+      })
+    ).status;
+  try {
+    expect(await post("/sleep")).toBe(409);
+    expect(await post("/hold")).toBe(204);
+    expect(await post("/sleep")).toBe(204);
+    // Longer than a hold: a hypervisor may take its time.
+    vi.advanceTimersByTime(60_000);
+    expect(control.held()).toBe(true);
+    expect(await post("/idle")).toBe(409);
+    expect(await post("/hold")).toBe(409);
+    expect(await post("/release")).toBe(204);
+    expect(control.held()).toBe(false);
+    expect(said).toEqual(["sleep", "wake"]);
+    // An ordinary release wakes nobody.
+    expect(await post("/hold")).toBe(204);
+    expect(await post("/release")).toBe(204);
+    expect(said).toHaveLength(2);
+    expect(await post("/hold")).toBe(204);
+    expect(await post("/sleep")).toBe(204);
+    vi.advanceTimersByTime(180_000);
+    expect(control.held()).toBe(false);
+    expect(said).toEqual(["sleep", "wake", "sleep", "wake"]);
+    // Back from a real sleep it waits for nobody: only the wall clock went on.
+    expect(await post("/hold")).toBe(204);
+    expect(await post("/sleep")).toBe(204);
+    vi.advanceTimersByTime(30_000);
+    expect(control.held()).toBe(true);
+    vi.setSystemTime(Date.now() + 60_000);
+    vi.advanceTimersByTime(250);
+    expect(control.held()).toBe(false);
+    expect(said).toHaveLength(6);
+    expect(await post("/release")).toBe(204);
+    expect(said).toHaveLength(6);
+  } finally {
+    control.close();
+    vi.useRealTimers();
+  }
+});
+
+it("goes on working when it could not leave for a sleep", async () => {
+  const wake = vi.fn();
+  const control = await startDesktopRunnerControl(() => true, true, true, undefined, undefined, {
+    sleep: async () => {
+      throw new Error("no");
+    },
+    wake,
+  });
+  const post = async (path: string) =>
+    (
+      await fetch("http://127.0.0.1:" + control.ready.port + path, {
+        method: "POST",
+        headers: { authorization: "Bearer " + control.ready.token },
+      })
+    ).status;
+  try {
+    expect(await post("/hold")).toBe(204);
+    expect(await post("/sleep")).toBe(409);
+    expect(control.held()).toBe(false);
+    expect(wake).toHaveBeenCalledOnce();
+  } finally {
+    control.close();
   }
 });
 

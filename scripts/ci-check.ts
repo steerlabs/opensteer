@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, matchesGlob } from "node:path";
 import { darwinTask } from "../.github/scripts/ci-changes.mjs";
-import { parseCiWorkflow, timedOutLanes, validateResults } from "../.github/scripts/ci-check.mjs";
+import { jobTimeouts, timedOutLanes, validateResults } from "../.github/scripts/ci-check.mjs";
 import { checkInventories } from "../.github/scripts/ci-inventories.mjs";
 import { notReleaseGating } from "../.github/scripts/ci-release-gate.mjs";
 import { verifyReuse } from "../.github/scripts/ci-reuse.mjs";
@@ -56,12 +56,10 @@ if (plan.reused) {
 /** Lanes this run attempt cut at their time limit; an unreadable API only loses the detail. */
 async function timeouts() {
   try {
-    const workflow = parseCiWorkflow(readFileSync(".github/workflows/ci.yml", "utf8")) as {
-      jobs: Record<string, { "timeout-minutes"?: unknown }>;
-    };
-    const limits: Record<string, number> = {};
-    for (const [name, job] of Object.entries(workflow.jobs))
-      if (typeof job["timeout-minutes"] === "number") limits[name] = job["timeout-minutes"];
+    const limits = jobTimeouts(readFileSync(".github/workflows/ci.yml", "utf8")) as Record<
+      string,
+      number
+    >;
     const native = JSON.parse(readFileSync(".github/scripts/ci-native-mac.json", "utf8")) as {
       tasks: { task: string; timeout: number }[];
     };
@@ -93,30 +91,32 @@ for (const lane of ["tests", "integration"] as const) {
   )
     throw new Error(`${lane} discovery differs from the planned files`);
 }
-// The browser lane's shards ran every real-browser file and every listed web journey.
+// The browser lane's shards ran every real-browser file and every listed web journey, where the
+// plan selected them.
 if (verifies("browser-journeys")) {
-  const workflow = parseCiWorkflow(readFileSync(".github/workflows/ci.yml", "utf8")) as {
-    jobs: Record<string, { strategy: { matrix: { shard: number[] } } }>;
-  };
-  const count = workflow.jobs["browser-journeys"]!.strategy.matrix.shard.length;
+  const count: number = plan.shards["browser-journeys"];
   const shards = (name: string) =>
     Array.from({ length: count }, (_, i) =>
       read(`browser-journeys-${i + 1}`, `${name}-${i + 1}.inventory.json`),
     );
-  const browser = shards("browser");
-  checkInventories(browser, count, "browser");
-  if (
-    JSON.stringify([...browser[0].discovered].sort()) !==
-    JSON.stringify([...realBrowserTests].sort())
-  )
-    throw new Error("Browser discovery differs from the required files");
-  const journeys = shards("journeys");
-  checkInventories(journeys, count, "journeys");
-  if (
-    JSON.stringify([...journeys[0].discovered].sort()) !==
-    JSON.stringify(webJourneys.map((journey) => journey.name).sort())
-  )
-    throw new Error("Web journey discovery differs from the listed journeys");
+  if (plan.browser.chromium) {
+    const browser = shards("browser");
+    checkInventories(browser, count, "browser");
+    if (
+      JSON.stringify([...browser[0].discovered].sort()) !==
+      JSON.stringify([...realBrowserTests].sort())
+    )
+      throw new Error("Browser discovery differs from the required files");
+  }
+  if (plan.browser.web) {
+    const journeys = shards("journeys");
+    checkInventories(journeys, count, "journeys");
+    if (
+      JSON.stringify([...journeys[0].discovered].sort()) !==
+      JSON.stringify(webJourneys.map((journey) => journey.name).sort())
+    )
+      throw new Error("Web journey discovery differs from the listed journeys");
+  }
 }
 // One task runs the Darwin-only files; Swift-only tasks upload no inventory.
 if (verifies("native-mac") && plan.nativeMac?.includes(darwinTask)) {

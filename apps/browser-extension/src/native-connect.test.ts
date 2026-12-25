@@ -117,6 +117,22 @@ describe("worker native messaging auto-connect", () => {
   >;
   let openedSockets: string[];
   let answer: ((frame: Record<string, unknown>) => Promise<unknown>) | undefined;
+  let lastSocket: { receive(frame: unknown): void } | null;
+  let notificationClickListener: ((id: string) => void) | null;
+  let sentFrames: Record<string, unknown>[];
+  let fakeCookies: Array<{
+    domain: string;
+    hostOnly: boolean;
+    httpOnly: boolean;
+    name: string;
+    partitionKey?: { hasCrossSiteAncestor?: boolean; topLevelSite?: string };
+    path: string;
+    sameSite: "no_restriction" | "lax" | "strict" | "unspecified";
+    secure: boolean;
+    session: boolean;
+    value: string;
+  }>;
+  let blockedOrigins: Set<string>;
 
   beforeEach(() => {
     // A stopped worker loses its timers. A previous boot must never poll the next profile.
@@ -126,6 +142,11 @@ describe("worker native messaging auto-connect", () => {
     messageListener = null;
     openedSockets = [];
     answer = undefined;
+    lastSocket = null;
+    notificationClickListener = null;
+    sentFrames = [];
+    fakeCookies = [];
+    blockedOrigins = new Set();
     sendNativeMessage = vi.fn<() => Promise<unknown>>(async () => ({
       ok: false,
       reason: "not-signed-in",
@@ -141,6 +162,7 @@ describe("worker native messaging auto-connect", () => {
       readonly #listeners = new Map<string, Array<(event?: unknown) => void>>();
       constructor(url: string) {
         openedSockets.push(url);
+        lastSocket = { receive: (frame) => this.receive(frame) };
         queueMicrotask(() => {
           if (answer) this.readyState = FakeWebSocket.OPEN;
           for (const listener of this.#listeners.get(answer ? "open" : "close") ?? []) listener();
@@ -152,8 +174,16 @@ describe("worker native messaging auto-connect", () => {
         this.#listeners.set(event, list);
       }
       close(): void {}
+      receive(frame: unknown): void {
+        for (const listener of this.#listeners.get("message") ?? []) {
+          listener({ data: JSON.stringify(frame) });
+        }
+      }
       send(raw: string): void {
-        void answer!(JSON.parse(raw)).then((reply) => {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        sentFrames.push(parsed);
+        void answer!(parsed).then((reply) => {
+          if (reply === undefined) return;
           for (const listener of this.#listeners.get("message") ?? []) {
             listener({ data: JSON.stringify(reply) });
           }
@@ -165,6 +195,7 @@ describe("worker native messaging auto-connect", () => {
     vi.stubGlobal("fetch", fetchMock);
     vi.stubGlobal("chrome", {
       action: {
+        openPopup: vi.fn(async () => undefined),
         setBadgeBackgroundColor: vi.fn(async () => undefined),
         setBadgeText: vi.fn(async () => undefined),
         setBadgeTextColor: vi.fn(async () => undefined),
@@ -173,15 +204,38 @@ describe("worker native messaging auto-connect", () => {
         create: vi.fn(async () => undefined),
         onAlarm: { addListener: vi.fn() },
       },
+      cookies: {
+        getAll: vi.fn(async (details: { domain?: string }) =>
+          details.domain
+            ? fakeCookies.filter(
+                (c) =>
+                  c.domain.replace(/^\./u, "") === details.domain ||
+                  c.domain.replace(/^\./u, "").endsWith(`.${details.domain}`),
+              )
+            : [...fakeCookies],
+        ),
+      },
       notifications: {
         clear: vi.fn(async () => true),
         create: vi.fn(async () => "n"),
         getAll: vi.fn(async () => ({})),
         onButtonClicked: { addListener: vi.fn() },
+        onClicked: {
+          addListener: (listener: (id: string) => void) => {
+            notificationClickListener = listener;
+          },
+        },
       },
-      permissions: { contains: vi.fn(async () => true) },
+      permissions: {
+        contains: vi.fn(async ({ origins }: { origins: string[] }) =>
+          origins.every((o) => !blockedOrigins.has(o)),
+        ),
+      },
       runtime: {
-        getManifest: () => ({ version: "0.1.0" }),
+        getManifest: () => ({
+          action: { default_popup: "b/build123/popup.html" },
+          version: "0.1.0",
+        }),
         getPlatformInfo: async () => ({ os: "mac" }),
         getURL: (p: string) => `chrome-extension://oikoblakkddmchfnkdmhfcnljnadohkp/${p}`,
         id: "oikoblakkddmchfnkdmhfcnljnadohkp",
@@ -203,6 +257,12 @@ describe("worker native messaging auto-connect", () => {
           },
           setAccessLevel: vi.fn(async () => undefined),
         },
+      },
+      tabs: {
+        create: vi.fn(async () => ({})),
+        get: vi.fn(async () => ({})),
+        getCurrent: vi.fn(async () => undefined),
+        remove: vi.fn(async () => undefined),
       },
     });
   });
@@ -240,7 +300,6 @@ describe("worker native messaging auto-connect", () => {
       connectedAt: 1,
       deploymentName: "Home",
       stoppedSites: [],
-      newShares: [],
       sharedSites: {},
       ...(schema === 1
         ? {
@@ -392,7 +451,6 @@ describe("worker native messaging auto-connect", () => {
       deploymentName: "Older Opensteer",
       excludedOrigins: ["https://older.opensteer.test"],
       name: "Earlier Chrome",
-      newShares: [],
       origin: "https://older.opensteer.test",
       publicKey: "A".repeat(59),
       routeGeneration: null,
@@ -500,6 +558,311 @@ describe("worker native messaging auto-connect", () => {
       expect(await ask({ type: "ui.status" })).toMatchObject({
         ok: true,
         value: { nativeState: "busy" },
+      });
+    });
+  });
+
+  it("advertises canListSites, lists only permitted non-stopped non-refused sites on source.sites, and exports >20 sites with no daily limit", async () => {
+    const signed = await makeSignedInvitation("https://my-opensteer.test", deploymentId);
+    stored.connections = [
+      {
+        schema: 2,
+        deploymentId,
+        publicKey: signed.spki,
+        canonicalOrigin: "https://my-opensteer.test",
+        excludedOrigins: ["https://my-opensteer.test"],
+        routeGeneration: null,
+        connectedAt: 1,
+        deploymentName: "Home",
+        name: "Chrome",
+        origin: "https://my-opensteer.test",
+        sharedSites: {},
+        sourceId,
+        stoppedSites: ["https://stopped.example"],
+        token: "T".repeat(43),
+      },
+    ];
+    blockedOrigins.add("https://blocked.example/*");
+    const makeFakeCookie = (domain: string) => ({
+      domain,
+      hostOnly: true,
+      httpOnly: true,
+      name: "sid",
+      path: "/",
+      sameSite: "lax" as const,
+      secure: true,
+      session: true,
+      value: "secret",
+    });
+    fakeCookies = [
+      makeFakeCookie("github.com"),
+      makeFakeCookie("stopped.example"),
+      makeFakeCookie("blocked.example"),
+      makeFakeCookie("my-opensteer.test"),
+      makeFakeCookie("127.0.0.1"),
+      makeFakeCookie("localhost"),
+      ...Array.from({ length: 22 }, (_, i) => makeFakeCookie(`bulk-${i + 1}.example`)),
+    ];
+    answer = async (frame) => {
+      if (frame.type === "source.challenge") {
+        const signature = await signed.signBytes(
+          browserSourceChallengeBytes({
+            nonce: String(frame.nonce),
+            origin: "https://my-opensteer.test",
+            routeGeneration: null,
+            sourceId,
+          }),
+        );
+        return { type: "source.proof", nonce: frame.nonce, signature, wire: 5 };
+      }
+      if (frame.type === "source.hello") {
+        return { type: "source.ready", sourceId };
+      }
+      return undefined;
+    };
+
+    await import("./worker.js");
+    await vi.waitFor(async () => {
+      expect(await ask({ type: "ui.status" })).toMatchObject({
+        value: { connections: [{ state: "connected" }] },
+      });
+    });
+
+    // source.hello advertised canListSites: true.
+    expect(sentFrames.find((f) => f.type === "source.hello")).toMatchObject({
+      canListSites: true,
+      canConnectAgain: true,
+      version: 5,
+    });
+
+    // source.sites excludes stoppedSites, chrome-blocked, excludedOrigins, and loopback.
+    const listOpId = "11111111-1111-4111-8111-111111111111";
+    lastSocket!.receive({ type: "source.sites", operationId: listOpId });
+    await vi.waitFor(() => {
+      expect(
+        sentFrames.find((f) => f.type === "source.sites.result" && f.operationId === listOpId),
+      ).toBeDefined();
+    });
+    const sitesReply = sentFrames.find(
+      (f) => f.type === "source.sites.result" && f.operationId === listOpId,
+    ) as { sites: string[] };
+    expect(sitesReply.sites).toContain("https://github.com");
+    expect(sitesReply.sites).toContain("https://bulk-22.example");
+    expect(sitesReply.sites).not.toContain("https://stopped.example");
+    expect(sitesReply.sites).not.toContain("https://blocked.example");
+    expect(sitesReply.sites).not.toContain("https://my-opensteer.test");
+    expect(sitesReply.sites).not.toContain("https://127.0.0.1");
+    expect(sitesReply.sites).not.toContain("https://localhost");
+
+    // All 22 bulk sites + github.com (>20 new sites in one day) export cleanly with no "limit".
+    for (let i = 0; i < 22; i++) {
+      const opId = `22222222-2222-4222-8222-${String(i).padStart(12, "0")}`;
+      lastSocket!.receive({
+        type: "source.export",
+        operationId: opId,
+        site: `https://bulk-${i + 1}.example`,
+      });
+      await vi.waitFor(() => {
+        expect(
+          sentFrames.find((f) => f.type === "source.export.result" && f.operationId === opId),
+        ).toMatchObject({ result: { status: "exported" } });
+      });
+    }
+  });
+
+  it("shows one non-blocking Chrome copy notification for 143 sites (click opens popup), none for a single site, and one once >20 new sites are shared in a day without source.sites", async () => {
+    const signed = await makeSignedInvitation("https://my-opensteer.test", deploymentId);
+    const makeFakeCookie = (domain: string) => ({
+      domain,
+      hostOnly: true,
+      httpOnly: true,
+      name: "sid",
+      path: "/",
+      sameSite: "lax" as const,
+      secure: true,
+      session: true,
+      value: "secret",
+    });
+    const setupConnected = async (domains: readonly string[]) => {
+      vi.resetModules();
+      sentFrames = [];
+      notificationClickListener = null;
+      (chrome.notifications!.create as ReturnType<typeof vi.fn>).mockClear();
+      (chrome.notifications!.clear as ReturnType<typeof vi.fn>).mockClear();
+      (chrome.action!.openPopup as ReturnType<typeof vi.fn>).mockClear();
+      stored.connections = [
+        {
+          schema: 2,
+          deploymentId,
+          publicKey: signed.spki,
+          canonicalOrigin: "https://my-opensteer.test",
+          excludedOrigins: ["https://my-opensteer.test"],
+          routeGeneration: null,
+          connectedAt: 1,
+          deploymentName: "Home",
+          name: "Chrome",
+          origin: "https://my-opensteer.test",
+          sharedSites: {},
+          sourceId,
+          stoppedSites: [],
+          token: "T".repeat(43),
+        },
+      ];
+      fakeCookies = domains.map(makeFakeCookie);
+      answer = async (frame) => {
+        if (frame.type === "source.challenge") {
+          const signature = await signed.signBytes(
+            browserSourceChallengeBytes({
+              nonce: String(frame.nonce),
+              origin: "https://my-opensteer.test",
+              routeGeneration: null,
+              sourceId,
+            }),
+          );
+          return { type: "source.proof", nonce: frame.nonce, signature, wire: 5 };
+        }
+        if (frame.type === "source.hello") return { type: "source.ready", sourceId };
+        return undefined;
+      };
+      await import("./worker.js");
+      await vi.waitFor(async () => {
+        expect(await ask({ type: "ui.status" })).toMatchObject({
+          value: { connections: [{ state: "connected" }] },
+        });
+      });
+    };
+
+    // 1. All-sites copy of 143 sites -> exactly 1 Chrome notification total, and clicking opens the popup.
+    const domains143 = Array.from({ length: 143 }, (_, i) => `site-${i + 1}.example`);
+    await setupConnected(domains143);
+    const listOpId = "33333333-3333-4333-8333-333333333333";
+    lastSocket!.receive({ type: "source.sites", operationId: listOpId });
+    await vi.waitFor(() => {
+      expect(
+        sentFrames.find((f) => f.type === "source.sites.result" && f.operationId === listOpId),
+      ).toBeDefined();
+    });
+    for (let i = 0; i < domains143.length; i++) {
+      const opId = `44444444-4444-4444-8444-${String(i).padStart(12, "0")}`;
+      lastSocket!.receive({
+        type: "source.export",
+        operationId: opId,
+        site: `https://${domains143[i]}`,
+      });
+    }
+    await vi.waitFor(() => {
+      const exported = sentFrames.filter(
+        (f) =>
+          f.type === "source.export.result" &&
+          String(f.operationId ?? "").startsWith("44444444-") &&
+          (f.result as { status?: string } | undefined)?.status === "exported",
+      );
+      expect(exported).toHaveLength(domains143.length);
+    });
+    const createMock = chrome.notifications!.create as ReturnType<typeof vi.fn>;
+    expect(createMock).toHaveBeenCalledTimes(1);
+    const [notifId, notifOpts] = createMock.mock.calls[0] as [
+      string,
+      { title: string; message: string },
+    ];
+    expect(notifId).toBe(`copy\n${sourceId}`);
+    expect(notifOpts.title).toBe("Copying your sign-ins (143 sites)");
+    expect(notifOpts.message).toBe(
+      "Opensteer is copying from this Chrome. Click to view shared sites or stop.",
+    );
+    notificationClickListener!(notifId);
+    await vi.waitFor(() => {
+      expect(chrome.action!.openPopup).toHaveBeenCalledTimes(1);
+      expect(chrome.notifications!.clear).toHaveBeenCalledWith(notifId);
+    });
+
+    // When openPopup rejects (e.g. no active browser window), fallback opens the built popup path
+    // from manifest.action.default_popup, never bare "popup.html".
+    (chrome.action!.openPopup as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error("no active window"),
+    );
+    notificationClickListener!(notifId);
+    await vi.waitFor(() => {
+      expect(chrome.tabs.create).toHaveBeenCalledWith({
+        url: "chrome-extension://oikoblakkddmchfnkdmhfcnljnadohkp/b/build123/popup.html",
+      });
+    });
+
+    // 2. Single site export (no source.sites) -> zero copy notifications.
+    await setupConnected(["single.example"]);
+    const singleOpId = "55555555-5555-4555-8555-555555555555";
+    lastSocket!.receive({
+      type: "source.export",
+      operationId: singleOpId,
+      site: "https://single.example",
+    });
+    await vi.waitFor(() => {
+      expect(
+        sentFrames.find((f) => f.type === "source.export.result" && f.operationId === singleOpId),
+      ).toMatchObject({ result: { status: "exported" } });
+    });
+    const copyCallsForSingle = createMock.mock.calls.filter(([id]) =>
+      String(id).startsWith("copy\n"),
+    );
+    expect(copyCallsForSingle).toHaveLength(0);
+
+    // 3. Explicit >20 first-time sites within a day without source.sites -> 1 copy notification on site #21, not repeated on #22.
+    const domains22 = Array.from({ length: 22 }, (_, i) => `burst-${i + 1}.example`);
+    await setupConnected(domains22);
+    for (let i = 0; i < domains22.length; i++) {
+      const opId = `66666666-6666-4666-8666-${String(i).padStart(12, "0")}`;
+      lastSocket!.receive({
+        type: "source.export",
+        operationId: opId,
+        site: `https://${domains22[i]}`,
+      });
+    }
+    await vi.waitFor(() => {
+      const exported = sentFrames.filter(
+        (f) =>
+          f.type === "source.export.result" &&
+          String(f.operationId ?? "").startsWith("66666666-") &&
+          (f.result as { status?: string } | undefined)?.status === "exported",
+      );
+      expect(exported).toHaveLength(domains22.length);
+    });
+    const copyCallsForBurst = createMock.mock.calls.filter(([id]) =>
+      String(id).startsWith("copy\n"),
+    );
+    expect(copyCallsForBurst).toHaveLength(1);
+    expect((copyCallsForBurst[0]![1] as { title: string }).title).toBe(
+      "Copying your sign-ins (21 sites)",
+    );
+
+    // 4. Chrome "On specific sites" granting https:// only (missing http:// or subdomains) flags
+    // partialPermissions: true on wire-5 exports (both exported and no-state).
+    await setupConnected(["limited.example"]);
+    blockedOrigins.add("http://limited.example/*");
+    blockedOrigins.add("http://hidden-only.example/*");
+    const limitedOpId = "77777777-7777-4777-8777-777777777777";
+    lastSocket!.receive({
+      type: "source.export",
+      operationId: limitedOpId,
+      site: "https://limited.example",
+    });
+    const hiddenOnlyOpId = "88888888-8888-4888-8888-888888888888";
+    lastSocket!.receive({
+      type: "source.export",
+      operationId: hiddenOnlyOpId,
+      site: "https://hidden-only.example",
+    });
+    await vi.waitFor(() => {
+      expect(
+        sentFrames.find((f) => f.type === "source.export.result" && f.operationId === limitedOpId),
+      ).toMatchObject({
+        result: { status: "exported", partialPermissions: true },
+      });
+      expect(
+        sentFrames.find(
+          (f) => f.type === "source.export.result" && f.operationId === hiddenOnlyOpId,
+        ),
+      ).toMatchObject({
+        result: { status: "no-state", partialPermissions: true },
       });
     });
   });

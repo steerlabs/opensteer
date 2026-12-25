@@ -624,6 +624,60 @@
 .settings-disclosure__body > div + div:not(.card__row) {
   border-top: 1px solid var(--line);
 }
+
+/* An account's own MCP servers, one row each in the shape of its models above. */
+.mcp-servers {
+  margin-inline: calc(var(--space-16) * -1);
+  padding: var(--space-6);
+  border-top: 1px solid var(--line);
+}
+.mcp-server {
+  gap: var(--space-10);
+  min-height: 40px;
+  padding-block: 0;
+  padding-inline-end: var(--space-8);
+}
+.mcp-server .ai-model__body {
+  align-items: baseline;
+  /* Shows only where a long reason takes a line of its own. */
+  padding-block: var(--space-6);
+}
+.mcp-server .intg-icon {
+  --intg-icon-size: 22px;
+  border-radius: var(--radius-xs);
+  font-size: 9px;
+}
+.mcp-server .ai-model__name {
+  white-space: nowrap;
+}
+.mcp-server .ai-model__note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mcp-server.is-off .ai-model__name {
+  color: var(--muted);
+}
+.mcp-server .settings-switch-target {
+  min-width: 0;
+  min-height: 40px;
+}
+.mcp-server .btn {
+  flex: none;
+}
+.mcp-servers__note {
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.mcp-servers__failure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  padding: var(--space-8) var(--space-10);
+}
 .settings-website {
   display: inline-flex;
   gap: var(--space-6);
@@ -980,6 +1034,93 @@
   font-size: var(--text-md);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.browser-profile-settings__copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-10) var(--space-16);
+  margin: 0 var(--space-16) var(--space-14) calc(var(--space-16) + 34px + var(--space-12));
+  padding: var(--space-10) var(--space-12);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--sheen) var(--fill-plate);
+  animation: rise-in var(--duration-fast) var(--ease-out);
+}
+
+.browser-profile-settings__copy-fields {
+  display: flex;
+  flex: 1 1 18rem;
+  flex-wrap: wrap;
+  gap: var(--space-10);
+  min-width: 0;
+}
+
+.browser-profile-settings__copy-field {
+  display: flex;
+  flex: 1 1 9rem;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: var(--text-sm);
+}
+
+.browser-profile-settings__copy-select {
+  justify-content: space-between;
+  width: 100%;
+  min-width: 0;
+  padding-inline: var(--space-10) var(--space-8);
+  border-color: var(--rim-selected);
+  font-weight: var(--weight-normal);
+  text-align: start;
+}
+
+.browser-profile-settings__copy-select.is-open {
+  background-color: var(--fill-plate-hover);
+}
+
+.browser-profile-settings__copy-select-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-profile-settings__copy-select-chevron {
+  flex: none;
+  color: var(--muted);
+}
+
+.popover--copy-select {
+  min-width: min(240px, calc(100vw - 20px));
+  max-width: min(360px, calc(100vw - 20px));
+}
+
+.browser-profile-settings__copy-status {
+  flex: 1 0 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.browser-profile-settings__copy-status p {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+@media (max-width: 560px) {
+  .browser-profile-settings__copy {
+    margin-left: var(--space-16);
+  }
+
+  .browser-profile-settings__copy-fields,
+  .browser-profile-settings__copy-field {
+    flex-basis: 100%;
+  }
 }
 
 /* A new profile's name field holds the device it keeps its sign-ins on, as a

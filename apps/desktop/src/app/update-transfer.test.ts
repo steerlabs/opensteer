@@ -18,7 +18,10 @@ import {
 
 const renaming = vi.hoisted(() => ({ archive: vi.fn<() => Promise<void>>() }));
 const reading = vi.hoisted(() => ({ done: vi.fn<() => void>() }));
-const writing = vi.hoisted(() => ({ archive: vi.fn<(position: number) => Promise<void>>() }));
+const writing = vi.hoisted(() => ({
+  archive: vi.fn<(position: number) => Promise<void>>(),
+  underWay: 0,
+}));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -33,8 +36,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       const write = file.write.bind(file) as (...input: unknown[]) => Promise<never>;
       return Object.assign(file, {
         write: async (...input: unknown[]) => {
-          await writing.archive(input[3] as number);
-          return write(...input);
+          writing.underWay += 1;
+          try {
+            await writing.archive(input[3] as number);
+            return await write(...input);
+          } finally {
+            writing.underWay -= 1;
+          }
         },
         read: async (...input: unknown[]) => {
           const result = await read(...input);
@@ -332,10 +340,19 @@ describe("transferUpdate", () => {
     const archive = randomBytes(attempt.size);
     const { options } = await setup({ archive });
     let first = true;
-    const server = connection((request) => {
-      if (!first) throw new Error("net::ERR_INTERNET_DISCONNECTED");
+    // The other workers fail once the first has all it gets, not while it is still reading.
+    const delivered = Promise.withResolvers<void>();
+    const server = connection(async (request) => {
+      if (!first) {
+        await delivered.promise;
+        throw new Error("net::ERR_INTERNET_DISCONNECTED");
+      }
       first = false;
-      return served(archive, request, chunks(archive.subarray(0, attempt.received)));
+      const body = async function* () {
+        yield* chunks(archive.subarray(0, attempt.received));
+        delivered.resolve();
+      };
+      return served(archive, request, body());
     });
     await expect(transferUpdate({ ...options, connections: [server] })).rejects.toMatchObject({
       name: "UpdateConnectionLostError",
@@ -386,7 +403,10 @@ describe("transferUpdate", () => {
     expect(server.requests.map(({ url }) => url)).toEqual([release, asset, release, asset]);
   });
 
-  /** Runs a transfer on a clock of its own, half a second at a time, whatever the machine is doing. */
+  /**
+   * Runs a transfer on a clock of its own, half a second at a time. It stands still while the disk
+   * works: that takes the machine's own time, and must not pass for a server that went silent.
+   */
   async function onFastClock<T>(start: () => Promise<T>, tick = () => undefined as void) {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     let running = true;
@@ -396,6 +416,7 @@ describe("transferUpdate", () => {
     result.catch(() => undefined);
     while (running) {
       await new Promise((resolve) => setTimeout(resolve, 1));
+      if (writing.underWay > 0) continue;
       await vi.advanceTimersByTimeAsync(500);
       tick();
     }

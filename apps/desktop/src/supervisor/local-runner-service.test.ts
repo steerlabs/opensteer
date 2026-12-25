@@ -21,6 +21,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import {
   chmod,
+  cp,
   lstat,
   mkdir,
   mkdtemp,
@@ -1066,6 +1067,84 @@ describe("LocalRunnerService", () => {
     },
   );
 
+  it("does not take a first sign-in for a lost session, so a Mac that Opensteer moved away from gets in", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://first-session.opensteer.test");
+    const running = fixture(config, targets);
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const child = childAt(running.children, 0);
+    connect(child);
+    await start;
+    const sessionState = async () =>
+      (await running.service.status(target.deploymentId)).membership?.sessionState;
+    const none = async () => false;
+    try {
+      // The menu bar asks before the session is made, and is refused.
+      await running.service.sessionLost(target.deploymentId, none);
+      expect(await sessionState()).toBe("ready");
+      expect(hasStopMessage(child)).toBe(false);
+      await expect(
+        running.service.assertSessionAllowed(target.deploymentId),
+      ).resolves.toBeUndefined();
+
+      // One that was bound is lost, also once this Mac holds nothing of it any more.
+      await running.service.bindDeviceSession(target.deploymentId);
+      const ending = running.service.sessionLost(target.deploymentId, none);
+      await eventually(() => hasStopMessage(child));
+      child.emit("exit", 0);
+      await ending;
+      expect(await sessionState()).toBe("confirming");
+      await eventually(() => running.children.length === 2);
+      connect(childAt(running.children, 1));
+      await eventually(
+        async () => (await running.service.status(target.deploymentId)).runner.state === "running",
+      );
+      expect(await sessionState()).toBe("ready");
+      await running.service.sessionLost(target.deploymentId, none);
+      expect(await sessionState()).toBe("sign-in-again");
+
+      // The person presses Sign in: the refusals before the new session stop nothing.
+      await running.service.setUpDevice({
+        deploymentId: target.deploymentId,
+        runnerName: "Same Mac",
+      });
+      await running.service.sessionLost(target.deploymentId, none);
+      expect(await sessionState()).toBe("ready");
+      await expect(
+        running.service.assertSessionAllowed(target.deploymentId),
+      ).resolves.toBeUndefined();
+
+      // The new session is one that can be lost again: it is confirmed, not asked for at once.
+      const again = childAt(running.children, running.children.length - 1);
+      const lost = running.service.sessionLost(target.deploymentId, async () => true);
+      await eventually(() => hasStopMessage(again));
+      again.emit("exit", 0);
+      await lost;
+      expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
+        state: "active",
+        sessionState: "confirming",
+      });
+      const count = running.children.length;
+      await eventually(
+        () =>
+          running.children.length > count || !hasStopMessage(childAt(running.children, count - 1)),
+      );
+      connect(childAt(running.children, running.children.length - 1));
+      await eventually(
+        async () => (await running.service.status(target.deploymentId)).runner.state === "running",
+      );
+      expect(await sessionState()).toBe("ready");
+    } finally {
+      const stopped = running.service.shutdown();
+      running.children.forEach((each) => each.kill());
+      await stopped;
+      running.service.dispose();
+    }
+  });
+
   it("asks for sign-in, not another confirmation, when the session still fails after the Runner confirmed membership", async () => {
     const directory = await temporaryDirectory();
     const config = await configuration(directory);
@@ -1372,7 +1451,13 @@ describe("LocalRunnerService", () => {
     await mkdir(movedRunner, { recursive: true });
     writeTestIdentity(movedRunner, true);
     const former = readTestIdentity(movedRunner)!;
-    const running = fixture(config, targets);
+    // It was a device of it once before, was the main computer again, and still holds that session.
+    let holdsSession = true;
+    const running = fixture(config, targets, undefined, undefined, {
+      clearDeploymentSession: async () => {
+        holdsSession = false;
+      },
+    });
     try {
       await running.service.continueAsDevice({
         deploymentId: target.deploymentId,
@@ -1394,6 +1479,11 @@ describe("LocalRunnerService", () => {
         runnerId: former.runnerId,
         sessionState: "ready",
       });
+      // The new Home refuses the first requests, sent before this Mac has a session there.
+      await running.service.sessionLost(target.deploymentId, async () => holdsSession);
+      expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
+        sessionState: "ready",
+      });
       // Copied, never moved: the copy set aside keeps it too. Asking again changes nothing.
       expect(readTestIdentity(movedRunner)).toEqual(former);
       await running.service.continueAsDevice({
@@ -1402,12 +1492,48 @@ describe("LocalRunnerService", () => {
         runnerName: "Studio Mac",
       });
       expect(running.children).toHaveLength(1);
+      // There it was "Main computer". One of several now, it goes by its own name.
+      // A rename that failed is tried again with the session bound by then.
+      running.host.names.set(former.runnerId, "Main computer");
+      running.host.renames.refuse = 1;
+      const bind = () => running.service.bindDeviceSession(target.deploymentId);
+      await expect(bind()).resolves.toBe("bound");
+      await eventually(() => running.host.renames.refuse === 0);
+      expect(running.host.names.get(former.runnerId)).toBe("Main computer");
+      await expect(bind()).resolves.toBe("already-bound");
+      await eventually(() => running.host.names.get(former.runnerId) === "Studio Mac");
     } finally {
       const stopped = running.service.shutdown();
       running.children.forEach((child) => child.kill());
       await stopped;
       running.service.dispose();
     }
+  });
+
+  it("leaves a device the name its owner gave it", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://named.opensteer.test");
+    const running = fixture(config, targets);
+    try {
+      const start = running.service.start(startInput(target.deploymentId));
+      await eventually(() => running.children.length === 1);
+      const child = childAt(running.children, 0);
+      connect(child);
+      await start;
+      const { runnerId } = readTestIdentity(child.dataDirectory)!;
+      running.host.names.set(runnerId, "The one in the kitchen");
+      const readBefore = running.host.reads.machines;
+      await running.service.bindDeviceSession(target.deploymentId);
+      await eventually(() => running.host.reads.machines > readBefore);
+    } finally {
+      const stopped = running.service.shutdown();
+      running.children.forEach((child) => child.kill());
+      await stopped;
+      running.service.dispose();
+    }
+    expect([...running.host.names.values()]).toEqual(["The one in the kitchen"]);
   });
 
   it("ends a device membership without erasing anything once a Change makes this Mac the main computer", async () => {
@@ -1433,10 +1559,29 @@ describe("LocalRunnerService", () => {
       expect([...(await running.service.joinedDeploymentIds())]).toEqual([]);
       expect(readTestIdentity(`${child.dataDirectory}.main-${runnerId}`)?.runnerId).toBe(runnerId);
       // Nothing finds that identity again and calls this Mac a device of its own Opensteer.
-      await running.service.accountSignOutPreview();
-      expect(
-        (await readMemberships(path.join(directory, "runner", "desktop-runner.json"))).runners,
-      ).toEqual({});
+      const memberships = async () => {
+        await running.service.accountSignOutPreview();
+        return (await readMemberships(path.join(directory, "runner", "desktop-runner.json")))
+          .runners;
+      };
+      expect(await memberships()).toEqual({});
+
+      // Nor after it moved away and came back a second time.
+      const moved = path.join(directory, "moved");
+      await cp(`${child.dataDirectory}.main-${runnerId}`, moved, { recursive: true });
+      await running.service.continueAsDevice({
+        deploymentId: target.deploymentId,
+        identityDirectory: moved,
+        runnerName: "Studio Mac",
+      });
+      await eventually(() => running.children.length === 2);
+      const again = childAt(running.children, 1);
+      connect(again);
+      const endingAgain = running.service.becameMain(target.deploymentId, runnerId);
+      await eventually(() => hasStopMessage(again));
+      again.emit("exit", 0);
+      await endingAgain;
+      expect(await memberships()).toEqual({});
     } finally {
       const stopped = running.service.shutdown();
       running.children.forEach((child) => child.kill());
@@ -4107,6 +4252,9 @@ interface FakeHostHandlers {
  */
 function fakeHost(handlers: FakeHostHandlers) {
   const sessions = new Map<DeploymentId, FakeSession>();
+  /** What the Home calls each device; one it has no name for here is "". */
+  const names = new Map<string, string>();
+  const renames = { refuse: 0 };
   const binds: {
     deploymentId: DeploymentId;
     origin: string;
@@ -4114,7 +4262,7 @@ function fakeHost(handlers: FakeHostHandlers) {
     machineId: string;
     proof: { issuedAt: string; signature: string };
   }[] = [];
-  const reads = { sessions: 0 };
+  const reads = { machines: 0, sessions: 0 };
   const session = async (deploymentId: DeploymentId) => {
     if (handlers.currentSession) return handlers.currentSession(deploymentId);
     let current = sessions.get(deploymentId);
@@ -4153,7 +4301,20 @@ function fakeHost(handlers: FakeHostHandlers) {
             },
           };
         },
+        "machines.list": async () => {
+          reads.machines += 1;
+          const machines = binds.map(({ machineId: id }) => ({ id, name: names.get(id) ?? "" }));
+          return { ok: true, data: { machines } };
+        },
         "commands.dispatch": async (command: HostApiCommandInput) => {
+          if (command.type === "machine.rename") {
+            if (renames.refuse > 0) {
+              renames.refuse -= 1;
+              throw new Error("The connection was lost");
+            }
+            names.set(command.machineId, command.name);
+            return { ok: true, data: { type: command.type } };
+          }
           if (command.type === "machine.session.bind") {
             const current = await session(deploymentId);
             if (!current) throw new Error("No session to bind");
@@ -4193,7 +4354,7 @@ function fakeHost(handlers: FakeHostHandlers) {
         },
       }) as unknown as HostApiClient,
   );
-  return { api, binds, reads };
+  return { api, binds, names, reads, renames };
 }
 
 function fixture(

@@ -34,11 +34,15 @@ export const show_to_person = defineAgentTool({
   name: "show_to_person",
   title: "Show the person",
   description:
-    "Show a tabId or taskId on a device following this task; an asleep tab may wake. A delegation can also send the tabId to its parent task. In a live call, use referenceId for a run, message, request, automation, computer, attachment or connected agent. To navigate locally, use action and revision together from opensteer_state area view. A stale view requires reconsidering the action. Check the returned view. sent-unconfirmed means the outcome is unknown, and already-requested that Opensteer had this request already; neither says the person saw it. no-device-connected means nothing is following this task, so a link is another way to share it.",
-  input: z.strictObject({ target: WorkspaceTargetSchema }),
+    "Put a tabId, a taskId or, by referenceId, a run, message, request, automation, computer, attachment or connected agent on the person's screen, in place of the tab or task there now. When they did not ask to see it, look first at what they are doing. Returns the view it left. opensteer_state area view lists the open screens and what is on each: pass a screenId to choose one, else it goes to the first. action with its revision runs one of that view's own actions; stale means the view changed first. changed and already-visible mean it is there, in view unless foreground is false: then their Opensteer is behind something else. Put a returned link in your reply.",
+  input: z.strictObject({
+    target: WorkspaceTargetSchema,
+    screenId: z.string().min(1).max(64).optional(),
+    ...directInput,
+  }),
   output: PersonShowOutputSchema,
   access: "write",
-  callers: ["run"] as const,
+  callers: ["run", "connection"] as const,
   capability: "tabs",
 });
 
@@ -95,7 +99,7 @@ export const ask_person = defineAgentTool({
   opensRequest: true,
   title: "Ask the person",
   description:
-    "Ask the person for a decision or answer only they can give. It shows in the task and reaches their devices. detail carries the prepared work (the exact draft or plan) so one answer settles it. They can type their own answer unless custom is false, and attach photos or files to it: ask for a document, screenshot or photo this way, and the files reach you with the answer. While they watch, the call waits; otherwise it returns pending and their answer continues this task later, even days later. A dismissed question means no until something changes. Passwords, codes and access go through Request tools, never here. On a delegation, ask the delegating task instead unless told to ask the person.",
+    "Ask the person for a decision or answer only they can give. It shows in the task and reaches their devices. detail carries the prepared work (the exact draft or plan) so one answer settles it. They can type their own answer unless custom is false, and attach photos or files to it: ask for a document, screenshot or photo this way, and the files reach you with the answer. The call may wait for them. Other work arriving for this task ends that wait, and with it anything else running in the same step, so ask on its own; their answer then continues this task later, even days later. A dismissed question means no until something changes. Passwords, codes and access go through Request tools, never here. On a delegation, ask the delegating task instead unless told to ask the person.",
   input: z.strictObject({
     title: z
       .string()

@@ -78,6 +78,7 @@ export function createHostApiHandlers(
     | "automaticModels.get"
     | "harness.catalog.refresh"
     | "harness.modelServers.discover"
+    | "harness.mcpServers.list"
     | "voice.open"
     | "voice.start"
     | "voice.renew"
@@ -92,6 +93,7 @@ export function createHostApiHandlers(
     | "asset.urls"
     | "file.open"
     | "file.search"
+    | "file.put"
     | "file.content"
     | "thread.messages.list"
     | "thread.inputQueue.get"
@@ -112,6 +114,7 @@ export function createHostApiHandlers(
   ui: UiBuildService | undefined,
   sealedHome?: CommandDoor["sealedHome"],
   access?: import("../commands/registry.js").AccessCommand,
+  attempts?: CommandDoor["attempts"],
 ): Omit<
   HostApiHandlers,
   | "personal.remoteAccess.get"
@@ -124,6 +127,7 @@ export function createHostApiHandlers(
   | `team.${string}`
 > {
   const door: CommandDoor = {
+    ...(attempts ? { attempts } : {}),
     ...(sealedHome ? { sealedHome } : {}),
     registry: createCommandRegistry({
       access,

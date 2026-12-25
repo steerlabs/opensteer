@@ -35,6 +35,7 @@ import { DictationRecovery, useComposerDictation } from "../dictation/composer-d
 import { DictationBar, DictationMic, DictationStatus } from "../dictation/controls.js";
 import {
   accessModeLabel,
+  accountNote,
   deriveSurface,
   findRoute,
   isPlacementPending,
@@ -128,6 +129,8 @@ export const Composer = memo(function Composer(props: {
     readonly unreadable: boolean;
     readonly reconnecting: boolean;
   };
+  /** The person writes or begins to speak, never a draft that was already there. */
+  readonly onWrite?: () => void;
   /**
    * False while the Host is unreachable. A decision is never queued: its
    * controls stay usable and a tap says it didn't go out.
@@ -365,6 +368,7 @@ export const Composer = memo(function Composer(props: {
     drafts,
     inactive: readOnly || textHidden || answering,
     inputRef: input,
+    onStart: props.onWrite,
     text,
     userId,
   });
@@ -422,6 +426,7 @@ export const Composer = memo(function Composer(props: {
       .catch(() => undefined);
   };
   const editText = (next: string): void => {
+    if (next !== text) props.onWrite?.();
     changeText(next);
     speech.release();
   };
@@ -662,6 +667,7 @@ export const Composer = memo(function Composer(props: {
       accessModes={placement?.accessModes ?? null}
       disabledReason={props.settingsDisabledReason}
       blockedReason={executionBlockedReason}
+      missing={placement && accountNote(placement)}
       pending={executionPending}
       driverKind={placement?.driverKind}
       engineName={placement?.engineName ?? "AI"}

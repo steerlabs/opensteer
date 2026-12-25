@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import {
+  personalMovedAwayLine,
   personalUpgradeHeartbeatLine,
   personalUpgradeProgressLine,
 } from "@opensteer/protocol/desktop";
@@ -39,6 +40,9 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
     },
     onPersonalUpgradeHeartbeat: () => {
       process.stdout.write(`${personalUpgradeHeartbeatLine}\n`);
+    },
+    onPersonalMovedAway: () => {
+      process.stdout.write(`${personalMovedAwayLine}\n`);
     },
     // Before the Host listens nothing else says a long update is under way, on any Home.
     onDatabaseMigration: (step, of) => {

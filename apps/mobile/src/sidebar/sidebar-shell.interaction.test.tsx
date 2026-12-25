@@ -63,6 +63,9 @@ const harness = vi.hoisted(() => ({
     width: number;
     selectedThreadId: string | null;
     openThreadId: string | null;
+    viewed: { readonly current: string | null };
+    /** What `viewed` said as the panel was drawn. */
+    inView?: string | null;
     sides: { side: string; recent: string | null };
     onSide: (side: string) => void;
     visible: boolean;
@@ -243,7 +246,7 @@ vi.mock("../ui/mobile-client-context.js", () => ({
 }));
 vi.mock("./sidebar-panel.js", () => ({
   SidebarPanel: (props: (typeof harness.panels)[number]) => {
-    harness.panels.push(props);
+    harness.panels.push({ ...props, inView: props.viewed.current });
     return (
       <nav data-docked={props.docked} data-visible={props.visible}>
         <button onClick={props.actions.close}>Close</button>
@@ -526,6 +529,37 @@ describe("the sidebar as the window changes shape", () => {
     const tab = await mount([onTabs, { key: "tab", name: "WorkspaceBrowser", params: tabBRoute }]);
     press(tab.container, "Tabs");
     expect(harness.dispatch).toHaveBeenLastCalledWith({ type: "POP_TO_TOP" });
+  });
+
+  // Marking a place draws the panel's whole list again, which a press on the dock waited for with
+  // the drawer closed and nobody looking at it.
+  it("marks a new place after the switch is drawn while closed, and with it while open", async () => {
+    const { render } = await mount([home]);
+    const marksOf = async (routes: readonly Route[]) => {
+      const before = harness.panels.length;
+      await render(routes);
+      return harness.panels.slice(before).map(({ destination }) => destination);
+    };
+    expect(await marksOf([onTabs])).toEqual([null, "Tabs"]);
+    act(() => harness.drawer.onShown?.(true));
+    expect((await marksOf([home]))[0]).toBeNull();
+  });
+
+  it("tells the closed panel which task is in view at once, however late it marks it", async () => {
+    const { render } = await mount([home, threadA]);
+    const before = harness.panels.length;
+    await render([
+      home,
+      { ...threadA, key: "b", params: { ...threadA.params, threadId: "thread-b" } },
+    ]);
+    expect(
+      harness.panels
+        .slice(before)
+        .map(({ inView, selectedThreadId }) => [selectedThreadId, inView]),
+    ).toEqual([
+      ["thread-a", "thread-b"],
+      ["thread-b", "thread-b"],
+    ]);
   });
 
   it("marks nothing on Home, Tabs on Tabs and the tabs over it, and the Home's row on its page", async () => {

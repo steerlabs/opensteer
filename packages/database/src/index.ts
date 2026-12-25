@@ -53,6 +53,7 @@ export {
   withDatabaseOperationSignal,
   withoutDatabaseOperationSignal,
 } from "./operation-budget.js";
+export { personFirst } from "./person-first.js";
 
 export * from "./resource-access.js";
 export * from "./run-personal-context.js";
@@ -67,10 +68,12 @@ export { readIntegrationAccountBinding } from "./integration-account-binding.js"
 export { requestSettlementActor } from "./request-settlement.js";
 export * from "./memory-pass-store.js";
 export { environmentsToWake } from "./memory-wake-window.js";
+export { accountLine, knownAccounts, sameLine, type KnownAccount } from "./account-line.js";
 export {
   continueAtMainComputer,
   followedAccounts,
   followingWork,
+  placeChoices,
   placeFollowingTasks,
   type FollowedAccount,
   type FollowingAccount,
@@ -83,7 +86,11 @@ export * from "./agent-work-store.js";
 export * from "./thread-caller.js";
 
 export { readTaskWork, readAgentTaskWork } from "./task-work.js";
-export { readThreadWaitSnapshot } from "./thread-wait.js";
+export {
+  lastPersonMessageInRun,
+  readThreadWaitSnapshot,
+  threadWaitStillQuiet,
+} from "./thread-wait.js";
 export { runLiveAssignment } from "./work-predicates.js";
 export {
   readAssignmentResult,
@@ -249,6 +256,8 @@ export type {
   PluginKvEntry,
 } from "./plugin-hosting-store.js";
 export * from "./main-computer-store.js";
+export { mainRunnerEnvironment, managedWorkspaceEnrollmentPrefix } from "./runner-store.js";
+export { buildMessageSearchIndex, messageSearchIndexName } from "./message-search-index.js";
 export { readTaskUsage, type TaskUsageRow, type UsageTotals } from "./task-usage.js";
 
 export type { DefaultPluginDocuments } from "./one-plugin-migration.js";

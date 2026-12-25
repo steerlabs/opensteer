@@ -13,10 +13,17 @@ import { SheetBar } from "../ui/sheet-bar.js";
 
 const selectConnected = (snapshot: HostSnapshot): boolean => snapshot.connection === "connected";
 
+/** Whether an agent has answered here, in any task this phone has read. */
+const selectAnswered = (snapshot: HostSnapshot): boolean =>
+  snapshot.threads.some(
+    ({ latestRunCompletedAt, status }) => latestRunCompletedAt !== null && status !== "failed",
+  );
+
 /**
  * Offers the notifications intro over Home the first time this phone is
- * connected there and can still be asked. Home is the one place every way of
- * reaching a computer lands, so it is asked from here and nowhere else.
+ * connected there after an agent's answer and can still be asked. Home is the one
+ * place every way of reaching a computer lands, so it is asked from here and
+ * nowhere else.
  */
 export function useNotificationsIntro(hostClient: HostClient | null): void {
   const navigation = useNavigation();
@@ -24,10 +31,11 @@ export function useNotificationsIntro(hostClient: HostClient | null): void {
   const { intro } = useMobileNotifications();
   const { status } = usePushRegistration();
   const connected = useHostValue(hostClient, selectConnected, false);
+  const answered = useHostValue(hostClient, selectAnswered, false);
   useEffect(() => {
     if (intro === null) return;
     let current = true;
-    void intro.due({ connected, onHome: focused }).then((due) => {
+    void intro.due({ answered, connected, onHome: focused }).then((due) => {
       if (!due || !current || !navigation.isFocused()) return;
       void intro.presented();
       navigation.navigate("NotificationsIntro");
@@ -35,7 +43,7 @@ export function useNotificationsIntro(hostClient: HostClient | null): void {
     return () => {
       current = false;
     };
-  }, [connected, focused, intro, navigation, status]);
+  }, [answered, connected, focused, intro, navigation, status]);
 }
 
 /**

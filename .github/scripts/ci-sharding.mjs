@@ -1,5 +1,11 @@
-/** Weight in ms for a file without a recorded duration; also each recorded file's startup allowance. */
-export const unknownDuration = { tests: 1_500, integration: 3_000 };
+/** Startup allowance in ms that scripts/ci-durations.ts adds to each recorded duration. */
+export const startupAllowance = { tests: 1_500, integration: 5_500 };
+
+/**
+ * Weight in ms for a file without a recorded duration. Integration files take 42 s on average:
+ * weighed as a short one, a new file starts last, alone, and adds nothing to its shard's bound.
+ */
+export const unknownDuration = { tests: 1_500, integration: 42_000 };
 
 // Parity builds plugins and enrolls computers in one setup hook. Keep it away
 // from long-running suites that can occupy the other workers for the whole hook.
@@ -78,7 +84,9 @@ export function assignShards(files, durations, count, unknownDuration, contentio
   if (!Number.isInteger(count) || count < 1 || new Set(files).size !== files.length)
     throw new Error("Invalid shard input");
   const weighted = files.map((file) => {
-    const duration = durations[file] ?? unknownDuration;
+    // Nothing starts after a run-last file, so its shard's other workers stand idle beside it.
+    const workers = integrationRunLast.includes(file) ? integrationWorkers : 1;
+    const duration = (durations[file] ?? unknownDuration) * workers;
     if (!Number.isFinite(duration) || duration < 0) throw new Error(`Invalid duration: ${file}`);
     return { file, duration };
   });
@@ -104,3 +112,8 @@ export function assignShards(files, durations, count, unknownDuration, contentio
   }
   return shards;
 }
+
+/** The browser job's three parts, and its shards: the web app's journeys are most of its work. */
+export const browserParts = ["chromium", "extension", "web"];
+export const browserShards = ({ chromium, extension, web }) =>
+  web ? 4 : chromium ? 2 : extension ? 1 : 0;

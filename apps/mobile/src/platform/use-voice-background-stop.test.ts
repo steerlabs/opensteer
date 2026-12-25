@@ -25,20 +25,20 @@ import { useVoiceBackgroundStop } from "./use-voice-background-stop.js";
 
 it("stops on loss of foreground, including when mounted in the background, and removes its listener", () => {
   const stop = vi.fn();
-  const refreshContext = vi.fn();
-  useVoiceBackgroundStop({ stop, refreshContext });
+  const refresh = vi.fn();
+  useVoiceBackgroundStop({ stop }, { refresh });
   expect(stop).not.toHaveBeenCalled();
   state.receive("inactive");
-  expect(refreshContext).toHaveBeenCalledOnce();
+  expect(refresh).toHaveBeenCalledOnce();
   expect(stop).not.toHaveBeenCalled();
   state.receive("background");
   state.receive("active");
-  expect(refreshContext).toHaveBeenCalledTimes(2);
+  expect(refresh).toHaveBeenCalledTimes(2);
   expect(stop).toHaveBeenCalledTimes(1);
   state.cleanup?.();
   expect(state.remove).toHaveBeenCalledOnce();
   state.currentState = "background";
-  useVoiceBackgroundStop({ stop });
+  useVoiceBackgroundStop({ stop }, { refresh });
   expect(stop).toHaveBeenCalledTimes(2);
   state.cleanup?.();
 });

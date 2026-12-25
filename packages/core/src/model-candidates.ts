@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { pickedByItself } from "./free-models.js";
 import type { EnvironmentId, HarnessInstanceId } from "./ids.js";
 import type { HarnessId, ModelSelection } from "./models.js";
 import type { ModelWant } from "./background-models.js";
@@ -359,7 +360,11 @@ export function catalogDefaultModel<T extends SelectionModelDescriptor>(
   catalog: (Omit<SelectionCatalog, "models"> & { readonly models: readonly T[] }) | null,
 ): T | null {
   if (catalog?.status !== "ready") return null;
-  return catalog.models.find((model) => model.isDefault && !model.unavailableReason) ?? null;
+  const usable = catalog.models.filter((model) => !model.unavailableReason);
+  return pickedByItself(
+    usable,
+    usable.find((model) => model.isDefault),
+  );
 }
 /** Catalog default, preserving engine defaults by leaving options unspecified. */
 export function catalogDefaultModelSelection(
@@ -372,18 +377,4 @@ export function catalogDefaultModelSelection(
         model,
       )
     : null;
-}
-
-export function catalogDefaultCandidate<
-  T extends AccountEligibilityFacts & { readonly isDefault: boolean; readonly sourceId: string },
->(
-  input: AccountEligibilityInput<T> & { readonly accounts: readonly T[] },
-): { readonly account: T; readonly modelSelection: ModelSelection } | null {
-  for (const account of automaticAccountOrder(input.accounts)) {
-    if (account.sourceId === "openai-compatible") continue;
-    if (!automaticAccountEligibility(account, input).ok) continue;
-    const modelSelection = catalogDefaultModelSelection(account.catalog);
-    if (modelSelection) return { account, modelSelection };
-  }
-  return null;
 }

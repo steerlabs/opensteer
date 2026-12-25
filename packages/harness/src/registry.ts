@@ -2,9 +2,10 @@ import {
   OpensteerError,
   type HarnessId,
   type HarnessInstanceId,
+  type HarnessInstanceStateKind,
   type ThreadAccessMode,
 } from "@opensteer/core";
-import type { HarnessInstanceCatalog } from "@opensteer/protocol";
+import type { HarnessInstanceCatalog, McpServer } from "@opensteer/protocol";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import {
   compareRevisionVersions,
@@ -14,6 +15,7 @@ import {
   type ResolvedEngineInstall,
   type ResolvedEngineInstallation,
 } from "./engine-installation.js";
+import { engineQuestion } from "./process-supervisor.js";
 import { meetsMinimumVersion } from "./installed-engine.js";
 import { profileHarnessProviderStoreScope } from "./types.js";
 import type {
@@ -24,6 +26,7 @@ import type {
   HarnessDriver,
   HarnessDriverReadiness,
   HarnessDriverState,
+  HarnessInspectionContext,
   HarnessInspectionResult,
   HarnessInstalledEngine,
   HarnessInstanceDefinition,
@@ -36,6 +39,9 @@ import type {
   HarnessProcessLaunchWrapper,
   HarnessSourceDescriptor,
 } from "./types.js";
+
+/** Where and how one call about an account runs; the account itself says the rest. */
+export type HarnessDefinitionStart = Omit<HarnessInspectionContext, "config" | "sourceId">;
 
 interface RegisteredDriver {
   readonly driver: HarnessDriver;
@@ -565,13 +571,14 @@ export class HarnessRegistry {
       sourceId: definition.sourceId,
       workingDirectory,
     };
+    const question = { ...context, environment: { ...environment, ...engineQuestion } };
     const preparing = { detail: `Preparing ${definition.name}…`, status: "preparing" } as const;
     const preparation = await this.#prepareDefinition(definition, driver, context);
     if (preparation?.status === "pending") return preparing;
     // A completed repair schedules another inspection for each affected account.
     // Surface a persistent failure there instead of starting a reinstall loop.
     const checkingRepair = preparation?.repairChecks?.has(definition.id);
-    let result = await driver.inspect(context);
+    let result = await driver.inspect(question);
     if (checkingRepair) preparation?.repairChecks?.delete(definition.id);
     if (
       preparation &&
@@ -581,7 +588,7 @@ export class HarnessRegistry {
     ) {
       const repair = await this.#prepareDefinition(definition, driver, context, preparation);
       if (repair?.status === "pending") return preparing;
-      if (repair?.status === "ready") result = await driver.inspect(context);
+      if (repair?.status === "ready") result = await driver.inspect(question);
     }
     // Sign-in may belong to the person's CLI or cloud identity. Only a
     // managed setup method promises an authentication action from this driver.
@@ -608,6 +615,58 @@ export class HarnessRegistry {
     signal: AbortSignal,
     selection: HarnessAuthenticationSelection,
   ): Promise<HarnessAuthenticationStart> {
+    const { context, driver } = await this.#preparedDriver(definition, {
+      environment,
+      providerState,
+      signal,
+      workingDirectory,
+    });
+    if (!driver.authenticate) {
+      throw new OpensteerError({
+        code: "conflict",
+        message: `Harness driver ${definition.driverKind} does not support managed sign-in`,
+      });
+    }
+    return driver.authenticate(context, selection);
+  }
+
+  /** The accounts of this engine that load the person's own MCP servers, where it reports them. */
+  mcpServerStateKinds(kind: HarnessId): readonly HarnessInstanceStateKind[] {
+    return this.#drivers.get(kind)?.driver.mcpServers?.stateKinds ?? [];
+  }
+
+  /** The person's own MCP servers one account loads, as its engine finds them now. */
+  async listMcpServers(
+    definition: HarnessInstanceDefinition,
+    start: HarnessDefinitionStart,
+    off: readonly string[],
+  ): Promise<readonly McpServer[]> {
+    const { context, servers } = await this.#mcpServers(definition, start);
+    return servers.list(context, off);
+  }
+
+  async signInToMcpServer(
+    definition: HarnessInstanceDefinition,
+    start: HarnessDefinitionStart,
+    name: string,
+  ): Promise<HarnessAuthenticationStart> {
+    const { context, servers } = await this.#mcpServers(definition, start);
+    return servers.signIn(context, name);
+  }
+
+  async #mcpServers(definition: HarnessInstanceDefinition, start: HarnessDefinitionStart) {
+    const { context, driver } = await this.#preparedDriver(definition, start);
+    if (!driver.mcpServers?.stateKinds.includes(definition.stateKind)) {
+      throw new OpensteerError({
+        code: "conflict",
+        message: `${definition.name} does not report its MCP servers`,
+      });
+    }
+    return { context, servers: driver.mcpServers };
+  }
+
+  /** The driver one account runs on now, ready to use, with the context every call to it takes. */
+  async #preparedDriver(definition: HarnessInstanceDefinition, start: HarnessDefinitionStart) {
     this.#assertOpen();
     const registered = this.#drivers.get(definition.driverKind);
     const readiness = registered && this.#availability(registered).readiness;
@@ -625,19 +684,10 @@ export class HarnessRegistry {
     if ("unavailable" in driver) {
       throw new OpensteerError({ code: "not_found", message: driver.unavailable });
     }
-    if (!driver.authenticate) {
-      throw new OpensteerError({
-        code: "conflict",
-        message: `Harness driver ${definition.driverKind} does not support managed sign-in`,
-      });
-    }
-    const context = {
+    const context: HarnessInspectionContext = {
+      ...start,
       config: driver.configSchema.parse(definition.config),
-      environment,
-      providerState,
-      signal,
       sourceId: definition.sourceId,
-      workingDirectory,
     };
     const preparation = await this.#prepareDefinition(definition, driver, context);
     if (preparation?.status === "pending") {
@@ -647,7 +697,7 @@ export class HarnessRegistry {
         retryable: true,
       });
     }
-    return driver.authenticate(context, selection);
+    return { context, driver };
   }
 
   async logoutDefinition(

@@ -9,6 +9,7 @@ import {
 import {
   createToolImageStore,
   killedSupervisedProcesses,
+  protocolLogDirectory,
   withGeneratedImageReplies,
   withStoredImages,
 } from "@opensteer/harness";
@@ -25,6 +26,7 @@ import { isOpensteerPersonalContextSkill } from "@opensteer/agent-tools";
 import { systemClock, type Clock } from "@opensteer/shared/clock";
 import {
   AutomaticEngineUpdates,
+  previousVersionPlan,
   runEngineMaintenance,
   verifyEngineUpdate,
 } from "../harness/engine-maintenance.js";
@@ -42,6 +44,11 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { randomUUID } from "node:crypto";
 import { RunMeasurements } from "../workers/run-measurements.js";
 import { LocalGroups } from "../workers/run-memory.js";
+import {
+  pccRunTakesFolder,
+  sharedComputerEnvironment,
+  sharedComputerNotice,
+} from "../workers/shared-computer-notice.js";
 import {
   WorkerPlacement,
   pccPrivateRoot,
@@ -135,6 +142,7 @@ import {
   type HarnessInstallState,
   type HarnessInstallation,
   type HarnessInstanceCatalog,
+  type McpServer,
   type ModelServer,
   type RunnerHarnessDriver,
   type RunnerCommand,
@@ -157,6 +165,7 @@ import {
   type AgentHomeAccess,
   type AgentHomeWorkspace,
 } from "../folders/agent-home.js";
+import { diskFull } from "../folders/brought-files.js";
 import type { MachineFactsSource } from "../machine-facts.js";
 import { planAgentSkills, type AgentSkillBundle } from "../skills/agent-skills.js";
 import type { RunnerLogger } from "../host/host-connection.js";
@@ -177,6 +186,7 @@ import { syncMemoryPassPrompts } from "../settings/memory-pass-prompts.js";
 import { BrowserCdpRelay } from "../browser/browser-cdp-relay.js";
 import { CredentialProxy } from "../credentials/credential-proxy.js";
 import { RunCredentials } from "../credentials/run-credentials.js";
+import { EngineStarts } from "./engine-starts.js";
 import {
   ExecutionContainment,
   executionScopeVariable,
@@ -209,13 +219,20 @@ import {
 } from "../shell/machine-access-setup.js";
 import {
   existingIsolatedHarnessProviderState,
+  harnessProfileDirectory,
   prepareHarnessProviderState,
   removeHarnessProviderState,
   type HarnessProviderStateOptions,
 } from "../harness/harness-provider-state.js";
+import {
+  boundedMcpServers,
+  readMcpServerChoices,
+  updateMcpServerChoices,
+} from "../harness/mcp-server-choices.js";
 import { AttachmentCache } from "../attachments/attachment-cache.js";
 import { LiveProgressBuffer } from "./live-progress.js";
 import { RunJournal, RunJournalError } from "./run-journal.js";
+import { HeldForReaders, thoughtHoldMs, type RecordedEvent } from "./held-for-readers.js";
 import { RunStart } from "./run-start.js";
 
 /** A Run's fresh capability tokens, or null once its grant has ended. */
@@ -317,6 +334,8 @@ export interface RunnerRuntimeOptions {
    * this containment scope. By default, the supervised processes' own record.
    */
   readonly engineKilled?: (scope: string) => boolean;
+  /** AI engines this computer starts at the same moment. By default one per processor. */
+  readonly enginesStartingAtOnce?: number;
   /**
    * The person stopped agents on this computer. While true, new Runs and
    * Trigger programs are refused as not ready, so the Home keeps them queued.
@@ -340,6 +359,8 @@ export interface RunnerRuntimeOptions {
   readonly projectContinuationIdentity: ProviderContinuationIdentityProjector;
   /** This computer can get a new key and keep its engines' stores, as a restored one does. */
   readonly storesOutliveKey?: boolean;
+  /** Keep the engines current from the beginning, until the person turns that off. */
+  readonly automaticEngineUpdates?: boolean | undefined;
   readonly scriptExecutor?: Pick<AutomationScriptExecutor, "execute">;
   readonly agentHome: AgentHomeAccess;
   readonly watchSupervisor?: Pick<
@@ -355,6 +376,8 @@ type HarnessAuthenticationResponse = Pick<
 >;
 
 interface HarnessAuthenticationEntry {
+  /** The MCP server this signs in to, when it isn't the account itself. */
+  readonly mcpServer?: string;
   /** A successful sign-in can finish while its Home is offline. */
   readonly signedInAt?: number;
   readonly connectionSlot?: string;
@@ -381,6 +404,7 @@ interface HarnessAuthenticationEntry {
 interface RunReports {
   readonly events: RunJournal;
   readonly start: RunStart;
+  readonly held: HeldForReaders;
   readonly queue: MutationQueue;
   sessionBound: Extract<RunnerOperationalReport, { readonly type: "runner.session-bound" }> | null;
   /** Pre-start prompt-dispatched signal, cleared once a durable event supersedes it. */
@@ -486,6 +510,10 @@ interface ActiveRun {
   interruptionCause?: "lease-lost";
   /** When this Runner admitted the Run. */
   readonly admittedAt: number;
+  /** Gives back this Run's place among the engines that are starting (`EngineStarts`). */
+  engineUp?: () => void;
+  /** Runs while a finished thought waits for what follows it (`HeldForReaders`). */
+  thoughtTimer?: NodeJS.Timeout;
   shutdown?: boolean;
   readonly abort: AbortController;
   readonly command: Extract<RunnerCommand, { readonly type: "run.execute" }>;
@@ -609,6 +637,7 @@ const liveFlushIntervalMs = 50;
 const settledJournalRetentionMs = 24 * 60 * 60_000;
 const maxSettledJournalBytes = 64 * 1_024 * 1_024;
 const maxJournalReadFailures = 3;
+const heldReportMs = 250;
 const journalReadRetryMs = 50;
 const liveMaxPendingBytes = 32 * 1_024;
 const liveMaxInFlightBytes = 256 * 1_024;
@@ -623,6 +652,10 @@ const runtimeTaskStopWaitMs = 30_000;
  * much longer once the Runner says that it is finishing one.
  */
 const signInRenewalStopWaitMs = 45_000;
+/** Automation scripts that begin closer together than this leave no time to sleep in between. */
+const closeLooksMs = 5 * 60_000;
+/** About ten minutes of trying; an engine that cannot say its version by then is not just slow. */
+const maxInstallationReads = 15;
 export const runnerFinishingSignInMs = signInRenewalStopWaitMs + 5_000;
 /** How long a stopped Run's engine gets to wind down before the Runner ends its processes. */
 const executionStopGraceMs = 3_000;
@@ -639,6 +672,8 @@ const uncontainedRetryMs = 5_000;
 const unprovenStopLastResortMs = 10_000;
 /** Matches the Host coordinator's hard attempt lifetime so neither side outlives the other. */
 const harnessAuthenticationLifetimeMs = 15 * 60_000;
+/** Starting a dozen servers on a busy computer takes far longer than any other question to it. */
+const mcpServersReadTimeoutMs = 40_000;
 const toolDeltaOmissionMarker = "\n… additional live output omitted; final tool output follows …\n";
 const toolDeltaContentMaxBytes = toolOutputTextMaxBytes - utf8ByteLength(toolDeltaOmissionMarker);
 
@@ -676,6 +711,11 @@ export class RunnerRuntime {
     { readonly generation: number; readonly controller: AbortController }
   >();
   readonly #driverInstallationInspections = new Set<Promise<void>>();
+  /** Engines whose version or installer could not be read: how often in a row, and the next try. */
+  readonly #driverInstallationRetries = new Map<
+    HarnessId,
+    { readonly failures: number; readonly timer: NodeJS.Timeout }
+  >();
   readonly #foregroundInstallationProbes = new Set<Promise<void>>();
   readonly #driverInstallationOperations = new Map<HarnessId, HarnessInstallation>();
   readonly #driverInstallOperations = new Map<HarnessId, HarnessInstallState>();
@@ -705,7 +745,9 @@ export class RunnerRuntime {
   readonly #memoryKills: MemoryKills | undefined;
   readonly #engineKilled: (scope: string) => boolean;
   readonly #maxConcurrentTriggerPrograms: number;
+  readonly #engineStarts: EngineStarts;
   readonly #maxJournalMemoryBytes: number | undefined;
+  #liveReaders: ReadonlySet<RunId> | null = null;
   readonly #maxInFlightUnackedEvents: number;
   readonly #maxInFlightUnackedBytes: number;
   readonly #maxConnectionInFlightEvents: number;
@@ -788,6 +830,12 @@ export class RunnerRuntime {
   readonly #sessions: LiveSessionDirectory;
   readonly #threads = new Map<ThreadId, RunId>();
   readonly #triggerPrograms = new Map<TriggerOccurrenceId, ActiveTriggerProgram>();
+  #ranScripts = false;
+  /** When an automation script last began here, and until when the next one is expected. */
+  #lookedAt = -Infinity;
+  #nextLookBy = -Infinity;
+  /** When a Run last ended here or a file was last asked for, on the process's own clock. */
+  #askedAt: number | undefined;
   readonly #bootId: string;
   readonly #endedAttempts = new Map<string, ExecutionEndReport | "ended" | "never-seen">();
   readonly #unverifiedTriggerEnds = new Map<
@@ -1010,6 +1058,7 @@ export class RunnerRuntime {
       : undefined;
     this.#memoryKills = options.memoryKills;
     this.#engineKilled = options.engineKilled ?? engineKilledBySignal;
+    this.#engineStarts = new EngineStarts(options.enginesStartingAtOnce);
     this.#maxConcurrentTriggerPrograms = boundedPositiveInteger(
       options.maxConcurrentTriggerPrograms ?? defaultRunnerMaxConcurrentTriggerPrograms,
       1,
@@ -1026,7 +1075,10 @@ export class RunnerRuntime {
     this.#journalShutdownDrainMs = options.journalShutdownDrainMs ?? 5_000;
     this.#machineAccess = options.machineAccess;
     this.#privateStateDirectory = resolve(options.privateStateDirectory);
-    this.#automaticUpdates = new AutomaticEngineUpdates(this.#privateStateDirectory);
+    this.#automaticUpdates = new AutomaticEngineUpdates(
+      this.#privateStateDirectory,
+      options.automaticEngineUpdates,
+    );
     this.#voice = new VoiceCalls(join(this.#privateStateDirectory, "voice"));
     this.#modelServerHome = options.modelServerHome;
     this.#projectContinuationIdentity = options.projectContinuationIdentity;
@@ -1150,6 +1202,35 @@ export class RunnerRuntime {
 
   activeRunIds(): readonly RunId[] {
     return [...this.#runs.keys()];
+  }
+
+  /**
+   * Nobody has asked anything of it for five minutes: it woke for an automation's look, or for a
+   * person who opened a task and left. A computer that has just started may have a person waiting.
+   */
+  onlyLooked(): boolean {
+    return this.runsQuietMs() >= 5 * 60_000 && (this.#askedAt !== undefined || this.#ranScripts);
+  }
+
+  /** Somebody opened a file here, and may open the next. */
+  asked(): void {
+    this.#askedAt = performance.now();
+  }
+
+  /**
+   * Automations that look more often than every five minutes: the next look is due before a sleep
+   * would pay. By the wall clock, because the process's own stands still while the computer sleeps.
+   */
+  expectsLook(): boolean {
+    const left = this.#nextLookBy - Date.now();
+    // More than any two looks can be apart: the clock was set back.
+    return left > 0 && left <= closeLooksMs + 30_000;
+  }
+
+  /** How long no Run has been here, and nobody asked for a file. */
+  runsQuietMs(): number {
+    if (this.#runs.size > 0) return 0;
+    return this.#askedAt === undefined ? Infinity : performance.now() - this.#askedAt;
   }
 
   /** Containment execution IDs of idle warm or shared engines this boot owns. */
@@ -1403,6 +1484,7 @@ export class RunnerRuntime {
       this.#driverInstallOperations.delete(kind);
       const capabilities = this.#harnesses.driverCapabilities(kind);
       const nativeImages = capabilities?.messageAttachments?.nativeImages;
+      const mcpServers = this.#harnesses.mcpServerStateKinds(kind);
       return {
         // A runnable driver always declares at least one access mode; the Host
         // refuses every mode a driver does not advertise, so an empty list
@@ -1412,6 +1494,7 @@ export class RunnerRuntime {
         ...this.#driverDetails(kind, capabilities),
         ...(installation ? { installation } : {}),
         ...(capabilities?.voiceCalls ? { voiceCalls: true } : {}),
+        ...(mcpServers.length > 0 ? { mcpServers: [...mcpServers] } : {}),
         mcpImageContent: capabilities?.mcpImageContent ?? false,
         ...(capabilities?.longRequestHold ? { longRequestHold: true } : {}),
         ...(this.#canDeliverMessageAttachments(kind)
@@ -1528,6 +1611,7 @@ export class RunnerRuntime {
       active.controller.abort(new Error("Superseded by newer driver installation check"));
       this.#activeDriverInstallationInspections.delete(kind);
     }
+    clearTimeout(this.#driverInstallationRetries.get(kind)?.timer);
     const controller = new AbortController();
     const signal = AbortSignal.any([this.#installationLifetime.signal, controller.signal]);
     const entry = { controller, generation };
@@ -1535,8 +1619,27 @@ export class RunnerRuntime {
     const inspection = this.#harnesses
       // The launcher can stay unchanged when its underlying package is updated.
       .driverInstallation(kind, signal, scheduled ? "refresh" : "cached")
+      .catch((error: unknown) => {
+        if (!signal.aborted)
+          this.#retryDriverInstallation(
+            kind,
+            scheduled,
+            "AI engine version could not be read",
+            error,
+          );
+        throw error;
+      })
       .then(async (resolved) => {
-        if (!resolved || signal.aborted) return;
+        if (signal.aborted) return;
+        if (resolved?.ownerError)
+          this.#retryDriverInstallation(
+            kind,
+            scheduled,
+            "AI engine's package manager did not answer",
+            resolved.ownerError,
+          );
+        else this.#driverInstallationRetries.delete(kind);
+        if (!resolved) return;
         const { descriptor, due } = await this.#installationSnapshot(kind, resolved);
         if (
           this.#installationLifetime.signal.aborted ||
@@ -1546,6 +1649,12 @@ export class RunnerRuntime {
           return;
         }
         if (this.#driverInstallationOperations.has(kind)) return;
+        // What an earlier check learned about the same version still holds.
+        if (
+          resolved.ownerError &&
+          this.#driverInstallationFacts.get(kind)?.version === descriptor.version
+        )
+          return;
         const previous = this.#observeInstallation(kind, descriptor);
         if (JSON.stringify(previous) !== JSON.stringify(descriptor))
           await this.#publishDriverInstallation(kind, descriptor, undefined, generation);
@@ -1570,6 +1679,36 @@ export class RunnerRuntime {
         }
       });
     this.#driverInstallationInspections.add(inspection);
+  }
+
+  /**
+   * A computer that is busy, as after a start or a sleep, misses the deadline for reading a
+   * version, or whose it is. Nobody else asks again before the next regular look, half an hour later.
+   */
+  #retryDriverInstallation(
+    kind: HarnessId,
+    scheduled: boolean,
+    missed: string,
+    error: unknown,
+  ): void {
+    const failures = (this.#driverInstallationRetries.get(kind)?.failures ?? 0) + 1;
+    const retryInMs =
+      failures < maxInstallationReads ? Math.min(1_000 * 2 ** (failures - 1), 60_000) : undefined;
+    this.#logger?.error(missed, {
+      detail: safeMessage(error, this.#safeMessageOptions),
+      driverKind: kind,
+      ...(retryInMs === undefined ? {} : { retryInMs }),
+    });
+    if (retryInMs === undefined) {
+      this.#driverInstallationRetries.delete(kind);
+      return;
+    }
+    const timer = setTimeout(
+      () => this.#refreshDriverInstallation(kind, undefined, scheduled),
+      retryInMs,
+    );
+    timer.unref();
+    this.#driverInstallationRetries.set(kind, { failures, timer });
   }
 
   async #publishDriverInstallation(
@@ -2001,6 +2140,58 @@ export class RunnerRuntime {
       : [await identifyModelServer(address, options)];
   }
 
+  readonly #mcpServerReads = new Map<HarnessInstanceId, Promise<readonly McpServer[]>>();
+
+  #mcpServerAccount(id: HarnessInstanceId) {
+    return { profileDirectory: harnessProfileDirectory(this.#privateStateDirectory, id) };
+  }
+
+  /** Lists an account's own MCP servers. Everyone asking at once shares one start of them. */
+  listMcpServers(harness: HarnessInstanceDefinition): Promise<readonly McpServer[]> {
+    const reading = this.#mcpServerReads.get(harness.id);
+    if (reading) return reading;
+    const deadline = AbortSignal.timeout(mcpServersReadTimeoutMs);
+    const read = (async () => {
+      const options = await this.#providerStateOptions(harness.driverKind);
+      const { providerState } = await prepareHarnessProviderState(harness, options);
+      const { off } = await readMcpServerChoices(providerState);
+      const servers = await this.#harnesses.listMcpServers(
+        harness,
+        {
+          environment: options.environment,
+          providerState,
+          signal: AbortSignal.any([this.#harnessAuthenticationLifetime.signal, deadline]),
+          workingDirectory: this.#privateStateDirectory,
+        },
+        off,
+      );
+      return boundedMcpServers(servers, engineDiagnosticSecrets(options.environment));
+    })()
+      .catch((error: unknown) => {
+        if (!deadline.aborted) throw error;
+        throw new OpensteerError({
+          code: "timeout",
+          message: "The MCP servers didn’t answer in time. Try again.",
+          retryable: true,
+        });
+      })
+      .finally(() => {
+        if (this.#mcpServerReads.get(harness.id) === read) this.#mcpServerReads.delete(harness.id);
+      });
+    this.#mcpServerReads.set(harness.id, read);
+    return read;
+  }
+
+  /** Applies from each task's next message: a running engine keeps the servers it started with. */
+  async setMcpServer(
+    harness: HarnessInstanceDefinition,
+    change: { readonly enabled: boolean; readonly name: string },
+  ): Promise<void> {
+    await updateMcpServerChoices(this.#mcpServerAccount(harness.id), change);
+    // One under way began before this choice: whoever asks from now on is not told what it finds.
+    this.#mcpServerReads.delete(harness.id);
+  }
+
   readonly #backgroundText = new Map<
     string,
     {
@@ -2296,7 +2487,7 @@ export class RunnerRuntime {
         },
       };
     }
-    if (request.action !== "start") {
+    if (request.action !== "start" && request.action !== "start-mcp-server") {
       const existing = await this.#liveAuthentication(request.harnessInstanceId);
       if (existing && existing.driverKind !== request.driverKind) {
         throw new OpensteerError({
@@ -2320,6 +2511,14 @@ export class RunnerRuntime {
     }
 
     const { harness } = request;
+    const selection =
+      request.action === "start-mcp-server"
+        ? { mcpServer: request.mcpServer }
+        : {
+            ...(request.connectionSlot ? { connectionSlot: request.connectionSlot } : {}),
+            methodId: request.methodId,
+          };
+    const { connectionSlot, mcpServer, methodId }: Partial<Record<string, string>> = selection;
     const existing = this.#harnessAuthentications.get(harness.id);
     if (this.#driverAuthenticationIsStopping(harness.driverKind)) {
       throw new OpensteerError({
@@ -2340,8 +2539,9 @@ export class RunnerRuntime {
       // run the provider's setup again instead of silently doing nothing.
       if (
         (existing.state.status === "not-started" || existing.state.status === "pending") &&
-        existing.methodId === request.methodId &&
-        existing.connectionSlot === request.connectionSlot
+        existing.methodId === methodId &&
+        existing.connectionSlot === connectionSlot &&
+        existing.mcpServer === mcpServer
       ) {
         return {
           driverKind: harness.driverKind,
@@ -2386,10 +2586,9 @@ export class RunnerRuntime {
     const startingEntry: HarnessAuthenticationEntry = {
       cancel: async () => startup.abort(new Error("AI engine sign-in canceled")),
       completion: authenticationCompletion,
-      ...(request.connectionSlot ? { connectionSlot: request.connectionSlot } : {}),
+      ...selection,
       driverKind: harness.driverKind,
       expiresAt: Date.now() + harnessAuthenticationLifetimeMs,
-      methodId: request.methodId,
       state: { status: "not-started" },
     };
     this.#harnessAuthentications.set(harness.id, startingEntry);
@@ -2411,17 +2610,26 @@ export class RunnerRuntime {
           return;
         }
         if (startupSignal.aborted) throw startupSignal.reason;
-        const started = await this.#harnesses.authenticateDefinition(
-          harness,
-          options.environment,
-          providerState,
-          this.#privateStateDirectory,
-          startupSignal,
-          {
-            ...(request.connectionSlot ? { connectionSlot: request.connectionSlot } : {}),
-            methodId: request.methodId,
-          },
-        );
+        const started =
+          "mcpServer" in selection
+            ? await this.#harnesses.signInToMcpServer(
+                harness,
+                {
+                  environment: options.environment,
+                  providerState,
+                  signal: startupSignal,
+                  workingDirectory: this.#privateStateDirectory,
+                },
+                selection.mcpServer,
+              )
+            : await this.#harnesses.authenticateDefinition(
+                harness,
+                options.environment,
+                providerState,
+                this.#privateStateDirectory,
+                startupSignal,
+                selection,
+              );
         if (started.status === "pending") {
           void started.result.then(finishAuthenticationProcess, finishAuthenticationProcess);
         } else {
@@ -2452,14 +2660,12 @@ export class RunnerRuntime {
         const entry: HarnessAuthenticationEntry = {
           cancel: started.cancel,
           completion: authenticationCompletion,
-          ...(request.connectionSlot ? { connectionSlot: request.connectionSlot } : {}),
+          ...selection,
           driverKind: harness.driverKind,
           expiresAt: startingEntry.expiresAt,
-          methodId: request.methodId,
           state: {
             challenge: started.challenge,
-            ...(request.connectionSlot ? { connectionSlot: request.connectionSlot } : {}),
-            methodId: request.methodId,
+            ...("methodId" in selection ? selection : {}),
             status: "pending",
           },
           ...(started.submit ? { submit: started.submit } : {}),
@@ -2509,15 +2715,27 @@ export class RunnerRuntime {
     startupSignal?: AbortSignal,
   ): Promise<void> {
     if (this.#harnessAuthentications.get(harnessInstanceId) !== entry) return;
+    const accountReady = state.status === "ready" && !entry.mcpServer;
     if (state.status === "ready") {
       this.#harnesses.recycle(harnessInstanceId);
-      await this.#warm.evict((engine) => engine.harnessInstanceId === harnessInstanceId);
+      // A task's idle engine may still hold work it started, and its next message replaces one
+      // that has other servers; the account's own sign-in leaves none that could go on.
+      if (entry.mcpServer)
+        await updateMcpServerChoices(this.#mcpServerAccount(harnessInstanceId)).catch(
+          // The sign-in itself is kept by the engine; only idle engines miss it until they end.
+          (error: unknown) =>
+            this.#logger?.error("Failed to note an MCP server sign-in", {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+        );
+      else await this.#warm.evict((engine) => engine.harnessInstanceId === harnessInstanceId);
       if (this.#harnessAuthentications.get(harnessInstanceId) !== entry) return;
       startupSignal?.throwIfAborted();
     }
     this.#harnessAuthentications.set(harnessInstanceId, {
       ...(entry.connectionSlot ? { connectionSlot: entry.connectionSlot } : {}),
-      ...(state.status === "ready" ? { signedInAt: Date.now() } : {}),
+      ...(entry.mcpServer ? { mcpServer: entry.mcpServer } : {}),
+      ...(accountReady ? { signedInAt: Date.now() } : {}),
       driverKind: entry.driverKind,
       expiresAt: startupSignal ? Date.now() + harnessAuthenticationLifetimeMs : entry.expiresAt,
       ...(entry.methodId ? { methodId: entry.methodId } : {}),
@@ -2526,7 +2744,7 @@ export class RunnerRuntime {
     // Notify any session that could already have answered a catalog read.
     // With no session, registration will read the sign-in age. Replaying
     // an old notification would discard that fresh observation.
-    if (state.status === "ready") {
+    if (accountReady) {
       this.#engineChecks?.signedIn(harnessInstanceId);
       for (const notify of this.#signInListeners) notify(harnessInstanceId);
     }
@@ -2963,7 +3181,9 @@ export class RunnerRuntime {
   ): Promise<void> {
     let outcome: HarnessInstallation;
     let observed = previous;
+    let answered = false;
     try {
+      answered = automatic && (await this.#engineAnswers(driverKind));
       await this.#warm.evict((engine) => {
         const definition = this.#harnesses.state(engine.harnessInstanceId)?.definition;
         return (
@@ -3029,6 +3249,18 @@ export class RunnerRuntime {
         this.#driverInstallationFacts.set(driverKind, observed);
       }
       const verified = verifyEngineUpdate(previous, plan, refreshed && observed);
+      // Nobody is there to see that a version prints its number and then doesn't start.
+      const back = answered && previousVersionPlan(plan, previous.version);
+      if (back && !(await this.#engineAnswers(driverKind))) {
+        await this.#installationQueues.run(plan.serializationKey, () =>
+          runEngineMaintenance("update", back, this.#installationLifetime.signal),
+        );
+        await this.#harnesses.invalidateDriver(driverKind);
+        observed = previous;
+        throw new Error(
+          `Version ${verified.version} did not start, so ${previous.version} is back.`,
+        );
+      }
       outcome =
         verified.version === previous.version
           ? verified
@@ -3048,6 +3280,21 @@ export class RunnerRuntime {
       this.#driverMaintenance.delete(driverKind);
       void this.#engineChecks?.lookAhead();
     }
+  }
+
+  /** Whether the engine starts for any of its accounts here, signed in or not. */
+  async #engineAnswers(driverKind: HarnessId): Promise<boolean> {
+    const definitions = this.#harnesses
+      .listInstances()
+      .flatMap(({ definition }) =>
+        definition.driverKind === driverKind &&
+        this.#harnesses.installationAffects(driverKind, definition.stateKind)
+          ? [definition]
+          : [],
+      );
+    const catalogs = await this.inspectHarnesses(definitions, this.#installationLifetime.signal);
+    // An engine that ends at its start is an "error" there, one that isn't there "unavailable".
+    return catalogs.some(({ status }) => status !== "error" && status !== "unavailable");
   }
 
   async #startHarnessInstall(
@@ -4024,6 +4271,48 @@ export class RunnerRuntime {
     await delivery.connection.send(report, { waitForDelivery: true });
   }
 
+  /** The Runs whose live text somebody reads; null while the Host has not said, for all of them. */
+  setLiveReaders(runIds: ReadonlySet<RunId> | null): void {
+    this.#liveReaders = runIds;
+    for (const [runId, active] of this.#runs) {
+      const read = this.#liveRead(runId);
+      active.live.setRead(read);
+      if (read) void this.#releaseHeld(active);
+    }
+  }
+
+  /**
+   * This computer is about to sleep or its Runner to stop: what is held of every Run goes to the
+   * Home first. A Home that is slow to take it holds nobody up.
+   */
+  async reportHeld(): Promise<void> {
+    await settlesWithin(
+      [...this.#runs.values()].map((active) => this.#releaseHeld(active)),
+      heldReportMs,
+    );
+  }
+
+  /** Records what was kept back while nobody read the Run, or of it only what `take` names. */
+  async #releaseHeld(
+    active: ActiveRun,
+    take: (held: HeldForReaders) => readonly RecordedEvent[] = (held) => held.release(),
+  ): Promise<void> {
+    const { journal } = active;
+    try {
+      await journal.queue.run(async () => {
+        if (journal.discarded || journal.terminal) return;
+        for (const { event, at } of take(journal.held)) await this.#recordEvent(active, event, at);
+      });
+    } catch (error) {
+      this.#logJournalError(active, error);
+    }
+    await this.#pumpJournal(active);
+  }
+
+  #liveRead(runId: RunId): boolean {
+    return this.#liveReaders?.has(runId) ?? true;
+  }
+
   resynchronizeLive(runId: RunId): void {
     this.#runs.get(runId)?.live.resynchronize();
   }
@@ -4677,6 +4966,7 @@ export class RunnerRuntime {
         runWorking: null,
         sessionBound: null,
         start: new RunStart(),
+        held: new HeldForReaders(),
         terminal: null,
       },
       leaseCorrelated: false,
@@ -4701,6 +4991,7 @@ export class RunnerRuntime {
       toolDeltaBytes: new Map(),
       toolNodeIds: new Map(),
     };
+    active.live.setRead(this.#liveRead(context.runId));
     this.#startJournalDelivery(active, this.#connection);
     this.#watchLeases();
     // The Host dispatches a Run's next attempt only once it has committed the
@@ -4759,6 +5050,15 @@ export class RunnerRuntime {
       sink,
     };
     this.#triggerPrograms.set(command.context.occurrenceId, active);
+    this.#ranScripts = true;
+    const began = Date.now();
+    const gap = began - this.#lookedAt;
+    if (gap > 0 && gap < closeLooksMs) {
+      // Another automation may have begun a moment ago, and the one before it is still expected.
+      const expected = this.expectsLook() ? this.#nextLookBy : 0;
+      this.#nextLookBy = Math.max(expected, began + gap + 30_000);
+    }
+    this.#lookedAt = began;
     active.task = new Promise<void>((resolvePromise) => {
       setImmediate(() => {
         void this.#executeTriggerProgram(active).then(resolvePromise, () => resolvePromise());
@@ -4893,15 +5193,18 @@ export class RunnerRuntime {
 
   /**
    * A Trigger or Watch program's launch, marked with its execution's scope so
-   * nothing it starts outlives it.
+   * nothing it starts outlives it. It is small and may wake a whole team: with an agent's share it
+   * would wait behind the agents it has just woken.
    */
   async #planProgramLaunch(executionId: string): Promise<HarnessProcessLaunchWrapper> {
-    return this.#containment.wrap(executionId, (input) => input);
+    return this.#containment.wrap(executionId, (input) => input, true);
   }
 
   async #execute(active: ActiveRun): Promise<void> {
     const { command } = active;
     const { context } = command;
+    /** A person wrote what this Run answers and waits for it; not an agent or a schedule. */
+    const asked = command.inputs.some(({ author }) => author.kind === "human");
     let workspace: AgentHomeWorkspace | undefined;
     let browserCdpRelay: BrowserCdpRelay | undefined;
     let credentialProxy: CredentialProxy | undefined;
@@ -4957,7 +5260,12 @@ export class RunnerRuntime {
               : {}),
           });
         }
-        throw new RunPreparationError(`${name}: ${message}`, { cause: error });
+        throw new RunPreparationError(
+          diskFull(error)
+            ? "This computer's disk is full. Free some space on it."
+            : `${name}: ${message}`,
+          { cause: error },
+        );
       }
     };
     try {
@@ -4982,6 +5290,10 @@ export class RunnerRuntime {
         active.abort.abort(new Error("The Run's execution lease ran out without the Host"));
       }
       signal.throwIfAborted();
+      // Before anything is prepared: a hundred Runs preparing at once keep this Runner from the one
+      // a person waits for, which never stands in this line. A warm engine has nothing to start.
+      if (!asked && !this.#warm.has(context.threadId))
+        active.engineUp = await this.#engineStarts.turn(signal);
       const baseEnvironment = await step("Preparing engine environment", () =>
         this.#harnessEnvironment(context.harness.driverKind),
       );
@@ -5025,6 +5337,7 @@ export class RunnerRuntime {
           message: "Host did not provide a valid provider session state layout",
         });
       }
+      const mcpServers = await readMcpServerChoices(providerState);
       const threadStateDirectory = await step("Preparing session storage", async () => {
         if (context.voiceCall) await this.#voice.ready();
         const directory = context.voiceCall
@@ -5181,6 +5494,7 @@ export class RunnerRuntime {
           context,
           instructions: everyInstruction,
           machineAccessLaunch,
+          mcpServersRevision: mcpServers.revision,
           providerSessionReference,
           skills,
           homeSkillsDigest: homeSkills.digest,
@@ -5402,6 +5716,7 @@ export class RunnerRuntime {
         this.#containment.wrap(
           active.containmentScope,
           launch?.wrapProcessLaunch ?? ((input) => input),
+          asked,
         );
       if (measurements && this.#workers && !worker) {
         const group = this.#containment.groupDirectory(
@@ -5491,7 +5806,7 @@ export class RunnerRuntime {
         initialContext: context.initialContext,
         harnessInstanceId: context.harnessInstanceId,
         instructions: instructions ?? undefined,
-        protocolLogDirectory: join(this.#dataDirectory, "protocol-logs"),
+        protocolLogDirectory: protocolLogDirectory(this.#dataDirectory),
         // Setup that was skipped or failed leaves nothing reachable, and the
         // model is told so, with the reason, rather than left with an earlier
         // Run's inventory.
@@ -5523,10 +5838,18 @@ export class RunnerRuntime {
               "This run’s process group stops when the run ends. Other processes, including containers and system services, can keep running and writing to the shared home until the worker is released and may be gone next time.",
               "Programs you start here yourself that use the computer’s own sign-in files directly (for example, running another agent CLI) share the person’s sign-in with the computer.",
             ].join("\n"),
+          // Codex reads only in this mode, and elsewhere each command waits for the person.
+          this.#workers &&
+            context.accessMode !== "approval-required" &&
+            sharedComputerNotice(
+              !worker && this.#workers.enabled(),
+              !worker && pccRunTakesFolder(),
+            ),
           pluginNotice,
         ]
           .filter(Boolean)
           .join("\n\n"),
+        ...(mcpServers.off.length > 0 ? { mcpServersOff: mcpServers.off } : {}),
         modelSelection: context.modelSelection,
         personalContext: context.personalContext,
         personLineage: context.personLineage,
@@ -5678,6 +6001,7 @@ export class RunnerRuntime {
           runId: context.runId,
           signal: executionStop.signal,
           onWorking: () => {
+            active.engineUp?.();
             measurements?.mark("promptDispatched");
             this.#markRunWorking(active);
           },
@@ -5734,6 +6058,7 @@ export class RunnerRuntime {
                 cause instanceof OpensteerError ? cause.retryable : false,
               );
     } finally {
+      active.engineUp?.();
       let termination: TerminationProof = "proven";
       let engineStopping: Promise<void> | undefined;
       let engineLastResort: (() => Promise<void>) | undefined;
@@ -6011,6 +6336,7 @@ export class RunnerRuntime {
           force: true,
         });
       this.#runs.delete(context.runId);
+      this.#askedAt = performance.now();
       this.#activityChanged();
       if (this.#threads.get(context.threadId) === context.runId) {
         this.#threads.delete(context.threadId);
@@ -6408,16 +6734,33 @@ export class RunnerRuntime {
       outcome.type === "run.failed" || outcome.type === "run.retry"
         ? this.#runRedactionContext(active)
         : undefined;
-    for (const event of active.journal.start.admit(fittedDurableEvent(outcome, redaction)))
-      await this.#recordEvent(active, event);
+    const { held, start } = active.journal;
+    const read = this.#liveRead(active.command.context.runId);
+    for (const event of start.admit(fittedDurableEvent(outcome, redaction)))
+      for (const recorded of held.admit(event, read))
+        await this.#recordEvent(active, recorded.event, recorded.at);
+    if (!held.thinks) {
+      clearTimeout(active.thoughtTimer);
+      delete active.thoughtTimer;
+    } else if (!active.thoughtTimer) {
+      active.thoughtTimer = setTimeout(() => {
+        delete active.thoughtTimer;
+        void this.#releaseHeld(active, (waiting) => waiting.releaseThoughts());
+      }, thoughtHoldMs);
+      active.thoughtTimer.unref();
+    }
   }
 
-  async #recordEvent(active: ActiveRun, event: HarnessDurableEvent): Promise<void> {
+  async #recordEvent(
+    active: ActiveRun,
+    event: HarnessDurableEvent,
+    at = new Date(),
+  ): Promise<void> {
     const { context } = active.command;
     const pending = PendingAgentEventV2Schema.parse({
       bindingGeneration: context.bindingGeneration,
       data: event.data,
-      emittedAt: new Date().toISOString(),
+      emittedAt: at.toISOString(),
       environmentId: context.environmentId,
       ordinal: active.journal.events.nextOrdinal,
       runId: context.runId,
@@ -6434,7 +6777,10 @@ export class RunnerRuntime {
     }
     active.lastDurableActivityAt = this.#executionNow();
     if (event.type === "run.phase") active.inBackground = event.data.phase === "background";
-    if (event.type === "run.started" || terminal) active.journal.runWorking = null;
+    if (event.type === "run.started" || terminal) {
+      active.engineUp?.();
+      active.journal.runWorking = null;
+    }
     if (terminal) {
       active.journal.terminal = pending;
       this.#alignRunEndReceipt(active);
@@ -6923,7 +7269,10 @@ export class RunnerRuntime {
       ...(catalogEntry?.userEnvironmentVariables ?? []),
       ...(catalogEntry?.secretEnvironmentVariables ?? []),
     ]);
-    return harnessProcessEnvironment(process.env, engineVariables, process.platform);
+    return {
+      ...(this.#workers ? sharedComputerEnvironment(driverKind) : {}),
+      ...harnessProcessEnvironment(process.env, engineVariables, process.platform),
+    };
   }
 }
 

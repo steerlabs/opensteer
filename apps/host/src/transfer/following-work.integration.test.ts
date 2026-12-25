@@ -225,6 +225,7 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
       environment?: EnvironmentId;
       conversations?: EngineConversation[];
       contexts?: HarnessSessionContext[];
+      accountLabel?: string;
     },
   ) => {
     const machine = computer?.config ?? config;
@@ -252,7 +253,12 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
     });
     const harnesses = new HarnessRegistry();
     harnesses.registerDriver(
-      recordingDriver(computer?.contexts ?? [], undefined, computer?.conversations ?? []),
+      recordingDriver(
+        computer?.contexts ?? [],
+        undefined,
+        computer?.conversations ?? [],
+        computer?.accountLabel,
+      ),
     );
     const identityStore = new FileRunnerIdentityStore({
       dataDirectory: data,
@@ -382,6 +388,7 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
       config: source,
       id: originalId,
       data: join(root, "original-runner"),
+      accountLabel: "me@example.test",
     });
     await vi.waitFor(
       async () =>
@@ -463,6 +470,110 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
         .where("id", "=", threadId)
         .executeTakeFirstOrThrow();
 
+    const own = {
+      environmentId: macEnvironment,
+      harnessInstanceId: macEngine.id,
+      modelSelection: {
+        providerId: ModelProviderIdSchema.parse("native"),
+        modelId: ModelIdSchema.parse("test-model"),
+        options: {},
+      },
+    };
+    await initial.host.store.rememberExecutionChoice(ownerId, { selection: own });
+    // Accounts the Cloud Computer has nothing like: the engine through two gateways of the person's.
+    const [otherGateway, gateway] = await Promise.all(
+      ["Another gateway", "My gateway"].map((name) =>
+        initial.host.store.createHarnessInstance({
+          config: { baseUrl: `https://${name.replace(" ", "-").toLowerCase()}.example.test` },
+          driverKind: macEngine.driverKind,
+          environmentId: macEnvironment,
+          name,
+          sourceId: "gateway",
+          stateKind: "isolated",
+        }),
+      ),
+    );
+    const throughGateway = (
+      await initial.host.store.createThread({
+        createdBy: ownerId,
+        environmentId: macEnvironment,
+        harnessInstanceId: gateway!.id,
+        idempotencyKey: "Through my gateway",
+        title: "Through my gateway",
+        modelSelection: own.modelSelection,
+      })
+    ).thread.id;
+    // Two more of the same provider, for the same address: one with work, one kept for later.
+    const [second] = await Promise.all(
+      ["Native 2", "Native 3"].map((name) =>
+        initial.host.store.createHarnessInstance({
+          config: {},
+          driverKind: macEngine.driverKind,
+          environmentId: macEnvironment,
+          name,
+          sourceId: macEngine.sourceId,
+          stateKind: "isolated",
+        }),
+      ),
+    );
+    const onSecond = (
+      await initial.host.store.createThread({
+        createdBy: ownerId,
+        environmentId: macEnvironment,
+        harnessInstanceId: second!.id,
+        idempotencyKey: "On my second account",
+        title: "On my second account",
+        modelSelection: own.modelSelection,
+      })
+    ).thread.id;
+    // Background work never runs on the second one, and prefers the gateway.
+    const homeSettings = JSON.stringify({
+      backgroundModels: {
+        light: [{ engine: "codex", account: gateway!.id }],
+        excludedAccounts: [second!.id],
+      },
+    });
+    const forBackground = async (on: Store) => {
+      const { settings } = await on.getAgentHomeSettings(ownerId);
+      return {
+        prefers: settings.backgroundModels?.light?.map(({ account }) => account),
+        without: settings.backgroundModels?.excludedAccounts,
+      };
+    };
+    await writeFile(join(macHome, "settings.json"), homeSettings);
+    await vi.waitFor(
+      async () =>
+        expect(await forBackground(initial.host.store)).toEqual({
+          prefers: [gateway!.id],
+          without: [second!.id],
+        }),
+      { timeout: 20_000, interval: 50 },
+    );
+    /** The accounts of that provider on a computer, and which one ran the task on the second. */
+    const accountsOf = async (on: Store, environment: EnvironmentId) => ({
+      names: (await on.listHarnessInstances({ environmentIds: [environment] }))
+        .filter(({ sourceId }) => sourceId === macEngine.sourceId)
+        .map(({ name }) => name)
+        .sort(),
+      ranOn: (
+        await on.database
+          .selectFrom("runs")
+          .select("harnessInstanceId")
+          .where("threadId", "=", onSecond)
+          .where("environmentId", "=", environment)
+          .execute()
+      ).map(({ harnessInstanceId }) => harnessInstanceId),
+    });
+    /** What new tasks start on, and what the task on the gateway runs on. */
+    const choices = async (on: Store) => ({
+      newTasks: (await on.getExecutionPreferences(ownerId)).history,
+      throughGateway: await on.database
+        .selectFrom("threads")
+        .select(["environmentId", "harnessInstanceId", "modelSelection"])
+        .where("id", "=", throughGateway)
+        .executeTakeFirstOrThrow(),
+    });
+
     const older = await task("Older task");
     const taxes = await task("Taxes", join(macHome, "taxes-2026"));
     const project = await task("A project on the Mac", outside);
@@ -532,7 +643,7 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
         .orderBy("createdAt")
         .execute();
     expect(await followingWork(initial.host.store.database, ownerId)).toEqual({
-      tasks: 2,
+      tasks: 4,
       automations: 2,
       staying: { tasks: 1, automations: 1, folders: [outside] },
     });
@@ -545,6 +656,7 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
     // The Mac's Runner is gone first, so what the person still asks waits in the copy.
     await sourceRunner.stop();
     await say(initial.host.store, older, "four, before the move");
+    await say(initial.host.store, onSecond, "for the second account only");
     const toCloud = await seal(source, 1);
     await initial.close();
     await toCloud(config);
@@ -562,6 +674,7 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
       data: asDevice,
       environment: macEnvironment,
       conversations: onTheMac,
+      accountLabel: "me@example.test",
     });
     for (const id of [daily, weekly])
       await cloud.database
@@ -616,10 +729,60 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
       folder: null,
       followsMainComputer: false,
     });
+    // The person's choices came along. The gateway waits for its sign-in; nothing else runs there.
+    const engine = await engineOn(cloud, environmentId);
+    const copy = await vi.waitFor(
+      async () => {
+        const accounts = await cloud.listHarnessInstances({ environmentIds: [environmentId] });
+        const found = accounts
+          .filter(({ sourceId }) => sourceId === "gateway")
+          .sort((a, b) => a.name.localeCompare(b.name));
+        expect(found).toMatchObject([
+          { config: otherGateway!.config, name: "Another gateway", isDefault: false },
+          { config: gateway!.config, name: "My gateway", isDefault: false },
+        ]);
+        expect((await choices(cloud)).throughGateway.environmentId).toBe(environmentId);
+        return found[1]!;
+      },
+      { timeout: 20_000, interval: 50 },
+    );
+    expect(await choices(cloud)).toEqual({
+      newTasks: [{ ...own, environmentId, harnessInstanceId: engine.id }],
+      throughGateway: {
+        environmentId,
+        harnessInstanceId: copy.id,
+        modelSelection: own.modelSelection,
+      },
+    });
+    // Each account is its own there too, and the message for the second never ran on the first.
+    await answered(cloud, onSecond, 1);
+    const { names, ranOn } = await accountsOf(cloud, environmentId);
+    expect(names).toEqual(["Native", "Native 2", "Native 3"]);
+    expect(ranOn).toHaveLength(1);
+    // Each knows whose place it took, for the person to tell which sign-in goes where.
+    for (const [id, cameFrom] of [
+      [ranOn[0]!, second!.id],
+      [engine.id, macEngine.id],
+    ] as const)
+      expect(await cloud.getHarnessInstance(id)).toMatchObject({
+        cameFrom,
+        wasSignedInAs: "me@example.test",
+      });
+    // The same file means the same accounts there.
+    await writeFile(join(linuxHome, "settings.json"), homeSettings);
+    await vi.waitFor(
+      async () =>
+        expect(await forBackground(cloud)).toEqual({
+          prefers: [copy.id],
+          without: [second!.id, ranOn[0]],
+        }),
+      { timeout: 20_000, interval: 50 },
+    );
     await say(cloud, taxes, "six, in the folder that moved");
     await answered(cloud, taxes, 2);
     expect(await place(cloud, taxes)).toMatchObject({ environmentId, folder: "taxes-2026" });
     expect(contexts.map(({ workspacePath }) => workspacePath)).toEqual([
+      linuxHome,
       linuxHome,
       join(linuxHome, "taxes-2026"),
     ]);
@@ -628,7 +791,7 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
     expect((await answered(cloud, older, 3))[2]!.reportContext).not.toHaveProperty(
       "executionChange",
     );
-    expect(inTheCloud.map(({ resumed }) => resumed)).toEqual([false, false, true]);
+    expect(inTheCloud.map(({ resumed }) => resumed)).toEqual([false, false, false, true]);
     // The automation that came due in between ran once, there.
     await vi.waitFor(
       async () =>
@@ -654,7 +817,7 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
 
     // And back to the same Mac, by the same way: that device becomes the main computer again.
     expect(await followingWork(cloud.database, ownerId)).toEqual({
-      tasks: 2,
+      tasks: 4,
       automations: 2,
       staying: { tasks: 0, automations: 0, folders: [] },
     });
@@ -691,6 +854,7 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
     await startRunner(undefined, {
       config: local,
       data: asDevice,
+      accountLabel: "me@example.test",
       id: originalId,
       conversations: again,
     });
@@ -702,8 +866,27 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
     expect((await answered(returned, project, 3))[2]!.reportContext).not.toHaveProperty(
       "executionChange",
     );
-    // Both go on in the conversation their engine still has here, the one that left included.
-    expect(again.map(({ resumed }) => resumed)).toEqual([true, true]);
+    expect(await choices(returned)).toEqual({
+      newTasks: [own],
+      throughGateway: {
+        environmentId: macEnvironment,
+        harnessInstanceId: gateway!.id,
+        modelSelection: own.modelSelection,
+      },
+    });
+    await say(returned, onSecond, "ten, on the second account at home");
+    await answered(returned, onSecond, 2);
+    expect(await accountsOf(returned, macEnvironment)).toEqual({
+      names: ["Native", "Native 2", "Native 3"],
+      ranOn: [second!.id],
+    });
+    expect(await forBackground(returned)).toEqual({
+      prefers: [gateway!.id],
+      without: [second!.id],
+    });
+    // Two go on in the conversation their engine still has here, the one that left included. The
+    // second account's began in the cloud.
+    expect(again.map(({ resumed }) => resumed)).toEqual([true, true, false]);
     expect(await place(returned, taxes)).toEqual({
       environmentId: macEnvironment,
       folder: "taxes-2026",

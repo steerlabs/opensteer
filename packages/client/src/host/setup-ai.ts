@@ -6,6 +6,7 @@ import type { ThreadPlacementOption } from "./thread-placement.js";
 
 export const cloudAiSignIn =
   "Sign in once on your Cloud Computer. You can use these AI accounts for tasks there from any of your devices.";
+export const cloudAiAsleep = "Your Cloud Computer is asleep. Wake it to sign in to an AI.";
 export const cloudAiOffline =
   "Your Cloud Computer is offline. In the desktop or mobile app, open Settings → Account → Cloud Computer to check startup or start Linux.";
 

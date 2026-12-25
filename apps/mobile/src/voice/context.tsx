@@ -1,8 +1,7 @@
 import { WorkspaceSidebarContext, type WorkspaceSidebar } from "./workspace-sidebar.js";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
-import { conversationRoute, show, type ShowTarget } from "./navigation.js";
-import { VoiceController, type VoiceTarget } from "@opensteer/client/voice";
-import { handlePersonShow } from "@opensteer/client/host";
+import { AppScreen } from "@opensteer/client/screen";
+import { VoiceController } from "@opensteer/client/voice";
 import { VoiceContext, useVoiceOn } from "@opensteer/client/react";
 import { AppState } from "react-native";
 import { randomUUID } from "expo-crypto";
@@ -13,16 +12,13 @@ import { useDictation } from "../dictation/context.js";
 import { navigationRef } from "../navigation-ref.js";
 import { useVoiceBackgroundStop } from "../platform/use-voice-background-stop.js";
 import { voiceMediaPort } from "../platform/voice.js";
+import { softKeyboardUp } from "../ui/keyboard.js";
 import { useMobileClient, useSelectedHostClient } from "../ui/mobile-client-context.js";
 
-type RouteParams = { deploymentId?: string; threadId?: string; tabId?: string } | undefined;
-
 /**
- * The runtime's one voice controller for the attached Host: a new Host ends
- * the call. Starting voice ends dictation, keeping its words, so only one
- * thing holds the microphone; leaving the foreground ends the call. A Run's
- * `host.show` changes the screen here when it comes from the conversation on
- * screen or beneath a place on it, or from the voice call this phone holds.
+ * This phone's screen as agents see and use it, and its one voice controller, for the attached
+ * Host: a new Host ends the call. Starting voice ends dictation, keeping its words, so only one
+ * thing holds the microphone; leaving the foreground ends the call.
  */
 export function VoiceProvider({ children }: { readonly children: ReactNode }): ReactNode {
   const client = useMobileClient();
@@ -31,22 +27,23 @@ export function VoiceProvider({ children }: { readonly children: ReactNode }): R
   const dictation = useDictation();
   const [controller, setController] = useState<VoiceController | null>(null);
   const [items] = useState(() => new Map<string, WorkspaceList>());
-  const current = useRef<VoiceController | null>(null);
+  const [screen, setScreen] = useState<AppScreen | null>(null);
+  const current = useRef<AppScreen | null>(null);
   const sidebar = useRef<WorkspaceSidebar | null>(null);
   const registerSidebar = useCallback((panel: WorkspaceSidebar) => {
     sidebar.current = panel;
-    current.current?.refreshContext();
+    current.current?.refresh();
     return () => {
       if (sidebar.current !== panel) return;
       sidebar.current = null;
-      current.current?.refreshContext();
+      current.current?.refresh();
     };
   }, []);
   const publish = useCallback(
     (key: string, list: WorkspaceList | null) => {
       if (list) items.set(key, list);
       else if (!items.delete(key)) return;
-      current.current?.refreshContext();
+      current.current?.refresh();
     },
     [items],
   );
@@ -75,57 +72,44 @@ export function VoiceProvider({ children }: { readonly children: ReactNode }): R
             voiceThreadId,
             personalSettings,
             sidebar: sidebar.current?.hostClient === hostClient ? sidebar.current : null,
+            typing: softKeyboardUp() && created.getSnapshot().phase === "idle",
           }
         : null;
     };
+    const opened = new AppScreen(
+      {
+        currentView: () => workspaceView(workspace()),
+        navigate: (target) => navigateWorkspace(workspace(), target),
+      },
+      hostClient,
+    );
     const created = new VoiceController({
       hostClient,
+      screen: opened,
       authorize: (account) => authorizeAiSharing(aiSharing, hostClient, account),
       media: voiceMediaPort,
       createId: randomUUID,
-      currentView: () => workspaceView(workspace()),
-      navigate: (target) => navigateWorkspace(workspace(), target),
       onStart: async () => {
         const owner = dictation.getSnapshot().owner;
         if (owner) await dictation.stop(owner);
       },
     });
-    const unsubscribeShow = hostClient.subscribePersonShow((message) => {
-      const route = conversationRoute();
-      const params = route?.params as RouteParams;
-      const snapshot = hostClient.getSnapshot();
-      // A screen without this Deployment's id, such as Settings, shows none of its conversations.
-      const here = params?.deploymentId === snapshot.deploymentId;
-      const shown = handlePersonShow(
-        snapshot,
-        message,
-        {
-          foreground: AppState.currentState === "active",
-          call: created.call(),
-          threadId: here && route?.name === "Thread" ? (params?.threadId ?? null) : null,
-        },
-        (target) => {
-          return show(client.getSnapshot().selection.deploymentId, showTarget(target));
-        },
-      );
-      if (shown) created.showed(message);
-    });
-    const unsubscribeNavigation = navigationRef.addListener("state", () =>
-      created.refreshContext(),
-    );
-    current.current = created;
+    const unsubscribeNavigation = navigationRef.addListener("state", () => opened.refresh());
+    current.current = opened;
+    setScreen(opened);
     setController(created);
     return () => {
       current.current = null;
-      unsubscribeShow();
       unsubscribeNavigation();
       created.dispose();
+      opened.dispose();
+      setScreen(null);
       setController(null);
     };
   }, [aiSharing, client, dictation, hostClient, items]);
   return (
     <VoiceContext value={controller}>
-      {controller ? <CallLifecycle controller={controller} /> : null}
+      {controller && screen ? <CallLifecycle controller={controller} screen={screen} /> : null}
       <WorkspaceSidebarContext value={registerSidebar}>
         <WorkspaceItems value={publish}>{children}</WorkspaceItems>
       </WorkspaceSidebarContext>
@@ -133,17 +117,18 @@ export function VoiceProvider({ children }: { readonly children: ReactNode }): R
   );
 }
 
-function CallLifecycle({ controller }: { readonly controller: VoiceController }): null {
+function CallLifecycle({
+  controller,
+  screen,
+}: {
+  readonly controller: VoiceController;
+  readonly screen: AppScreen;
+}): null {
   const client = useMobileClient();
   const active = useVoiceOn();
-  useVoiceBackgroundStop(controller);
+  useVoiceBackgroundStop(controller, screen);
   useEffect(() => {
-    return active ? client.drafts.subscribe(() => controller.refreshContext()) : undefined;
-  }, [active, client, controller]);
+    return active ? client.drafts.subscribe(() => screen.refresh()) : undefined;
+  }, [active, client, screen]);
   return null;
-}
-
-/** Where a show goes on this phone: `handlePersonShow` passes only a listed tab, never a closed one. */
-function showTarget(target: VoiceTarget): ShowTarget {
-  return target.kind === "thread" ? target : { kind: "tab", tabId: target.destination.tabId };
 }

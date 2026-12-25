@@ -1,7 +1,14 @@
-import { createHash } from "node:crypto";
-import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createId, HarnessIdSchema, MessageContentSchema, OpensteerError } from "@opensteer/core";
+import {
+  createId,
+  HarnessIdSchema,
+  MessageContentSchema,
+  OpensteerError,
+  type ThreadId,
+  type UserId,
+} from "@opensteer/core";
 import { AttachmentStore } from "@opensteer/database";
 import {
   createStoreFixture,
@@ -18,6 +25,7 @@ import {
   machineAccessPolicyDefault,
   TranscriptFileOpenSchema,
   TranscriptFileContentSchema,
+  type FilePutInput,
   type FileSearchInput,
 } from "@opensteer/protocol";
 import { sql } from "kysely";
@@ -39,7 +47,7 @@ import {
 } from "./transcript-file-access.js";
 import { createTranscriptFileServices } from "./transcript-files.js";
 
-async function fixture() {
+async function fixture(computer?: { asleep: boolean; readonly wake: () => Promise<boolean> }) {
   const f = await createStoreFixture();
   try {
     const task = await f.startRunFixture("transcript-files");
@@ -52,6 +60,7 @@ async function fixture() {
       agentHomePath: homePath,
       dataDirectory: join(root, "runner"),
       helperBinary: testNativeFsHelperBinary,
+      online: () => computer?.asleep !== true,
       runnerId: task.agentHome.computerId,
     });
     const home = new AgentHomeFiles({
@@ -68,11 +77,14 @@ async function fixture() {
       },
     });
     const outputImageStore = new HostOutputImageStore(root);
+    const admit = vi.fn((c: { userId: UserId; threadId: ThreadId | null }) =>
+      admitTranscriptFiles(f.database, { ownerId: c.userId, threadId: c.threadId }),
+    );
     const access = new TranscriptFileAccess({
       home,
       attachments,
       outputImageStore,
-      admit: (c) => admitTranscriptFiles(f.database, { ownerId: c.userId, threadId: c.threadId }),
+      admit,
       taskRoot: (context, runId) => transcriptTaskRoot(f.database, context, runId),
       taskFolder: (userId, place) => taskFolderRoot(f.database, userId, place),
       relativeToAgentHome: (c) => transcriptRelativeToAgentHome(f.database, c),
@@ -80,6 +92,7 @@ async function fixture() {
       outputImage: (i) => readThreadOutputImage(f.database, i),
     });
     const services = createTranscriptFileServices({
+      ...(computer ? { wake: computer.wake } : {}),
       access,
       dataDirectory: root,
       authSecret: "test-secret",
@@ -95,6 +108,7 @@ async function fixture() {
       imagesRoot,
       home,
       access,
+      admit,
       attachments,
       actor: { userId: task.userId, sessionId: "fixture-session" },
       close: async () => {
@@ -107,6 +121,63 @@ async function fixture() {
     throw e;
   }
 }
+it("starts a sleeping computer for a file the person opens, never for the transcript that shows it", async () => {
+  const computer = {
+    asleep: true,
+    wake: vi.fn(async () => {
+      const slept = computer.asleep;
+      computer.asleep = false;
+      return slept;
+    }),
+  };
+  const f = await fixture(computer);
+  try {
+    const context = { userId: f.task.userId, threadId: f.task.threadId };
+    const p = join(f.homePath, "note.txt");
+    await writeFile(p, "ready");
+    expect(await f.access.resolveMany([{ kind: "path", path: p }], context)).toEqual([null]);
+    expect(computer.wake).not.toHaveBeenCalled();
+    const search = { place: { threadId: f.task.threadId }, query: "note" } as FileSearchInput;
+    expect(await f.files.search(search, f.actor, AbortSignal.timeout(5_000))).toEqual({
+      status: "offline",
+    });
+    expect(computer.wake).not.toHaveBeenCalled();
+    const input = { threadId: f.task.threadId, source: { kind: "path" as const, path: p } };
+    const opened = await f.files.open(input, f.actor);
+    if (opened.status !== "ok") throw new Error("The file did not open");
+    expect(opened.preview).toMatchObject({ kind: "text", text: "ready" });
+    // It fell asleep again before the download.
+    computer.asleep = true;
+    const content = await f.files.content(
+      { threadId: f.task.threadId, resource: opened.resource },
+      f.actor,
+    );
+    expect(Buffer.from(content.bytes).toString()).toBe("ready");
+    // A file the person brings starts it as well, and arrives once.
+    computer.asleep = true;
+    const brought = Buffer.from("brought");
+    const piece = {
+      place: { threadId: f.task.threadId },
+      uploadId: randomUUID(),
+      name: "brought.txt",
+      sizeBytes: brought.byteLength,
+      offset: 0,
+    } as FilePutInput;
+    expect(await f.files.put(piece, brought, f.actor, AbortSignal.timeout(5_000))).toEqual({
+      status: "ok",
+      path: "Uploads/brought.txt",
+      received: brought.byteLength,
+    });
+    // Access that ended while the computer was on its way up is refused, not remembered.
+    f.admit.mockClear();
+    f.admit.mockResolvedValueOnce(true).mockResolvedValue(false);
+    computer.asleep = true;
+    expect(await f.files.open(input, f.actor)).toEqual({ status: "unavailable" });
+    expect(f.admit).toHaveBeenCalledTimes(2);
+  } finally {
+    await f.close();
+  }
+});
 it("admits the personal owner and any supplied thread before touching file storage", async () => {
   const f = await fixture();
   try {
@@ -186,6 +257,56 @@ it("searches the folder a task works in, or a new one would, for its owner alone
     ] as const) {
       asked.mockRejectedValueOnce(new OpensteerError(error));
       await expect(search({ threadId })).resolves.toEqual({ status });
+    }
+  } finally {
+    await f.close();
+  }
+});
+it("brings a file to a task's folder in pieces and gives it back in pieces, to its owner alone", async () => {
+  const f = await fixture();
+  try {
+    const signal = new AbortController().signal;
+    const place = { threadId: f.task.thread.id };
+    const file = randomBytes(300_000);
+    const uploadId = randomUUID();
+    const put = (offset: number, end: number, actor = f.actor) =>
+      f.files.put(
+        { place, uploadId, name: "data.bin", sizeBytes: file.byteLength, offset },
+        file.subarray(offset, end),
+        actor,
+        signal,
+      );
+    expect(await put(0, 200_000)).toEqual({ status: "ok", path: null, received: 200_000 });
+    // A piece the computer has already is not fetched again, and nothing waits for it.
+    expect(await put(0, 200_000)).toMatchObject({ received: 200_000 });
+    expect(await put(0, 0)).toMatchObject({ received: 200_000 });
+    expect(await put(200_000, 300_000)).toEqual({
+      status: "ok",
+      path: "Uploads/data.bin",
+      received: 300_000,
+    });
+    expect(await readFile(join(f.homePath, "Uploads/data.bin"))).toEqual(file);
+    const stranger = { ...f.actor, userId: createId("user") };
+    expect(await put(0, 10, stranger)).toEqual({ status: "unavailable" });
+
+    const opened = await f.files.open(
+      { threadId: null, source: { kind: "path", path: join(f.homePath, "Uploads/data.bin") } },
+      f.actor,
+    );
+    if (opened.status !== "ok") throw Error("Expected file");
+    const part = await f.files.content(
+      { threadId: null, resource: opened.resource, range: { offset: 250_000, length: 50_000 } },
+      f.actor,
+    );
+    expect(Buffer.from(part.bytes)).toEqual(file.subarray(250_000));
+    expect(part.metadata.sizeBytes).toBe(50_000);
+    const asked = vi.spyOn(f.home, "put");
+    for (const [error, status] of [
+      [{ code: "runner_offline", reason: "device-asleep", message: "Asleep" }, "asleep"],
+      [{ code: "conflict", reason: "disk-full", message: "Full" }, "disk-full"],
+    ] as const) {
+      asked.mockRejectedValueOnce(new OpensteerError(error));
+      expect(await put(0, 10)).toEqual({ status });
     }
   } finally {
     await f.close();

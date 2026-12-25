@@ -17,10 +17,12 @@ import {
   followedAccounts,
   followingWork,
   markFollowingTasks,
+  placeChoices,
   placeFollowingTasks,
   type FollowingAccount,
 } from "./following-work.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
+import { writeAgentHomeSettings } from "./personal-fixture.test-support.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
@@ -191,6 +193,74 @@ describeStore("work that follows the main computer", (test) => {
       expect((await f.store.claimCommand(id, "there"))?.command.environmentId).toBe(
         there.environmentId,
       );
+  });
+
+  test("has the person's choices name the accounts of the new main computer, once", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("follow-choices");
+    const there = await newComputer(f, task.userId);
+    const { modelSelection } = task.thread;
+    const choice = (harnessInstanceId: HarnessInstanceId, environmentId = there.environmentId) => ({
+      environmentId,
+      harnessInstanceId,
+      modelSelection,
+    });
+    const former = task.harnessInstance.id;
+    const elsewhere = choice(former, task.environmentId);
+    // The person took this one away before: it doesn't come back by an old choice.
+    const [removed] = (await account(f, task.environmentId, former)).values();
+    await f.database
+      .updateTable("harnessInstances")
+      .set({ removedAt: new Date() })
+      .where("id", "=", removed!.harnessInstanceId)
+      .execute();
+    const lost = choice(removed!.harnessInstanceId);
+    const accounts = await account(f, there.environmentId, former);
+    const now = accounts.get(former)!.harnessInstanceId;
+    // Left there by the change (`deployment-adoption.ts`), beside one the person made since.
+    for (const selection of [choice(now), lost, choice(former), elsewhere])
+      await f.store.rememberExecutionChoice(task.userId, { selection });
+    expect(await followedAccounts(f.database)).toMatchObject([{ harnessInstanceId: former }]);
+
+    await placeChoices(f.database, { environmentId: there.environmentId, accounts });
+
+    expect((await f.store.getExecutionPreferences(task.userId)).history).toEqual([
+      elsewhere,
+      choice(now),
+      lost,
+    ]);
+    expect(await followedAccounts(f.database)).toEqual([]);
+  });
+
+  test("takes along an account of the computer's own once settings.json names it", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("follow-settings");
+    const [named, unnamed] = await Promise.all(
+      ["cursor", "grok"].map((driverKind) =>
+        f.store.createHarnessInstance({
+          config: {},
+          driverKind: HarnessIdSchema.parse(driverKind),
+          environmentId: task.environmentId,
+          name: driverKind,
+          stateKind: "ambient",
+        }),
+      ),
+    );
+    await f.database
+      .updateTable("personalSettings")
+      .set({ agentHomeComputerId: task.runnerId })
+      .execute();
+    await writeAgentHomeSettings(f.database, {
+      backgroundModels: { excludedAccounts: [named!.id] },
+    });
+    // Nothing waits, so nothing is asked for.
+    expect(await followedAccounts(f.database)).toEqual([]);
+    await mark(f, task.environmentId);
+    const followed = (await followedAccounts(f.database)).map((one) => one.harnessInstanceId);
+    expect(followed).toContain(named!.id);
+    expect(followed).not.toContain(unnamed!.id);
   });
 
   test("moves a waiting message with the AI picked for it, to that one's counterpart", async ({

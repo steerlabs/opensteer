@@ -1,3 +1,4 @@
+import { finished, Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest, RouteHandlerMethod } from "fastify";
 import { hostApiWhileSealed } from "../server/host-api-registration.js";
 import { normalizeHostError } from "../server/http-errors.js";
@@ -44,6 +45,10 @@ export const routesWhileSealed: ReadonlyMap<string, WhileSealed> = new Map([
   ["GET /.well-known/oauth-protected-resource/mcp", discovery],
   ["GET /.well-known/opensteer", discovery],
   ["GET /.well-known/opensteer/personal-access-route", discovery],
+  [
+    "GET /*",
+    reads("loads Opensteer's own page: changes nothing, and says itself that Opensteer is moving"),
+  ],
   ["GET /healthz", reads("health: says whether this Home is up")],
   ["GET /ready", reads("health: says whether this Home is up")],
   ["GET /internal/app-certificate", reads("reads this Home's app certificate")],
@@ -141,6 +146,12 @@ export const routesWhileSealed: ReadonlyMap<string, WhileSealed> = new Map([
     reads("the move's own sealed archive, for the computer it moves to; reads a file only"),
   ],
   [
+    "GET /maintenance/v1/transfers/:transferId/copies/:copy",
+    reads(
+      "the move's own files, sealed, for the computers it moves to; writes only its own record",
+    ),
+  ],
+  [
     "DELETE /v1/personal-remote-access/executor/main-computer-lease",
     reads("the move's own: releasing the main computer's lease at sign-out, held by the Account"),
   ],
@@ -214,24 +225,28 @@ async function refuse(
 
 /**
  * One HTTP request's place in the seal's counter. It is counted from before it reads the seal
- * until both its handler has settled and its response has ended (sent, failed, or the client
- * gone). A client that disconnects while the handler is still awaiting does not release it: the
- * change may still commit, so the drain waits for it. One abandoned before its handler started
- * is released at once, and admitted again (or refused, if sealed by then) should Fastify still
- * start its handler.
+ * until its handler has settled, its response has ended (sent, failed, or the client gone), and
+ * what the response streams has closed: an answer may still change something while it is sent.
+ * A client that disconnects while any of that goes on does not release it: the change may still
+ * commit, so the drain waits for it. One abandoned before its handler started is released at
+ * once, and admitted again (or refused, if sealed by then) should Fastify still start its
+ * handler.
  */
 class Counted {
   #release: (() => void) | undefined;
   #running = false;
+  #streaming = false;
   #ended = false;
 
   readonly #sealedHome: SealedHome;
   readonly #narrows: boolean;
+  readonly #what: string;
 
-  constructor(sealedHome: SealedHome, rule: WhileSealed | undefined) {
+  constructor(sealedHome: SealedHome, rule: WhileSealed | undefined, what: string) {
     this.#sealedHome = sealedHome;
     this.#narrows = rule?.kind === "narrows";
-    this.#release = sealedHome.enter();
+    this.#what = what;
+    this.#release = sealedHome.enter(what);
   }
 
   /**
@@ -239,21 +254,37 @@ class Counted {
    * it must not run).
    */
   start(): boolean {
-    this.#release ??= this.#narrows ? this.#sealedHome.enter() : this.#sealedHome.admit();
+    this.#release ??= this.#narrows
+      ? this.#sealedHome.enter(this.#what)
+      : this.#sealedHome.admit(this.#what);
     this.#running = this.#release !== undefined;
     return this.#running;
   }
 
-  /** The handler returned or threw. */
-  settled(): void {
+  /** The handler returned, handed back its reply, or threw. What it returned may be the answer. */
+  settled(answer?: unknown): void {
+    if (answer instanceof Readable) this.streams(answer);
     this.#running = false;
-    if (this.#ended) this.release();
+    this.#releaseWhenOver();
+  }
+
+  /** The response sends this stream: whatever makes its bytes is at work until it closes. */
+  streams(payload: Readable): void {
+    this.#streaming = true;
+    finished(payload, () => {
+      this.#streaming = false;
+      this.#releaseWhenOver();
+    });
   }
 
   /** The response finished, failed, or its connection closed. */
   ended(): void {
     this.#ended = true;
-    if (!this.#running) this.release();
+    this.#releaseWhenOver();
+  }
+
+  #releaseWhenOver(): void {
+    if (this.#ended && !this.#running && !this.#streaming) this.release();
   }
 
   release(): void {
@@ -285,7 +316,10 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
  * its client disconnected sends nothing, so no `onSend`, `onError` or `onResponse` follows it.
  * So every route's handler is wrapped (`onRoute`, installed before any route is registered) and
  * marks its own start and settling; `onResponse` (the response finished or failed) and the raw
- * response's `close` (also fired when the client goes away) mark the end of the response.
+ * response's `close` (also fired when the client goes away) mark the end of the response. Nor does
+ * the promise of a handler that hands back its reply settle, ever, once its client left in the
+ * middle of the answer (`Reply.then` waits for an end that doesn't come): it did its own work, so
+ * asking the reply for its end counts as settling.
  */
 export function installSealedHomeGate(app: FastifyInstance, sealedHome: SealedHome | undefined) {
   if (!sealedHome) return;
@@ -304,6 +338,12 @@ export function installSealedHomeGate(app: FastifyInstance, sealedHome: SealedHo
         return sealedHome.refusal().then((error) => {
           throw error;
         });
+      const { then } = reply;
+      // oxlint-disable-next-line unicorn/no-thenable -- a Reply is one already; this only listens in.
+      reply.then = (fulfilled, rejected) => {
+        count.settled();
+        then.call(reply, fulfilled, rejected);
+      };
       // A synchronous handler stays synchronous: one that sends later from a callback must not
       // be turned into a promise Fastify would answer with an empty body.
       let result: unknown;
@@ -314,12 +354,12 @@ export function installSealedHomeGate(app: FastifyInstance, sealedHome: SealedHo
         throw error;
       }
       if (!isThenable(result)) {
-        count.settled();
+        count.settled(result);
         return result;
       }
       return result.then(
         (value) => {
-          count.settled();
+          count.settled(value);
           return value;
         },
         (error: unknown) => {
@@ -341,16 +381,21 @@ export function installSealedHomeGate(app: FastifyInstance, sealedHome: SealedHo
       if (!sealedHome.sealed()) return;
       return refuse(request, reply, rule, await sealedHome.refusal());
     }
-    const count = new Counted(sealedHome, rule);
+    const count = new Counted(sealedHome, rule, `${request.method} ${url}`);
     if (!sealedHome.sealed() || rule?.kind === "narrows") {
       counted.set(request, count);
-      reply.raw.once("close", () => count.ended());
+      // Its client may be gone before this gate was reached: `close` has come then, and never again.
+      if (reply.raw.destroyed) count.ended();
+      else reply.raw.once("close", () => count.ended());
       return;
     }
     count.release();
     // Its handler decides, and counts what it lets through itself.
     if (rule?.kind === "own-rule") return;
     return refuse(request, reply, rule, await sealedHome.refusal());
+  });
+  app.addHook("onSend", async (request, _reply, payload) => {
+    if (payload instanceof Readable) counted.get(request)?.streams(payload);
   });
   app.addHook("onResponse", async (request) => counted.get(request)?.ended());
 }

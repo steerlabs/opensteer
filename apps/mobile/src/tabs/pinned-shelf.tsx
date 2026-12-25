@@ -13,7 +13,7 @@ import { GlassSurface } from "../ui/glass.js";
 import { appear, enter, exit, move } from "../ui/motion.js";
 import { HoldMenu, type HoldMenuItem } from "../ui/hold-menu.js";
 import { pinPlate, pinTilePlace } from "./pin-plate.js";
-import { pinPlateRadius, PinTile, pinWords } from "./pin-tile.js";
+import { pinPlateRadius, PinTile, pinTileRadius, pinWords } from "./pin-tile.js";
 import { tabActionKey, tabActionSpecs } from "./tab-actions.js";
 import { tabTitle } from "./tab-entries.js";
 import { usePressScale } from "../ui/press-scale.js";
@@ -131,6 +131,7 @@ const Pin = memo(function Pin(
       disabled={props.placing || busy}
       items={items}
       menuRef={held.menuRef}
+      previewRadius={pinTileRadius}
       title={tabTitle(place.tab)}
     >
       <Animated.View style={[frame, press.style]}>

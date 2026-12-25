@@ -61,7 +61,9 @@ try {
       ...(clip ? { clip: { x: 0, y: 0, width: 420, height: 860 } } : {}),
     });
   };
+  /** Where a row rests: one that still slides would be gone from there by the time of the press. */
   const middle = async (locator: ReturnType<typeof page.locator>) => {
+    await still();
     const box = (await locator.boundingBox())!;
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   };
@@ -71,7 +73,6 @@ try {
     ...to: readonly { readonly x: number; readonly y: number }[]
   ) => {
     await from.scrollIntoViewIfNeeded();
-    await still();
     const start = await middle(from);
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
@@ -111,7 +112,7 @@ try {
     const words = await newTab.textContent();
     await shot("01-first-pin.png");
     await page.mouse.move(target.x, target.y, { steps: 12 });
-    await page.waitForFunction(() => document.querySelector('.side-pins > [data-sort="lifted"]'));
+    await page.locator(`.side-pins > [data-place-key="${a}"][data-sort="lifted"]`).waitFor();
     await shot("02-first-pin-held.png");
     const held = await saved();
     await page.keyboard.press("Escape");

@@ -69,6 +69,50 @@ describe("tolerant readers", () => {
     });
   });
 
+  it("reads v5 source.sites, source.sites.result and canListSites, which wire-4 refuses", () => {
+    const req = { type: "source.sites", operationId };
+    expect(readHostMessage(frame(req))).toEqual(req);
+    expect(BrowserSourceHostMessageV4Schema.safeParse(req).success).toBe(false);
+    const reply = {
+      type: "source.sites.result",
+      operationId,
+      sites: ["https://github.com", "https://linear.app"],
+    };
+    expect(readClientMessage(frame(reply))).toEqual(reply);
+    expect(
+      readClientMessage(
+        frame({ type: "source.sites.result", operationId, sites: ["https://github.com/path"] }),
+      ),
+    ).toBeNull();
+    const hello = {
+      type: "source.hello",
+      sourceId,
+      token: "t".repeat(40),
+      version: 5,
+      canListSites: true,
+    };
+    expect(readClientMessage(frame(hello))).toEqual(hello);
+  });
+
+  it("reads v5 partialPermissions on source.export.result while keeping wire-4 strict", () => {
+    const exported = {
+      type: "source.export.result",
+      operationId,
+      result: {
+        status: "exported",
+        snapshot: { cookies: [], origins: [] },
+        partialPermissions: true,
+      },
+    };
+    expect(readClientMessage(frame(exported))).toEqual(exported);
+    const noState = {
+      type: "source.export.result",
+      operationId,
+      result: { status: "no-state", partialPermissions: true },
+    };
+    expect(readClientMessage(frame(noState))).toEqual(noState);
+  });
+
   it("reads an unknown status as unsupported", () => {
     expect(
       readClientMessage(frame({ type: "source.inspect.result", operationId, status: "later" })),

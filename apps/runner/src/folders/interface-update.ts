@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { nodeErrorCode } from "@opensteer/shared/nodeError";
 
 const execute = promisify(execFile);
 
@@ -57,6 +58,29 @@ export async function updateInterface(
     (
       await execute(command, args, { cwd: work, env, signal, maxBuffer: 8 * 1024 * 1024 })
     ).stdout.trim();
+  /** The pnpm this computer has. One without, as a Cloud Computer, has npm bring the release's own. */
+  const pnpm = async (...args: string[]) => {
+    try {
+      return await run("pnpm", ...args);
+    } catch (error) {
+      if (nodeErrorCode(error) !== "ENOENT") throw error;
+      const { packageManager } = JSON.parse(await git("show", `${release}:package.json`)) as {
+        readonly packageManager?: unknown;
+      };
+      const [wanted] = /^pnpm@\d+\.\d+\.\d+/u.exec(String(packageManager)) ?? [];
+      if (!wanted) throw error;
+      return run(
+        "npm",
+        "exec",
+        "--yes",
+        "--ignore-scripts",
+        `--package=${wanted}`,
+        "--",
+        "pnpm",
+        ...args,
+      );
+    }
+  };
   // The person's own hooks and commit signing are for their commits, and could stop to ask.
   const git = (...args: string[]) =>
     run("git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", ...args);
@@ -103,12 +127,11 @@ export async function updateInterface(
     }
     merged = revision;
     reason = "Couldn’t install the interface dependencies.";
-    await run("pnpm", "install", "--frozen-lockfile", "--ignore-scripts");
+    await pnpm("install", "--frozen-lockfile", "--ignore-scripts");
     reason = "The merged interface didn’t build.";
     // Beside the source, not in it: a build only names the commit it is of when nothing else is there.
     const built = join(room, "build");
-    await run(
-      "pnpm",
+    await pnpm(
       "--filter",
       "@opensteer/web",
       "exec",

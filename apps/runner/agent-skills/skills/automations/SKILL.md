@@ -1,6 +1,6 @@
 ---
 name: automations
-description: Create, inspect or repair schedules, reminders, webhooks and continuous watches.
+description: Look after something overnight or for weeks, or act at a time or on an event. Create, inspect or repair schedules, reminders, webhooks and continuous watches.
 ---
 
 # Opensteer automations
@@ -13,7 +13,8 @@ An automation is a script that runs on a schedule, at a webhook URL, or continuo
 - A reminder stays on the asking task. An ongoing monitor uses `ownTask: true` and keeps its state under `automations/<automation-id>/` in its working folder; when a check needs a model, it queues its own task with `freshContext: true`, and that task sends real finds to the asking task with `opensteer_task_send` `delivery: "queue"` or by email through a connected plugin. A `report` never notifies anyone. A script that should start a new listed task per run calls `opensteer_task_create`.
 - Opensteer never retries a firing and never pauses an automation for failing: failures and watch crash loops notify its task. Pause it yourself if nothing should run while you repair it, and keep any pause the person made.
 - Respect site blocks, rate limits and `Retry-After`; never change identity or session to get around them. For a CAPTCHA, missing credentials or a needed approval, notify once and suspend the affected checks until it is resolved.
-- After your reply only work your tools run in the background can go on, and it ends if the computer restarts. A later retry or follow-up exists only once an automation or delegated task carries it; never promise one you haven't confirmed.
+- After your reply only work your tools run in the background can go on, and it ends if the computer restarts. A program left running also keeps a Cloud Computer up and paid for day and night, so what must happen every few minutes or hours is an automation, not a loop in a program. A later retry or follow-up exists only once an automation or delegated task carries it; never promise one you haven't confirmed.
+- How you notice something decides what a Cloud Computer costs. A webhook wakes it only for a real event; a schedule starts it for every look; a watch keeps it up day and night, so take one only for what must be seen within seconds. Where nothing can send and looks must come often, let a small plugin of your own look: its schedule runs on the Home, and only a find wakes the computer ([standing work](references/standing-work.md)).
 
 ## Controls
 

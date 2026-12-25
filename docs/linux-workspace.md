@@ -12,7 +12,7 @@ on your Cloud Computer from any of your devices. If you have several computers,
 choose **Cloud Computer** for work you want to continue while your laptop is
 asleep. You return to the same personal computer each time. Your projects,
 installed apps and settings stay on disk when Linux stops.
-You can [allow workers](#workers) to run more tasks at once.
+Heavy commands run on [extra computers](#extra-computers-for-heavy-work).
 
 The checkout page shows the time zone for new memory schedules. Opensteer
 uses your browser’s named zone when available and defaults to UTC. A new
@@ -36,7 +36,7 @@ desktop app.
   manual shutdown. Running time can incur charges.
 - To keep it off, save your work and choose **Shut down**. If it’s asleep,
   wake it first to save open work. Shutting down discards unsaved work,
-  stops and erases any running workers, and disables automatic wake until
+  ends any extra computers, and disables automatic wake until
   you start the computer again. You can still open Opensteer and use your
   other devices.
 
@@ -207,11 +207,26 @@ packages and your home directory stay on the disk. If the program needs
 a window, use a local client that supports a remote server, as T3 Code does.
 You can still select your Mac for work that needs its desktop.
 
+### Open a terminal, an editor or a dev server from your own devices
+
+Ask an agent on your Cloud Computer to open a terminal or VS Code for you. It
+installs a web terminal such as `ttyd` or an editor such as `code-server` and
+publishes it as a [plugin](plugins-and-custom-ui.md) with a page. The page opens
+in Opensteer on your computer and phone with your own sign-in. A program running
+on the Cloud Computer can use an open terminal or editor as you, so have the agent
+stop it when you no longer need it. Ask the same way to see a dev server that
+runs there.
+
+To use `ssh`, VS Code Remote or any port from your own terminal, ask the agent to
+install a private network such as [Tailscale](https://tailscale.com/kb/1193/tailscale-ssh)
+and open the sign-in link it gives you. An open connection keeps the computer
+awake.
+
 ## Leave work running
 
 Closing a laptop leaves Opensteer online. Run long terminal commands in
 `tmux` or a service so closing SSH doesn't end them. An open terminal, active
-agent, running worker or background program can keep Linux awake. Use
+agent, extra computer or background program can keep Linux awake. Use
 **Keep computer running** (**Keep Linux running** on an optional workspace)
 for a service that must remain available, including system services running
 under another account. Running time can incur charges.
@@ -250,6 +265,11 @@ hold a sleep inhibitor while it works. A request to its port cannot wake
 the computer. Check your choices with `pcc sleep status` and use
 `pcc sleep keep <unit>` to withdraw permission.
 
+A service that sleeps with the computer goes on where it was. Its own timers
+stand still meanwhile, so a ten minute wait inside the program ends later by
+the time slept. Calendar timers of systemd that came due run right after the
+wake, and Opensteer's automations wake the computer on time.
+
 After an idle stop, messages in existing Linux tasks, queued automation
 programs and active watches can wake the connected device. Resuming a
 watch on Linux can start billable compute. Pause the watch to let Linux
@@ -262,11 +282,16 @@ which wakes the computer. While the computer is awake and quiet, Opensteer
 gives it at least two hours between scheduled light passes.
 
 For a new task, pick your Cloud Computer. On mobile, open the picker in
-**+**. Choosing a computer or opening a draft leaves it asleep.
+**+**.
 
-- Send the task as usual. It waits in the queue, and Opensteer wakes the
-  computer for it. This can incur charges. The task starts once the computer
-  connects, so you can close the app.
+- Opening a task that runs on it wakes the computer, so that it is up by the
+  time you send. So does **New task** with the computer picked, on a phone
+  once you tap the text box. This can incur charges. If you only look, it
+  sleeps again after about two minutes. A task you send sooner waits in the
+  queue and starts once the computer connects, so you can close the app.
+- An app or page that comes back by itself, after a restart or a reload, wakes
+  nothing. Your first letter there does.
+- Opening a file that is on the computer wakes it as well.
 - To start the computer without a task, choose **Wake computer**. For an
   optional Linux workspace, choose **Wake Linux**. If the computer is shown
   as offline rather than asleep, wake it before you send.
@@ -299,24 +324,31 @@ Stopping preserves files on disk. It doesn't preserve processes in memory.
 Deleting the Cloud Computer also deletes its Linux disk. Moving Opensteer to another
 computer keeps it for 30 days.
 
-## Workers
+## Extra computers for heavy work
 
-A worker is a temporary machine. It uses this computer’s files and sign-ins
-directly, just like a program running here. It is not isolated. Edits on
-either machine are visible to both immediately. Releasing a worker erases
-the worker. Changes to your files remain.
+A test suite, a large build or a type check can use every processor. Agents
+send such a command away with `pcc run -- <command>`. It gets a temporary
+computer of its own and works on a copy of the project, with its installed
+packages. When it ends, the files it changed in the project come back, or none
+of them if something went wrong. Other files, such as those in `/tmp`, stay
+there and are erased. The command can read the rest of your home, but cannot
+reach servers or databases running on your computer. You can use the same
+command yourself.
 
-When Opensteer runs a Claude Code or Codex conversation on a worker, the agent
-there gets no sign-in of its own: it reaches your account through this
-computer, and only this computer renews the sign-in. Programs that read the
-sign-in files directly, such as another agent you start on the worker, share
-your sign-in with this computer.
+One temporary computer stays for up to five minutes, so that your next command
+starts at once. The others are erased as soon as their command has ended.
 
-Workers are off by default. In **Settings → Account → Cloud Computer**, choose
-**Allow workers**. Choose how many can run at once and for how long, then
-confirm the spending permission. Apps and agents share this limit. Workers
-can incur charges after you disconnect.
+On a new Cloud Computer this is on. Turn it off or on in **Settings → Account →
+Cloud Computer** with **Extra computers for heavy work**. While it is off,
+heavy commands take turns on your computer. You pay for the time each temporary
+computer runs, and the same line shows what today's have cost.
 
-Open **Active workers** and choose **Stop** to stop one worker.
-**Turn off workers** stops them all and prevents new ones. When permission
-ends or you shut down the computer, running workers stop. Unsaved work is lost.
+Turning it off, or shutting down your computer, ends the commands still running
+there. Your files stay as they are, and the results of those commands are lost.
+
+A temporary computer belongs to you alone but is not isolated from you: a
+command there can read your files and sign-ins like a program running here.
+When your computer is full, Opensteer can also run a whole Claude Code or Codex
+conversation on one. The agent there works directly in your home and gets no
+sign-in of its own: it reaches your account through your computer, and only
+your computer renews the sign-in.

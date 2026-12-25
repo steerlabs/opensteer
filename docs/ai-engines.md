@@ -36,6 +36,14 @@ nothing for messages that are already waiting on another account. A reply in
 progress finishes on the AI it started with. A waiting message says which AI it
 switches to when that differs.
 
+A new task starts on the model you set for new tasks, or else on the one you chose
+last on that computer. If its account can't run now, the button keeps its name and
+says what is missing, such as **Sign in**. Opensteer never puts another AI in its
+place: that is yours to pick, for this task and for what agents start for you.
+Where you have chosen nothing yet, a new task starts on an account of yours that is
+signed in on that computer. Opensteer starts on a free model by itself only while
+you have no AI account of your own on any computer and never chose one.
+
 If the engine you pick cannot run in the task's access mode, its row and the
 button name the mode it will use, such as **Muse · Supervised**. It is the
 strictest mode that engine has, never a wider one than the task's. An account or
@@ -91,6 +99,29 @@ you already saved in the engine, such as "always allow", still apply.
 An account you added inside Opensteer keeps its own engine home, so it starts
 without the settings of your terminal's account.
 
+### Its MCP servers
+
+For Claude, Codex, OpenCode, Grok, Muse Code and fx, open the account in
+**Settings → AI**, then **MCP servers**, to see the servers that engine loads. On
+the phone, it's in the account's menu. Opening the list starts the servers for a
+moment to check them.
+
+- The switch leaves a server out of tasks in Opensteer. Your terminal and the
+  engine's own configuration stay as they are. A change applies from each task's
+  next message.
+- **Sign in** opens the service's page. The engine keeps the sign-in on that
+  computer, so your terminal has it too.
+- **Try again** checks a server that couldn't start.
+
+Some servers show **Always on**, because the engine can't leave them out of one
+task: all of them in Grok, Muse Code and fx, and in Codex those a Codex plugin
+added. Muse Code doesn't say when a server couldn't start.
+
+Other accounts have no such list. Cursor keeps a server's sign-in and switch with
+each project folder, and an account with a private setup of its own doesn't load
+your servers. Servers set up for a single project aren't listed either. To give a
+tool to every engine at once, [add it as a plugin](plugins-and-custom-ui.md).
+
 ## Keeping engines current
 
 In **Settings → AI**, choose the computer that runs your tasks, then open an
@@ -113,13 +144,15 @@ account to see its engine's version. An update also shows in the list.
 
 **Update engines automatically** is one switch for the whole computer. It covers
 each engine that Opensteer can keep current there: copies from package managers
-that can install an exact release. The switch is off by default. When it is on,
-the computer waits until it has seen the same release for 24 hours and no agent
-is working. If an update fails, it tries once more after a day. Offline checks
-keep the wait and the retry count. You can still update manually. The switch
-appears only after that computer and your Home run a version of Opensteer with
-this setting. Earlier versions had a switch for each engine, and those settings
-don't carry over, so turn the new switch on again if you used them.
+that can install an exact release. The switch is off by default, and on from the
+start on a Cloud Computer. When it is on, the computer waits until it has seen
+the same release for 24 hours and no agent is working. If an update fails, or the
+new version does not start, the computer keeps the version from before and tries
+once more after a day. Offline checks keep the wait and the retry count. You can
+still update manually. The switch appears only after that computer and your Home
+run a version of Opensteer with this setting. Earlier versions had a switch for
+each engine, and those settings don't carry over, so turn the new switch on again
+if you used them.
 
 - Opensteer downloads Antigravity when you add the first account on a computer
   and checks for updates daily.

@@ -16,7 +16,8 @@ import type {
 import {
   accountGettingReady,
   environmentWakesForTask,
-  threadAccountPreparing,
+  wakingWords,
+  threadAccountStatus,
 } from "./thread-placement.js";
 
 /**
@@ -141,13 +142,15 @@ export type ThreadStartWaitKind =
   | "computer-offline"
   | "computer-waking"
   | "agents-stopped"
+  | "files-arriving"
   | "tasks-off"
-  | "account-preparing";
+  | "account-preparing"
+  | "account-signed-out";
 
 /**
  * Why a task's next Run waits, for the web and the phone alike. What holds it now comes before
- * what held it last: an unconfirmed stop, then the computer offline or its agents stopped, then
- * its account.
+ * what held it last: an unconfirmed stop, then the computer offline, its agents stopped or their
+ * files still on the way, then its account.
  */
 export function threadStartWait(
   input: ThreadStopTargetInput & {
@@ -175,7 +178,7 @@ export function threadStartWait(
     return environmentWakesForTask(environment)
       ? {
           kind: "computer-waking",
-          label: `Waking ${environment.name}. This starts once it connects.`,
+          label: `${wakingWords(environment)} This starts once it connects.`,
         }
       : { kind: "computer-offline", label: `${environment.name} is offline` };
   // The person stopped agents on the computer this task runs on.
@@ -183,6 +186,12 @@ export function threadStartWait(
     return {
       kind: "agents-stopped",
       label: `Waiting: agents are stopped on ${environment.name}. This starts when they’re resumed there.`,
+    };
+  // Opensteer moved here a moment ago. Without a word, agents would only seem mute.
+  if (environment?.filesArriving)
+    return {
+      kind: "files-arriving",
+      label: `Waiting: ${environment.name} is still taking over your agents’ files. This starts by itself. If it takes more than a few minutes, shut the computer down and start it again in Settings.`,
     };
   // Connected, and its "Run tasks here" is off. A computer that lost its tools can't run any
   // either, and says so on each of its engines.
@@ -198,9 +207,18 @@ export function threadStartWait(
       kind: "tasks-off",
       label: `Waiting: tasks are turned off on ${environment.name}. Turn them on for it in Devices.`,
     };
-  return threadAccountPreparing(input.environments, input.thread)
-    ? { kind: "account-preparing", label: accountGettingReady(input.thread.harnessLabel) }
-    : null;
+  const { harnessLabel } = input.thread;
+  switch (threadAccountStatus(input.environments, input.thread)) {
+    case "preparing":
+      return { kind: "account-preparing", label: accountGettingReady(harnessLabel) };
+    case "authentication-required":
+      return {
+        kind: "account-signed-out",
+        label: `Waiting: sign in to ${harnessLabel}. This starts by itself after that.`,
+      };
+    default:
+      return null;
+  }
 }
 
 /** The words of `threadStartWait`, which the transcript shows in place of "Starting". */

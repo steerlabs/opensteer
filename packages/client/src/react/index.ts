@@ -59,6 +59,7 @@ export * from "./use-tab-filter.js";
 export * from "./use-thread-visits.js";
 export * from "./use-idle-compaction.js";
 export * from "./use-usage-limit-recovery.js";
+export * from "./use-mcp-servers.js";
 export * from "./use-model-access.js";
 export * from "./use-model-choices.js";
 
@@ -79,6 +80,7 @@ export * from "./use-plugin-workflow-runs.js";
 export * from "./use-plugin-schedule-runs.js";
 export * from "./use-debounced-value.js";
 export * from "./use-client-connection.js";
+export * from "./use-cloud-ai-away.js";
 export * from "./use-client-read.js";
 export * from "./use-client-action.js";
 export * from "./use-message-outbox.js";

@@ -3,7 +3,8 @@ import { ModelDefaultSchema } from "./execution-preferences.js";
 import {
   canContinueSession,
   planSessionTransition,
-  selectionForExecutionComputer,
+  newWorkChoice,
+  startsOnFreeModels,
   type TaskPlacement,
 } from "./task-selection.js";
 import { ModelSelectionSchema, ProviderContinuationIdentitySchema } from "./models.js";
@@ -72,7 +73,7 @@ describe("canContinueSession", () => {
   });
 });
 
-describe("selectionForExecutionComputer", () => {
+describe("newWorkChoice", () => {
   const selection = (modelId: string, options = {}) =>
     ModelSelectionSchema.parse({ modelId, options, providerId: "anthropic" });
   const placement = (
@@ -101,9 +102,10 @@ describe("selectionForExecutionComputer", () => {
   const wanted = (modelId: string, driverKind = "claude") =>
     ModelDefaultSchema.parse({ driverKind, modelSelection: selection(modelId, { fast: true }) });
   const start = (defaultModel: ReturnType<typeof wanted> | undefined, ...rest: TaskPlacement[]) => {
-    const chosen = selectionForExecutionComputer({
+    const { selection: chosen } = newWorkChoice({
       environmentId: "mac",
       defaultModel,
+      freeModels: true,
       history,
       placements: [placement("a", ["claude-haiku-5", "claude-opus-6"]), ...rest],
     });
@@ -125,6 +127,129 @@ describe("selectionForExecutionComputer", () => {
         placement("c", ["claude-fable-6"], { automaticEligible: false }),
       ),
     ).toEqual(["a", "claude-haiku-5"]);
+  });
+
+  const free = ModelSelectionSchema.parse({
+    modelId: "hy4-flash-free",
+    options: {},
+    providerId: "opencode",
+  });
+  const starter = placement("starter", ["hy4-flash-free"], {
+    defaultAccount: true,
+    driverKind: "opencode",
+    modelSelection: free,
+    models: [{ ...free, displayName: "Hy4.1 flash Free", isDefault: true, options: [] }],
+  });
+  const chose = (harnessInstanceId: string, modelId: string, environmentId = "mac") => ({
+    environmentId,
+    harnessInstanceId,
+    modelSelection: selection(modelId),
+  });
+  const next = (input: Partial<Parameters<typeof newWorkChoice>[0]>) => {
+    const choice = newWorkChoice({
+      environmentId: "mac",
+      freeModels: true,
+      history: [],
+      placements: [],
+      ...input,
+    });
+    return {
+      blocked: choice.blocked?.modelSelection.modelId,
+      runs: choice.selection?.harnessInstanceId,
+    };
+  };
+
+  it("leaves the free model it started on by itself once the person has their own account", () => {
+    // Added beside its engine's default account, as the web's "Add account" does.
+    const own = placement("own", ["claude-opus-6"]);
+    const last = { environmentId: "mac", harnessInstanceId: "starter", modelSelection: free };
+    const after = (entry: typeof last & { picked?: true }, ...placements: TaskPlacement[]) =>
+      next({ history: [entry], placements }).runs;
+    expect(after(last, starter)).toBe("starter");
+    expect(after(last, own, starter)).toBe("own");
+    expect(after(last, starter, own)).toBe("own");
+    // Picked, it stays.
+    expect(after({ ...last, picked: true }, own, starter)).toBe("starter");
+  });
+
+  it("keeps a choice whose account can't run, and never starts on another AI in its place", () => {
+    const signedOut = placement("a", ["claude-opus-6"], { available: false, models: [] });
+    const other = placement("other", ["gpt-6"], { driverKind: "codex", defaultAccount: true });
+    const history = [chose("a", "claude-opus-6"), chose("other", "gpt-6")];
+    const kept = { blocked: "claude-opus-6", runs: undefined };
+    expect(next({ history, placements: [signedOut, other, starter] })).toEqual(kept);
+    // Gone altogether, as on a computer that has no such account yet.
+    expect(next({ history, placements: [other, starter] })).toEqual(kept);
+    // A pick for this one task as well.
+    const picked = chose("a", "claude-opus-6");
+    expect(next({ picked, placements: [signedOut, other] })).toEqual(kept);
+    expect(
+      next({ picked: chose("other", "gpt-6"), history, placements: [signedOut, other] }),
+    ).toEqual({ blocked: undefined, runs: "other" });
+  });
+
+  it("waits for the model set for new tasks where it ran before, not for one that is gone", () => {
+    const defaultModel = wanted("claude-opus-6");
+    const other = placement("other", ["gpt-6"], { driverKind: "codex", defaultAccount: true });
+    const history = [chose("other", "gpt-6"), chose("a", "claude-opus-6")];
+    const signedOut = placement("a", ["claude-opus-6"], { available: false, models: [] });
+    expect(next({ defaultModel, history, placements: [signedOut, other] })).toEqual({
+      blocked: "claude-opus-6",
+      runs: undefined,
+    });
+    // Its account runs and no longer has it: the newest choice goes on.
+    const without = placement("a", ["claude-haiku-5"]);
+    expect(next({ defaultModel, history, placements: [without, other] }).runs).toBe("other");
+  });
+
+  it("starts on the person's own account where they chose nothing yet", () => {
+    const history = [chose("a", "claude-opus-6", "studio")];
+    const other = placement("other", ["gpt-6"], { driverKind: "codex", defaultAccount: true });
+    const signedOut = placement("b", ["claude-opus-6"], { available: false, models: [] });
+    const placements = [signedOut, starter, other];
+    const own = { blocked: undefined, runs: "other" };
+    expect(next({ freeModels: false, history, placements })).toEqual(own);
+    expect(
+      next({ defaultModel: wanted("claude-opus-6"), freeModels: false, history, placements }),
+    ).toEqual(own);
+    // Nothing of their own there: they choose, rather than land on a free model.
+    expect(next({ freeModels: false, history, placements: [signedOut, starter] })).toEqual({
+      blocked: undefined,
+      runs: undefined,
+    });
+  });
+
+  it("starts only somebody without any AI of their own on a free model", () => {
+    const catalog = (modelSelection: typeof free, status = "ready") => ({
+      models: [{ ...modelSelection, displayName: "", isDefault: true, options: [] }],
+      status,
+    });
+    const newcomer = { catalogs: [catalog(free)], history: [] };
+    expect(startsOnFreeModels(newcomer)).toBe(true);
+    // Beside it a free model whose name doesn't say so. It is no account of theirs either.
+    const unnamed = { ...selection("grok-code"), displayName: "", isDefault: false, options: [] };
+    const models = [...catalog(free).models, unnamed];
+    expect(startsOnFreeModels({ ...newcomer, catalogs: [{ models, status: "ready" }] })).toBe(true);
+    // Nor is one that only lists its models: nobody is signed in, or none of them can run.
+    const opus = catalog(selection("claude-opus-6")).models[0]!;
+    for (const theirs of [
+      { models: [opus], status: "authentication-required" },
+      { models: [{ ...opus, unavailableReason: "Not in your plan" }], status: "ready" },
+    ])
+      expect(startsOnFreeModels({ ...newcomer, catalogs: [theirs] })).toBe(true);
+    // An endpoint of theirs without a default model is.
+    const endpoint = { models: [{ ...opus, isDefault: false }], status: "ready" };
+    expect(startsOnFreeModels({ ...newcomer, catalogs: [endpoint] })).toBe(false);
+    // The one it started on by itself is no choice.
+    const started = { environmentId: "mac", harnessInstanceId: "starter", modelSelection: free };
+    expect(startsOnFreeModels({ ...newcomer, history: [started] })).toBe(true);
+    for (const known of [
+      { history: [{ ...started, picked: true }] },
+      { history: [chose("a", "claude-opus-6", "studio")] },
+      { defaultModel: wanted("claude-opus-6") },
+      { catalogs: [catalog(free), catalog(selection("claude-opus-6"))] },
+    ])
+      expect(startsOnFreeModels({ ...newcomer, ...known })).toBe(false);
   });
 
   it("falls back where no account there has it", () => {

@@ -9,10 +9,16 @@ import type {
   LocalProfileBinding,
 } from "@opensteer/protocol/browser";
 import type { PageEndReason } from "./page-ownership.js";
+import type { SiteStorage } from "./site-storage.js";
 import type { PageSize, PersonViewport } from "./surface-ledger.js";
 import type { ViewportCapture, ViewportCaptureRequest } from "./viewport-capture.js";
 
 export interface CdpSession extends CdpChannel {
+  guardInput?<T>(
+    method: string,
+    parameters: Record<string, unknown> | undefined,
+    send: () => Promise<T>,
+  ): Promise<T>;
   /** Present on channels that can size the backing surface separately and keep input in CSS pixels. */
   readonly rasterScale?: number | undefined;
   /** Keeps native compositing demanded across an atomic screencast restart. */
@@ -22,6 +28,27 @@ export interface CdpSession extends CdpChannel {
   off(event: string, listener: (parameters: unknown) => void): void;
   on(event: string, listener: (parameters: unknown) => void): void;
   send<Result = unknown>(method: string, parameters?: Record<string, unknown>): Promise<Result>;
+}
+
+/** Keep the page's input observer off the raw transport, which an agent may also use. */
+export function pageCdp(raw: CdpSession): CdpSession {
+  const page: CdpSession = {
+    get rasterScale() {
+      return raw.rasterScale;
+    },
+    ...(raw.retainRendering && { retainRendering: raw.retainRendering.bind(raw) }),
+    ...(raw.cancelDragging && { cancelDragging: raw.cancelDragging.bind(raw) }),
+    close: raw.close.bind(raw),
+    detach: raw.detach.bind(raw),
+    on: raw.on.bind(raw),
+    off: raw.off.bind(raw),
+    onEvent: raw.onEvent.bind(raw),
+    send<T>(method: string, params?: Record<string, unknown>) {
+      const send = () => raw.send<T>(method, params);
+      return page.guardInput?.(method, params, send) ?? send();
+    },
+  };
+  return page;
 }
 
 /**
@@ -544,6 +571,10 @@ export interface LaunchedBrowser {
     cookies: readonly BrowserCookie[],
     deadline: AbortSignal,
   ): Promise<void>;
+  /** Reads the live context's raw CDP cookies without modifying or closing anything. */
+  readCookies?(deadline: AbortSignal): Promise<readonly unknown[]>;
+  /** What sites keep beside cookies, one address at a time; only a profile has it. */
+  readonly siteStorage?: SiteStorage | undefined;
 }
 
 /** Engine support for profiles stored natively on this computer. */

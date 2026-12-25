@@ -7,6 +7,7 @@ import {
 import type { CommandType } from "@opensteer/protocol/command-table";
 import type { HostedHome } from "../browser/hosted-home.js";
 import type { BrowserExits } from "../browser/browser-exit.js";
+import type { CommandAuthority } from "./dispatch.js";
 
 export const browserExitCapability = "hosted-browser-exit-v1" as const;
 
@@ -17,16 +18,10 @@ export function offersBrowserExits(
   return !!hosted?.exits;
 }
 
-/** Released clients still know this wire name. No Home can execute it. */
-export function retiredHomeCommand(type: CommandType): boolean {
-  return type === "browser.pool.restart";
-}
-
 export function homeOffersCommand(
   type: CommandType,
   home?: { readonly offersBrowserExits: () => boolean },
 ): boolean {
-  if (retiredHomeCommand(type)) return false;
   return (
     hostFeatureCapabilities[`command ${type}`] !== browserExitCapability ||
     home?.offersBrowserExits() === true
@@ -88,7 +83,9 @@ export type OwnerCommand =
       readonly kind: "browser-source";
       readonly command: Extract<
         HostApiCommand,
-        { readonly type: "browser.source.rename" | "browser.source.revoke" }
+        {
+          readonly type: "browser.source.rename" | "browser.source.revoke" | "browser.sign-in.copy";
+        }
       >;
     }
   | {
@@ -104,6 +101,7 @@ export type OwnerCommandRun = (
   userId: UserId,
   command: OwnerCommand,
   idempotencyKey: string,
+  authority?: CommandAuthority,
 ) => Promise<HostApiCommandOutput>;
 
 const ownerFamilies: Readonly<Record<string, OwnerCommand["kind"]>> = {
@@ -113,6 +111,7 @@ const ownerFamilies: Readonly<Record<string, OwnerCommand["kind"]>> = {
   "connection.remove": "connection",
   "browser.source.rename": "browser-source",
   "browser.source.revoke": "browser-source",
+  "browser.sign-in.copy": "browser-source",
   "plugin.authorization.cancel": "plugin-oauth",
   "plugin.oauthApp.remove": "plugin-oauth",
 };

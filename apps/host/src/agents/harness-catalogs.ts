@@ -1270,6 +1270,8 @@ export class RunnerStartupCatalogRetryScheduler {
     readonly runnerId: string;
     readonly connectionGeneration: number;
     readonly attempt: number;
+    /** Instead of the backoff for this attempt. */
+    readonly afterMs?: number;
     readonly isCurrent: () => boolean;
     readonly run: (nextAttempt: number) => Promise<void>;
     readonly onError: (error: unknown) => void;
@@ -1281,10 +1283,9 @@ export class RunnerStartupCatalogRetryScheduler {
       clearTimeout(existing.timer);
       this.#timers.delete(input.runnerId);
     }
-    const delayMs = Math.min(
-      this.#retryMaxMs,
-      this.#retryBaseMs * 2 ** Math.min(input.attempt, 10),
-    );
+    const delayMs =
+      input.afterMs ??
+      Math.min(this.#retryMaxMs, this.#retryBaseMs * 2 ** Math.min(input.attempt, 10));
     const entry = {
       connectionGeneration: input.connectionGeneration,
       timer: setTimeout(() => {

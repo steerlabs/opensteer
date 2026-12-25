@@ -165,7 +165,9 @@ integration("production tab authority", () => {
     );
     const item = layout.items.find((x) => x.kind === "group");
     if (item?.kind !== "group") throw Error("Expected group");
-    const close = vi.fn(async () => {});
+    const close = vi.fn<NonNullable<typeof t.service.options.pages.confirmHostedClose>>(
+      async () => {},
+    );
     t.service.options.pages.hasHostedPages = () => true;
     t.service.options.pages.confirmHostedClose = close;
     return { catalog, groupId: item.group.groupId, tabIds, third: catalog.id("c"), close };
@@ -386,6 +388,29 @@ integration("production tab authority", () => {
       const answer = await t.service.closeGroup(person, groupId, "close");
       expect(answer).toMatchObject({ groupClosed: false, closed: [] });
       expect(close).not.toHaveBeenCalled();
+    } finally {
+      t.service.dispose();
+      await t.f.close();
+    }
+  });
+  it("takes a person's hosted tab off the list only when its browser no longer has it", async () => {
+    const t = await fixture();
+    try {
+      const { catalog, tabIds, close } = await hostedGroup(t);
+      const person = { kind: "person", ownerId: t.run.userId } as const;
+      const [pinned, open] = tabIds as [TabId, TabId];
+      await t.store.organize(t.run.userId, { tabIds: [pinned], group: null, pinned: true }, "pin");
+      close.mockImplementation(async (_actor, row) => {
+        if (row.id === open) throw new Error("Close this page in the cloud browser.");
+      });
+      const answer = await t.service.close(person, tabIds, "close");
+      expect(answer.closed).toEqual([pinned]);
+      expect(answer.failed).toMatchObject([{ tabId: open }]);
+      const left = async () => (await t.store.snapshot(t.run.userId)).rows.map((row) => row.id);
+      expect((await left()).sort()).toEqual([open, catalog.id("c")].sort());
+      // A page that still answers from an older look does not bring it back.
+      await catalog.hint({ browserId: "browser", tabs: [page("a")], visits: [], closed: [] });
+      expect(await left()).not.toContain(pinned);
     } finally {
       t.service.dispose();
       await t.f.close();
@@ -711,7 +736,7 @@ integration("production tab authority", () => {
       expect(list.groups).toEqual([]);
       expect(JSON.stringify(list)).not.toContain("denied.test");
       expect(JSON.stringify(list)).not.toContain("Secret mixed group");
-      await expect(t.service.authorizeShow(t.claims, deniedId)).rejects.toMatchObject({
+      await expect(t.service.authorizeShow(t.actor, deniedId)).rejects.toMatchObject({
         code: "not_found",
       });
       expect(await t.service.close(t.actor, [deniedId], "close-denied")).toMatchObject({

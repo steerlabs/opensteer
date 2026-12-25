@@ -15,12 +15,10 @@ import {
   type ExecutionHistory,
   type ExecutionSelection,
 } from "./execution-preferences.js";
-import { composerExecutionSelection, placementForSelection } from "./model-catalog.js";
+import { placementForSelection } from "./model-catalog.js";
 
-import { selectionForDefaultModel } from "@opensteer/core";
-export { selectionForExecutionComputer } from "@opensteer/core";
+import { newWorkChoice, startsOnFreeModels } from "@opensteer/core";
 import {
-  automaticallyRunnable,
   environmentWakesForTask,
   threadPlacementOptions,
   type LocalRunnerIdentity,
@@ -338,42 +336,23 @@ export function resolveComposerExecution(
     chosen !== null && (environmentId === null || chosen.environmentId === environmentId)
       ? chosen
       : null;
-  const activeRemembered =
-    environmentId !== null
-      ? (selectionForDefaultModel({
-          defaultModel: input.executionPreferences.defaultModel,
-          environmentId,
-          placements: runnable,
-        }) ??
-        input.executionPreferences.history.find((entry) => entry.environmentId === environmentId) ??
-        null)
-      : remembered;
-  const mainIds =
+  const { defaultModel, history } = input.executionPreferences;
+  // As the Home picks for new work, so the first AI someone signs in to is the one a task starts on.
+  const { blocked, selection } =
     environmentId === null
-      ? new Set(
-          input.environments
-            .filter((environment) => environment.kind === "main")
-            .map(({ id }) => id),
-        )
-      : null;
-  // As the Home picks for new work (`selectionForExecutionComputer`): the default account, else
-  // any a default may use, so the first AI someone signs in to is the one a task starts on.
-  const usable = environmentTakingTasks
-    ? placements.filter(
-        (option) =>
-          automaticallyRunnable(option) && (mainIds === null || mainIds.has(option.environmentId)),
-      )
-    : [];
-  const defaultPlacement = usable.find((option) => option.defaultAccount) ?? usable[0] ?? null;
-  const selection = environmentTakingTasks
-    ? composerExecutionSelection({
-        chosen: activeChosen,
-        defaultPlacement,
-        placements,
-        remembered: activeRemembered,
-      })
-    : null;
-  const blocked = selection === null ? (activeChosen ?? activeRemembered) : null;
+      ? { blocked: chosen ?? remembered, selection: null }
+      : newWorkChoice({
+          defaultModel,
+          environmentId,
+          freeModels: startsOnFreeModels({
+            catalogs: input.environments.flatMap(({ harnessCatalogs }) => harnessCatalogs),
+            defaultModel,
+            history,
+          }),
+          history,
+          picked: activeChosen,
+          placements: environmentTakingTasks ? placements : [],
+        });
   const blockedPlacement = blocked ? placementForSelection(placements, blocked) : null;
   const selectedPlacement = selection ? placementForSelection(placements, selection) : null;
   return {
@@ -509,15 +488,22 @@ function computerDetail(
     : mark(presence);
 }
 
-/** How the computer of one environment is: a Cloud Computer or a server never sleeps. */
+/**
+ * How the computer of one environment is. A server never sleeps. The computer a Cloud Computer's
+ * agents work on does, and while the Home can wake it, that is what it is doing.
+ */
 export function environmentPresence(
-  environment: Pick<EnvironmentSummary, "managedWorkspace">,
+  environment: Pick<EnvironmentSummary, "managedWorkspace"> & {
+    readonly can?: Pick<EnvironmentSummary["can"], "wakeWorkspace">;
+  },
   machine: Pick<MachineSummary, "kind"> | undefined,
   awake: boolean,
 ): string {
   return computerPresence({
     awake,
     alwaysOn:
-      environment.managedWorkspace === true || (machine !== undefined && isServerMachine(machine)),
+      environment.can?.wakeWorkspace !== true &&
+      (environment.managedWorkspace === true ||
+        (machine !== undefined && isServerMachine(machine))),
   });
 }

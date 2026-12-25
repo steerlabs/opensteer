@@ -2,13 +2,17 @@ import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   createId,
   runTerminationUnprovenCode,
+  threadReportBatchMaxEntries,
+  threadReportMaxPendingEntries,
   type AuthSessionId,
   type EnvironmentId,
   type RunnerId,
+  type ThreadId,
 } from "@opensteer/core";
 import { createDeviceSessionBindingSignature } from "@opensteer/runner-auth";
 import { sql } from "kysely";
 import { expect } from "vitest";
+import { assertHomeOwner, assertPersonalOwner } from "./private-resource-owner.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { createDatabase, withDatabaseTransaction } from "./connection.js";
 import {
@@ -24,12 +28,17 @@ import {
 import {
   ensureMainComputerRow,
   mainComputerStanding,
+  mainComputerStatus,
   readMainComputer,
   recordLeaseRenewed,
+  writeMainComputerChange,
 } from "./main-computer-store.js";
 import { environmentAgentsOff } from "./device-store.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
+import { commitPersonalMutation } from "./personal-mutation.js";
+import { beginPersonalRunFinish } from "./personal-run-state.js";
+import { recoverLostRunTransaction } from "./run-recovery.js";
 import { jsonValue, threadPathLinks } from "./store-primitives.js";
 import {
   describeStore,
@@ -49,6 +58,7 @@ async function adopt(
     /** The Change is aimed at a device of this Opensteer, whose environment the target keeps. */
     readonly promote?: { readonly runnerId: RunnerId; readonly environmentId: EnvironmentId };
     readonly completion?: { readonly fromEpoch: number };
+    readonly environmentId?: EnvironmentId;
   } = {},
 ) {
   await sql`create table deployment_adoption_in_progress (archive_id text not null, started_at timestamptz not null default now())`.execute(
@@ -78,7 +88,8 @@ async function adopt(
           hostInstanceId: createId("hostInstance"),
           canonicalOrigin: "http://target.example.invalid:4310",
           deploymentShape: { kind: "personal" },
-          environmentId: options.promote?.environmentId ?? createId("environment"),
+          environmentId:
+            options.promote?.environmentId ?? options.environmentId ?? createId("environment"),
         },
         ...(options.promote ? { promoteRunnerId: options.promote.runnerId } : {}),
         ...(options.completion
@@ -565,7 +576,7 @@ describeStore("adopting a Deployment", (test) => {
       ).toEqual({ off: !tasks });
     });
 
-  test("after a change, new tasks no longer start on the old main computer by the last choice", async ({
+  test("after a change, new tasks start on the new main computer, on the AI the person chose", async ({
     storeFixture: f,
   }) => {
     const task = await f.createRunFixture("adopt-choices");
@@ -578,6 +589,8 @@ describeStore("adopting a Deployment", (test) => {
       modelSelection: { providerId: "native", modelId: "test-model", options: {} },
     });
     const onDevice = choice(device.environmentId);
+    const onMain = choice(main.environmentId);
+    const defaultModel = { driverKind: "native", modelSelection: onMain.modelSelection };
     const { executionPreferences: before } = await f.database
       .selectFrom("personalSettings")
       .select("executionPreferences")
@@ -587,16 +600,36 @@ describeStore("adopting a Deployment", (test) => {
       .set({
         executionPreferences: jsonValue({
           ...before,
-          history: [choice(main.environmentId), onDevice],
+          defaultModel,
+          history: [onMain, onDevice],
         } as never),
       })
       .execute();
 
-    await adopt(f);
+    const environmentId = createId("environment");
+    await adopt(f, { environmentId });
 
     expect(await f.store.getExecutionPreferences(task.userId)).toEqual({
       ...before,
-      history: [onDevice],
+      defaultModel,
+      history: [{ ...onMain, environmentId }, onDevice],
+    });
+  });
+
+  test("after a change, what needs the new main computer waits for it instead of refusing the owner", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-waits");
+    await f.enablePersonalRemoteAccess();
+    await mainComputer(f);
+    await adopt(f);
+    await expect(assertPersonalOwner(f.database, task.userId)).rejects.toMatchObject({
+      code: "conflict",
+      retryable: true,
+    });
+    await assertHomeOwner(f.database, task.userId);
+    await expect(assertHomeOwner(f.database, createId("user"))).rejects.toMatchObject({
+      code: "forbidden",
     });
   });
 
@@ -803,6 +836,23 @@ describeStore("restoring a backup", (test) => {
     }
     return (await readMainComputer(f.database))!.restoreId!;
   }
+  test("takes a backup made after a move that ended by itself, and none of an open move", async ({
+    storeFixture: f,
+  }) => {
+    await f.createRunFixture("adopt-stayed");
+    await ensureMainComputerRow(f.database);
+    await writeMainComputerChange(f.database, { step: "beginning" });
+    await expect(restore(f)).rejects.toThrow(/Home in a move/u);
+    const stayed = { reason: "disk-full", at: new Date().toISOString() } as const;
+    await writeMainComputerChange(f.database, null, stayed);
+    // Nothing but the sentence is left of the move, for every reader of the row.
+    const ended = await readMainComputer(f.database);
+    expect(ended).toMatchObject({ change: null, stayed });
+    expect(mainComputerStatus(ended)).toMatchObject({ state: "ok", change: null, stayed });
+    await restore(f);
+    // It was about the computer the backup is from.
+    expect(mainComputerStatus(await readMainComputer(f.database))?.stayed).toBeUndefined();
+  });
   test("takes its Account's fence, waits for a lease, and refuses an older fence", async ({
     storeFixture: f,
   }) => {
@@ -834,12 +884,12 @@ describeStore("restoring a backup", (test) => {
       })
       .execute();
     // The snapshot was started once without its fence: its Account told it that it is superseded.
+    const backup = new Date("2026-12-24T19:52:45.000Z");
+    const superseded = { supersededEpoch: 2, supersededAt: now, leaseRenewedAt: backup };
     await f.database
       .insertInto("mainComputer")
-      .values({ singletonKey: "primary", change: null, supersededEpoch: 2, supersededAt: now })
-      .onConflict((one) =>
-        one.column("singletonKey").doUpdateSet({ supersededEpoch: 2, supersededAt: now }),
-      )
+      .values({ singletonKey: "primary", change: null, ...superseded })
+      .onConflict((one) => one.column("singletonKey").doUpdateSet(superseded))
       .execute();
     const held = async () => {
       const { epoch } = await f.database
@@ -863,6 +913,7 @@ describeStore("restoring a backup", (test) => {
       supersededEpoch: null,
       restoreStandalone: false,
     });
+    expect(mainComputerStatus(row)?.restoredFrom).toBe(backup.toISOString());
     for (const stale of [fence(2, "b"), fence(3, "d"), fence(4, "c")])
       await expect(restore(f, true, stale)).rejects.toThrow(/not the newest fence/u);
     expect(await held()).toEqual(fence(3, "c"));
@@ -936,6 +987,289 @@ describeStore("restoring a backup", (test) => {
     expect(trigger.nextFireAt!.getTime()).toBeGreaterThan(now.getTime());
     expect((await f.triggers.claimDueSchedules(trigger.nextFireAt!)).occurrences).toHaveLength(1);
     expect(await f.store.claimCommand(queued.command.id, "resumed")).not.toBeNull();
+  });
+  test("repeats no firing the backup still had open", async ({ storeFixture: f }) => {
+    const task = await f.createRunFixture("restore-open-work");
+    await f.triggers.create({
+      actorThreadId: null,
+      anchorThreadId: task.threadId,
+      createdBy: task.userId,
+      idempotencyKey: "restore-open-work-hook",
+      name: "Hook",
+      script: { interpreter: null, text: "console.log('ok')" },
+      source: { kind: "webhook" },
+      webhookRouteKey: "wh_restore1234567890123456789012345",
+    });
+    const deliver = async (id: string) =>
+      (
+        await f.triggers.enqueueWebhook({
+          headers: {},
+          method: "POST",
+          payload: { id },
+          routeKey: "wh_restore1234567890123456789012345",
+        })
+      ).occurrence;
+    const claimed = await deliver("claimed");
+    const waiting = await deliver("waiting");
+    await f.store.claimCommand(claimed.commandId, "before-the-backup");
+
+    await restore(f);
+    await resumeAfterRestore(f.database, await restore(f));
+
+    const firings = await f.database
+      .selectFrom("triggerOccurrences")
+      .innerJoin("commands", "commands.id", "triggerOccurrences.commandId")
+      .select(["triggerOccurrences.status", "commands.status as command"])
+      .where("triggerOccurrences.id", "in", [claimed.id, waiting.id])
+      .execute();
+    expect(firings).toEqual([
+      { status: "unknown", command: "unknown" },
+      { status: "unknown", command: "unknown" },
+    ]);
+  });
+  test("a message that was waiting runs only after its agent read that it may have done it before", async ({
+    storeFixture: f,
+  }) => {
+    const waitingTask = async (label: string, reports = 0) => {
+      const task = await f.createRunFixture(label);
+      const send = (text: string, policy: "queue" | "report") =>
+        f.store.enqueueThreadInput({
+          content: [{ type: "text", text }],
+          idempotencyKey: `${label}-${policy}`,
+          policy,
+          requestedBy: task.userId,
+          source: { kind: "human" },
+          threadId: task.threadId,
+        });
+      await send("Send the mail", "queue");
+      if (reports > 0) {
+        const { message: first } = await send("A report", "report");
+        const message = await f.database
+          .selectFrom("messages")
+          .selectAll()
+          .where("id", "=", first.id)
+          .executeTakeFirstOrThrow();
+        const { approvalSort: _, ...input } = await f.database
+          .selectFrom("threadInputs")
+          .selectAll()
+          .where("messageId", "=", first.id)
+          .executeTakeFirstOrThrow();
+        const copies = Array.from({ length: reports - 1 }, (_copy, index) => ({
+          id: createId("message"),
+          rank: 1_000 + index,
+        }));
+        await f.database
+          .insertInto("messages")
+          .values(
+            copies.map(({ id, rank }) => ({
+              ...message,
+              id,
+              sequence: rank,
+              author: jsonValue(message.author),
+              content: jsonValue(message.content),
+            })),
+          )
+          .execute();
+        await f.database
+          .insertInto("threadInputs")
+          .values(
+            copies.map(({ id, rank }) => ({
+              ...input,
+              messageId: id,
+              queueRank: rank * 1_000_000,
+              idempotencyKey: `${label}-${rank}`,
+              authoritySource: jsonValue(input.authoritySource),
+              replyTarget: null,
+            })),
+          )
+          .execute();
+        await f.database
+          .updateTable("threads")
+          .set({ nextMessageSequence: "5000" })
+          .where("id", "=", task.threadId)
+          .execute();
+      }
+      return task;
+    };
+    const idle = await waitingTask("restore-waiting-idle");
+    const removed = await waitingTask("restore-waiting-removed");
+    // The note would come after more reports than a Run reads.
+    const crowded = await waitingTask("restore-waiting-crowded", threadReportBatchMaxEntries);
+    // No room for one more report.
+    const full = await waitingTask("restore-waiting-full", threadReportMaxPendingEntries);
+    // A message behind a Run that was at work has no Run of its own yet.
+    const behind = await f.startRunFixture("restore-waiting-behind");
+    await f.store.enqueueThreadInput({
+      content: [{ type: "text", text: "And the second mail" }],
+      idempotencyKey: "restore-waiting-behind-next",
+      policy: "queue",
+      requestedBy: behind.userId,
+      source: { kind: "human" },
+      threadId: behind.thread.id,
+    });
+    await f.database
+      .updateTable("threads")
+      .set({ removedAt: new Date() })
+      .where("id", "=", removed.threadId)
+      .execute();
+
+    await restore(f);
+    // The same restore once more, at another time.
+    await f.database
+      .updateTable("mainComputer")
+      .set({ leaseRenewedAt: new Date("2026-12-24T19:52:45.000Z") })
+      .execute();
+    await resumeAfterRestore(f.database, await restore(f));
+
+    const outcome = async (threadId: ThreadId) => {
+      // Its computer proved the stop of the Run that was at work.
+      const { inputQueuePaused } = await f.database
+        .updateTable("threads")
+        .set({ unconfirmedStopRunId: null })
+        .where("id", "=", threadId)
+        .returning("inputQueuePaused")
+        .executeTakeFirstOrThrow();
+      const run = await f.database
+        .selectFrom("runs")
+        .innerJoin("commands", "commands.runId", "runs.id")
+        .select(["runs.id", "commands.id as commandId"])
+        .where("runs.threadId", "=", threadId)
+        .where("runs.status", "=", "queued")
+        .where("commands.type", "=", "run.execute")
+        .where("commands.status", "=", "pending")
+        .executeTakeFirstOrThrow();
+      const claimed = await f.store.claimCommand(run.commandId, "resumed");
+      expect(claimed === null).toBe(inputQueuePaused);
+      const notes = await f.database
+        .selectFrom("threadInputs")
+        .innerJoin("messages", "messages.id", "threadInputs.messageId")
+        .select("messages.content")
+        .where("threadInputs.runId", "=", run.id)
+        .where(sql<boolean>`messages.author->>'cause' in ('restored-from-backup', 'run-recovery')`)
+        .execute();
+      return { inputQueuePaused, notes: notes.map(({ content }) => JSON.stringify(content)) };
+    };
+    const warned = {
+      inputQueuePaused: false,
+      notes: [expect.stringMatching(/brought back to its state of.*as you judge best/u)],
+    };
+    const held = { inputQueuePaused: true, notes: [] };
+    expect(await outcome(idle.threadId)).toEqual(warned);
+    expect(await outcome(behind.thread.id)).toEqual(warned);
+    expect(await outcome(crowded.threadId)).toEqual(held);
+    expect(await outcome(full.threadId)).toEqual(held);
+  });
+  test("a restore settles what it cut off to the end, and repeats no number a Runner has seen", async ({
+    storeFixture: f,
+  }) => {
+    // More open steps than one batch of a Run's end takes, and a message waiting behind them.
+    const large = await f.startRunFixture("restore-large");
+    await sql`insert into tool_calls(id,thread_id,run_id,call_id,origin,tool,step,arguments,status,started_at)
+      select 'large-'||n,${large.threadId},${large.run.id},'harness:large-'||n,'host-harness',
+        '{"name":"read","namespace":"harness"}','{"kind":"other","effect":"write","name":"read"}',
+        '{}','open',clock_timestamp()
+      from generate_series(1,145) n
+    `.execute(f.database);
+    await f.store.enqueueThreadInput({
+      content: [{ type: "text", text: "And the second mail" }],
+      idempotencyKey: "restore-large-next",
+      policy: "queue",
+      requestedBy: large.userId,
+      source: { kind: "human" },
+      threadId: large.threadId,
+    });
+    // The Host knew this one's end and was writing it down.
+    const ending = await f.startRunFixture("restore-ending");
+    await commitPersonalMutation(f.database, (tx, mutation) =>
+      beginPersonalRunFinish(tx, mutation, {
+        runId: ending.run.id,
+        intent: {
+          mode: "host",
+          attemptId: null,
+          bindingGeneration: ending.bindingGeneration,
+          outcome: "completed",
+          completedAt: new Date().toISOString(),
+          replyMessageId: null,
+        },
+      }),
+    );
+    // This one was about to go on after a crash, and the next had just been handed out again. Their
+    // notes say nothing of the restore.
+    const crash = async (label: string) => {
+      const task = await f.startRunFixture(label);
+      await commitPersonalMutation(f.database, (tx) =>
+        recoverLostRunTransaction(tx, {
+          failure: {
+            code: "runner_restarted",
+            message: "Runner restarted",
+            retryable: false,
+            status: "failed",
+          },
+          links: threadPathLinks,
+          mayStillRun: true,
+          now: new Date(),
+          runId: task.run.id,
+        }),
+      );
+      return task;
+    };
+    const crashed = await crash("restore-crashed");
+    const handedOut = await crash("restore-handed-out");
+    const { id: commandId } = await f.database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", handedOut.run.id)
+      .where("status", "=", "pending")
+      .executeTakeFirstOrThrow();
+    expect(await f.store.claimCommand(commandId, "before-the-backup")).not.toBeNull();
+    await f.bindAgentControlRun(handedOut, handedOut.run.id, handedOut.runnerBootId);
+    // This one had not begun. Its number may have been used up since.
+    const queued = await f.createRunFixture("restore-queued");
+    await f.store.enqueueThreadInput({
+      content: [{ type: "text", text: "Send the mail" }],
+      idempotencyKey: "restore-queued",
+      policy: "queue",
+      requestedBy: queued.userId,
+      source: { kind: "human" },
+      threadId: queued.threadId,
+    });
+    const tasks = async () =>
+      new Map(
+        (
+          await f.database
+            .selectFrom("runs")
+            .innerJoin("threads", "threads.id", "runs.threadId")
+            .innerJoin("providerSessions", "providerSessions.id", "runs.providerSessionId")
+            .select(["runs.threadId", "runs.status", "threads.inputQueuePaused"])
+            .select(["runs.finishIntent", "providerSessions.bindingGeneration"])
+            .execute()
+        ).map(({ threadId, ...task }) => [threadId, task]),
+      );
+    const before = await tasks();
+
+    await restore(f);
+    await resumeAfterRestore(f.database, await restore(f));
+
+    const after = await tasks();
+    const settled = ({ threadId }: { readonly threadId: ThreadId }) => {
+      const { bindingGeneration, ...task } = after.get(threadId)!;
+      // Far beyond what the lost time can have counted to.
+      return { ...task, unseen: bindingGeneration > before.get(threadId)!.bindingGeneration + 500 };
+    };
+    const goesOn = { status: "queued", finishIntent: null, inputQueuePaused: false, unseen: true };
+    expect({
+      large: settled(large),
+      queued: settled(queued),
+      ending: settled(ending),
+      crashed: settled(crashed),
+      handedOut: settled(handedOut),
+    }).toEqual({
+      large: goesOn,
+      queued: goesOn,
+      ending: { ...goesOn, status: "completed" },
+      crashed: { ...goesOn, inputQueuePaused: true },
+      handedOut: goesOn,
+    });
   });
   test("only a colocated main Runner keeps its key across a restore", async ({
     storeFixture: f,
@@ -1012,8 +1346,16 @@ describeStore("restoring a backup", (test) => {
     await device.bind(await session(f, task.userId));
     await expect(f.store.authenticateRunnerConnection(device.descriptor)).resolves.toBeDefined();
   });
-  test("does not resend messages or repeat unconfirmed work", async ({ storeFixture: f }) => {
+  test("does not resend messages, and lets what it was running go on with the gap named", async ({
+    storeFixture: f,
+  }) => {
     const running = await f.startRunFixture("restore-running");
+    const backup = { leaseRenewedAt: new Date("2026-12-24T19:52:45.000Z") };
+    await f.database
+      .insertInto("mainComputer")
+      .values({ singletonKey: "primary", change: null, ...backup })
+      .onConflict((one) => one.column("singletonKey").doUpdateSet(backup))
+      .execute();
     const { configured, conversationId } = await f.createChannelDeliveryFixture("adopt-change");
     const delivery = (status: "pending" | "leased" | "attempt-started" | "retryable-failed") =>
       f.insertChannelDelivery({ accountId: configured.account.id, conversationId, status });
@@ -1025,6 +1367,13 @@ describeStore("restoring a backup", (test) => {
     };
 
     const id = await restore(f);
+    const [waiting] = await f.database
+      .selectFrom("commands")
+      .select("id")
+      .where("runId", "=", running.run.id)
+      .where("status", "=", "pending")
+      .execute();
+    expect(await f.store.claimCommand(waiting!.id, "before-resume")).toBeNull();
     await resumeAfterRestore(f.database, id);
     const rows = await f.database
       .selectFrom("bridgeDeliveries")
@@ -1032,14 +1381,23 @@ describeStore("restoring a backup", (test) => {
       .where("id", "in", Object.values(ids))
       .execute();
     expect(rows).toEqual(Array(4).fill({ status: "unknown", claimOwner: null }));
-    expect(
-      (
-        await f.database
-          .selectFrom("runs")
-          .select("failure")
-          .where("id", "=", running.run.id)
-          .executeTakeFirstOrThrow()
-      ).failure,
-    ).toMatchObject({ code: runTerminationUnprovenCode });
+    const run = await f.database
+      .selectFrom("runs")
+      .innerJoin("commands", "commands.runId", "runs.id")
+      .innerJoin("messages", "messages.runId", "runs.id")
+      .select(["runs.status", "commands.id as commandId", "messages.content"])
+      .where("runs.id", "=", running.run.id)
+      .where("commands.status", "=", "pending")
+      .where(sql<boolean>`messages.author->>'cause' = 'run-recovery'`)
+      .executeTakeFirstOrThrow();
+    expect(run.status).toBe("queued");
+    expect(JSON.stringify(run.content)).toMatch(
+      /state of about 2026-12-24 19:52 UTC.*mails you may have sent.*as you judge best/u,
+    );
+    await f.database
+      .updateTable("mainComputer")
+      .set({ leaseUntil: new Date(Date.now() + 60_000) })
+      .execute();
+    expect(await f.store.claimCommand(run.commandId, "resumed")).not.toBeNull();
   });
 });

@@ -4,7 +4,7 @@ import { createNotificationsIntroFile, NotificationsIntro } from "./notification
 import type { PushRegistrationStatus } from "./push-registration.js";
 
 const filePath = "/private/notifications-intro.json";
-const onConnectedHome = { connected: true, onHome: true };
+const onConnectedHome = { answered: true, connected: true, onHome: true };
 
 function intro(
   privateFiles: MemoryPrivateFilesystem,
@@ -23,11 +23,12 @@ function intro(
 }
 
 describe("the notifications intro", () => {
-  it("is offered on a connected Home while the system can still ask", async () => {
+  it("is offered on a connected Home once an agent answered, while the system can still ask", async () => {
     const gate = intro(new MemoryPrivateFilesystem());
 
-    await expect(gate.due({ connected: false, onHome: true })).resolves.toBe(false);
-    await expect(gate.due({ connected: true, onHome: false })).resolves.toBe(false);
+    await expect(gate.due({ ...onConnectedHome, answered: false })).resolves.toBe(false);
+    await expect(gate.due({ ...onConnectedHome, connected: false })).resolves.toBe(false);
+    await expect(gate.due({ ...onConnectedHome, onHome: false })).resolves.toBe(false);
     await expect(gate.due(onConnectedHome)).resolves.toBe(true);
   });
 

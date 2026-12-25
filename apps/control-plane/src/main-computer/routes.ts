@@ -4,18 +4,22 @@ import {
   HostLeaseRequestSchema,
   HostLeaseResponseSchema,
   HostTransferBeginResponseSchema,
+  HostTransferCopyResponseSchema,
   hostLeasePath,
   hostOffersCloudComputerHeader,
   hostTransfersPath,
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
   AccountDeploymentAbandonResponseSchema,
+  AccountDeploymentReclaimResponseSchema,
   AccountTransferClaimRequestSchema,
   AccountTransferViewSchema,
   HostTransferArchiveResponseSchema,
   HostTransferCompleteResponseSchema,
   TransferCancelResponseSchema,
   TransferClaimSchema,
+  AccountTransferCopyRequestSchema,
+  AccountTransferCopyResponseSchema,
   type AccountDeploymentAbandonResponse,
   type AccountTransferView,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
@@ -111,6 +115,16 @@ export function registerMainComputerRoutes(
       ),
     );
   });
+  app.post(`${hostTransfersPath}/:transferId/copy`, async (request) => {
+    const { transferId } = TransferParamsSchema.parse(request.params);
+    return HostTransferCopyResponseSchema.parse(
+      await transfers().offerCopy(
+        firstHeader(request.headers.authorization),
+        transferId,
+        request.body,
+      ),
+    );
+  });
   app.delete(`${hostTransfersPath}/:transferId`, async (request) => {
     const { transferId } = TransferParamsSchema.parse(request.params);
     return TransferCancelResponseSchema.parse(
@@ -135,6 +149,17 @@ export function registerMainComputerRoutes(
     void reply.header("cache-control", "no-store");
     return AccountDeploymentAbandonResponseSchema.parse(response);
   });
+  app.post("/v1/account/deployments/:deploymentId/reclaim", async (request, reply) => {
+    const principal = await owner(request, true);
+    const { deploymentId } = DeploymentParamsSchema.parse(request.params);
+    const response = await transfers().reclaim(
+      principal.accountId,
+      deploymentId,
+      request.body as never,
+    );
+    void reply.header("cache-control", "no-store");
+    return AccountDeploymentReclaimResponseSchema.parse(response);
+  });
   app.get("/v1/account/transfers/:transferId", async (request, reply) => {
     const principal = await authenticator.authenticate(toWebHeaders(request.headers), {
       scope: "deployments:read",
@@ -156,14 +181,31 @@ export function registerMainComputerRoutes(
       await transfers().cancelByOwner(principal.accountId, transferId),
     );
   });
-  app.post("/v1/account/transfers/:transferId/claim", async (request, reply) => {
-    const principal = await owner(request, true);
+  /** A recent sign-in, or the Mac that brought this transfer's copies over after one. */
+  const mover = async (request: FastifyRequest, transferId: string, claimantKey: string) => {
+    const principal = await owner(request, false);
+    return (await transfers().copiedByMac(principal.accountId, transferId, claimantKey))
+      ? principal
+      : owner(request, true);
+  };
+  app.post("/v1/account/transfers/:transferId/copy", async (request, reply) => {
     const { transferId } = TransferParamsSchema.parse(request.params);
-    const claim = await transfers().claimForMac(
-      principal.accountId,
-      transferId,
-      AccountTransferClaimRequestSchema.parse(request.body),
-    );
+    const body = AccountTransferCopyRequestSchema.parse(request.body);
+    void reply.header("cache-control", "no-store");
+    // Nobody signs in for nothing: an older main computer never offers any.
+    const { accountId } = await owner(request, false);
+    if (!(await transfers().offersCopies(accountId, transferId)))
+      return AccountTransferCopyResponseSchema.parse({ copy: null });
+    await mover(request, transferId, body.claimantKey);
+    return AccountTransferCopyResponseSchema.parse({
+      copy: await transfers().copyForMac(accountId, transferId, body),
+    });
+  });
+  app.post("/v1/account/transfers/:transferId/claim", async (request, reply) => {
+    const { transferId } = TransferParamsSchema.parse(request.params);
+    const body = AccountTransferClaimRequestSchema.parse(request.body);
+    const { accountId } = await mover(request, transferId, body.claimantKey);
+    const claim = await transfers().claimForMac(accountId, transferId, body);
     void reply.header("cache-control", "no-store");
     return TransferClaimSchema.parse(claim);
   });

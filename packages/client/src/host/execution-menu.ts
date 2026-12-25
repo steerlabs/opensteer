@@ -1,4 +1,9 @@
-import type { HarnessAccentColor, ModelPreferenceEntry, ThreadAccessMode } from "@opensteer/core";
+import {
+  freeModelLine,
+  type HarnessAccentColor,
+  type ModelPreferenceEntry,
+  type ThreadAccessMode,
+} from "@opensteer/core";
 import type {
   HarnessCatalogCompleteness,
   HarnessSubProvider,
@@ -351,7 +356,7 @@ export function executionMenu(input: ExecutionMenuInput): ExecutionMenu {
   ): ExecutionMenuModel => ({
     ...pickable(route),
     checked: overrides?.checked ?? isCurrent(route),
-    description,
+    description: [description, freeModelLine(route.model)].filter(Boolean).join(" · ") || null,
     isDefault: route.model.isDefault === true,
     isDefaultAlias: overrides?.isDefaultAlias === true,
     isFavorite: matchesModelPreference(route, favoriteEntries),
@@ -688,12 +693,17 @@ const availabilityNotes: Readonly<Record<ThreadPlacementOption["availability"], 
   unavailable: "Unavailable",
 };
 
+/** A word or two on why an account can't run, as the pill and the menu say it. */
+export function accountNote(placement: Pick<ThreadPlacementOption, "availability">): string | null {
+  return availabilityNotes[placement.availability] ?? null;
+}
+
 /** The note of the account the engine's status comes from. */
 function engineNote(engine: ExecutionEngine): string | null {
   const account =
     engine.accounts.find((candidate) => accountStatus(candidate) === engine.status) ??
     engine.accounts[0];
-  return account ? (availabilityNotes[account.availability] ?? null) : null;
+  return account ? accountNote(account) : null;
 }
 
 /**

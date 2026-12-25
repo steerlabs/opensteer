@@ -24,6 +24,7 @@ import {
   type AgentGrant,
   type ThreadId,
 } from "@opensteer/core";
+import { RunnerRegistry } from "@opensteer/orchestration";
 import { AgentConnectionStore, CommandRequestStore, admitCommand } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { expect, it, vi } from "vitest";
@@ -87,6 +88,7 @@ it("keeps unsupported commands out of discovery and refuses them before parsing"
         "browser.source.rename",
         "browser.source.revoke",
         "browser.session.sign-in",
+        "browser.sign-in.copy",
       ]);
       const unknown = { type: "no.such.command" };
       const missing = await call(client, "opensteer_commands", unknown);
@@ -102,12 +104,7 @@ it("keeps unsupported commands out of discovery and refuses them before parsing"
           },
         });
       }
-      for (const type of [
-        "device.exit.enable",
-        "device.exit.disable",
-        "browser.exit.set",
-        "browser.pool.restart",
-      ]) {
+      for (const type of ["device.exit.enable", "device.exit.disable", "browser.exit.set"]) {
         const lookup = await call(client, "opensteer_commands", { type });
         expect(lookup.structuredContent).toMatchObject({
           error: { code: "access_denied", message: "This Home doesn't offer that command." },
@@ -429,7 +426,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(await search(full, "notifications")).toEqual([]);
     expect(await search(full, "time zone")).toEqual([]);
     expect(await search(full, "plugins")).toHaveLength(15);
-    for (const type of ["viewer.timeZone.update"]) {
+    for (const type of ["thread.visit"]) {
       const lookup = await call(full, "opensteer_commands", { type });
       expect(lookup.structuredContent).toMatchObject({
         error: { code: "access_denied", message: "Only the person can do this, in Opensteer." },
@@ -749,7 +746,29 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(await devicesState("com.apple.mail")).toBe(never);
     expect(await devicesState("com.apple.Safari")).toContain(mac);
     // Engine accounts as the person's own snapshot reads them, with the work location their
-    // commands name, and none of the source fields the person typed (ruling 3).
+    // commands name, and none of the source fields the person typed (ruling 3). Whose account one
+    // was before a move is for the person alone.
+    await host.store.database
+      .updateTable("harnessInstances")
+      .set({ wasSignedInAs: "me@example.test" })
+      .where("id", "=", machine.harnessInstanceId as never)
+      .execute();
+    const forThePerson = await testRpcData(
+      host.origin,
+      "resources.detail.get",
+      { kind: "harness" },
+      { headers: host.ownerHeaders },
+    );
+    expect(JSON.stringify(forThePerson)).toContain('"wasSignedInAs":"me@example.test"');
+    for (const [tool, input] of [
+      ["opensteer_state", { area: "engines" }],
+      ["opensteer_ai_account_list", {}],
+    ] as const) {
+      const read = await call(full, tool, input);
+      expect(read.isError, JSON.stringify(read.content)).not.toBe(true);
+      expect(JSON.stringify(read)).toContain(machine.harnessInstanceId);
+      expect(JSON.stringify(read)).not.toMatch(/me@example\.test|wasSignedInAs|cameFrom/u);
+    }
     const engines = await call(full, "opensteer_state", { area: "engines" });
     const harnesses = (engines.structuredContent!.view as { harnesses: Record<string, unknown>[] })
       .harnesses;
@@ -1224,6 +1243,28 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
         .execute(),
     ).toEqual([]);
     const theirs = await task("The person's lineageTask task", "full-access");
+    const recheck = vi
+      .spyOn(RunnerRegistry.prototype, "recheckThreadStop")
+      .mockResolvedValue({ proven: false });
+    try {
+      for (const type of ["thread.stop.recheck", "thread.backgroundWork.stop"]) {
+        const stop = (threadId: ThreadId) =>
+          call(selected.client, "opensteer_command", {
+            command: { type, threadId },
+            onPending: "return",
+          });
+        expect((await stop(lineageTask)).structuredContent).toMatchObject({
+          status: "done",
+          result: type === "thread.stop.recheck" ? { type, proven: false } : { type },
+        });
+        const outside = await stop(theirs);
+        expect(outside.structuredContent).toMatchObject({ error: { code: "not_found" } });
+        expect(outside.content).toEqual((await stop(createId("thread"))).content);
+      }
+      expect(recheck).toHaveBeenCalledTimes(1);
+    } finally {
+      recheck.mockRestore();
+    }
     const elsewhere = await call(
       selected.client,
       "opensteer_command",
@@ -1506,6 +1547,13 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       ["computer.apps.installed", { runnerId: machine.runnerId }],
       ["file.open", { threadId: readTask, source: { kind: "path", path: "/tmp/none.txt" } }],
       ["file.search", { place: { threadId: readTask }, query: "notes" }],
+      [
+        "harness.mcpServers.list",
+        {
+          environmentId: machine.environmentId,
+          harnessInstanceId: machine.harnessInstanceId,
+        },
+      ],
       ["harness.modelServers.discover", { environmentId: machine.environmentId }],
       ["needsYou.get", {}],
       ["references.resolve", { ids: [readTask] }],
@@ -2000,6 +2048,10 @@ const doorRoutes = new Map<string, DoorRoute>([
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
   ],
   [
+    "POST /v1/rpc/harness.mcpServers.list",
+    { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
+  ],
+  [
     "POST /v1/rpc/harness.modelServers.discover",
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
   ],
@@ -2020,6 +2072,13 @@ const doorRoutes = new Map<string, DoorRoute>([
     {
       kind: "not a Home command",
       why: "the bytes of an attachment the person is writing; the message that carries it is a command",
+    },
+  ],
+  [
+    "POST /v1/rpc/file.put",
+    {
+      kind: "not a Home command",
+      why: "the bytes of a file the signed-in person brings to a task’s folder, under the rule that opens files there; it writes on that task’s computer, never over a file that is there, and no row of the Home’s",
     },
   ],
   [

@@ -555,6 +555,8 @@ export const LinuxWorkspaceSchema = z.object({
   state: z.enum(["available", "starting", "running", "stopping", "stopped", "failed"]),
   alwaysOn: z.boolean(),
   autoWake: z.literal(true).optional(),
+  // It slept, and there was no room to wake it: it starts without what was open.
+  startsAnew: z.literal(true).optional(),
   sshDelayed: z.literal(true).optional(),
   connectionPendingUpdate: z.literal(true).optional(),
   keys: z.array(fingerprint).max(32),
@@ -587,6 +589,8 @@ export const LinuxWorkspaceSchema = z.object({
     .max(64)
     .refine((workers) => workers.length === new Set(workers.map((worker) => worker.id)).size)
     .optional(),
+  /** What the temporary computers have cost since midnight in the owner's time zone. */
+  workersTodayUsd: z.number().nonnegative().optional(),
   // Owners can still revoke access when the provider ceiling drops to zero.
   workerAccess: z
     .object({
@@ -606,6 +610,8 @@ export const LinuxWorkspaceSchema = z.object({
     .optional(),
 });
 export type LinuxWorkspace = z.infer<typeof LinuxWorkspaceSchema>;
+/** On the Account's answer to a wake, as `startsAnew` in its view of the computer. */
+export const workspaceStartsAnewHeader = "x-opensteer-starts-anew";
 
 const cloudComputerViewFields = {
   canResubscribe: z.literal(true).optional(),

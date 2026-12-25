@@ -3,7 +3,9 @@ import { AppServerError } from "../apps/app-server-manager.js";
 import { harnessMinimumVersion } from "@opensteer/core";
 import { meetsMinimumVersion } from "@opensteer/harness";
 import { constants } from "node:fs";
+import net, { type Socket } from "node:net";
 import { isDeepStrictEqual } from "node:util";
+import { ChangedReports } from "./changed-reports.js";
 import { open } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { setTimeout as waitForAgentHome } from "node:timers/promises";
@@ -31,10 +33,12 @@ import {
   interfaceUpdateCapability,
   interfaceUpdateTimeoutMs,
   agentHomeHandoverPath,
+  agentHomeCopyCapability,
   agentHomeTransferCapability,
   agentHomeTreeContentType,
   automaticEngineUpdatesCapability,
   taskFilesCapability,
+  filePiecesCapability,
   fileSearchCapability,
   homeFilesOutputImageMaxBytes,
   hostInternalRoutePaths,
@@ -95,6 +99,7 @@ import {
   runEventsVersion,
   runRetryCapability,
   messagePhaseCapability,
+  liveReadersCapability,
   runWorkingCapability,
   taskTitleCapability,
   runPlacementCapability,
@@ -159,6 +164,10 @@ const maximumQueuedInboundItems = 64;
 const maxBrowserModuleMessageBytes = 8 * 1024 * 1024 + 16 * 1024;
 const maximumBufferedOutboundBytes = 8 * 1024 * 1024;
 const handshakeTimeoutMs = 15_000;
+/** How long after a wake a connection that does not come up is tried anew instead of waited for. */
+const wokenMs = 10_000;
+const wokenAttemptMs = 2_000;
+const knockMs = 200;
 /**
  * How long a stopping Runner stays connected for the Home to record that the
  * stop was planned. Work stops meanwhile; the Home answers in milliseconds, and
@@ -501,6 +510,11 @@ export class ReconnectingHostConnection {
   /** A wake calls for an immediate reconnect if this connection attempt ends. */
   #wakeReconnect = false;
   #reconnectSleep: AbortController | undefined;
+  /** Until it ends the computer sleeps, or is about to, and nothing connects. */
+  #asleep: AbortController | undefined;
+  #wokenUntil = 0;
+  /** Ends the knocking for the Home when the computer sleeps again. */
+  #knocking: AbortController | undefined;
   #wakeActiveConnection: (() => void) | undefined;
   #capabilityRecheckTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -612,6 +626,11 @@ export class ReconnectingHostConnection {
     let failures = 0;
     let reportedUnenrollable = false;
     while (!signal.aborted) {
+      if (this.#asleep) {
+        // The timer only keeps the process alive.
+        await waitForRunnerReconnect(2 ** 31 - 1, AbortSignal.any([signal, this.#asleep.signal]));
+        continue;
+      }
       const session: { servedMs?: number } = {};
       try {
         await this.#connectOnce(signal, session);
@@ -631,6 +650,11 @@ export class ReconnectingHostConnection {
           );
           await this.#onRevoked?.();
           return;
+        }
+        if (this.#asleep) continue;
+        if (performance.now() < this.#wokenUntil) {
+          await waitForRunnerReconnect(100, signal);
+          continue;
         }
         if (error instanceof HostRefusedError && error.reason === signInRequiredReason)
           await Promise.resolve(this.#onSignInRequired?.()).catch((cause: unknown) =>
@@ -753,7 +777,9 @@ export class ReconnectingHostConnection {
     if (active.socket.readyState !== WebSocket.OPEN || active.sleepingSent)
       return Promise.resolve();
     active.sleepingSent = true;
-    return active.sink.send({ type: "runner.power.sleeping" }).catch(() => undefined);
+    return this.#reportHeld()
+      .then(() => active.sink.send({ type: "runner.power.sleeping" }))
+      .catch(() => undefined);
   }
 
   /**
@@ -772,6 +798,7 @@ export class ReconnectingHostConnection {
     if (!active?.acceptsPlannedStop || active.socket !== this.#socket) return;
     if (active.socket.readyState !== WebSocket.OPEN || active.stoppingSent) return;
     active.stoppingSent = true;
+    await this.#reportHeld();
     const requestId = CorrelationIdSchema.parse(randomUUID());
     const recorded = new Promise<void>((resolve) => {
       this.#stoppingWaiters.set(requestId, resolve);
@@ -790,8 +817,45 @@ export class ReconnectingHostConnection {
     }
   }
 
+  /** What the Runner keeps back of its Runs is told before it leaves the Home on purpose. */
+  async #reportHeld(): Promise<void> {
+    await this.#agents?.runtime.reportHeld();
+  }
+
   notifyAwake(): void {
     if (this.#activeSink) this.#activeSink.sleepingSent = false;
+  }
+
+  /**
+   * This whole computer is about to sleep, with this Runner in its memory. The Runner tells the Home
+   * and leaves, so no frame and no lease crosses the sleep. It keeps its engines and connects
+   * again at the wake.
+   */
+  async sleep(): Promise<void> {
+    if (this.#asleep) return;
+    this.#asleep = new AbortController();
+    this.#knocking?.abort();
+    const socket = this.#socket;
+    if (!socket || socket.readyState === WebSocket.CLOSED) return;
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    // A Home that does not answer cannot keep the computer up.
+    const late = setTimeout(() => socket.terminate(), stoppingRecordTimeoutMs);
+    try {
+      await this.notifySleeping();
+      if (socket.readyState === WebSocket.CONNECTING) socket.terminate();
+      else socket.close(1001, "This computer is going to sleep");
+      await closed;
+    } finally {
+      clearTimeout(late);
+    }
+  }
+
+  wakeFromSleep(): void {
+    const asleep = this.#asleep;
+    this.#asleep = undefined;
+    this.#wokenUntil = performance.now() + wokenMs;
+    asleep?.abort();
+    this.wake();
   }
 
   /** Asks the Host for a fresh plugin sync manifest and cache token on the active primary connection. */
@@ -920,13 +984,34 @@ export class ReconnectingHostConnection {
 
   /** Connects and serves once; `session.servedMs` says how long it served after authenticating. */
   async #connectOnce(signal: AbortSignal, session: { servedMs?: number }): Promise<void> {
+    let over: Socket | undefined;
+    const woken = this.#wokenUntil - performance.now();
+    if (woken > 0) {
+      const knocking = new AbortController();
+      this.#knocking = knocking;
+      const ends = [signal, knocking.signal, AbortSignal.timeout(Math.ceil(woken))];
+      over = await wayOut(this.#hostTransport.origin, AbortSignal.any(ends));
+      if (knocking.signal.aborted || signal.aborted) {
+        over?.destroy();
+        return;
+      }
+    }
     const socket = this.#hostTransport.webSocket(hostInternalRoutePaths.runners, {
+      over,
       handshakeTimeout: handshakeTimeoutMs,
       maxPayload: maximumFrameBytes,
     });
     const absorbSocketError = (): void => undefined;
     socket.on("error", absorbSocketError);
     this.#socket = socket;
+    // A woken computer's network can drop what it was just given, and a lost packet is repeated
+    // only seconds later.
+    const attempt =
+      performance.now() < this.#wokenUntil
+        ? setTimeout(() => {
+            if (this.#authenticatedSocket !== socket) socket.terminate();
+          }, wokenAttemptMs)
+        : undefined;
     const abort = () => {
       const restarting =
         signal.reason instanceof Error && signal.reason.message === "device-restarting";
@@ -1067,6 +1152,7 @@ export class ReconnectingHostConnection {
       throw closeCode === revokedIdentityCloseCode ? new RunnerIdentityRevokedError() : error;
     } finally {
       if (authenticatedAt !== undefined) session.servedMs = performance.now() - authenticatedAt;
+      clearTimeout(attempt);
       connectionLifetime.abort(new Error("Host connection stopped"));
       signal.removeEventListener("abort", abort);
       inbox.close();
@@ -1278,8 +1364,10 @@ export class ReconnectingHostConnection {
               agentHomeFilesCapability,
               interfaceUpdateCapability,
               agentHomeTransferCapability,
+              agentHomeCopyCapability,
               taskFilesCapability,
               fileSearchCapability,
+              filePiecesCapability,
             ]
           : []),
         ...(this.#supportsPowerState() ? [runnerPowerStateCapability] : []),
@@ -1312,6 +1400,8 @@ export class ReconnectingHostConnection {
                 // The loopback browser runtime ships in the same release as
                 // this Runner, so it parses every frame this Runner relays.
                 stateImport: true,
+                stateExport: true,
+                siteStorage: true,
                 fileStaging: true,
                 passkeys: 1,
                 cdpBoundary: 1,
@@ -2108,6 +2198,7 @@ export const stoppedWorkAllowed = {
   "host.background-work.stop": true,
   "host.command": false,
   "host.discover-model-servers": true,
+  "host.mcp-servers": true,
   "host.executions.acked": true,
   "host.executions.attached": true,
   "host.executions.renewed": true,
@@ -2118,11 +2209,14 @@ export const stoppedWorkAllowed = {
   "host.home-files.list": true,
   "host.home-files.interface": true,
   "host.home-files.pack": true,
+  "host.home-files.put": false,
+  "host.home-files.copy": true,
   "host.home-files.read": true,
   "host.home-files.resolve": true,
   "host.home-files.search": true,
   "host.home-files.write": false,
   "host.inspect-harnesses": true,
+  "host.live.readers": true,
   "host.live.resync": false,
   "host.output-image.upload": false,
   "host.reconcile-harnesses": true,
@@ -2243,6 +2337,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
   readonly #catalogResponses = new Map<Promise<void>, ReadonlySet<HarnessInstanceId>>();
   readonly #authenticationResponses = new Set<Promise<void>>();
   readonly #modelServerResponses = new Set<Promise<void>>();
+  readonly #mcpServerResponses = new Set<Promise<void>>();
   readonly #commandResponses = new Set<Promise<void>>();
   readonly #invalidatedHarnesses = new Set<HarnessInstanceId>();
   readonly #unsubscribePreparation: () => void;
@@ -2263,6 +2358,8 @@ export class AgentsWorkSession implements RunnerWorkSession {
     options.agents.runtime.setHostRunRetryEvents(options.runRetryEvents === true);
     options.agents.runtime.setHostMessagePhaseEvents(options.messagePhaseEvents === true);
     options.agents.runtime.setHostRunWorking(options.acceptsRunWorking === true);
+    // An older Host never says who reads, and each one says it anew on its own connection.
+    options.agents.runtime.setLiveReaders(null);
     options.agents.runtime.setHostBackgroundWork(options.supportsTaskWork === true);
     options.agents.runtime.setHostRunPlacement(options.acceptsRunPlacement === true);
     this.#signal = AbortSignal.any([options.signal, this.#lifetime.signal]);
@@ -2356,6 +2453,9 @@ export class AgentsWorkSession implements RunnerWorkSession {
       case "host.discover-model-servers":
         this.#answerModelServerRequest(message);
         return;
+      case "host.mcp-servers":
+        this.#answerMcpServerRequest(message);
+        return;
       case "host.command": {
         const command = message.command;
         if (command.type === "run.interrupt")
@@ -2398,6 +2498,9 @@ export class AgentsWorkSession implements RunnerWorkSession {
       }
       case "host.live.resync":
         this.#options.agents.runtime.resynchronizeLive(message.runId);
+        return;
+      case "host.live.readers":
+        this.#options.agents.runtime.setLiveReaders(new Set(message.runIds));
         return;
       case "host.background-report.ack":
         this.#options.agents.runtime.acknowledgeBackgroundReport(message.reportId);
@@ -2472,11 +2575,14 @@ export class AgentsWorkSession implements RunnerWorkSession {
       case "host.home-files.search":
       case "host.home-files.download":
       case "host.home-files.write":
+      case "host.home-files.put":
       case "host.home-files.instructions":
       case "host.home-files.interface":
       case "host.home-files.pack":
+      case "host.home-files.copy":
       case "host.home-files.cancel":
         if (!this.#options.signFileTransfer) return;
+        if (message.type !== "host.home-files.interface") this.#options.agents?.runtime.asked();
         void this.#answerHomeFileRequest(message).catch(() =>
           this.#options.fail("Home file response failed"),
         );
@@ -2521,6 +2627,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
         ...this.#catalogResponses.keys(),
         ...this.#authenticationResponses,
         ...this.#modelServerResponses,
+        ...this.#mcpServerResponses,
         ...this.#voiceResponses,
       ]),
       connectionOperationStopWaitMs,
@@ -2691,6 +2798,37 @@ export class AgentsWorkSession implements RunnerWorkSession {
       .finally(() => this.#modelServerResponses.delete(response));
     this.#modelServerResponses.add(response);
     void response.catch(() => this.#options.fail("Model server response failed"));
+  }
+
+  #answerMcpServerRequest(
+    message: Extract<RunnerWorkMessage, { readonly type: "host.mcp-servers" }>,
+  ): void {
+    if (this.#mcpServerResponses.size >= maximumQueuedInboundItems) {
+      throw new Error("Runner has too many pending MCP server requests");
+    }
+    const { runtime } = this.#options.agents;
+    const answer = message.change
+      ? runtime.setMcpServer(message.harness, message.change).then(() => [])
+      : runtime.listMcpServers(message.harness);
+    const response = answer
+      .then(
+        (servers) => ({ servers: [...servers] }),
+        (error: unknown) => ({
+          error: safeErrorMessage(error).slice(0, 500) || "MCP servers could not be read",
+          servers: [],
+        }),
+      )
+      .then(async (result) => {
+        if (this.#signal.aborted) return;
+        await this.#options.sink.send({
+          ...result,
+          requestId: message.requestId,
+          type: "runner.mcp-servers",
+        });
+      })
+      .finally(() => this.#mcpServerResponses.delete(response));
+    this.#mcpServerResponses.add(response);
+    void response.catch(() => this.#options.fail("MCP server response failed"));
   }
 
   #answerAuthenticationRequest(
@@ -2895,6 +3033,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       agentHome,
       dataDirectory: files.dataDirectory,
       seedId: offer.seedId,
+      arrivedBy: offer.arrivedBy,
       signal: this.#signal,
       fetch: async (signal) => {
         const response = await this.#options.hostTransport.request(
@@ -3208,35 +3347,41 @@ export class AgentsWorkSession implements RunnerWorkSession {
     return this.#options.sink.send(message);
   }
 
+  readonly #homeReports = new ChangedReports();
+
   #skillSequence = 0;
-  async #reportSkills(
+  #reportSkills(
     bindingGeneration: number,
     result: import("@opensteer/protocol").RunnerSkillMetadataReport["result"],
   ): Promise<void> {
-    if (this.#signal.aborted) return;
-    await this.#options.sink.send({
-      ...this.#options.fence.fence,
-      environmentId: this.#options.environmentId(),
-      bindingGeneration,
-      type: "runner.skills.report",
-      scanSequence: ++this.#skillSequence,
-      scannedAt: new Date().toISOString(),
-      result,
+    return this.#homeReports.send("skills", result, async () => {
+      if (this.#signal.aborted) return;
+      await this.#options.sink.send({
+        ...this.#options.fence.fence,
+        environmentId: this.#options.environmentId(),
+        bindingGeneration,
+        type: "runner.skills.report",
+        scanSequence: ++this.#skillSequence,
+        scannedAt: new Date().toISOString(),
+        result,
+      });
     });
   }
 
   #settingsSequence = 0;
-  async #reportSettings(
+  #reportSettings(
     result: import("../settings/agent-home-settings.js").AgentHomeSettingsRead,
   ): Promise<void> {
-    if (this.#signal.aborted) return;
-    await this.#options.sink.send({
-      ...this.#options.fence.fence,
-      environmentId: this.#options.environmentId(),
-      type: "runner.settings.report",
-      readSequence: ++this.#settingsSequence,
-      readAt: new Date().toISOString(),
-      result,
+    return this.#homeReports.send("settings", result, async () => {
+      if (this.#signal.aborted) return;
+      await this.#options.sink.send({
+        ...this.#options.fence.fence,
+        environmentId: this.#options.environmentId(),
+        type: "runner.settings.report",
+        readSequence: ++this.#settingsSequence,
+        readAt: new Date().toISOString(),
+        result,
+      });
     });
   }
 
@@ -3342,6 +3487,14 @@ function reachOnlyWorkSession(
             type: "runner.model-servers",
           });
           return;
+        case "host.mcp-servers":
+          await sink.send({
+            error: notRunningAgents,
+            requestId: message.requestId,
+            servers: [],
+            type: "runner.mcp-servers",
+          });
+          return;
         case "host.command":
           await sink.send({
             commandId: message.command.commandId,
@@ -3373,9 +3526,11 @@ function reachOnlyWorkSession(
         case "host.home-files.search":
         case "host.home-files.download":
         case "host.home-files.write":
+        case "host.home-files.put":
         case "host.home-files.instructions":
         case "host.home-files.interface":
         case "host.home-files.pack":
+        case "host.home-files.copy":
         case "host.home-files.cancel":
           await sink.send({
             type: "runner.home-files.result",
@@ -3454,7 +3609,7 @@ function reachOnlyWorkSession(
 function harnessAuthenticationTarget(
   request: Extract<RunnerWorkMessage, { readonly type: "host.harness-authentication" }>["request"],
 ): { readonly driverKind: HarnessId; readonly harnessInstanceId: HarnessInstanceId } {
-  return request.action === "start" || request.action === "logout" || request.action === "remove"
+  return "harness" in request
     ? { driverKind: request.harness.driverKind, harnessInstanceId: request.harness.id }
     : { driverKind: request.driverKind, harnessInstanceId: request.harnessInstanceId };
 }
@@ -3867,6 +4022,7 @@ export function runnerCapabilities(
     "agent-home-settings-v1",
     runRetryCapability,
     messagePhaseCapability,
+    liveReadersCapability,
     runWorkingCapability,
     runPlacementCapability,
     taskTitleCapability,
@@ -3881,6 +4037,7 @@ export function runnerCapabilities(
     "execution-plane-v2",
     "filesystem",
     "model-server-discovery-v1",
+    "mcp-servers-v1",
     pluginSyncCapability,
     // Kept for 0.1.808: tells a Home this Runner runs the plugin servers it places. Removal order:
     // advertised until no supported Home gates on it (`pluginServersCapability`).
@@ -3971,6 +4128,34 @@ async function waitForOpen(socket: WebSocket, signal: AbortSignal): Promise<void
     signal.addEventListener("abort", aborted, { once: true });
     if (signal.aborted) aborted();
   });
+}
+
+/**
+ * The first connection to come through to the Home after a wake; none once `until` ends. A cloud
+ * lets nothing out for the first seconds after a computer wakes, and may shut once more after it
+ * opened. What was sent then is lost and repeated only a second or more later, so this knocks anew
+ * every fifth of a second. The one that came through stays good, a new one might not.
+ */
+async function wayOut(origin: URL, until: AbortSignal): Promise<Socket | undefined> {
+  if (until.aborted) return undefined;
+  const knocks: Socket[] = [];
+  let timer: NodeJS.Timeout | undefined;
+  const through = await new Promise<Socket | undefined>((resolve) => {
+    const knock = () => {
+      const socket = net.connect({
+        host: origin.hostname.replace(/^\[|\]$/gu, ""),
+        port: Number(origin.port) || (origin.protocol === "https:" ? 443 : 80),
+      });
+      socket.once("connect", () => resolve(socket)).on("error", () => undefined);
+      knocks.push(socket);
+    };
+    until.addEventListener("abort", () => resolve(undefined), { once: true });
+    timer = setInterval(knock, knockMs);
+    knock();
+  });
+  clearInterval(timer);
+  for (const socket of knocks) if (socket !== through) socket.destroy();
+  return through;
 }
 
 export async function waitForRunnerReconnect(

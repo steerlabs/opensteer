@@ -21,6 +21,7 @@ import {
   RunnerIdSchema,
   harnessCatalog,
   harnessExecutableEnvironmentVariable,
+  mainComputerDefaultName,
   shipsHarnessRuntimeBytes,
   type DeploymentId,
   type RunnerId,
@@ -379,6 +380,8 @@ export class LocalRunnerService {
    * reopened forever.
    */
   readonly #awaitingSession = new Set<DeploymentId>();
+  /** The person pressed Sign in there, and no session has been made since. */
+  readonly #signingIn = new Set<DeploymentId>();
   /** Signing in again after a restore: the Host refusing the old session is expected meanwhile. */
   readonly #signingInAgain = new Map<DeploymentId, Promise<void>>();
   /** One session-loss transition per Deployment at a time; overlapping reports join it. */
@@ -985,6 +988,7 @@ export class LocalRunnerService {
       assertSetupCurrent();
       const row = preference.runners[parsed.deploymentId];
       if (!row?.needsSignIn) return preference;
+      this.#signingIn.add(parsed.deploymentId);
       return {
         ...preference,
         runners: { ...preference.runners, [parsed.deploymentId]: { ...row, needsSignIn: false } },
@@ -1305,7 +1309,32 @@ export class LocalRunnerService {
     });
     if (!recorded) throw new Error("This Mac left before session binding completed.");
     this.#awaitingSession.delete(deploymentId);
+    // Also for a session bound before: it may be from before the move, and a rename may have failed.
+    void this.#takeOwnName(host, runnerId).catch((error: unknown) =>
+      this.#log("desktop.device.name-failed", { deploymentId, message: safeDetail(error) }),
+    );
+    this.#signingIn.delete(deploymentId);
     return outcome;
+  }
+
+  /**
+   * The computer Opensteer runs on is called "Main computer" from its first start. Once Opensteer
+   * moved away it is one of several, and goes by its own name unless its owner gave it another.
+   */
+  async #takeOwnName(host: HostApiClient, runnerId: string): Promise<void> {
+    const { machines } = hostApiData(await host["machines.list"]({}));
+    const here = machines.find(({ id }) => id === runnerId);
+    if (here?.name !== mainComputerDefaultName) return;
+    const name = (await this.#computerName()).trim().slice(0, 120);
+    if (name)
+      hostApiData(
+        await host["commands.dispatch"]({
+          type: "machine.rename",
+          machineId: here.id,
+          name,
+          idempotencyKey: randomUUID(),
+        }),
+      );
   }
 
   async #retireEnrollment(
@@ -1509,27 +1538,39 @@ export class LocalRunnerService {
     );
   }
 
-  sessionLost(deploymentIdInput: string): Promise<void> {
+  /**
+   * That Opensteer refused this Mac for want of a session. `holdsSession` says whether this Mac has
+   * one there. Where it has none, and none was ever bound or the person is signing in now, none was
+   * lost: the request only went out before the new one was made.
+   */
+  sessionLost(
+    deploymentIdInput: string,
+    holdsSession: () => Promise<boolean> = () => Promise.resolve(true),
+  ): Promise<void> {
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     // Main hears one loss from every HostSession and from both the ended and
     // the unauthorized report. They are one event: the second must not see the
     // first half-applied and start a confirmation of its own.
     const pending = this.#sessionLosses.get(deploymentId);
     if (pending) return pending;
-    const loss = this.#sessionLostNow(deploymentId).finally(() => {
+    const loss = this.#sessionLostNow(deploymentId, holdsSession).finally(() => {
       if (this.#sessionLosses.get(deploymentId) === loss) this.#sessionLosses.delete(deploymentId);
     });
     this.#sessionLosses.set(deploymentId, loss);
     return loss;
   }
 
-  async #sessionLostNow(deploymentId: DeploymentId): Promise<void> {
+  async #sessionLostNow(
+    deploymentId: DeploymentId,
+    holdsSession: () => Promise<boolean>,
+  ): Promise<void> {
     // The Host already said it keeps this device and wants a new sign-in, which is under way.
     if (this.#signingInAgain.has(deploymentId)) return;
     const row = (await readMemberships(this.#preferencePath)).runners[deploymentId];
     if (row?.state !== "active" || !row.runnerId || row.confirmingSession) return;
     // Already fenced and waiting for sign-in: there is nothing to confirm.
     if (row.needsSignIn) return;
+    if ((!row.boundSession || this.#signingIn.has(deploymentId)) && !(await holdsSession())) return;
     this.#clearBindState(deploymentId);
     if (this.#awaitingSession.has(deploymentId)) {
       await this.#requireSignIn(deploymentId, row.generation);
@@ -2824,6 +2865,9 @@ export class LocalRunnerService {
         });
         await syncDirectory(path.dirname(directory));
       }
+      // A session left from an earlier time as its device is worth nothing at the new Home. Kept,
+      // its refusal would read as a session lost, and ask the person to sign in again.
+      await this.#clearSession(deploymentId);
       carried = true;
       return {
         ...preference,
@@ -2867,7 +2911,10 @@ export class LocalRunnerService {
       if (current?.state !== "active" || current.runnerId !== runnerId) return preference;
       const directory = this.#deploymentDataDirectory(deploymentId);
       const aside = `${directory}.main-${runnerId}`;
-      if ((await this.#inspectIdentity(directory)) && !(await pathExists(aside))) {
+      if ((await this.#inspectIdentity(directory))?.runnerId === runnerId) {
+        // The one from the time before is the same identity, only older. Left here, this folder
+        // would make this Mac a device of its own Opensteer again.
+        await rm(aside, { force: true, recursive: true });
         await rename(directory, aside);
         await syncDirectory(path.dirname(directory));
       }
@@ -3558,7 +3605,7 @@ async function assertRegularExecutable(filePath: string, label: string): Promise
  */
 /**
  * The worker's own output on disk: `runner.log` in its data folder, beside
- * `browser.log`, rotated at 256 KB into `runner.log.1` as desktop.log is. A
+ * `browser.log`, rotated at 2 MB into `runner.log.1` as desktop.log is. A
  * released app has no terminal, so without it a device's Runner says nothing
  * anyone can read. Every line is redacted of the credentials this app hands the
  * worker (its enrollment and bridge tokens, its network credentials) and of
@@ -3618,16 +3665,6 @@ function redactSecrets(message: string, secrets: readonly string[]): string {
 function safeDetail(error: unknown, secrets = networkCredentialSecrets(process.env)): string {
   const message = error instanceof Error ? error.message : "The Runner failed on this Mac.";
   return redactSecrets(message, secrets).slice(0, 2_000);
-}
-
-async function pathExists(file: string): Promise<boolean> {
-  try {
-    await lstat(file);
-    return true;
-  } catch (error) {
-    if (nodeErrorCode(error) === "ENOENT") return false;
-    throw error;
-  }
 }
 
 /**

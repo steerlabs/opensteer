@@ -84,6 +84,9 @@ vi.mock("@opensteer/client/react", async (importOriginal) => ({
   }),
 }));
 
+// The workspace itself needs a browser. That it is on screen is what is under test.
+vi.mock("./app-routes.js", () => ({ AppRoutes: () => <main>The workspace</main> }));
+
 import { App, startHostOidcSignIn } from "./app.js";
 import { MockHostClient } from "@opensteer/client/mock";
 
@@ -262,14 +265,14 @@ describe("App when a browser's sign-in ended", () => {
     const browser = installWindow(undefined, {}, connectAddress);
     const client = createClient(cloud);
     const beginOidcSignIn = spyOnBeginOidc(client);
-    // Signed in, on the first run's moment (the workspace itself needs a browser).
+    // Signed in, drawn as setup draws it (the workspace itself needs a browser).
     snapshot = {
       ...snapshot,
       session: "authenticated",
       personalSettings: null,
       loadedResources: ["settings"],
     };
-    expect(renderApp(client)).toContain("Preparing your agent’s home");
+    expect(renderApp(client, { openSetup: true })).toContain("setup");
     snapshot = { ...snapshot, session: "authentication-required" };
     const ended = renderApp(client);
     expect(ended).toContain("Sign in again");
@@ -381,31 +384,24 @@ describe("App setup continuation", () => {
     expect(onSetupOpened).not.toHaveBeenCalled();
     snapshot = { ...snapshot, personalSettings: client.getSnapshot().personalSettings };
     hooks.beginRender();
-    try {
-      renderToStaticMarkup(<App hostClient={client} onSetupOpened={onSetupOpened} openSetup />);
-    } catch {
-      // The shell itself needs a browser; only the hand-back is under test.
-    }
+    expect(
+      renderToStaticMarkup(<App hostClient={client} onSetupOpened={onSetupOpened} openSetup />),
+    ).toContain("The workspace");
     await runEffectsTwice();
     expect(onSetupOpened).toHaveBeenCalled();
   });
 });
 
 describe("App on the shell", () => {
-  it("mounts the workspace before the first settings read, and waits only for settings known absent", async () => {
+  it("mounts the workspace before the first settings read, and keeps it when there are none yet", async () => {
     installWindow();
     const client = createClient();
     const onSetupOpened = vi.fn();
     const render = () => {
       hooks.beginRender();
-      try {
-        return renderToStaticMarkup(
-          <App hostClient={client} onSetupOpened={onSetupOpened} openSetup />,
-        );
-      } catch {
-        // The shell itself needs a browser; that it was reached is what is under test.
-        return "workspace";
-      }
+      return renderToStaticMarkup(
+        <App hostClient={client} onSetupOpened={onSetupOpened} openSetup />,
+      );
     };
     // Authenticated, settings not read yet: the app the setup continues into can draw.
     snapshot = {
@@ -414,15 +410,13 @@ describe("App on the shell", () => {
       personalSettings: null,
       loadedResources: [],
     };
-    expect(render()).not.toContain("Preparing your agent’s home");
+    expect(render()).toContain("The workspace");
     await runEffectsTwice();
     expect(onSetupOpened).toHaveBeenCalled();
-    // Read, and the Host has not written them yet: the first run's moment.
+    // Read, and the Host has not written them yet, as on a Cloud Computer whose own computer is
+    // still starting: what is on screen stays there.
     snapshot = { ...snapshot, loadedResources: ["settings"] };
-    hooks.beginRender();
-    expect(renderToStaticMarkup(<App hostClient={client} />)).toContain(
-      "Preparing your agent’s home",
-    );
+    expect(render()).toContain("The workspace");
   });
 });
 
@@ -443,9 +437,9 @@ function spyOnBeginOidc(client: MockHostClient) {
   return mock;
 }
 
-function renderApp(client: MockHostClient): string {
+function renderApp(client: MockHostClient, props: { readonly openSetup?: boolean } = {}): string {
   hooks.beginRender();
-  return renderToStaticMarkup(<App hostClient={client} />);
+  return renderToStaticMarkup(<App hostClient={client} {...props} />);
 }
 
 async function runEffectsTwice(): Promise<void> {
@@ -475,9 +469,7 @@ function installWindow(
   if (marker !== undefined) values.set("opensteer.oidc.auto-attempt", marker);
   const local = new Map(Object.entries(kept));
   const assign = vi.fn();
-  // The standard interface: a custom one marks the page.
-  vi.stubGlobal("document", { documentElement: { dataset: {} } });
-  vi.stubGlobal("window", {
+  const view = {
     localStorage: {
       getItem: (key: string) => local.get(key) ?? null,
       removeItem: (key: string) => local.delete(key),
@@ -497,6 +489,9 @@ function installWindow(
       removeItem: (key: string) => values.delete(key),
       setItem: (key: string, value: string) => values.set(key, value),
     },
-  });
+  };
+  vi.stubGlobal("window", view);
+  // The standard interface: a custom one marks the page.
+  vi.stubGlobal("document", { defaultView: view, documentElement: { dataset: {} } });
   return { assign, local, values };
 }

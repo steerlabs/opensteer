@@ -1,10 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { createId } from "@opensteer/core";
+import { createId, HostInstanceIdSchema } from "@opensteer/core";
 import type {
   AccountDeploymentAbandonResponse,
+  AccountDeploymentReclaimRequest,
+  AccountDeploymentReclaimResponse,
   AccountTransferClaimRequest,
+  AccountTransferCopyRequest,
   AccountTransferView,
   TransferClaim,
+  TransferCopyOffer,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { TransferView } from "@opensteer/control-plane-protocol/main-computer";
 import { z } from "zod";
@@ -12,7 +16,12 @@ import { z } from "zod";
 /**
  * Opensteer moving onto this Mac: a Change the main computer aimed at this Mac.
  *
- *   claim → download → adopt → start → completed
+ *   copy → claim → download → adopt → start → completed
+ *
+ * The copy runs while everybody still works on the old main computer: the files travel ahead
+ * (`receive`, which goes on where it stopped), and the old Home pauses only once little is left.
+ * Nothing on this Mac's own Home changes by it. A Home from before copies offers none, and then
+ * everything comes with the archive.
  *
  * The Account is the authority at every step. Its claim hands over where the sealed archive is
  * (on the old main computer, answered by its own Host), the token that downloads it, its key and
@@ -55,8 +64,8 @@ export const MoveRecordSchema = z.strictObject({
   /** The account this move is for: nothing here acts on it while another one is signed in. */
   account: MoveAccountSchema,
   /**
-   * `restore` only in a record an app that restored from a backup wrote. The Account has cancelled
-   * every such transfer, so that move stops on the Account's word.
+   * `restore`: this Mac takes Opensteer back from the Home it `kept`. One without `kept` is from an
+   * app that restored from a backup; the Account has cancelled every such transfer.
    */
   kind: z.enum(["change", "restore"]),
   deploymentId: z.string().min(1).max(200),
@@ -64,11 +73,12 @@ export const MoveRecordSchema = z.strictObject({
   /** 32 random bytes, base64url: how the Account recognises this Mac's claims across launches. */
   claimantKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
   /**
-   * `fetching`: claiming and downloading, repeatable as a pair. `adopting`: the archive is whole
+   * `copying`: the Change is still prepared, and what travels ahead is brought here; nothing is
+   * claimed. `fetching`: claiming and downloading, repeatable as a pair. `adopting`: the archive is whole
    * and the adopted Home is being made (never claimed again from here). `starting`: it is made;
    * its Host is started and completes the transfer.
    */
-  step: z.enum(["fetching", "adopting", "starting"]),
+  step: z.enum(["copying", "fetching", "adopting", "starting"]),
   /** The Host instance the adopted Home is made with, chosen before anything is made. */
   hostInstanceId: z.string().min(1).max(200),
   /** This Mac as a device of that Opensteer: its Runner becomes the main one (change only). */
@@ -79,6 +89,12 @@ export const MoveRecordSchema = z.strictObject({
   refusedDownloads: z.number().int().min(0).max(100),
   /** The epoch the claim moves from; the adopted Home takes the next one. Set once claimed. */
   fromEpoch: z.number().int().min(1).optional(),
+  /** The archive whose files travel ahead of it, once they were offered: what lies here by its name. */
+  archiveId: z.string().min(1).max(200).optional(),
+  /** The Home set aside here when it moved away, by its Host instance: adopted from a copy of it. */
+  kept: z.string().min(1).max(200).optional(),
+  /** With `kept`: the number of the last route the Account knows, which that copy goes on after. */
+  connectGeneration: z.number().int().min(0).optional(),
   /**
    * A Home this move made (the Host instance it was made with) that is to be set aside before
    * anything else happens, written down before it is. With step `fetching`, the download it was
@@ -122,10 +138,16 @@ export interface MoveAccountPort {
   read(): Promise<ListedOpensteer | null>;
   /** One transfer of the account's, final states too. Throws `not_found` for one it doesn't have. */
   transfer(transferId: string): Promise<AccountTransferView>;
+  /** What brings the copies here; null while none are offered. */
+  copy(transferId: string, body: AccountTransferCopyRequest): Promise<TransferCopyOffer | null>;
   claim(transferId: string, body: AccountTransferClaimRequest): Promise<TransferClaim>;
   /** Cancels the transfer at the Account, as its owner. */
   cancel(transferId: string): Promise<void>;
   abandon(deploymentId: string): Promise<AccountDeploymentAbandonResponse>;
+  reclaim(
+    deploymentId: string,
+    body: AccountDeploymentReclaimRequest,
+  ): Promise<AccountDeploymentReclaimResponse>;
 }
 
 /** The record and the attempt's own folder, private to this user. */
@@ -134,7 +156,7 @@ export interface MoveFilesPort {
   readRecord(): Promise<MoveRecord | null>;
   writeRecord(record: MoveRecord | null): Promise<void>;
   /** Where a file of this attempt lives; the folder is made private on first write. */
-  path(transferId: string, name: "archive" | "data-key" | "completion-token"): string;
+  path(transferId: string, name: "archive" | "arrived" | "data-key" | "completion-token"): string;
   /** Writes one small secret file readable only by its owner (mode 0600). */
   writeSecret(
     transferId: string,
@@ -151,6 +173,8 @@ export interface MoveFilesPort {
     sizeBytes: number,
     signal: AbortSignal,
   ): Promise<void>;
+  /** Removes the archive and its secrets; what travelled ahead stays. */
+  removeDownload(transferId: string): Promise<void>;
   /** Removes this attempt's folder and everything in it. */
   removeAttempt(transferId: string): Promise<void>;
 }
@@ -161,15 +185,34 @@ export interface MoveAdoptInput {
   readonly hostInstanceId: string;
   readonly transferId: string;
   readonly archivePath: string;
+  /** Where the Home's own files that travelled ahead are, if any did. */
+  readonly arrivedPath: string;
   readonly dataKeyPath: string;
   readonly completionTokenPath: string;
   readonly promoteRunnerId: string | null;
   /** The epoch the claim moves from. */
   readonly fromEpoch: number;
+  /** Adopt a copy of this Home kept here instead of an archive. */
+  readonly kept: string | undefined;
+  /** With `kept`: the number of the last route the Account knows. */
+  readonly connectGeneration: number | undefined;
 }
 
 /** The adopted Home on this Mac. */
 export interface MoveHomePort {
+  /**
+   * Brings over what travels ahead, into `arrivedPath` and beside Agent home, for a while: `done`
+   * has everything of the sealed source, `again` goes on where it stopped, `ended` is offered by
+   * nobody now and stays as it is, `full` had no room, `away` found Agent home's disk not connected. Touches
+   * no Home here; aborting it loses nothing.
+   */
+  receive(
+    offer: TransferCopyOffer,
+    arrivedPath: string,
+    signal: AbortSignal,
+  ): Promise<"done" | "again" | "ended" | "full" | "away">;
+  /** Removes the Agent home that this archive's files brought beside the one here. */
+  forgetArrived(archiveId: string): Promise<void>;
   /**
    * Makes the Home this attempt adopts (made with `hostInstanceId`) and adopts the archive into
    * it, never starting its Host. Any other Home on this Mac is set aside first, never deleted.
@@ -190,7 +233,11 @@ export interface MoveHomePort {
    * aside, never deleted, and puts back whatever adopting set aside. Never touches any other Home,
    * and starts nothing: `resume` does, once the record allows it. Repeatable after a crash.
    */
-  park(hostInstanceId: string): Promise<void>;
+  park(hostInstanceId: string, kept?: boolean): Promise<void>;
+  /** The Home of `deploymentId` kept aside here since it moved away, and when that was. */
+  kept(
+    deploymentId: string,
+  ): Promise<{ readonly hostInstanceId: string; readonly movedAt: string } | null>;
 }
 
 /** This Mac as a device of the Opensteer moving here. */
@@ -228,8 +275,8 @@ export interface MoveView {
 export type MoveNotice =
   | { readonly kind: "moved-away"; readonly computerName: string | null }
   | { readonly kind: "move-stopped" }
-  | { readonly kind: "start-new-later"; readonly until: string }
-  | { readonly kind: "start-new-failed" };
+  | { readonly kind: "start-new-later" | "go-on-later"; readonly until: string }
+  | { readonly kind: "start-new-failed" | "go-on-failed" };
 
 /** Why the Account turned a step down, read from its error. */
 export function classifyAccountFailure(
@@ -316,12 +363,24 @@ export interface MainComputerMoveOptions {
   readonly startedNew?: (deploymentId: string) => void;
   readonly log?: (event: string, error: unknown) => void;
   readonly setTimer?: (run: () => void, ms: number) => () => void;
+  readonly now?: () => number;
   /** How often a started Home is asked whether it finished. */
   readonly pollMilliseconds?: number;
 }
 
 const firstRetryMilliseconds = 5_000;
 const maxRetryMilliseconds = 5 * 60_000;
+/** A main computer at work is seen at the Account every five minutes at least (its lease). */
+const justSeenMilliseconds = 6 * 60_000;
+/** How many looks in a row for a Change here may find nothing, or fail, before that ends. */
+const maxLooks = 12;
+
+/** A Change here is looked for: whose, how many more looks may find nothing, whether it was seen. */
+interface ChangeLooks {
+  readonly account: MoveAccount;
+  readonly left: number;
+  readonly seen: boolean;
+}
 
 /**
  * Runs one move onto this Mac at a time. `observe` hands it each fresh read of the account's list
@@ -338,11 +397,18 @@ export class MainComputerMove {
   #loaded = false;
   #problem: MoveProblem | null = null;
   #notice: MoveNotice | null = null;
+  /** This Mac's own copy that was set aside when Opensteer moved away. */
+  #leftHostInstanceId: string | null = null;
   /** A Start new the Account wanted a recent sign-in for, kept for the account that chose it. */
   #afterSignIn: {
     readonly deploymentId: string;
     readonly account: MoveAccount;
+    readonly fromKept: boolean;
   } | null = null;
+  /** When the Home kept here moved away, read while its main computer can't be reached. */
+  #kept: { readonly deploymentId: string; readonly movedAt: string } | null = null;
+  /** Kept for this run: a claim whose answer was lost is made again as the same claimer. */
+  readonly #reclaimKey = randomBytes(32).toString("base64url");
   /** The account's list as last read, and the account it was read for. */
   #listed: { readonly account: MoveAccount; readonly listed: ListedOpensteer | null } | null = null;
   #running: Promise<void> | null = null;
@@ -357,12 +423,18 @@ export class MainComputerMove {
   #again = false;
   #retry = 0;
   #cancelTimer: (() => void) | null = null;
+  #cancelLook: (() => void) | null = null;
+  #looks: ChangeLooks | null = null;
   #abort = new AbortController();
+  readonly #now: () => number;
+  /** Ends the copying under way now; it goes on where it stopped. */
+  #copying: AbortController | null = null;
   #disposed = false;
 
   constructor(options: MainComputerMoveOptions) {
     this.#ports = options;
     this.#pollMilliseconds = options.pollMilliseconds ?? 5_000;
+    this.#now = options.now ?? Date.now;
     this.#setTimer =
       options.setTimer ??
       ((run, ms) => {
@@ -377,16 +449,25 @@ export class MainComputerMove {
     return () => this.#listeners.delete(listener);
   }
 
-  /** Whether a move onto this Mac is under way for the account signed in now. */
+  /** Whether a move onto this Mac's own Home is under way for the account signed in now. */
   get active(): boolean {
-    return this.#ours() !== null;
+    const record = this.#ours();
+    return record !== null && record.step !== "copying";
   }
 
   view(): MoveView | null {
     const record = this.#ours();
+    // While everybody still works, this Mac says nothing of it unless it needs the person.
+    if (
+      record?.step === "copying" &&
+      this.#problem !== "sign-in" &&
+      this.#problem !== "space" &&
+      this.#problem !== "start"
+    )
+      return null;
     return record
       ? {
-          step: record.step,
+          step: record.step === "copying" ? "fetching" : record.step,
           problem: this.#problem,
           neededBytes: this.#problem === "space" ? record.archiveBytes : null,
         }
@@ -399,6 +480,8 @@ export class MainComputerMove {
    * asleep or off for about an hour hasn't either, so it is offered then too.
    */
   startNewOffer(): {
+    /** This Mac still has the Home as it moved away then, and can go on from it. */
+    readonly keptFrom?: string;
     readonly deploymentId: string;
     readonly computerName: string;
     readonly computerKind: "mac" | "cloud-computer";
@@ -408,6 +491,7 @@ export class MainComputerMove {
     if (!listed?.leaseExpired || !listed.mainComputer || listed.transfer?.kind === "change")
       return null;
     return {
+      ...(this.#kept?.deploymentId === listed.deploymentId ? { keptFrom: this.#kept.movedAt } : {}),
       deploymentId: listed.deploymentId,
       computerName: listed.mainComputer.name,
       computerKind: listed.mainComputer.kind,
@@ -425,10 +509,21 @@ export class MainComputerMove {
     this.#emit();
   }
 
-  /** Opensteer moved to another computer and this Mac's own copy was set aside. */
-  movedAway(computerName: string | null): void {
-    this.#notice = { kind: "moved-away", computerName };
+  /** Opensteer moved to another computer and this Mac's own copy, `hostInstanceId`, was set aside. */
+  movedAway(hostInstanceId: string): void {
+    this.#leftHostInstanceId = hostInstanceId;
+    this.#notice = {
+      kind: "moved-away",
+      computerName: this.#movedTo(this.#listed?.listed ?? null),
+    };
     this.#emit();
+  }
+
+  /** The computer Opensteer runs on now; null while the list was read before it moved there. */
+  #movedTo(listed: ListedOpensteer | null): string | null {
+    return listed && listed.activeHostInstanceId !== this.#leftHostInstanceId
+      ? (listed.mainComputer?.name ?? null)
+      : null;
   }
 
   /** At launch: carries on with a move the app quit during. */
@@ -444,7 +539,61 @@ export class MainComputerMove {
   observe(listed: ListedOpensteer | null): void {
     const account = this.#ports.account.identity();
     this.#listed = account ? { account, listed } : null;
+    const computerName = this.#movedTo(listed);
+    if (
+      this.#notice?.kind === "moved-away" &&
+      computerName !== null &&
+      computerName !== this.#notice.computerName
+    ) {
+      this.#notice = { kind: "moved-away", computerName };
+      this.#emit();
+    }
+    if (listed?.leaseExpired && this.#kept?.deploymentId !== listed.deploymentId)
+      void this.#ports.home.kept(listed.deploymentId).then(
+        (kept) => {
+          this.#kept = kept && { deploymentId: listed.deploymentId, movedAt: kept.movedAt };
+          if (kept) this.#emit();
+        },
+        (error: unknown) => this.#ports.log?.("desktop.main-computer-move.kept-unread", error),
+      );
     void this.nudge();
+  }
+
+  /**
+   * This app asked Opensteer to move to a computer, perhaps this one. The person stays at this
+   * window, so nothing else would read the account's list: look for the Change here.
+   */
+  expectChange(): void {
+    const account = this.#ports.account.identity();
+    if (account) this.#lookSoon({ account, left: maxLooks, seen: false });
+  }
+
+  /** One look after a moment; `null`, or none left, ends it. */
+  #lookSoon(looks: ChangeLooks | null): void {
+    this.#cancelLook?.();
+    this.#cancelLook = null;
+    this.#looks = looks && looks.left > 0 && !this.#disposed ? looks : null;
+    if (this.#looks)
+      this.#cancelLook = this.#setTimer(() => void this.#look(), this.#pollMilliseconds);
+  }
+
+  async #look(): Promise<void> {
+    this.#cancelLook = null;
+    const looks = this.#looks;
+    const current = () =>
+      looks !== null &&
+      looks === this.#looks &&
+      sameAccount(this.#ports.account.identity(), looks.account);
+    if (!looks || !current()) return this.#lookSoon(null);
+    try {
+      const listed = await this.#ports.account.read();
+      if (current()) this.observe(listed);
+    } catch (error) {
+      if (current())
+        this.#lookSoon(
+          classifyAccountFailure(error) === "sign-in" ? null : { ...looks, left: looks.left - 1 },
+        );
+    }
   }
 
   /**
@@ -455,6 +604,8 @@ export class MainComputerMove {
   async suspend(): Promise<() => void> {
     this.#holds += 1;
     this.#generation += 1;
+    this.#lookSoon(null);
+    this.#copying?.abort();
     let released = false;
     const release = () => {
       if (released) return;
@@ -473,11 +624,12 @@ export class MainComputerMove {
 
   /**
    * The Account wanted a recent sign-in for Start new, and one has begun: once the same account
-   * is signed in again, Start new goes again by itself, and what came of it is said.
+   * is signed in again, Start new goes again by itself, and what came of it is said. The same for
+   * going on from what this Mac kept (`fromKept`), which never turns into a Start new.
    */
-  afterSignIn(deploymentId: string): void {
+  afterSignIn(deploymentId: string, fromKept = false): void {
     const account = this.#ports.account.identity();
-    this.#afterSignIn = account ? { deploymentId, account } : null;
+    this.#afterSignIn = account ? { deploymentId, account, fromKept } : null;
   }
 
   /** A sign-in just finished: a step or a Start new that wanted a recent one goes again now. */
@@ -486,7 +638,7 @@ export class MainComputerMove {
     if (waiting) {
       this.#afterSignIn = null;
       if (sameAccount(this.#ports.account.identity(), waiting.account))
-        void this.#startNewAgain(waiting.deploymentId);
+        void this.#chooseAgain(waiting.deploymentId, waiting.fromKept);
     }
     if (this.#problem !== "sign-in") return;
     this.#problem = null;
@@ -515,6 +667,7 @@ export class MainComputerMove {
     const record = this.#ours();
     if (!record) return;
     await this.#ports.account.cancel(record.transferId);
+    this.#copying?.abort();
     this.#problem = null;
     this.#cancelTimer?.();
     this.#cancelTimer = null;
@@ -529,16 +682,56 @@ export class MainComputerMove {
     return this.#ports.account.abandon(deploymentId);
   }
 
-  async #startNewAgain(deploymentId: string): Promise<void> {
+  /**
+   * The account's main computer is gone, and Opensteer goes on here from the Home this Mac kept when
+   * it moved away. From the Account's answer on it is a move like any other.
+   */
+  async reclaim(deploymentId: string): Promise<AccountDeploymentReclaimResponse> {
+    const account = this.#ports.account.identity();
+    const generation = this.#generation;
+    const kept = await this.#ports.home.kept(deploymentId);
+    await this.#load();
+    if (!account || !kept || this.#record)
+      throw new Error("This Mac has no Opensteer of its own to go on from.");
+    const answer = await this.#ports.account.reclaim(deploymentId, {
+      claimantKey: this.#reclaimKey,
+      hostInstanceId: HostInstanceIdSchema.parse(kept.hostInstanceId),
+    });
+    if (answer.status === "claimed") {
+      const { transferId, fromEpoch, completionToken, connectGeneration } = answer;
+      await this.#ports.files.writeSecret(transferId, "completion-token", completionToken);
+      await this.#begin(
+        {
+          kind: "restore",
+          deploymentId,
+          transferId,
+          promoteRunnerId: null,
+          step: "adopting",
+          fromEpoch,
+          claimantKey: this.#reclaimKey,
+          kept: kept.hostInstanceId,
+          connectGeneration,
+        },
+        account,
+        generation,
+      );
+      void this.nudge();
+    }
+    return answer;
+  }
+
+  async #chooseAgain(deploymentId: string, fromKept: boolean): Promise<void> {
+    const kind = fromKept ? "go-on" : "start-new";
     try {
-      const answer = await this.startNew(deploymentId);
+      const answer = await (fromKept ? this.reclaim(deploymentId) : this.startNew(deploymentId));
       if (answer.status === "abandoned") return this.#ports.startedNew?.(deploymentId);
-      this.#say({ kind: "start-new-later", until: answer.leaseEndsAt });
+      if (answer.status === "lease-active")
+        this.#say({ kind: `${kind}-later`, until: answer.leaseEndsAt });
     } catch (error) {
       this.#ports.log?.("desktop.main-computer-move.choice-failed", error);
       // A sign-in that didn't finish says so on its own screen; anything else is said here.
       if (classifyAccountFailure(error) === "sign-in") return;
-      this.#say({ kind: "start-new-failed" });
+      this.#say({ kind: `${kind}-failed` });
     }
   }
 
@@ -552,6 +745,7 @@ export class MainComputerMove {
     this.#abort.abort(new Error("Opensteer is quitting."));
     this.#cancelTimer?.();
     this.#cancelTimer = null;
+    this.#lookSoon(null);
     this.#listeners.clear();
   }
 
@@ -636,6 +830,13 @@ export class MainComputerMove {
       readonly deploymentId: string;
       readonly transferId: string;
       readonly promoteRunnerId: string | null;
+      readonly step: "copying" | "fetching" | "adopting";
+      /** With step `adopting`, already claimed: this Mac goes on from the Home it kept. */
+      readonly kind?: "restore";
+      readonly claimantKey?: string;
+      readonly fromEpoch?: number;
+      readonly kept?: string;
+      readonly connectGeneration?: number;
     },
     account: MoveAccount,
     generation: number,
@@ -645,9 +846,8 @@ export class MainComputerMove {
       schemaVersion: 2,
       account: { issuer: account.issuer, subject: account.subject },
       kind: "change",
-      ...input,
       claimantKey: randomBytes(32).toString("base64url"),
-      step: "fetching",
+      ...input,
       hostInstanceId: createId("hostInstance"),
       archiveBytes: null,
       refusedDownloads: 0,
@@ -657,6 +857,8 @@ export class MainComputerMove {
     await this.#ports.files.writeRecord(record);
     this.#record = record;
     this.#problem = null;
+    // What is still said of an earlier move is over.
+    this.#notice = null;
     this.#emit();
     // A pass running now (the one that noticed a Change) goes round once more for it.
     this.#again = true;
@@ -692,6 +894,9 @@ export class MainComputerMove {
       if (this.#problem === "sign-in" || this.#problem === "update" || this.#problem === "download")
         return;
       switch (record.step) {
+        case "copying":
+          await this.#copy(record);
+          return;
         case "fetching":
           await this.#fetch(record);
           return;
@@ -711,27 +916,28 @@ export class MainComputerMove {
     }
   }
 
-  /** A Change the main computer aimed at this Mac, ready to adopt, starts without a question. */
+  /** A Change the main computer aimed at this Mac starts without a question. */
   async #noticeChangeHere(): Promise<void> {
     const generation = this.#generation;
     const account = this.#listed?.account ?? null;
     const listed = this.#listedOurs();
     const transfer = listed?.transfer;
-    if (
-      !listed ||
-      !transfer ||
-      transfer.kind !== "change" ||
-      transfer.state !== "ready" ||
-      transfer.target?.kind !== "device"
-    )
+    const looks = this.#looks;
+    if (!listed || transfer?.kind !== "change" || transfer.target?.kind !== "device") {
+      // Not named yet, or over.
+      if (looks) this.#lookSoon(looks.seen ? null : { ...looks, left: looks.left - 1 });
       return;
+    }
     const runnerId = await this.#ports.device.runnerFor(listed.deploymentId);
-    if (!runnerId || runnerId !== transfer.target.deviceId || !account) return;
+    const here = account !== null && runnerId !== null && runnerId === transfer.target.deviceId;
+    if (generation === this.#generation) this.#lookSoon(null);
+    if (!here || (transfer.state !== "ready" && transfer.state !== "preparing")) return;
     await this.#begin(
       {
         deploymentId: listed.deploymentId,
         transferId: transfer.transferId,
         promoteRunnerId: runnerId,
+        step: transfer.state === "ready" ? "fetching" : "copying",
       },
       account,
       generation,
@@ -792,6 +998,64 @@ export class MainComputerMove {
     return true;
   }
 
+  /** Brings over what travels ahead for as long as the Change is prepared; then fetches the rest. */
+  async #copy(copying: MoveRecord): Promise<void> {
+    let record = copying;
+    const open = this.#listedOurs()?.transfer;
+    if (open?.transferId === record.transferId && open.state === "ready")
+      return this.#advance(record, "fetching");
+    let offer: TransferCopyOffer | null;
+    try {
+      offer = await this.#ports.account.copy(record.transferId, {
+        claimantKey: record.claimantKey,
+        deviceId: record.promoteRunnerId ?? "",
+      });
+    } catch (error) {
+      const kind = classifyAccountFailure(error);
+      if (kind === "sign-in") return this.#setProblem("sign-in");
+      if (kind === "refused") return this.#stop(record);
+      // An Account from before copies knows nothing of them.
+      if (kind !== "not-found") throw error;
+      offer = null;
+    }
+    this.#fence(record);
+    this.#problem = null;
+    this.#emit();
+    if (offer && record.archiveId !== offer.archiveId)
+      record = await this.#write({ ...record, archiveId: offer.archiveId });
+    const outcome = offer && (await this.#receive(record, offer));
+    if (outcome === "full")
+      return this.#fail(new Error("This Mac has no room for what travels ahead."), "space");
+    // Before anything pauses: the copying waits for the disk, and everybody goes on working.
+    if (outcome === "away")
+      return this.#fail(new Error("Agent home can't be reached; is its disk connected?"), "start");
+    this.#retry = 0;
+    if (outcome === "again") this.#again = true;
+    // Nothing offered yet, everything here, or offered no longer: the Account says how it goes on.
+    else this.#schedule(this.#pollMilliseconds, () => void this.nudge());
+  }
+
+  async #receive(record: MoveRecord, offer: TransferCopyOffer) {
+    const copying = new AbortController();
+    this.#copying = copying;
+    try {
+      return await this.#onHome(record, () =>
+        this.#ports.home.receive(
+          offer,
+          this.#ports.files.path(record.transferId, "arrived"),
+          AbortSignal.any([copying.signal, this.#abort.signal]),
+        ),
+      );
+    } catch (error) {
+      this.#fence(record);
+      // Stopped by the person: what the Account says about the move is read next.
+      if (copying.signal.aborted) return "again";
+      throw error;
+    } finally {
+      this.#copying = null;
+    }
+  }
+
   async #fetch(fetching: MoveRecord): Promise<void> {
     let record = fetching;
     let claim: TransferClaim;
@@ -843,10 +1107,13 @@ export class MainComputerMove {
           hostInstanceId: record.hostInstanceId,
           transferId: record.transferId,
           archivePath: files.path(record.transferId, "archive"),
+          arrivedPath: files.path(record.transferId, "arrived"),
           dataKeyPath: files.path(record.transferId, "data-key"),
           completionTokenPath: files.path(record.transferId, "completion-token"),
           promoteRunnerId: record.promoteRunnerId,
           fromEpoch: record.fromEpoch!,
+          kept: record.kept,
+          connectGeneration: record.connectGeneration,
         }),
       );
     } catch (error) {
@@ -878,13 +1145,13 @@ export class MainComputerMove {
 
   /**
    * Sets aside the Home a refused download was adopted into, puts back what it set aside, and
-   * removes that download's files; then the move goes on. After `maxRefusedDownloads` in a row
+   * removes that download; then the move goes on. After `maxRefusedDownloads` in a row
    * the person is asked.
    */
   async #setAsideRefused(record: MoveRecord): Promise<void> {
     const { setAside, ...next } = record;
     await this.#onHome(record, () => this.#ports.home.park(setAside!));
-    await this.#ports.files.removeAttempt(record.transferId);
+    await this.#ports.files.removeDownload(record.transferId);
     this.#fence(record);
     await this.#write(next);
     this.#retry = 0;
@@ -946,6 +1213,8 @@ export class MainComputerMove {
     this.#record = null;
     this.#problem = null;
     this.#retry = 0;
+    // Opensteer runs here now, so what was said of an earlier move is no longer true.
+    this.#notice = null;
     this.#emit();
     this.#ports.opened?.(record.deploymentId);
   }
@@ -955,28 +1224,61 @@ export class MainComputerMove {
    * set aside what this attempt made, and only that, and say so once. The adopted Home is never
    * deleted, only kept aside, and nothing happens while another account is signed in. Once a
    * Home was made, the stop is written down first (`setAside`): from then on it is final, and a
-   * crash anywhere finishes it without asking anyone again.
+   * crash anywhere finishes it without asking anyone again. What it brought here goes only while an
+   * Opensteer that has all of it is certainly at work; else it may be all that is left, and stays.
    */
   async #stop(stopping: MoveRecord): Promise<void> {
     let record = stopping;
     if (this.#ours()?.transferId !== record.transferId) return;
     this.#fence(record);
-    const madeHome = record.step !== "fetching";
+    const madeHome = record.step === "adopting" || record.step === "starting";
     if (madeHome) {
       if (record.setAside === undefined)
         record = await this.#write({ ...record, setAside: record.hostInstanceId });
       const hostInstanceId = record.setAside!;
-      await this.#onHome(record, () => this.#ports.home.park(hostInstanceId));
+      await this.#onHome(record, () =>
+        this.#ports.home.park(hostInstanceId, record.kept !== undefined),
+      );
     }
-    await this.#ports.files.removeAttempt(record.transferId);
+    if (await this.#livesOnElsewhere(record)) {
+      await this.#ports.files.removeAttempt(record.transferId);
+      if (record.archiveId) await this.#ports.home.forgetArrived(record.archiveId);
+    } else
+      this.#ports.log?.(
+        "desktop.main-computer-move.files-kept",
+        new Error(`What ${record.transferId} brought stays on this computer`),
+      );
     this.#fence(record);
     await this.#ports.files.writeRecord(null);
     this.#record = null;
     this.#problem = null;
     this.#retry = 0;
-    this.#notice = { kind: "move-stopped" };
+    // Of copying nothing was said here either.
+    if (record.step !== "copying") this.#notice = { kind: "move-stopped" };
     this.#emit();
     if (madeHome) await this.#resumeHome(null);
+  }
+
+  /**
+   * Whether the Account says that this very transfer is over and that its Opensteer's main computer,
+   * another than this Mac, has just been seen. That it can't be asked, or doesn't know the transfer,
+   * says nothing.
+   */
+  async #livesOnElsewhere(record: MoveRecord): Promise<boolean> {
+    try {
+      const { state } = await this.#ports.account.transfer(record.transferId);
+      const listed = await this.#ports.account.read();
+      const seen = Date.parse(listed?.mainComputer?.lastSeenAt ?? "");
+      return (
+        (state === "cancelled" || state === "completed") &&
+        listed?.deploymentId === record.deploymentId &&
+        listed.activeHostInstanceId !== record.hostInstanceId &&
+        !listed.leaseExpired &&
+        Math.abs(this.#now() - seen) < justSeenMilliseconds
+      );
+    } catch {
+      return false;
+    }
   }
 
   #setProblem(problem: MoveProblem): void {

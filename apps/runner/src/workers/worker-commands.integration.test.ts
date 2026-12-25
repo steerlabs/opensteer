@@ -108,8 +108,17 @@ it
         await vi.waitFor(() => expect(existsSync(join(root, "alive"))).toBe(true), {
           timeout: 10_000,
         });
-        control.track(token);
-        expect(await control.memoryBytes()).toBeGreaterThan(0);
+        const { memoryBytes } = control;
+        const memory = new GroupMemory();
+        control.track(token, undefined, memory);
+        // With many processors the kernel adds up a small group's memory only every two seconds.
+        await vi.waitFor(
+          async () => {
+            expect(await memoryBytes()).toBeGreaterThan(0);
+            expect(memory.peak?.anon).toBeGreaterThan(0);
+          },
+          { timeout: 10_000 },
+        );
         const start = Date.now();
         const result = await control.clean(token);
         expect(result).toMatchObject({ empty: true, oom: false });
@@ -169,8 +178,10 @@ time.sleep(60)'`;
           async () => {
             await control!.memoryBytes();
             expect(available()).toBeLessThan(before - workerRunLimit() * 8 * MiB);
+            // The kernel adds up each group's memory in its own time, the last one seconds later.
+            for (const run of live) expect(run.memory.peak?.anon ?? 0).toBeGreaterThan(12 * MiB);
           },
-          { timeout: 4000 },
+          { timeout: 10_000 },
         );
         expect(fits(available(), live, bytes, true)).toBe(false);
         const results = await Promise.all(live.map((run) => control!.clean(run.token)));

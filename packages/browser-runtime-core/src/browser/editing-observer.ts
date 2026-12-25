@@ -19,11 +19,26 @@ import {
   type EditingTextEdit,
 } from "@opensteer/protocol/editing";
 import { ExecutionContextInventory } from "@opensteer/browser-core";
+import { InputDocumentLeft } from "@opensteer/browser-core/input-lane";
 import { FrameCdpSessions } from "./frame-cdp.js";
-import type { CdpSession, NativeEditingTransport } from "./backend.js";
+import { pageCdp, type CdpSession, type NativeEditingTransport } from "./backend.js";
 import { installEditingObserver } from "./editing-dom.js";
 
+/** The frame vanished before it could be located, and its input still went unanswered. */
+export class InputGraceExpired extends InputDocumentLeft {}
+
+interface InputPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+interface KeyTarget {
+  readonly observer: PageEditingObserver;
+  readonly frame: string;
+}
+
 const contextReport = z.object({
+  focused: z.boolean().optional(),
   fieldId: z.string().nullable(),
   selectionRevision: z.number().int().nonnegative().optional().default(0),
   field: EditingContextSchema.shape.field,
@@ -203,6 +218,7 @@ export class PageEditingObserver {
   readonly #save: ((event: PersonSaveObservation) => void) | undefined;
   /** The page's own observer, which holds every verdict so one outlives its frame's renderer. */
   #root: PageEditingObserver | null = null;
+  #parent: PageEditingObserver | null = null;
   readonly #saveWatchers = new Map<
     string,
     { frame: string; left: () => void; end: (done: boolean) => void }
@@ -283,11 +299,12 @@ export class PageEditingObserver {
       this.#frames = null;
       return;
     }
+    cdp.guardInput = this.guardInput;
     this.#frames = new FrameCdpSessions(
       cdp,
       (session) => {
         const child = new PageEditingObserver(
-          session,
+          pageCdp(session),
           (context) => {
             if (context.field) {
               this.#activeChild = child;
@@ -305,6 +322,7 @@ export class PageEditingObserver {
           this.#remoteEditing,
         );
         child.#root = this.#root ?? this;
+        child.#parent = this;
         this.#children.set(session, child);
         void session
           .send("Page.enable")
@@ -327,6 +345,7 @@ export class PageEditingObserver {
     cdp.on("Runtime.executionContextCreated", this.#onContext);
     cdp.on("Runtime.executionContextsCleared", this.#contextsCleared);
     cdp.on("Page.frameNavigated", this.#navigated);
+    cdp.on("Page.frameDetached", this.#detached);
     cdp.on("Runtime.executionContextDestroyed", this.#destroyed);
   }
 
@@ -1137,6 +1156,136 @@ export class PageEditingObserver {
     if (focus) await this.#close(focus, this.#context.contextId, producer);
   }
 
+  // Chromium routes a page key to the focused widget. Its reply can be lost when that
+  // document leaves, even when the frame's CDP session survives the navigation.
+  // Wait for commit, not executionContextsCleared: Chromium can still route the
+  // next key to the old widget between clearing its contexts and swapping it out.
+  #awaitingMainWorld = false;
+  #keyTarget: KeyTarget | null = null;
+  // A resize can release held input while a lane operation is still in flight.
+  readonly #pendingInputs = new Set<{
+    point: InputPoint | undefined;
+    target: KeyTarget | null;
+    left: (expired?: boolean) => void;
+    timers: Set<ReturnType<typeof setTimeout>>;
+  }>();
+
+  /** Mouse capture stays with the press, even when a drag leaves the frame. */
+  pointerTarget?: (parameters: Readonly<Record<string, unknown>>) => InputPoint | undefined;
+
+  readonly guardInput = <T>(
+    method: string,
+    params: Record<string, unknown> | undefined,
+    send: () => Promise<T>,
+  ): Promise<T> => {
+    const root = this.#root ?? this;
+    if (
+      method.startsWith("Input.dispatch") ||
+      method === "Input.insertText" ||
+      method === "Input.imeSetComposition"
+    )
+      return root.dispatchInput(
+        send,
+        method === "Input.dispatchMouseEvent" && params ? root.pointerTarget?.(params) : undefined,
+      );
+    // These context ids belong to the private editing world, not the page's scripts.
+    if (method === "Runtime.evaluate" && typeof params?.contextId === "number") {
+      const frame = this.#contexts.get(params.contextId);
+      if (frame) return root.dispatchInput(send, undefined, { observer: this, frame });
+    }
+    return send();
+  };
+
+  private async dispatchInput<T>(
+    send: () => Promise<T>,
+    point?: InputPoint,
+    target = this.#keyTarget,
+  ): Promise<T> {
+    if (this.#native) return send();
+    const left = Promise.withResolvers<never>();
+    const pending = {
+      point,
+      target,
+      left: (expired = false) =>
+        left.reject(expired ? new InputGraceExpired() : new InputDocumentLeft()),
+      timers: new Set<ReturnType<typeof setTimeout>>(),
+    };
+    this.#pendingInputs.add(pending);
+    try {
+      return await Promise.race([send(), left.promise]);
+    } finally {
+      this.#pendingInputs.delete(pending);
+      for (const timer of pending.timers) clearTimeout(timer);
+    }
+  }
+
+  #documentLeft(frame?: string): void {
+    const root = this.#root ?? this;
+    // A session ending or replacing its root also takes its local frames with it.
+    // Without a focus report we cannot rule out any departing frame.
+    const left = (target: KeyTarget | null) =>
+      !target ||
+      target.frame === frame ||
+      ((frame === undefined || frame === this.#rootFrame) &&
+        (this === root || target.observer === this));
+    if (frame !== undefined)
+      for (const [id, owner] of this.#contexts) if (owner === frame) this.#contexts.delete(id);
+    if (left(root.#keyTarget)) root.#keyTarget = null;
+    for (const pending of root.#pendingInputs) {
+      if (!pending.point) {
+        if (left(pending.target)) pending.left();
+        continue;
+      }
+      // A missing frame owner might be an unrelated advert. Keep ordering while
+      // the real acknowledgement can still arrive, even if the box lookup stalls.
+      const timer = setTimeout(() => pending.left(true), 1000);
+      timer.unref();
+      pending.timers.add(timer);
+      void this.#containsPoint(frame ?? this.#rootFrame, pending.point).then(
+        (inside) => {
+          clearTimeout(timer);
+          pending.timers.delete(timer);
+          if (inside) pending.left();
+        },
+        () => undefined,
+      );
+    }
+  }
+
+  async #frameBox(frameId: string): Promise<number[]> {
+    const { backendNodeId } = await this.#cdp.send<{ backendNodeId: number }>("DOM.getFrameOwner", {
+      frameId,
+    });
+    const { model } = await this.#cdp.send<{ model: { content: number[] } }>("DOM.getBoxModel", {
+      backendNodeId,
+    });
+    return model.content;
+  }
+
+  async #containsPoint(frame: string | null, point: InputPoint): Promise<boolean> {
+    if (!frame) return true;
+    let owner: PageEditingObserver | null = frame === this.#rootFrame ? this.#parent : this;
+    if (!owner) return true;
+    const box = await owner.#frameBox(frame);
+    const xs = box.filter((_, i) => i % 2 === 0);
+    const ys = box.filter((_, i) => i % 2 === 1);
+    let { x, y } = point;
+    while (owner.#parent && owner.#rootFrame) {
+      const outer = await owner.#parent.#frameBox(owner.#rootFrame);
+      x -= outer[0]!;
+      y -= outer[1]!;
+      owner = owner.#parent;
+    }
+    return (
+      x >= Math.min(...xs) && x <= Math.max(...xs) && y >= Math.min(...ys) && y <= Math.max(...ys)
+    );
+  }
+
+  #detached = (value: unknown): void => {
+    const event = z.object({ frameId: z.string() }).safeParse(value);
+    if (event.success) this.#documentLeft(event.data.frameId);
+  };
+
   #focusedTarget(): { observer: PageEditingObserver; frameId: string; contextId: number } | null {
     if (this.#activeChild) return this.#activeChild.#focusedTarget();
     if (this.#focused)
@@ -1202,6 +1351,7 @@ export class PageEditingObserver {
         .catch(() => undefined);
       return;
     }
+    if (this.#contexts.get(contextId) !== frameId) return;
     await this.#cdp
       .send("Runtime.evaluate", {
         contextId,
@@ -1300,6 +1450,8 @@ export class PageEditingObserver {
   #navigated = (value: unknown): void => {
     const frame = z.object({ frame: z.object({ id: z.string() }) }).safeParse(value);
     if (frame.success) {
+      if (frame.data.frame.id === this.#rootFrame) this.#awaitingMainWorld = true;
+      this.#documentLeft(frame.data.frame.id);
       for (const watcher of (this.#root ?? this).#saveWatchers.values())
         if (watcher.frame === frame.data.frame.id) watcher.left();
       this.#withdrawBindings((entry) => entry.binding.frame === frame.data.frame.id);
@@ -1307,6 +1459,7 @@ export class PageEditingObserver {
     }
   };
   #contextsCleared = (): void => {
+    // Editing authority ends here. Keep only the key routing identity until commit.
     this.#withdrawBindings(() => true);
     this.#inventory.clear();
     this.#contexts.clear();
@@ -1326,6 +1479,17 @@ export class PageEditingObserver {
     const event = z.record(z.string(), z.unknown()).safeParse(value);
     if (!event.success) return;
     const entry = this.#inventory.observe("Runtime.executionContextCreated", event.data);
+    // The last input routed to the outgoing widget can be sent just *after*
+    // commit, before the new renderer reports its first main world.
+    if (
+      this.#awaitingMainWorld &&
+      entry?.mainWorld &&
+      entry.frameId &&
+      entry.frameId === this.#rootFrame
+    ) {
+      this.#awaitingMainWorld = false;
+      this.#documentLeft(entry.frameId);
+    }
     if (entry?.description.name === this.#world && entry.frameId)
       this.#contexts.set(entry.id, entry.frameId);
   };
@@ -1365,6 +1529,9 @@ export class PageEditingObserver {
     const report = contextReport.safeParse(payload);
     if (!report.success) return;
     const { fieldId, field, caret, selectionRevision } = report.data;
+    const root = this.#root ?? this;
+    if (field || report.data.focused) root.#keyTarget = { observer: this, frame };
+    else if (root.#keyTarget?.frame === frame) root.#keyTarget = null;
     if (!fieldId || !field) {
       if (this.#focused?.context === contextIdNum) this.#clear();
       return;
@@ -1636,6 +1803,8 @@ export class PageEditingObserver {
 
   async close(): Promise<void> {
     this.#closed = true;
+    if (this.#cdp.guardInput === this.guardInput) delete this.#cdp.guardInput;
+    this.#documentLeft();
     // The owner stops with its world below; an open key bracket ends with it.
     this.#keyBracket = null;
     this.#withdrawBindings(() => true);
@@ -1660,6 +1829,7 @@ export class PageEditingObserver {
     this.#cdp.off("Runtime.executionContextsCleared", this.#contextsCleared);
     this.#cdp.off("Runtime.executionContextDestroyed", this.#destroyed);
     this.#cdp.off("Page.frameNavigated", this.#navigated);
+    this.#cdp.off("Page.frameDetached", this.#detached);
     for (const contextId of this.#contexts.keys())
       void this.#cdp
         .send("Runtime.evaluate", {

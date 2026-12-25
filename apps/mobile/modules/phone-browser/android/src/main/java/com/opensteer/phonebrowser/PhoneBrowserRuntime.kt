@@ -82,6 +82,7 @@ internal class PhoneBrowserRuntime(
     { artifact -> foreground && artifact.isCurrent() })
   val media = BrowserMedia(pool, capture) { services.mediaUplink() }
   private val endpoint = object : PhoneBrowserEndpoint {
+    override val webViewOutdated get() = BrowserStartup.reason == BrowserStartup.outdated
     override fun qualification(deploymentId: String, runnerId: String): JsonObject = nativeJson(
       if (this@PhoneBrowserRuntime.deploymentId == deploymentId && this@PhoneBrowserRuntime.runnerId == runnerId) qualified
       else qualified + mapOf("browser" to false, "sharedControl" to false, "cdpBoundary" to false, "fileStaging" to false)

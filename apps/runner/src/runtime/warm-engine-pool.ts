@@ -127,6 +127,11 @@ export class WarmEnginePool {
     this.#retire = options.retire;
   }
 
+  /** Whether an idle engine waits for the Thread's next Run. */
+  has(threadId: ThreadId): boolean {
+    return this.#idle.has(threadId);
+  }
+
   /**
    * Hands the Thread's idle engine to its next Run, which serves itself with
    * it when the keys match and retires it otherwise. Nothing else retires it
@@ -272,6 +277,8 @@ export function warmEngineKey(input: {
   readonly instructions: string | null;
   /** What the engine's launch directory for other computers was written from. */
   readonly machineAccessLaunch: string;
+  /** Which of the person's own MCP servers the engine started with, and signed in to which. */
+  readonly mcpServersRevision: number;
   readonly providerSessionReference: string | null;
   /** The skill catalog the engine was started with; an engine reads it at startup. */
   readonly skills: HarnessSkillPlan | undefined;
@@ -290,6 +297,7 @@ export function warmEngineKey(input: {
         context.harness,
         context.providerSessionId,
         input.providerSessionReference,
+        input.mcpServersRevision,
         context.providerSessionStateLayout,
         input.workspacePath,
         input.instructions,

@@ -1,3 +1,4 @@
+import type { MachineSummary } from "./machines.js";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import {
   AgentConnectionIdSchema,
@@ -30,7 +31,7 @@ import {
 } from "@opensteer/core";
 import { z } from "zod";
 import { VoiceSessionIdSchema } from "./voice.js";
-import { WorkspaceResultSchema } from "./workspace.js";
+import { ScreenSchema, WorkspaceResultSchema } from "./workspace.js";
 import {
   AuthenticatedUserViewSchema,
   PersonalCapabilitiesViewSchema,
@@ -186,10 +187,14 @@ export const ScopedClientMessageSchema = z.discriminatedUnion("type", [
     subscriptionId: detailId,
     anchorItemId: TranscriptItemIdSchema.optional(),
   }),
-  /** Negotiated by workspace-v1. Binding dies with the socket and is renewed on reconnect. */
+  /**
+   * What this socket answers `host.workspace` for, whole each time: the live call it holds and,
+   * by screens-v1, its window. It dies with the socket and is told again on reconnect.
+   */
   z.strictObject({
     type: z.literal("client.workspace"),
     sessionId: VoiceSessionIdSchema.nullable(),
+    screen: ScreenSchema.optional(),
   }),
   z.strictObject({
     type: z.literal("client.workspace.result"),
@@ -400,8 +405,42 @@ const counts = z.object({
  * `change.step` `backing-up` is the copy being written on this computer, where the other computer
  * copies it from.
  */
+const MoveDeviceSchema = z.object({
+  deviceId: z.string().min(1).max(255),
+  state: z.enum(["ready", "update", "asleep", "away"]),
+});
+
+/** The Home previews its own devices. Also used to read Homes predating this preview field. */
+export function mainComputerDevices(
+  machines: readonly MachineSummary[],
+): z.infer<typeof MoveDeviceSchema>[] {
+  const devices: z.infer<typeof MoveDeviceSchema>[] = [];
+  for (const machine of machines) {
+    const platform = machine.device?.platform;
+    if (
+      machine.kind !== "computer" ||
+      machine.ownership === "deployment" ||
+      machine.phoneDisplay ||
+      (platform !== "macos" && platform !== "windows" && platform !== "linux")
+    )
+      continue;
+    const { status } = machine;
+    const state =
+      status === "online"
+        ? "ready"
+        : status === "needs-update" || status === "updating" || status === "update-pending"
+          ? "update"
+          : status === "offline" && machine.asleepSince
+            ? "asleep"
+            : "away";
+    devices.push({ deviceId: machine.id, state });
+  }
+  return devices;
+}
+
 /** What moves along when the main computer changes, and what stays on it. */
 export const FollowingWorkSchema = z.object({
+  devices: z.array(MoveDeviceSchema).optional(),
   tasks: z.int().nonnegative(),
   automations: z.int().nonnegative(),
   staying: z.object({
@@ -417,6 +456,8 @@ export const MainComputerStatusSchema = z.object({
   state: z.enum(["ok", "waiting-to-confirm", "moving", "moved"]),
   /** Only a fresh owner confirmation for this restore can release its pause. */
   restoreId: z.string().uuid().optional(),
+  /** How old the backup is, to five minutes. Only with `restoreId`, on a Home of an Account. */
+  restoredFrom: z.iso.datetime().optional(),
   /**
    * Waiting because the account refused this computer's date and time: the person should check
    * them. Only with `waiting-to-confirm`; absent otherwise and from older Homes.
@@ -433,7 +474,12 @@ export const MainComputerStatusSchema = z.object({
   change: z
     .discriminatedUnion("step", [
       z.object({ step: z.literal("preparing") }),
-      z.object({ step: z.literal("backing-up"), fraction: z.number().min(0).max(1) }),
+      z.object({
+        step: z.literal("backing-up"),
+        fraction: z.number().min(0).max(1),
+        /** The files travel first while agents go on working; absent once they pause. */
+        whileWorking: z.literal(true).optional(),
+      }),
       z.object({ step: z.literal("waiting-for-other-computer") }),
       /** Stopped by the person; it stays here once the Account confirms. */
       z.object({ step: z.literal("stopping") }),
@@ -456,6 +502,16 @@ export const MainComputerStatusSchema = z.object({
    */
   waitingCloudComputer: z
     .object({ computerId: z.string().min(1).max(200), notNow: z.boolean() })
+    .optional(),
+  /**
+   * The last move ended by itself and Opensteer stayed here: why, until another one starts. Absent
+   * after a move the person stopped, and from older Homes.
+   */
+  stayed: z
+    .object({
+      reason: z.enum(["disk-full", "write-failed", "archive-refused"]),
+      at: z.iso.datetime(),
+    })
     .optional(),
 });
 export type MainComputerStatus = z.infer<typeof MainComputerStatusSchema>;
@@ -913,22 +969,4 @@ export type PersonalChange = z.infer<typeof PersonalChangeSchema>;
 export type ScopedHostMessage = z.infer<typeof ScopedHostMessageSchema>;
 export type ScopedClientMessage = z.infer<typeof ScopedClientMessageSchema>;
 
-const authorityChanged = "Personal authority changed";
 export type PersonalSubscriptionId = z.infer<typeof PersonalSubscriptionIdSchema>;
-
-export function personalAuthorityChangedReason(affected: readonly PersonalSubscriptionId[]) {
-  return affected.length ? `${authorityChanged}: ${affected.join(",")}` : authorityChanged;
-}
-
-export function affectedPersonalSubscriptions(
-  reason: string,
-): readonly PersonalSubscriptionId[] | null {
-  if (reason === authorityChanged) return [];
-  if (!reason.startsWith(`${authorityChanged}: `)) return null;
-  const ids = z
-    .array(PersonalSubscriptionIdSchema)
-    .min(1)
-    .max(5)
-    .safeParse(reason.slice(authorityChanged.length + 2).split(","));
-  return ids.success ? ids.data : [];
-}

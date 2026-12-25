@@ -3,9 +3,13 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider, useLocation } from "react-router";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createId, type ReferenceId } from "@opensteer/core";
-import type { ReferenceResolveInput, ReferenceResolveResult } from "@opensteer/protocol";
+import type {
+  ReferenceResolveInput,
+  ReferenceResolveResult,
+  TranscriptFileOpen,
+} from "@opensteer/protocol";
 import { TranscriptFileController, type HostClient } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { ReferenceStore } from "@opensteer/client/references";
@@ -210,6 +214,49 @@ it("opens unloaded targets at their parent, keeps the gone visibly gone, and ret
   expect(chip(container, "Deploy preview")).toBeTruthy();
   // Nothing internal ever became a browsing tab.
   expect(showLauncher).not.toHaveBeenCalled();
+});
+
+it("says that a file waits for its computer to wake, and opens it once it is there", async () => {
+  const threadId = createId("thread");
+  const client = new MockHostClient({ latencyMs: 0 });
+  clients.push(client);
+  let sleeping: string | null = "Waking Ubuntu.";
+  const answer = Promise.withResolvers<TranscriptFileOpen>();
+  const files = new TranscriptFileController({
+    rpc: {
+      openFile: () => answer.promise,
+      readFile: () => Promise.reject(new Error("unused")),
+    },
+    sleepingComputer: () => sleeping,
+  });
+  clients.push(files);
+  Object.defineProperty(client, "transcriptFiles", { value: files });
+  const { container } = mountPersonal(
+    client,
+    threadId,
+    <Markdown text="Changed [http.ts](/Users/me/Opensteer/src/http.ts)." />,
+  );
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  await act(async () => chip(container, "http.ts").click());
+  const shown = () => document.querySelector(".file-viewer")?.textContent;
+  // A file that is not on the sleeping computer is there before a word is needed.
+  expect(shown()).not.toContain("Waking");
+  await act(() => vi.advanceTimersByTimeAsync(1_000));
+  expect(shown()).toContain("Waking Ubuntu. The file opens once it connects.");
+  sleeping = null;
+  await act(async () =>
+    answer.resolve({
+      status: "ok",
+      resource: { kind: "home", key: "src/http.ts", revision: "r1" },
+      name: "http.ts",
+      sizeBytes: 5,
+      mediaType: "text/plain",
+      preview: { kind: "text", text: "const answer = 42;", truncated: false },
+    }),
+  );
+  expect(shown()).toContain("const answer = 42;");
+  expect(shown()).not.toContain("Waking");
 });
 
 it("opens a file at its line, and says when a file isn't available", async () => {

@@ -563,6 +563,63 @@ it("wires OPENSTEER_HOME_APP_HOST_SUFFIX through install.sh and keeps packaged i
   expect(unpack.status, unpack.stderr).toBe(0);
 });
 
+it("follows the one redirect a GitHub release answers with, and checks where it leads", () => {
+  const packaged = join(work, "opensteer-home.sh");
+  const pkg = spawnSync("bash", [join(recipe, "package-installer.sh"), packaged], {
+    encoding: "utf8",
+  });
+  expect(pkg.status, pkg.stderr).toBe(0);
+  const published =
+    "https://github.test/steerlabs/opensteer/releases/download/v1/opensteer-home.sh";
+  const fetching = (leads: string, pinned = true) =>
+    runCommon(`
+      out=$(mktemp -d "${work}/unpacked-XXXXXX")
+      sha=$(openssl dgst -sha256 -r "${packaged}" | cut -d' ' -f1)
+      public_address_resolution() {
+        echo "checked $1" >&2
+        [[ $1 != *//10.* ]] && printf 'host:443:203.0.113.7'
+      }
+      curl() {
+        local out_file='' url=''
+        while (($#)); do
+          case $1 in --output) out_file=$2; shift 2 ;; --) url=$2; shift 2 ;; *) shift ;; esac
+        done
+        echo "fetched $url" >&2
+        case $url in
+          "${published}") : > "$out_file"; printf %s "${leads}" ;;
+          */again*) : > "$out_file"; printf %s "${leads}" ;;
+          *) cp "${packaged}" "$out_file" ;;
+        esac
+      }
+      fetch_recipe "${published}" "$sha" "$out" ${pinned}
+    `);
+
+  const lies = "https://assets.test/file?sig=a%2Bb&expires=1";
+  const followed = fetching(lies);
+  expect(followed.status, followed.stderr).toBe(0);
+  expect(followed.stderr.trim().split("\n")).toEqual([
+    `checked ${published}`,
+    `fetched ${published}`,
+    "checked https://assets.test/file",
+    `fetched ${lies}`,
+  ]);
+  const own = fetching(lies, false);
+  expect(own.status, own.stderr).toBe(0);
+  expect(own.stderr).not.toContain("checked");
+
+  for (const [leads, says] of [
+    ["https://10.0.0.1/file", "only to public HTTPS addresses"],
+    ["http://assets.test/file", "leads somewhere else"],
+    ["https://user@assets.test/file", "leads somewhere else"],
+    ["https://assets.test/again", "leads somewhere else"],
+  ] as const) {
+    const refused = fetching(leads);
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain(says);
+    if (!leads.endsWith("again")) expect(refused.stderr).not.toContain(`fetched ${leads}`);
+  }
+});
+
 const pinnedCaddyImage =
   "caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0";
 const pinnedNodeImage =

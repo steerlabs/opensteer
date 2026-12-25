@@ -102,6 +102,7 @@ export function InputSurface({
   onEscape,
   onResume,
   onStop,
+  onWrite,
   placeholder,
   question = null,
   recipient = null,
@@ -137,6 +138,8 @@ export function InputSurface({
   /** Escape in the field: back to the open request's answers, when one is docked. */
   onEscape?: (() => void) | undefined;
   onStop?: (() => Promise<void>) | undefined;
+  /** See `Composer`'s `onWrite`. */
+  onWrite?: (() => void) | undefined;
   /** See `Composer`'s `onResume`. */
   onResume?: (() => Promise<void>) | undefined;
   placeholder: string;
@@ -186,7 +189,9 @@ export function InputSurface({
   // message and staged file belongs to; until both are known nothing is sent.
   const outbox = hostMessageOutbox(hostClient);
   const attachmentTarget =
-    deploymentId && draftKey ? { client: hostClient, scope: draftKey, deploymentId } : null;
+    deploymentId && draftKey
+      ? { client: hostClient, scope: draftKey, deploymentId, place: { threadId } }
+      : null;
 
   // The stable shell leaves out a row's return hint and the Host's quiet-task capability: these
   // are read live, and only these, so the task's own activity does not redraw the composer.
@@ -382,6 +387,7 @@ export function InputSurface({
             onSend={sendMessage}
             lastMessage={lastMessage}
             onStop={onStop}
+            onWrite={onWrite}
             onResume={onResume}
             placeholder={placeholder}
             recipient={recipient}

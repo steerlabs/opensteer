@@ -27,7 +27,7 @@ import type { OpensteerStore } from "./store.js";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, TestRunner, vi } from "vitest";
 import {
   ModelSelectionSchema,
   ProviderContinuationIdentitySchema,
@@ -114,7 +114,6 @@ export async function createStoreFixture(
       onFailure(error) {
         throw error;
       },
-      suspend: () => ({ committed() {}, rolledBack() {} }),
     });
     const store = new OpensteerStore(database);
     const { createPersonalRunFixturePort } = await import("./personal-run-fixture.test-support.js");
@@ -127,9 +126,12 @@ export async function createStoreFixture(
       const directory = await realpath(
         await mkdtemp(join(tmpdir(), "opensteer-personal-fixture-")),
       );
-      await ownTestDatabaseProducer(clone.url, async () => ({
-        close: () => rm(directory, { recursive: true, force: true }),
-      }));
+      // Only a folder, nothing that works on the database: a slow disk must not fail the test,
+      // and every one after it, as work left running there.
+      const remove = () => rm(directory, { recursive: true, force: true });
+      const context = TestRunner.getCurrentTest()?.context;
+      if (context) context.onTestFinished(remove);
+      else await ownTestDatabaseProducer(clone.url, async () => ({ close: remove }));
       personal ??= await seedPersonalFixture(database, directory);
       const task = await admission.createTask({
         ownerId: personal.userId,

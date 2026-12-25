@@ -156,7 +156,8 @@ function mainPlan() {
     nativeMac: ["iphone"],
     files: { tests: ["a.test.ts"], integration: ["b.integration.test.ts"] },
     whole: { tests: false, integration: false },
-    shards: { tests: 1, integration: 1 },
+    shards: { tests: 1, integration: 1, "browser-journeys": 4 },
+    browser: { chromium: true, extension: true, web: true },
     typecheck: ["@opensteer/host"],
     build: ["@opensteer/host"],
     lanes: selected,
@@ -172,6 +173,10 @@ function needsFor(plan) {
         "native-mac-tasks": JSON.stringify(nativeMacMatrix(plan.nativeMac)),
         "tests-shards": range(plan.shards.tests),
         "integration-shards": range(plan.shards.integration),
+        "browser-shards": range(plan.shards["browser-journeys"]),
+        ...Object.fromEntries(
+          Object.entries(plan.browser).map(([part, on]) => [`browser-${part}`, String(on)]),
+        ),
       },
     },
     ...Object.fromEntries(
@@ -190,11 +195,12 @@ test("reuse skips only the lanes a pull request selects exactly as main, and rec
     merge,
     lanes: reusableLanes,
     files: plan.files,
+    browser: plan.browser,
     typecheck: plan.typecheck,
   });
   for (const lane of lanes) assert.equal(reused.lanes[lane], !reusableLanes.includes(lane), lane);
   assert.deepEqual(reused.files, { tests: [], integration: [] });
-  assert.deepEqual(reused.shards, { tests: 0, integration: 0 });
+  assert.deepEqual(reused.shards, { tests: 0, integration: 0, "browser-journeys": 0 });
   assert.deepEqual(reused.nativeMac, plan.nativeMac);
   assert.deepEqual(reused.build, plan.build);
   // A plan selecting none of them is left alone.
@@ -224,6 +230,33 @@ test("reuse skips only the lanes a pull request selects exactly as main, and rec
       /Only a main push may reuse/,
       JSON.stringify(forged.reused.lanes),
     );
+});
+
+test("main runs what the pull request left out", () => {
+  const plan = mainPlan();
+  plan.files.tests = ["a.test.ts", "b.test.ts", "c.test.ts", "d.test.ts"];
+  plan.shards.tests = 4;
+  const ran = {
+    ...plan,
+    files: { ...plan.files, tests: ["b.test.ts"] },
+    browser: { chromium: true, extension: false, web: false },
+  };
+  const rest = applyReuse(plan, { run: 7, pullRequest: 683, merge }, ran);
+  assert.deepEqual(rest.files, { tests: ["a.test.ts", "c.test.ts", "d.test.ts"], integration: [] });
+  assert.deepEqual(rest.browser, { chromium: false, extension: true, web: true });
+  assert.deepEqual(rest.shards, { tests: 3, integration: 0, "browser-journeys": 4 });
+  assert.deepEqual(rest.reused.lanes, ["build-types", "integration"]);
+  assert.equal(rest.lanes.tests, true);
+  assert.equal(rest.lanes["browser-journeys"], true);
+  assert.doesNotThrow(() => validateResults(rest, needsFor(rest), "push"));
+  // Types a pull request did not check stay main's to check.
+  const types = applyReuse(plan, { run: 7, pullRequest: 683, merge }, { ...ran, typecheck: [] });
+  assert.equal(types.lanes["build-types"], true);
+  assert.deepEqual(types.typecheck, plan.typecheck);
+  assert.deepEqual(types.reused.lanes, ["integration"]);
+  // Not knowing what the pull request ran, main runs it all.
+  const unknown = { ...plan, detectionError: true };
+  assert.equal(applyReuse(plan, { run: 7, pullRequest: 683, merge }, unknown), plan);
 });
 
 test("changes can read the pull request a main push merged, and Check verifies with the run token", () => {

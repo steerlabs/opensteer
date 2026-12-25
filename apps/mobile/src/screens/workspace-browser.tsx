@@ -73,8 +73,6 @@ import {
   useWindowDimensions,
   View,
   type LayoutChangeEvent,
-  type StyleProp,
-  type ViewStyle,
 } from "react-native";
 import {
   ReservedRegionsProvider,
@@ -1038,12 +1036,9 @@ function Focused(
     () => ({ exit: chatExit, onAsk: () => onAsk("task"), onLeave, onShowAgents }),
     [chatExit, onAsk, onLeave, onShowAgents],
   );
-  // A page's Tabs button stands in the rail wherever there is one (`BrowserPage`).
-  const rail = useRailDock() !== null && viewer.kind === "page";
   const tabsButton = useMemo(
     () => (
       <PlaceTabsButton
-        beside={rail}
         hostClient={hostClient}
         onOpenTab={onSwitchTab}
         onPress={onShowTabs}
@@ -1051,7 +1046,7 @@ function Focused(
         threadId={route.threadId ?? null}
       />
     ),
-    [hostClient, onShowTabs, onSwitchTab, rail, route.threadId, tab.tabId],
+    [hostClient, onShowTabs, onSwitchTab, route.threadId, tab.tabId],
   );
   const appPaired = paired && companionShown && appId !== null;
   // Beside its Thread an app has its own row, with Back, wherever the screen is.
@@ -1276,7 +1271,6 @@ function Focused(
         verticalBar={verticalBar}
       />
       <PagePairSurface
-        bleed={appId !== null ? "app" : viewer.kind === "page" ? "page" : null}
         body={
           viewer.kind === "page" ? (
             <TabSwipeLayer hostClient={hostClient} tabId={tab.tabId} shown={props.presence.shown}>
@@ -1290,7 +1284,6 @@ function Focused(
         // Only Android's app bar is in the room's way: on iOS an app runs under a
         // transparent bar, from the screen's top, and every other place has its own bar.
         keyboardVerticalOffset={appId !== null && Platform.OS !== "ios" ? headerHeight : 0}
-        notices={notices}
         onPaired={setPaired}
         typing={typing}
       />
@@ -1328,7 +1321,6 @@ function PlaceHeader(
  * for it. Held, it raises the pinned tabs, and one chosen takes this tab's place.
  */
 const PlaceTabsButton = memo(function PlaceTabsButton(props: {
-  readonly beside: boolean;
   readonly hostClient: HostClient;
   readonly onOpenTab: (tabId: TabId) => void;
   readonly onPress: () => void;
@@ -1336,8 +1328,10 @@ const PlaceTabsButton = memo(function PlaceTabsButton(props: {
   readonly threadId: string | null;
 }): ReactNode {
   const count = useListedTabCount(props.hostClient, props.threadId, props.tabId);
+  // Read where the button is drawn, in its own pane: in the rail, its pins rise beside it.
+  const beside = useRailDock() !== null;
   return (
-    <TabsHold beside={props.beside} front={props.tabId} onOpen={props.onOpenTab}>
+    <TabsHold beside={beside} front={props.tabId} onOpen={props.onOpenTab}>
       {(actions) => (
         <ToolbarButton
           {...actions}
@@ -1852,15 +1846,10 @@ interface PairCompanion {
  * half rather than leave the composer no room.
  */
 function PagePairSurface(props: {
-  /**
-   * The page places itself in its insets, running under its chrome: an app as an app does, and
-   * a page on this phone as Safari's does. Null keeps the page to the pane's insets.
-   */
-  readonly bleed: "app" | "page" | null;
+  /** Places itself in the pane's insets: its own top band, side columns, foot bar and rail. */
   readonly body: ReactNode;
   readonly companion: PairCompanion | null;
   readonly keyboardVerticalOffset: number;
-  readonly notices: ReactNode;
   /** Whether a second pane fits beside the page, which changes what the bar's agent and Ask do. */
   readonly onPaired: (paired: boolean) => void;
   readonly typing: boolean;
@@ -1970,20 +1959,9 @@ function PagePair(
         testID="page-slot"
       >
         <Pane clearance={pageClearance} geometry={`${geometry}:page`} style={styles.fill}>
-          {props.bleed === "app" ? (
-            <View style={styles.fill} testID="page-content">
-              {props.body}
-              <NoticesOver>{props.notices}</NoticesOver>
-            </View>
-          ) : (
-            // Browser pages (local or streamed) own all four edges, placing their own top band,
-            // side columns, foot bar, rail capsule and notices without double padding. Other
-            // surfaces (Mac apps, phone displays) stay inside the pane's insets.
-            <PageInsetView bled={props.bleed === "page"} style={styles.fill} testID="page-content">
-              {props.bleed === "page" ? null : props.notices}
-              {props.body}
-            </PageInsetView>
-          )}
+          <View style={styles.fill} testID="page-content">
+            {props.body}
+          </View>
         </Pane>
       </KeyboardAvoidingView>
       {companion === null || !kept.current ? null : (
@@ -2027,50 +2005,6 @@ function PagePair(
           </KeyboardAvoidingView>
         </>
       )}
-    </View>
-  );
-}
-
-/** Notices over a page that runs under its chrome: at the foot, where it has none. */
-function NoticesOver(props: { readonly children: ReactNode }): ReactNode {
-  const insets = useContentInsets();
-  return (
-    <View
-      pointerEvents="box-none"
-      style={[
-        styles.overApp,
-        { bottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right },
-      ]}
-    >
-      {props.children}
-    </View>
-  );
-}
-
-/** The pane's insets as padding, or none for a page that keeps clear of them itself. */
-function PageInsetView(props: {
-  readonly bled: boolean;
-  readonly children: ReactNode;
-  readonly style?: StyleProp<ViewStyle>;
-  readonly testID?: string;
-}): ReactNode {
-  const insets = useContentInsets();
-  return (
-    <View
-      style={[
-        props.style,
-        props.bled
-          ? null
-          : {
-              paddingBottom: insets.bottom,
-              paddingLeft: insets.left,
-              paddingRight: insets.right,
-              paddingTop: insets.top,
-            },
-      ]}
-      testID={props.testID}
-    >
-      {props.children}
     </View>
   );
 }

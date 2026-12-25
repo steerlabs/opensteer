@@ -20,7 +20,9 @@ describe("ChannelRuntimeServer", () => {
 
   it("reports readiness only after the Host connection authenticates", async () => {
     let authenticated = false;
+    const lines: { msg?: string; res?: { statusCode?: number } }[] = [];
     const server = new ChannelRuntimeServer({
+      logger: { stream: { write: (line: string) => void lines.push(JSON.parse(line)) } },
       providers: () => ["slack"],
       ready: () => authenticated,
     });
@@ -33,6 +35,11 @@ describe("ChannelRuntimeServer", () => {
     expect(waiting.json()).toEqual({ hostAuthenticated: false, ok: false });
     expect(ready.statusCode).toBe(200);
     expect(ready.json()).toEqual({ hostAuthenticated: true, ok: true });
+    // Docker asks both every 30 seconds: only the refused check is worth a line.
+    await server.app.inject({ method: "GET", url: "/healthz" });
+    expect(lines.map(({ msg, res }) => [msg, res?.statusCode])).toEqual([
+      ["health check failed", 503],
+    ]);
     await server.app.close();
   });
 });

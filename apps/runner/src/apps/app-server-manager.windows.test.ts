@@ -57,6 +57,6 @@ it("starts a server from a cmd start string, serves it, and leaves nothing behin
         // Already contained.
       }
     }
-    await rm(root, { force: true, recursive: true });
+    await rm(root, { force: true, maxRetries: 10, recursive: true, retryDelay: 100 });
   }
 });

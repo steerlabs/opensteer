@@ -184,8 +184,7 @@ function Fixture() {
     const glide = params.get("glide");
     if (!glide || played.current) return undefined;
     played.current = true;
-    const fly = (row: string) =>
-      cursor.show({ kind: "thread", threadId: row }, true, () => undefined);
+    const fly = (row: string) => cursor.show({ kind: "thread", threadId: row }, () => undefined);
     setTimeout(() => fly(glide), 400);
     if (params.has("again")) setTimeout(() => fly(params.get("again")!), 700);
     return undefined;

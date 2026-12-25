@@ -85,3 +85,20 @@ it("treats an initial zero-height keyboard snapshot as hidden", () => {
     act(() => root.unmount());
   }
 });
+
+it("does not stay up for a screen that starts listening while the keyboard is on its way out", () => {
+  // Until the keyboard has gone, React Native still counts it as shown.
+  state.visible = true;
+  state.metrics = { height: 304 };
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<Probe />));
+    expect(host.textContent).toBe("true");
+    state.visible = false;
+    act(() => emit("keyboardDidHide"));
+    expect(host.textContent).toBe("false");
+  } finally {
+    act(() => root.unmount());
+  }
+});

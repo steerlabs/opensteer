@@ -6,6 +6,8 @@ export interface TaskMessageMatch {
   readonly messageId: string;
   readonly title: string;
   readonly excerpt: string;
+  /** Found by the task's name, on the Home: also a task older than the list has loaded. */
+  readonly byTitle?: true | undefined;
 }
 
 const emptyMatches: TaskMessageMatch[] = [];

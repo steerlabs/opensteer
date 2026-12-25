@@ -20,6 +20,7 @@ import {
   type DeviceId,
   formatReferenceLink,
   hasReportedDeviceFacts,
+  isPersonsChoice,
   DeviceIdSchema,
   type ExecutionPreferencesViewSchema,
 } from "@opensteer/core";
@@ -371,7 +372,7 @@ export class AdministrationToolHandlers {
   }
 }
 function defaultsView(preferences: z.output<typeof ExecutionPreferencesViewSchema>) {
-  const latest = preferences.history[0];
+  const latest = preferences.history.find(isPersonsChoice);
   return {
     ...(preferences.allowedModels ? { allowedModels: preferences.allowedModels } : {}),
     accessMode: preferences.accessMode,

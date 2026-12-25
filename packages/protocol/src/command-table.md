@@ -20,8 +20,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `thread.input.steer` | waiting input ← `threadId`,`messageId` | widen-self | now | now | now | now | ; X11: the input steers the running Run, in that Run's lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.input.cancel` | waiting input ← `messageId` | narrow | now | now | now | now | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `thread.input.move` | waiting input ← `messageId` | preference | now | now | now | now | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
-| `thread.stop.recheck` | the task's unconfirmed stop hold ← `threadId` | person-view | nf | nf | nf | nf | person-only recheck button on an unconfirmed stop (`server.ts:1877-1885`) |
-| `thread.backgroundWork.stop` | what the task left running ← `threadId` | person-view | nf | nf | nf | nf | person-only Stop on work left running; an agent stops a whole task with `thread.stop` |
+| `thread.stop.recheck` | the task's unconfirmed stop hold ← `threadId` | narrow | now | now | now | now | check containment in the task’s lineage, clearing the hold only on proof |
+| `thread.backgroundWork.stop` | what the task left running ← `threadId` | narrow | now | now | now | now | stop only what the task left running, in its own lineage |
 | `thread.input.lease.take` | the person's editor lease ← `messageId` + session | person-view | nf | nf | nf | nf | a lease belongs to one signed-in editor (`server.ts:1836-1846`) |
 | `thread.input.lease.renew` | same | person-view | nf | nf | nf | nf |  |
 | `thread.input.lease.release` | same | person-view | nf | nf | nf | nf |  |
@@ -49,12 +49,11 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `attachment.upload.create` | an upload slot for the person's client ← name, size | person-view | nf | nf | nf | nf | bytes arrive on the session-bound binary route; agents pass files by path |
 | `attachment.upload.discard` | same ← `attachmentId` | person-view | nf | nf | nf | nf |  |
 
-## Settings and defaults (8)
+## Settings and defaults (7)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `execution.preferences.remember` | execution defaults and model access ← `selection`,`accessMode`,`allowedModels` | preference / approve | now/ask | ask | now/ask | nf | `admin-svc:369`; review G2: raising the mode new tasks start in lifts a gate (`packages/database/src/harness-store.ts:1098-1131`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
-| `viewer.timeZone.update` | the person's time zone | person-view | nf | nf | nf | nf | echoes only, stores nothing (`admin-svc:366-367`) |
 | `viewer.quietTasks.update` | quiet-task days | preference | now | ask | now | nf | `admin-svc:342` |
 | `viewer.name.update` | the owner's display name | identity | ask | ask | ask | nf | refused today (`admin-svc:135-137`) |
 | `settings.aiSetup.finish` | AI setup completion | preference | now | ask | now | nf | the shared settings read returns setup completion |
@@ -62,7 +61,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `settings.usageLimitRecovery.set` | usage-limit auto-resume policy | preference | now | ask | now | nf | persists the global usage-limit auto-resume preference and reconciles waiting tasks |
 | `notification.preview.register` | this client's notification key ← `installationId`,`keyId` + session | person-view | nf | nf | nf | nf | device key of the person's own client |
 
-## Engines (15)
+## Engines (17)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -77,6 +76,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `harness.enabled.set` | engine account; `false` narrow / `true` widen-self | narrow / widen-self | now | ask | now | nf | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `harness.default.set` | default account per engine | preference | now | ask | now | nf | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `harness.authentication.begin` | engine sign-in ← `harnessInstanceId`,`methodId` | secret | ask | ask | ask | nf | collected on the person's screen |
+| `harness.mcpServer.signIn` | MCP server sign-in ← `harnessInstanceId`,`mcpServer` | secret | nf | nf | nf | nf | person only: on the list of servers they have open |
+| `harness.mcpServer.set` | which MCP servers an engine loads ← `harnessInstanceId`,`mcpServer` | person-view | nf | nf | nf | nf | person only: on the list of servers they have open |
 | `harness.authentication.submit` | the typed sign-in value | secret | nf | nf | nf | nf | Only the person supplies a sign-in response. Agents use harness.authentication.begin. |
 | `harness.authentication.cancel` | a pending sign-in | narrow | now | ask | now | nf |  |
 | `harness.authentication.browse` | sign-in opened as a tab | secret | nf | nf | nf | nf | Only the sign-in client can open a live challenge. Agents use harness.authentication.begin. |
@@ -106,19 +107,17 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `device.exit.enable` | a paired desktop | identity | ask | ask | ask | nf | The person approves the exit change |
 | `device.exit.disable` | a paired desktop | identity | nf | nf | nf | nf | Owner only |
 
-## Remote access, account link, sign-ins (14)
+## Remote access, account link, sign-ins (12)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `ui.publish` | interface ← `platform` | preference | now | ask | now | nf | Agents publish builds. The owner chooses one in a separate action. |
 | `ui.activate` | interface ← `platform` | preference | ask | ask | ask | nf | Only the owner can switch interfaces. Any agent eligible to publish may request an exact replacement. |
-| `ui.update` | interface ← `platform` | person-view | nf | nf | nf | nf | the button of an interface from before `message-execution-v1`: starts the person's own update task |
 | `personal.remoteAccess.request` | Remote access ← `intent`; on widen-other / off narrow | widen-other / narrow | now/ask | ask | now/ask | nf | session-bound service (`server.ts:2393`) |
 | `personal.accountLink.approve` | the Home's link to the Opensteer account | identity | nf | nf | nf | nf | Proof is exchanged only on the signed-in Account screen. |
 | `personal.accountLink.complete` | same | identity | nf | nf | nf | nf | Proof is exchanged only on the signed-in Account screen. |
 | `personal.accountLink.resume` | same | identity | ask | ask | ask | nf |  |
 | `personal.accountLink.unlink` | same | identity | ask | ask | ask | nf |  |
-| `backup.run` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.change.start` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.restore.resume` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.change.notNow` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
@@ -193,13 +192,12 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `channel.chat.create` | a new chat connection (an AgentConnection) on a chat account ← `accountId`, `conversation` (null = its direct messages), `senders` (fixed for life), `accessMode`, `grant` | widen-other | ask | ask | nf | nf | branch `host-api.ts:1026-1044`, `channel-handlers.ts:66-77`; "anyone" senders only for a named channel, holding tasks and plugins only; X13: a chat account and its chats are other connections, so not found for every connected agent |
 | `channel.me.link` | the person's own identity on a chat account ← `accountId`; returns a code the person sends from that account | identity | ask | ask | nf | nf | branch `host-api.ts:1046-1054`, `channel-handlers.ts:80-83`; the code is never returned to an agent; X13: a chat account and its chats are other connections, so not found for every connected agent |
 
-## Browser (18)
+## Browser (16)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `browser.session.start` | a page in a profile ← `input.profileId` | widen-self | now | now | now | now | owner-only `browser.start` (`server.ts:2504`); `tab_open` is the actor path; X11: the session goes on for the task it was started for, so a connection asks unless that lineage is its own |
 | `browser.session.close` | a browser session ← `sessionId` | narrow | now | now | now | now |  |
-| `browser.session.dismiss` | an unconfirmed closed browser ← `sessionId` | person-view | nf | nf | nf | nf | the person's dismissal of an unconfirmed-close warning; an agent must not clear it |
 | `browser.profile.create` | a new profile ← `input.name` | widen-self | now | ask | now | ask | its handler admits the agent where the profile is written (`browser-session-store.ts` createBrowserProfile) |
 | `browser.profile.rename` | a profile ← `profileId` | preference | now | ask | now | now | `admin-svc:613`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `browser.profile.delete` | a profile and its sign-ins ← `profileId` | destroy | now | ask | now | ask | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
@@ -210,10 +208,9 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `browser.source.rename` | a paired Chrome ← `sourceId` | preference | now | ask | now | now |  |
 | `browser.source.revoke` | same | narrow | now | ask | now | now |  |
 | `browser.session.sign-in` | copy a site's Chrome sign-in into a session ← `sessionId`,`sourceId`,`url` | approve | ask | ask | ask | ask | today's `chrome_cookies_request` |
+| `browser.sign-in.copy` | copy sign-ins from a profile or paired Chrome into a profile ← `from`,`to`,`sites` | widen-self / approve | now/ask | now/ask | now/ask | now/ask | same rule as direct browser work: now in Full access and Auto when holding both profiles, ask below; paired Chrome asks once for the whole copy |
 | `browser.sign-in.respond` | a sign-in Request ← `requestId`; allow approve / decline narrow | approve / narrow | ask | ask | ask | ask | allow face points at the same Request |
 | `browser.password-sign-in.respond` | decline a saved-password sign-in ← `requestId` | approve / narrow | ask | ask | ask | ask | needs `context.session` (`bsr:150-154`); review G2: approve and approve-card release a saved login or a card (`apps/host/src/browser/password-sign-in-service.ts:815-927`); the allow face points at the same Request |
-| `browser.pool.restart` | a Cloud Computer's pooled browser ← `runnerId` | destroy | now | ask | now | nf |  |
-| `browser.pool.notice.seen` | a notice shown to the person | person-view | nf | nf | nf | nf |  |
 | `browser.exit.set` | Cloud Browser exit | identity | ask | ask | ask | nf | The person approves the exit change |
 
 ## Tabs and apps (10)
@@ -231,13 +228,14 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `tab.registerLocal` | a local device tab synced into the shared tab strip ← `tabId`,`runnerId` | person-view | nf | nf | nf | nf | person-only local device tab registration into the shared tab strip (`tab-service.ts:1706`) |
 | `tab.syncLocal` | local device tabs synced into the shared tab strip ← `runnerId` | person-view | nf | nf | nf | nf | person-only declarative local device tab batch sync (`tab-service.ts:1722`) |
 
-## Automations (6)
+## Automations (7)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `trigger.create` | an automation anchored to a task ← `input` | widen-self | now | ask | now | now | `TriggerService.manage` (`trigger-service.ts:272`); review D1: Full access, as today's tool (`packages/agent-tools/src/tools/triggers.ts:47`); D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2); X11: the automation takes its anchor task's lineage (trigger-store.ts:2437), so a connection asks unless that lineage is its own |
 | `trigger.update` | an automation ← `triggerId` | widen-self / widen-self | now | now/ask | now | now | another lineage's program stays nf/refused (`h/triggers.ts:58-61`); a new program needs Full access, as today's tool (`packages/agent-tools/src/tools/triggers.ts:65`); D0a: today's tool refuses any change below Full access, a name included (opensteer_automation_update for a Supervised Run: access_denied); X11: a new program or source runs on in the automation's lineage, so a connection outside that lineage asks |
 | `trigger.status.set` | an automation ← `triggerId`,`status`; pause/archive narrow / resume widen-self | narrow / narrow / widen-self | now | now | now | now | T2: pause, stopping a running firing and remove (archive) narrow: now below Full access for anyone with authority over the task; X11: resuming starts the automation again in its own lineage, so a connection asks unless that lineage is its own |
+| `trigger.reschedule` | next cron firing ← `triggerId`,`nextFireAt` | widen-self | now | now | now | now | Same lineage and task access as resuming an automation. Only an active cron schedule can move its next firing. |
 | `trigger.run` | run now ← `triggerId` | widen-self | now | ask | now | now | full access today; X11: the occurrence is the automation's lineage's (`trigger-store.ts:1879`), so a connection outside that lineage asks |
 | `trigger.cancel` | pending occurrences ← `triggerId` | narrow | now | now | now | now |  |
 | `trigger.secrets.set` | an automation's secrets ← `triggerId` | destroy / widen-self / secret | now/ask | ask | now/ask | now/ask | removing or clearing secrets destroys person-entered data (`destroy`, like `app.delete`); setting values (`set`, in `agentMaySet`) needs Full access in the automation's own lineage (same admission as changing its script, trigger.update face 1); when the same name appears in both `remove` and `set`, `remove` runs first so `set` wins; proposing `names` without values always asks (`secret`) and the person enters values on the automation's Secrets screen (`editor: automation-secrets`), never on the Request card |

@@ -1,8 +1,16 @@
 import { visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { isDeepStrictEqual } from "node:util";
-import { accessDeviceId, setAccessRule, type DeviceAccessEffects } from "@opensteer/database";
+import {
+  accessDeviceId,
+  assertCommandAdmitted,
+  assertHomeMayStartWork,
+  setAccessRule,
+  type DeviceAccessEffects,
+} from "@opensteer/database";
 import { accessView } from "./access/access-view.js";
 import type { AccessCommand } from "./commands/registry.js";
+import { commandAttempts } from "./commands/command-effect.js";
+import { assertCallerStanding } from "./commands/dispatch.js";
 import { TabIdSchema } from "@opensteer/core";
 import {
   browserExitCapability,
@@ -40,8 +48,11 @@ import {
 } from "@opensteer/database";
 import { DeviceIdSchema, type DeviceId } from "@opensteer/core";
 import { type PersonalMutationTransaction } from "@opensteer/database/personal-mutation";
-import { personalClientFrameMaxBytes } from "@opensteer/protocol/personal-sync";
-import { attachPersonalSocket } from "./server/personal-socket.js";
+import {
+  mainComputerDevices,
+  personalClientFrameMaxBytes,
+} from "@opensteer/protocol/personal-sync";
+import { attachPersonalSocket, personalSocketCompression } from "./server/personal-socket.js";
 import { changeTaskHistory, readThreadHistory } from "@opensteer/database";
 import type { AuthenticatedHostSession } from "./identity/auth.js";
 import {
@@ -86,6 +97,11 @@ import {
 import { RunnerLeaveRequestSchema, RunnerLeaveResponseSchema } from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
 import { registerArchiveDownload } from "./main-computer/archive-download-route.js";
+import {
+  registerMoveCopies,
+  type MoveCopies,
+  type MoveCopyOffer,
+} from "./main-computer/move-copies.js";
 import { registerTransferArchiveDownload } from "./main-computer/transfer-archive.js";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import { followingWork, requirePersonalOwner, personTaskReader } from "@opensteer/database";
@@ -193,7 +209,7 @@ import {
   HostIdentityProofSchema,
   hostIdentityProofBytes,
   hostApiVersion,
-  minimumHostApiVersion,
+  minimumServedApiVersion,
   type HostBootstrapMethod,
   type HostCapability,
   type HostDiscoveryEnvelope,
@@ -228,6 +244,7 @@ import {
   RunnerAuxiliaryModuleSchema,
   RunnerModuleNameSchema,
   RunnerToHostMessageSchema,
+  reportsWithOthers,
   RunnerWireProofSchema,
   ShellModuleToHostMessageSchema,
   agentPhoneOutdatedReason,
@@ -274,18 +291,15 @@ import {
 } from "@opensteer/shared/browserCookies";
 import { homeCookiePolicy } from "./server/browser-cookies.js";
 import { BoundedAsyncInbox, BoundedInboxOverflowError } from "@opensteer/shared/boundedAsyncInbox";
+import { HealthCheckLogController } from "@opensteer/shared/healthCheckLogs";
 import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
 import { processStopTimeoutMs } from "@opensteer/shared/processControl";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
-import Fastify, {
-  LogController,
-  type FastifyInstance,
-  type FastifyReply,
-  type FastifyRequest,
-} from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { createHash, randomUUID } from "node:crypto";
 import { STATUS_CODES, type IncomingMessage } from "node:http";
 import { Readable, type Duplex } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import type WebSocket from "ws";
 import type { RawData } from "ws";
 import { z } from "zod";
@@ -460,6 +474,12 @@ const HarnessAuthenticationParamsSchema = z.strictObject({
  */
 const machinePageLimit = 100;
 
+export type HomeReads = Omit<import("./mcp/handlers/commands.js").OwnerStateReads, "machines"> & {
+  machines: (
+    owner: UserId,
+  ) => Promise<ReturnType<(typeof hostApi)["machines.list"]["success"]["parse"]>>;
+};
+
 export interface HostServerDependencies {
   /** Opensteer moved to another computer: this Host starts no more work (`/healthz`). */
   readonly superseded?: () => boolean;
@@ -473,6 +493,11 @@ export interface HostServerDependencies {
     readonly open: (seedId: string, token: string) => Promise<AsyncIterable<Buffer>>;
   };
   /** The sealed archive of the move this Home is sealed for, once written. */
+  /** A move's copies, and what of them is offered (`registerMoveCopies`). */
+  readonly moveCopies?: {
+    readonly copies: Pick<MoveCopies, "next">;
+    readonly offered: (transferId: string) => Promise<MoveCopyOffer | null>;
+  };
   readonly transferArchive?: (
     transferId: string,
   ) => Promise<import("./main-computer/transfer-archive.js").ServedTransferArchive | null>;
@@ -504,7 +529,7 @@ export interface HostServerDependencies {
   /** The person's Requests for Home commands agents propose. */
   readonly commandRequests?: import("./commands/requests.js").CommandRequestService;
   /** Scoped facts only. Agent callers never receive the personal RPC table. */
-  readonly personReads?: (reads: import("./mcp/handlers/commands.js").OwnerStateReads) => void;
+  readonly personReads?: (reads: HomeReads) => void;
   /** Hands the agents' command door the owner's commands it runs for an admitted agent. */
   readonly accessCommand?: (run: AccessCommand) => void;
   /** `ended`: the device was turned off, which already ended its work with its own answer. */
@@ -792,11 +817,15 @@ export async function createHostServer(
   const threadService = new ThreadService(dependencies);
   const app = withBrowserCookies(
     Fastify({
+      // Whoever stands in front must close a quiet connection first. If the Home does, a call that
+      // sets off at that moment is lost, and the proxy answers it 502 because it may not repeat it.
+      // cloudflared closes after 90 s, Caddy after 2 min, Google's load balancer after 10 min.
+      keepAliveTimeout: 620_000,
       routerOptions: { maxParamLength: 8192 },
       bodyLimit: maxWebSocketFrameBytes,
       logger: options.logger ?? false,
       requestIdHeader: false,
-      logController: new LogController({
+      logController: new HealthCheckLogController(["/healthz", "/ready"], {
         disableRequestLogging: (request) => {
           const path = (request.url ?? "").split("?", 1)[0] ?? "";
           return (
@@ -807,6 +836,7 @@ export async function createHostServer(
             path.startsWith("/media/") ||
             path.startsWith(standardCdpConnectPrefix) ||
             path.startsWith("/hooks/v1/") ||
+            path.startsWith("/v1/plugin-pages/") ||
             path.startsWith("/v1/integration-authorizations/") ||
             path === "/v1/plugin-oauth/callback"
           );
@@ -997,15 +1027,17 @@ export async function createHostServer(
       return upgradeSocket(request, socket, head, callback);
     // This server has no asynchronous verifyClient hook. ws copies the limit
     // into the connection's receiver synchronously during handleUpgrade.
-    const limit = socketServer.options.maxPayload;
+    const { maxPayload: limit, perMessageDeflate } = socketServer.options;
     socketServer.options.maxPayload = standardCdp
       ? standardCdpMessageMaxBytes
       : personalClientFrameMaxBytes;
+    if (!standardCdp) socketServer.options.perMessageDeflate = personalSocketCompression;
     try {
       upgradeSocket(request, socket, head, callback);
     } finally {
       if (limit === undefined) delete socketServer.options.maxPayload;
       else socketServer.options.maxPayload = limit;
+      socketServer.options.perMessageDeflate = perMessageDeflate;
     }
   };
   registerPluginPageRoutes(
@@ -1075,7 +1107,9 @@ export async function createHostServer(
             agentOperations.connectionOpened?.(bindingId, browser),
         }
       : undefined,
-    dependencies.sealedHome ? () => dependencies.sealedHome!.admit() : undefined,
+    dependencies.sealedHome
+      ? () => dependencies.sealedHome!.admit("an agent's browser connection")
+      : undefined,
   );
   registerAgentToolRoute(app, {
     callers: dependencies.agentTools.options.callers,
@@ -1109,6 +1143,7 @@ export async function createHostServer(
     },
     service: dependencies.browserSources,
     passwords: dependencies.passwordSignIns,
+    database: dependencies.store.database,
     canonicalOrigin: dependencies.discovery.document.canonicalOrigin,
     authority: dependencies.discovery,
     personal: dependencies.personalRemoteAccess !== undefined,
@@ -1159,7 +1194,7 @@ export async function createHostServer(
     );
     return HostDescriptorSchema.parse({
       kind: "personal",
-      apiVersion: minimumHostApiVersion,
+      apiVersion: minimumServedApiVersion,
       currentApiVersion: hostApiVersion,
       authority: dependencies.discovery,
       bootstrapMethods: await advertisedBootstrapMethods(dependencies),
@@ -1210,6 +1245,8 @@ export async function createHostServer(
     );
   if (dependencies.transferArchive)
     registerTransferArchiveDownload(app, dependencies.transferArchive);
+  if (dependencies.moveCopies)
+    registerMoveCopies(app, dependencies.moveCopies.copies, dependencies.moveCopies.offered);
   /**
    * A route that sends one of the person's commands: signed in as for any change, then the one
    * door, `commands.dispatch`, with the same context a Host API call has (AD10).
@@ -2064,6 +2101,15 @@ export async function createHostServer(
       );
       return rpcSuccess({ servers: [...servers] });
     },
+    "harness.mcpServers.list": async (input, context) => {
+      const target = await admitHarnessAuthentication(requireRpcSession(context).user.id, input);
+      const servers = await dependencies.runners.mcpServers(
+        target.environment.id,
+        { harness: target.harness },
+        context.signal,
+      );
+      return rpcSuccess({ servers: [...servers] });
+    },
     "machine.access.history": async (input, context) => {
       const session = requireRpcSession(context);
       await requireMachineAccessManagement(
@@ -2101,7 +2147,11 @@ export async function createHostServer(
     "mainComputer.change.preview": async (_input, context) => {
       const ownerId = requireRpcSession(context).user.id;
       await requirePersonalOwner(dependencies.store.database, ownerId);
-      return rpcSuccess(await followingWork(dependencies.store.database, ownerId));
+      const [work, machines] = await Promise.all([
+        followingWork(dependencies.store.database, ownerId),
+        machineSummaries(ownerId),
+      ]);
+      return rpcSuccess({ ...work, devices: mainComputerDevices(machines) });
     },
     "access.get": async (_input, context) =>
       rpcSuccess(
@@ -2320,6 +2370,7 @@ export async function createHostServer(
     | "automaticModels.get"
     | "harness.catalog.refresh"
     | "harness.modelServers.discover"
+    | "harness.mcpServers.list"
     | "voice.open"
     | "voice.start"
     | "voice.renew"
@@ -2916,19 +2967,6 @@ export async function createHostServer(
 
       case "thread.create":
         return threadService.create(userId, command);
-      case "ui.update": {
-        const { thread } = await threadService.start(
-          { kind: "person", userId },
-          {
-            type: "thread.start",
-            content: [{ type: "text", text: command.request ?? interfaceUpdateRequest }],
-            idempotencyKey: command.idempotencyKey,
-            title: "Update my interface",
-          },
-          session.id,
-        );
-        return { type: command.type, platform: command.platform, taskId: thread.id };
-      }
       case "thread.start": {
         const started = await threadService.start({ kind: "person", userId }, command, session.id);
         const [message] = await withClientSendKeys([started.message], readSendKeys(session));
@@ -3308,18 +3346,50 @@ export async function createHostServer(
         }
         return { ...envelope, type: command.type };
       }
+      case "harness.mcpServer.signIn": {
+        const target = await admitHarnessAuthentication(userId, {
+          environmentId: command.environmentId,
+          harnessInstanceId: command.harnessInstanceId,
+        });
+        const envelope = await harnessAuthenticationCoordinator.ensure(
+          target,
+          AbortSignal.timeout(30_000),
+          { mcpServer: command.mcpServer },
+        );
+        return { ...envelope, type: command.type };
+      }
+      case "harness.mcpServer.set": {
+        const target = await admitHarnessAuthentication(userId, {
+          environmentId: command.environmentId,
+          harnessInstanceId: command.harnessInstanceId,
+        });
+        await dependencies.runners.mcpServers(
+          target.environment.id,
+          {
+            change: { enabled: command.enabled, name: command.mcpServer },
+            harness: target.harness,
+          },
+          AbortSignal.timeout(45_000),
+        );
+        return { enabled: command.enabled, type: command.type };
+      }
       case "harness.authentication.submit": {
         const target = await admitHarnessAuthentication(userId, {
           environmentId: command.environmentId,
           harnessInstanceId: command.harnessInstanceId,
         });
-        await assertSetupMethodAvailable(dependencies.store, target, {});
+        const mcpServer = harnessAuthenticationCoordinator.signingInTo(
+          target.environment.id,
+          target.harness.id,
+        );
+        if (!mcpServer) await assertSetupMethodAvailable(dependencies.store, target, {});
         const envelope = await harnessAuthenticationCoordinator.submit(
           target,
           command.value,
           AbortSignal.timeout(30_000),
         );
         if (
+          !mcpServer &&
           envelope.authentication.status === "ready" &&
           dependencies.personalTelemetry?.markHarnessLinked(target.harness.id)
         ) {
@@ -3369,14 +3439,6 @@ export async function createHostServer(
           ownerId: userId,
         });
         return { type: command.type };
-      case "backup.run":
-        // Known to apps of every version; nothing here backs up to the account any more.
-        throw new OpensteerError({
-          code: "conflict",
-          message:
-            "Backups to your Opensteer account were removed. To keep a copy, download one with Export.",
-          retryable: false,
-        });
       case "mainComputer.restore.resume": {
         if (readmit || !dependencies.resumeRestore)
           throw new OpensteerError({ code: "not_found", message: "No restored Home is waiting." });
@@ -3638,6 +3700,7 @@ export async function createHostServer(
         ? (command, apply) => dependencies.sealedHome!.run(command, apply)
         : undefined,
       accessCommand,
+      commandAttempts(dependencies.store.database),
     ),
     ...(dependencies.connections
       ? createConnectionRpcHandlers(
@@ -3731,7 +3794,7 @@ export async function createHostServer(
       : {}),
   });
   // The agents' command door runs the person's own code for these, as the owner (no session).
-  dependencies.ownerCommands?.(async (userId, command) => {
+  dependencies.ownerCommands?.(async (userId, command, _idempotencyKey, authority) => {
     const owner = { userId, sessionId: null };
     const output = await (async (): Promise<HostApiCommandOutput> => {
       switch (command.kind) {
@@ -3753,7 +3816,25 @@ export async function createHostServer(
           return result as HostApiCommandOutput;
         }
         case "browser-source":
-          return ownerBrowserSourceCommand(browserSourceRpcOptions, userId, command.command);
+          return ownerBrowserSourceCommand(
+            browserSourceRpcOptions,
+            userId,
+            command.command,
+            authority
+              ? {
+                  callerKey: authority.caller.key,
+                  readmit: async () => {
+                    await assertHomeMayStartWork(dependencies.store.database);
+                    await assertCallerStanding(dependencies.store.database, authority.caller);
+                    await assertCommandAdmitted(dependencies.store.database, {
+                      ownerUserId: userId,
+                      subject: authority.subject,
+                      command: command.command,
+                    });
+                  },
+                }
+              : undefined,
+          );
         case "plugin-oauth":
           return ownerPluginOAuthCommand(dependencies.pluginOAuth, userId, command.command);
       }
@@ -3761,9 +3842,7 @@ export async function createHostServer(
     return hostApi["commands.dispatch"].success.parse(output);
   });
   registerHostApi(app, dependencies.authenticator, hostApiHandlers, {
-    guardResponse: (input, context) => {
-      return dependencies.realtime.guardRead(personalResponseScopes(input, context.session?.id));
-    },
+    guardResponse: (sessionId) => dependencies.realtime.guardRead(sessionId),
     revalidateResponse: (context, authenticated) =>
       dependencies.authenticator.revalidateSession(context.headers, authenticated),
   });
@@ -4271,9 +4350,6 @@ export async function advertisedBootstrapMethods(
  * registered at all, so the descriptor can never advertise a surface that
  * answers 404.
  */
-const interfaceUpdateRequest =
-  "Update my custom interface for this version of Opensteer. Keep my layout.";
-
 export function advertisedCapabilities(
   dependencies: Pick<
     HostServerDependencies,
@@ -4295,8 +4371,8 @@ export function advertisedCapabilities(
     "task-marks-v1",
     "task-family-v1",
     "transcript-deferred-work-v1",
-    "person-show-v1",
     "workspace-v1",
+    "screens-v1",
     "quiet-tasks-v1",
     "task-arrangement-v1",
     "task-groups-v1",
@@ -4304,8 +4380,11 @@ export function advertisedCapabilities(
     "task-group-pins-v1",
     "usage-limit-recovery-v1",
     "ai-setup-v1",
+    "mcp-servers-v1",
     "restore-resume-v1",
     "message-execution-v1",
+    "automation-reschedule-v1",
+    "file-pieces-v1",
     "work-follows-main-computer-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
@@ -4317,6 +4396,7 @@ export function advertisedCapabilities(
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
     "browser-control-retarget-v1",
     "browser-search-suggestions-v1",
+    "browser-sign-in-copy-v1",
     ...(offersBrowserExits(dependencies.browser?.hosted) ? [browserExitCapability] : []),
     ...(dependencies.browser?.hosted ? ["hosted-browser-v1" as const] : []),
     "tab-reopen-v1",
@@ -4478,11 +4558,25 @@ export function attachRunnerSocket(
       if (socket.readyState === socket.OPEN) socket.close(1009, "runner input queue exceeded");
     }
   });
+  type Message = Parameters<RunnerRegistry["handle"]>[1];
+  let pendingSleep: Message | undefined;
+  let closing = false;
   const disconnected = (restarting = false) => {
+    if (closing) return;
+    closing = true;
     releaseChallenge();
     clearTimeout(challengeTimeout);
     inbox.close();
-    runners.disconnect(peer, restarting);
+    const finish = () => {
+      // A heartbeat can still be writing. handle checks the fence and marks
+      // sleep before its first await, so disconnect never waits on storage.
+      if (pendingSleep) void runners.handle(peer, pendingSleep).catch(fail);
+      runners.disconnect(peer, restarting);
+    };
+    // Once registered the reader only enqueues frames. Drain already received
+    // frames, never authentication or work running in the lanes.
+    if (runner) void reading.then(finish);
+    else finish();
   };
   socket.once("close", (code) => disconnected(code === runnerRestartingCloseCode));
   socket.once("error", () => disconnected());
@@ -4514,8 +4608,18 @@ export function attachRunnerSocket(
   const runs = budget(4_096, 8 * maxWebSocketFrameBytes);
   const controls = budget(512, 2 * maxWebSocketFrameBytes);
   const receipts = budget(256, maxWebSocketFrameBytes);
+  // A sign of life names every Run the Runner holds, so the newest says all of it: one that still
+  // waits for its turn gives way. Each start sends one, and a lease must never outwait them.
+  let heartbeat: { newest: Message } | undefined;
+  // While one report of a Run is written, the next ones arrive. They wait as one and are written in
+  // one commit. Any other message of that Run closes the group, so each keeps its place.
+  const reports = new Map<string, ReportsTogether>();
   const enqueue = (key: string, bytes: number, work: () => Promise<void>) => {
-    const capacity = key.startsWith("receipt:") ? receipts : key === "connection" ? controls : runs;
+    const capacity = key.startsWith("receipt:")
+      ? receipts
+      : key === "connection" || key === "liveness"
+        ? controls
+        : runs;
     if (capacity.items === 0 || bytes > capacity.bytes) {
       inbox.close();
       if (socket.readyState === socket.OPEN) socket.close(1009, "runner input queue exceeded");
@@ -4534,7 +4638,7 @@ export function attachRunnerSocket(
     lanes.set(key, next);
     return true;
   };
-  void (async () => {
+  const reading = (async () => {
     await peer.send(challenge);
     for await (const item of inbox) {
       if (item.isBinary) throw badMessage("Runner messages must be JSON text");
@@ -4597,14 +4701,65 @@ export function attachRunnerSocket(
       if (message.type === "runner.authenticate" || message.type === "runner.enroll") {
         throw badMessage("Runner repeated its identity proof");
       }
-      if (
-        !enqueue(runnerMessageLane(message), item.frame.byteLength, () =>
-          runners.handle(peer, message),
+      if (message.type === "runner.heartbeat" && heartbeat) {
+        heartbeat.newest = message;
+        continue;
+      }
+      // A sleep notice ends the preceding batch. A wake heartbeat belongs after it.
+      const batch = message.type === "runner.heartbeat" ? { newest: message } : undefined;
+      if (batch || message.type === "runner.power.sleeping") heartbeat = batch;
+      const lane = runnerMessageLane(message);
+      const open = reports.get(lane);
+      if (message.type === "runner.event" && reportsWithOthers(message.event.type)) {
+        if (open && open.messages.length < maxReportsInOneCommit) {
+          open.messages.push(message);
+          open.followed.resolve();
+          // Its place in the line goes with the group; only its size still counts until then.
+          if (!enqueue(lane, item.frame.byteLength, async () => undefined)) return;
+          continue;
+        }
+        open?.followed.resolve();
+        const group: ReportsTogether = {
+          messages: [message],
+          followed: Promise.withResolvers<void>(),
+        };
+        reports.set(lane, group);
+        if (
+          !enqueue(lane, item.frame.byteLength, async () => {
+            // A finished thought is mostly followed at once by the tool it was about.
+            if (message.event.type === "reasoning.completed" && group.messages.length === 1)
+              await Promise.race([group.followed.promise, delay(thoughtFollowedMs)]);
+            if (reports.get(lane) === group) reports.delete(lane);
+            await runners.handleReports(peer, group.messages);
+          })
         )
+          return;
+        continue;
+      }
+      if (open) reports.delete(lane);
+      open?.followed.resolve();
+      if (
+        !enqueue(lane, item.frame.byteLength, async () => {
+          if (closing && (batch || message.type === "runner.power.sleeping")) return;
+          if (batch && heartbeat === batch) heartbeat = undefined;
+          if (message === pendingSleep) pendingSleep = undefined;
+          await runners.handle(peer, batch?.newest ?? message);
+        })
       )
         return;
+      if (message.type === "runner.power.sleeping") pendingSleep = message;
     }
   })().catch(fail);
+}
+
+/** Bounds how long one commit holds back every other write. */
+const maxReportsInOneCommit = 16;
+/** How long a finished thought waits for a second report to share its commit. */
+const thoughtFollowedMs = 25;
+interface ReportsTogether {
+  readonly messages: Extract<Parameters<RunnerRegistry["handle"]>[1], { type: "runner.event" }>[];
+  /** Another message of the Run has come: into this group, or after it. */
+  readonly followed: PromiseWithResolvers<void>;
 }
 
 // This only identifies a refused phone proof; it never admits a partial descriptor.
@@ -4732,6 +4887,11 @@ async function refuseRunnerAdmission(
 
 function runnerMessageLane(message: Parameters<RunnerRegistry["handle"]>[1]): string {
   switch (message.type) {
+    // What a Runner says about itself never stands behind its work: the reports and events beside
+    // it wait for the database, and a lease must not run out meanwhile.
+    case "runner.heartbeat":
+    case "runner.power.sleeping":
+      return "liveness";
     case "runner.event":
       return `run:${message.event.runId}`;
     case "runner.live":
@@ -5547,15 +5707,4 @@ function requireBearerToken(request: FastifyRequest, maximumTokenLength = 4_096)
 
 function badMessage(message: string): OpensteerError {
   return new OpensteerError({ code: "bad_request", message });
-}
-
-function personalResponseScopes(input: unknown, sessionId: string | undefined): string[] {
-  const scopes = sessionId ? ["shell", `session:${sessionId}`] : ["shell"];
-  if (!input || typeof input !== "object") return scopes;
-  if ("threadId" in input && typeof input.threadId === "string")
-    scopes.push(`thread:${input.threadId}`);
-  if ("selectedThreadId" in input && typeof input.selectedThreadId === "string")
-    scopes.push(`thread:${input.selectedThreadId}`);
-  if ("nodeId" in input && typeof input.nodeId === "string") scopes.push(`node:${input.nodeId}`);
-  return scopes;
 }

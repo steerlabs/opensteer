@@ -1,12 +1,14 @@
-import { DeviceIdSchema } from "@opensteer/core";
 import {
+  cloudComputerStarting,
   computerGlyph,
   hostsDeployment,
+  mainComputerChangeCommand,
   mainComputerChangeConsequences,
   mainComputerChoiceName,
   mainComputerChoices,
   mainComputerHold,
   mainComputerMovedLine,
+  mainComputerStayedLine,
   mainComputerWords,
   waitingCloudComputer,
   type DeviceScreenRow,
@@ -63,6 +65,7 @@ export function MainComputerCard({
   // Only a main computer the Opensteer account manages can be changed: the Home says so by
   // publishing its status.
   const changeable = snapshot.mainComputer !== undefined;
+  const stayed = mainComputerStayedLine(snapshot.mainComputer);
   const body = <DeviceRowContents row={row} main={main} />;
   return (
     <section aria-labelledby="devices-main-lead devices-main-title" className="devices-main">
@@ -85,6 +88,11 @@ export function MainComputerCard({
         ) : null}
       </div>
       <CloudComputerReadyStatus />
+      {stayed ? (
+        <p className="settings-footnote" role="status">
+          {stayed}
+        </p>
+      ) : null}
       {changing ? (
         <ChangeMainComputerDialog
           from={main.name}
@@ -222,8 +230,20 @@ export function MainComputerHoldStatus({ hold }: { readonly hold: MainComputerHo
  * until the person answered, that their Cloud Computer is ready.
  */
 export function MainComputerHeldNotice() {
+  const { snapshot } = useShell();
   const hold = useMainComputerHold();
-  return hold ? <HeldNotice hold={hold} /> : <CloudComputerReadyNotice />;
+  if (hold?.held) return <HeldNotice hold={hold} />;
+  if (cloudComputerStarting(snapshot))
+    return (
+      <ComposerNotice
+        about="computer"
+        detail={mainComputerWords("starting.detail")}
+        icon={<span className="spinner" />}
+        title={mainComputerWords("starting.title")}
+        tone="waiting"
+      />
+    );
+  return <CloudComputerReadyNotice />;
 }
 
 function HeldNotice({ hold }: { readonly hold: MainComputerHoldView }) {
@@ -380,6 +400,7 @@ export function ChangeMainComputerDialog({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const choices = mainComputerChoices({
+    devices: work?.devices,
     machines: snapshot.machines,
     mainMachineId,
     onCloudComputer,
@@ -400,15 +421,7 @@ export function ChangeMainComputerDialog({
     void act(
       hostClient,
       { label: "move Opensteer", done: "moved", happened: "Opensteer started moving" },
-      () =>
-        hostClient.dispatch({
-          idempotencyKey: mutationIdempotencyKey("main-computer-change"),
-          type: "mainComputer.change.start",
-          target:
-            sent.kind === "device"
-              ? { kind: "device", deviceId: DeviceIdSchema.parse(sent.deviceId) }
-              : sent,
-        }),
+      () => hostClient.dispatch(mainComputerChangeCommand(sent)),
     )
       .then(() => onClose())
       .catch((reason: unknown) => setError(failureWords(reason)))

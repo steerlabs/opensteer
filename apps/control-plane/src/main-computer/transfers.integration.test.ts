@@ -1,7 +1,10 @@
-import { randomBytes } from "node:crypto";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { transferArchiveDownloadPath } from "@opensteer/control-plane-protocol/main-computer";
 import { sha256Base64Url } from "@opensteer/core/crypto";
+import {
+  PersonalHostAccessRouteEnvelopeSchema,
+  personalHostAccessRouteSigningBytes,
+} from "@opensteer/deployment-authority/personal-access-route";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import { MemoryConnectProvider } from "../account/memory-connect-provider.test-support.js";
@@ -10,6 +13,7 @@ import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { ControlPlaneStore } from "../database/store.js";
 import { flipSettleMilliseconds, MainComputerLeaseStore } from "./lease.js";
 import {
+  endLease,
   bearer,
   completionRequest,
   insertAccount,
@@ -306,6 +310,134 @@ integration("moving an Opensteer to another computer", () => {
         completionRequest(claim, target, { signer: generateKeyPairSync("ed25519").privateKey }),
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("lets a Mac take Opensteer back from the copy it kept, only once the main computer is silent", async () => {
+    const { owner, host, transferId } = await readyChange();
+    const moved = await transfers.claimForMac(owner, transferId, {
+      claimantKey: claimant(),
+      archive: "source",
+      deviceId: device.deviceId,
+    });
+    const main = testHost(host.deploymentId);
+    const { deploymentCredential } = await transfers.complete(
+      transferId,
+      completionRequest(moved, main),
+    );
+    const renew = () => lease.renew(bearer(deploymentCredential), leaseRequest(main, 2));
+    const ask = { claimantKey: claimant(), hostInstanceId: host.hostInstanceId };
+    const reclaim = async (from = ask, account = owner) => {
+      const answer = await transfers.reclaim(account, host.deploymentId, from);
+      if (answer.status !== "claimed") throw new Error(answer.status);
+      return { ...moved, ...answer };
+    };
+
+    await expect(renew()).resolves.toMatchObject({ status: "current" });
+    await expect(reclaim()).rejects.toThrow("lease-active");
+    await endLease(database, host.deploymentId);
+    // Only what was once this Opensteer's main computer, and only its owner.
+    await expect(
+      reclaim({ ...ask, hostInstanceId: testHost().hostInstanceId }),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(reclaim({ ...ask, hostInstanceId: main.hostInstanceId })).rejects.toMatchObject({
+      code: "not_found",
+    });
+    await expect(reclaim(ask, await insertAccount(database))).rejects.toMatchObject({
+      code: "not_found",
+    });
+
+    // Asked again after a lost answer: the same transfer, a new token.
+    const lost = await reclaim();
+    const early = await reclaim();
+    expect(early.transferId).toBe(lost.transferId);
+    expect(early.completionToken).not.toBe(lost.completionToken);
+    // The main computer answers after all, so nothing takes over from it.
+    await expect(renew()).resolves.toMatchObject({ status: "current", transfer: null });
+    const back = testHost(host.deploymentId);
+    await expect(
+      transfers.complete(early.transferId, completionRequest(early, back)),
+    ).rejects.toMatchObject({ reason: "main-computer-transfer-not-ready" });
+
+    await endLease(database, host.deploymentId);
+    const claimed = await reclaim();
+    expect(claimed).toMatchObject({ fromEpoch: 2 });
+    const { deploymentCredential: own, epoch } = await transfers.complete(
+      claimed.transferId,
+      completionRequest(claimed, back),
+    );
+    expect(epoch).toBe(3);
+    await expect(renew()).resolves.toEqual({ status: "superseded", epoch: 3 });
+    await expect(lease.renew(bearer(own), leaseRequest(back, 3))).resolves.toMatchObject({
+      status: "current",
+    });
+  });
+
+  it("tells the Mac that goes on from its copy the last route's number, so the Account takes its own route", async () => {
+    const { owner, host, credential, transferId } = await readyChange();
+    /** Asks for a tunnel and publishes the route this Host signed for it, as a Host does. */
+    const publish = async (from: TestHost, hostCredential: string, generation: number) => {
+      const authority = await store.authenticateHostCredential(bearer(hostCredential));
+      const { routeOrigin: origin } = await connect.provision(authority, host.deploymentId, {
+        hostInstanceId: from.hostInstanceId,
+        localOrigin: "http://127.0.0.1:4310",
+        operationId: `cop_${crypto.randomUUID()}` as never,
+      });
+      const document = {
+        authority: from.envelope.document,
+        documentVersion: 2,
+        purpose: "opensteer-personal-access-route",
+        route: { generation, kind: "connect", origin },
+      } as const;
+      return store.projectConnect(authority, {
+        accessRoute: PersonalHostAccessRouteEnvelopeSchema.parse({
+          document,
+          publicKey: from.envelope.publicKey,
+          schemaVersion: 1,
+          signature: sign(
+            null,
+            personalHostAccessRouteSigningBytes(document),
+            from.privateKey,
+          ).toString("base64url"),
+        }),
+        generation,
+        hostInstanceId: from.hostInstanceId,
+        origin,
+        state: "ready",
+      });
+    };
+    // The Mac's copy ends here, at 4. The next computer goes on after it and changes it twice more.
+    await publish(host, credential, 4);
+    const moved = await transfers.claimForMac(owner, transferId, {
+      claimantKey: claimant(),
+      archive: "source",
+      deviceId: device.deviceId,
+    });
+    const main = testHost(host.deploymentId);
+    const { deploymentCredential } = await transfers.complete(
+      transferId,
+      completionRequest(moved, main),
+    );
+    for (const generation of [5, 6, 7]) await publish(main, deploymentCredential, generation);
+
+    await endLease(database, host.deploymentId);
+    const answer = await transfers.reclaim(owner, host.deploymentId, {
+      claimantKey: claimant(),
+      hostInstanceId: host.hostInstanceId,
+    });
+    if (answer.status !== "claimed") throw new Error(answer.status);
+    expect(answer.connectGeneration).toBe(7);
+    const back = testHost(host.deploymentId);
+    const { deploymentCredential: own } = await transfers.complete(
+      answer.transferId,
+      completionRequest({ ...moved, ...answer }, back),
+    );
+    // What the copy alone would come to, and the last number again: not another computer's route.
+    await expect(publish(back, own, 5)).rejects.toMatchObject({ code: "stale_projection" });
+    await expect(publish(back, own, 7)).rejects.toMatchObject({ code: "conflict" });
+    await expect(publish(back, own, answer.connectGeneration + 1)).resolves.toMatchObject({
+      generation: 8,
+      state: "ready",
+    });
   });
 
   it("revokes the former Mac's Connect tunnel at the flip, and the new Mac provisions its own", async () => {

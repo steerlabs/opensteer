@@ -8,6 +8,7 @@ export * from "./browser/presentation.js";
 export * from "./browser/session-files.js";
 export * from "./browser/sign-in.js";
 export * from "./browser/site-cookies.js";
+export * from "./browser/site-storage.js";
 export * from "./browser/page-ownership.js";
 export * from "./browser/surface-ledger.js";
 export { TabSleeper } from "./browser/tab-sleeper.js";

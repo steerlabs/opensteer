@@ -56,7 +56,7 @@ import {
   executionCgroupMemoryMaxVariable,
   LinuxExecutionCgroups,
   parsePositiveMemoryLimitBytes,
-  runsMemoryLimitBytes,
+  runsMemoryMax,
   verifyDelegatedCgroupRoot,
 } from "./runtime/execution-cgroup.js";
 import { runnerMemoryBytes } from "./runtime/warm-engine-pool.js";
@@ -72,7 +72,11 @@ import {
 } from "./computer-apps/prepare.js";
 import { prepareMessagingModule, type PreparedMessagingModule } from "./messaging/prepare.js";
 import { shutdownSignals } from "@opensteer/shared/processControl";
-import { signInRenewalsUnderWay } from "@opensteer/harness";
+import {
+  protocolLogDirectory,
+  pruneProtocolLogs,
+  signInRenewalsUnderWay,
+} from "@opensteer/harness";
 
 import type { PhoneScreenDriver } from "./computer-apps/phone-screen-driver.js";
 import { cgroupMemoryKills } from "./runtime/memory-kills.js";
@@ -261,13 +265,11 @@ export async function runRunnerDaemon(
       const memoryAccounting =
         isLinuxWorkspace(config, applicationConfig) && enableExecutionMemory(candidateRoot);
       if (memoryAccounting) memory = serviceMemory(candidateRoot);
-      const runsMemoryMaxBytes = memoryAccounting
-        ? runsMemoryLimitBytes(runnerMemoryBytes(memory?.constrainedMemory(), totalmem()))
+      const runsMax = memoryAccounting
+        ? runsMemoryMax(runnerMemoryBytes(memory?.constrainedMemory(), totalmem()), totalmem())
         : undefined;
       const runsRoot =
-        memoryAccounting && runsMemoryMaxBytes !== undefined
-          ? enableRunsMemoryDomain(candidateRoot, runsMemoryMaxBytes)
-          : null;
+        runsMax === undefined ? null : enableRunsMemoryDomain(candidateRoot, runsMax);
       const memoryMaxBytes = parsePositiveMemoryLimitBytes(
         environment[executionCgroupMemoryMaxVariable],
       );
@@ -278,13 +280,12 @@ export async function runRunnerDaemon(
           .slice(0, 16),
         leafRoot: runsRoot ?? candidateRoot,
         memoryMaxBytes,
-        oomGroupOnDedicatedLeaf: runsRoot !== null,
         root: candidateRoot,
       });
       logger.info("Linux execution cgroup v2 containment active", {
         memoryAccounting,
         memoryMaxBytes: memoryMaxBytes ?? 0,
-        runsMemoryMaxBytes: runsRoot ? (runsMemoryMaxBytes ?? 0) : 0,
+        runsMemoryMax: runsRoot ? runsMax : 0,
       });
     } else {
       logger.info(
@@ -434,7 +435,11 @@ export async function runRunnerDaemon(
           running.idleForUpdate() &&
           (!workspace ||
             (runtime?.activeWatchActivationIds().length === 0 &&
-              runtime.executionLeaseRunIds().length === 0)),
+              runtime.executionLeaseRunIds().length === 0 &&
+              // The computer counts its quiet from the last look that found it busy, and looks
+              // every 15 seconds. It never saw a shorter answer, and fell asleep between two.
+              runtime.runsQuietMs() >= 30_000 &&
+              !runtime.expectsLook())),
         earlierBoots === "proven",
         workspace,
         workspace
@@ -442,6 +447,10 @@ export async function runRunnerDaemon(
               runtime !== undefined &&
               runtime.uncontainedThreadCount() === 0 &&
               containment.serviceCgroupOnlyContains(runtime.parkedEngineScopes())
+          : undefined,
+        () => runtime?.onlyLooked() === true,
+        workspace
+          ? { sleep: () => running.sleep(), wake: () => running.wakeFromSleep() }
           : undefined,
       );
       await options.onStarted(desktopControl.ready);
@@ -635,8 +644,16 @@ async function startAgentsRunner(input: {
       ? join(homedir(), "projects")
       : config.dataDirectory;
     const agentHome = new AgentHomeManager(identity.runnerId, workspaceParent);
+    const pruneLogs = () =>
+      void pruneProtocolLogs(protocolLogDirectory(config.dataDirectory)).catch((error: unknown) =>
+        logger.error("Engine log pruning failed", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    pruneLogs();
     pluginPruner = setInterval(
       () => {
+        pruneLogs();
         void prunePluginCache(resolve(config.dataDirectory, "private", "harness-state")).catch(
           (error: unknown) =>
             logger.error("Plugin cache pruning failed", {
@@ -683,6 +700,8 @@ async function startAgentsRunner(input: {
       privateStateDirectory,
       projectContinuationIdentity: providerContinuationIdentityProjector(identity.privateKey),
       storesOutliveKey: isLinuxWorkspace(config, applicationConfig),
+      // Nobody sits at a Cloud Computer to update its tools.
+      automaticEngineUpdates: isLinuxWorkspace(config, applicationConfig),
       agentHome,
     });
     const startedMessaging = messagingModule;

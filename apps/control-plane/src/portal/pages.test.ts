@@ -286,7 +286,7 @@ describe("where the agents run", () => {
   it("offers this computer free and a Cloud Computer at the price checkout sells", () => {
     const page = where();
     expect(page).toContain("Where should your agents run?");
-    expect(words(page)).toContain("Your computer Recommended Mac, Windows or Linux");
+    expect(words(page)).toContain("Your computer Recommended Mac or Windows PC");
     expect(words(page)).toContain("$20.00 a month");
     expect(page).toContain(
       '<a class="btn btn--primary" data-for="computer" id="download" href="https://example.com/download" target="_blank" rel="noopener">Download for Mac</a>',
@@ -294,14 +294,24 @@ describe("where the agents run", () => {
     expect(page).toContain('data-for="cloud" href="/cloud-computer/checkout"');
     expect(page).toContain('location.assign("/install")');
     expect(where({ platform: "windows" })).toContain(">Download for Windows</a>");
-    expect(where({ platform: "linux" })).toContain(">Download for Linux</a>");
+  });
+
+  it("promises no download on Linux, and names the server install there is", () => {
+    const page = where({ platform: "linux" });
+    expect(words(page)).toContain(
+      "The app is for Mac and Windows. On your Mac or PC, open example.com/download and sign in with sam@example.com. Or | set it up on a Linux server .",
+    );
+    expect(page).toContain("/deploy/home/README.md");
+    expect(page).not.toContain('id="download"');
+    expect(page).toContain('fetch("/state"');
   });
 
   it("offers no Cloud Computer while checkout sells none, and no download it doesn't have", () => {
     const page = where({ checkoutHref: null, cloudPrice: null, downloadUrl: null });
     expect(page).not.toContain("Cloud Computer");
     expect(page).not.toContain("Download");
-    expect(page).not.toContain("<script");
+    // One can be given to them while they look at this page.
+    expect(page).toContain('fetch("/state"');
   });
 
   it("tells a phone how to set up a computer, and waits for it", () => {
@@ -676,6 +686,6 @@ it("never says what the product doesn't call things", () => {
     for (const sentence of page.split(" | ")) expect(sentence).not.toMatch(/[a-z,] Account\b/u);
   }
   // A PC or a Linux computer is never called a Mac.
-  expect(pages[3]).not.toMatch(/\bMac\b(?!, Windows or Linux| or PC)/u);
+  expect(pages[3]).not.toMatch(/\bMac\b(?! or Windows PC| and Windows| or PC)/u);
   expect(pages[4]).not.toContain("Mac");
 });

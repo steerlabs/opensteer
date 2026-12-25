@@ -1,4 +1,3 @@
-import { useVoiceAction } from "../voice/use-voice-action.js";
 import {
   displayPictureWords,
   mediaPictureView,
@@ -24,35 +23,24 @@ import {
   type DisplayLease,
 } from "@opensteer/client/integrations";
 import { useHostSelector, type useOwnerViewReconnect } from "@opensteer/client/react";
-import {
-  displayViewerCloseCodes,
-  displayViewerWindowFrames,
-  type ComputerAppIdentity,
-} from "@opensteer/protocol";
+import { displayViewerCloseCodes, displayViewerWindowFrames } from "@opensteer/protocol";
 import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, StyleSheet, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { useAppForeground } from "../ui/foreground.js";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
 import { dim, exit } from "../ui/motion.js";
-import { regularWidth } from "../browser/browser-viewport.js";
-import { useRankedPlaceAgents } from "../browser/place-agents.js";
-import { ToolbarLeave, useNativeBarAway } from "../browser/place-bar.js";
-import { ToolbarDock, useChatChoices } from "../browser/place-dock.js";
 import { mediaPictureGeometry, mediaPictureStatus } from "../browser/media-picture.js";
 import { MobileMediaSurface } from "../browser/mobile-media-surface.js";
-import { PlaceVoiceDock } from "../browser/place-foot.js";
-import { Toolbar, ToolbarButton, ToolbarMenu } from "../browser/toolbar.js";
-import { keyboardFits } from "../browser/toolbar-model.js";
-import { useStandsAtFoot } from "../tabs/pins.js";
 import { color, controlFontScaleLimit, radius, space } from "../theme.js";
 import type { NativeMenuSection } from "../thread/composer-menu.js";
 import { GlassSurface } from "../ui/glass.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
-import { Symbol, type SFSymbolName } from "../ui/symbol.js";
+import { InsetView } from "../ui/pane.js";
+import { Symbol } from "../ui/symbol.js";
 import { ViewNotMountedError } from "../platform/view-not-mounted.js";
-import { PlaceNameCapsule } from "./place-name-capsule.js";
+import { ComputerPlace, type ComputerBar } from "./computer-place.js";
 import {
   DisplayControls,
   type DisplayPicture,
@@ -81,23 +69,6 @@ export function decodeDisplayFrame(
   if (binary && native.decodeBytes) return native.decodeBytes(payload, metadata);
   const raw = encodeBase64Url(payload).replace(/-/g, "+").replace(/_/g, "/");
   return native.decode({ ...metadata, data: raw + "=".repeat((4 - (raw.length % 4)) % 4) });
-}
-
-/**
- * What a full viewer shows under the picture: the place's own bar, as a
- * page's is. A tile's preview has none.
- */
-export interface ComputerBar {
-  /** The Mac app shown, whose own icon names it; absent for a phone. */
-  readonly app?: ComputerAppIdentity | undefined;
-  /** The Mac an app is on; null for a phone, whose own name is the title. */
-  readonly detail: string | null;
-  readonly menu: NativeMenuSection;
-  /** The keyboard is up for the display, and its pane should make room. */
-  readonly onTyping: (typing: boolean) => void;
-  /** The tab shown, whose agents the bar names. */
-  readonly tabId: string;
-  readonly title: string;
 }
 
 /** A native surface consumes the shared transport's exact task authority; it never asks for a screenshot. */
@@ -141,15 +112,6 @@ export function ComputerDisplay({
       }
     | undefined;
 }) {
-  useNativeBarAway(bar !== undefined);
-  const foot = useStandsAtFoot(bar?.tabId ?? null);
-  const [viewerWidth, setViewerWidth] = useState<number | null>(null);
-  // A phone's Keyboard stands with its keys, under its screen; a window's in its bar, or in More.
-  const windowKeyboard = interactive && !phone;
-  const keyboardInBar = windowKeyboard && keyboardFits(viewerWidth);
-  const here = useRankedPlaceAgents(hostClient, bar?.tabId ?? null);
-  const chatChoices = useChatChoices(here, `Ask about this ${phone ? "phone" : "app"}`);
-  const voice = useVoiceAction();
   const selectPhoneDisplay = useCallback(
     (snapshot: HostSnapshot) => {
       const machine = snapshot.machines.find(({ id }) => id === machineId);
@@ -751,95 +713,31 @@ export function ComputerDisplay({
     </View>
   );
   if (bar === undefined) return stage;
-  const startTyping = () => controls.current?.startTyping();
-  const keyboard = (
-    <ToolbarButton
-      accessibilityHint={`Types into the ${phone ? "phone" : "app"}`}
-      disabled={!canType}
-      label="Keyboard"
-      onPress={startTyping}
-      symbol="keyboard"
-    />
-  );
-  const menu: NativeMenuSection[] = [
-    [
-      ...(windowKeyboard && !keyboardInBar
-        ? [{ disabled: !canType, id: "keyboard", label: "Keyboard", onPress: startTyping }]
-        : []),
-      ...(interactive && phone && power === "live"
-        ? [
-            {
-              icon: "lock" as const,
-              id: "lock",
-              label: "Lock phone",
-              onPress: () => inputLease?.power("lock"),
-            },
-          ]
-        : []),
-    ],
-    chatChoices,
-    voice ? [{ id: "voice", ...voice }] : [],
-    bar.menu,
-  ];
   return (
-    <View
-      onLayout={(event) => setViewerWidth(event.nativeEvent.layout.width)}
-      style={styles.viewer}
-      testID="display-viewer"
+    <ComputerPlace
+      bar={bar}
+      choices={
+        interactive && phone && power === "live"
+          ? [
+              {
+                icon: "lock",
+                id: "lock",
+                label: "Lock phone",
+                onPress: () => inputLease?.power("lock"),
+              },
+            ]
+          : []
+      }
+      hostClient={hostClient}
+      keyboard={
+        interactive ? { disabled: !canType, onPress: () => controls.current?.startTyping() } : null
+      }
+      keys={interactive && phone ? { disabled: !navigable, navigation, onPress: go } : null}
+      machineId={machineId}
+      phone={phone}
     >
       {stage}
-      <View collapsable={false} ref={foot}>
-        <PlaceVoiceDock />
-        {interactive && phone ? (
-          // The phone's own keys, under its screen as its navigation bar is, with Keyboard.
-          <View style={styles.keysRow} testID="phone-keys">
-            {navigation.length > 0 ? (
-              <GlassSurface interactive shape="capsule" style={styles.keys}>
-                {navigation.map(({ label, to }) => (
-                  <Pressable
-                    accessibilityLabel={navLabels[to] ?? label}
-                    accessibilityRole="button"
-                    accessibilityState={{ disabled: !navigable }}
-                    disabled={!navigable}
-                    key={to}
-                    onPress={() => go(to)}
-                    style={({ pressed }) => [styles.key, pressed && styles.pressed]}
-                  >
-                    <Symbol
-                      name={navSymbols[to]}
-                      size={to === "back" ? 18 : 15}
-                      tint={navigable ? color.text : color.mutedDim}
-                      weight="semibold"
-                    />
-                  </Pressable>
-                ))}
-              </GlassSurface>
-            ) : null}
-            {keyboard}
-          </View>
-        ) : null}
-        <Toolbar edge="bottom" testID="display-toolbar">
-          <ToolbarLeave />
-          <PlaceNameCapsule
-            app={bar.app}
-            hostClient={hostClient}
-            machineId={machineId}
-            phone={phone}
-            tabId={bar.tabId}
-            title={bar.title}
-          />
-          {keyboardInBar ? keyboard : null}
-          {menu.some((section) => section.length > 0) ? (
-            <ToolbarMenu label="More" sections={menu} symbol="ellipsis" title={bar.title} />
-          ) : null}
-          <ToolbarDock
-            axis="horizontal"
-            here={here}
-            wide={viewerWidth !== null && viewerWidth >= regularWidth}
-          />
-        </Toolbar>
-      </View>
-    </View>
+    </ComputerPlace>
   );
 }
 /** A view this close to its expiry when it comes into sight is renewed at once. */
@@ -913,20 +811,22 @@ export function ComputerOwnerView(props: {
       : "This app";
   if (current === null)
     return (
-      <View style={styles.stage}>
-        <View style={styles.status}>
-          <AppText role="bodyMedium" style={styles.statusText}>
-            {props.reconnect?.state === "reconnecting" ? "Reconnecting…" : "This view has ended"}
-          </AppText>
-          {props.reconnect?.state !== "reconnecting" ? (
-            <SecondaryButton
-              accessibilityLabel={phone ? "Reopen phone" : `Reopen ${label}`}
-              label="Reopen"
-              onPress={props.onReopen}
-            />
-          ) : null}
+      <InsetView style={styles.place}>
+        <View style={styles.stage}>
+          <View style={styles.status}>
+            <AppText role="bodyMedium" style={styles.statusText}>
+              {props.reconnect?.state === "reconnecting" ? "Reconnecting…" : "This view has ended"}
+            </AppText>
+            {props.reconnect?.state !== "reconnecting" ? (
+              <SecondaryButton
+                accessibilityLabel={phone ? "Reopen phone" : `Reopen ${label}`}
+                label="Reopen"
+                onPress={props.onReopen}
+              />
+            ) : null}
+          </View>
         </View>
-      </View>
+      </InsetView>
     );
   return (
     <ComputerDisplay
@@ -964,18 +864,7 @@ const styles = StyleSheet.create({
     right: space[12],
     top: space[12],
   },
-  key: { alignItems: "center", height: 44, justifyContent: "center", width: 42 },
-  keys: { alignItems: "center", flexDirection: "row", paddingHorizontal: space[2] },
-  // Centred under the screen, as the phone's own navigation bar is.
-  keysRow: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[8],
-    justifyContent: "center",
-    paddingHorizontal: space[12],
-    paddingTop: space[8],
-  },
-  pressed: { opacity: 0.6 },
+  place: { flex: 1 },
   stage: {
     backgroundColor: color.background,
     borderRadius: radius.xs,
@@ -996,17 +885,4 @@ const styles = StyleSheet.create({
   },
   statusOnPicture: { backgroundColor: "transparent" },
   statusText: { textAlign: "center" },
-  viewer: { flex: 1 },
 });
-
-const navLabels: Partial<Record<PhoneNavigationTo, string>> = {
-  back: "Phone back",
-  home: "Home",
-  recents: "Recent apps",
-};
-const navSymbols: Readonly<Record<PhoneNavigationTo, SFSymbolName>> = {
-  back: "chevron.left",
-  home: "circle",
-  recents: "square",
-  notifications: "bell",
-};

@@ -35,8 +35,9 @@ import {
   type ClaudeRenewal,
   type ClaudeStartHold,
 } from "./worker-sign-in.js";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isRecord } from "@opensteer/shared/isRecord";
+import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
 import {
   engineDiagnosticSecrets,
@@ -62,12 +63,17 @@ import {
   withClaudeSkillDispatch,
   type ClaudeSkillTarget,
 } from "./skill-dispatch.js";
+import {
+  listClaudeMcpServers,
+  signInToClaudeMcpServer,
+  type ClaudeMcpServerControl,
+} from "./mcp-servers.js";
 import { mergeEnvironment } from "@opensteer/shared/userEnvironment";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, openSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
@@ -188,6 +194,7 @@ import {
   type HarnessInspectionContext,
   type HarnessInspectionResult,
   type HarnessLogoutSelection,
+  type HarnessMcpServers,
   type HarnessObservedConnection,
   type HarnessProviderState,
   type HarnessProviderStoreScope,
@@ -225,12 +232,12 @@ import {
   withoutClaudeCanUseToolShadowedWarning,
 } from "./claude-errors.js";
 import {
-  claudeHistoryEndedMidTurn,
-  claudeHistoryEndsOnFailedRequest,
   claudeProgramWasReplaced,
   claudeResumeSessionAt,
   liveProcessMissedTranscriptMessages,
+  readClaudeRunningCount,
   readClaudeTranscriptMessages,
+  type ClaudeRunningCount,
   type ClaudeTranscriptMessage,
 } from "./claude-resume.js";
 
@@ -248,6 +255,12 @@ const renewingStartupTimeoutMs = 4 * startupTimeoutMs;
 const claudeQueryInitializeTimeoutMs = 5 * 60_000;
 /** Bounded deadline for post-init `setMcpServers()` (90s, matching T3 Code). */
 const claudeSetMcpServersTimeoutMs = 90_000;
+/** How long the Home gets before a second try to reach Opensteer's own tools. */
+const claudeToolsRetryMs = 1_000;
+const toolsMissingNotice =
+  "Opensteer could not give this agent its tools, so it works without them for now: it cannot ask you a question, write to other tasks, or use your browser, computers and plugins through Opensteer. Your next message tries again.";
+const toolsMissingPrompt =
+  "Opensteer's tools could not be reached for this message: do what you can without them, and say what you could not do.";
 /** Bounded child-exit wait before escalating to SIGKILL on teardown (10s). */
 const claudeCloseSigkillTimeoutMs = 10_000;
 /** Bounded stderr EOF flush window for fast-crash diagnostics (250ms). */
@@ -274,7 +287,7 @@ const claudeSteerMoveIntervalMs = 1_000;
 /** How long a tool call of a turn no Run has taken waits for that Run, in the seconds hooks count. */
 const claudeRunWaitSeconds = 24 * 60 * 60;
 const claudePlanUsageTimeoutMs = 5_000;
-const claudePendingServersMs = 10_000;
+const claudePendingToolsMs = 10_000;
 /**
  * Claude Code stops a background command after 30 minutes, or after the
  * timeout the agent gives it, which it caps at two hours unless told
@@ -382,7 +395,7 @@ export interface ClaudeQueryHandle extends AsyncIterable<SDKMessage> {
   backgroundTasks?(toolUseId?: string): Promise<boolean>;
   mcpServerStatus?(): Promise<{ readonly name: string; readonly status: string }[]>;
   setModel?(model: string): Promise<void>;
-  setPermissionMode?(mode: PermissionMode): Promise<void>;
+  setPermissionMode?(mode: PermissionMode): Promise<unknown>;
   applyFlagSettings?(settings: {
     effortLevel?: NonNullable<Options["effort"]>;
     fastMode?: boolean | null;
@@ -416,6 +429,8 @@ export interface ClaudeAgentSdk {
     /** The answers are returned at once, but the engine is not ended before this is over. */
     hold?: ClaudeStartHold,
   ): Promise<ClaudeInspection>;
+  /** Starts Claude with the options' MCP servers and hands over their controls. */
+  mcpServers?(options: Options, initializeTimeoutMs: number): Promise<ClaudeMcpServerControl>;
   /** Starts Claude and initializes it, with nothing asked of it yet. */
   startup?(parameters: {
     readonly options: Options;
@@ -541,11 +556,8 @@ interface LiveQuery {
   readonly readerDone: Deferred<void>;
   closing?: Promise<void>;
   superseded?: boolean;
-}
-
-interface ResumePlan {
-  readonly resumeSessionAt?: string | undefined;
-  readonly resumeInterruptedTurn: boolean;
+  /** Whether this process reached Opensteer's own tools, once it is known. */
+  tools?: "reached" | "missing";
 }
 
 interface QueuedNotice {
@@ -649,7 +661,7 @@ interface ActiveTurn {
   /** Claude reported a failed compaction, even if the command's own result says success. */
   compactionFailed?: boolean;
   usage?: RunUsage;
-  usageBaseline?: SDKResultMessage | undefined;
+  usageBaseline?: ClaudeRunningCount | undefined;
   usageBaselineKnown?: boolean;
   transportError?: unknown;
   /** Each subagent's id, as Claude names it to `canUseTool`, mapped to the call that started it. */
@@ -814,6 +826,7 @@ export const claudeAgentSdk: ClaudeAgentSdk = {
   forkSession: anthropicForkSession,
   getSessionMessages: (sessionId, options) => anthropicGetSessionMessages(sessionId, options),
   inspectModels: inspectClaudeModels,
+  mcpServers: openClaudeMcpServers,
   query: (parameters) => withoutClaudeCanUseToolShadowedWarning(() => anthropicQuery(parameters)),
   resolveSettings: (options) => anthropicResolveSettings(options),
   startup: (parameters) => anthropicStartup(parameters),
@@ -837,11 +850,15 @@ function spawnClaudeAuthenticationProcess(
   return { ...supervised, child: { stdin: supervised.child.stdin } };
 }
 
+/** On the command line, where every supported Claude Code reads them; a later SDK changes its default. */
+const claudeSettingsDelivery = "argv" satisfies Options["settingsDelivery"];
+
 /** A start of Claude that reads the account and runs nothing, under none of the person's settings. */
 const claudeInspectionOptions = {
   disallowedTools: [...claudeDelegationTools],
   managedSettings: claudeUtilityManagedSettings,
   settings: { disableAllHooks: true },
+  settingsDelivery: claudeSettingsDelivery,
   permissionMode: "default",
   persistSession: false,
   settingSources: [],
@@ -860,6 +877,18 @@ const claudeAccountInspectionOptions = {
   managedSettings: { ...claudeUtilityManagedSettings, disableBundledSkills: false },
   settingSources: ["user", "project", "local"],
 } satisfies Options;
+/** The start that lists the person's MCP servers loads what a Run would, connectors included. */
+const claudeMcpServerOptions = {
+  ...claudeInspectionOptions,
+  managedSettings: { ...claudeUtilityManagedSettings, disableClaudeAiConnectors: false },
+  settingSources: ["user", "project", "local"],
+  strictMcpConfig: false,
+} satisfies Options;
+const claudeMcpServerEnvironment = {
+  ...claudeUtilityEnvironment,
+  CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
+  ENABLE_CLAUDEAI_MCP_SERVERS: undefined,
+};
 const claudeAccountInspectionEnvironment = {
   ...claudeUtilityEnvironment,
   CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
@@ -911,6 +940,30 @@ async function inspectClaudeModels(
   }
 }
 
+/** The SDK has this control; its types leave it out. */
+interface ClaudeMcpSignInControl {
+  mcpAuthenticate(name: string): Promise<{ readonly authUrl?: string } | undefined>;
+}
+
+async function openClaudeMcpServers(
+  options: Options,
+  initializeTimeoutMs: number,
+): Promise<ClaudeMcpServerControl> {
+  const warm = await anthropicStartup({ initializeTimeoutMs, options });
+  const prompt = new AbortController();
+  const live = warm.query(pendingClaudePrompt(prompt.signal));
+  const signIn = live as unknown as ClaudeMcpSignInControl;
+  return {
+    authenticate: async (name) => (await signIn.mcpAuthenticate(name))?.authUrl,
+    close: () => {
+      prompt.abort(new Error("Claude's MCP servers are no longer needed"));
+      live.close();
+      warm.close();
+    },
+    status: () => live.mcpServerStatus(),
+  };
+}
+
 /** An observation, never a precondition: a slow or missing answer reads as no usage. */
 async function readClaudePlanUsage(
   query: ReturnType<typeof anthropicQuery>,
@@ -929,6 +982,11 @@ async function readClaudePlanUsage(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Claude adds these to every other settings source's, and starts none of them. */
+function deniedClaudeMcpServers(names: readonly string[] = []) {
+  return names.length > 0 ? { deniedMcpServers: names.map((serverName) => ({ serverName })) } : {};
 }
 
 async function* pendingClaudePrompt(signal: AbortSignal): AsyncGenerator<never> {
@@ -1554,6 +1612,65 @@ export class ClaudeHarnessDriver implements HarnessDriver {
     throw new OpensteerError({ code: "bad_request", message: "Unknown Claude setup method" });
   }
 
+  readonly mcpServers: HarnessMcpServers = {
+    // Its claude.ai connectors belong to the account, whichever home it runs in.
+    stateKinds: ["ambient", "isolated"],
+    list: async (context, off) => {
+      const control = await this.#openMcpServers(context, off);
+      try {
+        return await listClaudeMcpServers(control, {
+          off,
+          ownNames: builtInMcpServerNames,
+          signal: context.signal,
+        });
+      } finally {
+        control.close();
+      }
+    },
+    signIn: async (context, name) =>
+      signInToClaudeMcpServer(await this.#openMcpServers(context), name, context.signal),
+  };
+
+  async #openMcpServers(
+    context: HarnessInspectionContext,
+    off: readonly string[] = [],
+  ): Promise<ClaudeMcpServerControl> {
+    const { executable, sdk } = await this.#runtimeDependencies(context.environment);
+    if (!sdk.mcpServers) {
+      throw new OpensteerError({
+        code: "conflict",
+        message: "This Runner build can't read Claude's MCP servers",
+      });
+    }
+    const config = claudeConfigForSource(context.config, context.sourceId);
+    const environment = {
+      ...(await claudeProviderEnvironment(context.environment, config, context.providerState)),
+      ...claudeMcpServerEnvironment,
+    };
+    const signInFile =
+      config.provider === "anthropic" ? await claudeSignInFile(context) : undefined;
+    context.signal.throwIfAborted();
+    const hold = signInFile ? await holdClaudeStart(signInFile) : undefined;
+    try {
+      const control = await sdk.mcpServers(
+        {
+          ...claudeMcpServerOptions,
+          cwd: context.workingDirectory,
+          env: environment,
+          pathToClaudeCodeExecutable: executable,
+          settings: { ...claudeMcpServerOptions.settings, ...deniedClaudeMcpServers(off) },
+        },
+        hold?.renews ? renewingStartupTimeoutMs : startupTimeoutMs,
+      );
+      hold?.initialized();
+      // Ended while it renews the account's own sign-in, a start would sign the account out.
+      return hold ? { ...control, close: () => void hold.over().then(control.close) } : control;
+    } catch (error) {
+      hold?.failed();
+      throw error;
+    }
+  }
+
   async logout(
     context: HarnessAuthenticationContext,
     selection: HarnessLogoutSelection = {},
@@ -1935,7 +2052,7 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
   readonly #dependencies: ClaudeHarnessDependencies;
   readonly #log: HarnessLog | undefined;
   readonly #sessions = new HarnessSessionRegistry<ClaudeHarnessSession>("Claude");
-  /** What a task was already told about its settings and servers, whichever session said it. */
+  /** What a task was already told about its settings, whichever session said it. */
   readonly #told = new Set<string>();
 
   constructor(
@@ -2037,6 +2154,7 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
             pathToClaudeCodeExecutable: this.#dependencies.executable,
             managedSettings: claudeUtilityManagedSettings,
             settings: { disableAllHooks: true },
+            settingsDelivery: claudeSettingsDelivery,
             skills: [],
             plugins: [],
             tools: [],
@@ -3052,6 +3170,11 @@ class ClaudeHarnessSession implements HarnessSession {
     const live = this.#live;
     // Replacing the process would end the work it still runs.
     if (!live || this.#context.worker || this.#work.active) return;
+    if (live.tools === "missing") {
+      this.#log?.("info", "claude.warm_invalidated", { reason: "tools_missing" });
+      await this.#closeQuery(live);
+      return;
+    }
     const currentRealpath = await realpath(this.#dependencies.executable).catch(() => undefined);
     if (claudeProgramWasReplaced(live.executableRealpath, currentRealpath)) {
       this.#protocolLogger.logMeta("warm_invalidated_binary_replaced", {
@@ -3080,17 +3203,17 @@ class ClaudeHarnessSession implements HarnessSession {
   }
 
   /**
-   * How a new process takes up the conversation. Only a Run that continues an
-   * interrupted reply goes on with that turn; to anyone's own message after a
-   * Stop, the interruption is history like the rest.
+   * Where a new process takes up the conversation. Only a Run that continues an
+   * interrupted reply goes back before the interruption; to anyone's own message
+   * after a Stop, it is history like the rest. Claude is never told to go on with
+   * the cut turn by itself: it would take its first step before it reads the note
+   * that says what was running and may have happened, and repeat it.
    */
-  async #inspectResumePlan(
+  async #resumeSessionAt(
     claudeConfigDir: string | undefined,
     continuing: boolean,
-  ): Promise<ResumePlan> {
-    if (!this.#hasProviderTranscript || !continuing) {
-      return { resumeInterruptedTurn: false };
-    }
+  ): Promise<string | undefined> {
+    if (!this.#hasProviderTranscript || !continuing) return undefined;
     let messages: readonly ClaudeTranscriptMessage[] | undefined;
     const getSessionMessages = this.#dependencies.sdk.getSessionMessages;
     const defaultConfigDir = process.env.CLAUDE_CONFIG_DIR
@@ -3126,26 +3249,14 @@ class ClaudeHarnessSession implements HarnessSession {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    if (!messages || messages.length === 0) {
-      return { resumeInterruptedTurn: this.#lastTurn?.interrupted === true };
-    }
-    const endsOnFailedRequest = claudeHistoryEndsOnFailedRequest(messages);
-    const resumeSessionAt = claudeResumeSessionAt(messages);
+    const resumeSessionAt = messages && claudeResumeSessionAt(messages);
     if (resumeSessionAt !== undefined) {
       this.#protocolLogger.logMeta("resume_rewind", {
         sessionId: this.#providerSessionReference,
         resumeSessionAt,
       });
     }
-    const resumeInterruptedTurn =
-      !endsOnFailedRequest &&
-      (resumeSessionAt !== undefined ||
-        this.#lastTurn?.interrupted === true ||
-        claudeHistoryEndedMidTurn(messages));
-    return {
-      ...(resumeSessionAt ? { resumeSessionAt } : {}),
-      resumeInterruptedTurn,
-    };
+    return resumeSessionAt;
   }
 
   /** Which modes Claude's settings turn off, read once per session. */
@@ -3198,7 +3309,7 @@ class ClaudeHarnessSession implements HarnessSession {
       });
   }
 
-  /** Settings and servers stay as they are between sessions, so a task hears of each once. */
+  /** Settings stay as they are between sessions, so a task hears of each once. */
   #tellOnce(active: ActiveTurn, key: string, notice: QueuedNotice): void {
     const told = `${this.#context.threadId}:${key}`;
     if (this.#told.has(told)) return;
@@ -3276,7 +3387,7 @@ class ClaudeHarnessSession implements HarnessSession {
   async #openLiveQuery(
     active: ActiveTurn,
     environment: Record<string, string | undefined>,
-    resumePlan: ResumePlan,
+    resumeSessionAt: string | undefined,
     permissionOverride: PermissionMode | undefined,
   ): Promise<LiveQuery> {
     const initializeTimeoutMs =
@@ -3313,7 +3424,7 @@ class ClaudeHarnessSession implements HarnessSession {
       const options = this.#queryOptions(environment, abort, {
         ...(deferMcp ? { omitMcpServers: true } : { mcpServers: targetMcpServers }),
         ...(permissionOverride ? { permissionOverride } : {}),
-        resumePlan,
+        resumeSessionAt,
         onSpawned: (child, stderrCollector) => {
           spawnedChild = child;
           spawnedStderrCollector = stderrCollector;
@@ -3363,6 +3474,11 @@ class ClaudeHarnessSession implements HarnessSession {
         const initialMessages = await Promise.all(
           active.initialMessages.map((message) => this.#withSkills(message)),
         );
+        const last = initialMessages.pop();
+        if (last)
+          initialMessages.push(
+            live.tools === "missing" ? withLeadingText(last, toolsMissingPrompt) : last,
+          );
         // A process that ended meanwhile takes nothing more; its reader reports why.
         if (this.#live === live) {
           for (const msg of initialMessages) liveInput.push(msg);
@@ -3426,7 +3542,18 @@ class ClaudeHarnessSession implements HarnessSession {
           timedOut: false,
         };
       }
-      const failedServers = Object.keys(mcpOutcome.value?.errors ?? {});
+      const errors = Object.keys(mcpOutcome.value?.errors ?? {});
+      if (!errors.includes("opensteer")) live.tools = "reached";
+      else if (attempt === 0) {
+        // The Home may be starting, or answering all it can: the agent's own tools get a second try.
+        live.superseded = true;
+        await this.#closeQuery(live);
+        await delay(claudeToolsRetryMs, undefined, { signal: active.abortController.signal }).catch(
+          () => undefined,
+        );
+        return { status: "retry", phase: "setMcpServers", timedOut: false };
+      } else this.#tellToolsMissing(active, live);
+      const failedServers = errors.filter((name) => name !== "opensteer");
       if (failedServers.length > 0) {
         active.pendingNotices.push({
           event: "claude.mcp_servers_unavailable",
@@ -3577,7 +3704,19 @@ class ClaudeHarnessSession implements HarnessSession {
           this.#endAlreadyShown(active);
         await this.#settled!.promise;
       } else {
-        const resumePlan = await this.#inspectResumePlan(
+        if (profile && this.#context.providerState.kind === "isolated")
+          await pointToPersonInstructions(profile, environment.HOME ?? homedir()).catch(
+            (error: unknown) =>
+              this.#log?.("warn", "claude.person_instructions_missing", {
+                error: error instanceof Error ? error.message : String(error),
+              }),
+          );
+        if (profile && this.#hasProviderTranscript)
+          active.usageBaseline = await readClaudeRunningCount(
+            profile,
+            this.#providerSessionReference,
+          );
+        const resumeSessionAt = await this.#resumeSessionAt(
           profile,
           run.inputs.some(
             ({ author }) => author.kind === "platform" && recoveryNoteCauses.has(author.cause),
@@ -3598,7 +3737,7 @@ class ClaudeHarnessSession implements HarnessSession {
           activeLive = await this.#openLiveQuery(
             active,
             environment,
-            resumePlan,
+            resumeSessionAt,
             permissionOverride,
           );
           active.query = activeLive.query;
@@ -3993,7 +4132,7 @@ class ClaudeHarnessSession implements HarnessSession {
       readonly mcpServers?: Record<string, McpServerConfig>;
       readonly omitMcpServers?: boolean;
       readonly permissionOverride?: PermissionMode;
-      readonly resumePlan?: ResumePlan;
+      readonly resumeSessionAt?: string | undefined;
       readonly onSpawned?: (child: SupervisedProcess, stderrCollector: StderrTailCollector) => void;
     } = {},
   ): Omit<Options, "maxTurns" | "maxBudgetUsd"> {
@@ -4006,7 +4145,7 @@ class ClaudeHarnessSession implements HarnessSession {
     const systemAppend = this.#systemPromptAppend();
     const opensteerTools = this.#context.agentTools.tools.map((name) => `mcp__opensteer__${name}`);
     const { options: selectedOptions } = this.#context.modelSelection;
-    const resumePlan = config.resumePlan;
+    const resumeSessionAt = config.resumeSessionAt;
     const title = claudeSessionTitle(this.#context.title);
     if (!this.#hasProviderTranscript) this.#title = title;
     const options: Omit<Options, "maxTurns" | "maxBudgetUsd"> = {
@@ -4073,14 +4212,6 @@ class ClaudeHarnessSession implements HarnessSession {
         ...(this.#hasProviderTranscript && environment.MCP_CONNECTION_NONBLOCKING === undefined
           ? { MCP_CONNECTION_NONBLOCKING: "0" }
           : {}),
-        ...(this.#hasProviderTranscript &&
-        resumePlan?.resumeInterruptedTurn &&
-        environment.CLAUDE_CODE_RESUME_INTERRUPTED_TURN === undefined
-          ? {
-              CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1",
-              CLAUDE_CODE_RESUME_REASON: "user_resume",
-            }
-          : {}),
       },
       // A resumed session keeps its stored title, so `#applyTitle` renames that one.
       ...(title ? { title } : {}),
@@ -4093,7 +4224,12 @@ class ClaudeHarnessSession implements HarnessSession {
       // is active, `mcpServers` is registered post-init via `setMcpServers()`.
       ...(config.omitMcpServers
         ? {}
-        : { mcpServers: config.mcpServers ?? this.#buildMcpServers(abortController) }),
+        : {
+            mcpServers: config.mcpServers ?? this.#buildMcpServers(abortController),
+            // `privateMcpConfig` moves them off the command line, and Claude Code before 2.1.326
+            // takes them no other way.
+            mcpServersDelivery: "argv" as const,
+          }),
       // A catalog folds a foreign endpoint's spelling onto the canonical pair
       // and keeps the original as `nativeModelId`; that original is the only
       // string such an account answers to. Claude Code's own catalog sets none.
@@ -4174,14 +4310,16 @@ class ClaudeHarnessSession implements HarnessSession {
       ...(this.#hasProviderTranscript
         ? {
             resume: this.#providerSessionReference,
-            ...(resumePlan?.resumeSessionAt ? { resumeSessionAt: resumePlan.resumeSessionAt } : {}),
+            ...(resumeSessionAt ? { resumeSessionAt } : {}),
           }
         : { sessionId: this.#providerSessionReference }),
       // The Host admits only a level Claude Code listed for this model.
       ...claudeEffortOptions(selectedOptions),
       // Flag settings opt into fast mode and surface thinking summaries in SDK output.
+      settingsDelivery: claudeSettingsDelivery,
       settings: {
         showThinkingSummaries: true,
+        ...deniedClaudeMcpServers(this.#context.mcpServersOff),
         // A worker's workspace is on another filesystem, where hooks cannot run.
         ...(this.#context.worker ? { disableAllHooks: true } : {}),
         ...(selectedOptions[claudeFastModeOptionId] === true ? { fastMode: true } : {}),
@@ -4903,9 +5041,12 @@ class ClaudeHarnessSession implements HarnessSession {
         this.#live.permissionMode = message.permissionMode;
         if (!active.sawInit) await this.#tellMode(active, requested, message.permissionMode);
       }
-      this.#tellServerProblems(active, message.mcp_servers);
-      if (!active.sawInit && message.mcp_servers.some(({ status }) => status === "pending"))
-        void this.#checkPendingServers(active);
+      this.#checkTools(active, message.mcp_servers);
+      if (
+        !active.sawInit &&
+        message.mcp_servers.some(({ name, status }) => name === "opensteer" && status === "pending")
+      )
+        void this.#checkPendingTools(active);
       // Every turn opens with its own init: one after the first is a turn a
       // finished task woke, or a message steered in, inside this same Run.
       if (active.sawInit && active.idle && !active.terminal) {
@@ -5617,32 +5758,36 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#context.onModelChanged?.({ from, to });
   }
 
-  /** The person's own servers that cannot be used, each named once per task. */
-  #tellServerProblems(
+  /** Opensteer's own tools did not come up: the person reads it, and the next Run starts afresh. */
+  #tellToolsMissing(active: ActiveTurn, live: LiveQuery): void {
+    live.tools = "missing";
+    active.pendingNotices.push({
+      event: "claude.mcp_servers_unavailable",
+      message: toolsMissingNotice,
+      fields: { servers: "opensteer" },
+    });
+    if (active.sawInit) this.#flushPendingNotices(active);
+  }
+
+  /** Whether Opensteer's own tools came up. Settings tells of the person's servers. */
+  #checkTools(
     active: ActiveTurn,
     servers: readonly { readonly name: string; readonly status: string }[],
   ): void {
-    for (const { name, status } of servers) {
-      // A claude.ai connector nobody connected also reports that it needs a sign-in.
-      if (builtInMcpServerNames.has(name) || name.startsWith("claude.ai ")) continue;
-      if (status !== "failed" && status !== "needs-auth") continue;
-      this.#tellOnce(active, `server:${name}:${status}`, {
-        event: "claude.mcp_server_unavailable",
-        message:
-          status === "needs-auth"
-            ? `Your MCP server "${name}" needs you to sign in, so its tools are missing here. Sign in with /mcp in Claude Code on this computer.`
-            : `Your MCP server "${name}" could not start, so its tools are missing here. Check it with /mcp in Claude Code on this computer.`,
-        fields: { server: name, status },
-      });
-    }
+    const live = this.#live;
+    // Once reached, a lost connection says itself in the call that needed it.
+    if (!live || live.tools !== undefined) return;
+    const status = servers.find(({ name }) => name === "opensteer")?.status;
+    if (status === "connected") live.tools = "reached";
+    else if (status === "failed") this.#tellToolsMissing(active, live);
   }
 
-  /** Servers still connecting as the turn began are read again once Claude has had time. */
-  async #checkPendingServers(active: ActiveTurn): Promise<void> {
-    await delay(claudePendingServersMs, undefined, { ref: false });
+  /** Still connecting as the turn began, they are looked for again once Claude has had time. */
+  async #checkPendingTools(active: ActiveTurn): Promise<void> {
+    await delay(claudePendingToolsMs, undefined, { ref: false });
     if (this.#runningTurn() !== active || !active.query?.mcpServerStatus) return;
     const servers = await active.query.mcpServerStatus().catch(() => []);
-    if (this.#runningTurn() === active) this.#tellServerProblems(active, servers);
+    if (this.#runningTurn() === active) this.#checkTools(active, servers);
   }
 
   /**
@@ -6823,6 +6968,24 @@ export async function claudeWorkerLaunch(
   };
 }
 
+/**
+ * An account with a folder of its own still follows the person's instructions. Claude Code found
+ * them in `~/.claude` above the work folder until 2.1.347, which stopped that for such an account;
+ * its folder now points there. Either version loads each file once, and files the account's folder
+ * already has are left alone.
+ */
+async function pointToPersonInstructions(claudeConfigDir: string, home: string): Promise<void> {
+  const unlessPresent = (error: unknown) => {
+    if (nodeErrorCode(error) !== "EEXIST") throw error;
+  };
+  await writeFile(join(claudeConfigDir, "CLAUDE.md"), "@~/.claude/CLAUDE.md\n", {
+    flag: "wx",
+  }).catch(unlessPresent);
+  const rules = join(home, ".claude", "rules");
+  if (await stat(rules).catch(() => undefined))
+    await symlink(rules, join(claudeConfigDir, "rules"), "junction").catch(unlessPresent);
+}
+
 async function claudeProviderEnvironment(
   supplied: Readonly<Record<string, string>>,
   configOrProvider: ClaudeHarnessConfig | ClaudeHarnessConfig["provider"],
@@ -6974,6 +7137,9 @@ function buildClaudeEnvironment(
   // Already implied by the setting above; said outright so that no engine
   // Opensteer starts, on a worker or for a renewal, replaces the shared copy.
   environment.DISABLE_AUTOUPDATER = "1";
+  // The person decides which account their tasks run on. Since 2.1.341 Claude Code can refuse to go
+  // on with a conversation after they signed in as someone else; a task would stop there.
+  environment.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG = "1";
   return environment;
 }
 
@@ -7099,6 +7265,16 @@ function assertClaudeInputBytes(prompts: readonly string[], maxBytes: number): v
       message: `Claude turn input is ${bytes} bytes, exceeding the configured ${maxBytes}-byte limit`,
     });
   }
+}
+
+/** The message with a block of Opensteer's before it: a command is read only from the last block. */
+function withLeadingText(message: SDKUserMessage, text: string): SDKUserMessage {
+  const { content } = message.message;
+  const own = typeof content === "string" ? [{ text: content, type: "text" as const }] : content;
+  return {
+    ...message,
+    message: { ...message.message, content: [{ text, type: "text" }, ...own] },
+  };
 }
 
 function currentRunContextPrompt(machineAccessNotice: string): string {
@@ -7618,7 +7794,7 @@ function coerceElicitationAnswers(
 }
 
 /** Cumulative process accounting, including native subagents and compaction. */
-function claudeRunUsage(message: SDKResultMessage): RunUsage | undefined {
+function claudeRunUsage(message: ClaudeRunningCount): RunUsage | undefined {
   const models = Object.values(message.modelUsage);
   if (models.length === 0) return undefined;
   const totals = models.reduce(
@@ -7643,8 +7819,8 @@ function claudeRunUsage(message: SDKResultMessage): RunUsage | undefined {
 }
 
 function claudeUsageDelta(
-  baseline: SDKResultMessage | undefined,
-  current: SDKResultMessage,
+  baseline: ClaudeRunningCount | undefined,
+  current: ClaudeRunningCount,
   baselineKnown: boolean,
 ): RunUsage | undefined {
   if (!baselineKnown) return undefined;

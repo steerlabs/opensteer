@@ -449,6 +449,52 @@ describe("EngineInstallationResolver", () => {
     });
   });
 
+  it.each([
+    {
+      manager: "npm",
+      path: "npm-prefix/lib/node_modules/@openai/codex/bin/codex.js",
+      question: "root",
+      update: ["install", "--global", "@openai/codex@latest"],
+    },
+    {
+      manager: "brew",
+      path: "brew/Caskroom/codex/0.160.0/bin/codex",
+      question: "--prefix",
+      update: ["upgrade", "--cask", "codex"],
+    },
+  ] as const)(
+    "keeps the installed version when $manager is too slow to say whose it is, and asks again",
+    async ({ manager, path, question, update }) => {
+      const { executable, root, PATH } = await installedCodex(path, [manager]);
+      let slow = true;
+      const resolver = new EngineInstallationResolver({
+        environment: { PATH },
+        inspectionTimeoutMs: 20,
+        run: async (_command, args, _environment, signal) => {
+          if (args[0] === "--version") return result("codex-cli 0.160.0");
+          if (args[0] === question) {
+            if (slow)
+              return new Promise((_resolve, reject) =>
+                signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+              );
+            return result(join(root, manager === "brew" ? "brew" : "npm-prefix/lib/node_modules"));
+          }
+          return result("");
+        },
+      });
+      const unanswered = await resolver.resolve(executable, codex, "ambient");
+      expect(unanswered).toMatchObject({
+        descriptor: { update: "manual", version: "0.160.0" },
+        ownerError: { name: "TimeoutError" },
+      });
+      expect(unanswered.plan).toBeUndefined();
+      slow = false;
+      const answered = await resolver.resolve(executable, codex, "ambient");
+      expect(answered.ownerError).toBeUndefined();
+      expect(answered.plan?.args).toEqual(update);
+    },
+  );
+
   it("returns a cached inspection without probing the executable again", async () => {
     let probes = 0;
     const resolver = new EngineInstallationResolver({

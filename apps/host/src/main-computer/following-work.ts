@@ -1,5 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import {
-  catalogDefaultModelSelection,
+  createId,
+  harnessDriverLabel,
+  nextAccountName,
   OpensteerError,
   type EnvironmentId,
   type HarnessInstanceId,
@@ -7,21 +10,33 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  accountLine,
   continueAtMainComputer,
   followedAccounts,
+  knownAccounts,
+  placeChoices,
   placeFollowingTasks,
+  sameLine,
   type FollowedAccount,
+  type AccountOrigin,
   type FollowingAccount,
+  type HarnessInstanceRecord,
+  type KnownAccount,
   type OpensteerStore,
 } from "@opensteer/database";
 import type { PersonalCommitReaction } from "@opensteer/database/personal-mutation";
-import { newTaskSelection } from "../agents/new-task-selection.js";
+import type { HarnessObservedConnection } from "@opensteer/protocol";
+import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
 
 interface FollowingWorkOptions {
   readonly store: OpensteerStore;
   /** The boot of the computer connected for an environment now. */
   readonly connectedBoot: (environmentId: EnvironmentId) => string | null;
+  /** The computer connected, and what engines it has are among its accounts. */
+  readonly accountsKnown: (environmentId: EnvironmentId) => boolean;
+  /** The computer has an account its Runner doesn't know yet. */
+  readonly onAccountAdded: (environmentId: EnvironmentId) => void;
   readonly onError: (error: unknown) => void;
 }
 
@@ -33,6 +48,8 @@ interface FollowingWorkOptions {
 export class FollowingWork {
   readonly #options: FollowingWorkOptions;
   readonly #drain: DeadlineDrain;
+  /** One at a time, so that no account is added twice. */
+  readonly #matching = new MutationQueue();
   /** Nothing waits any more; only a Host's start finds more. */
   #settled = false;
 
@@ -82,13 +99,14 @@ export class FollowingWork {
     const environmentId = await this.#mainEnvironment();
     const task = await store.getThreadForOwner(threadId, ownerId);
     if (!task) throw new OpensteerError({ code: "not_found", message: "Task not found" });
+    const { accountsKnown, connectedBoot } = this.#options;
+    // Just connected, it hasn't said yet which accounts it has.
+    const starting =
+      environmentId && connectedBoot(environmentId) !== null && !accountsKnown(environmentId);
     const accounts =
       environmentId &&
-      (await this.#accounts(
-        ownerId,
-        environmentId,
-        await followedAccounts(store.database, threadId),
-      ));
+      !starting &&
+      (await this.#accounts(environmentId, await followedAccounts(store.database, threadId)));
     if (!environmentId || !accounts || !accounts.has(task.harnessInstanceId))
       throw new OpensteerError({
         code: "conflict",
@@ -100,8 +118,9 @@ export class FollowingWork {
       threadId,
       environmentId,
       accounts,
-      connectedBootId: this.#options.connectedBoot(task.environmentId),
+      connectedBootId: connectedBoot(task.environmentId),
     });
+    await store.requests.withdrawEndedWaits();
   }
 
   async #place(): Promise<void> {
@@ -112,12 +131,10 @@ export class FollowingWork {
       return;
     }
     const environmentId = await this.#mainEnvironment();
-    if (!environmentId) return;
-    const { ownerId } = await store.database
-      .selectFrom("personalSettings")
-      .select("ownerId")
-      .executeTakeFirstOrThrow();
-    const accounts = await this.#accounts(ownerId, environmentId, followed);
+    // What engines it has is part of the answer to which account takes whose place.
+    if (!environmentId || !this.#options.accountsKnown(environmentId)) return;
+    const accounts = await this.#accounts(environmentId, followed, true);
+    await placeChoices(store.database, { environmentId, accounts });
     let after: ThreadId | null = null;
     do {
       const page: Awaited<ReturnType<typeof placeFollowingTasks>> = await placeFollowingTasks(
@@ -126,6 +143,7 @@ export class FollowingWork {
       );
       after = page.last;
     } while (after !== null);
+    await store.requests.withdrawEndedWaits();
   }
 
   /** The main computer's place for tasks, once it holds Agent home and has connected. */
@@ -145,45 +163,195 @@ export class FollowingWork {
   }
 
   /**
-   * For each account its counterpart on the main computer: the same engine from the same provider,
-   * signed in or not, with the task's own model; else the same engine with its default model; else
-   * what a new task would start on there. One without any is absent.
+   * For each account its counterpart on the main computer (`counterpartAccounts`), added if need
+   * be. After a move (`moved`) both remember each other.
    */
-  async #accounts(
-    ownerId: UserId,
+  #accounts(
     environmentId: EnvironmentId,
     followed: readonly FollowedAccount[],
+    moved = false,
   ): Promise<ReadonlyMap<HarnessInstanceId, FollowingAccount>> {
-    const { store } = this.#options;
-    const [harnesses, catalogs] = await Promise.all([
-      store.listHarnessInstances({ environmentIds: [environmentId] }),
-      store.listHarnessCatalogs([environmentId]),
+    return this.#matching.run(() => this.#counterparts(environmentId, followed, moved));
+  }
+
+  async #counterparts(
+    environmentId: EnvironmentId,
+    followed: readonly FollowedAccount[],
+    moved: boolean,
+  ): Promise<ReadonlyMap<HarnessInstanceId, FollowingAccount>> {
+    const { accountsKnown, onAccountAdded, store } = this.#options;
+    const computers = new Set([environmentId, ...followed.map((account) => account.environmentId)]);
+    const [known, there, catalogs] = await Promise.all([
+      knownAccounts(store.database),
+      store.listHarnessInstances({ environmentIds: [environmentId], includeRemoved: true }),
+      store.listHarnessCatalogs([...computers]),
     ]);
-    const usable = harnesses
-      .filter((harness) => harness.enabled && harness.removedAt === null)
-      .sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+    const signedInAs: SignedInAs = (id) =>
+      catalogs
+        .find(({ harnessInstanceId }) => harnessInstanceId === id)
+        ?.catalog.connections.find(({ status }) => status === "connected");
+    const counterparts = counterpartAccounts({ environmentId, followed, known, signedInAs, there });
     const accounts = new Map<HarnessInstanceId, FollowingAccount>();
-    let otherwise: FollowingAccount | null | undefined;
-    for (const account of followed) {
-      const engines = usable.filter(({ driverKind }) => driverKind === account.driverKind);
-      const same = engines.find(({ sourceId }) => sourceId === account.sourceId);
-      if (same) {
-        accounts.set(account.harnessInstanceId, { harnessInstanceId: same.id });
+    const origins = new Map<HarnessInstanceId, AccountOrigin>();
+    const names = there.filter(({ removedAt }) => removedAt === null).map(({ name }) => name);
+    for (const former of followed) {
+      const { harnessInstanceId, stateKind } = former;
+      const found = counterparts.get(harnessInstanceId);
+      if (found === undefined) continue;
+      const origin: AccountOrigin = {
+        cameFrom: harnessInstanceId,
+        wasSignedInAs: signedInAs(harnessInstanceId)?.accountLabel ?? former.wasSignedInAs,
+      };
+      if (found !== null) {
+        accounts.set(harnessInstanceId, { harnessInstanceId: found.id });
+        if (!moved) continue;
+        // A line is only ever joined, never cut: at the end that leads nowhere yet.
+        const joined = accountLine(known, harnessInstanceId).some(({ id }) => id === found.id);
+        const before = found.cameFrom ?? null;
+        const cameFrom = before ?? (joined ? null : harnessInstanceId);
+        if (before !== cameFrom || found.wasSignedInAs !== origin.wasSignedInAs)
+          origins.set(found.id, { ...origin, cameFrom });
+        if (!joined && before && !former.cameFrom)
+          origins.set(harnessInstanceId, {
+            cameFrom: found.id,
+            wasSignedInAs: former.wasSignedInAs,
+          });
         continue;
       }
-      const sameEngine = engines.flatMap(({ id }): FollowingAccount[] => {
-        const catalog = catalogs.find((row) => row.harnessInstanceId === id)?.catalog ?? null;
-        const modelSelection = catalogDefaultModelSelection(catalog);
-        return modelSelection ? [{ harnessInstanceId: id, modelSelection }] : [];
-      })[0];
-      const chosen =
-        sameEngine ?? (otherwise ??= await newTaskSelection(store, ownerId, environmentId));
-      if (chosen)
-        accounts.set(account.harnessInstanceId, {
-          harnessInstanceId: chosen.harnessInstanceId,
-          ...(chosen.modelSelection ? { modelSelection: chosen.modelSelection } : {}),
-        });
+      const settings =
+        accountsKnown(environmentId) && (await store.getHarnessInstance(harnessInstanceId));
+      if (!settings) continue;
+      const name = nextAccountName(settings.name, names);
+      names.push(name);
+      const ambientThere = there.some(
+        (account) =>
+          account.driverKind === former.driverKind &&
+          account.stateKind === "ambient" &&
+          account.removedAt === null,
+      );
+      // Its settings come along. Its sign-in stays on the computer it was made on.
+      const added = await store.createHarnessInstance({
+        ...origin,
+        accentColor: settings.accentColor ?? null,
+        config: settings.config,
+        driverKind: settings.driverKind,
+        enabled: settings.enabled,
+        environmentId,
+        extraModels: settings.extraModels,
+        id: createId("harnessInstance"),
+        name,
+        sourceId: settings.sourceId,
+        stateKind: ambientThere ? "isolated" : stateKind,
+      });
+      accounts.set(harnessInstanceId, { harnessInstanceId: added.id });
+      onAccountAdded(environmentId);
     }
+    await store.recordAccountOrigins(origins);
     return accounts;
   }
+}
+
+type SignedInAs = (id: HarnessInstanceId) => HarnessObservedConnection | undefined;
+type AccountThere = Pick<
+  HarnessInstanceRecord,
+  | "cameFrom"
+  | "config"
+  | "driverKind"
+  | "id"
+  | "name"
+  | "removedAt"
+  | "sourceId"
+  | "stateKind"
+  | "wasSignedInAs"
+>;
+
+/** An engine's first account: its own sign-in on the computer, or the one with only its name. */
+const isFirst = (account: Pick<FollowedAccount, "driverKind" | "name" | "stateKind">) =>
+  account.stateKind === "ambient" || account.name === harnessDriverLabel(account.driverKind);
+
+/**
+ * Which account of a computer takes the place of each one that follows there, each its own: work
+ * on a person's second account never runs on their first. What is certain is settled for all of
+ * them before what is likely:
+ *
+ * 1. the one it took the place of before, or that took its place, also by way of others;
+ * 2. the one the same person is signed in to on the same plan;
+ * 3. for an engine's first account the first one there, unless somebody else is signed in to it.
+ *
+ * Only the first of these holds for accounts with different settings: another address is another
+ * account.
+ *
+ * Null for one that has none and is to be added. One the person removed there is not added again:
+ * it is absent, and what names it waits for them.
+ */
+export function counterpartAccounts<There extends AccountThere>(input: {
+  readonly environmentId: EnvironmentId;
+  readonly followed: readonly FollowedAccount[];
+  /** Every account of every computer, removed ones too. */
+  readonly known: readonly KnownAccount[];
+  /** Those there, removed ones too. */
+  readonly there: readonly There[];
+  readonly signedInAs: SignedInAs;
+}): ReadonlyMap<HarnessInstanceId, There | null> {
+  const { environmentId, known, signedInAs, there } = input;
+  const followed = input.followed.filter((former) => former.environmentId !== environmentId);
+  const paired = (former: FollowedAccount, account: AccountThere) =>
+    sameLine(
+      known,
+      { environmentId: former.environmentId, id: former.harnessInstanceId },
+      { environmentId, id: account.id },
+    );
+  const samePerson = (former: FollowedAccount, account: AccountThere) => {
+    const [before, now] = [signedInAs(former.harnessInstanceId), signedInAs(account.id)];
+    return (
+      isDeepStrictEqual(former.config, account.config) &&
+      before?.accountLabel !== undefined &&
+      before.accountLabel === now?.accountLabel &&
+      before.billingLabel === now.billingLabel
+    );
+  };
+  const bothFirst = (former: FollowedAccount, account: AccountThere) => {
+    if (
+      !isFirst(former) ||
+      !isFirst(account) ||
+      former.stateKind !== account.stateKind ||
+      !isDeepStrictEqual(former.config, account.config) ||
+      // Two that Opensteer keeps can have the same name on one computer.
+      (account.stateKind === "isolated" && accountLine(known, account.id).length > 1)
+    )
+      return false;
+    const [before, now] = [signedInAs(former.harnessInstanceId), signedInAs(account.id)];
+    const differ = (a: string | null | undefined, b: string | null | undefined) =>
+      !!a && !!b && a !== b;
+    return (
+      !differ(
+        before?.accountLabel ?? former.wasSignedInAs,
+        now?.accountLabel ?? account.wasSignedInAs,
+      ) && !differ(before?.billingLabel, now?.billingLabel)
+    );
+  };
+  const counterparts = new Map<HarnessInstanceId, There | null>();
+  const taken = new Set<HarnessInstanceId>();
+  for (const same of [paired, samePerson, bothFirst])
+    for (const former of followed) {
+      if (counterparts.has(former.harnessInstanceId)) continue;
+      const account = there.find(
+        (candidate) =>
+          candidate.driverKind === former.driverKind &&
+          candidate.sourceId === former.sourceId &&
+          candidate.removedAt === null &&
+          !taken.has(candidate.id) &&
+          same(former, candidate),
+      );
+      if (!account) continue;
+      taken.add(account.id);
+      counterparts.set(former.harnessInstanceId, account);
+    }
+  for (const former of followed)
+    if (
+      !counterparts.has(former.harnessInstanceId) &&
+      !there.some((account) => account.removedAt !== null && paired(former, account))
+    )
+      counterparts.set(former.harnessInstanceId, null);
+  return counterparts;
 }

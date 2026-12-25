@@ -75,6 +75,8 @@ export function useTaskUsageLimitLabel(row: Pick<TaskRow, "usageLimit">): string
 export interface ActiveUsageLimit {
   readonly canRespond: boolean;
   readonly model: UsageLimitRecoveryModel;
+  /** Opens the app's own page for signing in to an AI. */
+  readonly signIn: () => void;
   /** Moves the task to another account that is ready; null when there is none. */
   readonly switchAccount: {
     readonly title: string;
@@ -96,7 +98,7 @@ export function useUsageLimitSteps(input: {
   readonly threadId: string | null;
 }) {
   const { client, copy, limit, open, threadId } = input;
-  const { model, switchAccount } = limit;
+  const { model, signIn, switchAccount } = limit;
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -121,6 +123,8 @@ export function useUsageLimitSteps(input: {
         await change("change auto-resume", () =>
           client.setThreadLimitRecovery({ threadId, runId, resetAt, autoResume: !scheduled }),
         );
+    } else if (kind === "sign-in") {
+      signIn();
     } else if (kind === "switch-account") {
       if (switchAccount) await change("switch accounts", switchAccount.run);
     } else if (kind === "copy-request") {

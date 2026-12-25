@@ -1347,6 +1347,30 @@ it("caps even a worker whose runs look very small", async () => {
   await f.pool.shutdown();
 });
 
+it("joins refused SSH cleanup on shutdown while local fallback proceeds", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const cleanup = Promise.withResolvers<{ empty: boolean; oom: boolean }>();
+  f.close.mockReturnValueOnce(cleanup.promise);
+  f.start.mockImplementationOnce(() => {
+    f.available.mockReturnValue(8 * allowance);
+    return { ready: Promise.reject(new Error("refused")), close: f.close, wrap: f.input.contain };
+  });
+  const placing = f.place();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await placing).toBeUndefined();
+  expect(f.close).toHaveBeenCalledOnce();
+  const done = vi.fn();
+  const closing = f.pool.shutdown().then(done);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.client.release).not.toHaveBeenCalled();
+  expect(done).not.toHaveBeenCalled();
+  cleanup.resolve({ empty: true, oom: false });
+  await closing;
+  expect(f.close).toHaveBeenCalledOnce();
+  expect(f.client.release).toHaveBeenCalledOnce();
+});
+
 it("syncs the marker during SSH startup and forgets it if the handshake then fails", async (t) => {
   const records = await mkdtemp(join(tmpdir(), "runner-marker-"));
   t.onTestFinished(() => rm(records, { force: true, recursive: true }));

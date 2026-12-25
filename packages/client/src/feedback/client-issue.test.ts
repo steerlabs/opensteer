@@ -100,6 +100,29 @@ describe("safe client issues", () => {
     );
   });
   it.each([
+    ["chrome-update-required", "Update the Opensteer extension in Chrome, then copy again."],
+    [
+      "cloud-browser-outdated",
+      "This cloud browser needs an update before it can copy sign-ins. Try again later.",
+    ],
+    ["runtime-outdated", "Update Opensteer on that computer, then copy again."],
+  ])(
+    "explains a browser sign-in copy refusal by its reason, never the Host's text (%s)",
+    (reason, detail) => {
+      const error = new HostClientRequestError({
+        code: "conflict",
+        message: "RAW_HOST_DETAIL_DO_NOT_SHOW",
+        reason,
+        status: 409,
+      });
+      const issue = clientIssue(error, { operation: "action", label: "copy sign-ins" });
+      expect(issue).toMatchObject({ code: "rejected", reason });
+      const title = presentClientIssue({ ...issue!, done: "copied" }).title;
+      expect(title).toBe(`Not copied. ${detail}`);
+      expect(title).not.toContain("RAW_HOST_DETAIL");
+    },
+  );
+  it.each([
     [
       "bridge-anyone-grant",
       "When anyone in the conversation can message it, it can use only tasks and the plugins you choose.",
@@ -428,6 +451,21 @@ describe("safe client issues", () => {
     );
     expect(presentMessageDelivery({ code: "rejected" })).toBe(
       "Not sent. Your computer didn't accept it.",
+    );
+  });
+
+  it("shows a move refusal in the words available to Beta 0.2.121", () => {
+    const error = new HostClientRequestError({
+      code: "conflict",
+      status: 409,
+      reason: "device-asleep",
+      retryable: false,
+      message: "Host details",
+    });
+    const issue = clientIssue(error, { operation: "action", label: "move Opensteer" });
+    expect(issue?.code).toBe("rejected");
+    expect(presentClientIssue({ ...issue!, done: "moved" }).title).toBe(
+      "Not moved. This device is asleep. Wait until it wakes, then try again.",
     );
   });
 

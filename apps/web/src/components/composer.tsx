@@ -173,6 +173,8 @@ interface ComposerProps {
    * before it takes the composer away.
    */
   onHoldingChange?: ((holding: boolean) => void) | undefined;
+  /** The person writes: typed, pasted or spoken words, never a draft that was already there. */
+  onWrite?: (() => void) | undefined;
   /** Invoked when the reader presses Escape in the textarea (e.g. to return focus to docked action options). */
   onEscape?: (() => void) | undefined;
   onReloadDraft?: () => void;
@@ -251,6 +253,7 @@ export function Composer({
   draftKey = null,
   workspaceTarget,
   onHoldingChange,
+  onWrite,
   onEscape,
   onSend,
   lastMessage,
@@ -384,6 +387,7 @@ export function Composer({
           .catch(() => null)
       : null;
     if (held) draftSave.current = held.then(() => undefined);
+    onWrite?.();
     dictation.start({
       owner,
       read: () => ({ text: ownerDraft.text, selection: readSelection() }),
@@ -481,7 +485,7 @@ export function Composer({
     return () => cancelAnimationFrame(frame);
   }, [context, restore, restoreAttachments]);
 
-  const uploadsPending = staged.items.some((item) => item.part === null);
+  const uploadsPending = staged.items.some((item) => item.part === null && item.mention === null);
   const chips = context?.chips ?? [];
   // A place the draft picked up by itself does not make a message on its own.
   const explicitPlaces = chips.some((chip) => !chip.auto);
@@ -566,13 +570,15 @@ export function Composer({
     if (!body && carried.length === 0 && !explicitPlaces) return;
     // Words never go on without the files meant to travel with them.
     const parts = carried.flatMap((item) => (item.part ? [item.part] : []));
-    if (parts.length !== carried.length) return;
+    // A file too large to attach is in the task's folder: the words name it there.
+    const mentions = carried.flatMap((item) => (item.mention ? [item.mention] : []));
+    if (parts.length + mentions.length !== carried.length) return;
     const carriedQuote = quote;
     const places = context?.parts() ?? [];
     const submission: PendingSubmission = {
       ...(summarizeFirst ? { compaction: "compactFirst" as const } : {}),
       attachments: parts,
-      body,
+      body: [body, mentions.join("\n")].filter(Boolean).join("\n\n"),
       ...(places.length > 0 ? { places } : {}),
       idempotencyKey: mutationIdempotencyKey("message"),
       ...(carriedQuote ? { quotedMessageId: carriedQuote.messageId } : {}),
@@ -599,8 +605,8 @@ export function Composer({
             (source.places?.length
               ? JSON.stringify(source.places) !== JSON.stringify(places)
               : explicitPlaces) ||
-            JSON.stringify(source.files.map((file) => file.part?.artifactId)) !==
-              JSON.stringify(parts.map((part) => part.artifactId)))
+            JSON.stringify(source.files.map((file) => file.part?.artifactId ?? file.mention)) !==
+              JSON.stringify(carried.map((item) => item.part?.artifactId ?? item.mention)))
         )
           throw changedTaskDraft();
         sourceEditId = source?.editId;
@@ -817,6 +823,7 @@ export function Composer({
       return;
     }
     adoptEdit(text);
+    onWrite?.();
     context?.freeze();
   };
 

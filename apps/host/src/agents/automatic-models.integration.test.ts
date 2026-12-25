@@ -1,6 +1,7 @@
 import {
   backgroundModelWants,
   createId,
+  emptyExecutionPreferences,
   HarnessIdSchema,
   ModelIdSchema,
   ModelProviderIdSchema,
@@ -23,7 +24,7 @@ import {
   resolveAutomaticModels,
   type AutomaticModelDependencies,
 } from "./automatic-models.js";
-import { automaticTaskDefault } from "./new-task-selection.js";
+import { newTaskSelection } from "./new-task-selection.js";
 const userId = createId("user");
 let main = createId("environment");
 const laptop = createId("environment");
@@ -162,8 +163,10 @@ function world(
           name: "Laptop",
         },
       ],
-      listHarnessInstances: async (input: { readonly environmentIds: readonly string[] }) =>
-        harnesses.filter((harness) => input.environmentIds.includes(harness.environmentId)),
+      listHarnessInstances: async (input?: { readonly environmentIds: readonly string[] }) =>
+        harnesses.filter(
+          (harness) => input?.environmentIds.includes(harness.environmentId) ?? true,
+        ),
       listHarnessCatalogs: async () => catalogs,
       getThreadForOwner: async () => options.chat ?? null,
     },
@@ -222,7 +225,11 @@ describe("automatic model resolution on the Host", () => {
       canRun: anyAccount,
     });
     expect(candidates.map((candidate) => candidate.harnessInstanceId)).toEqual([harnesses[1]!.id]);
-    expect((await automaticTaskDefault(dependencies.store, userId, main))?.harnessInstanceId).toBe(
+    const store = {
+      ...dependencies.store,
+      getExecutionPreferences: async () => emptyExecutionPreferences,
+    };
+    expect((await newTaskSelection(store as never, userId, main))?.harnessInstanceId).toBe(
       harnesses[1]!.id,
     );
   });

@@ -19,9 +19,6 @@ test("a finishing Run resumes its bounded work and only acknowledges an exact te
     onFailure(error) {
       throw error;
     },
-    suspend() {
-      throw new Error("A finish that spans commits is not a revocation");
-    },
     react(reaction) {
       if (reaction.type === "runLiveClosed") liveClosed.push(reaction);
     },

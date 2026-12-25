@@ -8,7 +8,9 @@ import {
   type EnvironmentId,
   type HostInstanceId,
   type RunnerId,
+  type ThreadId,
   type TriggerId,
+  type UserId,
 } from "@opensteer/core";
 import {
   compileDeviceAccess,
@@ -27,11 +29,23 @@ import { withDatabaseTransaction } from "./connection.js";
 import { classifySelfDevice } from "./device-inventory-store.js";
 import { endAllOpenShellSessions, personalDeploymentOwner } from "./machine-store.js";
 import { markFollowingTasks } from "./following-work.js";
+import { ensureQueuedRun, enqueueThreadInputInTransaction, reportsForRun } from "./thread-inbox.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
-import { finalizeRunTransaction } from "./run-finalization.js";
-import { revokeRunner } from "./runner-store.js";
+import { drainRunFinish, finalizeRunTransaction } from "./run-finalization.js";
+import {
+  recoverLostRunTransaction,
+  restoredHomeNotice,
+  restoredRunNoteKey,
+  type RestoredHome,
+} from "./run-recovery.js";
+import { managedWorkspaceEnrollmentPrefix, revokeRunner } from "./runner-store.js";
 import type { DatabaseSchema } from "./schema.js";
-import { jsonValue, threadPathLinks, type ChannelLinks } from "./store-primitives.js";
+import {
+  jsonValue,
+  lockThreadRow,
+  threadPathLinks,
+  type ChannelLinks,
+} from "./store-primitives.js";
 import { resumedScheduleFireAt, skippedMemoryAfterMove } from "./trigger-store.js";
 
 /**
@@ -197,6 +211,11 @@ export interface DeploymentAdoptionInput {
   /** This computer is already a device of this Opensteer: its Runner becomes the main one. */
   readonly promoteRunnerId?: RunnerId;
   /**
+   * The main computer here is a Cloud Computer's own Linux machine, which outlives the Home beside
+   * it. One that was this Opensteer's main computer before becomes it again, in the place it had.
+   */
+  readonly linuxMain?: boolean;
+  /**
    * Present when moving an account-managed Opensteer: the adopted Home starts with
    * no active Account credential and holds all work until it completes this transfer at the Account.
    */
@@ -275,26 +294,21 @@ export async function completeDeploymentAdoption(
       await transaction
         .updateTable("deployments")
         .set({
-          activeHostInstanceId: input.target.hostInstanceId,
           canonicalOrigin: input.target.canonicalOrigin,
           deploymentShape: jsonValue(input.target.deploymentShape),
-          epoch,
-          lifecycle: "active",
-          // The token derivation salt is kept, so a token-create retried after the move matches.
-          updatedAt: now,
         })
         .where("id", "=", deployment.id)
         .execute();
-      await transaction
-        .insertInto("deploymentPredecessors")
-        .values({
-          hostInstanceId: input.source.hostInstanceId,
-          epoch: deployment.epoch,
-          verificationKeys: jsonValue(input.source.verificationKeys),
-          supersededAt: now,
-          publicOrigin: deployment.canonicalOrigin,
-        })
-        .execute();
+      await becomeNextInstance(
+        transaction,
+        deployment,
+        {
+          epoch,
+          hostInstanceId: input.target.hostInstanceId,
+          verificationKeys: input.source.verificationKeys,
+        },
+        now,
+      );
       if (former && former.environmentIds.length > 0)
         await markFollowingTasks(transaction, former.environmentIds, former.agentHome);
       // Its plugins lose their Allow with the rest (`newMainComputerAccess`).
@@ -305,30 +319,7 @@ export async function completeDeploymentAdoption(
           .where("computerId", "=", wasOff)
           .where("accessRule", "=", "allow")
           .execute();
-      if (input.completion) {
-        // The target starts with no Account credential from the source; completion installs the new one.
-        await sql`select pg_advisory_xact_lock(hashtextextended('personal-remote-access', 0))`.execute(
-          transaction,
-        );
-        // Its address stays the same, but this computer signs it: to the Account that is another
-        // route, which it takes only under a number later than the source's last.
-        await transaction
-          .updateTable("personalRemoteAccess")
-          .set({ generation: sql`generation + 1`, updatedAt: now })
-          .where("singletonKey", "=", "personal")
-          .where("mode", "=", "connect")
-          .execute();
-        await transaction
-          .updateTable("personalRemoteAccountLink")
-          .set({
-            hostCredential: "",
-            state: "activating",
-            accountOperation: null,
-            updatedAt: now,
-          })
-          .where("singletonKey", "=", "opensteer-account")
-          .execute();
-      }
+      if (input.completion) await awaitAccountConfirmation(transaction, now);
       rebound = { epoch, ...report };
     });
     await sql`drop table ${sql.table(adoptionMarker)}`.execute(transaction);
@@ -336,10 +327,120 @@ export async function completeDeploymentAdoption(
   });
 }
 
+/** Another Host instance goes on with this Opensteer from `next.epoch`; the one before is recorded. */
+async function becomeNextInstance(
+  transaction: Transaction<DatabaseSchema>,
+  deployment: Selectable<DatabaseSchema["deployments"]>,
+  next: {
+    readonly epoch: number;
+    readonly hostInstanceId: HostInstanceId;
+    /** The keys of the instance before that this one doesn't have itself. */
+    readonly verificationKeys: DeploymentAdoptionInput["source"]["verificationKeys"];
+  },
+  now: Date,
+): Promise<void> {
+  await transaction
+    .updateTable("deployments")
+    .set({
+      activeHostInstanceId: next.hostInstanceId,
+      epoch: next.epoch,
+      lifecycle: "active",
+      // The token derivation salt is kept, so a token-create retried after the move matches.
+      updatedAt: now,
+    })
+    .where("id", "=", deployment.id)
+    .execute();
+  await transaction
+    .insertInto("deploymentPredecessors")
+    .values({
+      hostInstanceId: deployment.activeHostInstanceId,
+      epoch: deployment.epoch,
+      verificationKeys: jsonValue(next.verificationKeys),
+      supersededAt: now,
+      publicOrigin: deployment.canonicalOrigin,
+    })
+    .execute();
+}
+
+/** The Home starts with no Account credential of the one before; completing the move installs its own. */
+async function awaitAccountConfirmation(
+  transaction: Transaction<DatabaseSchema>,
+  now: Date,
+  /** The last route number the Account knows, for a copy that never saw it. */
+  published = 0,
+): Promise<void> {
+  await sql`select pg_advisory_xact_lock(hashtextextended('personal-remote-access', 0))`.execute(
+    transaction,
+  );
+  // Its address stays the same, but this computer signs it: to the Account that is another
+  // route, which it takes only under a number later than the source's last.
+  await transaction
+    .updateTable("personalRemoteAccess")
+    .set({ generation: sql`greatest(generation, ${published}) + 1`, updatedAt: now })
+    .where("singletonKey", "=", "personal")
+    // Reached another way or not at all, a copy still counts on after what was published since:
+    // for when it uses Connect again, and for the devices and browsers that remember a number.
+    .where((eb) => eb.or([eb("mode", "=", "connect"), eb("generation", "<", String(published))]))
+    .execute();
+  await transaction
+    .updateTable("personalRemoteAccountLink")
+    .set({
+      hostCredential: "",
+      state: "activating",
+      accountOperation: null,
+      updatedAt: now,
+    })
+    .where("singletonKey", "=", "opensteer-account")
+    .execute();
+}
+
+/** What the Account answered a Mac that goes on from the copy it kept. */
+export interface KeptHomeReclaim extends NonNullable<DeploymentAdoptionInput["completion"]> {
+  /** The number of the last route published to the Account, by whichever computer. */
+  readonly connectGeneration: number;
+}
+
+/**
+ * Inside `holdAfterRestore`: the copy a Mac kept of a Home that moved away goes on as this
+ * Opensteer's next instance, after the Account's epoch, and holds all work until the Account
+ * confirms `completion`, as an adopted Home does. Its key and its main computer are still its own.
+ */
+export async function reclaimKeptHome(
+  tx: Transaction<DatabaseSchema>,
+  hostInstanceId: HostInstanceId,
+  completion: KeptHomeReclaim,
+  now: Date,
+): Promise<void> {
+  const deployment = await tx
+    .selectFrom("deployments")
+    .selectAll()
+    .where("singletonKey", "=", "primary")
+    .forNoKeyUpdate()
+    .executeTakeFirstOrThrow();
+  if (
+    completion.fromEpoch <= deployment.epoch ||
+    deployment.activeHostInstanceId === hostInstanceId
+  )
+    throw new Error("This is not a copy of a Home that moved away.");
+  await tx
+    .updateTable("mainComputer")
+    .set({
+      pendingCompletionTransferId: completion.transferId,
+      pendingCompletionToken: completion.completionToken,
+    })
+    .execute();
+  await becomeNextInstance(
+    tx,
+    deployment,
+    { epoch: completion.fromEpoch + 1, hostInstanceId, verificationKeys: [] },
+    now,
+  );
+  await awaitAccountConfirmation(tx, now, completion.connectGeneration);
+}
+
 /** A main computer row with nothing left of the computer, or the time, its database came from. */
 const clearedMainComputer = {
   leaseUntil: null,
-  leaseRenewedAt: null,
   pausedAt: null,
   leaseTakenAt: null,
   sealedTransferId: null,
@@ -350,6 +451,7 @@ const clearedMainComputer = {
   // Left by earlier releases, which kept backups: they were of the source's database.
   pendingBackups: sql<Record<string, unknown>>`'{}'::jsonb`,
   change: null,
+  stayed: null,
   pendingCompletionTransferId: null,
   pendingCompletionToken: null,
   waitingCloudComputerId: null,
@@ -368,6 +470,7 @@ async function resetAdoptedMainComputer(
 ): Promise<void> {
   const cleared = {
     ...clearedMainComputer,
+    leaseRenewedAt: null,
     pendingCompletionTransferId: completion?.transferId ?? null,
     pendingCompletionToken: completion?.completionToken ?? null,
     updatedAt: now,
@@ -430,6 +533,13 @@ async function adoptedDeployment(
   return deployment;
 }
 
+/**
+ * The newest migration the settling of a restored Home was read against. Before you raise it, ask of
+ * the new migration: can a row it adds make a Home start, send or repeat something by itself? If so,
+ * settle it in `settleRestoredWork` (or `settleRestoredPluginWork`) first.
+ */
+export const restoreReadThrough = "0265_account_origin";
+
 /** Under the offline authority lease, as at adoption. Finalizing each Run needs
  * its own transaction in lock order. The restored volumes stay unpublished until
  * this and the final access reset have both succeeded. Each step can repeat. */
@@ -439,12 +549,48 @@ export async function settleRestoredWork(
 ): Promise<void> {
   const step = settlementStep(database);
   const message = "Opensteer was restored from a backup. The outcome is unknown.";
+  const main = await database
+    .selectFrom("mainComputer")
+    .select("leaseRenewedAt")
+    .executeTakeFirst();
+  const restored = { from: main?.leaseRenewedAt ?? null, at: now };
+  // A firing still waiting in this copy has most likely run since. None runs again.
+  await step(async (tx) => {
+    const waiting = tx
+      .selectFrom("commands")
+      .select("id")
+      .where("type", "=", "trigger.execute")
+      .where("status", "=", "pending");
+    const ids = (await waiting.orderBy("id").forNoKeyUpdate().execute()).map(({ id }) => id);
+    if (ids.length > 0)
+      await tx
+        .updateTable("commands")
+        .set({
+          lastError: jsonValue({ code: "outcome_unknown", message }),
+          status: "unknown",
+          updatedAt: now,
+        })
+        .where("id", "in", ids)
+        .execute();
+  });
   await settleInFlightWork(
     database,
     step,
-    { links: threadPathLinks, message, liveOperationIds: new Set() },
+    { links: threadPathLinks, message, liveOperationIds: new Set(), restored },
     now,
   );
+  await warnWaitingTasks(database, step, restored);
+  await step(async (tx) => {
+    // A Runner that stayed up remembers which attempts it ended, by their number, and refuses one
+    // that comes again. The lost time counted on from here: no attempt gets a number from it.
+    const sessions = tx.selectFrom("providerSessions").select("id").where("active", "=", true);
+    await sessions.orderBy("id").forNoKeyUpdate().execute();
+    await tx
+      .updateTable("providerSessions")
+      .set((eb) => ({ bindingGeneration: eb("bindingGeneration", "+", 1_000) }))
+      .where("id", "in", sessions)
+      .execute();
+  });
   // Include any new notices from settlement, as well as deliveries released by it.
   await step(async (tx) => {
     await tx
@@ -462,6 +608,133 @@ export async function settleRestoredWork(
   });
 }
 
+const restoredQueueNote =
+  "The messages waiting in this task were already waiting then, so you may have done their work since. Look, go on or ask, as you judge best.";
+
+/**
+ * A message still waiting for its turn may have been answered since the backup, mails and all. It
+ * goes on waiting, and its agent reads first that it may have done it. Where the next Run would not
+ * read that, the task's queue waits for its person instead.
+ */
+async function warnWaitingTasks(
+  database: Kysely<DatabaseSchema>,
+  step: ReturnType<typeof settlementStep>,
+  restored: RestoredHome,
+): Promise<void> {
+  const waiting = await database
+    .selectFrom("threadWorkInputs")
+    .innerJoin("threads", "threads.id", "threadWorkInputs.threadId")
+    .select("threadWorkInputs.threadId")
+    .distinct()
+    .where("threadWorkInputs.state", "=", "pending")
+    .where("threads.removedAt", "is", null)
+    .where("threads.doneAt", "is", null)
+    .where("threads.status", "!=", "archived")
+    .where("threads.inputQueuePaused", "=", false)
+    .orderBy("threadWorkInputs.threadId")
+    .execute();
+  // A Run that was only waiting to go on, after a crash say, has read its reports, and its note
+  // knows nothing of the gap.
+  await step(async (tx) => {
+    const unaware = await tx
+      .selectFrom("runs")
+      .select("threadId")
+      .where("status", "=", "queued")
+      .where("reportContext", "is not", null)
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom("threadInputs")
+              .select("messageId")
+              .whereRef("threadInputs.runId", "=", "runs.id")
+              .where("idempotencyKey", "like", restoredRunNoteKey("%")),
+          ),
+        ),
+      )
+      .orderBy("threadId")
+      .execute();
+    for (const { threadId } of unaware)
+      await tx
+        .updateTable("threads")
+        .set({ inputQueuePaused: true, inputQueuePausedBy: null })
+        .where("id", "=", threadId)
+        .execute();
+  });
+  for (const { threadId } of waiting) {
+    const warned = await warnNextRun(step, threadId, restored).catch((error: unknown) => {
+      // One task's full inbox must not keep the whole Home from coming back.
+      if (error instanceof OpensteerError) return false;
+      throw error;
+    });
+    if (!warned)
+      await step((tx) =>
+        tx
+          .updateTable("threads")
+          .set({ inputQueuePaused: true, inputQueuePausedBy: null })
+          .where("id", "=", threadId)
+          .where((eb) =>
+            eb.exists(
+              eb
+                .selectFrom("threadWorkInputs")
+                .select("messageId")
+                .whereRef("threadWorkInputs.threadId", "=", "threads.id")
+                .where("threadWorkInputs.state", "=", "pending"),
+            ),
+          )
+          .execute(),
+      );
+  }
+}
+
+/** Whether the task's next Run reads the note before the first message that was waiting. */
+async function warnNextRun(
+  step: ReturnType<typeof settlementStep>,
+  threadId: ThreadId,
+  restored: RestoredHome,
+): Promise<boolean> {
+  // As a starting Host would. The note goes the way of the Run it is for.
+  const { run } = await step(async (tx) => {
+    await lockThreadRow(tx, threadId);
+    const thread = await tx
+      .selectFrom("threads")
+      .selectAll()
+      .where("id", "=", threadId)
+      .executeTakeFirstOrThrow();
+    return ensureQueuedRun(tx, thread);
+  });
+  if (!run) return false;
+  return step(async (tx) => {
+    const idempotencyKey = `restored-from-backup:${run.id}`;
+    // A restore can be repeated, and names another time then. One note is enough.
+    const earlier = await tx
+      .selectFrom("threadInputs")
+      .innerJoin("messages", "messages.id", "threadInputs.messageId")
+      .select(["messages.id", "messages.sequence"])
+      .where("threadInputs.threadId", "=", threadId)
+      .where("threadInputs.idempotencyKey", "=", idempotencyKey)
+      .executeTakeFirst();
+    const { id, sequence } =
+      earlier ??
+      (
+        await enqueueThreadInputInTransaction(tx, {
+          content: [{ type: "text", text: `${restoredHomeNotice(restored)} ${restoredQueueNote}` }],
+          idempotencyKey,
+          policy: "report",
+          requestedBy: run.requestedBy,
+          source: {
+            kind: "platform",
+            cause: "restored-from-backup",
+            referenceId: run.id,
+            sourceRunId: run.id,
+          },
+          threadId,
+        })
+      ).message;
+    const { reportIds } = await reportsForRun(tx, run, sequence);
+    return reportIds.includes(id);
+  });
+}
+
 /** What the Account gave a Home that comes back from a snapshot, and gave to no other machine. */
 export interface RestoreFence {
   readonly epoch: number;
@@ -469,9 +742,10 @@ export interface RestoreFence {
 }
 
 /**
- * The first step of a fenced restore, on its own because `main_computer` is locked before all the
+ * The first step of a fenced restore or a reclaimed Home, on its own because `main_computer` is locked before all the
  * rest: the marks of a move or of being superseded are the snapshot's, or this machine's from a
- * start without its fence. The Account fences only a Home with no move open.
+ * start without its fence, or the move's that left the copy here. The Account fences only a Home with no move open. The copy's last lease
+ * renewal stays: it is how old the backup is (`restoredFrom`).
  */
 export async function clearRestoredMainComputer(
   database: Kysely<DatabaseSchema>,
@@ -553,6 +827,7 @@ export async function holdAfterRestore(
       restoreId: sql<string>`gen_random_uuid()`,
       pausedAt: now,
       leaseUntil: null,
+      stayed: null,
       updatedAt: now,
     };
     if (main) await tx.updateTable("mainComputer").set(hold).execute();
@@ -884,6 +1159,8 @@ async function settleInFlightWork(
      * service is retired.
      */
     readonly adoption?: DeploymentAdoptionInput;
+    /** Present when a backup is being restored: what it was running goes on, once its owner says so. */
+    readonly restored?: RestoredHome;
   },
   now: Date,
 ) {
@@ -928,31 +1205,47 @@ async function settleInFlightWork(
 
   // A Run the old computer was running: its end is unknown. It ends with an unproven stop, as a
   // Host restart ends one it cannot recover, which holds its task until its computer proves the
-  // stop.
+  // stop. At a restore it goes on instead, as after a lost computer: its owner's Resume is the word,
+  // and its agent reads first how much time is missing here.
   const runs = await database
     .selectFrom("runs")
     .select("id")
     .where("status", "in", ["starting", "running", "waiting"])
     .orderBy("id")
     .execute();
-  for (const run of runs)
-    await step((transaction) =>
-      finalizeRunTransaction(transaction, {
-        completedAt: now,
-        failure: {
-          code: runTerminationUnprovenCode,
-          message: movedMessage,
-          retryable: false,
-          status: "failed",
-        },
-        links: input.links,
-        queuedInputCancellation: "seed-input",
-        requestCancellationReason: "process-lost",
-        runId: run.id,
-        source: "host",
+  for (const run of runs) {
+    await step(async (transaction) => {
+      const failure = {
+        code: runTerminationUnprovenCode,
+        message: movedMessage,
+        retryable: false,
         status: "failed",
-      }),
-    );
+      } as const;
+      if (input.restored)
+        await recoverLostRunTransaction(transaction, {
+          failure,
+          links: input.links,
+          mayStillRun: true,
+          now,
+          restored: input.restored,
+          runId: run.id,
+        });
+      else
+        await finalizeRunTransaction(transaction, {
+          completedAt: now,
+          failure,
+          links: input.links,
+          queuedInputCancellation: "seed-input",
+          requestCancellationReason: "process-lost",
+          runId: run.id,
+          source: "host",
+          status: "failed",
+        });
+    });
+    // A long end takes more than one step, and this copy may have been in the middle of one. What
+    // follows looks at whether the Run is over.
+    if (input.restored) await drainRunFinish(database, input.links, run.id);
+  }
 
   // An automation's firing the old computer was running. None runs again.
   const firings = await database
@@ -961,17 +1254,10 @@ async function settleInFlightWork(
     .where((eb) =>
       eb.or([
         eb("status", "=", "running"),
-        // A claim can commit before the Runner announces the memory script.
+        // A claim can commit before the Runner announces the script.
         // The old command's fate is unknown. Never treat it as a fresh tick.
         eb.and([
           eb("status", "=", "pending"),
-          eb.exists(
-            eb
-              .selectFrom("triggers")
-              .select("id")
-              .whereRef("triggers.id", "=", "triggerOccurrences.triggerId")
-              .where("triggers.systemRole", "is not", null),
-          ),
           eb.exists(
             eb
               .selectFrom("commands")
@@ -1190,12 +1476,14 @@ async function newMainComputerAccess(
 }
 
 /**
- * The person's last choice of computer was the main one because it was the main one: new tasks
- * start on the new main computer until they choose another. `personal_settings` is held already.
+ * What the person chose on the main computer was for the main computer: it goes to the new one,
+ * so new tasks start there, on the AI the person chose. The accounts follow once that computer
+ * has some (`placeChoices`). `personal_settings` is held already.
  */
-async function forgetComputerChoices(
+async function keepComputerChoices(
   transaction: Transaction<DatabaseSchema>,
-  environmentIds: ReadonlySet<string>,
+  formerMain: ReadonlySet<string>,
+  environmentId: EnvironmentId,
 ): Promise<void> {
   const row = await transaction
     .selectFrom("personalSettings")
@@ -1208,7 +1496,9 @@ async function forgetComputerChoices(
     .set({
       executionPreferences: jsonValue({
         ...preferences,
-        history: preferences.history.filter((entry) => !environmentIds.has(entry.environmentId)),
+        history: preferences.history.map((choice) =>
+          formerMain.has(choice.environmentId) ? { ...choice, environmentId } : choice,
+        ),
       }),
     })
     .where("singletonKey", "=", "personal")
@@ -1216,10 +1506,34 @@ async function forgetComputerChoices(
 }
 
 /**
+ * The Linux machine a Cloud Computer's Home had as its main computer when Opensteer last ran
+ * there: one of the owner's devices since it moved away, unless they removed it.
+ */
+async function formerLinuxMain(transaction: Transaction<DatabaseSchema>, ownerId: UserId) {
+  return transaction
+    .selectFrom("runnerEnrollments")
+    .innerJoin("runners", "runners.id", "runnerEnrollments.runnerId")
+    .innerJoin("executionEnvironments", "executionEnvironments.runnerId", "runners.id")
+    .select(["runners.id as runnerId", "executionEnvironments.id as environmentId"])
+    .where("runnerEnrollments.runnerKind", "=", "main")
+    .where("runnerEnrollments.idempotencyKey", "like", `${managedWorkspaceEnrollmentPrefix}%`)
+    .where("runnerEnrollments.consumedAt", "is not", null)
+    .where("runners.kind", "=", "local")
+    .where("runners.ownerKind", "=", "user")
+    .where("runners.ownerUserId", "=", ownerId)
+    .where("runners.revokedAt", "is", null)
+    .where("runners.ephemeral", "=", false)
+    .orderBy("runnerEnrollments.consumedAt", "desc")
+    .limit(1)
+    .executeTakeFirst();
+}
+
+/**
  * Exactly one main computer afterwards. The old one keeps its id, key, device, browser profiles
  * and history and is an ordinary computer of the owner's, so it can connect again as a device.
  * This computer's Runner enrolls as the main one when the Host starts, unless it already is a
- * device of this Opensteer (`promoteRunnerId`), in which case that Runner becomes the main one.
+ * device of this Opensteer (`promoteRunnerId`, `linuxMain`), in which case that Runner becomes the
+ * main one.
  * Its writes go table by table in the database's lock order.
  */
 async function rebindMainComputer(
@@ -1274,13 +1588,16 @@ async function rebindMainComputer(
       )
       .execute();
 
+  const returning =
+    input.linuxMain && settings ? await formerLinuxMain(transaction, settings.ownerId) : undefined;
+  const promoteRunnerId = input.promoteRunnerId ?? returning?.runnerId;
   const runners = await transaction
     .selectFrom("runners")
     .selectAll()
     .where((eb) =>
       eb.or([
         eb.and([eb("kind", "=", "main"), eb("ownerKind", "=", "deployment")]),
-        ...(input.promoteRunnerId ? [eb("id", "=", input.promoteRunnerId)] : []),
+        ...(promoteRunnerId ? [eb("id", "=", promoteRunnerId)] : []),
       ]),
     )
     .orderBy("id")
@@ -1297,12 +1614,12 @@ async function rebindMainComputer(
   const environment = await transaction
     .selectFrom("executionEnvironments")
     .select(["id", "runnerId"])
-    .where("id", "=", input.target.environmentId)
+    .where("id", "=", returning?.environmentId ?? input.target.environmentId)
     .executeTakeFirst();
-  const promote = input.promoteRunnerId
-    ? runners.find((runner) => runner.id === input.promoteRunnerId)
+  const promote = promoteRunnerId
+    ? runners.find((runner) => runner.id === promoteRunnerId)
     : undefined;
-  if (input.promoteRunnerId) {
+  if (promoteRunnerId) {
     if (
       !promote ||
       promote.revokedAt !== null ||
@@ -1405,7 +1722,11 @@ async function rebindMainComputer(
     .filter(({ runnerId }) => runnerId !== promote?.id)
     .map(({ id }) => id);
   if (settings && formerMain.length > 0)
-    await forgetComputerChoices(transaction, new Set(formerMain));
+    await keepComputerChoices(
+      transaction,
+      new Set(formerMain),
+      environment?.id ?? input.target.environmentId,
+    );
   for (const { runner, to } of changes)
     await transaction
       .updateTable("executionEnvironments")

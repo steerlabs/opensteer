@@ -614,6 +614,7 @@ it.each([true, false])(
       const connected = vi.fn(() => false);
       const stopped = vi.fn((): Date | null => null);
       const asleep = vi.fn(() => false);
+      const startsAnew = vi.fn(() => false);
       const computerFetch = vi.fn<typeof globalThis.fetch>(account);
       const computer = managedWorkspaceComputer({
         ...config.managedHome!,
@@ -627,6 +628,7 @@ it.each([true, false])(
         fetch: computerFetch,
         reread: vi.fn(),
         refused: vi.fn(),
+        startsAnew: vi.fn(),
         runners: {
           agentsStoppedSince: stopped,
           isRunnerConnected: connected,
@@ -649,6 +651,7 @@ it.each([true, false])(
             identityForEnvironment: () => undefined,
             isRunnerConnected: connected,
             offeredAgents: () => (asleep() ? { harnessDrivers: engines } : undefined),
+            startsAnew,
             takesWork: asleep,
           },
         } as never,
@@ -684,6 +687,9 @@ it.each([true, false])(
           harnessDrivers: [{ driverKind: "native", accessModes: ["approval-required"] }],
         },
       ]);
+      expect((await detail(environmentId))[0]).not.toHaveProperty("startsAnew");
+      startsAnew.mockReturnValueOnce(true);
+      expect(await detail(environmentId)).toMatchObject([{ startsAnew: true }]);
       asleep.mockReturnValue(false);
       if (!primary) expect(await detail(config.personal!.environmentId)).toEqual([]);
       expect(await computer.identify(db, createId("user"))).toBeUndefined();
@@ -1288,7 +1294,7 @@ it("takes another Linux machine in the place of its main computer, and hears the
         modules: {
           agents: { environmentIds: [config.personal!.environmentId], harnessDrivers: [] },
         },
-        name: "Cloud Computer",
+        name: "A name of its own",
         runnerId,
         runnerKind: "main",
         runtimeVersion: "integration",
@@ -1299,6 +1305,25 @@ it("takes another Linux machine in the place of its main computer, and hears the
     const runnerId = createId("runner");
     const one = await connectPrimary(port, descriptor(runnerId), { token: first.token });
     sockets.push(one.socket);
+    const names = () =>
+      Promise.all(
+        (["runners", "executionEnvironments"] as const).map(async (table) => {
+          const row = host.store.database.selectFrom(table).select("name");
+          return (await row.where("kind", "=", "main").executeTakeFirstOrThrow()).name;
+        }),
+      );
+    // Called what its person knows it as, on every screen and by agents.
+    expect(await names()).toEqual(["Cloud Computer", "Cloud Computer"]);
+    await host.store.database
+      .updateTable("runners")
+      .set({ name: "Ada's computer" })
+      .where("kind", "=", "main")
+      .execute();
+    await host.store.database
+      .updateTable("executionEnvironments")
+      .set({ name: "Ada's computer" })
+      .where("kind", "=", "main")
+      .execute();
 
     permit = newPermit();
     const second = await join();
@@ -1310,6 +1335,8 @@ it("takes another Linux machine in the place of its main computer, and hears the
     sockets.push(two.socket);
     await gone;
     expect(two.fence.runnerId).toBe(runnerId);
+    // It is the same computer, so it keeps the name its person gave it.
+    expect(await names()).toEqual(["Ada's computer", "Ada's computer"]);
     // The first machine's key speaks for nobody any more, whoever holds it.
     const refused = new WebSocket(`ws://127.0.0.1:${port}/internal/v1/runners`);
     const ended = closed(refused);
@@ -1917,13 +1944,12 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
     const subject = "acct_0192f4a1-2222-4000-8000-000000000002";
     expect(await claiming.claim(await assertion(identity, { subject }))).toBeDefined();
     claiming.done();
-    // Claimed, it turns its Connect route on by itself, once its Account link is active.
-    await host.close();
-    host = await start();
+    // Claimed, it turns its Connect route on by itself and at once: its owner is waiting for it, and
+    // the next check of the connector is a minute away.
     const connected = async () =>
       expect
         .poll(() => projections.filter(({ state }) => state === "ready").length, {
-          timeout: 60_000,
+          timeout: 15_000,
         })
         .toBeGreaterThan(0);
     await connected();

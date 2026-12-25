@@ -92,6 +92,10 @@ const hostMessageSchemas = {
     operationId: OperationIdSchema,
     site: BrowserSiteSchema,
   }),
+  "source.sites": z.object({
+    type: z.literal("source.sites"),
+    operationId: OperationIdSchema,
+  }),
   ping: z.object({ type: z.literal("ping"), nonce: z.uuid() }),
 };
 
@@ -117,8 +121,14 @@ const clientMessageSchemas = {
     version: z.number().int().positive(),
     // Early wire-5 readers strip unknown fields, including connectAgain.
     canConnectAgain: z.literal(true).optional(),
+    canListSites: z.literal(true).optional(),
     extensionVersion: z.string().min(1).max(64).optional(),
     installType: BrowserExtensionInstallTypeSchema.optional(),
+  }),
+  "source.sites.result": z.object({
+    type: z.literal("source.sites.result"),
+    operationId: OperationIdSchema,
+    sites: z.array(BrowserSiteSchema).max(2_000),
   }),
   "source.inspect.result": z.object({
     type: z.literal("source.inspect.result"),
@@ -129,8 +139,17 @@ const clientMessageSchemas = {
     type: z.literal("source.export.result"),
     operationId: OperationIdSchema,
     result: z.union([
-      z.object({ status: z.literal("exported"), snapshot: BrowserSourceSnapshotSchema }),
-      z.object({ status: ExportProblemSchema }),
+      z.object({
+        status: z.literal("exported"),
+        snapshot: BrowserSourceSnapshotSchema,
+        /** True when Chrome's "On specific sites" access may have hidden some cookies. */
+        partialPermissions: z.literal(true).optional(),
+      }),
+      z.object({
+        status: ExportProblemSchema,
+        /** True when Chrome's "On specific sites" access may have hidden some cookies. */
+        partialPermissions: z.literal(true).optional(),
+      }),
     ]),
   }),
   pong: z.object({ type: z.literal("pong"), nonce: z.uuid() }),

@@ -6,7 +6,7 @@ import {
   wakeTriggerSchedules,
 } from "./personal-mutation.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
-import { compactionReturnHint } from "./compaction-eligibility.js";
+import { compactionReturnHint, threadReturnHint } from "./compaction-eligibility.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import {
   type MessageExecution,
@@ -119,6 +119,7 @@ import {
   messageMatches,
   threadPendingRequestsSelection,
   threadVisitSelection,
+  threadContextSnapshotSelection,
   threadProviderSessionSelection,
   threadContinuationIdentitySelection,
   threadStartedByOtherSelection,
@@ -261,6 +262,8 @@ export type ThreadInputSource =
     };
 export interface EnqueueThreadInputRequest {
   readonly execution?: MessageExecution;
+  /** The first message of a new task, which carries its AI whether or not the person picked it. */
+  readonly startsTask?: true;
   readonly validateExecution?: (
     environmentId: EnvironmentId,
     driver: HarnessId,
@@ -1273,6 +1276,7 @@ export async function readTask(
           : threadPendingRequestsSelection,
         threadVisitSelection,
         threadProviderSessionSelection,
+        threadContextSnapshotSelection,
         threadContinuationIdentitySelection,
         threadStartedByOtherSelection,
       ])
@@ -1294,9 +1298,7 @@ export async function readTask(
         query.where(readerSees(reader, sql.ref("threads.origin_connection_id"))),
       )
       .executeTakeFirst();
-    return row
-      ? { ...threadFromRow(row), returnHint: await compactionReturnHint(tx, threadId) }
-      : null;
+    return row ? { ...threadFromRow(row), returnHint: await threadReturnHint(tx, row) } : null;
   });
 }
 export function admitRunToolCall(
@@ -1330,6 +1332,7 @@ export async function readThreadForOwner(
           threadPendingRequestsSelection,
           threadVisitSelection,
           threadProviderSessionSelection,
+          threadContextSnapshotSelection,
           threadContinuationIdentitySelection,
           threadStartedByOtherSelection,
         ])
@@ -1349,7 +1352,7 @@ export async function readThreadForOwner(
         messages: messagesFromRows(messageRows.reverse()),
         thread: {
           ...threadFromRow(threadRow),
-          returnHint: await compactionReturnHint(transaction, threadId),
+          returnHint: await threadReturnHint(transaction, threadRow),
         },
       };
     },
@@ -1402,6 +1405,7 @@ export async function startThread(
       const sent = await enqueueThreadInputInTransaction(transaction, {
         ...request.message,
         ...(request.authority ? { authority: request.authority } : {}),
+        startsTask: true,
         threadId: created.thread.id,
         requestedBy: request.createdBy,
         idempotencyKey: request.idempotencyKey,
@@ -1939,6 +1943,7 @@ export async function updateThreadExecutionSelection(
             harnessInstanceId: input.harnessInstanceId,
             modelSelection,
           },
+          picked: true,
           accessMode: thread.accessMode,
         });
       const selectionChanged =
@@ -2005,6 +2010,9 @@ export async function updateThreadExecutionSelection(
         })
         .executeTakeFirstOrThrow();
       await publishThreadSummary(transaction, thread.id);
+      // A Run that waits for the account the task leaves can start on this one.
+      if (input.harnessInstanceId !== thread.harnessInstanceId)
+        await wakeExecutionCommands(transaction);
       if (thread.usageLimitResetAt || row.usageLimitResetAt)
         mutation.react({ type: "usageLimitRecoveryChanged" });
       return {

@@ -39,7 +39,12 @@ import {
   mockInputQueue,
 } from "./mock-scoped-personal.js";
 import type { ThreadViewSource, ThreadViewState } from "../host/scoped-thread-reader.js";
-import { FileSearchInputSchema, type FoundFile, type PluginChange } from "@opensteer/protocol";
+import {
+  FilePutInputSchema,
+  FileSearchInputSchema,
+  type FoundFile,
+  type PluginChange,
+} from "@opensteer/protocol";
 import type { FileSearchPlace } from "../host/client.js";
 import { nameConnectionFromHost } from "../host/host-connection.js";
 import { disposeMessageOutbox } from "../host/message-outbox.js";
@@ -61,6 +66,7 @@ import {
   refreshMockPolicyCapabilities,
   withMockCapability,
 } from "./mock-device-machine.js";
+import { MockMcpServers } from "./mock-mcp-servers.js";
 import { mockPendingRequestsRevision } from "./mock-scoped-personal.js";
 import {
   mockIphoneScreenDevice,
@@ -102,7 +108,7 @@ import type { IdReference } from "../references/links.js";
 import { parseReferenceHref, type ReferenceId } from "@opensteer/core";
 import { AssetUrlStore } from "../host/asset-urls.js";
 import { ReferenceStore } from "../references/store.js";
-import { TranscriptFileController } from "../host/transcript-files.js";
+import { sleepingFileComputer, TranscriptFileController } from "../host/transcript-files.js";
 import { openWaitingMessageEditor } from "../host/waiting-message-editor.js";
 import { hostsDeployment } from "../computers/computers.js";
 import { isPhoneMachine } from "../computers/devices-screen.js";
@@ -218,7 +224,7 @@ import {
   type HomeSetupState,
   type HomeSuggestion,
 } from "../host/home-suggestions.js";
-import type { PersonShowMessage } from "@opensteer/protocol";
+import type { WorkspaceResult, WorkspaceTarget } from "@opensteer/protocol";
 import { RunPlaceStore } from "../host/run-place.js";
 import { compareTaskOrder } from "../host/task-entries.js";
 import { sharedDisplayStreams } from "../integrations/phone-display-stream.js";
@@ -790,6 +796,8 @@ const mockClaudeCommands = [
   { kind: "skill", name: "pdf", description: "Read, fill in, merge and create PDF files" },
 ];
 /** The one folder every task of this mock works in. */
+/** How much of each file brought in pieces is there, by its upload. */
+const mockBroughtFiles = new Map<string, number>();
 const mockFolder: readonly FoundFile[] = [
   { kind: "directory", path: "docs" },
   { kind: "directory", path: "src" },
@@ -2365,6 +2373,15 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         return rpcSuccess({ status: "unavailable" as const });
       }
     },
+    "file.put": async ({ name, offset, sizeBytes, uploadId }, { binaryBody }) => {
+      const there = mockBroughtFiles.get(uploadId) ?? 0;
+      let bytes = 0;
+      for await (const chunk of binaryBody ?? []) bytes += chunk.byteLength;
+      const received = offset === there ? there + bytes : there;
+      mockBroughtFiles.set(uploadId, received);
+      const path = received === sizeBytes ? `Uploads/${name}` : null;
+      return rpcSuccess({ status: "ok" as const, path, received });
+    },
     "file.search": async ({ place, query }) => {
       const { environments, threads } = client.getSnapshot();
       const environmentId =
@@ -2736,6 +2753,8 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     "harness.catalog.refresh": async () => rpcSuccess({}),
     "harness.modelServers.discover": async (input) =>
       rpcSuccess({ servers: mockModelServers(input.address) }),
+    "harness.mcpServers.list": async (input) =>
+      rpcSuccess({ servers: [...client.mcpServers.list(client.authenticationHarness(input))] }),
     // The preview has no Runner to create a call, so voice never starts here.
     "voice.open": async (input) =>
       rpcSuccess({ ...input, threadId: ThreadIdSchema.parse(await client.openVoiceThread(input)) }),
@@ -3255,7 +3274,7 @@ async function executeMockCommand(
         ...(command.title ? {} : { generateTitle: true }),
         title: command.title ?? provisionalThreadTitle(body || (file?.name ?? "")),
       });
-      if (command.execution) client.rememberTaskChoice(selection, accessMode);
+      if (command.execution) client.rememberTaskChoice(selection, accessMode, false);
       const { running: _running, ...result } = await client.sendMessage({
         body,
         clientSendKey: command.idempotencyKey,
@@ -3391,9 +3410,6 @@ async function executeMockCommand(
         keyId: command.keyId,
         registered: true,
       });
-    // The preview's agents have no clock of the person's to keep.
-    case "viewer.timeZone.update":
-      return rpcSuccess({ timeZone: command.timeZone, type: command.type });
     case "settings.aiSetup.finish":
       client.finishAiSetup();
       return rpcSuccess({ type: command.type });
@@ -3480,7 +3496,7 @@ async function executeMockCommand(
             ...(command.defaultModel === undefined ? {} : { defaultModel: command.defaultModel }),
             ...(command.favorite ? { favorite: command.favorite } : {}),
             ...(command.hiddenModel ? { hiddenModel: command.hiddenModel } : {}),
-            ...(command.selection ? { selection: command.selection } : {}),
+            ...(command.selection ? { picked: true, selection: command.selection } : {}),
           }),
           type: command.type,
         }),
@@ -3579,6 +3595,19 @@ async function executeMockCommand(
         ...(await client.beginHarnessAuthentication(command)),
         type: command.type,
       });
+    case "harness.mcpServer.signIn":
+      client.mcpServers.signIn(command.harnessInstanceId, command.mcpServer);
+      return rpcSuccess({
+        ...(await client.getHarnessAuthentication(command)),
+        type: command.type,
+      });
+    case "harness.mcpServer.set":
+      client.mcpServers.set(
+        client.authenticationHarness(command),
+        command.mcpServer,
+        command.enabled ? "on" : "off",
+      );
+      return rpcSuccess({ enabled: command.enabled, type: command.type });
     case "harness.authentication.submit":
       return rpcSuccess({
         ...(await client.submitHarnessAuthentication(command)),
@@ -3671,16 +3700,6 @@ async function executeMockCommand(
       for (const listener of client.remoteAdministrationListeners) listener();
       return rpcSuccess({ type: command.type, operation: client.remoteAdministration.operation! });
     }
-    // Kept for older apps; a Home refuses it the same way.
-    case "backup.run":
-      return {
-        ok: false as const,
-        error: {
-          code: "conflict" as const,
-          message: "Opensteer no longer backs up to your account. Use Export to download a copy.",
-          retryable: false,
-        },
-      };
     case "mainComputer.restore.resume":
       return rpcNotFound("No restored Home is waiting.");
     case "mainComputer.change.start":
@@ -3921,6 +3940,15 @@ async function executeMockCommand(
         hostApi["commands.dispatch"].success.parse({ type: command.type, profile }),
       );
     }
+    case "browser.sign-in.copy": {
+      return rpcSuccess(
+        hostApi["commands.dispatch"].success.parse({
+          copied: 0,
+          skipped: [],
+          type: command.type,
+        }),
+      );
+    }
     case "computer.view.close":
     case "computer.view.renew":
       if (!client.computerViews) return unsupportedMockRpc();
@@ -3962,6 +3990,13 @@ async function executeMockCommand(
       return rpcSuccess(
         hostApi["commands.dispatch"].success.parse({
           trigger: client.setTriggerStatus(command.triggerId, command.status),
+          type: command.type,
+        }),
+      );
+    case "trigger.reschedule":
+      return rpcSuccess(
+        hostApi["commands.dispatch"].success.parse({
+          trigger: client.rescheduleTrigger(command.triggerId, command.nextFireAt),
           type: command.type,
         }),
       );
@@ -4254,6 +4289,7 @@ export const mockMainComputerScenes = [
   "cloud-ready",
   "cloud-put-off",
   "moving",
+  "moving-copying",
   "moving-packing",
   "moving-waiting",
   "stopping",
@@ -4284,6 +4320,12 @@ export function mockMainComputerStatus(
       };
     case "moving":
       return { ...ok, state: "moving", change: { step: "preparing" }, target: to };
+    case "moving-copying":
+      return {
+        ...ok,
+        change: { step: "backing-up", fraction: 0.4, whileWorking: true },
+        target: to,
+      };
     case "moving-packing":
       return {
         ...ok,
@@ -4431,19 +4473,18 @@ export class MockHostClient implements HostClient {
   subscribePluginEngine(listener: (engine: PluginEngineStateView) => void): () => void {
     return this.#state.enginePlugins.subscribeEngine(listener);
   }
-  readonly #personShowListeners = new Set<(message: PersonShowMessage) => void>();
-  subscribePersonShow(listener: (message: PersonShowMessage) => void): () => void {
-    this.#personShowListeners.add(listener);
-    return () => this.#personShowListeners.delete(listener);
+  #answer: Parameters<NonNullable<HostClient["bindScreen"]>>[0] | null = null;
+  bindScreen(answer: Parameters<NonNullable<HostClient["bindScreen"]>>[0]) {
+    this.#answer = answer;
+    return () => {
+      if (this.#answer === answer) this.#answer = null;
+    };
   }
-  /** A transient Host delivery for local demos, with the same lifecycle filter. */
-  receivePersonShow(message: PersonShowMessage): void {
-    if (
-      this.getSnapshot().session !== "authenticated" ||
-      this.#lifecycle?.getSnapshot().visibility === "background"
-    )
-      return;
-    for (const listener of this.#personShowListeners) listener(message);
+  /** What an agent gets from this window: what is on it, or where `target` took it. */
+  async askScreen(target?: WorkspaceTarget): Promise<WorkspaceResult> {
+    if (!this.#answer || this.getSnapshot().session !== "authenticated")
+      return { status: "unavailable" };
+    return this.#answer(target ? { target } : {}, new AbortController().signal);
   }
   readonly automaticModelsAvailable: () => boolean;
   readonly getAccess = getAccess.bind(this);
@@ -4621,6 +4662,7 @@ export class MockHostClient implements HostClient {
     );
     this.transcriptFiles = new TranscriptFileController({
       images: { store: this.assetUrls, deploymentId: () => this.#state.getSnapshot().deploymentId },
+      sleepingComputer: (threadId) => sleepingFileComputer(this.#state.getSnapshot(), threadId),
       rpc: {
         openFile: async (input, signal) =>
           unwrapRpcResult(await this.rpc["file.open"](input, signal ? { signal } : undefined)),
@@ -5903,6 +5945,12 @@ export class MockHostClient implements HostClient {
     return new Map(output.map(({ id, text }) => [id, text]));
   }
 
+  async putFile(...[piece, body, signal]: Parameters<HostClient["putFile"]>) {
+    return unwrapRpcResult(
+      await this.rpc["file.put"](FilePutInputSchema.parse(piece), { body, signal }),
+    );
+  }
+
   async searchFiles(place: FileSearchPlace, query: string, signal: AbortSignal) {
     return unwrapRpcResult(
       await this.rpc["file.search"](FileSearchInputSchema.parse({ place, query }), { signal }),
@@ -6243,7 +6291,7 @@ export class MockHostClient implements HostClient {
     this.references.dispose();
     this.transcriptFiles.dispose();
     this.assetUrls.dispose();
-    this.#personShowListeners.clear();
+    this.#answer = null;
     this.browserHistory.dispose();
     this.#computerViews.clear();
     this.#worldSubscription();
@@ -8064,6 +8112,7 @@ class MockHostState {
   readonly harnessSourceConfigs = new Map<string, Readonly<Record<string, string>>>([
     [mockOpenRouterHarnessInstanceId, { baseUrl: "https://openrouter.ai/api/v1" }],
   ]);
+  readonly mcpServers = new MockMcpServers(() => this.now().getTime());
   private readonly harnessSignIns = new Map<
     string,
     { readonly startedAt: number; readonly method: HarnessSetupMethod }
@@ -10417,6 +10466,8 @@ class MockHostState {
     input: Extract<HostApiCommand, { type: "harness.authentication.submit" }>,
   ): Promise<HarnessAuthenticationEnvelope> {
     const harness = this.authenticationHarness(input);
+    const mcpServer = this.mcpServers.authentication(harness, true);
+    if (mcpServer) return { authentication: mcpServer, environmentStatus: "connected" };
     if (!this.harnessSignIns.has(harness.id)) throw new Error("Start sign-in first.");
     if (!input.value.trim()) throw new Error("Enter the requested credential.");
     this.completeHarnessSignIn(harness);
@@ -10440,6 +10491,8 @@ class MockHostState {
     const environment = this.snapshot.environments.find((item) => item.id === input.environmentId);
     if (!environment?.connected)
       return { authentication: { status: "not-started" }, environmentStatus: "disconnected" };
+    const mcpServer = this.mcpServers.authentication(harness);
+    if (mcpServer) return { authentication: mcpServer, environmentStatus: "connected" };
     const attempt = this.harnessSignIns.get(harness.id);
     if (attempt) {
       if (
@@ -10480,10 +10533,11 @@ class MockHostState {
     input: Extract<HostApiCommand, { type: "harness.authentication.cancel" }>,
   ): Promise<HarnessAuthenticationEnvelope> {
     this.harnessSignIns.delete(input.harnessInstanceId);
+    this.mcpServers.cancel(input.harnessInstanceId);
     return { authentication: { status: "not-started" }, environmentStatus: "connected" };
   }
 
-  private authenticationHarness(input: {
+  authenticationHarness(input: {
     readonly environmentId: string;
     readonly harnessInstanceId: string;
   }): HarnessSummary {
@@ -11095,6 +11149,28 @@ class MockHostState {
     });
     this.triggersChanged();
     return { revision, trigger };
+  }
+
+  rescheduleTrigger(triggerId: string, nextFireAt: string): Trigger {
+    const record = this.getTrigger(triggerId);
+    const { source } = record.revision;
+    if (
+      record.trigger.status !== "active" ||
+      source.kind !== "schedule" ||
+      source.schedule.kind !== "cron"
+    )
+      throw mockConflict("Only active cron schedule automations can reschedule their next run");
+    const now = this.now();
+    if (Date.parse(nextFireAt) <= now.getTime())
+      throw mockConflict("Next fire time must be in the future");
+    const trigger = TriggerSchema.parse({
+      ...record.trigger,
+      nextFireAt,
+      updatedAt: now.toISOString(),
+    });
+    this.triggers.set(triggerId, { ...record, trigger });
+    this.triggersChanged();
+    return trigger;
   }
 
   setTriggerStatus(triggerId: string, status: Trigger["status"]): Trigger {
@@ -13824,6 +13900,7 @@ class MockHostState {
   rememberTaskChoice(
     task: Pick<ThreadSummary, "environmentId" | "harnessInstanceId" | "modelSelection">,
     accessMode?: ThreadAccessMode,
+    picked = true,
   ): void {
     const { environments, executionPreferences, harnesses } = this.snapshot;
     const placement = placementForSelection(threadPlacementOptions(environments, harnesses), task);
@@ -13831,6 +13908,7 @@ class MockHostState {
     const forced = placement !== null && engineAccessMode(preferred, placement) !== preferred;
     this.rememberExecution({
       ...(accessMode && !forced ? { accessMode } : {}),
+      picked,
       selection: ExecutionSelectionSchema.parse({
         environmentId: task.environmentId,
         harnessInstanceId: task.harnessInstanceId,
@@ -16673,6 +16751,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
           {
             accessModes: [...mockEveryAccessMode],
             driverKind: "codex",
+            mcpServers: ["ambient"],
             installation: {
               latestVersion: "0.166.0",
               manualCommand: "npm install --global @openai/codex@0.166.0",
@@ -16688,6 +16767,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
           {
             accessModes: [...mockEveryAccessMode],
             driverKind: "claude",
+            mcpServers: ["ambient", "isolated"],
             installation: {
               latestVersion: "2.1.350",
               manualCommand: "npm install --global @anthropic-ai/claude-code@2.1.350",
@@ -16968,6 +17048,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     tabReopenAvailable: true,
     tabPinsAvailable: true,
     browserProfileManageAvailable: true,
+    browserSignInCopyAvailable: true,
     searchSuggestionsAvailable: true,
     ownerViewWindowsAvailable: true,
     voiceAvailable: true,

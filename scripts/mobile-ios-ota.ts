@@ -164,6 +164,7 @@ export function parseMobileIosFingerprint(stdout: string): MobileIosFingerprint 
 }
 
 const REQUIRED_EXPO_AUTOLINKED_DIRS = [
+  "modules/bounded-commits/ios",
   "modules/dictation/ios",
   "modules/iphone-apps/ios",
   "modules/notification-preview/ios",

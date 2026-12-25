@@ -1,5 +1,8 @@
 import { OpensteerError, createId, type CommandId } from "@opensteer/core";
 import type { CommandRow, PendingCommandRow } from "@opensteer/database";
+import { aPersonWaits } from "@opensteer/database/person-first";
+import { createDatabase } from "@opensteer/database/connection";
+import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import {
   CommandDispatchError,
@@ -244,6 +247,58 @@ describe("ExecutionCoordinator", () => {
     expect(dispatch).toHaveBeenCalledWith(dispatched.command, expect.any(AbortSignal));
     expect(failCommand).not.toHaveBeenCalled();
     expect(retryCommand).not.toHaveBeenCalled();
+  });
+  it("starts what a person waits for before the automations that woke first", async () => {
+    const automations = Array.from({ length: 5 }, () => pendingCommand({ runPersonWaited: false }));
+    const persons = pendingCommand({ runPersonWaited: true });
+    const all = [...automations, persons];
+    const release = Promise.withResolvers<void>();
+    const waited: boolean[] = [];
+    const dispatch = vi.fn(async () => {
+      waited.push(aPersonWaits());
+      if (dispatch.mock.calls.length === 1) await release.promise;
+    });
+    const listPendingCommands = vi
+      .fn()
+      .mockResolvedValueOnce(automations)
+      .mockResolvedValueOnce([persons, ...automations.slice(1)])
+      .mockResolvedValue([]);
+    const coordinator = new ExecutionCoordinator({
+      dispatcher: { dispatch, isAvailable: () => true },
+      dispatcherId: "test-dispatcher",
+      maxConcurrentDispatches: 1,
+      maxConcurrentTriggerPrograms: 1,
+      maxQueuedBytes: 10_000,
+      maxQueuedCommands: 10,
+      pollIntervalMs: 10_000,
+      store: {
+        claimCommand: vi.fn(async (id: CommandRow["id"]) => ({
+          command: { ...all.find((command) => command.id === id)!, status: "dispatched" as const },
+          events: [],
+        })),
+        failCommand: vi.fn(async () => undefined),
+        listPendingCommands,
+        markSteerUnknown: vi.fn(async () => undefined),
+        retryCommand: vi.fn(async () => undefined),
+      },
+    });
+    coordinator.start();
+    await waitFor(() => dispatch.mock.calls.length === 1);
+    coordinator.wake();
+    await waitFor(() => listPendingCommands.mock.calls.length === 2);
+    await listPendingCommands.mock.results[1]!.value;
+    release.resolve();
+    await waitFor(() => dispatch.mock.calls.length === 6);
+    await coordinator.stop();
+    const started = (dispatch.mock.calls as unknown as [CommandRow][]).map(
+      ([command]) => command.id,
+    );
+    expect(started).toEqual([
+      automations[0]!.id,
+      persons.id,
+      ...automations.slice(1).map(({ id }) => id),
+    ]);
+    expect(waited).toEqual([false, true, false, false, false, false]);
   });
   it("dispatches Runs from one Thread serially while using concurrency across Threads", async () => {
     const threadId = createId("thread");
@@ -493,15 +548,16 @@ describe("ExecutionCoordinator", () => {
     const run = async (
       command: PendingCommandRow,
       failures: readonly Error[],
-      endWait = (_coordinator: ExecutionCoordinator, time: ReturnType<typeof manualClock>) =>
-        time.advance(Math.min(...time.timers())),
+      computerLeaves = false,
     ) => {
       const time = manualClock();
+      let there = true;
       let pending = [command];
       const store = backoffStore(() => pending);
       const remaining = [...failures];
       const dispatch = vi.fn(async () => {
         const failure = remaining.shift();
+        there = !failure || !computerLeaves;
         if (failure) throw failure;
         pending = [];
       });
@@ -510,7 +566,7 @@ describe("ExecutionCoordinator", () => {
       });
       const coordinator = new ExecutionCoordinator({
         clock: time.clock,
-        dispatcher: { dispatch, isAvailable: () => true },
+        dispatcher: { dispatch, isAvailable: () => there },
         dispatcherId: "test-dispatcher",
         maxConcurrentDispatches: 1,
         maxConcurrentTriggerPrograms: 1,
@@ -520,9 +576,15 @@ describe("ExecutionCoordinator", () => {
         store: { ...store.value, failCommand } as unknown as ExecutionCoordinatorStore,
       });
       coordinator.start();
-      while (pending.length > 0) {
-        await waitFor(() => pending.length === 0 || time.timers().length > 0);
-        if (pending.length > 0) endWait(coordinator, time);
+      const refusals = () => store.retryCommand.mock.calls.length;
+      for (let seen = 0; pending.length > 0; seen += 1) {
+        await waitFor(() => pending.length === 0 || refusals() > seen);
+        there = true;
+        if (computerLeaves) coordinator.wake();
+        else if (pending.length > 0) {
+          await waitFor(() => time.timers().length > 0);
+          time.advance(Math.min(...time.timers()));
+        }
       }
       await coordinator.stop();
       return { dispatch, failCommand, retryCommand: store.retryCommand };
@@ -537,17 +599,16 @@ describe("ExecutionCoordinator", () => {
         command.id,
         expect.objectContaining({ cause: refused }),
         // A call cannot wait for another try: the store ends it with this instead.
-        { failure: "The AI engine could not be started.", provenNotStarted: true },
+        {
+          failure: "Opensteer had a problem before it could start this. Send it again.",
+          provenNotStarted: true,
+        },
       );
     });
 
     it.for([
-      { how: "each wait passes", failure: refused, endWait: undefined },
-      {
-        how: "a Runner returning ends each wait",
-        failure: refused,
-        endWait: (coordinator: ExecutionCoordinator) => coordinator.retryBackedOffDispatches(),
-      },
+      { how: "each wait passes", failure: refused },
+      { how: "its computer leaves and returns each time", failure: refused, computerLeaves: true },
       {
         how: "it fails in the last check before the send",
         // What the Runner registry makes of an error thrown by that check.
@@ -555,18 +616,21 @@ describe("ExecutionCoordinator", () => {
           cause: refused,
           provenNotStarted: true,
         }),
-        endWait: undefined,
       },
     ])(
       "fails a Run after 5 tries, without exposing why, when $how",
-      async ({ failure, endWait }) => {
+      async ({ failure, computerLeaves }) => {
         const command = pendingCommand();
-        const { dispatch, failCommand } = await run(command, Array(9).fill(failure), endWait);
+        const { dispatch, failCommand } = await run(
+          command,
+          Array(9).fill(failure),
+          computerLeaves,
+        );
         expect(dispatch).toHaveBeenCalledTimes(5);
         expect(failCommand.mock.calls).toEqual([
           [
             command.id,
-            "The AI engine could not be started.",
+            "Opensteer had a problem before it could start this. Send it again.",
             undefined,
             undefined,
             { provenNotStarted: true },
@@ -584,6 +648,63 @@ describe("ExecutionCoordinator", () => {
       expect(failCommand).not.toHaveBeenCalled();
     });
 
+    describe("because it has no database connection", () => {
+      /** What a checkout really throws while PostgreSQL shuts down. */
+      const unavailable = async () => {
+        const pool = Object.assign(new EventEmitter(), {
+          connect: () =>
+            Promise.reject(
+              Object.assign(new Error("the database system is shutting down"), { code: "57P03" }),
+            ),
+          options: {},
+        }) as unknown as Parameters<typeof createDatabase>[1];
+        const database = createDatabase({ connectionString: "" }, pool);
+        return database
+          .selectFrom("runs")
+          .select("id")
+          .execute()
+          .then(
+            () => expect.unreachable(),
+            (error: Error) => error,
+          );
+      };
+
+      it("keeps a Run waiting for as long as that lasts, then sends it", async () => {
+        const failure = await unavailable();
+        const lastCheck = new CommandDispatchError(failure.message, "retry", {
+          cause: failure,
+          provenNotStarted: true,
+        });
+        const command = pendingCommand();
+        const { dispatch, failCommand, retryCommand } = await run(command, [
+          ...Array(20).fill(failure),
+          lastCheck,
+          // Its own failures still count from none.
+          ...Array(4).fill(refused),
+        ]);
+        expect(dispatch).toHaveBeenCalledTimes(26);
+        expect(failCommand).not.toHaveBeenCalled();
+        expect(retryCommand).toHaveBeenNthCalledWith(1, command.id, expect.anything(), {
+          failure: "Opensteer had a problem before it could start this. Send it again.",
+          provenNotStarted: true,
+        });
+      });
+
+      it("sends an answer or a stop again, and still ends a steer, which its task requeues", async () => {
+        const failure = await unavailable();
+        for (const type of ["request.respond", "run.interrupt", "node.stop"] as const) {
+          const { dispatch, failCommand } = await run(pendingCommand({ payload: { type }, type }), [
+            failure,
+          ]);
+          expect(dispatch).toHaveBeenCalledTimes(2);
+          expect(failCommand).not.toHaveBeenCalled();
+        }
+        const steer = pendingCommand({ payload: { type: "run.steer" }, type: "run.steer" });
+        const { dispatch } = await run(steer, [failure]);
+        expect(dispatch).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it("leaves every other command to fail at once", async () => {
       const command = pendingCommand({ payload: { type: "run.steer" }, type: "run.steer" });
       const { dispatch, failCommand } = await run(command, [refused]);
@@ -592,79 +713,118 @@ describe("ExecutionCoordinator", () => {
     });
   });
 
-  it("retries what a Runner refused at once when that Runner's computer resumes agents", async () => {
-    const command = pendingCommand();
-    const other = pendingCommand();
-    const time = manualClock();
-    let pending = [command, other];
-    const store = backoffStore(() => pending);
-    let refusing = true;
-    const dispatch = vi.fn(async (sent: { id: string }) => {
-      if (refusing) throw new CommandDispatchError("Agents are stopped on this computer", "retry");
-      pending = pending.filter((candidate) => candidate.id !== sent.id);
-    });
-    const coordinator = new ExecutionCoordinator({
-      dispatcher: { isAvailable: () => true, dispatch },
-      dispatcherId: "test-dispatcher",
-      maxConcurrentDispatches: 2,
-      maxConcurrentTriggerPrograms: 1,
-      maxQueuedBytes: 10_000,
-      maxQueuedCommands: 10,
-      clock: time.clock,
-      pollIntervalMs: 1,
-      store: store.value,
-    });
-    coordinator.start();
-    await waitFor(() => dispatch.mock.calls.length === 2);
-    await waitFor(() => time.timers().length > 0);
-    refusing = false;
-    const dispatched = (id: string) =>
-      dispatch.mock.calls.filter(([candidate]) => (candidate as { id: string }).id === id).length;
-    // Only the resumed computer's work goes again, and without waiting out its backoff.
-    coordinator.wakeEnvironment(command.environmentId!);
-    await waitFor(() => dispatched(command.id) === 2);
-    await wakeRepeatedly(coordinator, () => store.listPendingCommands.mock.calls.length);
-    expect(dispatched(other.id)).toBe(1);
-    await coordinator.stop();
-  });
+  describe("a start that was refused", () => {
+    const failed = () => new CommandDispatchError("The AI engine stopped at once", "retry");
+    /** A coordinator over `commands`, each start failing with `failure()` until it says nothing. */
+    const start = (
+      commands: readonly PendingCommandRow[],
+      failure: () => Error | undefined,
+      isAvailable: () => boolean = () => true,
+    ) => {
+      const time = manualClock();
+      let pending = commands;
+      const store = backoffStore(() => pending);
+      const tried: string[] = [];
+      const coordinator = new ExecutionCoordinator({
+        clock: time.clock,
+        dispatcher: {
+          isAvailable,
+          dispatch: async ({ id }) => {
+            tried.push(id);
+            const error = failure();
+            if (error) throw error;
+            pending = pending.filter((candidate) => candidate.id !== id);
+          },
+        },
+        dispatcherId: "test-dispatcher",
+        maxConcurrentDispatches: 4,
+        maxConcurrentTriggerPrograms: 1,
+        maxQueuedBytes: 10_000,
+        maxQueuedCommands: 10,
+        store: store.value,
+      });
+      coordinator.start();
+      return {
+        coordinator,
+        time,
+        tried,
+        left: () => pending.length,
+        refused: () => store.retryCommand.mock.calls.length,
+        settled: () =>
+          wakeRepeatedly(coordinator, () => store.listPendingCommands.mock.calls.length),
+      };
+    };
 
-  it("retries every held command at once when what they waited for may be back", async () => {
-    const command = pendingCommand();
-    const other = pendingCommand();
-    const time = manualClock();
-    let pending = [command, other];
-    const store = backoffStore(() => pending);
-    let refusing = true;
-    const dispatch = vi.fn(async (sent: { id: string }) => {
-      if (refusing)
-        throw new CommandDispatchError("Agent home's AGENTS.md could not be read", "retry");
-      pending = pending.filter((candidate) => candidate.id !== sent.id);
+    it("goes at once when its own computer, which left meanwhile, is back", async () => {
+      let there = true;
+      let leaves = true;
+      const environmentId = createId("environment");
+      const commands = Array.from({ length: 3 }, () => pendingCommand({ environmentId }));
+      const { coordinator, left, refused, settled, time, tried } = start(
+        commands,
+        () => {
+          if (!leaves) return undefined;
+          there = false;
+          // However the start came to notice: its engine was being inspected.
+          return new CommandDispatchError("The AI engine could not be inspected", "retry");
+        },
+        () => there,
+      );
+      await waitFor(() => refused() === 3);
+      await settled();
+      expect(tried).toHaveLength(3);
+      expect(time.timers()).toEqual([]);
+      leaves = false;
+      there = true;
+      coordinator.wake();
+      // The clock never moved.
+      await waitFor(() => left() === 0);
+      expect(tried).toHaveLength(6);
+      await coordinator.stop();
     });
-    const coordinator = new ExecutionCoordinator({
-      dispatcher: { isAvailable: () => true, dispatch },
-      dispatcherId: "test-dispatcher",
-      maxConcurrentDispatches: 2,
-      maxConcurrentTriggerPrograms: 1,
-      maxQueuedBytes: 10_000,
-      maxQueuedCommands: 10,
-      clock: time.clock,
-      pollIntervalMs: 1,
-      store: store.value,
+
+    it("keeps its wait when the engine failed, however often a computer comes and goes", async () => {
+      let there = true;
+      const homeComputer = createId("runner");
+      const { coordinator, settled, time, tried } = start([pendingCommand()], failed, () => there);
+      await waitFor(() => time.timers().length > 0);
+      for (let round = 0; round < 5; round += 1) {
+        there = false;
+        await settled();
+        there = true;
+        coordinator.computerBack(homeComputer);
+        await settled();
+      }
+      expect(tried).toHaveLength(1);
+      expect(time.timers()).toEqual([1_000]);
+      time.advance(1_000);
+      await waitFor(() => time.timers().includes(2_000));
+      expect(tried).toHaveLength(2);
+      await coordinator.stop();
     });
-    coordinator.start();
-    await waitFor(() => dispatch.mock.calls.length === 2);
-    await waitFor(() => time.timers().length > 0);
-    refusing = false;
-    const dispatched = (id: string) =>
-      dispatch.mock.calls.filter(([candidate]) => (candidate as { id: string }).id === id).length;
-    // A plain wake leaves both waiting out their backoff.
-    await wakeRepeatedly(coordinator, () => store.listPendingCommands.mock.calls.length);
-    expect(dispatch).toHaveBeenCalledTimes(2);
-    // Without the clock moving, both go again.
-    coordinator.retryBackedOffDispatches();
-    await waitFor(() => dispatched(command.id) === 2 && dispatched(other.id) === 2);
-    expect(pending).toEqual([]);
-    await coordinator.stop();
+
+    it("goes at once when the other computer it needed is back, and only that one", async () => {
+      const homeComputer = createId("runner");
+      let unreadable = true;
+      const { coordinator, left, refused, settled, time, tried } = start(
+        [pendingCommand(), pendingCommand()],
+        () =>
+          unreadable
+            ? new CommandDispatchError("Agent home's AGENTS.md could not be read", "retry", {
+                waitsFor: homeComputer,
+              })
+            : undefined,
+      );
+      await waitFor(() => refused() === 2 && time.timers().length > 0);
+      unreadable = false;
+      coordinator.computerBack(createId("runner"));
+      await settled();
+      expect(tried).toHaveLength(2);
+      coordinator.computerBack(homeComputer);
+      await waitFor(() => left() === 0);
+      expect(tried).toHaveLength(4);
+      await coordinator.stop();
+    });
   });
 
   /*
@@ -1457,6 +1617,7 @@ function pendingCommand(overrides: Partial<PendingCommandRow> = {}): PendingComm
     },
     requestedBy: createId("user"),
     runHarnessInstanceId: null,
+    runPersonWaited: null,
     runId: createId("run"),
     status: "pending",
     threadId: createId("thread"),

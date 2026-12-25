@@ -7,7 +7,12 @@ import {
   type ExecutionPreferences,
   type HarnessAccentColor,
 } from "@opensteer/core";
-import type { AutomaticModelsView, HostApiCommandInput, MachineSummary } from "@opensteer/protocol";
+import type {
+  AutomaticModelsView,
+  HostApiCommandInput,
+  MachineSummary,
+  McpServer,
+} from "@opensteer/protocol";
 import {
   accountAppearanceRequest,
   accountCreateRequest,
@@ -16,7 +21,6 @@ import {
   aiComputers,
   aiEngineAccountRow,
   aiEngineActions,
-  cloudAiOffline,
   automaticUpdatesRequest,
   automaticUpdatesView,
   backgroundModelRows,
@@ -48,7 +52,7 @@ import {
 } from "@opensteer/client/host";
 import { outcomeWords, runAction } from "../../use-action.js";
 import type { AddHarnessAccount } from "../../account-sign-in-dialog.js";
-import { useShell } from "../../app-shell.js";
+import { useShell, type HarnessSignInOptions } from "../../app-shell.js";
 import { useHereId } from "../../computers/here.js";
 import { Icon } from "../../icon.js";
 import { Popover } from "../../popover.js";
@@ -73,6 +77,7 @@ import {
 } from "./ai-account-detail.js";
 import { ComputerSwitcher } from "./ai-computer-switcher.js";
 import { EngineStepSummary, StatusWord, type StatusWords } from "./ai-engine-version.js";
+import { CloudAiAway } from "./cloud-ai-away.js";
 import { AiRow, EngineMark } from "./ai-row.js";
 import { UsageSummary } from "./ai-usage.js";
 import { ModelSettingsDialog } from "./model-settings-dialog.js";
@@ -380,7 +385,7 @@ export function AiEngineSettings({
   readonly machines?: readonly MachineSummary[];
   readonly onAddAccount: ((input: AddHarnessAccount) => void) | null;
   readonly onAuthenticate:
-    ((placement: ThreadPlacementOption, options?: { readonly methodId?: string }) => void) | null;
+    ((placement: ThreadPlacementOption, options?: HarnessSignInOptions) => void) | null;
   readonly onError: (message: string) => void;
   readonly placements: readonly ThreadPlacementOption[];
   /** The person's favorite and hidden models. */
@@ -1056,6 +1061,7 @@ export function AiEngineSettings({
           source === null || source.kind === "first-party" ? null : source.label,
           connection?.billingLabel ??
             (connection?.authKind ? authKindLabel(connection.authKind) : null),
+          row.before,
         ];
     return {
       actions: primary ? [primary, ...menu] : menu,
@@ -1076,6 +1082,11 @@ export function AiEngineSettings({
   const signIn = ({ placement }: DescribedAccount, methodId?: string) => {
     if (placement && onAuthenticate) onAuthenticate(placement, ...(methodId ? [{ methodId }] : []));
   };
+  const signInToMcpServer = ({ placement }: DescribedAccount) =>
+    placement && onAuthenticate
+      ? (mcpServer: McpServer, onDone: () => void) =>
+          onAuthenticate(placement, { mcpServer, onDone })
+      : null;
   const backgroundNotes = ({ profile }: DescribedAccount) =>
     notUsedForBackground.includes(profile.id) ? [notUsedForBackgroundWork] : [];
 
@@ -1095,6 +1106,7 @@ export function AiEngineSettings({
           busy={busy}
           client={client}
           computerName={computerName}
+          environment={environment}
           id={rowId}
           key={openedAccount.id}
           notes={backgroundNotes(account)}
@@ -1107,6 +1119,7 @@ export function AiEngineSettings({
           onRemove={() => remove(openedAccount)}
           onRename={(name, onDone) => rename(openedAccount, name, onDone)}
           onSignIn={(methodId) => signIn(account, methodId)}
+          onSignInToMcpServer={signInToMcpServer(account)}
           onSignOut={(slot, onDone) => signOut(openedAccount, slot, onDone)}
           onStep={(kind) => (engine ? stepEngine(engine, kind, rowId) : undefined)}
           onToggleEnabled={() => toggleEnabled(openedAccount)}
@@ -1192,7 +1205,7 @@ export function AiEngineSettings({
       row.name === title || row.name === engineName ? null : row.name,
       ...facts,
       ...backgroundNotes(account),
-      waits(account) ? "Not signed in" : null,
+      waits(account) && !row.before ? "Not signed in" : null,
     ].filter((fact) => fact !== null);
     return (
       <AiRow
@@ -1365,11 +1378,7 @@ export function AiEngineSettings({
           />
         </div>
       </div>
-      {environment.kind === "main" && environment.managedWorkspace && !environment.connected ? (
-        <p className="settings-footnote" role="status">
-          {cloudAiOffline}
-        </p>
-      ) : null}
+      <CloudAiAway client={client} environment={environment} />
       {installed.length === 0 && serverProfiles.length === 0 && installable.length === 0 ? (
         <div className="card">
           <p className="card__empty">

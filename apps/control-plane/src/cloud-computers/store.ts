@@ -139,6 +139,12 @@ export type CloudComputerFinding =
       readonly minutes: number;
     }
   | {
+      /** Its lapse is over, and has been for these minutes. It is kept; see `deletesLapsed`. */
+      readonly event: "account.cloud_computer.deletion_due";
+      readonly computerId: CloudComputerId;
+      readonly minutes: number;
+    }
+  | {
       readonly event: "account.pool.low";
       readonly pool: "backup" | "egress" | "computer";
       readonly free: number;
@@ -175,6 +181,11 @@ export interface StoreOptions {
   readonly onBillingAttention?: (message: string) => void;
   /** Where Stripe's checkout and billing pages send the person back. */
   readonly returnUrl?: URL;
+  /**
+   * Whether the end of a lapse deletes the Cloud Computer. The service leaves it off, since that
+   * can still erase one that was paid for: the watch reports each that is due. Tests turn it on.
+   */
+  readonly deletesLapsed?: boolean;
 }
 
 export class CloudComputerStore {
@@ -281,6 +292,39 @@ export class CloudComputerStore {
       throw new ControlPlaneError(
         "unavailable",
         "Somebody has paid for a Cloud Computer, or is about to. Set the Cloud Computer STRIPE settings.",
+      );
+  }
+
+  /**
+   * Refuses to serve without the workspace provider while a computer still has a Linux machine or
+   * is to get one, an open checkout for one included: nothing else could let it in, wake it, stop
+   * it or erase it. The provider clears `workspaceAllocated` once machine and disk are gone.
+   */
+  async requireWorkspaces(): Promise<void> {
+    if (this.#options.workspaces) return;
+    // Purchases first: one that another pod completes meanwhile is a computer by the second look.
+    const buying = await this.#db
+      .selectFrom("cloudComputerCheckouts")
+      .select("requestId")
+      .where("status", "=", "open")
+      .where("personalLinux", "=", true)
+      .limit(1)
+      .executeTakeFirst();
+    const computer = await this.#db
+      .selectFrom("cloudComputers")
+      .select("id")
+      .where((eb) =>
+        eb.or([
+          eb("workspaceAllocated", "=", true),
+          eb.and([eb("personalLinux", "=", true), eb("state", "!=", "deleted")]),
+        ]),
+      )
+      .limit(1)
+      .executeTakeFirst();
+    if (computer || buying)
+      throw new ControlPlaneError(
+        "unavailable",
+        "Somebody has a Cloud Computer with Linux, or is about to. Keep the Account's workspace extension.",
       );
   }
 
@@ -1000,15 +1044,22 @@ export class CloudComputerStore {
    * Gives a person a Cloud Computer without payment, under the same limits as a sale: one
    * Opensteer for each person, room in the pool, a controller that will build it. One that was
    * given before and has ended comes back with its browser and files, as a renewal's does.
+   * With the address named again, it may be somebody who has not signed in yet.
    */
-  async give(person: string) {
+  async give(
+    person: string,
+    { again, forTheirOpensteer }: { again?: string | undefined; forTheirOpensteer?: boolean } = {},
+  ) {
     const { config } = this.#options;
     if (config.snapshotCapacity === undefined)
       throw new ControlPlaneError("conflict", "Set the snapshot capacity before giving a computer");
-    const accountId = await this.invitations.account(person);
     const canPlace = await this.#canPlacePersonalComputer();
     return this.#db.transaction().execute(async (tx) => {
       const now = this.#now();
+      const accountId =
+        again === undefined
+          ? await this.invitations.account(person, tx)
+          : await this.invitations.accountAhead(tx, person, again);
       await lockAccountDeploymentCapacity(tx, accountId);
       await lockSnapshotCapacity(tx);
       if (!(await lockOwner(tx, accountId, now))) throw missing();
@@ -1036,6 +1087,12 @@ export class CloudComputerStore {
         existing,
         now,
       );
+      // Somebody's Opensteer is only offered this computer when the operator knows it is there.
+      if (adopts && !forTheirOpensteer)
+        throw new ControlPlaneError(
+          "conflict",
+          "This person already has an Opensteer. To give a computer it can move to, add --for-their-opensteer",
+        );
       const billing = { ...givenBilling(), billingCurrency: config.plan.currency };
       if (!existing) {
         const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
@@ -1334,6 +1391,13 @@ export class CloudComputerStore {
           minutes: minutesSince(reported),
         });
     }
+    if (!this.#options.deletesLapsed)
+      for (const { id, billingLapsedAt } of await this.#lapsesOver(db))
+        findings.push({
+          event: "account.cloud_computer.deletion_due",
+          computerId: id,
+          minutes: minutesSince(new Date(+billingLapsedAt! + billingLapseKeptMilliseconds)),
+        });
     // Room is counted for the next buyer. With nothing for sale there is none.
     if (this.#options.config.sales === "closed") return findings;
     const capacity = this.#options.config.snapshotCapacity;
@@ -1388,21 +1452,9 @@ export class CloudComputerStore {
         db.transaction().execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId)),
       );
     // Lapsed for longer than kept: let the Opensteer go, then delete.
-    const lapsed = await db
-      .selectFrom("cloudComputers")
-      .select("id")
-      .where(
-        "billingLapsedAt",
-        "<=",
-        new Date(this.#now().getTime() - billingLapseKeptMilliseconds),
-      )
-      .where("billingStatus", "!=", "active")
-      .where("deletionRequestedAt", "is", null)
-      .where("tombstonedAt", "is", null)
-      .orderBy("id")
-      .execute();
-    for (const row of lapsed)
-      await run(() => this.#endLapse(db, CloudComputerIdSchema.parse(row.id)));
+    if (this.#options.deletesLapsed)
+      for (const row of await this.#lapsesOver(db))
+        await run(() => this.#endLapse(db, CloudComputerIdSchema.parse(row.id)));
     // Deleted, not yet settled with Stripe.
     const deleted = await db
       .selectFrom("cloudComputers")
@@ -1413,6 +1465,23 @@ export class CloudComputerStore {
       .execute();
     for (const row of deleted)
       await run(() => this.#settleDeletion(db, CloudComputerIdSchema.parse(row.id), onError));
+  }
+
+  /** The Cloud Computers whose billing lapsed longer than they are kept. */
+  #lapsesOver(db: Database) {
+    return db
+      .selectFrom("cloudComputers")
+      .select(["id", "billingLapsedAt"])
+      .where(
+        "billingLapsedAt",
+        "<=",
+        new Date(this.#now().getTime() - billingLapseKeptMilliseconds),
+      )
+      .where("billingStatus", "!=", "active")
+      .where("deletionRequestedAt", "is", null)
+      .where("tombstonedAt", "is", null)
+      .orderBy("id")
+      .execute();
   }
 
   /**
@@ -2949,6 +3018,7 @@ export class CloudComputerStore {
           .set({
             ...clearBootToken,
             generation,
+            release: JSON.stringify(this.#options.config.release),
             generationReady: false,
             adoptDeploymentId: existingOther.id,
             deploymentId: null,
@@ -3046,6 +3116,35 @@ export class CloudComputerStore {
       // Never include database or provider data in the public diagnostic.
       console.warn("account.cloud_computer.personal_setup_pending");
     }
+  }
+
+  /**
+   * Makes the Linux computer of a Cloud Computer an Opensteer is about to move to, so that Agent
+   * home can go there while everybody still works. False when it cannot be made, or brings no copy.
+   */
+  async prepareCopies(id: CloudComputerId): Promise<boolean> {
+    const provider = this.#options.workspaces;
+    if (!provider?.arrivePersonalLinux || !provider.verifyPermit || !provider.wake) return false;
+    return this.#db.transaction().execute(async (tx) => {
+      const row = await lockedComputer(tx, id);
+      if (
+        !row.personalLinux ||
+        !row.accountId ||
+        !row.adoptDeploymentId ||
+        row.state !== "active" ||
+        row.tombstonedAt ||
+        row.deletionRequestedAt ||
+        !(await provider.arrivePersonalLinux!(tx, id))
+      )
+        return false;
+      if (!row.workspaceAllocated)
+        await tx
+          .updateTable("cloudComputers")
+          .where("id", "=", id)
+          .set({ workspaceAllocated: true })
+          .executeTakeFirstOrThrow();
+      return true;
+    });
   }
 
   async listForAccount(accountId: ControlPlaneAccountId): Promise<CloudComputerView[]> {
@@ -3313,10 +3412,12 @@ export class CloudComputerStore {
     authorization: string | undefined,
     input: WorkspaceWake,
   ) {
-    return this.#db.transaction().execute(async (tx) => {
+    await this.#db.transaction().execute(async (tx) => {
       await this.#workspaceHome(tx, id, authorization, input);
       await this.#options.workspaces?.wake?.(tx, id, input.requestId);
     });
+    const { startsAnew } = (await this.#options.workspaces?.views([id]))?.get(id) ?? {};
+    return { startsAnew };
   }
 
   async sshWake(id: CloudComputerId, input: LinuxSshWakeRequest) {
@@ -3659,6 +3760,9 @@ export class CloudComputerStore {
     return {
       ...clearBootToken,
       generation,
+      // What is given out now, not what its first Home was made with: Opensteer has been updated
+      // since, and an older Home refuses a newer one's data.
+      release: JSON.stringify(this.#options.config.release),
       generationReady: false,
       bootCompletedAt: null,
       completedBootDigest: null,

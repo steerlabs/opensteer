@@ -1,3 +1,4 @@
+import { checkAttachment, checkDepartedInput } from "./attachment-contract.test-support.js";
 import { once } from "node:events";
 import { createId } from "@opensteer/core";
 import { AgentConnectionStore, TriggerStore } from "@opensteer/database";
@@ -12,7 +13,7 @@ import { HostedCatalog, hostedProfileName } from "./hosted-catalog.js";
 import { HostedAccount, HostedHome } from "./hosted-home.js";
 
 /** A Home with two cloud browsers, "Personal" (the main one) and "Work", each with a page open. */
-async function twoBrowsers(storeFixture: StoreFixture, key: string) {
+async function twoBrowsers(storeFixture: StoreFixture, key: string, holdCreate?: () => void) {
   const run = await storeFixture.startRunFixture(key);
   const { store, database } = storeFixture;
   const { userId: ownerId, runnerId, environmentId, threadId } = run;
@@ -60,12 +61,23 @@ async function twoBrowsers(storeFixture: StoreFixture, key: string) {
         .mockResolvedValue(`ws://127.0.0.1:${address.port}/${browserId}`),
     ]),
   );
+  const inputs = vi.fn();
   door.on("connection", (socket, request) => {
     const pages = inventory[request.url!.slice(1)]!;
     socket.on("message", (data) => {
       const { id, method, params } = JSON.parse(data.toString());
       const answer = (result: unknown) => socket.send(JSON.stringify({ id, result }));
+      if (method === "Input.dispatchKeyEvent") {
+        inputs();
+        const targetInfo = { type: "iframe", targetId: "frame", parentId: pages[0]!.targetId };
+        socket.send(JSON.stringify({ method: "Target.targetCreated", params: { targetInfo } }));
+        socket.send(
+          JSON.stringify({ method: "Target.targetDestroyed", params: { targetId: "frame" } }),
+        );
+        return;
+      }
       if (method === "Target.createTarget") {
+        if (holdCreate) return holdCreate();
         pages.push(target("made"));
         return answer({ targetId: "T-made" });
       }
@@ -100,6 +112,7 @@ async function twoBrowsers(storeFixture: StoreFixture, key: string) {
     personal,
     work,
     tickets,
+    inputs,
     inventory,
     make,
     authority,
@@ -108,6 +121,10 @@ async function twoBrowsers(storeFixture: StoreFixture, key: string) {
       kind: "browser-binding" as const,
       authority,
       owner: { kind: "task" as const, threadId },
+    },
+    connections: () => door.clients.size,
+    disconnect: () => {
+      for (const socket of door.clients) socket.terminate();
     },
     close: async () => {
       for (const socket of door.clients) socket.terminate();
@@ -121,6 +138,43 @@ const titles = (answer: unknown) =>
   (answer as { targetInfos: { targetId: string }[] }).targetInfos.map((t) => t.targetId);
 
 describeStore("Several cloud browsers of one Home", (it) => {
+  it("keeps the attachment contract for departed input in the cloud", async ({ storeFixture }) => {
+    const f = await twoBrowsers(storeFixture, "cloud-departed");
+    try {
+      const { sessionId } = f.work;
+      await f.browser.openAgentSession({ ...f.authority, sessionId });
+      const relay = await f.browser.attachCdpForAgent({ ...f.authority, sessionId }, () => {});
+      await checkDepartedInput(relay, "T-desk");
+      expect(f.inputs).toHaveBeenCalledTimes(1);
+      relay.close();
+    } finally {
+      await f.close();
+    }
+  });
+
+  for (const end of ["disconnect", "close"])
+    it("keeps the attachment contract in the cloud at " + end, async ({ storeFixture }) => {
+      const writes = vi.fn();
+      const f = await twoBrowsers(storeFixture, "cloud-attachment", writes);
+      try {
+        const { sessionId } = f.work;
+        await f.browser.openAgentSession({ ...f.authority, sessionId });
+        const relay = await f.browser.attachCdpForAgent({ ...f.authority, sessionId }, () => {});
+        await checkAttachment(
+          relay,
+          "T-desk",
+          () => writes.mock.calls.length,
+          () => {
+            if (end === "close") relay.close();
+            else f.disconnect();
+            return "unknown";
+          },
+        );
+      } finally {
+        await f.close();
+      }
+    });
+
   it("gives work the browser of its profile, and never another", async ({ storeFixture }) => {
     const f = await twoBrowsers(storeFixture, "two-cloud-browsers");
     const { browser, authority } = f;
@@ -188,6 +242,31 @@ describeStore("Several cloud browsers of one Home", (it) => {
       await vi.waitFor(() =>
         expect(f.call).toHaveBeenCalledWith("end", { deviceSessionId: null }, expect.anything()),
       );
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("confirms the close of a page its browser no longer has, to the person and to an agent", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "closed-unheard");
+    const confirm = f.browser.pageTabs.confirmHostedClose!;
+    const person = { kind: "person", ownerId: f.ownerId } as const;
+    try {
+      const row = (await f.work.tabs.get(f.ownerId, f.work.id("desk")))!;
+      await f.browser.openAgentSession({ ...f.authority, sessionId: f.work.sessionId });
+      // An open page asks the person itself before it goes.
+      await expect(confirm(person, row)).rejects.toThrow("Close this page in the cloud browser.");
+      f.inventory["x-two"] = [];
+      await expect(confirm(person, row)).resolves.toBeUndefined();
+      await expect(confirm(f.actor, row)).resolves.toBeUndefined();
+      // None of these questions keeps the browser awake.
+      await vi.waitFor(() => expect(f.connections()).toBe(0));
+      // Who gets no answer of the browser knows nothing of its pages.
+      f.tickets.get("x-two")!.mockRejectedValue(new Error("no answer"));
+      await expect(confirm(person, row)).rejects.toThrow();
+      await expect(confirm(f.actor, row)).rejects.toThrow();
     } finally {
       await f.close();
     }

@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { noFollowFlag } from "@opensteer/shared/privateFiles";
 import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, open, readdir, rm, stat, unlink } from "node:fs/promises";
+import { writeFailureLasts } from "../main-computer/transfer-archive.js";
 import { archivedTreeDeletions } from "../transfer/archived-tree-deletions.js";
 import { join } from "node:path";
 import {
@@ -20,6 +21,13 @@ import {
 import { attachmentIsBound, type AttachmentStore, type AttachmentRow } from "@opensteer/database";
 import sharp from "sharp";
 import type { RunToolTokenService } from "../agents/run-tool-tokens.js";
+interface AttachmentUpload {
+  readonly attachmentId: string;
+  readonly userId: UserId;
+  readonly body: AsyncIterable<Uint8Array>;
+  readonly signal?: AbortSignal;
+  readonly expectedSha256?: string;
+}
 function attachmentView(row: AttachmentRow): Attachment {
   return AttachmentSchema.parse({
     id: row.id,
@@ -74,13 +82,22 @@ export class AttachmentService {
       await this.#store.getForUser(AttachmentIdSchema.parse(attachmentId), userId),
     );
   }
-  async upload(input: {
-    readonly attachmentId: string;
-    readonly userId: UserId;
-    readonly body: AsyncIterable<Uint8Array>;
-    readonly signal?: AbortSignal;
-    readonly expectedSha256?: string;
-  }): Promise<Attachment> {
+  async upload(input: AttachmentUpload): Promise<Attachment> {
+    try {
+      return await this.#receive(input);
+    } catch (error) {
+      // Already the folder or the empty file may find no room.
+      if (writeFailureLasts(error) !== "disk-full") throw error;
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "disk-full",
+        message:
+          "There is no room for this file on the computer your Opensteer runs on. Free up space there, then try again.",
+        cause: error,
+      });
+    }
+  }
+  async #receive(input: AttachmentUpload): Promise<Attachment> {
     const id = AttachmentIdSchema.parse(input.attachmentId);
     const row = await this.#store.getForUser(id, input.userId);
     if (row.uploaderId !== input.userId)

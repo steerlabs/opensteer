@@ -3,6 +3,7 @@
 // green and tested this commit's tree on this commit's parent, it already ran every lane whose
 // result follows from the tree and its diff, so the main push does not run them again.
 // Dependency-free: `changes` runs this before any install.
+import { browserShards } from "./ci-sharding.mjs";
 
 /**
  * Lanes a pull request selects exactly as a main push of the same diff does. Main still runs
@@ -88,9 +89,33 @@ export async function findReuse({ sha, repository, token, request = fetch }) {
   return undefined;
 }
 
-/** The plan with the reusable lanes it selected recorded as reused instead of run. */
-export function applyReuse(plan, reused) {
-  const lanes = reusableLanes.filter((lane) => plan.lanes[lane]);
+/**
+ * The plan without what the pull request already ran on this tree. `ran` is that run's own plan,
+ * which may be narrower than main's: what it left out stays in the plan, so main proves it. A
+ * plan that could not be made says nothing about what ran, so main runs everything it selected.
+ */
+export function applyReuse(plan, reused, ran = plan) {
+  if (ran.detectionError) return plan;
+  const files = {};
+  const shards = { ...plan.shards };
+  for (const lane of ["tests", "integration"]) {
+    const done = new Set(ran.files[lane]);
+    files[lane] = plan.files[lane].filter((file) => !done.has(file));
+    shards[lane] = Math.ceil(
+      (plan.shards[lane] * files[lane].length) / (plan.files[lane].length || 1),
+    );
+  }
+  const browser = Object.fromEntries(
+    Object.entries(plan.browser).map(([part, selected]) => [part, selected && !ran.browser[part]]),
+  );
+  shards["browser-journeys"] = browserShards(browser);
+  const rest = {
+    "build-types": JSON.stringify(plan.typecheck) !== JSON.stringify(ran.typecheck),
+    tests: files.tests.length > 0,
+    integration: files.integration.length > 0,
+    "browser-journeys": shards["browser-journeys"] > 0,
+  };
+  const lanes = reusableLanes.filter((lane) => plan.lanes[lane] && !rest[lane]);
   if (!lanes.length) return plan;
   return {
     ...plan,
@@ -99,11 +124,12 @@ export function applyReuse(plan, reused) {
       `pull request #${reused.pullRequest} run ${reused.run} passed ${lanes.join(", ")} on this tree`,
     ],
     // What the reused run covered, for the record; Check re-verifies the run itself.
-    reused: { ...reused, lanes, files: plan.files, typecheck: plan.typecheck },
-    files: { tests: [], integration: [] },
+    reused: { ...reused, lanes, files: ran.files, browser: ran.browser, typecheck: ran.typecheck },
+    files,
+    browser,
     whole: { tests: false, integration: false },
-    shards: { tests: 0, integration: 0 },
-    typecheck: [],
+    shards,
+    typecheck: rest["build-types"] ? plan.typecheck : [],
     lanes: { ...plan.lanes, ...Object.fromEntries(lanes.map((lane) => [lane, false])) },
   };
 }

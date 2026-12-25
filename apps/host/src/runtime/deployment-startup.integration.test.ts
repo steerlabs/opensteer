@@ -7,7 +7,7 @@ import { parseHostConfig } from "@opensteer/config";
 import {
   hostApiVersion,
   hostApiVersionHeader,
-  minimumHostApiVersion,
+  minimumServedApiVersion,
 } from "@opensteer/deployment-authority";
 import {
   cloneTestDatabase,
@@ -135,7 +135,7 @@ it("cold starts and shuts down a fresh personal Host with independent version ad
     expect(descriptor.statusCode).toBe(200);
     expect(descriptor.json()).toMatchObject({
       kind,
-      apiVersion: minimumHostApiVersion,
+      apiVersion: minimumServedApiVersion,
       authority: { document: { deploymentShape: { kind } } },
     });
     for (const version of ["999", "1&opensteer_api_version=1"]) {
@@ -165,7 +165,7 @@ it("cold starts and shuts down a fresh personal Host with independent version ad
         url: "/v1/rpc/commands.dispatch",
         headers: {
           "content-type": "application/json",
-          [hostApiVersionHeader]: String(minimumHostApiVersion - 1),
+          [hostApiVersionHeader]: String(minimumServedApiVersion - 1),
         },
         payload: "{invalid",
       });

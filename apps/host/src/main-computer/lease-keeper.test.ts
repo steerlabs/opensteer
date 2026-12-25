@@ -151,6 +151,15 @@ describe("MainComputerLeaseKeeper", () => {
     await vi.advanceTimersByTimeAsync(clockCheckMs);
     expect(cloud.account.leases).toHaveLength(asked + 2);
     expect(cloud.account.leases.at(-1)).toMatchObject({ workReady: true });
+    // Moving away again takes Agent home along from the Linux computer, which may be asleep.
+    await state.seal({ transferId: "trf_1", at: new Date() });
+    await cloud.keeper.renewNow();
+    expect(cloud.account.leases.at(-1)).toMatchObject({ workReady: true });
+    // A move that has only just arrived is not this Home's to work on before the Account says so.
+    state.row!.sealedAt = null;
+    state.row!.pendingCompletionTransferId = "trf_2";
+    await cloud.keeper.renewNow();
+    expect(cloud.account.leases.at(-1)).not.toHaveProperty("workReady");
     cloud.keeper.close();
   });
 
@@ -206,7 +215,12 @@ describe("MainComputerLeaseKeeper", () => {
     const asked = account.leases.length;
     await pass(clock, 10 * hostLeaseRenewIntervalMilliseconds);
     expect(account.leases.length - asked).toBe(10);
-    await state.writeChange({ step: "waiting", startedAt: new Date(clock.wall()).toISOString() });
+    // The files travelled for hours before: that makes this wait no longer.
+    await state.writeChange({
+      step: "waiting",
+      startedAt: new Date(clock.wall() - 5 * 60 * 60_000).toISOString(),
+      pausedSince: new Date(clock.wall()).toISOString(),
+    });
     await lease.renewNow();
     account.supersededAt = 2;
     await pass(clock, 6_000);

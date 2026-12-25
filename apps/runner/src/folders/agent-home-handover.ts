@@ -1,10 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { lstat, mkdir, open, readFile, readdir, rename, rm, rmdir } from "node:fs/promises";
-import { join } from "node:path";
-import { packTree, unpackTree, type ArchiveDirectoryMode } from "@opensteer/deployment-archive";
+import { basename, dirname, join } from "node:path";
+import {
+  agentHomeArrival,
+  arrivedCopy,
+  clearArrivals,
+  packTree,
+  unpackTree,
+} from "@opensteer/deployment-archive";
 import {
   agentHomePackPartBytes,
+  AgentHomeSeedIdSchema,
   type AgentHomeSeedId,
   type HostHomeFileRequest,
   type RunFileTransfer,
@@ -23,11 +30,13 @@ import { z } from "zod";
  * Agent home's handover to this computer, when Opensteer moved to a Home whose Agent home lives
  * on another machine: the Host keeps the archive's Agent home until its main Runner has it.
  *
- * The handover is placed once and only into an Agent home with nothing in it, never over a file.
- * Everything waits in a staging folder inside Agent home (one filesystem, so each top-level entry
- * moves by rename) until the whole tree arrived and proved itself. A journal in this Runner's own
- * data names what moves, so an interrupted placement resumes without ever taking a file it did not
- * bring for its own, and a marker there says the handover is done, so asking again changes nothing.
+ * The handover is placed once and only into an Agent home with nothing in it, never over a file. An
+ * Agent home already here, from when Opensteer last ran on this computer, is set aside beside it.
+ * Everything waits in a staging folder inside Agent home, or beside it when a move's copy brought it
+ * (one filesystem, so each top-level entry moves by rename), until the whole tree arrived and proved
+ * itself. A journal in this Runner's own data names what moves, so an interrupted placement resumes
+ * without ever taking a file it did not bring for its own, and a marker there says the handover is
+ * done, so asking again changes nothing.
  */
 export class AgentHomeHandoverError extends Error {
   readonly code: "conflict" | "unavailable";
@@ -99,6 +108,37 @@ function notEmpty(agentHome: string, name: string): AgentHomeHandoverError {
   );
 }
 
+/** Renames an Agent home that is in the way to `<Agent home>.before-<handover>`, as a Mac does. */
+async function setAside(agentHome: string, seedId: AgentHomeSeedId): Promise<void> {
+  const parent = dirname(agentHome);
+  const aside = join(parent, `${basename(agentHome)}.before-${seedId}`);
+  if (await exists(aside)) throw notEmpty(agentHome, (await readdir(agentHome))[0] ?? "");
+  await rename(agentHome, aside);
+  await ensurePrivateDirectory(agentHome);
+  await syncDirectory(parent);
+}
+
+/**
+ * Only the last Agent home set aside is kept, once this handover is in place: Opensteer took the
+ * content of each along when it moved away, and this computer's disk is small. An older one is known
+ * by its marker, the handover it made room for was placed here; any other folder with such a name is
+ * not ours.
+ */
+async function forgetEarlier(
+  agentHome: string,
+  seedId: AgentHomeSeedId,
+  dataDirectory: string,
+): Promise<void> {
+  const parent = dirname(agentHome);
+  const label = `${basename(agentHome)}.before-`;
+  for (const name of await readdir(parent)) {
+    if (!name.startsWith(label) || name === label + seedId) continue;
+    const earlier = AgentHomeSeedIdSchema.safeParse(name.slice(label.length));
+    if (earlier.success && (await exists(markerPath(dataDirectory, earlier.data))))
+      await rm(join(parent, name), { recursive: true, force: true });
+  }
+}
+
 export interface AgentHomeHandoverInput {
   /** The canonical Agent home on this computer, already created. */
   readonly agentHome: string;
@@ -107,6 +147,8 @@ export interface AgentHomeHandoverInput {
   readonly dataDirectory: string;
   /** The handover's tree, as the Host serves it (`packTree` format). */
   readonly fetch: (signal: AbortSignal) => Promise<AsyncIterable<Uint8Array>>;
+  /** The archive whose copy brought the tree here before Opensteer moved: nothing is fetched. */
+  readonly arrivedBy?: string | undefined;
   readonly signal: AbortSignal;
 }
 
@@ -118,10 +160,20 @@ export async function applyAgentHomeHandover(
   await ensurePrivateDirectory(handoverState(dataDirectory));
   const marker = markerPath(dataDirectory, seedId);
   const journalFile = journalPath(dataDirectory, seedId);
-  const staging = join(agentHome, stagingName(seedId));
+  const arrival = input.arrivedBy ? agentHomeArrival(agentHome, input.arrivedBy) : undefined;
+  const fetching = join(agentHome, stagingName(seedId));
+  const staging = arrival?.directories["agent-home"] ?? fetching;
+  /** Only once everything is in place: until then, whatever lies here may be all there is of it. */
+  const clear = async () => {
+    if (arrival) await rm(arrival.folder, { recursive: true, force: true });
+    // A move that did without its copies in the end took everything in its archive.
+    else await clearArrivals(agentHome);
+    await rmdir(fetching).catch(() => undefined);
+    await forgetEarlier(agentHome, seedId, dataDirectory);
+  };
   if (await exists(marker)) {
     // Placed before; only an emptied staging folder of ours may be left.
-    await rmdir(staging).catch(() => undefined);
+    await clear();
     return "already-placed";
   }
   signal.throwIfAborted();
@@ -131,35 +183,34 @@ export async function applyAgentHomeHandover(
     throw error;
   });
   if (journalText !== undefined) journal = JournalSchema.parse(JSON.parse(journalText));
-  const others = (await readdir(agentHome)).filter((name) => name !== stagingName(seedId));
+  const others = async () =>
+    (await readdir(agentHome)).filter((name) => name !== stagingName(seedId));
   if (!journal) {
+    const copy = arrival && (await arrivedCopy(arrival));
+    if (arrival && !copy)
+      throw new AgentHomeHandoverError(
+        "unavailable",
+        "Agent home has not all arrived on this computer yet",
+      );
     // Nothing of this handover was placed: whatever staging is left is an unfinished fetch.
-    for (const name of others) throw notEmpty(agentHome, name);
-    await rm(staging, { recursive: true, force: true });
+    await rm(fetching, { recursive: true, force: true });
+    if ((await others()).length > 0) await setAside(agentHome, seedId);
     signal.throwIfAborted();
-    const tree = await input.fetch(signal);
-    let unpacked: Awaited<ReturnType<typeof unpackTree>>;
-    try {
-      unpacked = await unpackTree(tree, "agent-home", staging);
-    } catch (error) {
-      await rm(staging, { recursive: true, force: true }).catch(() => undefined);
-      throw error;
-    }
+    const { directoryModes } = copy ?? (await fetchTree(input, fetching));
     signal.throwIfAborted();
     // Another writer put something in Agent home meanwhile: still nothing is overwritten.
-    for (const name of (await readdir(agentHome)).filter((n) => n !== stagingName(seedId)))
-      throw notEmpty(agentHome, name);
+    for (const name of await others()) throw notEmpty(agentHome, name);
     journal = {
       names: (await readdir(staging)).sort(),
-      directoryModes: unpacked.directoryModes
-        .filter((entry: ArchiveDirectoryMode) => entry.segments.length > 0)
+      directoryModes: directoryModes
+        .filter((entry) => entry.segments.length > 0)
         .map(({ segments, mode }) => ({ segments: [...segments], mode })),
     };
     await writeDurable(journalFile, JSON.stringify(journal));
   } else {
     // Resuming a placement: only entries this handover brought may already be in place.
     const brought = new Set(journal.names);
-    for (const name of others) if (!brought.has(name)) throw notEmpty(agentHome, name);
+    for (const name of await others()) if (!brought.has(name)) throw notEmpty(agentHome, name);
   }
   const remaining = (await exists(staging)) ? new Set(await readdir(staging)) : new Set<string>();
   for (const name of journal.names) {
@@ -184,8 +235,18 @@ export async function applyAgentHomeHandover(
     });
   await writeDurable(marker, `${JSON.stringify({ seedId, placedAt: new Date().toISOString() })}\n`);
   await rm(journalFile, { force: true });
-  await rmdir(staging).catch(() => undefined);
+  await clear();
   return "placed";
+}
+
+async function fetchTree(input: AgentHomeHandoverInput, staging: string) {
+  const tree = await input.fetch(input.signal);
+  try {
+    return await unpackTree(tree, "agent-home", staging);
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 interface PackSession {

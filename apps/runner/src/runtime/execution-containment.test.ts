@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { spawnSupervised } from "@opensteer/harness";
+import { engineQuestion, spawnSupervised } from "@opensteer/harness";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { ExecutionContainment, executionScopeVariable } from "./execution-containment.js";
 import { LinuxExecutionCgroups, type ExecutionCgroupFs } from "./execution-cgroup.js";
@@ -442,6 +442,18 @@ describe("ExecutionContainment.liveRoots", () => {
     dirs.set(appLeaf, "");
     expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(true);
 
+    // An engine asked for its models, with the engine's own launcher -> clean. The same
+    // program left behind without its supervisor -> rejected.
+    supervised.push({ pid: 600, environment: { ...engineQuestion } });
+    dirs.set(`${root}/runner`, "100\n200\n300\n600\n601\n602\n");
+    stats.set(601, "601 (node) S 600 600 600 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 12");
+    stats.set(602, "602 (opencode) S 601 600 600 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 13");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(true);
+    stats.set(602, "602 (opencode) S 1 600 600 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 13");
+    expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
+    supervised.pop();
+    dirs.set(`${root}/runner`, "100\n200\n300\n");
+
     // 7. Leaf process not parented by the parked scope's supervisor -> rejected.
     stats.set(201, "201 (sleep) S 1 201 201 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 10");
     expect(containment.serviceCgroupOnlyContains(["warm-1", "engine-hin_1"])).toBe(false);
@@ -648,6 +660,88 @@ describe("ExecutionContainment from supervised scopes, as on Windows", () => {
     await expect(containment.reapEarlierBoots()).resolves.toBe("proven");
     await expect(containment.liveRoots("run_2")).resolves.toBe(1);
     await other.child.terminate();
+  });
+});
+
+describe("ExecutionContainment when many executions end together", () => {
+  it("reads the computer's processes once for all that ask before it begins", async () => {
+    const listProcesses = vi.fn(async () => []);
+    const containment = new ExecutionContainment({
+      bootId: "boot",
+      dataDirectory: "/data",
+      listProcesses,
+      platform: "linux",
+    });
+    const proofs = await Promise.all(
+      Array.from({ length: 50 }, (_, index) => containment.terminate(`run-${index}`)),
+    );
+    expect(proofs).toEqual(Array.from({ length: 50 }, () => "proven"));
+    expect(listProcesses).toHaveBeenCalledTimes(1);
+  });
+
+  it("proves an execution gone only by a listing that began after its end was asked for", async () => {
+    const signalled = vi.fn();
+    type Listed = {
+      readonly identity: string;
+      readonly pid: number;
+      readonly ppid: number;
+      readonly scope: string;
+      readonly signal: typeof signalled;
+    };
+    const listings: PromiseWithResolvers<readonly Listed[]>[] = [];
+    const listProcesses = () => {
+      const listing = Promise.withResolvers<readonly Listed[]>();
+      listings.push(listing);
+      return listing.promise;
+    };
+    const containment = new ExecutionContainment({
+      bootId: "boot",
+      dataDirectory: "/data",
+      listProcesses,
+      platform: "linux",
+      probeAlive: () => "gone",
+    });
+    const first = containment.terminate("first");
+    await vi.waitFor(() => expect(listings).toHaveLength(1));
+
+    // The first listing is under way and may already have passed where these are found.
+    const settled = vi.fn();
+    const later = ["second", "third"].map((id) => containment.terminate(id));
+    void Promise.all(later).then(settled);
+    listings[0]!.resolve([]);
+    await expect(first).resolves.toBe("proven");
+    await vi.waitFor(() => expect(listings).toHaveLength(2));
+    expect(settled).not.toHaveBeenCalled();
+
+    // The second one still runs: the third is proven gone by the same listing, the second is not.
+    const running = {
+      identity: "4242@1",
+      pid: 4242,
+      ppid: 1,
+      scope: containment.scope("second"),
+      signal: signalled,
+    };
+    listings[1]!.resolve([running]);
+    await expect(later[1]).resolves.toBe("proven");
+    await vi.waitFor(() => expect(listings).toHaveLength(3));
+    expect(signalled).toHaveBeenCalledWith("SIGTERM");
+    expect(settled).not.toHaveBeenCalled();
+    listings[2]!.resolve([]);
+    await expect(later[0]).resolves.toBe("proven");
+  });
+
+  it("goes on after a listing that failed", async () => {
+    const listProcesses = vi
+      .fn(async () => [])
+      .mockRejectedValueOnce(new Error("Could not list processes"));
+    const containment = new ExecutionContainment({
+      bootId: "boot",
+      dataDirectory: "/data",
+      listProcesses,
+      platform: "linux",
+    });
+    await expect(containment.terminate("first")).rejects.toThrow("Could not list processes");
+    await expect(containment.terminate("second")).resolves.toBe("proven");
   });
 });
 

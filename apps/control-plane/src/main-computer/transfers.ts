@@ -8,27 +8,38 @@ import {
   ArchiveManifestSummarySchema,
   HostTransferArchiveRequestSchema,
   HostTransferBeginRequestSchema,
+  HostTransferCopyRequestSchema,
   TransferTargetSchema,
   transferArchiveDownloadPath,
+  transferCopyDownloadPath,
   type HostTransferBeginRequest,
+  transferCopyNames,
+  type TransferCopyName,
   type TransferState,
   type TransferView,
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
+  AccountDeploymentReclaimRequestSchema,
   AccountTransferClaimRequestSchema,
   CloudComputerTransferStatusRequestSchema,
   CloudComputerTransferStatusResponseSchema,
   HostTransferCompleteRequestSchema,
   HostTransferCompleteResponseSchema,
   TransferClaimSchema,
+  TransferCopyOfferSchema,
   mainComputerTransferProofSigningBytes,
+  type AccountDeploymentReclaimRequest,
+  type AccountDeploymentReclaimResponse,
   type AccountTransferClaimRequest,
+  type AccountTransferCopyRequest,
   type CloudComputerTransferStatusRequest,
   type CloudComputerTransferStatusResponse,
   type HostTransferCompleteRequest,
   type HostTransferCompleteResponse,
   type TransferClaim,
+  type TransferCopyOffer,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
+import { transferCopySecrets } from "@opensteer/control-plane-protocol/transfer-copy-secrets";
 import { sha256Base64Url } from "@opensteer/core/crypto";
 import type { ConnectOperationId } from "@opensteer/control-plane-protocol";
 import type { DeploymentId, HostInstanceId } from "@opensteer/core";
@@ -48,12 +59,22 @@ import { lockConnectSession } from "../database/advisory-locks.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
 import { lockCurrentMainComputer } from "./authority.js";
-import { flippedLease, presentedHostCredentialHash, type LeaseTransferLookup } from "./lease.js";
+import {
+  flippedLease,
+  leaseRunOut,
+  presentedHostCredentialHash,
+  type LeaseTransferLookup,
+} from "./lease.js";
 
 /** How long a claim keeps others out; the same claimer may claim again at any time. */
 export const transferClaimMilliseconds = 30 * 60 * 1_000;
 /** A `ready` transfer nobody completed in this long is cancelled. */
 export const readyTransferMilliseconds = 24 * 60 * 60 * 1_000;
+/**
+ * A transfer still `preparing` after this long is cancelled: a large Agent home on a slow line may
+ * take days, and the Linux computer it goes to runs all the while.
+ */
+export const preparingTransferMilliseconds = 7 * 24 * 60 * 60 * 1_000;
 /** The longest a completion proof may be valid for, and the clock skew it tolerates. */
 const proofWindowMilliseconds = 5 * 60 * 1_000;
 const proofSkewMilliseconds = 60 * 1_000;
@@ -101,6 +122,11 @@ export interface TransferCloudComputers {
   ): Promise<boolean>;
   /** Called after a flip committed, so billing and deletion pick up what changed. */
   afterFlip(): void;
+  /**
+   * Makes the computer that keeps Agent home there, before the Opensteer is. False when that
+   * computer cannot bring a copy over by itself: then no copy is offered to it.
+   */
+  prepareCopies?(computerId: string): Promise<boolean>;
 }
 
 export interface DeploymentTransferServiceOptions {
@@ -181,10 +207,15 @@ const refusal = (
 ) => new ControlPlaneError("conflict", message, { reason });
 const transferNotFound = () => new ControlPlaneError("not_found", "Transfer not found");
 
-/** The key and download token a ready transfer's source sealed its archive with. */
+/** What a transfer's source seals its copies and its archive with, and serves them for. */
 interface ArchiveSecrets {
   readonly dataKey: string;
   readonly downloadToken: string;
+  /** Names the copies; only a transfer whose source offered them has it. */
+  readonly archiveId?: string;
+  readonly agentHome?: string;
+  /** The Mac that asked for the copies after a recent sign-in, by the hash of its claimant key. */
+  readonly copier?: string | undefined;
 }
 
 /**
@@ -295,6 +326,156 @@ export class DeploymentTransferService {
   }
 
   /**
+   * The main computer serves the files of this change while it goes on working: the Account hands
+   * the Cloud Computer it moves to what brings them over. Nothing is claimed by that, and the change
+   * stays `preparing`.
+   */
+  async offerCopy(authorization: string | undefined, transferId: string, input: unknown) {
+    const credentialHash = presentedHostCredentialHash(authorization);
+    const copy = HostTransferCopyRequestSchema.parse(input);
+    const target = await this.#database.transaction().execute(async (tx) => {
+      const current = await lockCurrentMainComputer(tx, credentialHash, {}, "update");
+      const transfer = await lockTransfer(tx, transferId, current.deploymentId);
+      if (transfer.kind !== "change" || transfer.fromEpoch !== current.epoch)
+        throw transferNotFound();
+      const target = TransferTargetSchema.nullable().parse(transfer.target);
+      if (!target) throw transferNotFound();
+      if (transfer.state !== "preparing")
+        throw refusal("This move is no longer being prepared", "main-computer-transfer-not-ready");
+      const offered = this.#offered(transfer);
+      if (offered && offered.dataKey !== copy.dataKey)
+        throw refusal("This move already has a copy", "main-computer-transfer-not-ready");
+      await tx
+        .updateTable("deploymentTransfers")
+        .set({ sealedArchive: this.#sealArchive(transfer, { ...copy, copier: offered?.copier }) })
+        .where("id", "=", transferId)
+        .execute();
+      return target;
+    });
+    // Its own transaction, as every other notification that makes that computer.
+    if (
+      target.kind === "cloud-computer" &&
+      !(await this.#cloudComputers?.prepareCopies?.(target.computerId))
+    ) {
+      await this.#database
+        .updateTable("deploymentTransfers")
+        .set({ sealedArchive: null })
+        .where("id", "=", transferId)
+        .where("state", "=", "preparing")
+        .execute();
+      throw transferNotFound();
+    }
+    return { transferId, state: "preparing" as const };
+  }
+
+  /** The copies on offer to a Cloud Computer waiting to adopt, for one of its machines. */
+  async copyOffer(
+    computerId: string,
+    names: readonly TransferCopyName[],
+  ): Promise<TransferCopyOffer | null> {
+    const offered = await this.#database.transaction().execute(async (tx) => {
+      const transfer = await tx
+        .selectFrom("deploymentTransfers")
+        .innerJoin(
+          "cloudComputers",
+          "cloudComputers.adoptDeploymentId",
+          "deploymentTransfers.deploymentId",
+        )
+        .select(transferColumns.map((column) => `deploymentTransfers.${column}` as const))
+        .where("cloudComputers.id", "=", computerId as never)
+        .where("cloudComputers.state", "=", "active")
+        .where("cloudComputers.tombstonedAt", "is", null)
+        .where("cloudComputers.deletionRequestedAt", "is", null)
+        .where("deploymentTransfers.state", "=", "preparing")
+        .where("deploymentTransfers.sealedArchive", "is not", null)
+        .executeTakeFirst();
+      if (!transfer) return null;
+      const target = TransferTargetSchema.nullable().parse(transfer.target);
+      if (target?.kind !== "cloud-computer" || target.computerId !== computerId) return null;
+      const origin = await connectOrigin(tx, transfer.deploymentId);
+      return origin ? { transfer: transfer as TransferRow, origin } : null;
+    });
+    return offered && this.#copyOffer(offered.transfer, offered.origin, names);
+  }
+
+  async offersCopies(accountId: ControlPlaneAccountId, transferId: string): Promise<boolean> {
+    return this.#database.transaction().execute(async (tx) => {
+      const deploymentId = await ownedTransferDeployment(tx, accountId, transferId);
+      const transfer = await lockTransfer(tx, transferId, deploymentId);
+      return transfer.state === "preparing" && transfer.sealedArchive !== null;
+    });
+  }
+
+  /** The copies on offer to the Mac this change is aimed at; null while there are none. */
+  async copyForMac(
+    accountId: ControlPlaneAccountId,
+    transferId: string,
+    request: AccountTransferCopyRequest,
+  ): Promise<TransferCopyOffer | null> {
+    return this.#database.transaction().execute(async (tx) => {
+      const deploymentId = await ownedTransferDeployment(tx, accountId, transferId);
+      const transfer = await lockTransfer(tx, transferId, deploymentId);
+      const target = TransferTargetSchema.nullable().parse(transfer.target);
+      if (target?.kind !== "device" || target.deviceId !== request.deviceId)
+        throw refusal("This move is for another computer", "main-computer-target-unavailable");
+      const offered = this.#offered(transfer);
+      const origin = await connectOrigin(tx, deploymentId);
+      if (transfer.state !== "preparing" || !offered || !origin) return null;
+      await tx
+        .updateTable("deploymentTransfers")
+        .set({
+          sealedArchive: this.#sealArchive(transfer, {
+            ...offered,
+            copier: macClaimantHash(request.claimantKey),
+          }),
+        })
+        .where("id", "=", transferId)
+        .execute();
+      return this.#copyOffer(transfer, origin, transferCopyNames);
+    });
+  }
+
+  /** Whether this Mac asked for the transfer's copies, which it could only after a recent sign-in. */
+  async copiedByMac(
+    accountId: ControlPlaneAccountId,
+    transferId: string,
+    claimantKey: string,
+  ): Promise<boolean> {
+    return this.#database.transaction().execute(async (tx) => {
+      const deploymentId = await ownedTransferDeployment(tx, accountId, transferId);
+      const transfer = await lockTransfer(tx, transferId, deploymentId);
+      const copier = this.#offered(transfer)?.copier;
+      // No longer than a transfer may take, even where `sweep` has not ended it yet.
+      const age = this.#now().getTime() - transfer.createdAt.getTime();
+      return (
+        copier !== undefined &&
+        age <= preparingTransferMilliseconds + readyTransferMilliseconds &&
+        sameHash(copier, macClaimantHash(claimantKey))
+      );
+    });
+  }
+
+  #copyOffer(
+    transfer: TransferRow,
+    origin: string,
+    names: readonly TransferCopyName[],
+  ): TransferCopyOffer | null {
+    const { archiveId, agentHome, ...secrets } = this.#openArchive(transfer);
+    if (!archiveId) return null;
+    return TransferCopyOfferSchema.parse({
+      transferId: transfer.id,
+      deploymentId: transfer.deploymentId,
+      archiveId,
+      ...(agentHome && names.includes("agent-home") ? { from: agentHome } : {}),
+      copies: names.map((name) => ({
+        name,
+        url: new URL(transferCopyDownloadPath(transfer.id, name), origin).toString(),
+        ...transferCopySecrets(secrets, name),
+      })),
+    });
+  }
+
+  /**
    * The main computer wrote the quiesced archive for this change on its own disk and serves it:
    * the Account keeps the key and download token, sealed, to hand to the target that claims it.
    */
@@ -318,20 +499,16 @@ export class DeploymentTransferService {
           "bad_request",
           "A move needs an archive written while this computer was sealed for it",
         );
-      const secrets: ArchiveSecrets = {
-        dataKey: archive.dataKey,
-        downloadToken: archive.downloadToken,
-      };
+      // What its copies were sealed with, if it offered any.
+      const offered = this.#offered(transfer);
+      if (offered && offered.dataKey !== archive.dataKey)
+        throw refusal("This move has another key", "main-computer-transfer-not-ready");
       await tx
         .updateTable("deploymentTransfers")
         .set({
           state: "ready",
           readyAt: this.#now(),
-          sealedArchive: this.#cipher.seal(
-            archiveContext(transferId),
-            transfer.fromEpoch,
-            JSON.stringify(secrets),
-          ),
+          sealedArchive: this.#sealArchive(transfer, { ...archive, copier: offered?.copier }),
           archiveSizeBytes: archive.sizeBytes,
           archiveManifest: JSON.stringify(archive.manifest),
         })
@@ -404,6 +581,83 @@ export class DeploymentTransferService {
     if (!claimed)
       throw refusal("Update Opensteer on this Mac to move it here.", "main-computer-update-needed");
     return this.#claimAnswer(claimed);
+  }
+
+  /**
+   * Opens a transfer for a Mac this Opensteer moved away from, from the copy it kept there: only
+   * once the main computer's lease has run out, and only for an instance that was its main computer.
+   * Asked again by the same Mac, it answers with a new token. The main computer's next renewal
+   * cancels it (`MainComputerLeaseStore.renew`), so at the flip it had not been heard from since.
+   */
+  async reclaim(
+    accountId: ControlPlaneAccountId,
+    deploymentId: DeploymentId,
+    input: AccountDeploymentReclaimRequest,
+  ): Promise<AccountDeploymentReclaimResponse> {
+    const request = AccountDeploymentReclaimRequestSchema.parse(input);
+    return this.#database.transaction().execute(async (tx) => {
+      await lockOwnedDeployment(tx, accountId, deploymentId);
+      const now = this.#now();
+      const { epoch, leaseExpiresAt } = await tx
+        .selectFrom("deployments")
+        .select(["epoch", "leaseExpiresAt"])
+        .where("id", "=", deploymentId)
+        .executeTakeFirstOrThrow();
+      const former = await tx
+        .selectFrom("deploymentFormerInstances")
+        .select("epoch")
+        .where("deploymentId", "=", deploymentId)
+        .where("hostInstanceId", "=", request.hostInstanceId)
+        .executeTakeFirst();
+      if (!former) throw transferNotFound();
+      if (!leaseRunOut(leaseExpiresAt, now))
+        return { status: "lease-active", leaseEndsAt: leaseExpiresAt.toISOString() };
+      const open = await openTransfer(tx, deploymentId);
+      if (open && open.kind !== "restore")
+        throw refusal("Another move of this Opensteer is open", "main-computer-transfer-open");
+      const id = open?.id ?? `dtr_${crypto.randomUUID()}`;
+      if (!open)
+        await tx
+          .insertInto("deploymentTransfers")
+          .values({
+            id,
+            deploymentId,
+            kind: "restore",
+            fromEpoch: epoch,
+            state: "ready",
+            target: null,
+            claimantHash: null,
+            claimerKind: null,
+            claimerComputerId: null,
+            claimExpiresAt: null,
+            completionTokenHash: null,
+            completedHostInstanceId: null,
+            sealedResult: null,
+            createdAt: now,
+            readyAt: now,
+            completedAt: null,
+            cancelledAt: null,
+          })
+          .execute();
+      const { completionToken } = await this.#hold(
+        tx,
+        await lockTransfer(tx, id, deploymentId),
+        request.claimantKey,
+        { kind: "mac", accountId },
+      );
+      const connect = await tx
+        .selectFrom("deploymentConnect")
+        .select("generation")
+        .where("deploymentId", "=", deploymentId)
+        .executeTakeFirst();
+      return {
+        status: "claimed",
+        transferId: id,
+        fromEpoch: epoch,
+        completionToken,
+        connectGeneration: Number(connect?.generation ?? 0),
+      };
+    });
   }
 
   /**
@@ -774,18 +1028,28 @@ export class DeploymentTransferService {
     return answer;
   }
 
-  /** Cancels ready transfers nobody completed in a day. */
+  /** Cancels transfers nobody finished in their time. */
   async sweep(): Promise<void> {
     const now = this.#now();
     const stale = await this.#database
       .selectFrom("deploymentTransfers")
-      .select(["id", "deploymentId"])
-      .where("state", "=", "ready")
-      .where("readyAt", "<", new Date(now.getTime() - readyTransferMilliseconds))
+      .select(["id", "deploymentId", "state"])
+      .where((where) =>
+        where.or([
+          where.and([
+            where("state", "=", "ready"),
+            where("readyAt", "<", new Date(now.getTime() - readyTransferMilliseconds)),
+          ]),
+          where.and([
+            where("state", "=", "preparing"),
+            where("createdAt", "<", new Date(now.getTime() - preparingTransferMilliseconds)),
+          ]),
+        ]),
+      )
       .orderBy("id")
       .limit(100)
       .execute();
-    for (const { id, deploymentId } of stale)
+    for (const { id, deploymentId, state } of stale)
       await this.#database.transaction().execute(async (tx) => {
         await tx
           .selectFrom("deployments")
@@ -794,7 +1058,7 @@ export class DeploymentTransferService {
           .forNoKeyUpdate()
           .executeTakeFirst();
         const transfer = await lockTransfer(tx, id, deploymentId);
-        if (transfer.state === "ready") await this.#cancel(tx, transfer);
+        if (transfer.state === state) await this.#cancel(tx, transfer);
       });
   }
 
@@ -821,8 +1085,13 @@ export class DeploymentTransferService {
         "The computer moving this Opensteer cannot be reached through Opensteer Connect",
         "main-computer-transfer-not-ready",
       );
+    return { transfer, origin, ...(await this.#hold(tx, transfer, claimantKey, claimer)) };
+  }
+
+  /** Records the claim, and the one token that completes the transfer. */
+  async #hold(tx: Tx, transfer: TransferRow, claimantKey: string, claimer: TransferClaimer) {
     const now = this.#now();
-    const claimantHash = sha256Base64Url(`${claimer.kind}\0${claimantKey}`);
+    const claimantHash = claimerHash(claimer.kind, claimantKey);
     if (
       transfer.claimantHash &&
       transfer.claimExpiresAt &&
@@ -856,7 +1125,7 @@ export class DeploymentTransferService {
       })
       .where("id", "=", transfer.id)
       .execute();
-    return { transfer, origin, completionToken, claimExpiresAt };
+    return { completionToken, claimExpiresAt };
   }
 
   #claimAnswer(claimed: {
@@ -882,6 +1151,19 @@ export class DeploymentTransferService {
       completionToken: claimed.completionToken,
       claimExpiresAt: claimed.claimExpiresAt.toISOString(),
     });
+  }
+
+  #sealArchive(transfer: TransferRow, secrets: ArchiveSecrets): string {
+    const { dataKey, downloadToken, archiveId, agentHome, copier } = secrets;
+    return this.#cipher.seal(
+      archiveContext(transfer.id),
+      transfer.fromEpoch,
+      JSON.stringify({ dataKey, downloadToken, archiveId, agentHome, copier }),
+    );
+  }
+
+  #offered(transfer: TransferRow): ArchiveSecrets | null {
+    return transfer.sealedArchive === null ? null : this.#openArchive(transfer);
   }
 
   #openArchive(transfer: TransferRow): ArchiveSecrets {
@@ -947,6 +1229,10 @@ async function connectOrigin(tx: Tx, deploymentId: DeploymentId): Promise<string
     ? connect.origin
     : undefined;
 }
+
+const claimerHash = (kind: TransferClaimer["kind"], claimantKey: string) =>
+  sha256Base64Url(`${kind}\0${claimantKey}`);
+const macClaimantHash = (claimantKey: string) => claimerHash("mac", claimantKey);
 
 async function lockTransfer(tx: Tx, transferId: string, deploymentId: DeploymentId) {
   const transfer = await tx

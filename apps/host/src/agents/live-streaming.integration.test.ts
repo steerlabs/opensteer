@@ -28,6 +28,7 @@ import {
 import { CodexHarnessDriver } from "@opensteer/harness-codex";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
+import { PersonalLiveText } from "../runtime/personal-live-text.js";
 import { startVerticalStack, type VerticalStack } from "./vertical-stack.test-support.js";
 
 /*
@@ -324,6 +325,76 @@ integration("live streaming across the deployment", () => {
       ),
     );
     console.info(`Live streaming E2E evidence: ${outputDirectory}`);
+  }, 180_000);
+  it("leaves live text with the Runner until somebody opens the task, then draws all of it at once", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "opensteer-live-"));
+    temporary.push(scratch);
+    const releaseFile = join(scratch, "release");
+    const arrived: { runId: RunId; replace: boolean }[] = [];
+    const accept = PersonalLiveText.prototype.accept;
+    const arriving = vi.spyOn(PersonalLiveText.prototype, "accept").mockImplementation(function (
+      this: PersonalLiveText,
+      live,
+      afterSequence,
+    ) {
+      for (const { op } of live.progress.items)
+        arrived.push({ runId: live.progress.runId, replace: op === "replace" });
+      return accept.call(this, live, afterSequence);
+    });
+    const following = vi.spyOn(PersonalLiveText.prototype, "followReaders");
+    try {
+      const active = await start(releaseFile);
+      const threadId = await active.createThread({ modelSelection, title: "Write unwatched" });
+      const { runId } = await active.queueMessage({ text: "Write at length.", threadId });
+      const heldText = messageText(0, heldAfterDeltas);
+      // It has thought aloud, 300 pieces of it, and none came here.
+      await waitFor(
+        async () =>
+          (
+            await active.host.store.database
+              .selectFrom("transcriptItems")
+              .select("id")
+              .where("runId", "=", runId!)
+              .where("kind", "=", "reasoning")
+              .execute()
+          ).length === 1,
+        30_000,
+        "unread reasoning",
+      );
+      expect(arrived).toEqual([]);
+
+      const reader = await viewer(threadId);
+      await waitFor(() => streamedText(reader, threadId) === heldText, 30_000, "first reader");
+      expect(
+        entries(reader, threadId).filter((entry) => entry.kind === "message" && entry.streaming),
+      ).toHaveLength(1);
+      expect(arrived.every(({ replace }) => replace)).toBe(true);
+
+      // It goes away and comes back, as a phone does.
+      const before = arrived.length;
+      const followed = following.mock.calls.length;
+      reader.dispose();
+      await waitFor(() => following.mock.calls.length > followed, 30_000, "reader gone");
+      const back = await viewer(threadId);
+      await waitFor(() => streamedText(back, threadId) === heldText, 30_000, "returning reader");
+      expect(arrived.length).toBeGreaterThan(before);
+      await writeFile(releaseFile, "");
+      await waitFor(async () => (await runStatus(runId!)).status === "completed", 60_000, "end");
+      await waitFor(
+        () =>
+          entries(back, threadId).some(
+            (entry) => entry.kind === "run" && entry.status === "completed",
+          ),
+        30_000,
+        "reader saw the end",
+      );
+      expect(
+        entries(back, threadId).filter((entry) => entry.kind === "message" && entry.streaming),
+      ).toEqual([]);
+    } finally {
+      arriving.mockRestore();
+      following.mockRestore();
+    }
   }, 180_000);
   it("keeps an answer interrupted mid-stream in the durable record", async () => {
     const scratch = await mkdtemp(join(tmpdir(), "opensteer-live-"));

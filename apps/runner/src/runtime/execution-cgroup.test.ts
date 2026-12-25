@@ -9,6 +9,7 @@ import {
   parseCgroupV2Path,
   parsePositiveMemoryLimitBytes,
   runsMemoryLimitBytes,
+  runsMemoryMax,
   runsMemoryReserveBytes,
   verifyDelegatedCgroupRoot,
   type ExecutionCgroupFs,
@@ -79,7 +80,9 @@ class FakeCgroupFs implements ExecutionCgroupFs {
   }
 
   writeFile(target: string, data: string): void {
-    this.files.set(target, data);
+    // The kernel adds a controller to those already on.
+    const adds = path.posix.basename(target) === "cgroup.subtree_control" && data.startsWith("+");
+    this.files.set(target, adds ? `${this.files.get(target)} ${data.slice(1)}`.trim() : data);
     this.onWrite.get(target)?.(data);
   }
 }
@@ -112,6 +115,47 @@ describe("LinuxExecutionCgroups", () => {
     });
     expect(enableExecutionMemory("/unit", fs)).toBe(false);
   });
+
+  it("shares a busy processor between the Runner and the Runs, and gives a person's Run more of it", () => {
+    const fs = new FakeCgroupFs();
+    fs.addDir("/unit");
+    fs.files.set("/unit/cgroup.procs", String(process.pid));
+    expect(enableExecutionMemory("/unit", fs)).toBe(true);
+    const leafRoot = enableRunsMemoryDomain("/unit", 1_073_741_824, fs)!;
+    expect(fs.files.get("/unit/cgroup.subtree_control")).toBe("memory cpu");
+    expect(fs.files.get("/unit/runs/cgroup.subtree_control")).toBe("memory cpu");
+
+    const cgroups = new LinuxExecutionCgroups({ fs, installation: "i", leafRoot, root: "/unit" });
+    const weightOf = (executionId: string, asked?: boolean) => {
+      const dir = cgroups.directoryPath("rbt_1", executionId);
+      fs.addDir(dir);
+      fs.files.set(path.posix.join(dir, "cpu.weight"), "100\n");
+      expect(cgroups.prepare("rbt_1", executionId, asked)).toBe(dir);
+      return Number(fs.files.get(path.posix.join(dir, "cpu.weight")));
+    };
+    const agents = weightOf("run_agents");
+    expect(agents).toBe(100);
+    expect(weightOf("run_persons", true)).toBeGreaterThan(agents);
+    // One process answers for every Run of its engine, a person's among them.
+    expect(weightOf("engine-hin_1")).toBe(weightOf("run_persons", true));
+
+    // An engine kept warm goes from a person's Run back to an agent's.
+    const warm = cgroups.prepare("rbt_1", "run_persons", false)!;
+    expect(fs.files.get(path.posix.join(warm, "cpu.weight"))).toBe("100\n");
+  });
+
+  it("keeps memory and containment where the kernel will not share the processor", () => {
+    const fs = new FakeCgroupFs();
+    fs.addDir("/unit");
+    fs.onWrite.set("/unit/cgroup.subtree_control", (value) => {
+      if (value === "+cpu") throw new Error("EBUSY");
+      fs.files.set("/unit/cgroup.subtree_control", "memory");
+    });
+    expect(enableExecutionMemory("/unit", fs)).toBe(true);
+    const cgroups = new LinuxExecutionCgroups({ fs, installation: "i", root: "/unit" });
+    expect(cgroups.prepare("rbt_1", "run_1", true)).toBe(cgroups.directoryPath("rbt_1", "run_1"));
+  });
+
   it("parses /proc/self/cgroup and discovers delegated cgroup v2 roots only on Linux", () => {
     expect(parseCgroupV2Path("0::/user.slice/user-1000.slice/opensteer.service\n")).toBe(
       "/user.slice/user-1000.slice/opensteer.service",
@@ -246,24 +290,13 @@ describe("LinuxExecutionCgroups", () => {
     fs.addDir("/unit");
     fs.files.set("/unit/cgroup.procs", String(process.pid));
     fs.files.set("/unit/cgroup.subtree_control", "");
-    fs.onWrite.set("/unit/cgroup.subtree_control", (value) => {
-      if (value === "+memory") fs.files.set("/unit/cgroup.subtree_control", "memory");
-    });
     expect(enableExecutionMemory("/unit", fs)).toBe(true);
 
     const limit = runsMemoryLimitBytes(8_319_655_936)!;
-    const origWrite = fs.writeFile.bind(fs);
-    fs.writeFile = (target, data) => {
-      origWrite(target, data);
-      if (target === "/unit/runs/cgroup.subtree_control" && data === "+memory") {
-        fs.files.set(target, "memory");
-      }
-    };
-
     const runsRoot = enableRunsMemoryDomain("/unit", limit, fs);
     expect(runsRoot).toBe("/unit/runs");
     expect(fs.files.get("/unit/runs/memory.max")).toBe(`${limit}\n`);
-    expect(fs.files.get("/unit/runs/cgroup.subtree_control")).toBe("memory");
+    expect(fs.files.get("/unit/runs/cgroup.subtree_control")).toBe("memory cpu");
     // Runner remains outside runs/ with no memory.max cap.
     expect(fs.files.get("/unit/runner/cgroup.procs")).toBe(String(process.pid));
     expect(fs.files.get("/unit/runner/memory.max")).toBe("max\n");
@@ -271,19 +304,19 @@ describe("LinuxExecutionCgroups", () => {
     // Idempotent on second call.
     expect(enableRunsMemoryDomain("/unit", limit, fs)).toBe("/unit/runs");
 
-    // Dedicated run leaves sit inside runs/ with memory.oom.group=1; shared engine leaves keep 0.
+    // Out of memory the kernel ends one process, the command that grew, and never the whole Run:
+    // the agent reads "Killed" and goes on.
     const cgroups = new LinuxExecutionCgroups({
       fs,
       installation: "inst-1",
       leafRoot: runsRoot!,
-      oomGroupOnDedicatedLeaf: true,
       root: "/unit",
     });
     const runLeaf = cgroups.prepare("rbt_cur", "run_1")!;
     const sharedLeaf = cgroups.prepare("rbt_cur", "engine-hin_1")!;
     expect(runLeaf.startsWith("/unit/runs/opensteer-")).toBe(true);
     expect(sharedLeaf.startsWith("/unit/runs/opensteer-")).toBe(true);
-    expect(fs.files.get(path.posix.join(runLeaf, "memory.oom.group"))).toBe("1\n");
+    expect(fs.files.get(path.posix.join(runLeaf, "memory.oom.group"))).toBe("0\n");
     expect(fs.files.get(path.posix.join(sharedLeaf, "memory.oom.group"))).toBe("0\n");
 
     // Pre-upgrade stale leaf sitting directly under /unit is still reaped alongside /unit/runs.
@@ -298,6 +331,38 @@ describe("LinuxExecutionCgroups", () => {
       expect(fs.dirs.has(runsStaleLeaf)).toBe(false);
       expect(fs.dirs.has(runLeaf)).toBe(true);
     });
+  });
+
+  it("leaves runs/ without a limit where the kernel itself ends a process instead of thrashing", () => {
+    // At runs/memory.max with no swap the kernel evicts the programs' own pages, reads them back
+    // from the disk and ends nothing: every Run stands still. lru_gen/min_ttl_ms prevents that,
+    // but only while the whole computer runs short, never at a cgroup's limit.
+    const total = 16 * 1024 ** 3;
+    const guard = (enabled: string, minTtlMs: string) => {
+      const fs = new FakeCgroupFs();
+      fs.files.set("/sys/kernel/mm/lru_gen/enabled", enabled);
+      fs.files.set("/sys/kernel/mm/lru_gen/min_ttl_ms", minTtlMs);
+      return fs;
+    };
+    const limit = runsMemoryLimitBytes(total)!;
+    expect(runsMemoryMax(total, total, guard("0x0007\n", "1000\n"))).toBe("max");
+    // Off, an older kernel, or the working-set clock itself off: the limit stays.
+    expect(runsMemoryMax(total, total, guard("0x0007\n", "0\n"))).toBe(limit);
+    expect(runsMemoryMax(total, total, guard("0x0000\n", "1000\n"))).toBe(limit);
+    expect(runsMemoryMax(total, total, new FakeCgroupFs())).toBe(limit);
+    // Inside a smaller limit of its own the computer never runs short, so the limit stays.
+    expect(runsMemoryMax(total / 2, total, guard("0x0007\n", "1000\n"))).toBe(
+      runsMemoryLimitBytes(total / 2),
+    );
+    expect(runsMemoryMax(0, 0, new FakeCgroupFs())).toBeUndefined();
+
+    const fs = new FakeCgroupFs();
+    fs.addDir("/unit");
+    fs.onWrite.set("/unit/runs/cgroup.subtree_control", () => {
+      fs.files.set("/unit/runs/cgroup.subtree_control", "memory");
+    });
+    expect(enableRunsMemoryDomain("/unit", "max", fs)).toBe("/unit/runs");
+    expect(fs.files.get("/unit/runs/memory.max")).toBe("max\n");
   });
 
   it("scans runs/ on reap, readProcs, and killAndVerify even when domain setup falls back to leafRoot === root, and fails closed when runs/ is unreadable", async () => {

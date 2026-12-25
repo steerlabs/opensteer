@@ -114,7 +114,8 @@ describe("Runner Agent Skills", () => {
     expect(api).toContain(
       "including a resumed task, bind again with `tab()`, `app()` or `phone()` and observe before acting.",
     );
-    expect(api).toContain("Outside a delegation, show your work without being asked");
+    // A show takes the place of the person's tab whatever they are doing, so it is for when they want it.
+    expect(api).toContain("Do it when they asked to see it or it needs them now");
     const signIn = await readFile(
       join(bundle.paths["opensteer:computer-use"], "references", "sign-in.md"),
       "utf8",

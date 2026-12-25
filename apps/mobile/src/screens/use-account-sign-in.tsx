@@ -1,6 +1,7 @@
 import {
   accountCreateRequest,
   directSource,
+  signedInWords,
   startAccountSignIn,
   type AccountSignInFlow,
   type AccountSignInTarget,
@@ -32,6 +33,7 @@ interface OpenSheet {
   readonly choosing: AccountSignInProps["choosing"];
   readonly flow: AccountSignInFlow | null;
   readonly key: number;
+  readonly onDone?: (() => void) | undefined;
   readonly otherSources: (() => void) | null;
   readonly title: string;
   readonly whereLabel: string;
@@ -58,7 +60,7 @@ export function useAccountSignIn(
         flow={open.flow}
         key={open.key}
         onCancel={close}
-        onDone={({ accountLabel }) => done(open.added, accountLabel)}
+        onDone={(state) => done(state, open.added)}
         onReturn={() => setAside(false)}
         title={open.title}
       />
@@ -70,7 +72,7 @@ export function useAccountSignIn(
         onClose={() => close("leave")}
         {...(!open.added ? { onCancel: close } : {})}
         onOtherSources={open.otherSources}
-        onDone={({ accountLabel }) => done(open.added, accountLabel)}
+        onDone={(state) => done(state, open.added)}
         onShowTab={
           showTab
             ? (tabId) => {
@@ -119,7 +121,7 @@ export function useAccountSignInStep(
         onShowTab={options.onOpenPage ?? null}
         onCloseSheet={options.onCloseSheet}
         onOtherSources={open.otherSources}
-        onDone={({ accountLabel }) => done(open.added, accountLabel)}
+        onDone={(state) => done(state, open.added)}
         title={open.title}
         whereLabel={open.whereLabel}
       />
@@ -150,6 +152,7 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
     whereLabel: string,
     otherSources: (() => void) | null = null,
     selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined,
+    onDone?: () => void,
   ): void => {
     const flow = startAccountSignIn({
       client,
@@ -165,6 +168,7 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
       choosing: null,
       flow,
       key,
+      onDone,
       otherSources,
       title,
       whereLabel,
@@ -243,6 +247,9 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
   const signIn = (input: {
     readonly environmentId: string;
     readonly harnessInstanceId: string;
+    /** One of the account's MCP servers, signed in to instead of the account. */
+    readonly mcpServer?: string;
+    readonly onDone?: () => void;
     readonly request?: RequestedSignIn;
     readonly selectMethod?: (methods: readonly HarnessSetupMethod[]) => string | undefined;
     readonly title: string;
@@ -254,12 +261,14 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
         environmentId: input.environmentId,
         harnessInstanceId: input.harnessInstanceId,
         kind: "existing",
+        ...(input.mcpServer ? { mcpServer: input.mcpServer } : {}),
         ...(input.request ? { request: input.request } : {}),
       },
       input.title,
       input.whereLabel,
       null,
       input.selectMethod,
+      input.onDone,
     );
   };
   const close = (intent?: "leave"): void => {
@@ -274,19 +283,14 @@ function useSignInSession(client: HostClient, report: (outcome: AccountSignInOut
     });
   };
 
-  const done = (added: boolean, accountLabel: string | null): void => {
+  const done = (...signedIn: Parameters<typeof signedInWords>): void => {
     flowRef.current = null;
     setAside(false);
     setOpen(null);
-    const message = added
-      ? accountLabel
-        ? `Added ${accountLabel}`
-        : "Account added"
-      : accountLabel
-        ? `Signed in as ${accountLabel}`
-        : "Signed in";
+    const message = signedInWords(...signedIn);
     void AccessibilityInfo.announceForAccessibility(message);
     report({ kind: "done", message });
+    open?.onDone?.();
   };
   return { addAccount, aside, close, createAccount, done, open, setAside, signIn };
 }

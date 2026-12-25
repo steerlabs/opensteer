@@ -45,7 +45,9 @@ import {
   oauthProviderAuthServerMetadata,
   oauthProviderOpenIdConfigMetadata,
 } from "@better-auth/oauth-provider";
-import { APIError, betterAuth, type BetterAuthOptions } from "better-auth";
+import { APIError, betterAuth, type BetterAuthOptions, type BetterAuthPlugin } from "better-auth";
+import { createAuthEndpoint } from "better-auth/api";
+import { setSessionCookie } from "better-auth/cookies";
 import { verifyJwsAccessToken } from "better-auth/oauth2";
 import { jwt } from "better-auth/plugins";
 import { compactVerify, createLocalJWKSet, decodeJwt, type JWTPayload } from "jose";
@@ -209,6 +211,32 @@ export class IdentityService {
     this.#database = database;
     this.#options = options;
     this.#auth = this.#createAuth();
+  }
+
+  async #handleAuth(request: Request): Promise<Response> {
+    return this.#withLastingSession(await this.#auth.handler(request));
+  }
+
+  /** The sign-in library's answer, with the session cookie it gives lasting (`sessionCookie`). */
+  #withLastingSession(response: Response): Response {
+    const cookies = response.headers.getSetCookie();
+    const lasting = cookies.map((cookie) =>
+      cookie.startsWith(`${this.#sessionCookieName()}=`)
+        ? cookie.replace(
+            `Max-Age=${idleSessionSeconds}`,
+            `Max-Age=${absoluteSessionMilliseconds / 1_000}`,
+          )
+        : cookie,
+    );
+    if (lasting.every((cookie, index) => cookie === cookies[index])) return response;
+    const headers = new Headers(response.headers);
+    headers.delete("set-cookie");
+    writeCookies(headers, lasting);
+    return new Response(response.body, {
+      headers,
+      status: response.status,
+      statusText: response.statusText,
+    });
   }
 
   #createAuth() {
@@ -549,7 +577,7 @@ export class IdentityService {
     if (request.method === "POST" && publicPath === "/oauth2/revoke") {
       return this.#revokeNativeAuthorization(url, request, afterResponse);
     }
-    return this.#auth.handler(new Request(url, request));
+    return this.#handleAuth(new Request(url, request));
   }
 
   async #endNativeAuthorization(
@@ -632,7 +660,7 @@ export class IdentityService {
   ): Promise<Response> {
     const body = await request.text();
     const anchor = await this.#nativeTokenAnchor(new URLSearchParams(body));
-    const response = await this.#auth.handler(
+    const response = await this.#handleAuth(
       new Request(url, { body, headers: request.headers, method: "POST" }),
     );
     // A token the authorization server refused is evidence of nothing, and a
@@ -1264,16 +1292,9 @@ export class IdentityService {
     const responseHeaders = new Headers();
     responseHeaders.set("cache-control", "no-store");
     if (input.delivery === "cookie") {
-      // The cookie is only how the credential travels; the session row is the
-      // fence. Its idle deadline moves forward on use, but no later response
-      // rewrites this cookie, so a cookie that expired on the idle deadline
-      // would sign out a device in steady use exactly a week after it joined.
-      // It lives as long as the session can, and the Host refuses it sooner
-      // when the row has gone idle.
-      const maxAge = Math.max(0, Math.floor((absoluteExpiresAt.getTime() - now.getTime()) / 1_000));
       writeCookies(
         responseHeaders,
-        `${personalRemoteCookieName}=${encodeURIComponent(credential)}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`,
+        sessionCookie(personalRemoteCookieName, credential, absoluteSessionMilliseconds),
       );
       return { data: { delivery: "cookie", session }, headers: responseHeaders, status: 200 };
     }
@@ -1645,7 +1666,7 @@ export class IdentityService {
     }>
   > {
     const { oauthQuery } = options;
-    const response = await this.#auth.handler(
+    const response = await this.#handleAuth(
       new Request(new URL(`${internalAuthPath}/sign-in/email`, this.#options.publicOrigin), {
         body: JSON.stringify({
           email: normalizeIdentityEmail(credentials.email),
@@ -1780,7 +1801,7 @@ export class IdentityService {
     }
     const email = normalizeIdentityEmail(input.email);
     const displayName = personNameFromSignIn(input.displayName, email);
-    const response = await this.#auth.handler(
+    const response = await this.#handleAuth(
       new Request(new URL(`${internalAuthPath}/sign-up/email`, this.#options.publicOrigin), {
         body: JSON.stringify({ email, name: displayName, password: input.password }),
         headers: forwardedAuthHeaders(headers, true),
@@ -1992,7 +2013,10 @@ export class IdentityService {
    * person to create an Opensteer password. This is deliberately available
    * only when the composition root selected the loopback machine-owner mode.
    * Repeated calls sign the same durable owner back in; they never create a
-   * second user or replace another administrator.
+   * second user or replace the owner. The proof is this computer's start token
+   * alone, never a password: a Home that moved here has its owner from the
+   * computer before, with whatever password and email they had there, and
+   * keeps both.
    */
   async claimLocalMachineOwner(
     enrollmentToken: string,
@@ -2006,41 +2030,39 @@ export class IdentityService {
     if (!configuredDigest || !equalSecretDigests(configuredDigest, digestSecret(enrollmentToken))) {
       throw new OpensteerError({ code: "forbidden", message: "Local owner proof is invalid" });
     }
-    const email = normalizeIdentityEmail(owner.email);
-    const administrator = await this.#database
+    // The Home's owner is its first user, as everywhere (`personalDeploymentOwner`).
+    const established = await this.#database
       .selectFrom("users")
-      .select(["disabledAt", "email", "id"])
-      .where("disabledAt", "is", null)
+      .select(["disabledAt", "id"])
+      .orderBy("createdAt", "asc")
+      .orderBy("id", "asc")
       .executeTakeFirst();
-    if (administrator && (administrator.disabledAt || administrator.email !== email)) {
-      throw new OpensteerError({
-        code: "conflict",
-        message: "This Host is already owned by another identity",
-      });
+    if (established) {
+      if (established.disabledAt)
+        throw new OpensteerError({ code: "conflict", message: "This Home's owner is disabled" });
+      // Every Host start claims again; the session the caller already holds is
+      // kept, so restarts don't leave a trail of "Opensteer app" sessions. Its
+      // cookie is handed back too: one an older Home gave could end before it.
+      const name = this.#sessionCookieName();
+      const credential = readSignedCookieValue(headers.get("cookie"), name);
+      const held = await this.#authenticateSessionCookie(headers);
+      const left = held ? Date.parse(held.absoluteExpiresAt) - Date.now() : 0;
+      if (
+        credential &&
+        held?.user.id === established.id &&
+        left > absoluteSessionMilliseconds / 2
+      ) {
+        const kept = new Headers();
+        writeCookies(kept, sessionCookie(name, credential, left));
+        return { data: { session: held }, headers: kept, status: 200 };
+      }
+      return this.#signInLocalMachineOwner(established.id, headers);
     }
+
+    const email = normalizeIdentityEmail(owner.email);
     const password = createHmac("sha256", this.#options.secret)
       .update("opensteer-local-machine-owner-password-v1")
       .digest("base64url");
-    if (administrator) {
-      // Every Host start claims again; the session the caller already holds is
-      // kept, so restarts don't leave a trail of "Opensteer app" sessions.
-      const held = await this.#authenticateSessionCookie(headers);
-      if (
-        held?.user.id === administrator.id &&
-        Date.parse(held.absoluteExpiresAt) - Date.now() > absoluteSessionMilliseconds / 2
-      ) {
-        return { data: { session: held }, headers: new Headers(), status: 200 };
-      }
-      const signedIn = await this.#signInPassword({ email, password }, headers, {
-        recordSignIn: false,
-      });
-      return {
-        data: { session: signedIn.data.session },
-        headers: signedIn.headers,
-        status: signedIn.status,
-      };
-    }
-
     const admission = await this.exchangeInitialOwnerEnrollment(enrollmentToken, headers);
     const admittedHeaders = headersWithResponseCookies(headers, admission.headers);
     const claimed = await this.#claimInitialOwner(
@@ -2049,6 +2071,28 @@ export class IdentityService {
       false,
     );
     return claimed;
+  }
+
+  async #signInLocalMachineOwner(
+    userId: UserId,
+    headers: Headers,
+  ): Promise<TokenFreeAuthResponse<{ readonly session: AuthenticatedSession }>> {
+    const forwarded = forwardedAuthHeaders(headers, true);
+    const response = this.#withLastingSession(
+      await this.#auth.api.signInLocalMachineOwner({
+        asResponse: true,
+        body: { userId },
+        headers: forwarded,
+        request: new Request(this.#options.publicOrigin, { headers: forwarded }),
+      }),
+    );
+    if (!response.ok)
+      throw new OpensteerError({ code: "internal", message: "Local owner sign-in failed" });
+    return {
+      data: { session: await authenticateFromResponseCookie(this, headers, response.headers) },
+      headers: response.headers,
+      status: response.status,
+    };
   }
 
   /**
@@ -2253,7 +2297,7 @@ export class IdentityService {
         method: "POST",
       },
     );
-    const response = await this.#auth.handler(request);
+    const response = await this.#handleAuth(request);
     await assertSuccessfulBetterAuthResponse(response);
     const body = (await response.json()) as { url?: unknown };
     if (typeof body.url !== "string") {
@@ -2273,7 +2317,7 @@ export class IdentityService {
     url.pathname = `${internalAuthPath}/sso/callback`;
     const callback: { sessionId?: string; authenticatedAt?: Date } = {};
     const response = await oidcCallback.run(callback, () =>
-      this.#auth.handler(
+      this.#handleAuth(
         new Request(url, { headers: forwardedAuthHeaders(request.headers), method: "GET" }),
       ),
     );
@@ -2730,6 +2774,27 @@ export class IdentityService {
  */
 const oidcCallback = new AsyncLocalStorage<{ sessionId?: string; authenticatedAt?: Date }>();
 
+/**
+ * Signs a user in without a password. No request can reach it: only `claimLocalMachineOwner`
+ * calls it, once this computer's start token is proven.
+ */
+const localMachineOwnerSignIn = {
+  id: "local-machine-owner",
+  endpoints: {
+    signInLocalMachineOwner: createAuthEndpoint.serverOnly(
+      { body: z.object({ userId: z.string() }), method: "POST" },
+      async (ctx) => {
+        const { internalAdapter } = ctx.context;
+        const user = await internalAdapter.findUserById(ctx.body.userId);
+        const session = user && (await internalAdapter.createSession(user.id));
+        if (!user || !session) throw new APIError("INTERNAL_SERVER_ERROR");
+        await setSessionCookie(ctx, { session, user });
+        return ctx.json({ success: true });
+      },
+    ),
+  },
+} satisfies BetterAuthPlugin;
+
 function createOpensteerAuth(
   database: Kysely<DatabaseSchema>,
   options: IdentityServiceOptions,
@@ -2855,6 +2920,7 @@ function createOpensteerAuth(
       requireEmailVerification: false,
     },
     plugins: [
+      localMachineOwnerSignIn,
       ...(options.oidcProviders.length === 0
         ? []
         : [
@@ -3150,6 +3216,18 @@ function invalidOperatorRecoveryLink(): OpensteerError {
     code: "unauthorized",
     message: "This password recovery link is invalid, expired, or already used",
   });
+}
+
+/**
+ * The cookie is only how the credential travels; the session row is the fence. Its idle deadline
+ * moves forward on use, but no later response rewrites the cookie, so a cookie that expired on the
+ * idle deadline would sign out a device in steady use exactly a week after it signed in. It lives
+ * as long as the session can, and the Host refuses it sooner when the row has gone idle.
+ */
+function sessionCookie(name: string, credential: string, lifetimeMilliseconds: number): string {
+  const maxAge = Math.floor(lifetimeMilliseconds / 1_000);
+  const secure = name.startsWith("__Host-") ? " Secure;" : "";
+  return `${name}=${encodeURIComponent(credential)}; Path=/; Max-Age=${maxAge}; HttpOnly;${secure} SameSite=Lax`;
 }
 
 async function authenticateFromResponseCookie(

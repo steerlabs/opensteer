@@ -1,5 +1,5 @@
 import { createId, type UserId } from "@opensteer/core";
-import { BrowserSurfaceIdSchema, type HostToClientMessage } from "@opensteer/protocol";
+import type { HostToClientMessage } from "@opensteer/protocol";
 import {
   scopedPersonalApiVersion,
   ScopedHostMessageSchema,
@@ -130,8 +130,8 @@ it("ends every socket and pending read from one session before sending later not
   const second = connect(hub, userId, endedSession);
   const survivor = connect(hub, userId, survivingSession);
   await Promise.all([first.attach(), survivor.attach()]);
-  const endedRead = hub.guardRead([`session:${endedSession}`]);
-  const survivingRead = hub.guardRead([`session:${survivingSession}`]);
+  const endedRead = hub.guardRead(endedSession);
+  const survivingRead = hub.guardRead(survivingSession);
   hub.closeSession(endedSession);
   hub.publishTriggersChanged();
   expect(first.close).toHaveBeenCalledExactlyOnceWith(4003, "Session ended");
@@ -260,49 +260,54 @@ it("refreshes the browser usage of exactly the tasks each socket has open, 100 t
   ]);
 });
 
-it("sends show to attached sessions of the person once and leaves reconnects empty", async () => {
+const inView = { app: "desktop", device: "computer", foreground: true, focused: true } as const;
+
+it("lists the person's open screens, the one they are most likely on first, and no one else's", async () => {
   const hub = new RealtimeHub();
-  const ownerId = createId("user");
-  const selected = connect(hub, ownerId);
-  const waiting = connect(hub, ownerId);
+  const owner = createId("user");
+  const mac = connect(hub, owner);
+  const phone = connect(hub, owner);
+  const silent = connect(hub, owner);
+  const detached = connect(hub, owner);
   const other = connect(hub, createId("user"));
-  await Promise.all([selected.attach(), other.attach()]);
-  const message = {
-    type: "host.show" as const,
-    runId: createId("run"),
-    threadId: selected.threadId,
-    target: { tabId: BrowserSurfaceIdSchema.parse("gmail") },
-  };
-  expect(await hub.showToPerson(ownerId, message)).toBe(1);
-  expect(selected.messages).toEqual([message]);
-  expect(waiting.messages).toEqual([]);
-  expect(other.messages).toEqual([]);
-  selected.unregister();
-  await waiting.attach();
-  expect(waiting.messages).toEqual([]);
-  waiting.unregister();
-  expect(await hub.showToPerson(ownerId, message)).toBe(0);
+  await Promise.all([mac.attach(), phone.attach(), silent.attach(), other.attach()]);
+  expect(hub.screens(owner)).toEqual([]);
+  for (const { sink } of [mac, detached, other]) hub.setAnswers(sink, null, inView);
+  hub.setAnswers(phone.sink, null, { ...inView, app: "ios", device: "phone" });
+  const order = () => hub.screens(owner).map(({ screenId }) => screenId);
+  // Both are in view: the one the person came to last is where they are.
+  expect(hub.screens(owner)).toEqual([
+    { screenId: phone.sink.id, app: "ios", device: "phone", foreground: true, call: false },
+    { screenId: mac.sink.id, app: "desktop", device: "computer", foreground: true, call: false },
+  ]);
+  // Said again without their leaving it, a window does not jump ahead.
+  hub.setAnswers(mac.sink, null, inView);
+  expect(order()).toEqual([phone.sink.id, mac.sink.id]);
+  // Left for another and come back to, both in view all along, it is first again.
+  hub.setAnswers(mac.sink, null, { ...inView, focused: false });
+  expect(order()).toEqual([phone.sink.id, mac.sink.id]);
+  hub.setAnswers(mac.sink, null, inView);
+  expect(order()).toEqual([mac.sink.id, phone.sink.id]);
+  hub.setAnswers(phone.sink, null, { ...inView, app: "ios", device: "phone", focused: false });
+  hub.setAnswers(phone.sink, null, { ...inView, app: "ios", device: "phone" });
+  expect(order()).toEqual([phone.sink.id, mac.sink.id]);
+  // A call says where the person is, among windows they can see.
+  hub.setAnswers(mac.sink, crypto.randomUUID(), inView);
+  expect(order()).toEqual([mac.sink.id, phone.sink.id]);
+  hub.setAnswers(mac.sink, crypto.randomUUID(), {
+    ...inView,
+    foreground: false,
+    focused: false,
+  });
+  expect(order()).toEqual([phone.sink.id, mac.sink.id]);
+  // A suspended app stops answering; the hidden window still does.
+  hub.setAnswers(phone.sink, null, null);
+  expect(order()).toEqual([mac.sink.id]);
+  mac.unregister();
+  expect(order()).toEqual([]);
 });
 
-it("fences pending reads while authority changes and invalidates them on commit", () => {
-  const hub = new RealtimeHub();
-  const first = `thread:${createId("thread")}` as const;
-  const second = `thread:${createId("thread")}` as const;
-  const affected = hub.guardRead([first]);
-  const unaffected = hub.guardRead([second]);
-  const rolledBack = hub.suspendAuthority(new Set([first]));
-  expect(affected.current()).toBe(false);
-  expect(unaffected.current()).toBe(true);
-  rolledBack.rolledBack();
-  expect(affected.current()).toBe(true);
-  const committed = hub.suspendAuthority(new Set([first]));
-  committed.committed();
-  expect(affected.current()).toBe(false);
-  expect(unaffected.current()).toBe(true);
-  expect(hub.guardRead([first]).current()).toBe(true);
-});
-
-it("keeps notificationsOnly sockets lightweight, delivers notifications, and excludes them from showToPerson", async () => {
+it("keeps notificationsOnly sockets lightweight, delivers notifications, and is no screen", async () => {
   const hub = new RealtimeHub();
   const ownerId = createId("user");
   const messages: HostToClientMessage[] = [];
@@ -317,17 +322,18 @@ it("keeps notificationsOnly sockets lightweight, delivers notifications, and exc
     },
     close() {},
   });
+  const sink = {
+    id: "notif-only",
+    close: vi.fn(),
+    send: async (message: HostToClientMessage) => {
+      messages.push(message);
+    },
+  };
   const unregister = hub.registerConnection({
     userId: ownerId,
     sessionId: createId("authSession"),
     sync,
-    sink: {
-      id: "notif-only",
-      close: vi.fn(),
-      send: async (message) => {
-        messages.push(message);
-      },
-    },
+    sink,
   });
   sync.attach({
     type: "client.attach",
@@ -341,13 +347,8 @@ it("keeps notificationsOnly sockets lightweight, delivers notifications, and exc
   expect(sync.notificationsOnly).toBe(true);
   expect(snapshotReads).not.toHaveBeenCalled();
 
-  const showMessage = {
-    type: "host.show" as const,
-    runId: createId("run"),
-    threadId: createId("thread"),
-    target: { tabId: BrowserSurfaceIdSchema.parse("gmail") },
-  };
-  expect(await hub.showToPerson(ownerId, showMessage)).toBe(0);
+  hub.setAnswers(sink, null, inView);
+  expect(hub.screens(ownerId)).toEqual([]);
 
   hub.publishTriggersChanged();
   expect(messages).toEqual([]);
@@ -431,76 +432,110 @@ it("delivers a connected agent's live work to its owner's attached sockets alone
   unregister();
 });
 
-it("binds workspace reads to one foreground socket, including when a second client has the same sign-in", async () => {
+it("asks one screen, takes only its own answer, and settles what a lost one owed", async () => {
   const hub = new RealtimeHub();
   const owner = createId("user");
   const auth = createId("authSession");
-  const session = crypto.randomUUID();
   const first = connect(hub, owner, auth);
   const second = connect(hub, owner, auth);
   const other = connect(hub, createId("user"));
   await Promise.all([first.attach(), second.attach(), other.attach()]);
-  hub.bindWorkspace(first.sink, session);
-  hub.bindWorkspace(other.sink, session);
+  for (const { sink } of [first, second, other]) hub.setAnswers(sink, null, inView);
   const input = { threadId: first.threadId, runId: createId("run") };
-  const request = hub.workspace(owner, session, input);
+  const request = hub.askScreen(owner, first.sink.id, input);
   const frame = first.messages[0];
   if (frame?.type !== "host.workspace") throw new Error("missing read");
   expect(second.messages).toEqual([]);
   expect(other.messages).toEqual([]);
-  expect(JSON.stringify(frame)).not.toContain(session);
-  hub.workspaceResult(second.sink, frame.id, { status: "changed" });
-  hub.workspaceResult(other.sink, frame.id, { status: "stale" });
-  hub.workspaceResult(first.sink, frame.id, { status: "observed" });
+  hub.answered(second.sink, frame.id, { status: "changed" });
+  hub.answered(other.sink, frame.id, { status: "stale" });
+  hub.answered(first.sink, frame.id, { status: "observed" });
   expect(await request).toEqual({ status: "observed" });
-  const pending = hub.workspace(owner, session, input);
-  hub.bindWorkspace(second.sink, session);
-  expect(await pending).toEqual({ status: "sent-unconfirmed" });
-  expect(second.messages).toHaveLength(0);
+  // Another person's screen, or one that is gone, is not asked.
+  expect(await hub.askScreen(owner, other.sink.id, input)).toEqual({ status: "unavailable" });
+  expect(await hub.askScreen(owner, "gone", input)).toEqual({ status: "unavailable" });
+  // Leaving the front while it is asked does not lose the answer.
+  const moving = hub.askScreen(owner, first.sink.id, input);
+  hub.setAnswers(first.sink, null, { ...inView, foreground: false });
+  hub.answered(first.sink, (first.messages[1] as { id: string }).id, { status: "changed" });
+  expect(await moving).toEqual({ status: "changed" });
+  const pending = hub.askScreen(owner, first.sink.id, input);
   first.unregister();
-  const next = hub.workspace(owner, session, input);
-  expect(second.messages).toHaveLength(1);
+  expect(await pending).toEqual({ status: "sent-unconfirmed" });
+  const next = hub.askScreen(owner, second.sink.id, input);
   hub.closeSession(auth);
   expect(await next).toEqual({ status: "sent-unconfirmed" });
-  expect(await hub.workspace(owner, session, input)).toBeUndefined();
+  expect(hub.screens(owner)).toEqual([]);
 });
 
-it("bounds unacknowledged requests and never broadcasts to an unbound call", async () => {
+it("keeps a call to the app holding it, which a reconnect takes over", async () => {
   const hub = new RealtimeHub();
   const owner = createId("user");
-  const auth = createId("authSession");
-  const session = crypto.randomUUID();
-  const first = connect(hub, owner, auth);
+  const call = crypto.randomUUID();
+  const first = connect(hub, owner);
   const second = connect(hub, owner);
-  await Promise.all([first.attach(), second.attach()]);
-  const input = {
-    threadId: first.threadId,
+  const other = connect(hub, createId("user"));
+  await Promise.all([first.attach(), second.attach(), other.attach()]);
+  hub.setAnswers(second.sink, null, inView);
+  hub.setAnswers(other.sink, call, inView);
+  expect(hub.screens(owner, call)).toEqual([]);
+  // An app from before screens answers for its call and is on no list.
+  hub.setAnswers(first.sink, call, null);
+  expect(hub.screens(owner, call)).toEqual([{ screenId: first.sink.id, call: true }]);
+  expect(hub.screens(owner).map(({ screenId }) => screenId)).toEqual([second.sink.id]);
+  hub.setAnswers(second.sink, call, inView);
+  expect(hub.screens(owner, call)).toMatchObject([{ screenId: second.sink.id, call: true }]);
+  hub.setAnswers(second.sink, null, inView);
+  expect(hub.screens(owner, call)).toEqual([]);
+});
+
+it("tells apps from before screens in their own words, and no app that has a screen", async () => {
+  const hub = new RealtimeHub();
+  const owner = createId("user");
+  const old = connect(hub, owner);
+  const oldInCall = connect(hub, owner);
+  const lost = connect(hub, owner, undefined, async () => {
+    throw new Error("gone");
+  });
+  const current = connect(hub, owner);
+  const other = connect(hub, createId("user"));
+  const detached = connect(hub, owner);
+  await Promise.all([old, oldInCall, lost, current, other].map((app) => app.attach()));
+  hub.setAnswers(oldInCall.sink, crypto.randomUUID(), null);
+  hub.setAnswers(current.sink, null, inView);
+  const message = {
+    type: "host.show",
     runId: createId("run"),
+    threadId: old.threadId,
     target: { taskId: createId("thread") },
-  };
-  expect(await hub.workspace(owner, session, input)).toBeUndefined();
-  expect(first.messages).toEqual([]);
-  expect(second.messages).toEqual([]);
-  hub.legacyVoice(owner, auth, input.runId);
-  expect(await hub.workspace(owner, session, input)).toEqual({ status: "sent-unconfirmed" });
-  expect(first.messages).toEqual([{ type: "host.show", ...input }]);
-  expect(second.messages).toEqual([]);
-  expect(await hub.workspace(owner, session, { ...input, runId: createId("run") })).toBeUndefined();
-  hub.bindWorkspace(first.sink, session);
+  } as const;
+  expect(await hub.tellOldApps(owner, message)).toBe(2);
+  for (const app of [old, oldInCall]) expect(app.messages).toEqual([message]);
+  for (const app of [current, other, detached]) expect(app.messages).toEqual([]);
+});
+
+it("bounds what one screen is asked, in time and number", async () => {
+  const hub = new RealtimeHub();
+  const owner = createId("user");
+  const mac = connect(hub, owner);
+  await mac.attach();
+  hub.setAnswers(mac.sink, null, inView);
+  const ask = (signal?: AbortSignal) => hub.askScreen(owner, mac.sink.id, {}, signal);
   vi.useFakeTimers();
   try {
-    const timed = hub.workspace(owner, session, input);
+    const timed = ask();
     await vi.advanceTimersByTimeAsync(4100);
     expect(await timed).toEqual({ status: "sent-unconfirmed" });
     const abort = new AbortController();
-    const cancelled = hub.workspace(owner, session, input, abort.signal);
+    const cancelled = ask(abort.signal);
     abort.abort();
     expect(await cancelled).toEqual({ status: "sent-unconfirmed" });
-    expect(await hub.workspace(owner, session, input, abort.signal)).toEqual({
-      status: "unavailable",
-    });
-    expect(first.messages).toHaveLength(3);
-    expect(second.messages).toHaveLength(0);
+    expect(await ask(abort.signal)).toEqual({ status: "unavailable" });
+    expect(mac.messages).toHaveLength(2);
+    const held = Array.from({ length: 8 }, () => ask());
+    expect(await ask()).toEqual({ status: "busy" });
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(await Promise.all(held)).toEqual(held.map(() => ({ status: "sent-unconfirmed" })));
     expect(vi.getTimerCount()).toBe(0);
   } finally {
     vi.useRealTimers();

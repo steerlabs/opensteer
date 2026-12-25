@@ -2,17 +2,18 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalSt
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { normalizeThreadFolder, type TaskGroupView } from "@opensteer/core";
 import {
-  accountGettingReady,
   assertMessageLogin,
+  blockedChoiceReason,
   enqueueDraft,
   localRow,
   placementForSelection,
-  type ThreadPlacementOption,
+  type NewTaskExecution,
 } from "@opensteer/client/host";
 import {
   useClientConnection,
   useHomeSuggestions,
   useTaskStarts,
+  useWakeForPerson,
   useWorkspaceWake,
 } from "@opensteer/client/react";
 import { clientScopeKey } from "@opensteer/client/connections";
@@ -32,7 +33,8 @@ import { ExecutionControls, useModelPickerActions } from "../execution-controls.
 import { useNewTaskExecution } from "../use-new-task-execution.js";
 import { UsageNotice } from "../usage-notice.js";
 import { SignInInvite } from "../sign-in-invite.js";
-import { hostMessageOutbox } from "@opensteer/client/host";
+import { cloudComputerStarting } from "@opensteer/client/computers";
+import { hostMessageOutbox, rememberFreePick } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { ActionNotDone } from "../use-action.js";
 import { AreaHeader, NewTaskMark } from "../workspace/conversation-header.js";
@@ -161,8 +163,13 @@ function HomeDraft(props: HomeDraftProps) {
           <AreaHeader hostClient={hostClient} mark={<NewTaskMark />} title="New task" />
         )
       }
-      // Unknown until the first accounts read lands; none connected only after it says so.
-      needsAccount={snapshot.loadedResources.includes("harness") && snapshot.harnesses.length === 0}
+      // Unknown until the first accounts read lands; none connected only after it says so. A Cloud
+      // Computer that is still starting brings its own.
+      needsAccount={
+        snapshot.loadedResources.includes("harness") &&
+        snapshot.harnesses.length === 0 &&
+        !cloudComputerStarting(snapshot)
+      }
       onConnectAccount={() => void navigate("/settings/ai")}
       onDismiss={dismiss}
       onSuggestion={(starter) => {
@@ -179,18 +186,12 @@ function HomeDraft(props: HomeDraftProps) {
   );
 }
 
-function placeholderFor(
-  hasSelection: boolean,
-  blocked: ThreadPlacementOption | null,
-  canCreate: boolean,
-): string {
+function placeholderFor(execution: NewTaskExecution, canCreate: boolean): string {
   if (!canCreate) return "This computer can’t start tasks right now.";
-  if (blocked?.availability === "preparing")
-    return `${accountGettingReady(`${blocked.accountName} on ${blocked.whereLabel}`)} — wait for it or choose another option.`;
-  if (blocked)
-    return `${blocked.accountName} on ${blocked.whereLabel} is unavailable — choose another option or wait for it to reconnect.`;
-  if (!hasSelection) return "Choose an available model to start.";
-  return "Ask Opensteer to…";
+  return (
+    blockedChoiceReason(execution) ??
+    (execution.selection ? "Ask Opensteer to…" : "Choose an available model to start.")
+  );
 }
 
 function NewTaskComposer({
@@ -234,7 +235,6 @@ function NewTaskComposer({
   });
   const pickerActions = useModelPickerActions(hostClient, shell.reportFailure);
   const {
-    blockedPlacement,
     environmentId: activeEnvironmentId,
     placements: environmentPlacements,
     selection,
@@ -245,14 +245,26 @@ function NewTaskComposer({
     home: execution.computers.options.find((item) => item.home),
     select: pickComputer,
   });
+  const wakeComputer = useWakeForPerson(hostClient, activeComputer, "new");
   const startingSelection = wake && !wake.sends ? null : selection;
   const canCreateThread = canCreate && startingSelection !== null;
   const inputRef = useRef<HTMLElement | null>(null);
   const sendBlocked = outbox
     ? execution.accessReason
     : presentClientIssue({ code: "storage-unavailable" }).title;
+  /** Where the task would work, once it is started. */
+  const workPlace = activeEnvironmentId
+    ? { environmentId: activeEnvironmentId, ...(folder ? { folder } : {}) }
+    : null;
   const attachmentTarget =
-    draftKey && deploymentId ? { client: hostClient, scope: draftKey, deploymentId } : null;
+    draftKey && deploymentId
+      ? {
+          client: hostClient,
+          scope: draftKey,
+          deploymentId,
+          ...(workPlace ? { place: workPlace } : {}),
+        }
+      : null;
   const finishSuggestion = useEffectEvent((suggestion: ComposerSuggestion, applied: boolean) => {
     onSuggestionApplied(suggestion.key);
     if (!applied) return;
@@ -336,6 +348,7 @@ function NewTaskComposer({
         },
       },
     );
+    rememberFreePick(hostClient, startingSelection);
     const cleared = await composerDrafts.consume(draftKey, draftRevision, assertLogin, sentPick);
     if (cleared) {
       setSentKey(key);
@@ -399,10 +412,9 @@ function NewTaskComposer({
           }}
           connection={hostClient.connection}
           onSend={startThread}
+          onWrite={wakeComputer}
           placeContext={placeContext}
-          placeholder={
-            wake ? "Write a task…" : placeholderFor(selection !== null, blockedPlacement, canCreate)
-          }
+          placeholder={wake ? "Write a task…" : placeholderFor(execution, canCreate)}
           references={(query) => personalReferenceCandidates(hostClient, query)}
           commands={
             startingSelection
@@ -410,14 +422,11 @@ function NewTaskComposer({
               : undefined
           }
           files={
-            activeEnvironmentId
+            workPlace
               ? {
                   client: hostClient,
                   computer: activeComputer?.name ?? null,
-                  place: {
-                    environmentId: activeEnvironmentId,
-                    ...(folder ? { folder } : {}),
-                  },
+                  place: workPlace,
                 }
               : null
           }

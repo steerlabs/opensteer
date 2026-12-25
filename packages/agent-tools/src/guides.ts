@@ -96,7 +96,7 @@ export function connectionInstructionsFor(
           ...(names.has("plugin_resume")
             ? ["For pending plugin input, use plugin_resume with the returned executionId instead."]
             : []),
-          "unknown means it may have happened: check the current state before acting again. stopped_by_person: the person stopped you in Opensteer. Every call is refused until they press Resume there. declined_by_person: do not retry that action.",
+          "unknown, or a call that broke off without an answer, means it may have happened: check the current state before acting again. stopped_by_person: the person stopped you in Opensteer. Every call is refused until they press Resume there. declined_by_person: do not retry that action.",
         ]
       : []),
     ...(hasDirectWork && names.has("opensteer_task_create")
@@ -125,7 +125,8 @@ export function connectionInstructionsFor(
       : []),
     ...(names.has("opensteer_command")
       ? [
-          'To show the person a plugin page you published, run opensteer_command with tab.open and target { kind: "plugin", pluginId }.',
+          'To open a plugin page you published, run opensteer_command with tab.open and target { kind: "plugin", pluginId }.' +
+            (names.has("show_to_person") ? " show_to_person puts its tabId on screen." : ""),
         ]
       : []),
   ].join("\n");

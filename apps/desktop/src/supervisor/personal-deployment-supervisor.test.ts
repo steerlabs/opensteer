@@ -1,7 +1,7 @@
 import { parseHostConfig } from "@opensteer/config";
 import { PersonalDataReset, PersonalOldDatabaseError } from "./personal-data-reset.js";
 import { nativePrivateFilesForTest } from "../test-support/native-private-files.js";
-import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,6 +10,7 @@ import { testDiscoveryEnvelope } from "@opensteer/client/test-support";
 import { createId, type EnvironmentId, type RunnerId } from "@opensteer/core";
 import { runnerFinishingSignInMs, runnerFinishingSignInReceipt } from "@opensteer/runner";
 import {
+  personalMovedAwayLine,
   personalUpgradeHeartbeatLine,
   personalUpgradeProgressLine,
   type DesktopPersonalDeploymentStatus,
@@ -60,10 +61,11 @@ import type {
 } from "./personal-local-runtime.js";
 import { PersonalDatabaseUpgradeError } from "./personal-postgres-upgrade.js";
 import type { PersonalHomeShelf } from "./personal-home-shelf.js";
-import type {
-  PersonalChildProcess,
-  PersonalProcessPort,
-  PersonalProcessSpec,
+import {
+  PersonalProcessTimeoutError,
+  type PersonalChildProcess,
+  type PersonalProcessPort,
+  type PersonalProcessSpec,
 } from "./personal-process-port.js";
 
 describe("PersonalDeploymentSupervisor", () => {
@@ -2458,7 +2460,7 @@ describe("PersonalDeploymentSupervisor", () => {
       await fixture.supervisor.stop();
     });
 
-    it("restarts the whole stack when PostgreSQL crashes", async () => {
+    it("replaces a crashed PostgreSQL and its Host while the Runner keeps running", async () => {
       const fixture = supervisorFixture(null);
       await fixture.supervisor.start();
       const observed = observeStatus(fixture.supervisor);
@@ -2466,13 +2468,113 @@ describe("PersonalDeploymentSupervisor", () => {
       childrenOf(fixture, "postgresql")[0]!.emit("exit", 1, null);
       await waitForRecovery(fixture, observed);
 
+      // Failure mode: agents at work are stopped for a database they never talk to.
+      expect(fixture.processes.kills).toEqual(["host:SIGTERM"]);
+      expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
+      expect(childrenOf(fixture, "host")).toHaveLength(2);
+      expect(childrenOf(fixture, "runner")).toHaveLength(1);
+      expect(childrenOf(fixture, "messaging")).toHaveLength(1);
+      expect(fixture.browsers[0]!.stop).not.toHaveBeenCalled();
+      expect(fixture.host.waitForRunner).toHaveBeenCalledTimes(2);
+      await fixture.supervisor.stop();
+    });
+
+    /** Answers each check of a running PostgreSQL as `pg_isready` would, until it is replaced. */
+    const checksAnswer = (fixture: SupervisorFixture, code: () => number) => {
+      const run = fixture.processes.run.bind(fixture.processes);
+      const checks = vi.fn(code);
+      vi.spyOn(fixture.processes, "run").mockImplementation(async (spec) => {
+        const result = await run(spec);
+        return spec.executable.endsWith("/pg-isready") &&
+          childrenOf(fixture, "postgresql").length === 1
+          ? { ...result, code: checks() }
+          : result;
+      });
+      return checks;
+    };
+
+    it.each([
+      ["refuses connections and waits for the Host, as after a stray SIGTERM", true, ["SIGTERM"]],
+      ["answers nothing, not even its stop", false, ["SIGTERM", "SIGKILL"]],
+    ])("ends and replaces a PostgreSQL that %s", async (_case, stops, signals) => {
+      const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+        databaseCheckMs: 2,
+      });
+      await fixture.supervisor.start();
+      const observed = observeStatus(fixture.supervisor);
+      const [postgres] = childrenOf(fixture, "postgresql");
+      if (!stops) postgres!.ignoresGracefulStop = true;
+
+      // Failure mode: it never exits, so neither does the Host, and nothing restarts either.
+      checksAnswer(fixture, () => 1);
+      await waitForRecovery(fixture, observed);
+
       expect(fixture.processes.kills).toEqual([
-        "messaging:SIGTERM",
-        "runner:SIGTERM",
+        ...signals.map((signal) => `postgresql:${signal}`),
         "host:SIGTERM",
       ]);
       expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
+      expect(childrenOf(fixture, "host")).toHaveLength(2);
+      expect(childrenOf(fixture, "runner")).toHaveLength(1);
+      await fixture.supervisor.stop();
+    });
+
+    it("leaves a PostgreSQL alone that misses a check now and then", async () => {
+      const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+        databaseCheckMs: 1,
+      });
+      await fixture.supervisor.start();
+      let check = 0;
+      const checks = checksAnswer(fixture, () => (++check % 3 === 0 ? 0 : 2));
+      await vi.waitFor(() => expect(checks.mock.calls.length).toBeGreaterThan(12));
+      expect(fixture.processes.kills).toEqual([]);
+      expect(fixture.supervisor.status.state).toBe("ready");
+      await fixture.supervisor.stop();
+    });
+
+    it("keeps the Runner though a busy computer answers a check too late while PostgreSQL returns", async () => {
+      const fixture = supervisorFixture(null);
+      await fixture.supervisor.start();
+      const observed = observeStatus(fixture.supervisor);
+      vi.spyOn(fixture.processes, "run").mockRejectedValueOnce(
+        new PersonalProcessTimeoutError(10_000),
+      );
+
+      childrenOf(fixture, "postgresql")[0]!.emit("exit", 0, null);
+      await waitForRecovery(fixture, observed);
+
+      expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
+      expect(childrenOf(fixture, "runner")).toHaveLength(1);
+      await fixture.supervisor.stop();
+    });
+
+    it("restarts the whole stack when PostgreSQL does not come back by itself", async () => {
+      let taken = false;
+      const fixture = supervisorFixture(null, undefined, undefined, {
+        assertAvailable: async (_port, component) => {
+          if (component !== "postgresql" || !taken) return;
+          taken = false;
+          throw new Error("the port is still in use");
+        },
+      });
+      await fixture.supervisor.start();
+      const observed = observeStatus(fixture.supervisor);
+
+      taken = true;
+      childrenOf(fixture, "postgresql")[0]!.emit("exit", 1, null);
+      await waitForRecovery(fixture, observed);
+
+      expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
       expect(childrenOf(fixture, "runner")).toHaveLength(2);
+      await fixture.supervisor.stop();
+    });
+
+    it("stops PostgreSQL by its fast shutdown, and no other service", async () => {
+      const fixture = supervisorFixture(null);
+      await fixture.supervisor.start();
+      const interrupted = fixture.processes.specs.filter((spec) => spec.gracefulInterrupt);
+      expect(interrupted).toHaveLength(1);
+      expect(interrupted[0]!.executable.endsWith("/postgres")).toBe(true);
       await fixture.supervisor.stop();
     });
 
@@ -2549,7 +2651,7 @@ describe("PersonalDeploymentSupervisor", () => {
           "Personal deployment secret store cannot be decrypted.",
         ),
       );
-      childrenOf(storage, "postgresql")[0]!.emit("exit", 1, null);
+      childrenOf(storage, "runner")[0]!.emit("exit", 1, null);
       await vi.waitFor(
         () =>
           expect(storage.supervisor.status).toMatchObject({
@@ -2587,7 +2689,7 @@ describe("PersonalDeploymentSupervisor", () => {
       fixture.credentials.ensure.mockRejectedValueOnce(
         new ProtectedStateUnreadableError("Personal deployment secret store is corrupt."),
       );
-      childrenOf(fixture, "postgresql")[0]!.emit("exit", 1, null);
+      childrenOf(fixture, "runner")[0]!.emit("exit", 1, null);
 
       // Failure mode: recovery retries a corrupt secret store forever, or
       // sends the person to the Keychain or to permissions for it.
@@ -3982,6 +4084,7 @@ function supervisorFixture(
       options: import("./browser-extension-directory.js").BrowserExtensionDirectoryOptions,
     ) => Promise<string | null>;
     readonly restartBackoffMs?: number;
+    readonly databaseCheckMs?: number;
     readonly passkeys?: boolean;
     readonly dataReset?: PersonalDataReset;
     readonly files?: PersonalDeploymentFilesystemPort;
@@ -4005,6 +4108,7 @@ function supervisorFixture(
     readonly moveHoldsHome?: () => Promise<boolean>;
     readonly onSuperseded?: (home: { deploymentId: string; hostInstanceId: string }) => void;
     readonly superseded?: NonNullable<PersonalHostControlPort["superseded"]>;
+    readonly supersededPollMs?: number;
     readonly computerUse?: Partial<
       NonNullable<ConstructorParameters<typeof PersonalDeploymentSupervisor>[0]["computerUse"]>
     >;
@@ -4177,7 +4281,8 @@ function supervisorFixture(
     ...(restarts.shelf ? { shelf: restarts.shelf } : {}),
     ...(restarts.moveHoldsHome ? { moveHoldsHome: restarts.moveHoldsHome } : {}),
     ...(restarts.onSuperseded ? { onSuperseded: restarts.onSuperseded } : {}),
-    supersededPollMs: 5,
+    supersededPollMs: restarts.supersededPollMs ?? 5,
+    ...(restarts.databaseCheckMs ? { databaseCheckMs: restarts.databaseCheckMs } : {}),
   });
   return {
     browsers,
@@ -4408,6 +4513,7 @@ class MemoryChild extends EventEmitter implements PersonalChildProcess {
   readonly stderr = new PassThrough();
   readonly stdout = new PassThrough();
   readonly component: PersonalProcessSpec["component"];
+  ignoresGracefulStop = false;
   readonly #kills: string[];
   readonly #lifecycle: string[];
 
@@ -4422,6 +4528,7 @@ class MemoryChild extends EventEmitter implements PersonalChildProcess {
     const signal = mode === "graceful" ? "SIGTERM" : "SIGKILL";
     this.#kills.push(`${this.component}:${signal}`);
     this.#lifecycle.push(`${this.component}.stop`);
+    if (mode === "graceful" && this.ignoresGracefulStop) return;
     this.stderr.end();
     this.stdout.end();
     queueMicrotask(() => this.emit("exit", 0, signal));
@@ -5127,6 +5234,7 @@ describe("this Mac's own Opensteer moving", () => {
         hostInstanceId: createId("hostInstance"),
         transferId: "dtr_1",
         archivePath: "/move/archive",
+        arrivedPath: "/move/arrived",
         dataKeyPath: "/move/data-key",
         completionTokenPath: "/move/completion-token",
         fromEpoch: 4,
@@ -5156,6 +5264,8 @@ describe("this Mac's own Opensteer moving", () => {
         "adopt",
         "--input",
         "/move/archive",
+        "--arrived",
+        "/move/arrived",
         "--data-key-file",
         "/move/data-key",
         "--transfer-id",
@@ -5202,6 +5312,61 @@ describe("this Mac's own Opensteer moving", () => {
     }
   });
 
+  it("brings what travels ahead beside Agent home, for as long as one command may run", async () => {
+    const agentHome = path.join(await mkdtemp(path.join(tmpdir(), "arriving-")), "Opensteer");
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      shelf: { ...fakeShelf(), agentHome } as never,
+    });
+    const offer = {
+      transferId: "dtr_1",
+      deploymentId: createId("deployment"),
+      archiveId: "arc_1",
+      copies: [],
+    };
+    const outcomes: (number | Error)[] = [0, new PersonalProcessTimeoutError(600_000), 8, 6, 7, 1];
+    const specs: PersonalProcessSpec[] = [];
+    fixture.processes.run = async (spec) => {
+      specs.push(spec);
+      const outcome = outcomes.shift()!;
+      if (outcome instanceof Error) throw outcome;
+      return { code: outcome, signal: null, stderr: "The line broke", stdout: "" };
+    };
+    const { signal } = new AbortController();
+    const receive = () => fixture.supervisor.receiveArriving(offer, "/move/arrived", signal);
+    for (const expected of ["done", "again", "ended", "full", "away"])
+      await expect(receive()).resolves.toBe(expected);
+    await expect(receive()).rejects.toThrow("The line broke");
+    expect(specs[0]).toMatchObject({
+      arguments: [
+        path.join(fixture.releaseValue.directory, "services", "deployment-transfer.mjs"),
+        "receive",
+        "--into",
+        "/move/arrived",
+        "--agent-home",
+        agentHome,
+      ],
+      // What opens the copies goes by standard input alone; this computer's own certificates, as a
+      // company's network needs them, count as they do for the Host.
+      environment: { NODE_USE_SYSTEM_CA: "1" },
+      stdin: JSON.stringify(offer),
+    });
+    // This Mac's own Home has no part in it.
+    expect(fixture.lifecycle).toEqual([]);
+
+    // Only this archive's goes: another's may be all that is left of an Opensteer.
+    const archiveId = "arc_0192f4a1-1111-4000-8000-000000000001";
+    const other = "arc_0192f4a1-2222-4000-8000-000000000002";
+    for (const name of ["", `.arriving-${archiveId}`, `.arriving-${other}`, ".before-hin_1"])
+      await mkdir(agentHome + name, { recursive: true });
+    await fixture.supervisor.forgetArriving(archiveId);
+    expect((await readdir(path.dirname(agentHome))).sort()).toEqual([
+      "Opensteer",
+      `Opensteer.arriving-${other}`,
+      "Opensteer.before-hin_1",
+    ]);
+    await rm(path.dirname(agentHome), { force: true, recursive: true });
+  });
+
   it("says so when the archive needs a newer Opensteer", async () => {
     const fixture = supervisorFixture(null, undefined, undefined, undefined, {
       shelf: fakeShelf() as never,
@@ -5223,6 +5388,7 @@ describe("this Mac's own Opensteer moving", () => {
         hostInstanceId: createId("hostInstance"),
         transferId: "dtr_1",
         archivePath: "/a",
+        arrivedPath: "/f",
         dataKeyPath: "/k",
         completionTokenPath: "/t",
         fromEpoch: 1,
@@ -5247,6 +5413,7 @@ describe("this Mac's own Opensteer moving", () => {
         hostInstanceId: createId("hostInstance"),
         transferId: "dtr_1",
         archivePath: "/a",
+        arrivedPath: "/f",
         dataKeyPath: "/k",
         completionTokenPath: "/t",
         fromEpoch: 1,
@@ -5278,6 +5445,30 @@ describe("this Mac's own Opensteer moving", () => {
       expect(fixture.supervisor.status.state).toBe("ready");
       await fixture.supervisor.stop();
     }
+  });
+
+  it("asks at once when the running Host says Opensteer moved, and believes its answer alone", async () => {
+    let moved = false;
+    let asked = 0;
+    const heard = deferred<{ deploymentId: string; hostInstanceId: string }>();
+    const fixture = supervisorFixture(deploymentManifest(), undefined, undefined, undefined, {
+      shelf: fakeShelf() as never,
+      supersededPollMs: 60_000,
+      superseded: async () => {
+        asked += 1;
+        return moved;
+      },
+      onSuperseded: (home) => heard.resolve(home),
+    });
+    await fixture.supervisor.start();
+    const host = childrenOf(fixture, "host")[0]!;
+    const before = asked;
+    host.stdout.write(`${personalMovedAwayLine}\n`);
+    await vi.waitFor(() => expect(asked).toBe(before + 1));
+    moved = true;
+    host.stdout.write(`${personalMovedAwayLine}\n`);
+    await expect(heard.promise).resolves.toMatchObject({ hostInstanceId: expect.any(String) });
+    await fixture.supervisor.stop();
   });
 
   it("hears the running Host say Opensteer moved, then stops it and sets it aside", async () => {

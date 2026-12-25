@@ -270,19 +270,19 @@
       "faces": [
         {
           "when": null,
-          "class": "person-view",
+          "class": "narrow",
           "answers": {
-            "a": "not_found",
-            "b": "not_found",
-            "c": "not_found",
-            "d": "not_found"
+            "a": "now",
+            "b": "now",
+            "c": "now",
+            "d": "now"
           }
         }
       ],
-      "note": "person-only recheck button on an unconfirmed stop (`server.ts:1877-1885`)",
+      "note": "check containment in the task’s lineage, clearing the hold only on proof",
       "effect": {
         "where": "outside",
-        "why": "server.ts:1877 → thread-service.ts:443: asks the Runner to confirm containment and clears the start hold on proof",
+        "why": "thread-service.ts:637: asks the Runner to confirm containment and clears the start hold on proof",
         "ongoing": false
       }
     },
@@ -293,16 +293,16 @@
       "faces": [
         {
           "when": null,
-          "class": "person-view",
+          "class": "narrow",
           "answers": {
-            "a": "not_found",
-            "b": "not_found",
-            "c": "not_found",
-            "d": "not_found"
+            "a": "now",
+            "b": "now",
+            "c": "now",
+            "d": "now"
           }
         }
       ],
-      "note": "person-only Stop on work left running; an agent stops a whole task with `thread.stop`",
+      "note": "stop only what the task left running, in its own lineage",
       "effect": {
         "where": "database",
         "why": "background-work-store.ts:102: one mark on the task; its computer is told after the commit",
@@ -991,29 +991,6 @@
       }
     },
     {
-      "type": "viewer.timeZone.update",
-      "family": "settings",
-      "governs": "the person's time zone",
-      "faces": [
-        {
-          "when": null,
-          "class": "person-view",
-          "answers": {
-            "a": "not_found",
-            "b": "not_found",
-            "c": "not_found",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "echoes only, stores nothing (`admin-svc:366-367`)",
-      "effect": {
-        "where": "database",
-        "why": "administration-service.ts:358: writes nothing",
-        "ongoing": false
-      }
-    },
-    {
       "type": "viewer.quietTasks.update",
       "family": "settings",
       "governs": "quiet-task days",
@@ -1423,6 +1400,53 @@
         "why": "server.ts:2261: the engine's sign-in on the Runner",
         "ongoing": true,
         "lineageWhy": "a sign-in only the person completes"
+      }
+    },
+    {
+      "type": "harness.mcpServer.signIn",
+      "family": "engines",
+      "governs": "MCP server sign-in ← `harnessInstanceId`,`mcpServer`",
+      "faces": [
+        {
+          "when": null,
+          "class": "secret",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person only: on the list of servers they have open",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:3324: the engine's sign-in to the server, on the Runner",
+        "ongoing": true,
+        "lineageWhy": "a sign-in only the person completes"
+      }
+    },
+    {
+      "type": "harness.mcpServer.set",
+      "family": "engines",
+      "governs": "which MCP servers an engine loads ← `harnessInstanceId`,`mcpServer`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person only: on the list of servers they have open",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:3333: one file on the account's computer",
+        "ongoing": false
       }
     },
     {
@@ -1965,29 +1989,6 @@
       }
     },
     {
-      "type": "ui.update",
-      "family": "home",
-      "governs": "interface ← `platform`",
-      "faces": [
-        {
-          "when": null,
-          "class": "person-view",
-          "answers": {
-            "a": "not_found",
-            "b": "not_found",
-            "c": "not_found",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "the button of an interface from before `message-execution-v1`: starts the person's own update task",
-      "effect": {
-        "where": "database",
-        "why": "server.ts:2998 → thread-service.ts:133: creates the task and queues its first message in the Home’s database",
-        "ongoing": false
-      }
-    },
-    {
       "type": "personal.remoteAccess.request",
       "family": "home",
       "governs": "Remote access ← `intent`; on widen-other / off narrow",
@@ -2111,30 +2112,6 @@
         "where": "outside",
         "why": "server.ts:2435: the Opensteer account service",
         "ongoing": false
-      }
-    },
-    {
-      "type": "backup.run",
-      "family": "home",
-      "governs": "same",
-      "faces": [
-        {
-          "when": null,
-          "class": "identity",
-          "answers": {
-            "a": "not_found",
-            "b": "not_found",
-            "c": "not_found",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there",
-      "effect": {
-        "where": "outside",
-        "why": "server.ts:2883: the main computer's backups (backups.ts), to the Opensteer account",
-        "ongoing": true,
-        "lineageWhy": "the person's own, in no task's lineage: no agent can start it"
       }
     },
     {
@@ -3582,29 +3559,6 @@
       }
     },
     {
-      "type": "browser.session.dismiss",
-      "family": "browser",
-      "governs": "an unconfirmed closed browser ← `sessionId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "person-view",
-          "answers": {
-            "a": "not_found",
-            "b": "not_found",
-            "c": "not_found",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "the person's dismissal of an unconfirmed-close warning; an agent must not clear it",
-      "effect": {
-        "where": "database",
-        "why": "server.ts:2615: dismisses the unconfirmed-close flag in one database transaction",
-        "ongoing": false
-      }
-    },
-    {
       "type": "browser.profile.create",
       "family": "browser",
       "governs": "a new profile ← `input.name`",
@@ -3836,6 +3790,40 @@
       }
     },
     {
+      "type": "browser.sign-in.copy",
+      "family": "browser",
+      "governs": "copy sign-ins from a profile or paired Chrome into a profile ← `from`,`to`,`sites`",
+      "faces": [
+        {
+          "when": "`from` is a browser profile (`bpr_…`)",
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now",
+            "b:auto": "now"
+          }
+        },
+        {
+          "when": "`from` is a paired Chrome (`bsr_…`)",
+          "class": "approve",
+          "answers": {
+            "a": "ask",
+            "b": "ask",
+            "c": "ask",
+            "d": "ask"
+          }
+        }
+      ],
+      "note": "same rule as direct browser work: now in Full access and Auto when holding both profiles, ask below; paired Chrome asks once for the whole copy",
+      "effect": {
+        "where": "outside",
+        "why": "browser-source-registration.ts:106: copies cookies between browsers",
+        "ongoing": false
+      }
+    },
+    {
       "type": "browser.sign-in.respond",
       "family": "browser",
       "governs": "a sign-in Request ← `requestId`; allow approve / decline narrow",
@@ -3898,52 +3886,6 @@
       "effect": {
         "where": "outside",
         "why": "browser-source-registration.ts:149: a sign-in in the person's browser",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "browser.pool.restart",
-      "family": "browser",
-      "governs": "a Cloud Computer's pooled browser ← `runnerId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "destroy",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "",
-      "effect": {
-        "where": "outside",
-        "why": "server.ts:2638: the pooled browser",
-        "ongoing": false
-      }
-    },
-    {
-      "type": "browser.pool.notice.seen",
-      "family": "browser",
-      "governs": "a notice shown to the person",
-      "faces": [
-        {
-          "when": null,
-          "class": "person-view",
-          "answers": {
-            "a": "not_found",
-            "b": "not_found",
-            "c": "not_found",
-            "d": "not_found"
-          }
-        }
-      ],
-      "note": "",
-      "effect": {
-        "where": "outside",
-        "why": "server.ts:2631: not shown to be one transaction",
         "ongoing": false
       }
     },
@@ -4274,6 +4216,29 @@
       "effect": {
         "where": "database",
         "why": "trigger-service.ts:183: one store write; the notices after it are in memory",
+        "ongoing": true
+      }
+    },
+    {
+      "type": "trigger.reschedule",
+      "family": "automations",
+      "governs": "next cron firing ← `triggerId`,`nextFireAt`",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "now",
+            "c": "now",
+            "d": "now"
+          }
+        }
+      ],
+      "note": "Same lineage and task access as resuming an automation. Only an active cron schedule can move its next firing.",
+      "effect": {
+        "where": "database",
+        "why": "trigger-store.ts:1121 changes the next firing and wakes the scheduler in one transaction",
         "ongoing": true
       }
     },
@@ -4628,6 +4593,7 @@
     "harness.update automaticUpdates": "same class (preference) for the same computer. Either boolean sets the computer's automatic updates, from an older app's per-engine switch. Omitting it requests a one-time update.",
     "harness.automaticUpdates.set enabled": "same class (preference) for the same computer either way. Either boolean sets its automatic updates.",
     "harness.model.configure settings.maxOutputTokens": "same class; omitted: the model's own limit",
+    "harness.mcpServer.set enabled": "person only, so on and off are one face",
     "harness.enabled.set enabled": "face: false narrow, true widen-self",
     "harness.authentication.begin connectionSlot": "same class (secret); omitted: the account's own slot",
     "harness.authentication.logout connectionSlot": "same class; omitted: the account's own slot",
@@ -4821,7 +4787,6 @@
     "thread.start folder": "same class; omitted: runs in Agent home; absolute paths outside Agent home require the person or full-access (thread-service.ts start)",
     "thread.start parentThreadId": "same class; omitted: a new top-level task (thread-service.ts start)",
     "thread.start groupId": "same class; omitted: the task is in no group (thread-service.ts start)",
-    "ui.update platform": "Names the web interface, the only one with updates.",
     "thread.create accessMode": "person only; omitted: the parent's mode or the default (thread-service.ts create)",
     "thread.create modelSelection.nativeModelId": "same class; omitted: the engine's default model (schema only)",
     "thread.create parentThreadId": "same class; omitted: a new top-level task (thread-service.ts create)",
@@ -4830,7 +4795,6 @@
     "thread.create generateTitle": "same class; omitted: the title as given (schema only)",
     "thread.sendMessage taskModel": "Same class. Retired: accepted from 0.1.942 apps and ignored.",
     "thread.execution.update continuation": "same class; omitted: the task goes on by itself. From a released app on the same account it is Start fresh (thread-store.ts updateThreadExecutionSelection)",
-    "ui.update request": "Instructions for the update task, supplied by the owner.",
-    "ui.update expectedActiveBuildId": "Accepted and left out: the task reads what is in use."
+    "browser.sign-in.copy sites": "same class; omitted: copy all sites from the source browser (browser-source-service.ts)"
   }
 }

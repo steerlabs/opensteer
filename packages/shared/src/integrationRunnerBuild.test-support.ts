@@ -30,7 +30,11 @@ const bundles = {
     app: "runner",
     output: "dist-integration-runner",
     entry: "main.js",
-    sources: ["src/main.ts", "src/verify-harness-runtimes-main.ts"],
+    sources: [
+      "src/main.ts",
+      "src/receive-agent-home-main.ts",
+      "src/verify-harness-runtimes-main.ts",
+    ],
     configs: ["tsup.config.ts"],
   },
 } as const;

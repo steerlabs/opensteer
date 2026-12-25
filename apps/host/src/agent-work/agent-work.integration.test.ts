@@ -19,6 +19,8 @@ import {
   type RequestId,
   type TabId,
   type ThreadAccessMode,
+  OpensteerError,
+  type Tab,
 } from "@opensteer/core";
 import { agentTools } from "@opensteer/agent-tools";
 import { connectedAgentsNow, operationRow } from "@opensteer/client/host";
@@ -31,6 +33,7 @@ import {
   listAgentOperations,
 } from "@opensteer/database";
 import { createStoreFixture, describeStore } from "@opensteer/database/test-support/store";
+import type { RealtimeHub } from "@opensteer/orchestration";
 import { expect, vi } from "vitest";
 import pg from "pg";
 import { sql } from "kysely";
@@ -50,6 +53,7 @@ import {
   BrowserToolHandlers,
   type BrowserToolPorts,
 } from "../mcp/handlers/browser.js";
+import { ScreenTools } from "../mcp/handlers/screens.js";
 import { TabToolHandlers } from "../mcp/handlers/tabs.js";
 import { CommandTools } from "../mcp/handlers/commands.js";
 import { createConnectionRpcHandlers } from "../mcp/connections/connection-routes.js";
@@ -133,6 +137,9 @@ async function setUp(
 
     readonly profiles?: BrowserToolPorts["profiles"];
     readonly commands?: CommandTools;
+    /** Its open screens, answering as an app would. */
+    readonly screens?: ConstructorParameters<typeof ScreenTools>[0]["realtime"];
+    readonly authorizeShow?: TabServicePort["authorizeShow"];
     /** What a closed binding holds open elsewhere, as the runtime closes it. */
     readonly closeBinding?: (bindingId: string, reason: string) => void | Promise<void>;
     /** What `discover` reads, where a test holds it open. */
@@ -194,13 +201,24 @@ async function setUp(
     get: unexpectedTabOperation,
     bootstrap: unexpectedTabOperation,
     requireOpenPage: unexpectedTabOperation,
-    authorizeShow: unexpectedTabOperation,
+    authorizeShow: options.authorizeShow ?? unexpectedTabOperation,
     authorizeBind: unexpectedTabOperation,
     pluginsChanged: unexpectedTabOperation,
   };
   const home = { runnerId: createId("runner"), name: "Mac" };
   const url = await serveMcp(storeFixture, {
     ...(options.commands ? { commands: options.commands } : {}),
+    ...(options.screens
+      ? {
+          screens: new ScreenTools({
+            database: storeFixture.database as never,
+            store: storeFixture.store,
+            realtime: options.screens,
+            tabs,
+            work: agentWork,
+          }),
+        }
+      : {}),
     ...(options.discoverSources ? { discoverSources: options.discoverSources } : {}),
     browserProfiles: [{ id: profile, name: "Work", home: null }],
     tabHandlers: new TabToolHandlers(tabs, agentWork),
@@ -304,6 +322,90 @@ describeStore("a connected agent's direct work", (it) => {
     });
     expect(listed).toMatchObject({ status: "completed", tabs: [], groups: [], nextCursor: null });
     expect(listed).not.toHaveProperty("taskId");
+  });
+
+  it("shows the person a tab it may read once, and learns of the screen only what it may read", async ({
+    storeFixture,
+  }) => {
+    const tabId = createId("tab");
+    // The person's private tab and requests of others: none of it is this agent's to know.
+    const view = {
+      revision: "r1",
+      taskId: null,
+      tabId: createId("tab"),
+      visibleIds: [createId("request")],
+      waitingRequestIds: [createId("request")],
+      focusedId: createId("request"),
+      actions: ["back"],
+    };
+    const nothing = { revision: "r1", taskId: null, tabId: null, actions: [] };
+    for (const [key, grant] of [
+      ["show-everything", { scope: "everything" }],
+      ["show-selected", granted],
+    ] as const) {
+      const askScreen = vi.fn<RealtimeHub["askScreen"]>(async (_owner, _screen, { target }) =>
+        target ? { status: "changed", view: { ...view, tabId } } : { status: "observed", view },
+      );
+      const screens = {
+        screens: () => [{ screenId: "mac", foreground: true, call: false }],
+        askScreen,
+        tellOldApps: async () => 0,
+      };
+      const authorizeShow = vi.fn<TabServicePort["authorizeShow"]>(async (_actor, id) => {
+        if (id !== tabId)
+          throw new OpensteerError({ code: "not_found", message: "Tab not found." });
+        return { tabId, title: "Report" } as Tab;
+      });
+      const s = await setUp(storeFixture, key, {
+        grant,
+        authorizeShow,
+        screens,
+        commands: new CommandTools({
+          database: storeFixture.database as never,
+          registry: {} as never,
+          administration: {} as never,
+          requests: () => undefined,
+          secretDigestKey: Buffer.alloc(32),
+          screens: new ScreenTools({
+            database: storeFixture.database as never,
+            store: storeFixture.store,
+            realtime: screens,
+            tabs: { authorizeShow },
+          }),
+        }),
+      });
+      const input = { target: { tabId }, operationKey: "show" };
+      expect(await s.ok("show_to_person", input)).toMatchObject({
+        status: "changed",
+        screenId: "mac",
+        view: { ...nothing, tabId },
+      });
+      // It asks as itself: a connected agent has no task or Run.
+      expect(askScreen).toHaveBeenCalledExactlyOnceWith(
+        s.f.userId,
+        "mac",
+        { target: { tabId } },
+        expect.anything(),
+      );
+      // Said again under its key, it is not shown again.
+      expect(await s.ok("show_to_person", input)).toMatchObject({
+        status: "completed",
+        summary: { status: "changed" },
+      });
+      for (const target of [{ tabId: createId("tab") }, { referenceId: createId("request") }]) {
+        const operationKey = JSON.stringify(target);
+        expect((await s.call("show_to_person", { target, operationKey })).isError).toBe(true);
+      }
+      expect(askScreen).toHaveBeenCalledOnce();
+      const look = await s.call("opensteer_state", { area: "view" });
+      if (grant.scope === "everything")
+        expect(look.structuredContent).toEqual({
+          area: "view",
+          view: { screens: [{ screenId: "mac", foreground: true, call: false, ...nothing }] },
+        });
+      else expect(look.isError).toBe(true);
+      expect(JSON.stringify(look)).not.toContain(view.tabId);
+    }
   });
 
   it("returns guidance instead of reissuing a completed browser connection", async ({

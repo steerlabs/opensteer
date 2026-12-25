@@ -10,11 +10,14 @@ import {
   laneUniverse,
   lanes,
   lastFullRunSha,
+  leftOut,
   lockfileChanges,
   nativeMacMatrix,
   parseDiff,
   readGraph,
 } from "./ci-changes.mjs";
+import { importEdges, workspaceEdges } from "./ci-imports.mjs";
+import { browserParts } from "./ci-sharding.mjs";
 import { darwinOnlyTests, realBrowserTests, testExtraInputs } from "./ci-test-files.mjs";
 
 // A small repository: core <- protocol <- host, web; leaf stands alone.
@@ -47,7 +50,7 @@ const lock = (web) =>
 const fixtureFiles = {
   "packages/core/src/index.ts": "export const core = 1;",
   "packages/core/src/index.test.ts": 'import { core } from "./index.js";',
-  "packages/protocol/src/index.ts": 'import { core } from "@opensteer/core";',
+  "packages/protocol/src/index.ts": 'import { core } from "core";',
   "packages/protocol/src/index.test.ts": 'import "./index.js";',
   "apps/host/src/main.ts":
     'import "protocol";\nimport { helper } from "../../../scripts/helper.js";',
@@ -122,9 +125,9 @@ test("selection table: lanes, test files and typecheck scope per change", () => 
       name: "shared core package",
       files: ["packages/core/src/index.ts"],
       lanes: ["lint", "build-types", "tests", "integration", "browser-journeys"],
+      // The web app depends on it too, but no import of its test leads there.
       tests: [
         "apps/host/src/main.test.ts",
-        "apps/web/src/app.test.ts",
         "packages/core/src/index.test.ts",
         "packages/protocol/src/index.test.ts",
         "tests/host-flow.test.ts",
@@ -496,6 +499,38 @@ test("real browser journeys run for their owners, their dependencies and their r
     assert.equal(real([file]).lanes["browser-journeys"], true, file);
   // The control plane owns one: the portal's handoff origin in a real browser.
   assert.equal(real(["apps/control-plane/src/main.ts"]).lanes["browser-journeys"], true);
+  // The control plane, the Host and the extension's own test harness are not in the web app: a pull
+  // request leaves its journeys out, and main runs them all the same.
+  for (const [file, web, extension] of [
+    ["apps/control-plane/src/main.ts", false, false],
+    ["apps/host/src/main.ts", false, false],
+    ["packages/database/src/index.ts", false, false],
+    ["apps/browser-extension/src/worker.ts", false, true],
+    ["packages/client/src/index.ts", true, false],
+    ["apps/web/src/main.tsx", true, false],
+    ["apps/web/scripts/pinned-tabs-journey.ts", true, false],
+    // Not a source: whatever it is, the app's package may use it. So may one that is gone.
+    ["packages/client/assets/unknown.svg", true, false],
+    ["packages/client/src/gone.ts", true, false],
+    // The extension's test drives the real Chrome helper, which it builds itself.
+    ["apps/desktop/chrome-native-host/main.go", false, true],
+    ["vitest.browser.config.ts", true, true],
+  ]) {
+    // Beside a change to the Host, which alone reaches the real Chromium suites.
+    const plan = real([file, "apps/host/src/main.ts"]);
+    assert.deepEqual(plan.browser, { chromium: true, extension, web }, file);
+    assert.equal(plan.shards["browser-journeys"], web ? 4 : 2, file);
+  }
+  // The helper alone selects the lane, though the package that owns it has no browser test.
+  for (const event of ["pull_request", "push"])
+    assert.equal(real(["apps/desktop/chrome-native-host/main.go"], event).browser.extension, true);
+  // What every workspace compiles or installs with is part of each of them.
+  const both = real(["tsconfig.base.json", "apps/host/src/main.ts"]);
+  assert.deepEqual(both.browser, { chromium: true, extension: true, web: true });
+  assert.equal(leftOut(both), undefined);
+  assert.match(leftOut(real(["apps/host/src/main.ts"])), /web app's journeys, .*extension/);
+  // Main takes the lane whole, as its packages own it.
+  assert.deepEqual(real(["apps/host/src/main.ts"], "push").browser, both.browser);
   // The marketing site reaches no browser-journey owner.
   assert.equal(real(["apps/marketing/package.json"]).lanes["browser-journeys"], false);
   // Identity does: root journeys import Host source by path, and the Host depends on identity.
@@ -744,6 +779,101 @@ test("dictation selects its Swift lane and pins its SDK independently", () => {
   assert.equal(nativeMacMatrix(["iphone"])[0].xcode, "/Applications/Xcode.app/Contents/Developer");
 });
 
+test("imports across workspaces lead to every file a manifest names, or to the whole package", () => {
+  const files = {
+    "packages/a/package.json": JSON.stringify({
+      exports: {
+        ".": { types: "./src/index.ts", default: "./src/other.js" },
+        "./icons/*": "./icons/*",
+        "./built": "./dist/built.js",
+      },
+    }),
+    "packages/a/src/index.ts": "",
+    "packages/a/src/other.ts": "",
+    "packages/a/icons/one.png": "",
+    "app/main.ts":
+      'import "a";\nimport "a/icons/one.png?url";\nimport "./worker.js?worker";\nimport "react";',
+    "app/worker.ts": 'import "a/built";\nimport "a/unknown";',
+  };
+  const known = new Set(Object.keys(files));
+  const read = (file) => files[file];
+  const { files: across, whole } = workspaceEdges(
+    importEdges([...known], read),
+    known,
+    [{ name: "a", dir: "packages/a" }],
+    read,
+  );
+  assert.deepEqual(across.get("app/main.ts"), [
+    "app/worker.ts",
+    "packages/a/src/index.ts",
+    "packages/a/src/other.ts",
+    "packages/a/icons/one.png",
+  ]);
+  assert.deepEqual([...whole], [["app/worker.ts", ["a", "a"]]]);
+});
+test("an import that names no source stands for its package and all that package depends on", () => {
+  const main = "apps/web/src/main.tsx";
+  const plan = (built, file) =>
+    decide([file, "apps/host/src/main.ts"], realGraph, realGraph, {
+      repo: {
+        ...realRepo,
+        read: (path) =>
+          realRepo.read(path) +
+          (built && path === main ? '\nimport "@opensteer/runner/built";' : ""),
+      },
+    }).browser.web;
+  // The Runner's own source, a file of it that is none, and one of a package it depends on.
+  for (const file of [
+    "apps/runner/src/main.ts",
+    "apps/runner/native-fs-helper/main.go",
+    "packages/harness-codex/src/index.ts",
+  ]) {
+    assert.equal(plan(false, file), false, file);
+    assert.equal(plan(true, file), true, file);
+  }
+});
+test("a pull request runs the unit tests its change reaches; main runs those of every affected package", () => {
+  const files = {
+    // Read from beside the module, by name and by folder.
+    "apps/host/src/guest.ts":
+      'readFileSync(new URL("../guest/one.js", import.meta.url));\nreadFileSync(new URL(`../../web/pages/${name}`, import.meta.url));',
+    "apps/host/src/guest.test.ts": 'import "./guest.js";',
+    "apps/host/guest/one.js": "",
+    "apps/web/pages/two.js": "",
+    "apps/host/src/alone.ts": "",
+    "apps/host/src/alone.test.ts": 'import "./alone.js";',
+    "apps/host/src/place.test.ts": "readdirSync(import.meta.dirname);",
+    "apps/host/src/icon.svg": "",
+  };
+  const plan = (changed, event = "pull_request") =>
+    decide([changed], fixtureGraph, fixtureGraph, { event, repo: repoWith(files) });
+  const host = (p) => p.files.tests.filter((file) => file.startsWith("apps/host/"));
+  const all = ["alone", "guest", "main", "place"].map((name) => `apps/host/src/${name}.test.ts`);
+  // The one that looks around where it stands runs for any change to its package.
+  assert.deepEqual(host(plan("apps/host/src/alone.ts")), [all[0], all[3]]);
+  assert.deepEqual(plan("apps/host/src/alone.ts").unreached, [all[1], all[2]]);
+  for (const read of ["apps/host/guest/one.js", "apps/web/pages/two.js"])
+    assert.ok(host(plan(read)).includes(all[1]), read);
+  // No source, so any of the package may use it; and what the package depends on.
+  for (const whole of ["apps/host/src/icon.svg", "apps/host/src/gone.ts"])
+    assert.deepEqual(host(plan(whole)), all, whole);
+  assert.deepEqual(host(plan("packages/core/src/index.ts")), [all[2], all[3]]);
+  // Integration tests start whole builds: they stay with their package.
+  assert.deepEqual(plan("apps/host/src/alone.ts").files.integration, [
+    "apps/host/src/store.integration.test.ts",
+    "tests/team.integration.test.ts",
+  ]);
+  // Where none is reached, the guards that scan the repository still run.
+  const none = decide(["packages/leaf/src/new.ts"], fixtureGraph, fixtureGraph, {
+    repo: repoWith({ "packages/leaf/src/new.ts": "" }),
+  });
+  assert.deepEqual(none.files.tests, [guard, "tests/tool.test.ts"]);
+  assert.deepEqual(none.unreached, ["packages/leaf/src/leaf.test.ts"]);
+  const main = plan("apps/host/src/alone.ts", "push");
+  assert.deepEqual(host(main), all);
+  assert.deepEqual(main.unreached, []);
+  assert.match(leftOut(plan("apps/host/src/alone.ts")), /2 of \d+ unit test files/);
+});
 test("Check needs every lane, and the changes job and action publish the plan", async () => {
   const { readFileSync } = await import("node:fs");
   const { parse } = await import("yaml");
@@ -759,6 +889,8 @@ test("Check needs every lane, and the changes job and action publish the plan", 
     "build-filters",
     "tests-shards",
     "integration-shards",
+    "browser-shards",
+    ...browserParts.map((part) => `browser-${part}`),
   ]) {
     assert.ok(workflow.jobs.changes.outputs[output], output);
     assert.ok(action.outputs[output], output);

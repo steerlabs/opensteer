@@ -103,7 +103,8 @@ export interface TabServicePort {
   bootstrap(ownerId: UserId, maxBytes: number): Promise<TabBootstrap>;
   requireOpenPage(claims: RunToolScope, tabId: TabId): Promise<PageAgentBinding>;
   authorizeBind(claims: RunToolScope, tabId: TabId): Promise<void>;
-  authorizeShow(claims: RunToolScope, tabId: TabId): Promise<void>;
+  /** The tab, if this agent may show it to the person and it can be shown. */
+  authorizeShow(actor: TabActor, tabId: TabId): Promise<Tab>;
   pluginsChanged(pluginIds: readonly string[]): void;
 }
 export interface PluginTabPort {
@@ -144,7 +145,10 @@ export interface PageTabsPort {
   bind(claims: RunToolScope, row: TabRecord): Promise<PageAgentBinding>;
   bindBrowserScript?(actor: BrowserBindingTabActor, row: TabRecord): Promise<PageAgentBinding>;
   hasHostedPages?(): boolean;
-  /** Confirm the physical close outside the tab transaction. */
+  /**
+   * Confirm the physical close outside the tab transaction. For a person it closes nothing: it
+   * only confirms that the browser no longer has the page.
+   */
   confirmHostedClose?(actor: TabActor, row: TabRecord): Promise<void>;
   closeViewers(ownerId: UserId, row: TabRecord, closePage?: boolean): Promise<void>;
   /**

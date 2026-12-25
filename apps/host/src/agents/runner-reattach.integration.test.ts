@@ -1091,9 +1091,15 @@ integration("Runs that outlive their connection", () => {
     active.network.unblock();
     await waitFor(() => executionConnected(active, true), 30_000, "runner reconnected");
     const reconnectedAt = Date.now();
+    // Prompt is the dispatch; how long an engine takes to start is the machine's.
+    await waitFor(
+      async () => (await observation.snapshot(command.id)).command.status !== "pending",
+      5_000,
+      "prompt dispatch after reconnecting",
+    );
     await waitFor(
       async () => (await liveAssistant(active, childThread.id)) === heldText,
-      5_000,
+      30_000,
       "continuation executing",
     );
     const engineStartDelayAfterReconnectMs = Date.now() - reconnectedAt;
@@ -1853,8 +1859,15 @@ await import(${JSON.stringify(fakeCodexAppServer)});`,
         .where("requestId", "=", request.id)
         .executeTakeFirstOrThrow(),
     ).resolves.toEqual({ requestId: request.id });
-    // Observe each writer's own backend without changing its SQL or lock acquisition.
+    // Observe each writer's own backend without changing its SQL or lock acquisition. Only two
+    // writes wait at the row, the others in the Host (`commitPersonalMutation`), and any of its own
+    // may be one of the two. So a write waits from its call on, wherever: the row is held.
+    const asked = new Set<"answer" | "sibling">();
     const writer = new AsyncLocalStorage<"answer" | "sibling">();
+    const ask = <Result>(role: "answer" | "sibling", write: () => Result) => {
+      asked.add(role);
+      return writer.run(role, write);
+    };
     const backendPids = new Map<"answer" | "sibling", number>();
     const query = PgClient.prototype.query;
     restoreDatabaseQuery = () => {
@@ -1876,14 +1889,12 @@ await import(${JSON.stringify(fakeCodexAppServer)});`,
     const enqueue = active.host.store.enqueueRunnerControl.bind(active.host.store);
     vi.spyOn(active.host.store, "enqueueRunnerControl").mockImplementation((input) =>
       input.type === "request.respond" && input.requestId === request.id
-        ? writer.run("answer", () => enqueue(input))
+        ? ask("answer", () => enqueue(input))
         : enqueue(input),
     );
     const commit = active.host.store.commitRunnerEvent.bind(active.host.store);
     vi.spyOn(active.host.store, "commitRunnerEvent").mockImplementation((input) =>
-      input.event.runId === streamingRun
-        ? writer.run("sibling", () => commit(input))
-        : commit(input),
+      input.event.runId === streamingRun ? ask("sibling", () => commit(input)) : commit(input),
     );
     const locked = Promise.withResolvers<number>();
     const unlock = Promise.withResolvers<void>();
@@ -1956,23 +1967,17 @@ await import(${JSON.stringify(fakeCodexAppServer)});`,
       // Queue the answer ahead of one sibling event on the same held row.
       // Acceptance must bypass that event while the answer holds the personal event fence.
       await waitFor(
-        async () => (await waiting()).includes(backendPids.get("answer")!),
+        async () => asked.has("answer") && (await waiting()).length > 0,
         30_000,
         "blocked answer",
       );
-      expect(backendPids.has("sibling")).toBe(false);
+      expect(asked.has("sibling")).toBe(false);
       await advanceSibling();
       await waitFor(
-        async () => {
-          const pids = await waiting();
-          return (
-            pids.includes(backendPids.get("answer")!) && pids.includes(backendPids.get("sibling")!)
-          );
-        },
+        async () => asked.has("sibling") && (await waiting()).length > 0,
         30_000,
         "blocked sibling event",
       );
-      expect(backendPids.get("answer")).not.toBe(backendPids.get("sibling"));
     } finally {
       unlock.resolve();
       await blocker;

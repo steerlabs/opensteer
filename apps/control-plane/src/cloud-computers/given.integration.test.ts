@@ -111,6 +111,74 @@ integration("a Cloud Computer an operator gives, with nothing for sale", () => {
     expect(await cloud.operatorList()).toHaveLength(2);
   });
 
+  it("goes to somebody who already has an Opensteer only when the operator says so", async () => {
+    const person = await f.createAccount();
+    await insertMacDeployment(database, person.id);
+    await expect(operator("give", person.id)).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("already has an Opensteer"),
+    });
+    expect(await cloud.operatorList()).toHaveLength(0);
+    const { id } = await operator("give", person.id, "--for-their-opensteer");
+    expect((await listed(person)).computers).toMatchObject([{ id, given: true }]);
+  });
+
+  it("can be ready before its person has ever signed in, for the address named twice", async () => {
+    const email = `ada-${randomUUID()}@example.test`;
+    await expect(operator("give", email)).rejects.toMatchObject({ code: "not_found" });
+    // A slip in either would give it to a stranger.
+    await expect(operator("give", email, email.replace("ada", "adda"))).rejects.toMatchObject({
+      code: "bad_request",
+    });
+    const people = () =>
+      database.selectFrom("users").select(["id", "displayName"]).where("email", "=", email);
+    await expect(people().execute()).resolves.toEqual([]);
+
+    const { id } = await operator("give", ` ${email.toUpperCase()}`, email);
+    const [person] = await people().execute();
+    expect(person!.displayName).toMatch(/^Ada/u);
+    expect(await cloud.listForAccount(person!.id)).toMatchObject([
+      { id, given: true, status: "preparing" },
+    ]);
+    // The same word again, or by the id, finds the same person.
+    for (const words of [[email, email], [email], [person!.id]])
+      await expect(operator("give", ...words)).rejects.toMatchObject({
+        message: "This person already has a Cloud Computer",
+      });
+    await expect(people().execute()).resolves.toHaveLength(1);
+  });
+
+  it("makes nobody an Account while there is no room for their computer", async () => {
+    await operator("give", (await f.createAccount()).id);
+    await operator("give", (await f.createAccount()).id);
+    const email = `late-${randomUUID()}@example.test`;
+    await expect(operator("give", email, email)).rejects.toMatchObject({ code: "unavailable" });
+    await expect(
+      database.selectFrom("users").select("id").where("email", "=", email).execute(),
+    ).resolves.toEqual([]);
+  });
+
+  it("makes the next Home of a computer Opensteer comes back to from the release given out now", async () => {
+    const person = await f.createAccount();
+    const { id } = await operator("give", person.id);
+    const home = () =>
+      database
+        .selectFrom("cloudComputers")
+        .select(["generation", "release"])
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+    const { generation, release } = await home();
+    // It was made with an earlier release, Opensteer has left it, and it has ended since.
+    await operator("take-back", id);
+    await database
+      .updateTable("cloudComputers")
+      .set({ release: JSON.stringify({ ...release, version: "1.0.0" }), leftAt: f.now })
+      .where("id", "=", id)
+      .execute();
+    expect(await operator("give", person.id)).toEqual({ id, given: true });
+    expect(await home()).toEqual({ generation: generation + 1, release });
+  });
+
   it("ends by the operator's word, waits 30 days, comes back when given again, or is deleted", async () => {
     const person = await f.createAccount();
     const { id } = await operator("give", person.id);
@@ -187,6 +255,40 @@ integration("given and paid Cloud Computers beside each other", () => {
     expect((await f.webhook("checkout.session.completed", order.session)).statusCode).toBe(200);
     expect(await cloud.listForAccount(buyer.id)).toMatchObject([{ status: "preparing" }]);
     expect(stripe.refundCheckout).not.toHaveBeenCalled();
+  });
+
+  it("serves without the workspace extension only while no computer has Linux", async () => {
+    const { workspaces: _none, ...options } = f.cloudOptions;
+    const without = new CloudComputerStore(f.database, options);
+    const { id } = await operator("give", (await f.createAccount()).id);
+    await expect(without.requireWorkspaces()).resolves.toBeUndefined();
+    const set = (values: { personalLinux?: boolean; workspaceAllocated?: boolean }) =>
+      f.database.updateTable("cloudComputers").set(values).where("id", "=", id).execute();
+    const refused = { code: "unavailable", message: expect.stringContaining("extension") };
+    await set({ personalLinux: true });
+    await expect(without.requireWorkspaces()).rejects.toMatchObject(refused);
+    // Given back, its Linux machine is kept a while: somebody has to erase it.
+    await set({ personalLinux: false, workspaceAllocated: true });
+    await expect(without.requireWorkspaces()).rejects.toMatchObject(refused);
+    await set({ workspaceAllocated: false });
+    await expect(without.requireWorkspaces()).resolves.toBeUndefined();
+
+    // Nor while somebody may still pay for one: it would be made without its Linux machine.
+    const buyer = await f.createAccount();
+    const { requestId } = f.purchase(buyer.id);
+    const sent = await f.requestAs(buyer, "POST", accountCloudComputerCheckoutPath, { requestId });
+    expect(sent.statusCode, sent.body).toBe(200);
+    await expect(without.requireWorkspaces()).resolves.toBeUndefined();
+    const checkout = (values: { personalLinux?: boolean; status?: "expired" }) =>
+      f.database
+        .updateTable("cloudComputerCheckouts")
+        .set(values)
+        .where("requestId", "=", requestId)
+        .execute();
+    await checkout({ personalLinux: true });
+    await expect(without.requireWorkspaces()).rejects.toMatchObject(refused);
+    await checkout({ status: "expired" });
+    await expect(without.requireWorkspaces()).resolves.toBeUndefined();
   });
 
   it("serves without Stripe's settings only while nobody has paid or is about to", async () => {

@@ -133,6 +133,7 @@ import type {
   TriggerScriptEvent,
   TriggerSource,
 } from "@opensteer/triggers";
+import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import type { ColumnType, Generated, Selectable } from "kysely";
 import type {
   ClientChangesTable,
@@ -153,6 +154,8 @@ export type NullableTimestamp = ColumnType<
   Date | string | null
 >;
 export type JsonColumn<T> = ColumnType<T, T, T>;
+
+export type MainComputerStayed = NonNullable<MainComputerStatus["stayed"]>;
 
 export interface DeploymentTable {
   id: DeploymentId;
@@ -205,6 +208,8 @@ export interface MainComputerTable {
   backupStartedAt: NullableTimestamp;
   /** The move this Home started, step by step (`MainComputerChangeRecord`). */
   change: JsonColumn<Record<string, unknown>> | null;
+  /** Why the last move ended by itself; null after any other, and once a new one starts. */
+  stayed: Generated<MainComputerStayed | null>;
   /** Durable pending completion written by `deployment-transfer adopt` until the Account confirms. */
   pendingCompletionTransferId: Generated<string | null>;
   pendingCompletionToken: Generated<string | null>;
@@ -747,6 +752,10 @@ interface HarnessInstanceTable {
   sourceId: string;
   /** Models the person says this account runs that its engine does not list. */
   extraModels: Generated<readonly HarnessModelDescriptor[]>;
+  /** The account of a former main computer it took the place of. */
+  cameFrom: HarnessInstanceId | null;
+  /** Who was signed in to that one, for the person alone. */
+  wasSignedInAs: string | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   removedAt: NullableTimestamp;
@@ -1434,7 +1443,10 @@ export interface TriggerOccurrenceAttemptTable {
 }
 
 export interface ProviderSessionTable {
-  contextSnapshot: Generated<import("@opensteer/core").ProviderContextSnapshot | null>;
+  /** `sequence`: the commit that stored it. */
+  contextSnapshot: Generated<
+    (import("@opensteer/core").ProviderContextSnapshot & { readonly sequence?: string }) | null
+  >;
   personalContext: Generated<boolean>;
   personLineage: Generated<boolean>;
   active: boolean;
@@ -2800,6 +2812,10 @@ export type CommandRow = Omit<Selectable<CommandTable>, "frameSentAt">;
 /** A command awaiting dispatch, with the AI account of the Run it names. */
 export type PendingCommandRow = CommandRow & {
   readonly runHarnessInstanceId: HarnessInstanceId | null;
+  /** A person sent the message its Run answers. */
+  readonly runPersonWaited: boolean | null;
+  /** Its Run fails at once where another waits for somebody to sign in to its AI account. */
+  readonly runCannotWait?: boolean;
 };
 
 export interface PersonalSettingsTable {

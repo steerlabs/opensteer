@@ -564,6 +564,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL).each(["same Runtime boot", "
       home.mockRestore();
     }
   },
+  60_000, // 18 s on GitHub's machines when all is well
 );
 
 it
@@ -733,6 +734,7 @@ it
       }),
     );
   },
+  60_000, // 17 s on GitHub's machines when all is well
 );
 
 it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(

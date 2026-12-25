@@ -77,6 +77,8 @@ export type IphoneAppsErrorCode =
   | "wrong-deployment"
   | "invalid-target"
   | "not-foreground"
+  /** Android only: its own web view must be updated before the phone can be added. */
+  | "webview-outdated"
   | "busy";
 export interface IphoneAppsBridge {
   getSnapshot(): IphoneAppsSnapshot;

@@ -24,6 +24,7 @@ import {
   runPlacementCapability,
   type HarnessSourceDescriptor,
   type HostToRunnerMessage,
+  type McpServer,
   type RunnerAuxiliaryTicketClaims,
   type RunnerCommand,
   type RunnerConnectionFence,
@@ -864,6 +865,117 @@ describe("Runner connection registry", () => {
       await registry.close();
     }
     expect(replacement.messages.some((frame) => frame.type === "host.runs.revoked")).toBe(false);
+  });
+  it("says who reads a Run before the Run itself, once, and only to a Runner that knows readers", async () => {
+    const registry = new RunnerRegistry({
+      hooks: { authorize: async () => undefined, onEvent: commitThrough },
+    });
+    const start = async (capabilities: RunnerIdentity["capabilities"], name: string) => {
+      const environmentId = createId("environment");
+      const peer = new MemoryRunnerPeer(name);
+      const identity = { ...hello(createId("runner"), environmentId, "boot-1"), capabilities };
+      await registerAttached(registry, identity, peer);
+      const dispatch = async (read: boolean) => {
+        const command = executeCommand(environmentId);
+        const { runId } = command.context;
+        if (read) registry.setLiveReaders(new Set([runId]));
+        const dispatched = registry.dispatch(command, new AbortController().signal);
+        await waitFor(() =>
+          peer.messages.some(
+            (message) => message.type === "host.command" && message.command === command,
+          ),
+        );
+        await registry.handle(peer, {
+          ...fenceOf(peer),
+          commandId: command.commandId,
+          correlationId: command.correlationId,
+          type: "runner.command-accepted",
+        });
+        await dispatched;
+        return runId;
+      };
+      const seen = () =>
+        peer.messages.flatMap((message): (readonly string[] | "run")[] =>
+          message.type === "host.live.readers"
+            ? [message.runIds]
+            : message.type === "host.command"
+              ? ["run"]
+              : [],
+        );
+      return { dispatch, seen };
+    };
+    try {
+      const older = await start(["filesystem"], "older");
+      const olderRun = await older.dispatch(false);
+      const runner = await start(["filesystem", "live-readers-v1"], "newer");
+      const unread = await runner.dispatch(false);
+      // The person's task is open when its Run begins.
+      const read = await runner.dispatch(true);
+      expect(runner.seen()).toEqual([[], "run", [read], "run"]);
+
+      expect(registry.setLiveReaders(new Set([read, olderRun]))).toEqual(new Set([unread]));
+      expect(registry.setLiveReaders(new Set([unread]))).toEqual(new Set([read]));
+      expect(registry.setLiveReaders(new Set())).toEqual(new Set([unread, read]));
+      expect(runner.seen().slice(4)).toEqual([[unread], []]);
+      expect(older.seen()).toEqual(["run"]);
+    } finally {
+      await registry.close();
+    }
+  });
+  it("hands each report over alone when a group of them fails, and refuses only the one at fault", async () => {
+    const environmentId = createId("environment");
+    const run = { runId: createId("run"), threadId: createId("thread"), bindingGeneration: 1 };
+    const handed: string[] = [];
+    const refused: number[] = [];
+    const refusal = () => new OpensteerError({ code: "conflict", message: "Already finished" });
+    let at: number | undefined;
+    const registry = new RunnerRegistry({
+      hooks: {
+        authorize: async () => undefined,
+        onEvents: async (_identity, events) => {
+          handed.push(events.map(({ ordinal }) => ordinal).join("+"));
+          if (events.some(({ ordinal }) => ordinal === at)) throw refusal();
+          return events.at(-1)!.ordinal;
+        },
+        onEvent: async (_identity, event) => {
+          handed.push(String(event.ordinal));
+          if (event.ordinal === at) throw refusal();
+          return event.ordinal;
+        },
+        onEventRefused: async () => void refused.push(at!),
+      },
+    });
+    const peer = new MemoryRunnerPeer("reports");
+    await registerAttached(registry, hello(createId("runner"), environmentId, "boot-1"), peer);
+    const reports = (...ordinals: number[]) =>
+      registry.handleReports(
+        peer,
+        ordinals.map((ordinal) => ({
+          ...fenceOf(peer),
+          type: "runner.event" as const,
+          event: {
+            ...run,
+            environmentId,
+            ordinal,
+            emittedAt: new Date().toISOString(),
+            type: "reasoning.completed" as const,
+            data: { blockId: `b${ordinal}`, text: "Hm." },
+          },
+        })),
+      );
+    try {
+      await reports(1);
+      await reports(2, 3);
+      expect(handed).toEqual(["1", "2+3"]);
+      expect(refused).toEqual([]);
+      handed.length = 0;
+      at = 5;
+      await reports(4, 5, 6);
+      expect(handed.slice(0, 3)).toEqual(["4+5+6", "4", "5"]);
+      expect(refused).toEqual([5]);
+    } finally {
+      await registry.close();
+    }
   });
   it("finishes watch reconciliation when the Runner accepts the desired set", async () => {
     const onCommandAccepted = vi.fn(async () => undefined);
@@ -2594,6 +2706,7 @@ describe("Runner connection registry", () => {
       onHarnessCatalogInvalidated?: RunnerRegistryHooks["onHarnessCatalogInvalidated"],
       targetedInspection = false,
       onRunDispatchAvailable?: RunnerRegistryHooks["onRunDispatchAvailable"],
+      capabilities: RunnerIdentity["capabilities"] = ["filesystem"],
     ) {
       const hooks = {
         authorize: vi.fn(async () => undefined),
@@ -2610,7 +2723,10 @@ describe("Runner connection registry", () => {
       });
       const environmentId = createId("environment");
       const peer = new MemoryRunnerPeer("runner");
-      const identity = hello(createId("runner"), environmentId, "boot-1");
+      const identity = {
+        ...hello(createId("runner"), environmentId, "boot-1"),
+        capabilities,
+      };
       if (targetedInspection && identity.modules.agents) {
         identity.modules.agents.reconcileHarnessInspection = 1;
       }
@@ -2679,6 +2795,7 @@ describe("Runner connection registry", () => {
         });
       };
       return {
+        identity,
         answer,
         catalogs,
         environmentId,
@@ -3142,6 +3259,60 @@ describe("Runner connection registry", () => {
         await registry.close();
       }
     });
+    it("still knows the ready engines of a Runner that slept in its computer's memory, and of no other", async () => {
+      for (const comes of ["same", "restarted", "unannounced"] as const) {
+        const { answer, catalogs, environmentId, registry, peer, identity } = await attached(
+          undefined,
+          false,
+          undefined,
+          [runnerPowerStateCapability],
+        );
+        const ready = definition(createId("harnessInstance"));
+        const failed = definition(createId("harnessInstance"));
+        const signal = new AbortController().signal;
+        const start = Date.now();
+        const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+        try {
+          for (const [index, [harness, status]] of (
+            [
+              [ready, "ready"],
+              [failed, "error"],
+            ] as const
+          ).entries()) {
+            const inspected = registry.inspectHarnesses(environmentId, [harness], signal);
+            await waitFor(() => catalogs().length === index + 1);
+            await answer(index, status);
+            await inspected;
+          }
+          if (comes !== "unannounced")
+            await registry.handle(peer, { ...fenceOf(peer), type: "runner.power.sleeping" });
+          await registry.disconnect(peer);
+          // Ten hours asleep are no time to its engines.
+          clock.mockReturnValue(start + 10 * 60 * 60_000);
+          const next = hello(identity.runnerId, environmentId, "boot-2");
+          const back = new MemoryRunnerPeer("back");
+          await registerAttached(
+            registry,
+            comes === "restarted"
+              ? next
+              : {
+                  ...next,
+                  bootId: identity.bootId,
+                  fence: { ...next.fence, bootId: identity.bootId },
+                },
+            back,
+          );
+          expect(registry.cachedHarnessCatalog(environmentId, ready)?.status).toBe(
+            comes === "same" ? "ready" : undefined,
+          );
+          expect(registry.cachedHarnessCatalog(environmentId, failed)).toBeUndefined();
+          expect(registry.sleptInMemory(identity.runnerId)).toBe(comes === "same");
+        } finally {
+          clock.mockRestore();
+          await registry.close();
+        }
+      }
+    });
     it("keeps ready catalogs cached across turns and expires unsettled catalogs after 30 seconds", async () => {
       const { answer, catalogs, environmentId, registry } = await attached();
       const readyHarness = definition(createId("harnessInstance"));
@@ -3584,9 +3755,7 @@ describe("Runner connection registry", () => {
         const harness = definition(createId("harnessInstance"));
         const dispatchAvailable = vi.fn();
         const connection = await attached(undefined, false, () =>
-          dispatchAvailable(
-            connection.registry.isHarnessPreparing(connection.environmentId, harness.id),
-          ),
+          dispatchAvailable(connection.registry.harnessWait(connection.environmentId, harness.id)),
         );
         const { answer, catalogs, environmentId, peer, registry } = connection;
         const signal = AbortSignal.timeout(2_000);
@@ -3595,7 +3764,7 @@ describe("Runner connection registry", () => {
           await vi.waitFor(() => expect(catalogs()).toHaveLength(1));
           await answer(0, "preparing");
           await initial;
-          expect(registry.isHarnessPreparing(environmentId, harness.id)).toBe(true);
+          expect(registry.harnessWait(environmentId, harness.id)?.status).toBe("preparing");
           expect(dispatchAvailable).not.toHaveBeenCalled();
 
           if (source === "invalidation") {
@@ -3614,12 +3783,54 @@ describe("Runner connection registry", () => {
             await answer(1);
             await fresh;
           }
-          expect(dispatchAvailable).toHaveBeenCalledExactlyOnceWith(false);
+          expect(dispatchAvailable).toHaveBeenCalledExactlyOnceWith(undefined);
         } finally {
           await registry.close();
         }
       },
     );
+    it("holds a signed-out account's Runs until an answer says somebody signed in", async () => {
+      const harness = definition(createId("harnessInstance"));
+      const dispatchAvailable = vi.fn();
+      const { answer, catalogs, environmentId, peer, registry } = await attached(
+        undefined,
+        false,
+        dispatchAvailable,
+      );
+      const signal = AbortSignal.timeout(2_000);
+      const look = async (status: "authentication-required" | "ready") => {
+        const asked = catalogs().length;
+        const answered = registry.inspectHarnesses(environmentId, [harness], signal, {
+          fresh: true,
+        });
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(asked + 1));
+        await answer(asked, status);
+        await answered;
+      };
+      try {
+        await look("authentication-required");
+        const wait = registry.harnessWait(environmentId, harness.id);
+        // Something changed there, which is not yet a sign-in; nor is looking again.
+        await registry.handle(peer, {
+          ...fenceOf(peer),
+          harnessInstanceId: harness.id,
+          type: "runner.harness-catalog-invalidated",
+        });
+        await look("authentication-required");
+        expect(wait?.status).toBe("authentication-required");
+        expect(registry.harnessWait(environmentId, harness.id)).toBe(wait);
+        expect(dispatchAvailable).not.toHaveBeenCalled();
+        await look("ready");
+        expect(registry.harnessWait(environmentId, harness.id)).toBeUndefined();
+        expect(dispatchAvailable).toHaveBeenCalledOnce();
+        // Signed out once more, it is another wait, which its tasks ask for anew.
+        await look("authentication-required");
+        expect(registry.harnessWait(environmentId, harness.id)).toEqual(wait);
+        expect(registry.harnessWait(environmentId, harness.id)).not.toBe(wait);
+      } finally {
+        await registry.close();
+      }
+    });
     it("starts an independent recapture when native preparation invalidates an older answer", async () => {
       let registry!: RunnerRegistry;
       let environmentId!: ReturnType<typeof createId<"environment">>;
@@ -4816,6 +5027,83 @@ function ticket(fence: RunnerConnectionFence): RunnerAuxiliaryTicketClaims {
     runnerId: fence.runnerId,
   };
 }
+describe("an account's MCP servers on its computer", () => {
+  const harness = {
+    config: {},
+    driverKind: HarnessIdSchema.parse("claude"),
+    id: createId("harnessInstance"),
+    name: "Claude",
+    runtimeRevision: 1,
+    sourceId: "anthropic",
+    stateKind: "ambient" as const,
+  };
+  const { signal } = new AbortController();
+  async function fixture(capabilities: RunnerIdentity["capabilities"] = ["mcp-servers-v1"]) {
+    const registry = new RunnerRegistry({
+      hooks: { authorize: vi.fn(async () => undefined), onEvent: vi.fn(commitThrough) },
+    });
+    const environmentId = createId("environment");
+    const peer = new MemoryRunnerPeer("mcp-servers");
+    await registerAttached(
+      registry,
+      { ...hello(createId("runner"), environmentId, "boot-1"), capabilities },
+      peer,
+    );
+    const asked = () => {
+      const sent = peer.messages.at(-1);
+      if (sent?.type !== "host.mcp-servers") throw new Error("The computer was not asked");
+      return sent;
+    };
+    const answer = (requestId: string, result: { error?: string; servers: McpServer[] }) =>
+      registry.handle(peer, {
+        ...fenceOf(peer),
+        ...result,
+        requestId: CorrelationIdSchema.parse(requestId),
+        type: "runner.mcp-servers",
+      });
+    return { answer, asked, environmentId, peer, registry };
+  }
+
+  it("lists what the engine found, and passes a change on", async () => {
+    const f = await fixture();
+    const servers: McpServer[] = [{ name: "natural", status: "sign-in", title: "natural" }];
+    const listing = f.registry.mcpServers(f.environmentId, { harness }, signal);
+    expect(f.asked()).toMatchObject({ ...fenceOf(f.peer), harness });
+    expect(f.asked()).not.toHaveProperty("change");
+    await f.answer(f.asked().requestId, { servers });
+    expect(await listing).toEqual(servers);
+
+    const change = { enabled: false, name: "natural" };
+    const changing = f.registry.mcpServers(f.environmentId, { change, harness }, signal);
+    expect(f.asked().change).toEqual(change);
+    await f.answer(f.asked().requestId, { servers: [] });
+    expect(await changing).toEqual([]);
+  });
+
+  it("says what the computer said went wrong, and ignores an answer nobody waits for", async () => {
+    const f = await fixture();
+    const listing = f.registry.mcpServers(f.environmentId, { harness }, signal);
+    await f.answer(f.asked().requestId, { error: "Claude is still preparing", servers: [] });
+    await expect(listing).rejects.toThrow("Claude is still preparing");
+    await expect(f.answer("mcp-servers:gone", { servers: [] })).resolves.not.toThrow();
+  });
+
+  it("asks nothing of a computer that is away or runs an older Opensteer", async () => {
+    const f = await fixture([]);
+    const sent = f.peer.messages.length;
+    const start = { action: "start-mcp-server", harness, mcpServer: "natural" } as const;
+    for (const asking of [
+      f.registry.mcpServers(f.environmentId, { harness }, signal),
+      f.registry.manageHarnessAuthentication(f.environmentId, start, signal),
+    ])
+      await expect(asking).rejects.toThrow("Update Opensteer on this computer");
+    expect(f.peer.messages).toHaveLength(sent);
+    await expect(
+      f.registry.mcpServers(createId("environment"), { harness }, signal),
+    ).rejects.toThrow("This computer is not connected");
+  });
+});
+
 describe("Runner voice relay", () => {
   const sessionId = "00000000-0000-4000-8000-000000000001";
   const userId = createId("user"),
@@ -5200,6 +5488,60 @@ describe("long Request holds", () => {
 });
 
 describe("Agent home files and output image hooks", () => {
+  it("knows a main computer that still takes over Agent home after a move", async () => {
+    let handover: object | undefined = { seedId: `ahs_${"a".repeat(32)}`, token: "t".repeat(43) };
+    const ready = vi.fn();
+    const environmentId = createId("environment");
+    const runnerId = createId("runner");
+    const registry = new RunnerRegistry({
+      hooks: {
+        authorize: async () => undefined,
+        onEvent: commitThrough,
+        agentHome: async () => ({
+          agentHome: { computerId: runnerId, path: "/home/me/Opensteer" },
+          agentHomeIsProvisional: true as const,
+          ...(handover ? { agentHomeHandover: handover as never } : {}),
+        }),
+        onAgentHomeReady: ready,
+        onAgentHomeReport: async () => true,
+      },
+    });
+    const connect = async (peer: MemoryRunnerPeer, connectionGeneration: number) => {
+      const identity = hello(runnerId, environmentId, `rbt_${crypto.randomUUID()}`);
+      await registerAttached(
+        registry,
+        {
+          ...identity,
+          capabilities: [...identity.capabilities, "agent-home-files-v1"],
+          connectionGeneration,
+        },
+        peer,
+      );
+    };
+    try {
+      expect(registry.isAgentHomeArriving(runnerId)).toBe(false);
+      const peer = new MemoryRunnerPeer("arriving-runner");
+      await connect(peer, 1);
+      expect(registry.isAgentHomeArriving(runnerId)).toBe(true);
+      await registry.handle(peer, {
+        ...fenceOf(peer),
+        environmentId,
+        path: "/home/me/Opensteer",
+        rootIdentity: { fileId: "99", kind: "posix", volumeId: "1" },
+        type: "runner.agent-home.report",
+      });
+      expect(registry.isAgentHomeArriving(runnerId)).toBe(false);
+      expect(ready).toHaveBeenCalledOnce();
+
+      // Every later connection only has to find it again, which nobody is told of.
+      handover = undefined;
+      await connect(new MemoryRunnerPeer("arrived-runner"), 2);
+      expect(registry.isAgentHomeArriving(runnerId)).toBe(false);
+    } finally {
+      await registry.close();
+    }
+  });
+
   it("gates requestHomeFile on connection and agent-home-files-v1, cancels on abort, and routes reports", async () => {
     const agentHomeReports: unknown[] = [];
     const outputImagePublishes: unknown[] = [];

@@ -862,7 +862,7 @@ describe("NewTaskPane Home suggestions", () => {
     expect(document.activeElement).toBe(field);
     expect(starterLabels(container)).toEqual([]);
     await act(async () => field.blur());
-    expect(starterLabels(container)).toEqual([setupLabel, "Dismiss Set up my Home"]);
+    expect(starterLabels(container)).toEqual([setupLabel, "Dismiss Set up Opensteer"]);
     expect(get).toHaveBeenCalledOnce();
   });
 
@@ -906,7 +906,7 @@ describe("NewTaskPane Home suggestions", () => {
   it("offers only setup until Suggestions access is turned off", async () => {
     const { container, host, render } = await loadHome({ setup: "offered", items });
     await render();
-    expect(starterLabels(container)).toEqual([setupLabel, "Dismiss Set up my Home"]);
+    expect(starterLabels(container)).toEqual([setupLabel, "Dismiss Set up Opensteer"]);
 
     await act(async () => {
       await host.dispatch({
@@ -960,7 +960,7 @@ describe("NewTaskPane Home suggestions", () => {
   it("dismisses setup through the plugin without filling the draft", async () => {
     const { container, host, render } = await loadHome({ setup: "offered" });
     await render();
-    await tapStarter(container, "Dismiss Set up my Home");
+    await tapStarter(container, "Dismiss Set up Opensteer");
     expect(container.querySelector('[data-testid="starters"]')).toBeNull();
     expect(container.querySelector("textarea")?.value).toBe("");
     expect(await readHomeSuggestions(host, pluginId)).toEqual({ setup: "dismissed", items: [] });
@@ -1189,7 +1189,7 @@ it("offers wake on the main Cloud Computer without a pick and respects a subsequ
   expect(create).not.toHaveBeenCalled();
 });
 
-it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake to the Home", async () => {
+it("starts a sleeping Cloud Computer with the first words, and sends the task at once", async () => {
   const { host, container, render, snapshot, drafts, deploymentId } = await loadHome();
   const main = snapshot.environments.find((e) => e.kind === "main")!;
   const account = snapshot.harnesses.find((candidate) => candidate.environmentId === main.id)!;
@@ -1207,17 +1207,26 @@ it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake t
   environment.managedWorkspace = true;
   environment.can = { executeTasks: true, wakeWorkspace: true };
   host.setEnvironmentConnected(main.id, false);
-  const wake = vi.fn<(typeof host.rpc)["machines.wakeWorkspace"]>();
+  const wake = vi
+    .fn<(typeof host.rpc)["machines.wakeWorkspace"]>()
+    .mockResolvedValue({ ok: true, data: {} });
   Object.defineProperty(host.rpc, "machines.wakeWorkspace", { configurable: true, value: wake });
   const create = watchStarts(host);
   await render();
+  // Only looking starts nothing.
+  expect(wake).not.toHaveBeenCalled();
   const saved = () =>
     drafts.readSavedDraft(deploymentId, snapshot.user!.id, newTaskDraftKey(homeDraftId));
+  // A tap into the box does, and the words that follow do not ask again.
+  await act(async () => harness.composerProps!.onEditorFocus!());
+  expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
   await act(async () => harness.composerProps!.onChangeText("Run the tests"));
   await vi.waitFor(async () => expect((await saved())?.text).toBe("Run the tests"));
   expect(container.textContent).toContain(
-    "Your Cloud Computer is asleep. Sending wakes it and can incur charges.",
+    "Your Cloud Computer is asleep. It wakes when you start a task, which can incur charges.",
   );
+  expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
+  await act(async () => harness.composerProps!.onChangeText("Run the tests"));
   expect(harness.composerProps?.blocker).toBeNull();
   await act(async () => harness.composerProps!.onSend(null, "Run the tests"));
   await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1));
@@ -1227,7 +1236,7 @@ it("sends a new task to a sleeping Cloud Computer at once, and leaves the wake t
       execution: expect.objectContaining({ harnessInstanceId: account.id }),
     }),
   );
-  expect(wake).not.toHaveBeenCalled();
+  expect(wake).toHaveBeenCalledOnce();
 });
 
 async function workspacePicker(state: "sleeping" | "online" = "sleeping") {

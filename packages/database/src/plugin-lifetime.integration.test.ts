@@ -22,7 +22,6 @@ it("keeps person-owned apps and their fixed port through versions, HTML conversi
   const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
   installPersonalMutationHooks(database, {
     wake() {},
-    suspend: () => ({ committed() {}, rolledBack() {} }),
     onFailure(error) {
       throw error;
     },

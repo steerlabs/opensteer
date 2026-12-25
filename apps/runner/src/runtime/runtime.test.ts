@@ -45,6 +45,7 @@ import {
   toolOutputTextMaxBytes,
   utf8ByteLength,
   type HarnessInstanceId,
+  type MessageAuthor,
   type PendingRequest,
   type RequestId,
   type ComputerFolder,
@@ -91,13 +92,17 @@ import { z } from "zod";
 import WebSocket from "ws";
 import { delay } from "@opensteer/shared/delay";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { thoughtHoldMs } from "./held-for-readers.js";
 import { getCurrentTest } from "vitest/suite";
 import {
   AgentHomeManager,
   awayInstructionsSource,
   formatAgentInstructions,
 } from "../folders/agent-home.js";
-import { prepareHarnessProviderState } from "../harness/harness-provider-state.js";
+import {
+  harnessProfileDirectory,
+  prepareHarnessProviderState,
+} from "../harness/harness-provider-state.js";
 import { createHarnessRegistry } from "../harness/harness-registry.js";
 import { loadAgentSkillBundle } from "../skills/agent-skills.js";
 import {
@@ -2173,6 +2178,142 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  describe("an engine whose version could not be read", () => {
+    type Read = Awaited<ReturnType<HarnessRegistry["driverInstallation"]>>;
+    const answer: Read = {
+      descriptor: { latestVersion: null, scope: "all", update: "manual", version: "1.2.3" },
+    };
+    function unreadable(failures: number, answers: readonly Read[] = []) {
+      const driverKind = HarnessIdSchema.parse("codex");
+      const driver = catalogDriver(driverKind);
+      const registry = new HarnessRegistry();
+      registry.registerDriver(
+        driver,
+        { status: "configured" },
+        {
+          create: () => driver,
+          locate: () => "/test/engine",
+          missing: "Engine missing",
+          scope: "all",
+          update: {
+            executableName: "Test engine",
+            minimumVersion: "1.0.0",
+            version: { args: ["--version"], pattern: /(\d+\.\d+\.\d+)/ },
+          },
+        },
+      );
+      const read = vi.spyOn(registry, "driverInstallation").mockImplementation(async () => {
+        if (read.mock.calls.length <= failures)
+          throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+        return answers[read.mock.calls.length - 1] ?? answer;
+      });
+      const logger = { error: vi.fn(), info: vi.fn() };
+      const runtime = configuredRuntime({
+        environmentId: createId("environment"),
+        logger,
+        registry,
+      });
+      const versions: (string | null)[] = [];
+      const start = async () => {
+        await runtime.attach(
+          {
+            ...testConnectionFence,
+            leaseMs: 60_000,
+            results: [],
+            type: "host.executions.attached",
+          },
+          {
+            send: async (message) => {
+              if (message.type === "runner.harness-installation")
+                versions.push(message.installation.version);
+            },
+          },
+        );
+        vi.useFakeTimers({ toFake: ["clearTimeout", "setTimeout"] });
+        await runtime.harnessDrivers();
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      const unread = () =>
+        logger.error.mock.calls.flatMap(([message, fields]) =>
+          message === "AI engine version could not be read" ? [fields] : [],
+        );
+      return { read, runtime, start, unread, versions };
+    }
+
+    it("is asked again after 1, 2 and 4 seconds, until it answers", async () => {
+      const { read, runtime, start, unread, versions } = unreadable(3);
+      try {
+        await start();
+        expect(read).toHaveBeenCalledTimes(1);
+        for (const [index, seconds] of [1, 2, 4].entries()) {
+          await vi.advanceTimersByTimeAsync(seconds * 1_000 - 1);
+          expect(read).toHaveBeenCalledTimes(index + 1);
+          expect(versions).toEqual([]);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(read).toHaveBeenCalledTimes(index + 2);
+        }
+        expect(versions).toEqual(["1.2.3"]);
+        expect(unread()).toEqual(
+          [1_000, 2_000, 4_000].map((retryInMs) => ({
+            detail: expect.stringContaining("timeout"),
+            driverKind: "codex",
+            retryInMs,
+          })),
+        );
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(read).toHaveBeenCalledTimes(4);
+      } finally {
+        vi.useRealTimers();
+        await runtime.close();
+      }
+    });
+
+    it("keeps its version when only its package manager is slow, which is asked again", async () => {
+      const slow = { ...answer, ownerError: new DOMException("aborted", "TimeoutError") };
+      const known = {
+        descriptor: { ...answer.descriptor, latestVersion: "2.0.0", update: "available" as const },
+      };
+      const { read, runtime, start, unread, versions } = unreadable(0, [slow, known, slow, known]);
+      try {
+        await start();
+        expect(versions).toEqual(["1.2.3"]);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(versions).toEqual(["1.2.3", "1.2.3"]);
+        expect((await runtime.harnessDrivers())[0]?.installation?.update).toBe("available");
+        // The third look is slow again: the update known before it stays.
+        await vi.advanceTimersByTimeAsync(0);
+        expect(read).toHaveBeenCalledTimes(3);
+        expect((await runtime.harnessDrivers())[0]?.installation?.update).toBe("available");
+        expect(unread()).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+        await runtime.close();
+      }
+    });
+
+    it("is left to the regular look after ten minutes, and never asked once the Runner stops", async () => {
+      const broken = unreadable(Infinity);
+      const stopped = unreadable(Infinity);
+      try {
+        await broken.start();
+        await vi.advanceTimersByTimeAsync(20 * 60_000);
+        expect(broken.read).toHaveBeenCalledTimes(15);
+        expect(broken.unread().at(-1)).not.toHaveProperty("retryInMs");
+
+        vi.useRealTimers();
+        await stopped.start();
+        await stopped.runtime.close();
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(stopped.read).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+        await broken.runtime.close();
+        await stopped.runtime.close();
+      }
+    });
+  });
+
   it.each(["all", "ambient"] as const)(
     "drops the old version and update controls when a CLI disappears (%s)",
     async (scope) => {
@@ -2519,6 +2660,93 @@ describe("RunnerRuntime", () => {
         });
       await expect(readFile(installed)).rejects.toThrow();
     } finally {
+      await runtime.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("puts the previous version back when an automatic update leaves an engine that does not start", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "engine-does-not-start-"));
+    const versionFile = join(directory, "version");
+    await writeFile(versionFile, "1.0.0");
+    const driverKind = HarnessIdSchema.parse("installed-broken-update");
+    const registry = new HarnessRegistry();
+    registry.registerDriver(catalogDriver(driverKind), { status: "configured" });
+    await registry.upsertInstance({
+      config: {},
+      driverKind,
+      id: createId("harnessInstance"),
+      name: "Test engine",
+      runtimeRevision: 1,
+      sourceId: "test",
+      stateKind: "ambient",
+    });
+    vi.spyOn(registry, "installationAffects").mockReturnValue(true);
+    // The new version still prints what it is, and does nothing else.
+    vi.spyOn(registry, "inspectDefinition").mockImplementation(async () => {
+      if ((await readFile(versionFile, "utf8")) === "2.0.0")
+        throw new Error("The engine exited with code 132");
+      return { status: "authentication-required", detail: "Sign in", setupMethods: [] };
+    });
+    vi.spyOn(registry, "driverInstallation").mockImplementation(async () => {
+      const version = await readFile(versionFile, "utf8");
+      return {
+        descriptor: {
+          version,
+          scope: "all",
+          latestVersion: "2.0.0",
+          update: version === "2.0.0" ? "current" : "available",
+        },
+        plan: {
+          args: [
+            "-e",
+            "require('node:fs').writeFileSync(process.argv[1], process.argv[2].split('@')[1])",
+            versionFile,
+            "engine@2.0.0",
+          ],
+          executable: process.execPath,
+          environment: {},
+          serializationKey: "npm",
+          installationKey: "npm:broken-update",
+          targetVersion: "2.0.0",
+        },
+      };
+    });
+    const environmentId = createId("environment");
+    const messages: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const runtime = configuredRuntime({
+      automaticEngineUpdates: true,
+      environmentId,
+      registry,
+      privateStateDirectory: directory,
+    });
+    try {
+      await runtime.attach(
+        { ...testConnectionFence, leaseMs: 60_000, results: [], type: "host.executions.attached" },
+        sink,
+      );
+      const outcome = () =>
+        messages
+          .flatMap((message) =>
+            message.type === "runner.harness-installation" ? [message.installation] : [],
+          )
+          .at(-1);
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      await vi.waitFor(() => expect(outcome()).toMatchObject({ automaticUpdates: true }));
+      vi.setSystemTime(Date.now() + 24 * 60 * 60_000);
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      await vi.waitFor(() => expect(outcome()).toMatchObject({ update: "failed" }), {
+        timeout: 5_000,
+      });
+      expect(outcome()).toMatchObject({
+        version: "1.0.0",
+        detail: "Version 2.0.0 did not start, so 1.0.0 is back.",
+      });
+      expect(await readFile(versionFile, "utf8")).toBe("1.0.0");
+    } finally {
+      vi.useRealTimers();
       await runtime.close();
       await rm(directory, { recursive: true, force: true });
     }
@@ -4539,6 +4767,168 @@ describe("RunnerRuntime", () => {
     },
   );
 
+  it("starts a task's next message with the MCP servers chosen since, and ends nothing before it", async () => {
+    const registry = new HarnessRegistry();
+    const environmentId = createId("environment");
+    const sessions: FakeHarnessSession[] = [];
+    const driver = new FakeHarnessDriver("mcp-servers-test", () => {
+      const session = Object.assign(new FakeHarnessSession(), {
+        releaseForReuse: async () => true,
+      });
+      vi.spyOn(session, "stop");
+      sessions.push(session);
+      return session;
+    });
+    const recycled = vi.fn();
+    const signedIn = deferred<{ status: "ready" }>();
+    const listed = deferred<void>();
+    const list = vi.fn(async (_context: unknown, off: readonly string[]) => {
+      await listed.promise;
+      return ["natural", "github"].map((name) => ({
+        name,
+        status: off.includes(name) ? ("off" as const) : ("on" as const),
+        title: name,
+      }));
+    });
+    registry.registerDriver({
+      ...catalogDriver(driver.kind),
+      create: async (context) => ({
+        ...(await driver.create(context)),
+        capabilities: { ...driver.capabilities, warmReuse: true },
+        recycle: recycled,
+      }),
+      mcpServers: {
+        stateKinds: ["ambient", "isolated"],
+        list,
+        signIn: async (_context, name) => ({
+          cancel: async () => undefined,
+          challenge: {
+            authorizationUrl: `https://service.example/authorize?server=${name}`,
+            inputPrompt: "Paste the address",
+            kind: "browser-code",
+          },
+          result: signedIn.promise,
+          status: "pending",
+        }),
+      },
+    });
+    const containment = new ExecutionContainment({
+      bootId: "mcp-servers-test",
+      dataDirectory: testPrivateStateRoot,
+      listProcesses: async () => [],
+    });
+    vi.spyOn(containment, "liveRoots").mockResolvedValue(1);
+    const put = vi.spyOn(WarmEnginePool.prototype, "put");
+    const runtime = configuredRuntime({ environmentId, registry, containment });
+    const accountSignedIn = vi.fn();
+    runtime.subscribeHarnessSignIn(accountSignedIn);
+    const first = executeCommand(environmentId, driver.kind);
+    const harness = { ...first.context.harness, id: first.context.harnessInstanceId };
+    let messages = 0;
+    const message = async () => {
+      messages += 1;
+      const next = executeCommand(environmentId, driver.kind);
+      await runtime.handleCommand(
+        {
+          ...next,
+          context: {
+            ...first.context,
+            ...(messages > 1 ? { providerSessionReference: "fake-provider-session" } : {}),
+            runId: next.context.runId,
+          },
+        },
+        { send: async () => undefined },
+      );
+      await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(messages));
+    };
+    const read = {
+      action: "read",
+      driverKind: driver.kind,
+      harnessInstanceId: harness.id,
+    } as const;
+    try {
+      await runtime.reconcileHarnesses([harness]);
+      await message();
+      expect(driver.contexts[0]!.mcpServersOff).toBeUndefined();
+
+      // Turned off between messages: what the task left running goes on until its next one.
+      await runtime.setMcpServer(harness, { enabled: false, name: "natural" });
+      expect(sessions[0]!.stop).not.toHaveBeenCalled();
+      await message();
+      expect(sessions[0]!.stop).toHaveBeenCalledOnce();
+      expect(driver.contexts.map(({ mcpServersOff }) => mcpServersOff)).toEqual([
+        undefined,
+        ["natural"],
+      ]);
+      await message();
+      expect(sessions).toHaveLength(2);
+
+      // Everyone who asks at once gets the one answer, which knows what is off. A choice made
+      // meanwhile doesn't wait for it, and whoever asks after it is told of it.
+      const both = [runtime.listMcpServers(harness), runtime.listMcpServers(harness)];
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      await runtime.setMcpServer(harness, { enabled: false, name: "github" });
+      const later = runtime.listMcpServers(harness);
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      listed.resolve();
+      expect((await later).map(({ status }) => status)).toEqual(["off", "off"]);
+      await runtime.setMcpServer(harness, { enabled: true, name: "github" });
+      expect(await Promise.all(both)).toEqual([
+        await both[0],
+        [
+          { name: "natural", status: "off", title: "natural" },
+          { name: "github", status: "on", title: "github" },
+        ],
+      ]);
+
+      const start = { action: "start-mcp-server", harness, mcpServer: "github" } as const;
+      expect((await runtime.handleHarnessAuthentication(start)).state).toMatchObject({
+        challenge: { authorizationUrl: expect.stringContaining("server=github") },
+        status: "pending",
+      });
+      signedIn.resolve({ status: "ready" });
+      await vi.waitFor(async () =>
+        expect((await runtime.handleHarnessAuthentication(read)).state.status).toBe("ready"),
+      );
+      expect(recycled).toHaveBeenCalledOnce();
+      expect(sessions[1]!.stop).not.toHaveBeenCalled();
+      // The account itself was not signed in to, so nothing about it is read again.
+      expect(accountSignedIn).not.toHaveBeenCalled();
+      expect(runtime.signInAgeMs(harness.id, driver.kind)).toBeUndefined();
+      await message();
+      expect(sessions).toHaveLength(3);
+      expect(driver.contexts[2]!.mcpServersOff).toEqual(["natural"]);
+    } finally {
+      signedIn.resolve({ status: "ready" });
+      await runtime.close();
+      put.mockRestore();
+    }
+  });
+
+  it("answers for an engine that reports no MCP servers, and forgets an account's choices with it", async () => {
+    const registry = new HarnessRegistry();
+    const environmentId = createId("environment");
+    const kind = HarnessIdSchema.parse("no-mcp-servers-test");
+    registry.registerDriver(catalogDriver(kind));
+    const runtime = configuredRuntime({ environmentId, registry });
+    const harness = harnessDefinition(kind, "Plain", 1);
+    try {
+      await expect(runtime.listMcpServers(harness)).rejects.toThrow(
+        "Plain does not report its MCP servers",
+      );
+      await runtime.setMcpServer(harness, { enabled: false, name: "natural" });
+      const kept = join(
+        harnessProfileDirectory(testPrivateStateRoot, harness.id),
+        "mcp-servers.json",
+      );
+      await expect(stat(kept)).resolves.toBeDefined();
+      await runtime.handleHarnessAuthentication({ action: "remove", harness });
+      await expect(stat(kept)).rejects.toThrow();
+    } finally {
+      await runtime.close();
+    }
+  });
+
   it.each(["proven", "unknown"] as const)(
     "ends a finished Run's work on Stop, with %s proof",
     async (proof) => {
@@ -4650,6 +5040,80 @@ describe("RunnerRuntime", () => {
       expect(runtime.parkedEngineScopes()).toContainEqual(expect.stringMatching(/^warm-/u));
       expect(driver.context?.signal.aborted).toBe(false);
     } finally {
+      await runtime.close();
+    }
+  });
+
+  it("starts agents' engines in line, and a person's Run at once and with more of the processor", async () => {
+    const registry = new HarnessRegistry();
+    const environmentId = createId("environment");
+    const up: (() => void)[] = [];
+    // An engine that is still starting until told that it is up.
+    class StartingSession extends HeldHarnessSession {
+      override async execute(turn: HarnessRunInput): Promise<void> {
+        await new Promise<void>((resolve) => up.push(resolve));
+        turn.onWorking?.();
+        await super.execute(turn);
+      }
+    }
+    const driver = new FakeHarnessDriver("start-line-test", () => new StartingSession());
+    registry.registerDriver(driver);
+    const containment = new ExecutionContainment({
+      bootId: "start-line",
+      dataDirectory: testPrivateStateRoot,
+      listProcesses: async () => [],
+    });
+    const wrap = vi.spyOn(containment, "wrap");
+    const runtime = configuredRuntime({
+      containment,
+      enginesStartingAtOnce: 1,
+      environmentId,
+      registry,
+    });
+    const messages: RunnerOperationalReport[] = [];
+    const { harnessInstanceId } = executeCommand(environmentId, driver.kind).context;
+    const send = async (author?: MessageAuthor) => {
+      const plain = executeCommand(environmentId, driver.kind);
+      const command = RunnerCommandSchema.parse({
+        ...plain,
+        context: { ...plain.context, harnessInstanceId },
+        inputs: [{ ...plain.inputs[0], ...(author ? { author } : {}) }],
+      }) as typeof plain;
+      await reconcile(registry, command);
+      await runtime.handleCommand(command, { send: async (report) => void messages.push(report) });
+      return command.context;
+    };
+    const schedule: MessageAuthor = {
+      displayName: "Every morning",
+      kind: "trigger",
+      occurrenceId: createId("triggerOccurrence"),
+      source: "schedule",
+      triggerId: createId("trigger"),
+    };
+    const starting = () => driver.contexts.map(({ threadId }) => threadId);
+    try {
+      const first = await send(schedule);
+      await waitUntil(() => up.length === 1);
+      const stopped = await send(schedule);
+      const next = await send(schedule);
+      const person = await send();
+      await waitUntil(() => up.length === 2);
+      expect(starting()).toEqual([first.threadId, person.threadId]);
+      const asked = ({ bindingGeneration, runId }: typeof person) =>
+        wrap.mock.calls.findLast(([scope]) => scope === `${runId}-${bindingGeneration}`)?.[2];
+      expect([asked(first), asked(person)]).toEqual([false, true]);
+      // What stands in line has prepared nothing yet, so it keeps nobody waiting.
+      const prepared = wrap.mock.calls.map(([scope]) => scope.split("-")[0]);
+      expect(prepared).not.toContain(stopped.runId.split("-")[0]);
+
+      // A Run stopped while it waits ends then, and the one behind it moves up.
+      expect(runtime.stopRunLocally(stopped.runId)).toBe(true);
+      await waitUntil(() => !runtime.activeRunIds().includes(stopped.runId));
+      up[0]!();
+      await waitUntil(() => up.length === 3);
+      expect(starting()).toEqual([first.threadId, person.threadId, next.threadId]);
+    } finally {
+      for (const resolve of up) resolve();
       await runtime.close();
     }
   });
@@ -6527,6 +6991,98 @@ describe("RunnerRuntime", () => {
       }
     });
 
+    describe("looks every few minutes", () => {
+      const minute = 60_000;
+      const looks = async (
+        play: (at: {
+          /** The minutes that pass before a script begins; whether another is expected then. */
+          readonly look: (minutes: number) => Promise<boolean>;
+          readonly expected: (minutes: number) => boolean;
+        }) => Promise<void>,
+      ) => {
+        const f = sharedStopFixture({
+          session: () => new SharedEngineSession(Promise.resolve(), "shared"),
+        });
+        let now = Date.now();
+        const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+        const expected = (minutes: number) => {
+          now += minutes * minute;
+          return f.runtime.expectsLook();
+        };
+        try {
+          await play({
+            expected,
+            look: async (minutes) => {
+              now += minutes * minute;
+              await expect(
+                f.runtime.handleCommand(triggerCommand(f.environmentId), f.sink),
+              ).resolves.toMatchObject({ status: "accepted" });
+              return expected(0);
+            },
+          });
+        } finally {
+          clock.mockRestore();
+          await f.runtime.close();
+        }
+      };
+
+      it("expects the next one until it stays away, and none between rare ones", () =>
+        looks(async ({ look, expected }) => {
+          expect(await look(0)).toBe(false);
+          expect(await look(60)).toBe(false);
+          expect(await look(2)).toBe(true);
+          // Another automation begins a moment later.
+          expect(await look(0.002)).toBe(true);
+          expect(expected(0.6)).toBe(true);
+          expect(expected(2)).toBe(false);
+        }));
+
+      it("expects none once the clock is set back", () =>
+        looks(async ({ look, expected }) => {
+          await look(0);
+          expect(await look(1)).toBe(true);
+          expect(expected(-60)).toBe(false);
+          expect(await look(0)).toBe(false);
+          expect(await look(1)).toBe(true);
+        }));
+    });
+
+    it("knows whether anybody has asked anything of it lately", async () => {
+      const f = sharedStopFixture({
+        session: () => new SharedEngineSession(Promise.resolve(), "shared"),
+      });
+      const execute = executeCommand(f.environmentId);
+      await reconcile(f.registry, execute);
+      const now = vi.spyOn(performance, "now");
+      try {
+        expect(f.runtime.onlyLooked()).toBe(false);
+        await f.runtime.handleCommand(triggerCommand(f.environmentId), f.sink);
+        expect(f.runtime.onlyLooked()).toBe(true);
+        expect(f.runtime.runsQuietMs()).toBe(Infinity);
+        await f.runtime.handleCommand(execute, f.sink);
+        expect(f.runtime.onlyLooked()).toBe(false);
+        expect(f.runtime.runsQuietMs()).toBe(0);
+        await f.runtime.handleCommand(stopOf(execute), f.sink);
+        await waitUntil(() => f.runtime.activeRunIds().length === 0);
+        // The person may still be reading what it did.
+        expect(f.runtime.onlyLooked()).toBe(false);
+        const ended = performance.now();
+        expect(f.runtime.runsQuietMs()).toBeLessThan(30_000);
+        now.mockReturnValue(ended + 5 * 60_000);
+        expect(f.runtime.runsQuietMs()).toBeGreaterThanOrEqual(5 * 60_000);
+        // Since then the computer has slept, and woke for a person who only looked.
+        expect(f.runtime.onlyLooked()).toBe(true);
+        await f.runtime.handleCommand(triggerCommand(f.environmentId), f.sink);
+        expect(f.runtime.onlyLooked()).toBe(true);
+        // Whoever opened a file there may open the next.
+        f.runtime.asked();
+        expect(f.runtime.onlyLooked()).toBe(false);
+      } finally {
+        now.mockRestore();
+        await f.runtime.close();
+      }
+    });
+
     it("A2: refuses trigger.execute and omits Watches for an anchor thread held on an unconfirmed Stop", async () => {
       const stopGate = deferred<void>();
       const session = new SharedEngineSession(stopGate.promise, "shared");
@@ -7872,8 +8428,11 @@ describe("RunnerRuntime", () => {
       send: (frame: string, done: () => void) => {
         const message = JSON.parse(frame) as RunnerOperationalReport;
         received.push(message);
-        // Let the session-binding reports through before stalling socket writes.
-        if (message.type === "runner.event") void releaseFirstWrite.promise.then(done);
+        // A Run reads its journal once its session report is written, and writes go one by one:
+        // stall the socket only behind the last of those reports.
+        const reported = received.filter(({ type }) => type === "runner.session-bound").length;
+        if (message.type === "runner.event" && reported === commands.length)
+          void releaseFirstWrite.promise.then(done);
         else done();
       },
     } as unknown as WebSocket;
@@ -8525,7 +9084,7 @@ describe("RunnerRuntime", () => {
   it("completes a Run whose engine reports a reasoning block too long for one event", async () => {
     const driver = new FakeHarnessDriver(
       "long-reasoning-driver",
-      () => new LongReasoningHarnessSession(),
+      () => new ReasoningHarnessSession(),
     );
     const registry = new HarnessRegistry();
     registry.registerDriver(driver);
@@ -8549,6 +9108,71 @@ describe("RunnerRuntime", () => {
         pendingAgentEventMaxSerializedBytes,
       );
     } finally {
+      await runtime.close();
+    }
+  });
+
+  it("keeps a finished thought for what follows while nobody reads, and not for long", async () => {
+    const thoughts = ["alone", "read", "asleep"] as const;
+    const gates = new Map(thoughts.map((name) => [name, Promise.withResolvers<void>()]));
+    const ended = Promise.withResolvers<void>();
+    const driver = new FakeHarnessDriver("thinking-driver", () => {
+      return new ReasoningHarnessSession(async (publishEvent) => {
+        for (const name of thoughts) {
+          await gates.get(name)!.promise;
+          publishEvent({ data: { blockId: name, text: name }, type: "reasoning.completed" });
+        }
+        await ended.promise;
+      });
+    });
+    const registry = new HarnessRegistry();
+    registry.registerDriver(driver);
+    const environmentId = createId("environment");
+    const runtime = configuredRuntime({ environmentId, registry });
+    const messages: RunnerOperationalReport[] = [];
+    const told = () =>
+      messages.flatMap((message) =>
+        message.type === "runner.event" && message.event.type === "reasoning.completed"
+          ? [message.event.data.text]
+          : [],
+      );
+    const execute = executeCommand(environmentId, "thinking-driver");
+    try {
+      runtime.setLiveReaders(new Set());
+      await reconcile(registry, execute);
+      await runtime.handleCommand(execute, {
+        send: async (message) => void messages.push(message),
+      });
+      await waitUntil(() =>
+        messages.some(
+          (message) => message.type === "runner.event" && message.event.type === "run.started",
+        ),
+      );
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      gates.get("alone")!.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(thoughtHoldMs - 1);
+      expect(told()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitUntil(() => told().length === 1);
+      expect(told()).toEqual(["alone"]);
+      expect(vi.getTimerCount()).toBe(0);
+      // Somebody opens the task: what is held is told at once.
+      runtime.setLiveReaders(new Set([execute.context.runId]));
+      gates.get("read")!.resolve();
+      await vi.waitUntil(() => told().length === 2);
+      expect(told()).toEqual(["alone", "read"]);
+      // Nobody reads any more, and the computer is about to sleep.
+      runtime.setLiveReaders(new Set());
+      gates.get("asleep")!.resolve();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(told()).toEqual(["alone", "read"]);
+      await runtime.reportHeld();
+      expect(told()).toEqual(["alone", "read", "asleep"]);
+    } finally {
+      vi.useRealTimers();
+      for (const gate of gates.values()) gate.resolve();
+      ended.resolve();
       await runtime.close();
     }
   });
@@ -10450,7 +11074,7 @@ class ScriptedHarnessSession implements HarnessSession {
   }
 }
 
-class LongReasoningHarnessSession implements HarnessSession {
+class ReasoningHarnessSession implements HarnessSession {
   readonly providerSessionReference = "long-reasoning-provider-session";
   readonly #stream = new BoundedEventStream<HarnessEvent>({
     maxBytes: 64 * 1_024 * 1_024,
@@ -10458,12 +11082,24 @@ class LongReasoningHarnessSession implements HarnessSession {
   });
   readonly events: AsyncIterable<HarnessEvent> = this.#stream;
 
+  readonly #between: (publishEvent: (event: HarnessEvent) => void) => Promise<void>;
+
+  /** What it does between its start and its end; one very long thought unless told otherwise. */
+  constructor(
+    between: (publishEvent: (event: HarnessEvent) => void) => Promise<void> = async (
+      publishEvent,
+    ) =>
+      publishEvent({
+        data: { blockId: "thinking-1", text: "한".repeat(170_000) },
+        type: "reasoning.completed",
+      }),
+  ) {
+    this.#between = between;
+  }
+
   async execute(_turn: HarnessRunInput): Promise<void> {
     publish(this.#stream, { data: { status: "running" }, type: "run.started" });
-    publish(this.#stream, {
-      data: { blockId: "thinking-1", text: "한".repeat(170_000) },
-      type: "reasoning.completed",
-    });
+    await this.#between((event) => publish(this.#stream, event));
     publish(this.#stream, { data: { status: "completed" }, type: "run.completed" });
   }
 
@@ -11136,6 +11772,7 @@ function runtimeWithLeaseGrants(
 
 type JournalRuntimeOptions = Pick<
   RunnerRuntimeOptions,
+  | "automaticEngineUpdates"
   | "backgroundActivityCheckpointMs"
   | "journalShutdownDrainMs"
   | "maxInFlightUnackedEvents"
@@ -11159,6 +11796,7 @@ function configuredRuntime(
     readonly executionClock?: ManualClock;
     readonly memoryKills?: ConstructorParameters<typeof RunnerRuntime>[0]["memoryKills"];
     readonly engineKilled?: ConstructorParameters<typeof RunnerRuntime>[0]["engineKilled"];
+    readonly enginesStartingAtOnce?: number;
     readonly mode?: ConstructorParameters<typeof RunnerRuntime>[0]["mode"];
     readonly networkSecrets?: readonly string[];
     readonly privateStateDirectory?: string;
@@ -11174,6 +11812,7 @@ function configuredRuntime(
       ...(input.attachmentCache ? { attachmentCache: input.attachmentCache } : {}),
       ...(input.hostTransport ? { hostTransport: input.hostTransport } : {}),
       ...(input.pluginSync ? { pluginSync: input.pluginSync } : {}),
+      automaticEngineUpdates: input.automaticEngineUpdates,
       nativeFsHelperBinary: testNativeFsHelperBinary,
       nodeExecutable: process.execPath,
       agentSkills: testAgentSkills,
@@ -11187,6 +11826,9 @@ function configuredRuntime(
       ...(input.machineAccess ? { machineAccess: input.machineAccess } : {}),
       ...(input.memoryKills ? { memoryKills: input.memoryKills } : {}),
       ...(input.engineKilled ? { engineKilled: input.engineKilled } : {}),
+      ...(input.enginesStartingAtOnce
+        ? { enginesStartingAtOnce: input.enginesStartingAtOnce }
+        : {}),
       ...(input.maxJournalMemoryBytes === undefined
         ? {}
         : { maxJournalMemoryBytes: input.maxJournalMemoryBytes }),
@@ -11331,6 +11973,7 @@ it("invalidates warm engines when the pinned package set changes, regardless of 
     baseEnvironment: {},
     instructions: null,
     machineAccessLaunch: "",
+    mcpServersRevision: 0,
     providerSessionReference: null,
     skills: undefined,
     homeSkillsDigest: "",
@@ -11477,6 +12120,45 @@ it("retains a plugin through the Run and its idle warm engine until disposal", a
     await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     await rm(stateDirectory, { recursive: true, force: true });
+  }
+});
+
+it("tells its person in plain words that the computer's disk is full", async () => {
+  const root = await mkdtemp(join(tmpdir(), "runtime-disk-full-"));
+  const environmentId = createId("environment");
+  const { command } = commandWithRequiredAttachment(environmentId);
+  const messages: RunnerOperationalReport[] = [];
+  const registry = new HarnessRegistry();
+  const driver = new FakeHarnessDriver("test-driver", () => new FakeHarnessSession());
+  Object.defineProperty(driver, "capabilities", {
+    value: { ...fakeHarnessCapabilities, messageAttachments: {} },
+  });
+  registry.registerDriver(driver);
+  const hostTransport = createHostTransport({
+    mode: "development",
+    hostOrigin: new URL("https://host.example"),
+  });
+  const full = Object.assign(new Error(`ENOSPC: no space left on device, mkdir '${root}'`), {
+    code: "ENOSPC",
+  });
+  const runtime = configuredRuntime({
+    environmentId,
+    registry,
+    attachmentCache: new AttachmentCache({
+      root: join(root, "cache"),
+      hostTransport: { ...hostTransport, request: () => Promise.reject(full) },
+    }),
+  });
+  try {
+    await reconcile(registry, command);
+    await runtime.handleCommand(command, { send: async (message) => void messages.push(message) });
+    await waitUntil(() => hasEvent(messages, "run.failed"));
+    const said = JSON.stringify(messages);
+    expect(said).toContain("This computer's disk is full. Free some space on it.");
+    expect(said).not.toContain("ENOSPC");
+  } finally {
+    await runtime.close();
+    await rm(root, { recursive: true, force: true });
   }
 });
 

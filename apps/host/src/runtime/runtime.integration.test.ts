@@ -65,6 +65,7 @@ import {
   type RunnerConnectionFence,
   type RunnerDescriptor,
   runExecuteRequiredCapabilities,
+  runnerPowerStateCapability,
 } from "@opensteer/protocol";
 import {
   canonicalRunnerPublicKeyPem,
@@ -862,6 +863,128 @@ integration("Host vertical slice", () => {
     expect(probes).toHaveBeenCalledTimes(0);
   });
 
+  it("lets the task that woke a computer start before it asks every engine again, but not a person who opens the models", async () => {
+    dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-slept-in-memory-"));
+    const hostPort = await freePort();
+    runtime = await createHostRuntime(
+      testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
+    );
+    await runtime.listen();
+    await initializeOwnerSession(`http://127.0.0.1:${hostPort}`);
+    const environmentId = hostingEnvironmentId;
+    const url = `ws://127.0.0.1:${hostPort}/internal/v1/runners`;
+    const descriptor = agentsRunnerDescriptor({
+      bootId: `rbt_${randomUUID()}`,
+      capabilities: ["filesystem", runnerPowerStateCapability],
+      environmentIds: [environmentId],
+      harnessDrivers: [
+        {
+          accessModes: ["full-access"],
+          driverKind: "codex",
+          readiness: "configured",
+          sources: [openAiSource],
+        },
+      ],
+      name: "Cloud Computer",
+      runnerId: createId("runner"),
+      runnerKind: "main",
+      runtimeVersion: "integration",
+      workspaceBackings: ["local-directory"],
+      localStorage: null,
+    });
+    descriptor.modules.agents!.reconcileHarnessInspection = 1;
+    /** What the Home asked an engine itself, not only which engines it wants. */
+    const asked: string[] = [];
+    const listen = (socket: WebSocket) => {
+      socket.on("message", (frame: WebSocket.RawData) => {
+        const message = JSON.parse(frame.toString()) as HostToRunnerMessage;
+        if (
+          message.type === "host.inspect-harnesses" ||
+          (message.type === "host.reconcile-harnesses" && message.inspect?.length !== 0)
+        )
+          asked.push(message.type);
+      });
+      respondToHarnessInspections(socket, readyCodexCatalog);
+    };
+    const first = await openRunnerSocket(url);
+    runnerSocket = first.socket;
+    listen(first.socket);
+    const { fence, privateKey } = await enrollRunnerSocket(
+      first.socket,
+      descriptor,
+      runnerToken,
+      first.challenge,
+    );
+    const { store } = runtime;
+    await expect
+      .poll(
+        async () => (await store.listHarnessCatalogs([environmentId])).map((c) => c.catalog.status),
+        { timeout: 10_000 },
+      )
+      .toEqual(["ready"]);
+    const connect = async (bootId: string) => {
+      const next = await openRunnerSocket(url);
+      runnerSocket = next.socket;
+      listen(next.socket);
+      asked.length = 0;
+      const challenge = RunnerChallengeSchema.parse(next.challenge);
+      const again = RunnerDescriptorSchema.parse({ ...descriptor, bootId });
+      next.socket.send(
+        JSON.stringify({
+          challengeId: challenge.challengeId,
+          descriptor: again,
+          signature: createRunnerAuthenticationSignature(privateKey, {
+            challenge,
+            descriptor: again,
+          }),
+          proofFormatVersion: 2,
+          type: "runner.authenticate",
+        }),
+      );
+      const welcome = (await waitForMessage(
+        next.socket,
+        (message) => message.type === "host.welcome",
+      )) as unknown as RunnerConnectionFence;
+      next.socket.send(
+        JSON.stringify({
+          ...runnerFence(welcome),
+          complete: true,
+          executions: [],
+          type: "runner.executions.attach",
+        }),
+      );
+      return { fence: runnerFence(welcome), socket: next.socket };
+    };
+    const sleep = async (socket: WebSocket, current: RunnerConnectionFence) => {
+      socket.send(JSON.stringify({ ...current, type: "runner.power.sleeping" }));
+      const closed = waitForClose(socket);
+      socket.close();
+      await closed;
+    };
+    await sleep(first.socket, fence);
+    const woken = await connect(descriptor.bootId);
+    await expect(
+      vi.waitFor(() => expect(asked).not.toHaveLength(0), { timeout: 1_500 }),
+    ).rejects.toThrow();
+    // The person opens the models. This sleep was shorter than any real one, and the Home asks an
+    // engine at most every 15 seconds.
+    await store.database
+      .updateTable("harnessCatalogs")
+      .set({ capturedAt: new Date(Date.now() - 60_000) })
+      .execute();
+    await testRpcData(
+      `http://127.0.0.1:${hostPort}`,
+      "harness.catalog.refresh",
+      { environmentId },
+      { headers: authorization(accessToken) },
+    );
+    expect(asked).not.toHaveLength(0);
+    // Another process knows nothing of what this one had confirmed.
+    await sleep(woken.socket, woken.fence);
+    await connect(`rbt_${randomUUID()}`);
+    await vi.waitFor(() => expect(asked).not.toHaveLength(0), { timeout: 5_000 });
+  });
+
   it("refreshes a catalog after Runner invalidation's first recapture fails", async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-invalidation-recovery-"));
     const hostPort = await freePort();
@@ -1182,11 +1305,14 @@ integration("Host vertical slice", () => {
       const candidate = await testResourceData(origin, "harness-catalog", {
         headers: authorization(accessToken),
       });
-      // Only the seeded Claude account is ever inspected: the Codex driver is
-      // unavailable, so its account has no catalog to wait for.
+      // The Codex account may have one too: the Host asks for it as well when it lists the
+      // accounts of a Runner that just connected only after this one was added.
       return candidate.environments.some(
-        (environment: { harnessCatalogs: unknown[]; id: string }) =>
-          environment.id === environmentId && environment.harnessCatalogs.length === 1,
+        (environment: { harnessCatalogs: { harnessInstanceId: string }[]; id: string }) =>
+          environment.id === environmentId &&
+          environment.harnessCatalogs.some(
+            ({ harnessInstanceId }) => harnessInstanceId === claudeHarness.id,
+          ),
       );
     });
     const bootstrap = await testResourceData(origin, "harness-catalog", {
@@ -1848,7 +1974,7 @@ integration("Host vertical slice", () => {
     expect(await runtime.settleExecutionLeases()).toBe(preExpiryPasses);
     await advanceExecutionClock(clock, runtime, 1);
     expect(await runtime.settleExecutionLeases()).toBeGreaterThan(preExpiryPasses);
-    await waitForCondition(async () => (await runStatus()) === "failed", 30_000);
+    await waitForCondition(async () => (await runStatus()) === "queued", 30_000);
     const evidence = await mkdtemp(join(tmpdir(), "opensteer-disconnect-clock-"));
     await writeFile(
       join(evidence, "lease.json"),
@@ -1868,23 +1994,40 @@ integration("Host vertical slice", () => {
       ) + "\n",
     );
     console.info(`Disconnect lease clock evidence: ${evidence}`);
-    await expect(
-      runtime.store.database
-        .selectFrom("commands")
-        .select("status")
-        .where("id", "=", admittedCommand.id)
-        .executeTakeFirstOrThrow(),
-    ).resolves.toEqual({ status: "succeeded" });
-    await expect(
-      runtime.store.database
-        .selectFrom("runs")
-        .select(["status", "failure"])
-        .where("id", "=", admittedRun.id)
-        .executeTakeFirstOrThrow(),
-    ).resolves.toMatchObject({
-      status: "failed",
-      failure: { code: "execution_binding_expired" },
-    });
+    // The Run goes on once its computer is back. Nobody knows what it had done, and its agent reads
+    // that first, with the message.
+    const { database } = runtime.store;
+    const commands = await database
+      .selectFrom("commands")
+      .select(["id", "status"])
+      .where("runId", "=", admittedRun.id)
+      .where("type", "=", "run.execute")
+      .orderBy("createdAt")
+      .execute();
+    expect(commands).toEqual([
+      { id: admittedCommand.id, status: "succeeded" },
+      { id: expect.any(String), status: "pending" },
+    ]);
+    expect(
+      await database
+        .selectFrom("runAttempts")
+        .select(["outcome", "reason"])
+        .where("runId", "=", admittedRun.id)
+        .orderBy("ordinal")
+        .execute(),
+    ).toEqual([
+      { outcome: "interrupted", reason: "initial" },
+      { outcome: null, reason: "recovery" },
+    ]);
+    const [note] = await database
+      .selectFrom("messages")
+      .select("content")
+      .where("runId", "=", admittedRun.id)
+      .where("kind", "=", "continuation")
+      .execute();
+    expect(JSON.stringify(note?.content)).toMatch(
+      /turn was cut off.*Keep running until disconnected/u,
+    );
   }, 60_000);
 
   it("cancels a Browser Request whose session a Host restart ended, and keeps its Run", async () => {

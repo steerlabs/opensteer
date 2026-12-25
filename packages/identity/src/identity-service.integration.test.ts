@@ -2321,6 +2321,12 @@ integration("IdentityService", () => {
       email: "owner@personal.opensteer.invalid",
     });
     await expect(identity.configuration()).resolves.toMatchObject({ setupState: "complete" });
+    // The cookie outlives the idle deadline the Host renews on use, so a week of steady use
+    // never loses it and never gives the open window another session.
+    const lasting = `; Max-Age=${30 * 24 * 60 * 60};`;
+    expect(first.headers.getSetCookie().filter((cookie) => cookie.includes(lasting))).toEqual([
+      expect.stringMatching(/^opensteer\.session=[^;]+;/u),
+    ]);
     // Automatic machine-owner claims leave the sign-in timestamp empty.
     await expect(
       database
@@ -2346,7 +2352,11 @@ integration("IdentityService", () => {
       new Headers({ cookie: cookieHeader(first.headers), origin }),
     );
     expect(restarted.data.session.id).toBe(first.data.session.id);
-    expect(restarted.headers.getSetCookie()).toEqual([]);
+    // It comes back with its cookie, which one given by an older Home would have outlived.
+    expect(sessionCookieHeader(restarted.headers)).toBe(sessionCookieHeader(first.headers));
+    expect(
+      Number(/Max-Age=(\d+)/u.exec(restarted.headers.getSetCookie()[0]!)?.[1]),
+    ).toBeGreaterThan(30 * 24 * 60 * 60 - 120);
     await expect(
       database
         .selectFrom("authSessions")
@@ -2361,10 +2371,92 @@ integration("IdentityService", () => {
     const restored = await identity.claimLocalMachineOwner(token, new Headers({ origin }));
     expect(restored.data.session.user.id).toBe(first.data.session.user.id);
     expect(restored.data.session.id).not.toBe(first.data.session.id);
+    // Without a password it is another way in, and its cookie lasts all the same.
+    expect(restored.headers.getSetCookie().filter((cookie) => cookie.includes(lasting))).toEqual([
+      expect.stringMatching(/^opensteer\.session=[^;]+;/u),
+    ]);
     await expect(database.selectFrom("users").select("id").execute()).resolves.toHaveLength(1);
     await expect(
       database.selectFrom("ownerEnrollments").selectAll().executeTakeFirstOrThrow(),
     ).resolves.toEqual(enrollmentBeforeRecovery);
+  });
+
+  it("lets this computer in as the owner of a Home that moved to it, and leaves their password", async () => {
+    const origin = "http://127.0.0.1:4310";
+    const token = "local-machine-owner-token-with-enough-entropy";
+    const person = { email: "person@example.com", password: "a password they chose themselves" };
+    // Where it was before, a server, its owner signed in with an email and password of their own.
+    const server = identityService({ signupPolicy: "open" });
+    const { user: owner } = (
+      await server.signUpPassword({ displayName: "Person", ...person }, new Headers({ origin }))
+    ).data.session;
+    const here = identityService({
+      exposure: "loopback",
+      initialOwnerEnrollment: {
+        expiresAt: new Date(Date.now() + 3_600_000),
+        renewable: true,
+        tokenDigest: digestSecret(token),
+      },
+      localMachineOwner: { displayName: "You", email: "owner@personal.opensteer.invalid" },
+      localPasswordEnabled: false,
+      secret: "the secret of the computer it moved to, long enough",
+    });
+    await here.initialize();
+    await expect(
+      here.claimLocalMachineOwner(
+        "wrong-local-machine-owner-token-with-entropy",
+        new Headers({ origin }),
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    const accounts = () => database.selectFrom("authAccounts").selectAll().execute();
+    const before = await accounts();
+    const claimed = await here.claimLocalMachineOwner(
+      token,
+      new Headers({ origin, "user-agent": "Opensteer Desktop" }),
+    );
+    expect(claimed.data.session.user).toMatchObject({ email: person.email, id: owner.id });
+    // The session it was given is one to come back with.
+    const cookie = cookieHeader(claimed.headers);
+    await expect(here.requireSession(new Headers({ cookie, origin }))).resolves.toMatchObject({
+      id: claimed.data.session.id,
+    });
+    await expect(accounts()).resolves.toEqual(before);
+
+    // Someone else in the Home is never taken for its owner, even while the owner is disabled.
+    const now = new Date();
+    await database
+      .insertInto("users")
+      .values({
+        createdAt: new Date(now.getTime() + 1_000),
+        disabledAt: null,
+        displayName: "Another",
+        email: "another@example.com",
+        emailVerified: true,
+        id: createId("user"),
+        image: null,
+        updatedAt: now,
+      })
+      .execute();
+    const again = await here.claimLocalMachineOwner(token, new Headers({ origin }));
+    expect(again.data.session.user.id).toBe(owner.id);
+    await database
+      .updateTable("users")
+      .set({ disabledAt: now })
+      .where("id", "=", owner.id)
+      .execute();
+    await expect(here.claimLocalMachineOwner(token, new Headers({ origin }))).rejects.toMatchObject(
+      { code: "conflict" },
+    );
+    await database
+      .updateTable("users")
+      .set({ disabledAt: null })
+      .where("id", "=", owner.id)
+      .execute();
+
+    // Back on a server, their password still opens it.
+    await expect(server.signInPassword(person, new Headers({ origin }))).resolves.toMatchObject({
+      data: { session: { user: { id: owner.id } } },
+    });
   });
 
   it("issues a Secure Host-only Personal remote cookie and fences it to the signed route generation", async () => {

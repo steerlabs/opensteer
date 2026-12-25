@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { ModelSelectionSchema, type RunId } from "@opensteer/core";
 import { HarnessRegistry } from "@opensteer/harness";
 import { CodexHarnessDriver } from "@opensteer/harness-codex";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { startVerticalStack, type VerticalStack } from "./vertical-stack.test-support.js";
 
 /*
@@ -65,6 +66,7 @@ integration("Run tool authority", () => {
   const temporary: string[] = [];
   const matrix: Revocation[] = [];
   afterEach(async () => {
+    vi.restoreAllMocks();
     await stack?.close();
     stack = undefined;
     for (const path of temporary.splice(0))
@@ -413,6 +415,7 @@ integration("Run tool authority", () => {
       runCapabilityLifetimeSeconds: lifetimeSeconds,
     });
     const held = await heldRun(active, captureFile);
+    const toolsEnded = vi.spyOn(OpensteerMcpService.prototype, "endRun");
     const opened = await mcpMessage(held, {
       id: 1,
       method: "initialize",
@@ -476,6 +479,8 @@ integration("Run tool authority", () => {
       latencyMs: 0,
       runEnded: await runEnds(active, held.runId),
     });
+    // The Host holds the Run's session no longer than the Run.
+    await expect.poll(() => toolsEnded.mock.calls).toContainEqual([held.runId]);
   }, 180_000);
   it.each([
     {

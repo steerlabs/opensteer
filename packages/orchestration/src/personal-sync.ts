@@ -1,6 +1,5 @@
 import type { ThreadId } from "@opensteer/core";
 import {
-  personalAuthorityChangedReason,
   personalHostFrameMaxBytes,
   personalLiveResetMaxStreams,
   personalScopeBudget,
@@ -53,7 +52,12 @@ interface PersonalSyncPort {
     atLeast: string,
     acceptDeferredWork?: boolean,
   ): Promise<ScopeCut>;
-  send(encoded: string, dispatchGuard: () => boolean, signal: AbortSignal): Promise<boolean>;
+  send(
+    encoded: string,
+    dispatchGuard: () => boolean,
+    signal: AbortSignal,
+    type: PersonalOutgoingFrame["type"],
+  ): Promise<boolean>;
   /** Current revisions, from memory; a detail read checks access. */
   resourceRevisions?(kinds: readonly PersonalResourceKind[]): PersonalResourceRevisions;
   readLive?(scope: DetailScope, request?: LiveResync): readonly PersonalLiveUpdate[];
@@ -110,7 +114,6 @@ interface Subscription {
   /** The reader's current anchor; a repair snapshot centres on it. */
   anchorItemId: string | undefined;
   removed: boolean;
-  pauseCount: number;
   readonly live: Map<string, PendingLive>;
   liveBytes: number;
   readonly sentLive: Map<string, SentLive>;
@@ -166,7 +169,6 @@ export class PersonalSyncSocket {
   readonly #subscriptions = new Map<Id, Subscription>();
   readonly #generations = new Map<Id, number>();
   readonly #inFlight = new Map<Credit, Subscription>();
-  readonly #fences = new Set<(scope: PersonalScope) => boolean>();
   #head = 0n;
   #closed = false;
   #initialShellReady = true;
@@ -267,7 +269,6 @@ export class PersonalSyncSocket {
       live: new Map(),
       liveBytes: 0,
       sentLive: new Map(),
-      pauseCount: [...this.#fences].filter((matches) => matches(request.scope)).length,
       ...(watch ? { resources: { ...watch, dirty: true } } : {}),
     };
     if (prior) this.#cancel(prior);
@@ -339,41 +340,6 @@ export class PersonalSyncSocket {
     }
   }
 
-  suspendAuthority(scopes: ReadonlySet<string>) {
-    return this.suspend((scope) => {
-      if (scopes.has("deployment")) return true;
-      if (scope.kind === "shell") return scopes.has("shell");
-      return (
-        scopes.has(`thread:${scope.threadId}`) ||
-        (scope.kind === "node" && scopes.has(`node:${scope.nodeId}`))
-      );
-    });
-  }
-
-  suspend(matches: (scope: PersonalScope) => boolean) {
-    const affected = () =>
-      [...this.#subscriptions.values()].filter((current) => matches(current.request.scope));
-    this.#fences.add(matches);
-    for (const current of affected()) {
-      current.pauseCount++;
-      current.checkCredit?.();
-    }
-    return {
-      committed: () => {
-        if (!this.#fences.delete(matches)) return;
-        const ids = affected().map((current) => current.request.subscriptionId);
-        if (ids.length) this.close(personalAuthorityChangedReason(ids));
-      },
-      rolledBack: () => {
-        if (!this.#fences.delete(matches)) return;
-        for (const current of affected()) {
-          current.pauseCount--;
-          this.#schedule(current);
-        }
-      },
-    };
-  }
-
   close(reason: string) {
     if (this.#closed) return;
     this.#closed = true;
@@ -401,8 +367,8 @@ export class PersonalSyncSocket {
   /** Threads this socket has open now: a synchronized, unpaused detail subscription reads each. */
   observedThreadIds(): ThreadId[] {
     const threadIds = new Set<ThreadId>();
-    for (const { request, synchronized, removed, pauseCount } of this.#subscriptions.values())
-      if (synchronized && !removed && pauseCount === 0 && request.scope.kind !== "shell")
+    for (const { request, synchronized, removed } of this.#subscriptions.values())
+      if (synchronized && !removed && request.scope.kind !== "shell")
         threadIds.add(request.scope.threadId);
     return [...threadIds];
   }
@@ -579,7 +545,6 @@ export class PersonalSyncSocket {
     current.checkCredit?.();
     if (
       !this.#matches(current) ||
-      current.pauseCount > 0 ||
       current.sending ||
       current.removed ||
       (!this.#initialShellReady && current.request.subscriptionId !== "shell")
@@ -640,7 +605,7 @@ export class PersonalSyncSocket {
       if (!cut.cursor) throw new Error("A durable personal cut needs a cursor");
       current.cursor = { ...cut.cursor, afterSequence: frame.throughSequence };
     }
-    if (!this.#matches(current) || current.pauseCount > 0 || !cut.cursor) return;
+    if (!this.#matches(current) || !cut.cursor) return;
     current.cursor = cut.cursor;
     if (liveReset && current.synchronized && request.scope.kind !== "shell") {
       // One view: the streams the reset names are exactly the replacements queued behind it, so
@@ -751,7 +716,7 @@ export class PersonalSyncSocket {
   }
 
   async #send(current: Subscription, frame: PersonalOutgoingFrame, stillCurrent = () => true) {
-    const guard = () => this.#matches(current) && current.pauseCount === 0 && stillCurrent();
+    const guard = () => this.#matches(current) && stillCurrent();
     if (!guard()) return false;
     const { encoded, bytes } = encodePersonalFrame(frame, current.request);
     if (bytes > personalHostFrameMaxBytes(frame)) {
@@ -805,6 +770,7 @@ export class PersonalSyncSocket {
           return true;
         },
         signal,
+        frame.type,
       );
       if (!sent && guard()) this.close("Personal sync transport did not dispatch a frame");
       return sent && this.#matches(current);

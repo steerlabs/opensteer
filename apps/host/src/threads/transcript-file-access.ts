@@ -16,6 +16,9 @@ import {
 } from "@opensteer/core";
 import {
   type FileResource,
+  type FilePieceReceipt,
+  type FilePutInput,
+  type FileRange,
   type FileSearchInput,
   type FileSearchResult,
   type HomeFileRootKind,
@@ -30,6 +33,7 @@ import type { AttachmentService } from "../attachments/attachment-service.js";
 import type { AgentHomeFiles } from "./agent-home-files.js";
 import type { HostOutputImageStore } from "./host-output-images.js";
 import {
+  ComputerWoke,
   fileTooLarge,
   fileUnavailable,
   rootedFileKey,
@@ -167,6 +171,7 @@ export const transcriptMediaType = (name: string) =>
 
 function privateReadError(error: unknown, signal?: AbortSignal): never {
   signal?.throwIfAborted();
+  if (error instanceof ComputerWoke) throw error;
   if (
     error instanceof OpensteerError &&
     (error.code === "resource_exhausted" || error.reason === "unsupported-runner")
@@ -505,10 +510,22 @@ export class TranscriptFileAccess {
     return folder ? await this.options.home.search(folder, query, signal) : null;
   }
 
+  /** Null when the folder is not this person's to add to. */
+  async put(
+    { place, ...piece }: FilePutInput,
+    bytes: Uint8Array,
+    userId: UserId,
+    signal: AbortSignal,
+  ): Promise<FilePieceReceipt | null> {
+    await this.admit({ userId, threadId: "threadId" in place ? place.threadId : null });
+    const folder = await this.options.taskFolder?.(userId, place);
+    return folder ? await this.options.home.put(folder, piece, bytes, signal) : null;
+  }
+
   async read(
     resource: FileResource,
     context: FileContext,
-    options: { maxBytes: number; full?: boolean; offset?: number },
+    options: { maxBytes: number; full?: boolean; offset?: number; range?: FileRange },
     signal?: AbortSignal,
   ) {
     await this.admit(context);
@@ -555,7 +572,12 @@ export class TranscriptFileAccess {
         const result = options.full
           ? await this.options.home.readContent(
               key,
-              { ...placement, expectedRevision: resource.revision, maxBytes: options.maxBytes },
+              {
+                ...placement,
+                expectedRevision: resource.revision,
+                maxBytes: options.maxBytes,
+                ...(options.range ? { range: options.range } : {}),
+              },
               signal,
             )
           : await this.options.home.read(

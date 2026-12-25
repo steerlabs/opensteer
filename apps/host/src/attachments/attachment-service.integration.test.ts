@@ -8,14 +8,18 @@ import {
 } from "@opensteer/database";
 import { sql } from "kysely";
 import { randomBytes } from "node:crypto";
-import { access, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, open, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
 import sharp from "sharp";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { RunToolTokenService } from "../agents/run-tool-tokens.js";
 import { AttachmentService } from "./attachment-service.js";
+vi.mock("node:fs/promises", async (actual) => {
+  const real = await actual<typeof import("node:fs/promises")>();
+  return { ...real, mkdir: vi.fn(real.mkdir), open: vi.fn(real.open) };
+});
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 const integration = databaseUrl ? describe : describe.skip;
 integration.sequential("Host attachment originals", () => {
@@ -92,6 +96,43 @@ integration.sequential("Host attachment originals", () => {
       code: "conflict",
     });
     expect((await service.contentForUser(reserved.id, f.userId)).bytes).toEqual(bytes);
+  });
+  it("says that there is no room for a file, and takes it once there is", async () => {
+    const f = await fixture("full-disk");
+    const reserved = await service.reserve({
+      idempotencyKey: "full-disk-upload",
+      mediaType: "application/octet-stream",
+      name: "dataset.bin",
+      sizeBytes: 8,
+      uploaderId: f.userId,
+    });
+    const upload = (body: () => AsyncIterable<Uint8Array>) =>
+      service.upload({ attachmentId: reserved.id, userId: f.userId, body: body() });
+    const full = Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    const fills = {
+      folder: () => vi.mocked(mkdir).mockRejectedValueOnce(full),
+      file: () => vi.mocked(open).mockRejectedValueOnce(full),
+      bytes: () => undefined,
+    };
+    for (const [place, fill] of Object.entries(fills)) {
+      fill();
+      await expect(
+        upload(async function* () {
+          yield randomBytes(4);
+          throw full;
+        }),
+        place,
+      ).rejects.toMatchObject({
+        code: "conflict",
+        reason: "disk-full",
+        message: expect.stringContaining("no room for this file"),
+      });
+    }
+    expect(
+      await upload(async function* () {
+        yield randomBytes(8);
+      }),
+    ).toMatchObject({ state: "ready" });
   });
   it("returns a conflict when concurrent uploads reuse a key with different intent", async () => {
     const first = await fixture("cross-workspace-key");

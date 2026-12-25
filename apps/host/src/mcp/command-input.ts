@@ -5,7 +5,6 @@ import { commandHolds, type CommandHolder } from "@opensteer/database";
 import { commandSchemaVariants } from "@opensteer/protocol";
 import { commandRow, type CommandRow, type CommandType } from "@opensteer/protocol/command-table";
 import { z } from "zod";
-import { retiredHomeCommand } from "../commands/owner-commands.js";
 import type { AgentCaller } from "./agent-caller.js";
 
 /**
@@ -47,12 +46,11 @@ export const unsupportedCommand = () =>
     message: "This Home doesn't offer that command.",
   });
 
-/** Retired commands and dedicated-tool actions cannot be sent through opensteer_command. */
+/** Dedicated-tool actions cannot be sent through opensteer_command. */
 export function directSendRefusal(
   type: CommandType,
   holder: CommandHolder,
 ): OpensteerError | undefined {
-  if (retiredHomeCommand(type)) return unsupportedCommand();
   if (holder.scope === "selected" && type === "thread.start")
     return new OpensteerError({
       code: "forbidden",
@@ -277,6 +275,15 @@ export function commandInputSources(
     if (type === "browser.session.start") {
       from("input.profileId", profile);
       if (offers("opensteer_task_list")) from("input.threadId", tasks);
+    }
+    if (type === "browser.sign-in.copy") {
+      from("to", profile);
+      from(
+        "from",
+        scope === "selected"
+          ? profile
+          : `${profile}, or opensteer_state browser-sources → sources[].id`,
+      );
     }
   }
   if (type === "access.set" && grant && !connectionStateAreas(grant).includes("access")) {

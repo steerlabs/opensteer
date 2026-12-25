@@ -1,5 +1,14 @@
 import { isResendableControlCommand } from "@opensteer/database/command-delivery";
-import type { CommandId, EnvironmentId, RunId, ThreadId, TriggerId } from "@opensteer/core";
+import { personFirst } from "@opensteer/database/person-first";
+import { isDatabaseUnavailable } from "@opensteer/database/connection";
+import type {
+  CommandId,
+  EnvironmentId,
+  RunId,
+  RunnerId,
+  ThreadId,
+  TriggerId,
+} from "@opensteer/core";
 import { OpensteerError } from "@opensteer/core";
 import type {
   BlockedCommandClaim,
@@ -19,18 +28,22 @@ export type DispatchDisposition = "retry" | "held" | "uncertain" | "failed";
 export class CommandDispatchError extends Error {
   readonly disposition: DispatchDisposition;
   readonly provenNotStarted: boolean;
+  /** Another computer it needed, whose return ends the wait. */
+  readonly waitsFor: RunnerId | undefined;
   constructor(
     message: string,
     disposition: DispatchDisposition,
     options?: {
       readonly cause?: unknown;
       readonly provenNotStarted?: boolean | undefined;
+      readonly waitsFor?: RunnerId | undefined;
     },
   ) {
     super(message, options);
     this.name = "CommandDispatchError";
     this.disposition = disposition;
     this.provenNotStarted = options?.provenNotStarted === true;
+    this.waitsFor = options?.waitsFor;
   }
 }
 export interface DurableCommandDispatcher {
@@ -81,8 +94,7 @@ interface DispatchBackoff {
   nextEligibleAt: number;
   /** When it was last recorded, on the coordinator's own count of rejections. */
   recorded: number;
-  /** The environment the command was refused by, when it names one. */
-  environmentId: EnvironmentId | null;
+  waitsFor?: RunnerId | undefined;
 }
 const dispatchBackoffBaseMs = 1_000;
 /**
@@ -94,8 +106,9 @@ const dispatchBackoffBaseMs = 1_000;
 export const maxStartsInFlightPerEnvironment = 4;
 const dispatchBackoffMaxMs = 30_000;
 /**
- * How often a Run's start is tried when the Host itself fails before sending it, such as while its
- * database refuses connections. Nothing reached a Runner, so trying again cannot run it twice.
+ * How often a Run's start is tried when the Host itself fails before sending it. Nothing reached a
+ * Runner, so trying again cannot run it twice. Only a failure this Run may be the cause of counts:
+ * while the Host has no database connection its Runs wait, however long that takes.
  */
 const maxStartAttempts = 5;
 export class ExecutionCoordinator {
@@ -178,23 +191,13 @@ export class ExecutionCoordinator {
     this.wake();
   }
   /**
-   * The environment's Runner says it can take work again (its person resumed
-   * agents): what it refused meanwhile is retried now, not at its backoff.
+   * A computer registered: what needed it from another one is tried now, not at its backoff.
+   * An engine that failed keeps its wait, or a computer that comes and goes would start it
+   * each time.
    */
-  wakeEnvironment(environmentId: EnvironmentId): void {
+  computerBack(runnerId: RunnerId): void {
     for (const backoff of this.#dispatchBackoff.values())
-      if (backoff.environmentId === environmentId) tryNow(backoff);
-    this.wake();
-  }
-  /**
-   * What every backed-off dispatch waited for may be back (the Home's own Runner registered, and
-   * with it Agent home's AGENTS.md for Runs on other computers): every retry backoff, on every
-   * environment, is cleared, so each is tried now, not at its backoff. A command held by a
-   * predicate (a Run tasks switch off, an unconfirmed stop) has no backoff; it is offered again
-   * by the wake.
-   */
-  retryBackedOffDispatches(): void {
-    for (const backoff of this.#dispatchBackoff.values()) tryNow(backoff);
+      if (backoff.waitsFor === runnerId) backoff.nextEligibleAt = 0;
     this.wake();
   }
 
@@ -273,9 +276,11 @@ export class ExecutionCoordinator {
         continue;
       }
       const bytes = Buffer.byteLength(JSON.stringify(command.payload), "utf8");
+      // What a person waits for is listed first and taken even into a full queue.
       if (
-        this.#queue.length >= this.#maxQueuedCommands ||
-        this.#queuedBytes + bytes > this.#maxQueuedBytes
+        !command.runPersonWaited &&
+        (this.#queue.length >= this.#maxQueuedCommands ||
+          this.#queuedBytes + bytes > this.#maxQueuedBytes)
       ) {
         break;
       }
@@ -300,7 +305,7 @@ export class ExecutionCoordinator {
       this.#activeControls < this.#maxConcurrentControls ||
       this.#activeTriggerPrograms < this.#maxConcurrentTriggerPrograms
     ) {
-      const index = this.#queue.findIndex(({ command }) => {
+      const mayStart = ({ command }: QueueEntry): boolean => {
         if (command.threadId === null) return false;
         if (!this.#poolHasRoom(command)) return false;
         // A retry lists its command again before its own dispatch settles.
@@ -324,7 +329,12 @@ export class ExecutionCoordinator {
         }
         if ((this.#dispatchBackoff.get(command.id)?.nextEligibleAt ?? 0) > now) return false;
         return this.#dispatcher.isAvailable(command);
-      });
+      };
+      // A person's own start never stands behind those of the automations that woke before it.
+      const persons = this.#queue.findIndex(
+        (entry) => entry.command.runPersonWaited === true && mayStart(entry),
+      );
+      const index = persons < 0 ? this.#queue.findIndex(mayStart) : persons;
       if (index < 0) return;
       const [entry] = this.#queue.splice(index, 1);
       if (!entry || !entry.command.threadId) return;
@@ -351,7 +361,9 @@ export class ExecutionCoordinator {
       this.#dispatchingIds.add(entry.command.id);
       const startedAtWake = this.#wakeGeneration;
       let outcome: ExecuteOutcome = { kind: "done" };
-      void this.#execute(entry.command, signal)
+      void personFirst(entry.command.runPersonWaited === true, () =>
+        this.#execute(entry.command, signal),
+      )
         .then(
           (result) => {
             outcome = result;
@@ -434,7 +446,7 @@ export class ExecutionCoordinator {
     if (command.type === "run.execute") return this.#activeRuns < this.#maxConcurrentDispatches;
     return this.#activeControls < this.#maxConcurrentControls;
   }
-  async #execute(command: CommandRow, signal: AbortSignal): Promise<ExecuteOutcome> {
+  async #execute(command: PendingCommandRow, signal: AbortSignal): Promise<ExecuteOutcome> {
     let claimed: Awaited<ReturnType<ExecutionCoordinatorStore["claimCommand"]>>;
     try {
       claimed = await this.#store.claimCommand(command.id, this.#dispatcherId, {
@@ -463,14 +475,18 @@ export class ExecutionCoordinator {
       this.#dispatchBackoff.delete(command.id);
     } catch (error) {
       const unexpected = command.type === "run.execute" && isUnexpected(error);
+      const waitsForDatabase =
+        (unexpected || isResendableControlCommand(command.type)) && isDatabaseUnavailable(error);
+      const counted = unexpected && !waitsForDatabase;
       const failedBefore = this.#dispatchBackoff.get(command.id)?.unexpected ?? 0;
-      const dispatchError = unexpected
-        ? new CommandDispatchError(
-            startFailedMessage,
-            failedBefore + 1 < maxStartAttempts ? "retry" : "failed",
-            { cause: error, provenNotStarted: true },
-          )
-        : normalizeDispatchError(error);
+      const dispatchError =
+        unexpected || waitsForDatabase
+          ? new CommandDispatchError(
+              hostFailedMessage,
+              counted && failedBefore + 1 >= maxStartAttempts ? "failed" : "retry",
+              { cause: error, provenNotStarted: unexpected },
+            )
+          : normalizeDispatchError(error);
       if (dispatchError.disposition === "held") {
         // Waiting is not an error: nothing is logged, and no timer is set. It is listed again
         // only once what it waits for is back, and that wakes the coordinator.
@@ -495,7 +511,7 @@ export class ExecutionCoordinator {
           if (dispatchError.provenNotStarted) {
             await this.#store.retryCommand(command.id, dispatchError, {
               provenNotStarted: true,
-              ...(unexpected ? { failure: startFailedMessage } : {}),
+              ...(unexpected ? { failure: hostFailedMessage } : {}),
             });
           } else {
             await this.#store.retryCommand(command.id, dispatchError);
@@ -503,7 +519,7 @@ export class ExecutionCoordinator {
           this.#claimedThroughPoll.delete(command.id);
           // Recorded once the retry has committed: a listing read before then
           // misses the command, and must not take it for one that left.
-          this.#backOff(command.id, command.environmentId ?? null, unexpected);
+          this.#backOff(command, counted, dispatchError.waitsFor);
         });
       } else if (dispatchError.disposition === "failed") {
         await this.#settle(command.id, () =>
@@ -540,22 +556,25 @@ export class ExecutionCoordinator {
   /**
    * A retryable rejection means the destination is not ready, not that the
    * command is wrong. Pacing each command's own retries keeps one unreachable
-   * Runner from spinning the whole queue at poll speed.
+   * Runner from spinning the whole queue at poll speed. One whose own computer
+   * went away meanwhile is not timed: it is offered again once that is back.
    */
-  #backOff(commandId: CommandId, environmentId: EnvironmentId | null, unexpected: boolean): void {
-    const entry = this.#dispatchBackoff.get(commandId) ?? {
+  #backOff(command: PendingCommandRow, unexpected: boolean, waitsFor?: RunnerId): void {
+    const entry: DispatchBackoff = this.#dispatchBackoff.get(command.id) ?? {
       attempts: 0,
       unexpected: 0,
       nextEligibleAt: 0,
       recorded: 0,
-      environmentId,
     };
-    entry.nextEligibleAt =
-      this.#now() + Math.min(dispatchBackoffBaseMs * 2 ** entry.attempts, dispatchBackoffMaxMs);
-    entry.attempts += 1;
+    entry.waitsFor = waitsFor;
+    if (this.#dispatcher.isAvailable(command)) {
+      entry.nextEligibleAt =
+        this.#now() + Math.min(dispatchBackoffBaseMs * 2 ** entry.attempts, dispatchBackoffMaxMs);
+      entry.attempts += 1;
+    } else entry.nextEligibleAt = 0;
     if (unexpected) entry.unexpected += 1;
     entry.recorded = ++this.#backoffRecords;
-    this.#dispatchBackoff.set(commandId, entry);
+    this.#dispatchBackoff.set(command.id, entry);
   }
   /**
    * Idle means no timer. A failed read or claim retries after the poll
@@ -608,6 +627,8 @@ function commandTriggerId(command: Pick<CommandRow, "authoritySource" | "type">)
 }
 
 const startFailedMessage = "The AI engine could not be started.";
+/** The Host's own failure before anything reached a Runner: no engine was asked to start. */
+const hostFailedMessage = "Opensteer had a problem before it could start this. Send it again.";
 
 function isAborted(error: unknown): boolean {
   return (
@@ -625,12 +646,6 @@ function isUnexpected(error: unknown): boolean {
   if (error instanceof CommandDispatchError)
     return error.provenNotStarted && error.cause instanceof Error && isUnexpected(error.cause);
   return !(isAborted(error) || (error instanceof OpensteerError && error.code !== "internal"));
-}
-
-/** Ends a backoff's wait. It still counts the errors before it: waking is not succeeding. */
-function tryNow(backoff: DispatchBackoff): void {
-  backoff.attempts = 0;
-  backoff.nextEligibleAt = 0;
 }
 
 function normalizeDispatchError(error: unknown): CommandDispatchError {

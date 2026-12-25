@@ -289,7 +289,7 @@ describe("ModelPicker", () => {
     expect(html).toContain("gpt-5.6-sol");
     expect(html).toContain("Codex Work");
     expect(html).toContain("is-unavailable");
-    expect(html).toContain("(unavailable)");
+    expect(html).toContain("(offline)");
     expect(html).not.toContain("Claude Sonnet 5");
     expect(html).not.toContain("Choose AI");
   });

@@ -6,6 +6,7 @@ import type {
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
   OpensteerError,
+  raisedBeforeEffect,
   opensteerMovedReason,
   type DeploymentId,
   type HostInstanceId,
@@ -14,10 +15,13 @@ import {
   mainComputerStanding,
   mainComputerStatus,
   type MainComputerChangeStep,
+  type MainComputerRow,
 } from "@opensteer/database";
 import type { Command } from "@opensteer/protocol/command-table";
-import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
+import { mainComputerDevices, type MainComputerStatus } from "@opensteer/protocol/personal-sync";
+import type { MachineSummary } from "@opensteer/protocol";
 import { AccountRequestError } from "../access/account-directory-client.js";
+import type { MoveCopies, MoveCopyOffer } from "./move-copies.js";
 import { AccountRetry } from "../access/account-retry.js";
 import {
   accountUnavailable,
@@ -25,7 +29,7 @@ import {
   type MainComputerAccount,
 } from "./main-computer-account-client.js";
 import type { MainComputerState } from "./main-computer-state.js";
-import type { MainComputerSeal } from "./seal.js";
+import { SealStillInFlight, type MainComputerSeal } from "./seal.js";
 import {
   newTransferArchiveSecrets,
   writeFailureLasts,
@@ -45,7 +49,7 @@ export interface MainComputerChangePorts {
   >;
   readonly account: Pick<
     MainComputerAccount,
-    "beginTransfer" | "attachTransferArchive" | "cancelTransfer"
+    "beginTransfer" | "offerTransferCopy" | "attachTransferArchive" | "cancelTransfer"
   >;
   readonly seal: Pick<MainComputerSeal, "seal" | "unseal">;
   /** The move's sealed archive, in its private file on this computer (`transfer-archive.ts`). */
@@ -54,11 +58,18 @@ export interface MainComputerChangePorts {
       readonly transferId: string;
       readonly archiveId: string;
       readonly dataKey: Buffer;
+      /** The copies brought the files: the archive carries what is left. */
+      readonly copied?: boolean;
       readonly onProgress?: (bytes: number) => void;
       readonly signal?: AbortSignal;
     }): Promise<TransferArchiveWritten>;
     remove(transferId: string): Promise<void>;
   };
+  /** The files that travel before the Home seals (`move-copies.ts`); absent, all go in the archive. */
+  readonly copies?: Pick<
+    MoveCopies,
+    "agentHome" | "asked" | "begin" | "caughtUp" | "completed" | "fraction" | "reach"
+  >;
   readonly deploymentId: DeploymentId;
   readonly hostInstanceId: HostInstanceId;
   /**
@@ -84,13 +95,15 @@ interface StoredChange {
   /** When the Account's transfer id was recorded: a lease asked for before it cannot end it. */
   readonly transferRecordedAt: string | null;
   /**
-   * Made once the Home is sealed and kept until the move ends, so writing the archive again after
-   * a restart makes the same one: the archive's id, the key it is sealed with (base64) and the
-   * token the other computer downloads it with.
+   * Made before anything travels and kept until the move ends, so writing the archive again after
+   * a restart makes the same one: the archive's id, the key it and its copies are sealed with
+   * (base64) and the token the other computer downloads them with.
    */
   readonly archiveId?: string;
   readonly dataKey?: string;
   readonly downloadToken?: string;
+  /** Whether the files travelled as copies while everybody worked; each pause decides anew. */
+  readonly copied?: boolean;
   /** How many times writing the archive began; it ends the move once it has failed too often. */
   readonly writeAttempts?: number;
   /** The written archive, as the Account is told of it. */
@@ -98,13 +111,70 @@ interface StoredChange {
   readonly manifest?: ArchiveManifestSummary;
   readonly fraction: number;
   readonly startedAt: string;
+  /** Since when the agents stand still for this move: the files may have travelled for hours before. */
+  readonly pausedSince?: string;
   /** The Account already said the transfer is not open: unsealing needs no cancel there. */
   readonly ended?: true;
   /** Ended because this computer could not write the archive, or the Account would not take it. */
   readonly failure?: "disk-full" | "write-failed" | "archive-refused";
 }
 
+/** The seal a copy ends under: only once nothing here is under way any more. */
+function moveSeal(row: MainComputerRow | undefined): string | null {
+  const step = (row?.change as StoredChange | null | undefined)?.step;
+  return row?.sealedAt && (step === "backing-up" || step === "attaching" || step === "waiting")
+    ? row.sealedAt.toISOString()
+    : null;
+}
+
+/**
+ * What `registerMoveCopies` serves for `transferId`, read from the main computer's row: only the
+ * move under way here, from its offer until it ends, never once Opensteer moved.
+ */
+export function offeredMoveCopies(
+  row: MainComputerRow | undefined,
+  transferId: string,
+): MoveCopyOffer | null {
+  if (!row || row.supersededEpoch !== null) return null;
+  const change = row.change as StoredChange | null;
+  if (
+    change?.transferId !== transferId ||
+    change.step === "cancelling" ||
+    !(change.step === "copying" || change.copied) ||
+    !change.archiveId ||
+    !change.dataKey ||
+    !change.downloadToken
+  )
+    return null;
+  return {
+    transferId,
+    archiveId: change.archiveId,
+    dataKey: change.dataKey,
+    downloadToken: change.downloadToken,
+    seal: moveSeal(row),
+  };
+}
+
 const progressEveryMs = 1_000;
+/**
+ * How long each of a Cloud Computer's machines has to ask for its first part. One is only made once
+ * the copies are offered; nobody waits for it, so there is plenty. A Mac has all the time there is:
+ * it may sleep, or its person has yet to sign in there.
+ */
+const firstPartsAskedMs = 15 * 60_000;
+/**
+ * How long agents may stay paused for the last of the copies. Then they go on, the copying too, and
+ * the pause is tried again.
+ */
+const lastCopiesMs = 5 * 60_000;
+/** How long what was under way may take to end in a pause. What doesn't by then never does. */
+const sealWithinMs = 5 * 60_000;
+/**
+ * How long agents may stand still for a move at all, however far it is: then it ends, and they go on
+ * here. A database of 1.7 GB takes two minutes at 100 Mbit/s and 25 at 2 Mbit/s. Ending it is always
+ * safe: whether it ended or the other computer took over is one row at the Account.
+ */
+const pausedAtMostMs = 30 * 60_000;
 /**
  * How often writing the archive may fail for a reason that may pass before the move ends: never
  * sealed for good.
@@ -140,6 +210,16 @@ function archiveRefusalLasts(error: unknown): boolean {
 }
 
 /** Why the move ended, as the person reads it in this Home's log. */
+function staysHere(why: string, cause?: unknown) {
+  return new OpensteerError({
+    code: "conflict",
+    message: `${why}, so Opensteer stays here. Start the move again.`,
+    retryable: false,
+    ...(cause === undefined ? {} : { cause }),
+  });
+}
+
+/** Why the move ended, as the person reads it in this Home's log. */
 function accountRefusedArchive(cause: unknown) {
   return new OpensteerError({
     code: "conflict",
@@ -148,6 +228,28 @@ function accountRefusedArchive(cause: unknown) {
     retryable: false,
     cause,
   });
+}
+
+/** Recheck the preview before starting a move. The store still verifies ownership. */
+export function requireReadyMoveDevice(
+  machines: readonly MachineSummary[],
+  deviceId: string,
+  /** Whether its Opensteer brings the files over ahead: all of them in the pause takes too long. */
+  takesCopies: boolean,
+): void {
+  const listed = mainComputerDevices(machines).find(
+    (device) => device.deviceId === deviceId,
+  )?.state;
+  const state = listed === "ready" && !takesCopies ? "update" : listed;
+  if (state === "ready") return;
+  if (!state) throw raisedBeforeEffect(refused("Choose another computer in Devices."));
+  const reasons = {
+    asleep: ["device-asleep", "Wake this computer and try again."],
+    away: ["device-offline", "Open Opensteer on this computer and try again."],
+    update: ["device-needs-update", "Update Opensteer on this computer and try again."],
+  } as const;
+  const [reason, message] = reasons[state];
+  throw raisedBeforeEffect(new OpensteerError({ code: "conflict", reason, message }));
 }
 
 function refused(message: string, retryable = false): OpensteerError {
@@ -177,7 +279,8 @@ function couldNotStopTheMove(cause?: unknown): OpensteerError {
 /**
  * Moving Opensteer to another main computer, on the computer it moves from. Each step is recorded
  * before the next begins, and a restart resumes from the recorded step: begin the transfer at the
- * Account, seal, write one quiesced archive to a private file here, tell the Account it is ready
+ * Account; to a Cloud Computer, let it copy the files while everybody works; seal; write one quiesced
+ * archive to a private file here, tell the Account it is ready
  * (with the key and the download token the other computer needs), then wait for the other
  * computer to download and adopt it (its adoption arrives as `superseded` through the lease). An
  * archive that cannot be written, or that the Account refuses for good, ends the move as a cancel
@@ -325,6 +428,7 @@ export class MainComputerChange {
   /**
    * What a renewed lease said about the open transfer. Ours cancelled, or no longer the open one
    * in an answer asked for after it was recorded, ends the move: the step that unseals runs in turn.
+   * So does an open one that has kept the agents waiting for too long (`pausedAtMostMs`).
    */
   onTransfer(transfer: TransferView | null, sentAt: Date): void {
     void this.#exclusive(async () => {
@@ -334,8 +438,17 @@ export class MainComputerChange {
       const ended = ours
         ? transfer.state === "cancelled"
         : sentAt.getTime() > Date.parse(change.transferRecordedAt);
-      if (!ended) return;
-      await this.#ports.state.writeChange({ ...change, step: "cancelling", ended: true });
+      const late =
+        !["beginning", "copying", "cancelling"].includes(change.step) &&
+        change.pausedSince !== undefined &&
+        this.#now() - Date.parse(change.pausedSince) > pausedAtMostMs;
+      if (!ended && !late) return;
+      if (!ended) this.#ports.onError?.(staysHere("The other computer took too long to take over"));
+      await this.#ports.state.writeChange({
+        ...change,
+        step: "cancelling",
+        ...(ended ? { ended: true } : { failure: "write-failed" }),
+      });
       this.#interrupt();
     }).catch((error: unknown) => this.#ports.onError?.(error));
   }
@@ -466,15 +579,77 @@ export class MainComputerChange {
           });
           throw error;
         }
+        const recordedAt = new Date(this.#now()).toISOString();
+        const recorded = { transferId: begun.transferId, transferRecordedAt: recordedAt };
+        if (!this.#ports.copies) {
+          await this.#transition(change, { ...recorded, step: "sealing", pausedSince: recordedAt });
+        } else if (await this.#ports.copies.reach(change.target, signal)) {
+          await this.#transition(change, {
+            ...recorded,
+            step: "copying",
+            ...newTransferArchiveSecrets(),
+          });
+        } else {
+          // Everything in the archive would keep the agents waiting for as long as it travels.
+          this.#ports.onError?.(
+            staysHere("A computer of this move doesn't take part in its copies"),
+          );
+          await this.#transition(change, {
+            ...recorded,
+            step: "cancelling",
+            failure: "write-failed",
+          });
+        }
+        return;
+      }
+      case "copying": {
+        // A pause that took too long, cut off on the way back to work.
+        await this.#ports.seal.unseal(change.transferId!);
+        const { archiveId, dataKey, downloadToken } = change;
+        try {
+          await this.#ports.account.offerTransferCopy(change.transferId!, {
+            archiveId: archiveId!,
+            dataKey: dataKey!,
+            downloadToken: downloadToken!,
+            agentHome: await this.#ports.copies!.agentHome(),
+          });
+        } catch (error) {
+          if (accountUnavailable(error)) throw error;
+          // Perhaps the transfer is over: the lease's answer says so, and ends the move first.
+          await this.#ports.renewLease().catch(() => undefined);
+          this.#ports.onError?.(
+            staysHere("Your Opensteer account didn't pass on the copies", error),
+          );
+          await this.#endAfterFailure(change, "write-failed");
+          return;
+        }
+        if (!(await this.#untilCopied(change, signal))) {
+          // Nothing paused yet, and nothing does: all of it in the archive would keep the agents
+          // waiting for as long as it travels, for a computer that may not work at all.
+          this.#ports.onError?.(staysHere("Your Cloud Computer never fetched Opensteer's files"));
+          await this.#endAfterFailure(change, "write-failed");
+          return;
+        }
         await this.#transition(change, {
           step: "sealing",
-          transferId: begun.transferId,
-          transferRecordedAt: new Date(this.#now()).toISOString(),
+          fraction: 0,
+          copied: true,
+          pausedSince: new Date(this.#now()).toISOString(),
         });
         return;
       }
       case "sealing":
-        await this.#ports.seal.seal(change.transferId!, signal);
+        try {
+          await this.#ports.seal.seal(change.transferId!, signal);
+        } catch (error) {
+          const since = Date.parse(change.pausedSince ?? change.startedAt);
+          if (!(error instanceof SealStillInFlight) || this.#now() - since < sealWithinMs)
+            throw error;
+          // Its cause names what never ended. Everybody goes on; nothing left this computer.
+          this.#ports.onError?.(staysHere("Something here never finished", error));
+          await this.#endAfterFailure(change, "write-failed");
+          return;
+        }
         await this.#transition(change, {
           step: "backing-up",
           fraction: 0,
@@ -495,11 +670,29 @@ export class MainComputerChange {
         let reportedAt = 0;
         const key = Buffer.from(dataKey, "base64");
         let written: TransferArchiveWritten;
+        const writing = new AbortController();
+        const stopWriting = () => writing.abort(signal.reason);
+        signal.addEventListener("abort", stopWriting, { once: true });
+        // The last of the copies and the database travel side by side. If the copies take too long,
+        // everybody goes on working at once: the database is not waited for either.
+        let tooLong = false;
+        const copied = change.copied ? this.#untilCompleted(writing.signal) : Promise.resolve(true);
+        copied.then(
+          (completed) => {
+            tooLong = !completed;
+            if (tooLong) writing.abort(new Error("The last of the files took too long"));
+          },
+          () => undefined,
+        );
+        // Written down first: a restart in between unseals, and never writes unsealed.
+        const goOn = () =>
+          this.#transition(change, { step: "copying", fraction: 0, writeAttempts: 0 });
         try {
           written = await this.#ports.archive.write({
             transferId: change.transferId!,
             archiveId,
             dataKey: key,
+            ...(change.copied ? { copied: true } : {}),
             onProgress: (bytes) => {
               if (!estimate || estimate <= 0) return;
               const fraction = Math.min(bytes / estimate, 0.99);
@@ -509,10 +702,13 @@ export class MainComputerChange {
               reportedAt = now;
               void this.#transition(change, { fraction }).catch(() => undefined);
             },
-            signal,
+            signal: writing.signal,
           });
+          if (!(await copied)) return await goOn();
         } catch (error) {
+          writing.abort(error);
           if (signal.aborted) throw error;
+          if (tooLong) return await goOn();
           const failure =
             writeFailureLasts(error) ??
             (attempts >= writeAttemptsBeforeEnding ? ("write-failed" as const) : null);
@@ -521,6 +717,7 @@ export class MainComputerChange {
           await this.#endAfterFailure(change, failure);
           return;
         } finally {
+          signal.removeEventListener("abort", stopWriting);
           key.fill(0);
         }
         signal.throwIfAborted();
@@ -573,6 +770,45 @@ export class MainComputerChange {
   }
 
   /**
+   * Waits until the target's computers have all but a little of the files, however long that takes.
+   * False when a Cloud Computer's never asked for any of them: it does not work.
+   */
+  async #untilCopied(change: StoredChange, signal: AbortSignal): Promise<boolean> {
+    const copies = this.#ports.copies!;
+    copies.begin();
+    const since = this.#now();
+    const late = () =>
+      change.target.kind === "cloud-computer" &&
+      // One that has files of this move did ask, before this Home last started.
+      change.fraction === 0 &&
+      this.#now() - since > firstPartsAskedMs;
+    let reported = change.fraction;
+    for (;;) {
+      signal.throwIfAborted();
+      if (copies.caughtUp) return true;
+      if (!copies.asked && late()) return false;
+      const fraction = Math.min(copies.fraction ?? reported, 0.99);
+      if (Math.abs(fraction - reported) >= 0.01) {
+        reported = fraction;
+        await this.#transition(change, { fraction });
+      }
+      await this.#pause(progressEveryMs);
+    }
+  }
+
+  /** Whether the target's computers hold everything under this seal before agents waited too long. */
+  async #untilCompleted(signal: AbortSignal): Promise<boolean> {
+    const since = this.#now();
+    for (;;) {
+      signal.throwIfAborted();
+      const seal = moveSeal(await this.#ports.state.read());
+      if (seal !== null && this.#ports.copies?.completed(seal)) return true;
+      if (this.#now() - since > lastCopiesMs) return false;
+      await this.#sleep(250);
+    }
+  }
+
+  /**
    * The archive could not be written, or the Account will not take it: the move ends as the
    * person's Stop ends it (cancelled at the Account, then unsealed).
    */
@@ -618,15 +854,23 @@ export class MainComputerChange {
         }
       }
     }
-    await this.#exclusive(async () => {
+    const ended = await this.#exclusive(async () => {
       const current = await this.#read();
-      if (!current || current.step !== "cancelling") return;
+      if (!current || current.step !== "cancelling") return false;
       if (transferId) await this.#ports.seal.unseal(transferId);
       if (change.transferId && change.transferId !== transferId)
         await this.#ports.seal.unseal(change.transferId);
-      await this.#ports.state.writeChange(null);
+      await this.#ports.state.writeChange(
+        null,
+        current.failure && { reason: current.failure, at: new Date(this.#now()).toISOString() },
+      );
       for (const id of new Set([transferId, change.transferId]))
         if (id) await this.#ports.archive.remove(id).catch(() => undefined);
+      return true;
     });
+    // The Cloud Computer waits for Opensteer again. Only the lease's answer says so, and the next
+    // renewal is minutes away.
+    if (ended && change.target.kind === "cloud-computer")
+      void this.#ports.renewLease().catch(() => undefined);
   }
 }

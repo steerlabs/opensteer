@@ -21,9 +21,9 @@ export const handleStartNewHere =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {
     assertAuthorizedRenderer(context, event, envelope);
-    const { deploymentId } = DesktopMainComputerChoiceInputSchema.parse(envelope.input);
+    const { deploymentId, fromKept } = DesktopMainComputerChoiceInputSchema.parse(envelope.input);
     return DesktopStartNewHereResultSchema.parse(
-      await moves(context, event).startNewHere(deploymentId),
+      await moves(context, event).startNewHere(deploymentId, fromKept),
     );
   };
 

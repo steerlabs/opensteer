@@ -48,6 +48,46 @@ describe("Run live progress under backpressure", () => {
     }
   });
 
+  it("sends nothing while nobody reads, and each open stream whole to the next reader", async () => {
+    vi.useFakeTimers();
+    const sent: LiveItem[] = [];
+    const buffer = new LiveProgressBuffer({
+      flushIntervalMs: 10,
+      maxInFlightBytes: 1_024 * 1_024,
+      maxPendingBytes: 64,
+      send: async (batches) => void sent.push(...batches.flat()),
+    });
+    try {
+      buffer.append({ stream: "assistant" }, "Read. ");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(sent.splice(0)).toEqual([
+        { op: "append", stream: "assistant", at: 0, text: "Read. " },
+      ]);
+
+      buffer.setRead(false);
+      for (let word = 0; word < 100; word++) {
+        buffer.append({ stream: "assistant" }, "word ");
+        buffer.append({ blockId: "ended", stream: "reasoning" }, "Hm. ");
+        await vi.advanceTimersByTimeAsync(10);
+      }
+      await buffer.flush();
+      buffer.complete({ blockId: "ended", stream: "reasoning" });
+      expect(sent).toEqual([]);
+
+      buffer.setRead(true);
+      const text = `Read. ${"word ".repeat(100)}`;
+      expect(sent.splice(0)).toEqual([
+        { op: "replace", stream: "assistant", text, length: text.length },
+      ]);
+      buffer.append({ stream: "assistant" }, "On.");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(sent).toEqual([{ op: "append", stream: "assistant", at: text.length, text: "On." }]);
+    } finally {
+      buffer.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("bounds what waits behind a blocked send and repairs the stream when sending resumes", async () => {
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => {

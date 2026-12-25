@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import type { BrowserCookie } from "@opensteer/browser-profile/cookies";
-import { OpensteerError } from "@opensteer/core";
+import { isRaisedBeforeEffect, OpensteerError } from "@opensteer/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
@@ -467,5 +467,293 @@ describe("HostedCdp.applySiteCookies", () => {
       ),
     ).rejects.toThrow(/outside the requested site/u);
     expect(granted).toBe(false);
+  });
+
+  it("reads the cookie jar and applies a 3,000-cookie transfer in 500-cookie chunks with one flush", async () => {
+    const entries = Array.from({ length: 30 }, (_, siteIdx) => {
+      const domain = `site-${siteIdx}.example`;
+      return {
+        site: `https://${domain}`,
+        cookies: Array.from({ length: 100 }, (_, cookieIdx) =>
+          cookie({ domain, name: `c_${cookieIdx}`, value: `v_${siteIdx}_${cookieIdx}` }),
+        ),
+      };
+    });
+    const setChunks: number[] = [];
+    let flushes = 0;
+    const guest = await startMockGuest((msg, _socket, reply) => {
+      if (msg.method === "Target.setDiscoverTargets") return reply({});
+      if (msg.method === "Opensteer.tabs")
+        return reply({ tabs: [guestTab("w1", "https://site-0.example/")] });
+      if (msg.method === "Storage.getCookies")
+        return reply({
+          cookies: [
+            {
+              domain: "site-0.example",
+              expires: -1,
+              httpOnly: true,
+              name: "stale_on_target",
+              path: "/",
+              sameSite: "Lax",
+              secure: true,
+              value: "old",
+            },
+          ],
+        });
+      if (msg.method === "Target.attachToTarget") return reply({ sessionId: "flush-s1" });
+      if (msg.method === "Storage.setCookies") {
+        setChunks.push(Array.isArray(msg.params?.cookies) ? msg.params.cookies.length : 0);
+        return reply({});
+      }
+      if (msg.method === "Storage.clearDataForOrigin") {
+        flushes++;
+        return reply({});
+      }
+      return reply({});
+    });
+
+    const readJar = await makeCdp(guest.url).readCookies();
+    expect(readJar).toHaveLength(1);
+    expect(readJar[0]).toMatchObject({ domain: "site-0.example", name: "stale_on_target" });
+
+    const applied = await makeCdp(guest.url).applySitesCookies(entries, unknownWords);
+    expect(applied).toEqual({ status: "applied", copied: 30, skipped: [] });
+    // 3,000 source cookies + 1 deletion for stale_on_target = 3,001 across 7 site-aligned chunks.
+    expect(setChunks).toEqual([401, 500, 500, 500, 500, 500, 100]);
+    expect(flushes).toBe(1);
+  });
+
+  it("settles mid-transfer disconnect between chunks as OperationOutcomeUnknown and lets a second copy succeed", async () => {
+    const entries = Array.from({ length: 12 }, (_, siteIdx) => {
+      const domain = `chunk-${siteIdx}.example`;
+      return {
+        site: `https://${domain}`,
+        cookies: Array.from({ length: 50 }, (_, cookieIdx) =>
+          cookie({ domain, name: `k_${cookieIdx}`, value: `val_${siteIdx}_${cookieIdx}` }),
+        ),
+      };
+    });
+    let dropSecondChunk = true;
+    let chunkCount = 0;
+    const written = new Map<string, string>();
+    const guest = await startMockGuest((msg, socket, reply) => {
+      if (msg.method === "Target.setDiscoverTargets") return reply({});
+      if (msg.method === "Opensteer.tabs")
+        return reply({ tabs: [guestTab("w1", "https://chunk-0.example/")] });
+      if (msg.method === "Storage.getCookies") return reply({ cookies: [] });
+      if (msg.method === "Target.attachToTarget") return reply({ sessionId: "flush-s2" });
+      if (msg.method === "Storage.setCookies") {
+        chunkCount++;
+        if (dropSecondChunk && chunkCount === 2) {
+          dropSecondChunk = false;
+          socket.terminate();
+          return;
+        }
+        for (const c of (msg.params?.cookies ?? []) as Array<{
+          domain?: string;
+          url?: string;
+          name: string;
+          value: string;
+        }>) {
+          written.set(`${c.domain ?? c.url}:${c.name}`, c.value);
+        }
+        return reply({});
+      }
+      return reply({});
+    });
+
+    const dropErr = await makeCdp(guest.url)
+      .applySitesCookies(entries, unknownWords)
+      .catch((error: unknown) => error);
+    expect(dropErr).toBeInstanceOf(OperationOutcomeUnknown);
+    expect(isRaisedBeforeEffect(dropErr)).toBe(false);
+
+    expect(await makeCdp(guest.url).applySitesCookies(entries, unknownWords)).toEqual({
+      status: "applied",
+      copied: 12,
+      skipped: [],
+    });
+    expect(written.size).toBe(600);
+  });
+
+  it("skips one bad site in applySitesCookies without losing valid sites and marks pre-write errors as raisedBeforeEffect", async () => {
+    const writtenDomains: string[] = [];
+    const guest = await startMockGuest((msg, _socket, reply) => {
+      if (msg.method === "Target.setDiscoverTargets") return reply({});
+      if (msg.method === "Opensteer.tabs")
+        return reply({ tabs: [guestTab("w1", "https://good.example/")] });
+      if (msg.method === "Storage.getCookies") return reply({ cookies: [] });
+      if (msg.method === "Target.attachToTarget") return reply({ sessionId: "flush-s3" });
+      if (msg.method === "Storage.setCookies") {
+        for (const c of (msg.params?.cookies ?? []) as Array<{ domain?: string; url?: string }>) {
+          writtenDomains.push(c.domain ?? c.url ?? "");
+        }
+        return reply({});
+      }
+      return reply({});
+    });
+
+    const result = await makeCdp(guest.url).applySitesCookies(
+      [
+        { site: "https://bad.example", cookies: [cookie({ domain: "other.example" })] },
+        { site: "https://good.example", cookies: [cookie({ domain: "good.example" })] },
+      ],
+      unknownWords,
+    );
+    expect(result).toEqual({
+      status: "applied",
+      copied: 1,
+      skipped: [{ site: "https://bad.example", reason: "unsupported" }],
+    });
+    expect(writtenDomains).toEqual(["https://good.example/"]);
+
+    const preWriteDrop = await startMockGuest((msg, socket, reply) => {
+      if (msg.method === "Target.setDiscoverTargets") return reply({});
+      if (msg.method === "Opensteer.tabs") return reply({ tabs: [] });
+      if (msg.method === "Storage.getCookies") {
+        socket.terminate();
+        return;
+      }
+      return reply({});
+    });
+    const readErr = await makeCdp(preWriteDrop.url)
+      .readCookies()
+      .catch((error: unknown) => error);
+    expect(isRaisedBeforeEffect(readErr)).toBe(true);
+
+    const writePreErr = await makeCdp(preWriteDrop.url)
+      .applySitesCookies(
+        [{ site: "https://good.example", cookies: [cookie({ domain: "good.example" })] }],
+        unknownWords,
+      )
+      .catch((error: unknown) => error);
+    expect(isRaisedBeforeEffect(writePreErr)).toBe(true);
+  });
+
+  it("falls back site-by-site when a multi-site Storage.setCookies batch hits a synchronous CDP cookie error and reports how many sites copied before a disconnect", async () => {
+    const writtenDomains: string[] = [];
+    let batchCalls = 0;
+    const guest = await startMockGuest((msg, _socket, reply, fail) => {
+      if (msg.method === "Target.setDiscoverTargets") return reply({});
+      if (msg.method === "Opensteer.tabs")
+        return reply({ tabs: [guestTab("w1", "https://good1.example/")] });
+      if (msg.method === "Storage.getCookies") return reply({ cookies: [] });
+      if (msg.method === "Target.attachToTarget") return reply({ sessionId: "flush-s4" });
+      if (msg.method === "Storage.setCookies") {
+        batchCalls++;
+        const cookies = (msg.params?.cookies ?? []) as Array<{ domain?: string; url?: string }>;
+        if (cookies.some((c) => `${c.domain ?? ""}${c.url ?? ""}`.includes("reject-cdp.example"))) {
+          return fail(-32000, "Failed to set cookie.");
+        }
+        for (const c of cookies) writtenDomains.push(c.domain ?? c.url ?? "");
+        return reply({});
+      }
+      return reply({});
+    });
+
+    const result = await makeCdp(guest.url).applySitesCookies(
+      [
+        { site: "https://good1.example", cookies: [cookie({ domain: "good1.example" })] },
+        { site: "https://reject-cdp.example", cookies: [cookie({ domain: "reject-cdp.example" })] },
+        { site: "https://good2.example", cookies: [cookie({ domain: "good2.example" })] },
+      ],
+      unknownWords,
+    );
+    expect(result).toEqual({
+      status: "applied",
+      copied: 2,
+      skipped: [{ site: "https://reject-cdp.example", reason: "unsupported" }],
+    });
+    expect(batchCalls).toBe(4);
+    expect(writtenDomains).toEqual(["https://good1.example/", "https://good2.example/"]);
+
+    // Mid-transfer disconnect after earlier sites succeeded reports how many sites were copied before.
+    const dropAfterOne = await startMockGuest((msg, socket, reply) => {
+      if (msg.method === "Target.setDiscoverTargets") return reply({});
+      if (msg.method === "Opensteer.tabs") return reply({ tabs: [] });
+      if (msg.method === "Storage.getCookies") return reply({ cookies: [] });
+      if (msg.method === "Storage.setCookies") {
+        const cookies = (msg.params?.cookies ?? []) as Array<{ domain?: string; url?: string }>;
+        if (cookies.some((c) => `${c.domain ?? ""}${c.url ?? ""}`.includes("second.example"))) {
+          socket.terminate();
+          return;
+        }
+        return reply({});
+      }
+      return reply({});
+    });
+    const bigVal = "z".repeat(400 * 1_024);
+    const err = await makeCdp(dropAfterOne.url)
+      .applySitesCookies(
+        [
+          {
+            site: "https://first.example",
+            cookies: [cookie({ domain: "first.example", value: bigVal })],
+          },
+          {
+            site: "https://second.example",
+            cookies: [cookie({ domain: "second.example", value: bigVal })],
+          },
+        ],
+        unknownWords,
+      )
+      .catch((caught: unknown) => caught);
+    expect(err).toBeInstanceOf(OperationOutcomeUnknown);
+    expect((err as Error).message).toContain("1 site");
+  });
+
+  it("reads a cloud cookie jar larger than 8 MiB when maxPayload is raised and keeps Storage.setCookies chunks under 1 MiB", async () => {
+    const bigVal = "x".repeat(32 * 1_024);
+    const largeJar = Array.from({ length: 300 }, (_, i) => ({
+      domain: `huge-${i % 30}.example`,
+      expires: -1,
+      httpOnly: true,
+      name: `c_${i}`,
+      path: "/",
+      sameSite: "Lax",
+      secure: true,
+      value: bigVal,
+    }));
+    const chunkBytes: number[] = [];
+    const guest = await startMockGuest((msg, _socket, reply) => {
+      if (msg.method === "Target.setDiscoverTargets") return reply({});
+      if (msg.method === "Opensteer.tabs") return reply({ tabs: [] });
+      if (msg.method === "Storage.getCookies") return reply({ cookies: largeJar });
+      if (msg.method === "Storage.setCookies") {
+        chunkBytes.push(Buffer.byteLength(JSON.stringify(msg)));
+        return reply({});
+      }
+      return reply({});
+    });
+
+    const cdp = new HostedCdp({
+      grant: async () => guest.url,
+      authorize: async () => {},
+      onEvent: () => {},
+      targets: async () => {},
+      maxPayload: 64 * 1_024 * 1_024,
+    } as never);
+    const read = await cdp.readCookies();
+    expect(read).toHaveLength(300);
+
+    const applyCdp = new HostedCdp({
+      grant: async () => guest.url,
+      authorize: async () => {},
+      onEvent: () => {},
+      targets: async () => {},
+      maxPayload: 64 * 1_024 * 1_024,
+    } as never);
+    const applied = await applyCdp.applySitesCookies(
+      [
+        {
+          site: "https://huge-0.example",
+          cookies: read.filter((c) => c.domain === "huge-0.example"),
+        },
+      ],
+      unknownWords,
+    );
+    expect(applied).toEqual({ status: "applied", copied: 1, skipped: [] });
+    expect(chunkBytes.length).toBeGreaterThan(0);
+    for (const size of chunkBytes) expect(size).toBeLessThan(1 * 1_024 * 1_024);
   });
 });

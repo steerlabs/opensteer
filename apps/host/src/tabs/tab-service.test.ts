@@ -1236,23 +1236,27 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
     expect(windowStates).toHaveBeenCalledTimes(1);
 
     windowStates.mockClear();
-    await f.service.authorizeShow(
+    const shown = await f.service.authorizeShow(
       {
-        aud: "opensteer-run-tools",
-        bindingGeneration: 1,
-        environmentId: createId("environment"),
-        requestedBy: ownerId,
-        runId: createId("run"),
-        runnerBootId: "boot",
-        runnerId: computerId,
-        threadId: taskId,
-        exp: 100,
-        iat: 1,
-        iss: "opensteer-host",
-        jti: "token",
+        kind: "run",
+        claims: {
+          aud: "opensteer-run-tools",
+          bindingGeneration: 1,
+          environmentId: createId("environment"),
+          requestedBy: ownerId,
+          runId: createId("run"),
+          runnerBootId: "boot",
+          runnerId: computerId,
+          threadId: taskId,
+          exp: 100,
+          iat: 1,
+          iss: "opensteer-host",
+          jti: "token",
+        },
       },
       rows[5]!.id,
     );
+    expect(shown.tabId).toBe(rows[5]!.id);
     expect(snapshots).not.toHaveBeenCalled();
     expect(windowStates).toHaveBeenCalledTimes(1);
     f.service.dispose();
@@ -1466,7 +1470,7 @@ describe("closing a group", () => {
     const f = fixture([openPage, asleepPage, windowTab]);
     const storeMock = f.options.store as unknown as Record<string, unknown>;
     storeMock.resourceTabs = vi.fn(async () => [openPage, asleepPage, windowTab]);
-    storeMock.resourceTabGroups = vi.fn(async () => new Map());
+    storeMock.resourcePageGroups = vi.fn(async () => new Map());
     f.options.pages.state = vi.fn(async (_actor, record) =>
       record.id === asleepPage.id
         ? { state: "asleep" as const, usedBy: [] }

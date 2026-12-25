@@ -49,6 +49,8 @@ export const HostBootstrapEnvironmentSchema = z.object({
   status: HostEnvironmentStatusSchema,
   /** Owner-approved workspace identity for drafts. Never permission to wake or run it. */
   managedWorkspace: z.literal(true).optional(),
+  /** Asleep, and there was no room to wake it: it comes back without what was open. */
+  startsAnew: z.literal(true).optional(),
   can: z.object({
     executeTasks: z.boolean(),
     /** The owner can ask this Home to wake this computer if it went idle. */
@@ -61,6 +63,8 @@ export const HostBootstrapEnvironmentSchema = z.object({
   }),
   /** When the person stopped agents on this environment's computer, while that holds. */
   agentsStoppedSince: z.string().nullable().optional(),
+  /** Opensteer moved here and this computer still takes over the agents' files: work waits. */
+  filesArriving: z.literal(true).optional(),
 });
 
 export const HostBootstrapHarnessSchema = z.object({
@@ -83,6 +87,8 @@ export const HostBootstrapHarnessSchema = z.object({
   automaticEligible: z.boolean().optional(),
   /** The provider refused a Run and the Home has not seen the account recover. */
   reportedSignedOut: z.boolean().optional(),
+  /** The address it was signed in with on the computer it came from. For the person alone. */
+  wasSignedInAs: z.string().optional(),
 });
 export type HostBootstrapHarness = z.infer<typeof HostBootstrapHarnessSchema>;
 

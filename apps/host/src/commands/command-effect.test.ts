@@ -29,6 +29,7 @@ const completedOnReply: Partial<Record<CommandType, string>> = {
   "harness.authentication.logout":
     "Requests logout. The authentication envelope is its own UI state.",
   "harness.authentication.cancel": "Cancels the authentication flow. Its state is the output.",
+  "harness.mcpServer.signIn": "Starts an authentication flow. Its state is the output.",
   "plugins.hosted.inspect":
     "Inspection completed. The returned status belongs to the hosted release.",
   "plugin.authorization.return": "Reconciles an OAuth return. The OAuth state is the output.",
@@ -39,6 +40,7 @@ const completedOnReply: Partial<Record<CommandType, string>> = {
   "trigger.create": "The automation was created. Its status is the automation's lifecycle.",
   "trigger.update": "The automation was updated. Its status is the automation's lifecycle.",
   "trigger.status.set": "The automation status was changed to the requested value.",
+  "trigger.reschedule": "The next firing was saved. The automation keeps its current status.",
   "trigger.run": "The occurrence was accepted. It has its own execution outcome.",
 };
 
@@ -64,7 +66,9 @@ it("requires an explicit receipt rule for command outputs that carry a status or
       typeof type === "string" &&
       Object.hasOwn(commandTable, type) &&
       (hasOutcomeProperty(z.toJSONSchema(variant, { io: "input", unrepresentable: "any" })) ||
-        type === "plugins.server.install")
+        type === "plugins.server.install" ||
+        type === "thread.stop.recheck" ||
+        type === "browser.sign-in.copy")
     )
       commands.add(type);
   }
@@ -306,9 +310,11 @@ describe("the one way a command acts (G4)", () => {
     expect(settle).not.toHaveBeenCalled();
   });
 
-  it("replays the recorded installation version without consulting the current placement", async () => {
+  it.each([
+    { type: "plugins.server.install", version: 2 },
+    { type: "thread.stop.recheck", proven: false },
+  ])("replays $type without consulting the current state", async (result) => {
     const act = vi.fn();
-    const result = { type: "plugins.server.install", version: 2 };
     const receipt = { status: "done", result } as const;
     expect(
       await runCommandEffect({
@@ -322,5 +328,100 @@ describe("the one way a command acts (G4)", () => {
       }),
     ).toEqual({ status: "done", output: result, receipt });
     expect(act).not.toHaveBeenCalled();
+  });
+
+  it("settles a sign-in copy as unknown when nobody knows of one site's storage, and says of each", async () => {
+    const { attempts, states } = recorded();
+    const type = "browser.sign-in.copy";
+    const effect = await runCommandEffect({
+      row: commandTable[type] as CommandRow,
+      attempt: { ...attempt, type },
+      attempts,
+      act: async () => ({
+        type,
+        copied: 3,
+        skipped: [{ site: "https://github.io", reason: "unsupported" }],
+        storage: [
+          { site: "https://lost.example", reason: "unknown" },
+          { site: "https://open.example", reason: "open" },
+          { site: "https://key.example", reason: "may-ask-again" },
+        ],
+      }),
+    });
+    expect([...states.values()]).toEqual(["unknown"]);
+    expect(effect).toMatchObject({
+      status: "unknown",
+      receipt: {
+        progress: {
+          kind: "unconfirmed",
+          message:
+            "3 sites copied. Look at these before you copy them again, nobody knows how far they came: https://lost.example. Already open, site storage left alone: https://open.example. May ask you to sign in again: https://key.example. Not copied: https://github.io.",
+        },
+      },
+    });
+  });
+
+  it("replays a sign-in copy's receipt from before it named what sites keep", async () => {
+    const type = "browser.sign-in.copy";
+    const result = { type, copied: 2, skipped: [] };
+    const act = vi.fn();
+    const replayed = await runCommandEffect({
+      row: commandTable[type] as CommandRow,
+      attempt: { ...attempt, type },
+      attempts: {
+        begin: async () => ({
+          kind: "prior",
+          state: "done",
+          outcome: { status: "done", result },
+        }),
+        settle: vi.fn(),
+      },
+      act,
+    });
+    expect(replayed).toMatchObject({ status: "done", output: result });
+    expect(act).not.toHaveBeenCalled();
+  });
+
+  it("captures and replays browser.sign-in.copy receipts (K1) without re-running act or leaking extra fields", async () => {
+    const { attempts } = recorded();
+    const settle = vi.spyOn(attempts, "settle");
+    const type = "browser.sign-in.copy";
+    const output = {
+      type,
+      copied: 2,
+      limitedAccess: ["https://site27.test"],
+      skipped: [{ site: "https://github.io", reason: "unsupported" as const }],
+      storage: [{ site: "https://open.example", reason: "open" as const }],
+      leakedCookie: "secret-cookie-value",
+    };
+    const captured = await runCommandEffect({
+      row: commandTable[type] as CommandRow,
+      attempt: { ...attempt, type },
+      attempts,
+      act: async () => output,
+    });
+    const cleanResult = {
+      type,
+      copied: 2,
+      limitedAccess: ["https://site27.test"],
+      skipped: [{ site: "https://github.io", reason: "unsupported" }],
+      storage: [{ site: "https://open.example", reason: "open" }],
+    };
+    const expectedReceipt = { status: "done", result: cleanResult } as const;
+    expect(captured).toEqual({ status: "done", output, receipt: expectedReceipt });
+    expect(settle).toHaveBeenCalledExactlyOnceWith("cat_1", "done", expectedReceipt);
+
+    const replayAct = vi.fn();
+    const replayed = await runCommandEffect({
+      row: commandTable[type] as CommandRow,
+      attempt: { ...attempt, type },
+      attempts: {
+        begin: async () => ({ kind: "prior", state: "done", outcome: expectedReceipt }),
+        settle: vi.fn(),
+      },
+      act: replayAct,
+    });
+    expect(replayed).toEqual({ status: "done", output: cleanResult, receipt: expectedReceipt });
+    expect(replayAct).not.toHaveBeenCalled();
   });
 });

@@ -146,6 +146,9 @@ export type IdentityConfig = z.infer<typeof IdentityConfigSchema>;
  */
 export const localMachineOwnerEmail = "owner@personal.opensteer.invalid";
 
+/** What the computer Opensteer runs on is called until somebody names it: no name of its own. */
+export const mainComputerDefaultName = "Main computer";
+
 /** In UTF-16 units, as every reader of a name (sessions, team members) bounds it. */
 const personNameMaxLength = 120;
 
@@ -364,7 +367,7 @@ export const opensteerAccountOAuthScopes = [
   "deployments:read",
   "deployments:write",
 ] as const;
-/** Requested only for the fresh, explicit Account deletion authorization. */
+/** With what deleting the Account takes. No app requests it; earlier desktop apps did for any fresh sign-in. */
 export const opensteerAccountDeleteOAuthScopes = [
   ...opensteerAccountOAuthScopes,
   "account:delete",

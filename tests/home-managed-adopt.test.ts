@@ -17,7 +17,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import {
-  CloudComputerTransferClaimResponseSchema,
+  CloudComputerTransferCopyingClaimResponseSchema,
   type TransferClaim,
 } from "../packages/control-plane-protocol/src/main-computer-completion.js";
 import { DeploymentIdSchema } from "../packages/core/src/index.js";
@@ -107,6 +107,7 @@ async function startFakeAccount(dir: string, handlers: FakeAccountHandlers) {
   const authHeaders: string[] = [];
   const statusBodies: Record<string, unknown>[] = [];
   const notHoldingBodies: Record<string, unknown>[] = [];
+  const claimBodies: unknown[] = [];
 
   const server = https.createServer(
     { cert: readFileSync(cert), key: readFileSync(key) },
@@ -121,6 +122,7 @@ async function startFakeAccount(dir: string, handlers: FakeAccountHandlers) {
         ) {
           claimRequests += 1;
           authHeaders.push(String(req.headers.authorization ?? ""));
+          claimBodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
           if (req.headers.authorization !== expectedBasicAuth) {
             res.writeHead(401, { "content-type": "application/json" });
             res.end(
@@ -130,7 +132,7 @@ async function startFakeAccount(dir: string, handlers: FakeAccountHandlers) {
           }
           const reply = handlers.onClaim(claimRequests);
           if (reply.status === 200) {
-            CloudComputerTransferClaimResponseSchema.parse(reply.body);
+            CloudComputerTransferCopyingClaimResponseSchema.parse(reply.body);
           }
           res.writeHead(reply.status, {
             "content-type": "application/json",
@@ -202,6 +204,7 @@ async function startFakeAccount(dir: string, handlers: FakeAccountHandlers) {
     origin: `https://127.0.0.1:${address.port}`,
     cert,
     getClaimRequests: () => claimRequests,
+    getClaimBodies: () => claimBodies,
     getDownloadRequests: () => downloadRequests,
     getStatusRequests: () => statusRequests,
     getNotHoldingRequests: () => notHoldingRequests,
@@ -257,6 +260,7 @@ function createFakeOpsScript(
     readonly inspectModes?: boolean;
     /** adopt leaves the Host user's secret copies behind, as a power loss mid-adopt would. */
     readonly leaveRunCopies?: boolean;
+    readonly receiveExitCodes?: readonly (number | "wait")[];
   },
 ) {
   const opsPath = join(dir, "fake-ops.sh");
@@ -265,6 +269,7 @@ function createFakeOpsScript(
   const adoptCounterPath = join(dir, "adopt-index");
   const modesPath = join(dir, "modes.log");
   const adoptDirPath = join(dir, "adopt-dir");
+  const receivedPath = join(dir, "received");
   writeFileSync(counterPath, "0");
   writeFileSync(adoptCounterPath, "0");
 
@@ -317,6 +322,20 @@ case "$action" in
   reset-attempt)
     exit 0
     ;;
+  receive)
+    cat >> "${receivedPath}"; printf '\\n' >> "${receivedPath}"
+    codes=(${(options.receiveExitCodes ?? [0]).join(" ")})
+    idx=$(wc -l < "${receivedPath}")
+    code=\${codes[$((idx - 1))]:-\${codes[\${#codes[@]}-1]}}
+    # "wait" runs on, as it does until the source's agents have stopped.
+    if [[ $code == wait ]]; then
+      echo "$$" > "${receivedPath}.pid"; while :; do sleep 0.02; done
+    fi
+    exit "$code"
+    ;;
+  receive-stop)
+    if [[ -f "${receivedPath}.pid" ]]; then kill "$(cat "${receivedPath}.pid")" || true; fi
+    ;;
   *)
     exit 2
     ;;
@@ -324,7 +343,7 @@ esac
 `,
     { mode: 0o700 },
   );
-  return { opsPath, logPath, modesPath };
+  return { opsPath, logPath, modesPath, receivedPath };
 }
 
 async function runAdopt(
@@ -451,6 +470,130 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
     );
     expect(opsLog).toContain("start");
     expect(opsLog).not.toContain("reset-attempt");
+  });
+
+  describe("when the source sends the Home's files first", () => {
+    const offerAt = (origin: string, transferId = "dtr_transfer_1") => ({
+      transferId,
+      deploymentId,
+      archiveId: "arc_00000000-0000-4000-8000-000000000001",
+      copies: [
+        {
+          name: "host",
+          url: `${origin}/maintenance/v1/transfers/dtr/copies/host`,
+          dataKey: Buffer.alloc(32, 3).toString("base64"),
+          downloadToken: `otd_${"D".repeat(43)}`,
+        },
+      ],
+    });
+    const actions = (logPath: string) =>
+      readFileSync(logPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => line.split(" ")[0]);
+
+    it("receives them beside its questions, hands over the key by standard input alone, then adopts", async () => {
+      const work = makeTempDir("adopt-files-");
+      const home = join(work, "home");
+      const archiveBytes = randomBytes(1024);
+      let offer!: ReturnType<typeof offerAt>;
+      let claim!: TransferClaim;
+      const account = await startFakeAccount(work, {
+        onClaim: (n) =>
+          n === 1
+            ? { status: 200, body: { claim: null } }
+            : n < 20
+              ? { status: 200, body: { claim: null, copy: offer } }
+              : { status: 200, body: { claim } },
+        onDownload: () => ({ status: 200, body: archiveBytes, contentLength: 1024 }),
+      });
+      offer = offerAt(account.origin);
+      claim = makeClaim(account.origin, archiveBytes);
+      mkdirSync(join(home, "boot/arrived/arc"), { recursive: true });
+      const ops = createFakeOpsScript(work, {
+        hostStatuses: ["down", "ok"],
+        // Fails once, then runs until it is stopped.
+        receiveExitCodes: [1, "wait"],
+      });
+      const result = await runAdopt(home, account.origin, account.cert, ops.opsPath);
+      expect(result.code, result.stderr).toBe(0);
+      expect(account.getClaimBodies()[0]).toEqual({ archive: "source", copies: true });
+      expect(actions(ops.logPath).filter((action) => action !== "host-status")).toEqual([
+        "receive",
+        "receive",
+        "receive-stop",
+        "adopt",
+        "start",
+      ]);
+      const received = readFileSync(ops.receivedPath, "utf8").trim().split("\n");
+      expect(received.map((line) => JSON.parse(line) as unknown)).toEqual([offer, offer]);
+      const { dataKey } = offer.copies[0]!;
+      expect(readFileSync(ops.logPath, "utf8")).not.toContain(dataKey);
+      expect(result.stdout + result.stderr).not.toContain(dataKey);
+      // What arrived goes once the Home runs, not before.
+      expect(existsSync(join(home, "boot/arrived"))).toBe(false);
+    });
+
+    it("goes on trying however often receiving has failed", async () => {
+      const program = [
+        "import importlib.util, json, sys, time, types",
+        `spec = importlib.util.spec_from_file_location("adopt", ${JSON.stringify(adoptScript)})`,
+        "module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)",
+        "adopter = object.__new__(module.AdoptionController)",
+        "adopter.receiving = types.SimpleNamespace(poll=lambda: 6)",
+        "adopter.receiving_transfer = None; adopter.max_backoff = 30.0",
+        // A disk that was full for about 17 hours.
+        "adopter.receive_failures = 2000; adopter.next_receive = 0.0",
+        "adopter._receive(None)",
+        "print(json.dumps(adopter.receive_failures))",
+      ].join("\n");
+      const { stdout } = await execFileAsync("python3", ["-I", "-c", program]);
+      expect(stdout.trim().split("\n").at(-1)).toBe("2001");
+    });
+
+    it("stops receiving when the move is given up, and keeps waiting for another", async () => {
+      const work = makeTempDir("adopt-files-ended-");
+      const home = join(work, "home");
+      let first!: ReturnType<typeof offerAt>;
+      let second!: ReturnType<typeof offerAt>;
+      const account = await startFakeAccount(work, {
+        onClaim: (n) =>
+          n < 4
+            ? { status: 200, body: { claim: null, copy: first } }
+            : n < 6
+              ? { status: 200, body: { claim: null } }
+              : n < 9
+                ? { status: 200, body: { claim: null, copy: second } }
+                : { status: 404, body: { error: { code: "not_found", message: "Gone" } } },
+      });
+      first = offerAt(account.origin);
+      second = offerAt(account.origin, "dtr_transfer_2");
+      const ops = createFakeOpsScript(work, {
+        hostStatuses: ["down"],
+        receiveExitCodes: ["wait"],
+      });
+      const result = await runAdopt(home, account.origin, account.cert, ops.opsPath);
+      expect(result.code, result.stderr).toBe(78);
+      expect(actions(ops.logPath)).toEqual(["receive", "receive-stop", "receive", "receive-stop"]);
+    });
+
+    it("asks an Account from before copies as it always did", async () => {
+      const work = makeTempDir("adopt-files-old-");
+      const home = join(work, "home");
+      const account = await startFakeAccount(work, {
+        onClaim: (n) =>
+          n === 1
+            ? { status: 400, body: { error: { code: "bad_request", message: "Unknown field" } } }
+            : { status: 401, body: { error: { code: "unauthorized", message: "Gone" } } },
+      });
+      const ops = createFakeOpsScript(work, { hostStatuses: ["down"] });
+      const result = await runAdopt(home, account.origin, account.cert, ops.opsPath);
+      expect(result.code, result.stderr).toBe(78);
+      expect(account.getClaimBodies()).toEqual([
+        { archive: "source", copies: true },
+        { archive: "source" },
+      ]);
+    });
   });
 
   it("re-claims when claimExpiresAt lapses before adopt (reusing verified archive) and when download URL returns 403", async () => {
@@ -1150,6 +1293,48 @@ export -f env install`;
       );
     },
   );
+});
+
+describe("managed-adopt.sh receive (the files that come before the archive)", () => {
+  it("runs with the Home's network, one container by a fixed name, the offer on standard input", () => {
+    const work = makeTempDir("receive-ops-");
+    const home = join(work, "home");
+    mkdirSync(join(home, "boot"), { recursive: true });
+    writeFileSync(
+      join(home, "config.env"),
+      "COMPOSE_PROJECT_NAME='opensteer-home'\nOPENSTEER_HOME_HOSTNAME=cc.example.test\n",
+    );
+    const calls = join(work, "calls");
+    const stubs = `
+env() { printf '%s\\n' "$*" >> "${calls}"; printf 'stdin=%s\\n' "$(cat)" >> "${calls}"; return 5; }
+docker() { printf 'docker %s\\n' "$*" >> "${calls}"; }
+install() {
+  local args=()
+  while (($#)); do case $1 in -o|-g) shift 2 ;; *) args+=("$1"); shift ;; esac; done
+  command install "\${args[@]}"
+}
+export -f env docker install`;
+    const result = spawnSync(
+      "bash",
+      ["-c", `${stubs}\nexec bash "${join(deployHome, "managed-adopt.sh")}" receive`],
+      {
+        encoding: "utf8",
+        input: '{"the":"offer"}',
+        env: { ...process.env, OPENSTEER_HOME_DIR: home },
+      },
+    );
+    // The tool's own status says why it ended.
+    expect(result.status, result.stderr).toBe(5);
+    const said = readFileSync(calls, "utf8");
+    expect(said).toMatch(/^docker rm -f opensteer-home-receive\n/u);
+    const line = said.split("\n").find((entry) => entry.includes(" run "))!;
+    expect(line).not.toContain("compose.adopt.yaml");
+    expect(line).toContain("--name opensteer-home-receive");
+    expect(line).toContain(`-v ${home}/boot/arrived:/arrived host node`);
+    expect(line).not.toContain("offer");
+    expect(said).toContain('stdin={"the":"offer"}\n');
+    expect(statSync(join(home, "boot/arrived")).mode & 0o777).toBe(0o700);
+  });
 });
 
 describe("Host mounts, PostgreSQL 18 tools, and backup deduplication", () => {

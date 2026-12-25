@@ -1,6 +1,11 @@
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { ArchiveTreeRoot } from "@opensteer/deployment-archive";
+import {
+  archiveCopyRoots,
+  type ArchiveCopy,
+  type ArchiveTreeRoot,
+  type TreeCopySenderOptions,
+} from "@opensteer/deployment-archive";
 
 /** Where each of the brain's file trees is on this computer. */
 export function archivedTreeDirectories(
@@ -17,6 +22,24 @@ export function archivedTreeDirectories(
     "host/ui-builds": join(data, "ui-builds"),
     "agent-home": resolve(agentHome),
   };
+}
+
+/**
+ * The trees each of a move's copies brings. What a package manager installed in Agent home stays
+ * where a lockfile says how to install it again: it was made for this kind of computer.
+ */
+export function copiedTrees(
+  copy: ArchiveCopy,
+  dataDirectory: string,
+  agentHome: string,
+): TreeCopySenderOptions["trees"] {
+  const directories = archivedTreeDirectories(dataDirectory, agentHome);
+  return archiveCopyRoots[copy].map((root) => ({
+    root,
+    directory: directories[root],
+    ...(root === "agent-home" ? { withoutInstalled: true as const } : {}),
+    ...(root === "host/ui-builds" ? { optional: true as const } : {}),
+  }));
 }
 
 /**

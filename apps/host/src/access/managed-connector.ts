@@ -35,6 +35,7 @@ export class ManagedConnector {
   #child: { readonly process: ChildProcess; readonly metricsPort: number } | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #running: Promise<void> | undefined;
+  #again = false;
   #closed = false;
 
   constructor(options: {
@@ -65,6 +66,15 @@ export class ManagedConnector {
   start(): void {
     if (this.#closed || this.#running || this.#timer) return;
     this.#schedule(0);
+  }
+
+  /** The Account has just linked this Home: the next step now, not at the next check. */
+  linked(): void {
+    if (this.#running) this.#again = true;
+    else if (this.#timer) {
+      clearTimeout(this.#timer);
+      this.#schedule(0);
+    }
   }
 
   /** Runs one step now: starts the connector when it is not running, then reports its liveness. */
@@ -106,7 +116,8 @@ export class ManagedConnector {
         .catch((error: unknown) => this.#onError(error))
         .finally(() => {
           this.#running = undefined;
-          if (!this.#closed) this.#schedule(this.#intervalMs);
+          if (!this.#closed) this.#schedule(this.#again ? 0 : this.#intervalMs);
+          this.#again = false;
         });
     }, delayMs);
     this.#timer.unref?.();

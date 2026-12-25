@@ -1,6 +1,7 @@
 import {
   createId,
   heldToolCallTimeoutMs,
+  isFreeModel,
   OpensteerError,
   RequestFormAnswersSchema,
   type ExecutionNodeId,
@@ -57,6 +58,7 @@ import {
   type OpencodeCompatibleModelDefinition,
   type OpencodePermissionRule,
 } from "./configuration.js";
+import { leaveOutOpencodeMcpServers } from "./mcp-servers.js";
 import {
   migrateOpencodeAuthFile,
   opencodeCacheHome,
@@ -70,6 +72,7 @@ import {
 } from "./credentials.js";
 import { OpencodeEventFollower, type OpencodeReconcileContext } from "./event-follower.js";
 import {
+  freeModelUnreachableFailure,
   harnessFailure,
   OpencodeHttpError,
   OpencodeProtocolError,
@@ -103,6 +106,7 @@ import {
   opencodeCompatibleProviderId,
   opencodeCompatibleSourceId,
   opencodeLocalSourceId,
+  opencodeZenSourceId,
 } from "./sources.js";
 import { opencodeApprovalDescriptor } from "./tools.js";
 import { OpencodeTurn, type TurnOutcome } from "./turn.js";
@@ -175,6 +179,8 @@ export class OpencodeHarnessSession implements HarnessSession {
   #stopPromise: Promise<void> | undefined;
   #writtenProfileConfig: Record<string, unknown> | undefined;
   #mcpServerName: string;
+  /** Every server this conversation's OpenCode knows, the person's among them. */
+  #mcpServers: readonly string[] = [];
   #registeredMcp: RegisteredDynamicMcp | undefined;
   #useStaticMcpFallback = false;
   #fallbackInstructionsFile: string | undefined;
@@ -497,7 +503,19 @@ export class OpencodeHarnessSession implements HarnessSession {
     while (true) {
       const entries = await bounded.mcp();
       const entry = entries.find((candidate) => candidate.name === serverName);
-      if (!entry || entry.status.status !== "pending") return;
+      if (!entry || entry.status.status !== "pending") {
+        this.#mcpServers = entries.map(({ name }) => name);
+        // This server was already running when the person signed in to one of theirs.
+        await Promise.allSettled(
+          entries
+            .filter(
+              ({ name, status }) =>
+                status.status === "needs_auth" && this.#owner.mcpServersSignedIn.has(name),
+            )
+            .map(({ name }) => bounded.connectMcp(name)),
+        );
+        return;
+      }
       await delay(100, undefined, { signal: deadline });
     }
   }
@@ -530,14 +548,13 @@ export class OpencodeHarnessSession implements HarnessSession {
       .withSignal(signal);
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
     const bounded = api.withSignal(deadline);
-    while (
-      !(await bounded.mcp()).some(
-        (entry) => entry.name === opencodeAgentToolsServer && entry.status.status === "connected",
-      )
-    ) {
+    while (true) {
+      const entries = await bounded.mcp();
+      this.#mcpServers = entries.map(({ name }) => name);
+      const own = entries.find(({ name }) => name === opencodeAgentToolsServer);
+      if (own?.status.status === "connected") return lease.server;
       await delay(250, undefined, { signal: deadline });
     }
-    return lease.server;
   }
 
   async #validatedModel(api: OpencodeApi, signal: AbortSignal): Promise<ModelRef> {
@@ -951,6 +968,14 @@ export class OpencodeHarnessSession implements HarnessSession {
             "OpenCode provider retry budget exhausted",
           );
         },
+        // Told by name, so only where the names are OpenCode's own.
+        ...(opencodeModel(this.sourceId, this.context.modelSelection).providerID ===
+          opencodeZenSourceId && isFreeModel(this.context.modelSelection)
+          ? {
+              onFreeModelUnreachable: () =>
+                this.#fatal(freeModelUnreachableFailure(), "OpenCode's free model is unreachable"),
+            }
+          : {}),
       },
     );
     this.#settledRequests.clear();
@@ -1457,7 +1482,7 @@ export class OpencodeHarnessSession implements HarnessSession {
             : event.type === "session.execution.failed"
               ? {
                   status: "failed" as const,
-                  error: providerFailure(event.data.error, this.#secrets()),
+                  error: providerFailure(event.data.error, this.#secrets(), turn.freeModel),
                 }
               : event.data.reason === "user"
                 ? { status: "interrupted" as const }
@@ -2105,11 +2130,18 @@ export class OpencodeHarnessSession implements HarnessSession {
   }
 
   #rules(): OpencodePermissionRule[] {
-    return opencodeAccessModeConfiguration(
-      this.context.accessMode,
-      opencodeOpensteerToolIds(this.context.agentTools.tools, this.#mcpServerName),
-      this.#mcpServerName,
-    );
+    return [
+      ...opencodeAccessModeConfiguration(
+        this.context.accessMode,
+        opencodeOpensteerToolIds(this.context.agentTools.tools, this.#mcpServerName),
+        this.#mcpServerName,
+      ),
+      ...leaveOutOpencodeMcpServers(
+        this.context.mcpServersOff ?? [],
+        this.#mcpServers,
+        this.context.accessMode === "full-access" ? "allow" : "ask",
+      ),
+    ];
   }
 
   #api(): OpencodeApi {

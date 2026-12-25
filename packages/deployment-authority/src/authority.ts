@@ -67,12 +67,18 @@ export function windowCompatibility(
  */
 export const hostApiVersion = 81;
 /**
- * The oldest API this tree speaks as either an app or a Home. Additive changes
- * never move this floor. Ship a breaking change over two releases (expand, then
- * contract). Keep the oldest supported API available even after all stores
- * list a newer release. See docs/releases.md before retiring a protocol.
+ * The oldest Home this tree opens as an app: an older one is asked to update. Additive changes
+ * never move this floor. See docs/releases.md before retiring a protocol.
  */
 export const minimumHostApiVersion = 81;
+/**
+ * The oldest app a Home still answers. An update reaches a Home and its apps at different times,
+ * so this stays behind `minimumHostApiVersion` until the published apps have moved on. A call
+ * retired since answers `unsupportedHostFeature`, which those apps read as one missing feature.
+ * A custom interface isn't one of them: the desktop app states its own version for it, so the Home
+ * can't tell how old it is.
+ */
+export const minimumServedApiVersion = 80;
 /**
  * The interface epoch: each interface build records the one of the source it was made from, and
  * is served only while it is the Home's and its `hostApiVersion` meets `minimumHostApiVersion`. A
@@ -86,6 +92,11 @@ export const interfaceEpoch = 1;
 export const desktopBridgeVersion = 1;
 export const hostApiVersions: ServedApiVersions = {
   minimum: minimumHostApiVersion,
+  current: hostApiVersion,
+};
+/** What a Home answers, which its descriptor states. */
+export const servedApiVersions: ServedApiVersions = {
+  minimum: minimumServedApiVersion,
   current: hostApiVersion,
 };
 
@@ -124,7 +135,7 @@ function statedVersion(stated: unknown): number | null {
 /** Speak the highest common version, or refuse when the windows do not overlap. */
 export function negotiatedHostApiVersion(
   headers: Headers,
-  serves: ServedApiVersions = hostApiVersions,
+  serves: ServedApiVersions = servedApiVersions,
 ): number | null {
   const minimum = statedVersion(headers[hostApiVersionHeader]);
   if (minimum === null) return null;
@@ -168,6 +179,7 @@ export const HostCapabilitySchema = z.enum([
   "browser-passkeys-v1",
   "browser-control-retarget-v1",
   "browser-search-suggestions-v1",
+  "browser-sign-in-copy-v1",
   "hosted-browser-v1",
   "hosted-browser-exit-v1",
   /** This Host runs its own OAuth authorization server for native clients. */
@@ -209,9 +221,12 @@ export const HostCapabilitySchema = z.enum([
   /** No longer advertised: no app a Home still serves reads it. Older Homes and saved lists carry it. */
   "tool-output-detail-v1",
   "place-events-v1",
+  /** No longer advertised: agents show things through `screens-v1`. Saved lists carry it. */
   "person-show-v1",
   /** The foreground client can lend an agent its workspace over its attached socket. */
   "workspace-v1",
+  /** Every open app window answers agents (`client.workspace` takes `screen`), in a call or not. */
+  "screens-v1",
   /**
    * The Host moves quiet tasks to Done (`Thread.doneReason`), lists Done
    * tasks newest Done first (`tasks.list` `done`), keeps each person's
@@ -262,6 +277,8 @@ export const HostCapabilitySchema = z.enum([
    */
   "usage-limit-recovery-v1",
   "ai-setup-v1",
+  /** `harness.mcpServers.list`, `harness.mcpServer.signIn` and `harness.mcpServer.set`. */
+  "mcp-servers-v1",
   "restore-resume-v1",
   /**
    * One message starts a task (`thread.start`) or goes on in one, with the AI picked for it
@@ -271,6 +288,8 @@ export const HostCapabilitySchema = z.enum([
    * `runId` on `thread.inputQueue.resume`.
    */
   "message-execution-v1",
+  "automation-reschedule-v1",
+  "file-pieces-v1",
   /**
    * Tasks and automations follow the main computer when it changes: `mainComputer.change.preview`
    * says how many, and `thread.continueOnMainComputer` takes one along that stayed.

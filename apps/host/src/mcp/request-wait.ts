@@ -1,3 +1,5 @@
+import type { ObserveWaiting } from "./handlers/types.js";
+
 /**
  * Long-poll one authorized read. Notifications are hints only, including a
  * change during the read. Even the deadline returns a fresh authorized read.
@@ -36,5 +38,18 @@ export async function readUntilSettled<T>(options: {
     clearTimeout(timer);
     unsubscribe();
     signal?.removeEventListener("abort", wake);
+  }
+}
+
+/** Runs a wait and tells its call's session that it only waits meanwhile. */
+export async function whileWaiting<T>(
+  observe: ObserveWaiting | undefined,
+  wait: Promise<T>,
+): Promise<T> {
+  observe?.(true);
+  try {
+    return await wait;
+  } finally {
+    observe?.(false);
   }
 }

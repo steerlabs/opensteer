@@ -1355,6 +1355,36 @@ it("gives a computer whose saved sign-in can't be read a way to try again", asyn
   expect(chooserNotice(own, unread, bridge)).toBeNull();
 });
 
+it("never tells the person to wake this Mac when the Cloud Computer Opensteer moved to is silent", () => {
+  // The place still has the name of the Mac it began on.
+  const place: DeploymentAccessDeployment = {
+    ...accessDeployment("offline"),
+    name: "Studio Mac",
+    source: "account",
+    statusInfo: { reason: "Studio Mac is asleep. Wake it up.", status: "offline" },
+  };
+  const nothing = async () => undefined;
+  const bridge = { cancel: nothing, checkDeployments: nothing, select: nothing, signIn: nothing };
+  const silent = (kind: "cloud" | "computer") =>
+    chooserNotice(
+      place,
+      snapshot({
+        account: { available: true, email: "a@example.test", status: "signed-in" } as never,
+        mainComputer: {
+          accountKnown: true,
+          elsewhere: { deploymentId: place.id, kind, name: "Studio Mac" },
+          here: "none",
+          hereName: null,
+          online: true,
+        } as never,
+      }),
+      bridge,
+    );
+  expect(silent("cloud")?.title).toBe("Your Cloud Computer isn’t responding");
+  expect(`${silent("cloud")?.title} ${silent("cloud")?.body}`).not.toMatch(/Studio Mac|wake/iu);
+  expect(silent("computer")?.title).toBe("Studio Mac is asleep");
+});
+
 it("asks a Mac that joined an Opensteer to sign in again, then reopens that one", async () => {
   const joined: DeploymentAccessDeployment = {
     ...accessDeployment("idle"),
@@ -1957,6 +1987,45 @@ describe("the main computer's entry screens", () => {
     await mac.close();
   });
 
+  it("offers to go on from what this computer kept, and says what comes back and what is lost", async () => {
+    // As the move left this computer: a device of that Opensteer, with it still selected.
+    const cloud = { ...cloudRow("offline"), status: "needs-remote-access" as const };
+    const keptFrom = "2026-12-20T15:04:00.000Z";
+    const leaseEndsAt = "2026-12-26T10:10:00.000Z";
+    const mac = await app(
+      snapshot({
+        account: ada as never,
+        deployments: [cloud],
+        selectedDeploymentId: cloud.id,
+        mainComputer: standing({
+          joined: true,
+          startNew: {
+            deploymentId: cloud.id,
+            computerName: "k7q2",
+            computerKind: "cloud-computer",
+            lastSeenAt: "2026-12-26T09:10:00.000Z",
+            keptFrom,
+          },
+        }),
+      }),
+    );
+    await act(async () => mac.button("Still not working?").click());
+    expect(mac.text()).toContain("This computer still has your Opensteer as it was on December 20");
+    await act(async () => mac.button("Go on from there…").click());
+    expect(mac.text()).toContain("Your files are the ones on this computer now.");
+    expect(mac.text()).toContain("What happened on your Cloud Computer since then is lost.");
+    expect(mac.text()).toContain("Nothing runs until you press Resume.");
+    expect(mac.text()).not.toContain("is deleted from your account");
+    mac.bridge.startNewHere.mockResolvedValueOnce({ outcome: "lease-active", leaseEndsAt });
+    await act(async () => mac.button("Go on here").click());
+    await vi.waitFor(() => expect(mac.text()).toContain("an hour after its last answer"));
+    expect(mac.bridge.startNewHere).toHaveBeenCalledExactlyOnceWith({
+      deploymentId: cloud.id,
+      fromKept: true,
+    });
+    await mac.close();
+  });
+
   it("says a Cloud Computer and its subscription stay when a new Opensteer starts here", async () => {
     const cloud = cloudRow("offline");
     const mac = await app(
@@ -2108,7 +2177,9 @@ describe("the main computer's entry screens", () => {
     );
     expect(mac.text()).toContain("This computer needs at least 2.4 GB free to finish.");
     await mac.emit(moving({ kind: "change", step: "starting", until: null, problem: "start" }));
-    expect(mac.text()).toContain("Opensteer couldn’t start on this computer. It keeps trying.");
+    expect(mac.text()).toContain(
+      "Opensteer can’t be set up on this computer yet, and keeps trying.",
+    );
     await mac.emit(moving({ kind: "change", step: "fetching", until: null, problem: "download" }));
     expect(mac.text()).toContain(
       "Opensteer didn’t arrive intact, even after downloading it again.",
@@ -2119,6 +2190,33 @@ describe("the main computer's entry screens", () => {
     expect(mac.bridge.cancelMoveHere).toHaveBeenCalledTimes(1);
     await mac.emit(moving({ kind: "change", step: "adopting", until: null, problem: "update" }));
     expect(mac.text()).toContain("Update Opensteer on this computer to finish.");
+    await mac.close();
+  });
+
+  it("opens by itself again once Opensteer moved here, though this window was in it before", async () => {
+    let revision = 1;
+    const place: DeploymentAccessDeployment = { ...cloudRow(), availableActions: ["select"] };
+    const seen = (overrides: Partial<Standing>, selected = false) =>
+      snapshot({
+        account: ada as never,
+        deployments: [place],
+        ...(selected ? { selectedDeploymentId: place.id } : {}),
+        mainComputer: standing({ here: "main", ...overrides }),
+        revision: revision++,
+      });
+    const mac = await app(seen({ here: "none" }, true));
+    await mac.emit(
+      seen({
+        here: "none",
+        move: { kind: "change", step: "adopting", until: null, problem: null },
+      }),
+    );
+    expect(mac.text()).toContain("Moving to this computer…");
+    expect(mac.bridge.select).not.toHaveBeenCalled();
+    await mac.emit(seen({}));
+    await vi.waitFor(() =>
+      expect(mac.bridge.select).toHaveBeenCalledExactlyOnceWith({ deploymentId: place.id }),
+    );
     await mac.close();
   });
 
@@ -2473,6 +2571,37 @@ describe("which entry screen stands in front", () => {
     expect(
       entryGate(snapshot({ account: signedIn, mainComputer: main({ ...moved, joined: true }) })),
     ).toBeNull();
+  });
+
+  it("puts what this computer kept in front only while the Opensteer it moved away from is silent", () => {
+    const deploymentId = createId("deployment");
+    const gate = (status: "offline" | "ready", keptFrom?: string) =>
+      entryGate(
+        snapshot({
+          account: signedIn,
+          deployments: [
+            { ...accessDeployment("idle"), id: deploymentId, statusInfo: { reason: null, status } },
+          ],
+          selectedDeploymentId: deploymentId,
+          mainComputer: main({
+            here: "none",
+            hereName: null,
+            joined: true,
+            startNew: {
+              deploymentId,
+              computerName: "Cloud Computer",
+              computerKind: "cloud-computer",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+              ...(keptFrom ? { keptFrom } : {}),
+            },
+          }),
+        }),
+      );
+    const kept = "2026-11-30T12:00:00.000Z";
+    expect(gate("offline", kept)).toEqual({ kind: "add-this-mac", replacing: false });
+    expect(gate("ready", kept)).toBeNull();
+    // Any other device keeps its own words for a computer that sleeps.
+    expect(gate("offline")).toBeNull();
   });
 
   it("puts Start new in front once the account's main computer hasn't been heard from in time", () => {

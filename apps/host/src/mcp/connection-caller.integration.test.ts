@@ -104,6 +104,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
       "plugin_resources",
       "plugin_resume",
       "saved_login_request",
+      "show_to_person",
     ]);
     await expectUnknownTool(agent.client, "opensteer_task_update");
 

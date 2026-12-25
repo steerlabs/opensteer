@@ -20,7 +20,12 @@ import {
   type StandardCdpAttachment,
   type CdpChannel,
 } from "@opensteer/browser-core";
-import type { BrowserCookie } from "@opensteer/browser-profile/cookies";
+import {
+  browserCookiesFromCdp,
+  cookiesBySite,
+  type BrowserCookie,
+} from "@opensteer/browser-profile/cookies";
+import { maxBrowserSourceCookies } from "@opensteer/browser-profile/source-state";
 import type { InitialNavigation, InitialPageReady } from "@opensteer/protocol";
 import {
   BrowserCdpResultSchema,
@@ -83,6 +88,7 @@ import {
 } from "./editing-commands.js";
 import { PageCursorHints } from "./cursor-hints.js";
 import {
+  InputGraceExpired,
   PageEditingObserver,
   type PersonFillBinding,
   type PersonFillObservation,
@@ -98,6 +104,7 @@ import {
   type PreviewCheckPhase,
   type PreviewFrameCoverage,
 } from "./preview-dom.js";
+import { InputDocumentLeft } from "@opensteer/browser-core/input-lane";
 import { BrowserInputLane, inputLaneCapacity } from "./input-lane.js";
 import { keyEventParameters } from "./key-codes.js";
 import { visualViewportMetricsSchema } from "./layout-metrics.js";
@@ -106,6 +113,7 @@ import { readPictureGeometry, resolvePicturePoint } from "./pointer.js";
 import { TabStream, type TabStreamDiagnostic, type TabStreamSink } from "../stream/tab-stream.js";
 import type { ScriptTarget } from "./script-targets.js";
 import { stageFileMethod, type SessionFiles } from "./session-files.js";
+import type { SiteStorage } from "./site-storage.js";
 import type {
   BrowserTargetActivity,
   BrowserTargetResize,
@@ -147,6 +155,9 @@ interface BrowserControllerOptions {
     cookies: readonly BrowserCookie[],
     deadline: AbortSignal,
   ) => Promise<void>;
+  /** Reads raw CDP cookies from the host browser without modifying or closing anything. */
+  readCookies?: (deadline: AbortSignal) => Promise<readonly unknown[]>;
+  siteStorage?: SiteStorage | undefined;
   /** The saved-password sign-ins of the host this session runs inside. */
   signIns: HostSignIns;
   sink: BrowserControllerSink;
@@ -256,15 +267,22 @@ const screenshotParameters = z.object({
   optimizeForSpeed: z.boolean().optional(),
 });
 
+// A release sent to a departed document is over. Finish clearing ownership
+// and release the remaining buttons and keys. Real dispatch errors still fence.
+function ignoreDepartedInput(error: unknown): void {
+  if (!(error instanceof InputDocumentLeft)) throw error;
+}
+
 /**
  * A press the person holds on one page. It is complete before the press is
  * dispatched, so an agent command that ends it concurrently always knows
  * which page and point to release.
  */
 interface PointerGesture {
-  readonly cdp: CdpChannel;
+  readonly cdp: Pick<CdpChannel, "send" | "cancelDragging">;
   /** Resize and departure may converge while CDP is acknowledging cleanup. */
   cleanup: Promise<void> | null;
+  readonly press: { readonly x: number; readonly y: number };
   readonly buttons: Set<PointerButton>;
   /** Buttons whose mouseReleased has already been dispatched to Chromium. */
   readonly releasing: Set<PointerButton>;
@@ -695,6 +713,9 @@ export class BrowserController {
   private unsubscribeAgentCommand: (() => void) | null = null;
   private readonly platform: NodeJS.Platform;
   private readonly replaceSiteCookies: BrowserControllerOptions["replaceSiteCookies"];
+  private readonly readCookies: BrowserControllerOptions["readCookies"];
+  private readonly siteStorage: BrowserControllerOptions["siteStorage"];
+  private carriesStorage = false;
   private readonly signIns: HostSignIns;
   private readonly gestures = new Map<BrowserSurfaceId, PointerGesture>();
   private readonly keys = new Map<
@@ -703,6 +724,7 @@ export class BrowserController {
   >();
   private readonly keyOwners = new Map<BrowserSurfaceId, string>();
   private readonly lanes = new Map<BrowserSurfaceId, BrowserInputLane>();
+  private readonly departedInputReplies = new WeakMap<BrowserClientMessage, Promise<void>>();
   private readonly scriptCommands = new Map<
     string,
     {
@@ -723,7 +745,10 @@ export class BrowserController {
    */
   private readonly forwarded = new WeakSet<BrowserClientMessage>();
   private readonly canceledGenerations = new Map<string, number>();
-  private readonly hoverOwners = new Map<BrowserSurfaceId, { owner: string; cdp: CdpChannel }>();
+  private readonly hoverOwners = new Map<
+    BrowserSurfaceId,
+    { owner: string; cdp: PointerGesture["cdp"]; point: { x: number; y: number } }
+  >();
   private readonly cleanupReservations = new Set<string>();
   private readonly laneIdleTimers = new Map<BrowserSurfaceId, ReturnType<typeof setTimeout>>();
   private readonly laneGeometries = new Map<BrowserSurfaceId, number>();
@@ -789,6 +814,8 @@ export class BrowserController {
     this.ledger = options.ledger;
     this.platform = options.platform ?? process.platform;
     this.replaceSiteCookies = options.replaceSiteCookies;
+    this.readCookies = options.readCookies;
+    this.siteStorage = options.siteStorage;
     this.signIns = options.signIns;
     this.maxPendingCommands = options.maxPendingCommands ?? 128;
     this.maxPendingMessageBytes = options.maxPendingMessageBytes ?? 2 * 1_024 * 1_024;
@@ -1168,6 +1195,7 @@ export class BrowserController {
       opening.abort(new BrowserRuntimeError("conflict", "The browser session closed."));
     this.openOperations.clear();
     this.#passkeys?.disconnect(this.claims.sessionId);
+    if (this.carriesStorage) void this.siteStorage?.close();
     this.closePromise ??= this.closeOnce();
     return this.closePromise;
   }
@@ -1496,12 +1524,16 @@ export class BrowserController {
         message.type === "input.wheel" || message.type === "input.key"
           ? this.cursorHints.get(surfaceId)?.hints.pause()
           : undefined;
-      return this.inputLane(surfaceId)
+      const dispatched = this.inputLane(surfaceId)
         .enqueue(message, cleanup)
         .finally(() => {
           resumeCursor?.();
           if (release && reservation) this.cleanupReservations.delete(reservation);
         });
+      // Finish the lane and release reservation before waiting for a late agent reply.
+      return isCdpRequest(message)
+        ? dispatched.then(() => this.departedInputReplies.get(message))
+        : dispatched;
     }
     const queue = isCdpRequest(message) ? this.agentCommands : this.viewerCommands;
     if (queue.pending >= this.maxPendingCommands && isCdpRequest(message) && message.replyBudget)
@@ -1841,6 +1873,9 @@ export class BrowserController {
         });
       else await this.dispatch(message, surfaceId);
     } catch (error) {
+      // A normal form submission can replace the document before its keyUp answers.
+      // Keep that outcome in the lane diagnostics without asking the viewer to act.
+      if (error instanceof InputDocumentLeft) throw error;
       await this.refuseClipboard(message);
       const normalized = normalizeControllerError(error, isCdpRequest(message));
       if (isCdpRequest(message) && message.replyBudget && normalized.code === "internal")
@@ -2309,6 +2344,14 @@ export class BrowserController {
       await this.importSiteState(message);
       return;
     }
+    if (message.type === "state.export") {
+      await this.exportSiteState(message);
+      return;
+    }
+    if (message.type === "state.storage") {
+      await this.carrySiteStorage(message);
+      return;
+    }
     if (
       message.type === "signin.probe" ||
       message.type === "login.authorize" ||
@@ -2411,7 +2454,7 @@ export class BrowserController {
         if (!applied) this.editingCounters.stale = (this.editingCounters.stale ?? 0) + 1;
         return;
       }
-      const outcome = (result: "refused" | "pasted" | "empty" | "too-large") =>
+      const outcome = (result: "refused" | "pasted" | "empty" | "too-large" | "stale") =>
         this.clipboardResult(message, {
           type: "clipboard.result",
           surfaceId: active.surface.id,
@@ -2444,10 +2487,12 @@ export class BrowserController {
           : message.type === "clipboard.copy"
             ? "copy"
             : "cut";
+      let sent = false;
       try {
         const result = await this.clipboard!.run(active.page, input, () => {
           const dispatch = () => {
             this.recordPasskeyInput(message, active.surface.id);
+            sent = true;
             return cdp.send(
               "Input.dispatchKeyEvent",
               editingCommandParameters(command, this.platform),
@@ -2483,6 +2528,14 @@ export class BrowserController {
               m.type === "clipboard.result" ? this.clipboardResult(message, m) : this.send(m),
           );
       } catch (error) {
+        if (sent) {
+          // The existing wire can say the operation went stale, never that it did not happen.
+          this.editingCounters["clipboard.unknown"] =
+            (this.editingCounters["clipboard.unknown"] ?? 0) + 1;
+          await outcome("stale");
+          if (error instanceof InputDocumentLeft) throw error;
+          return;
+        }
         await outcome(
           error instanceof BrowserRuntimeError &&
             error.toProtocolError().reason === "clipboard-too-large"
@@ -2681,7 +2734,7 @@ export class BrowserController {
       }
       const dispatch = () => {
         this.recordPasskeyInput(message, message.surfaceId);
-        return cdp.send("Input.dispatchKeyEvent", {
+        const reply = cdp.send("Input.dispatchKeyEvent", {
           code: message.code,
           key: message.key,
           modifiers,
@@ -2695,6 +2748,15 @@ export class BrowserController {
             : {}),
           ...resolved,
         });
+        // Once sent, an unconfirmed release must not be sent again during cleanup.
+        if (message.action === "up") {
+          keys.delete(message.code);
+          if (!keys.size) {
+            this.keys.delete(message.surfaceId);
+            this.keyOwners.delete(message.surfaceId);
+          }
+        }
+        return reply;
       };
       let selection: string | null = null;
       if (copyKind && this.editing) {
@@ -2712,13 +2774,6 @@ export class BrowserController {
       } else if (this.editing)
         await (await this.editingObserver(active.surface.id)).input(dispatch, message.producerId);
       else await dispatch();
-      if (message.action === "up") {
-        keys.delete(message.code);
-        if (!keys.size) {
-          this.keys.delete(message.surfaceId);
-          this.keyOwners.delete(message.surfaceId);
-        }
-      }
       if (selection) {
         await this.send({
           text: selection,
@@ -2814,37 +2869,32 @@ export class BrowserController {
    * Answers every outcome with `state.import.result` so the Host can settle the
    * operation it named; a bare `browser.error` would carry no `operationId`.
    */
+  private async runStateOperation<T>(
+    msg: string,
+    run: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    if (this.claims.access !== "read-write")
+      throw new BrowserRuntimeError(
+        "forbidden",
+        "Browser state transfer requires read-write access.",
+        { unsent: true },
+      );
+    const deadline = new AbortController();
+    return withTimeout(run(deadline.signal), browserStateImportRuntimeTimeoutMs, {
+      timeoutError: () => {
+        deadline.abort();
+        return new BrowserRuntimeError("conflict", msg, { retryable: true });
+      },
+    });
+  }
+
   private async importSiteState(
     message: Extract<BrowserClientMessage, { type: "state.import" }>,
   ): Promise<void> {
     let error: BrowserRuntimeError | null = null;
     try {
-      // Writing sign-in state changes who the browser is signed in as, for
-      // every session on this host, so a view-only attachment cannot ask.
-      if (this.claims.access !== "read-write") {
-        throw new BrowserRuntimeError(
-          "forbidden",
-          "Importing browser state requires read-write access.",
-        );
-      }
-      // Answer before the Host's own deadline, and stop the write if it has not
-      // started, so a sign-in the Host reports as failed never lands later.
-      const deadline = new AbortController();
-      await withTimeout(
-        this.replaceSiteCookies(message.site, message.cookies, deadline.signal),
-        browserStateImportRuntimeTimeoutMs,
-        {
-          timeoutError: () => {
-            deadline.abort();
-            return new BrowserRuntimeError(
-              "conflict",
-              "The browser did not apply the sign-in in time.",
-              {
-                retryable: true,
-              },
-            );
-          },
-        },
+      await this.runStateOperation("The browser did not apply the sign-in in time.", (signal) =>
+        this.replaceSiteCookies(message.site, message.cookies, signal),
       );
     } catch (caught) {
       error = normalizeControllerError(caught);
@@ -2854,6 +2904,116 @@ export class BrowserController {
       operationId: message.operationId,
       type: "state.import.result",
     });
+  }
+
+  private async exportSiteState(
+    message: Extract<BrowserClientMessage, { type: "state.export" }>,
+  ): Promise<void> {
+    let error: BrowserRuntimeError | null = null;
+    let cookies: BrowserCookie[] | undefined;
+    let nextAfterSite: string | undefined;
+    let skipped: { readonly site: string; readonly reason: "too-large" }[] | undefined;
+    try {
+      if (!this.readCookies)
+        throw new BrowserRuntimeError("conflict", "This browser runtime cannot export cookies.", {
+          reason: "runtime-outdated",
+          unsent: true,
+        });
+      const raw = await this.runStateOperation(
+        "The browser did not export cookies in time.",
+        this.readCookies,
+      );
+      const exported = browserCookiesFromCdp(raw);
+      // Keep every `state.export.result` frame well below the 1 MiB Host-Runtime text frame limit.
+      const chunkMaxBytes = 512 * 1_024;
+      const chunkMaxCookies = 2_000;
+      const maxSiteBytes = 960 * 1_024;
+      const grouped = cookiesBySite(exported, message.sites);
+      const remaining = message.afterSite
+        ? grouped.filter(([site]) => site > message.afterSite!)
+        : grouped;
+      const chunkCookies: BrowserCookie[] = [];
+      const chunkSkipped: { readonly site: string; readonly reason: "too-large" }[] = [];
+      let chunkBytes = 0;
+      let lastProcessedSite: string | undefined;
+      let hasMore = false;
+      for (let i = 0; i < remaining.length; i++) {
+        const [site, siteCookies] = remaining[i]!;
+        if (siteCookies.length === 0) {
+          lastProcessedSite = site;
+          continue;
+        }
+        const siteBytes = Buffer.byteLength(JSON.stringify(siteCookies));
+        if (siteCookies.length > maxBrowserSourceCookies || siteBytes > maxSiteBytes) {
+          const entry = { site, reason: "too-large" as const };
+          const entryBytes = Buffer.byteLength(JSON.stringify(entry)) + 1;
+          if (
+            (chunkCookies.length > 0 || chunkSkipped.length > 0) &&
+            (chunkSkipped.length >= 2_000 || chunkBytes + entryBytes > chunkMaxBytes)
+          ) {
+            hasMore = true;
+            break;
+          }
+          chunkSkipped.push(entry);
+          chunkBytes += entryBytes;
+          lastProcessedSite = site;
+          continue;
+        }
+        if (
+          (chunkCookies.length > 0 || chunkSkipped.length > 0) &&
+          (chunkCookies.length + siteCookies.length > chunkMaxCookies ||
+            chunkBytes + siteBytes > chunkMaxBytes)
+        ) {
+          hasMore = true;
+          break;
+        }
+        chunkCookies.push(...siteCookies);
+        chunkBytes += siteBytes;
+        lastProcessedSite = site;
+        if (chunkBytes >= chunkMaxBytes && i + 1 < remaining.length) {
+          hasMore = true;
+          break;
+        }
+      }
+      cookies = chunkCookies;
+      if (chunkSkipped.length > 0) skipped = chunkSkipped;
+      if (hasMore && lastProcessedSite) nextAfterSite = lastProcessedSite;
+    } catch (caught) {
+      error = normalizeControllerError(caught);
+    }
+    await this.send({
+      ...(cookies ? { cookies } : {}),
+      ...(nextAfterSite ? { nextAfterSite } : {}),
+      ...(skipped ? { skipped } : {}),
+      error: error?.toProtocolError() ?? null,
+      operationId: message.operationId,
+      type: "state.export.result",
+    });
+  }
+
+  private async carrySiteStorage({
+    offset,
+    operationId,
+    origin,
+    write,
+  }: Extract<BrowserClientMessage, { type: "state.storage" }>): Promise<void> {
+    const answer = { error: null, operationId, type: "state.storage.result" } as const;
+    try {
+      if (this.claims.access !== "read-write" || !this.siteStorage)
+        throw new BrowserRuntimeError("forbidden", "This browser does not carry site storage.");
+      this.carriesStorage = origin !== null;
+      if (origin === null) {
+        await this.siteStorage.close();
+        await this.send(answer);
+      } else if (write)
+        await this.send({
+          ...answer,
+          written: await this.siteStorage.write(origin, { ...write, offset }),
+        });
+      else await this.send({ ...answer, read: await this.siteStorage.read(origin, offset) });
+    } catch (caught) {
+      await this.send({ ...answer, error: normalizeControllerError(caught).toProtocolError() });
+    }
   }
 
   private recordPasskeyInput(message: BrowserClientMessage, surfaceId: BrowserSurfaceId): void {
@@ -2902,6 +3062,7 @@ export class BrowserController {
     if (message.action === "down" && button) {
       gesture ??= {
         cdp: binding.cdp,
+        press: point,
         cleanup: null,
         buttons: new Set(),
         releasing: new Set(),
@@ -2962,7 +3123,7 @@ export class BrowserController {
     try {
       this.recordPasskeyInput(message, message.surfaceId);
       const cdp = gesture?.cdp ?? binding.cdp;
-      this.hoverOwners.set(message.surfaceId, { owner: inputProducer(message), cdp });
+      this.hoverOwners.set(message.surfaceId, { owner: inputProducer(message), cdp, point });
       await cdp.send("Input.dispatchMouseEvent", {
         button: effectiveButton,
         buttons: pressedButtonMask(held),
@@ -2982,14 +3143,15 @@ export class BrowserController {
         y: point.y,
       });
       settleCursor?.();
-      if (gesture && message.action === "up" && button) {
-        gesture.buttons.delete(button);
-        if (!gesture.buttons.size) this.gestures.delete(message.surfaceId);
-      }
     } catch (error) {
       hints?.invalidate();
       if (!this.ledger.binding(message.surfaceId)) this.gestures.delete(message.surfaceId);
       throw error;
+    } finally {
+      if (gesture && message.action === "up" && button) {
+        gesture.buttons.delete(button);
+        if (!gesture.buttons.size) this.gestures.delete(message.surfaceId);
+      }
     }
   }
 
@@ -3070,13 +3232,17 @@ export class BrowserController {
       const binding = this.ledger.binding(surfaceId);
       if (keys && binding)
         for (const [code, key] of keys) {
-          await binding.cdp.send("Input.dispatchKeyEvent", {
-            ...keyEventParameters({ ...key, action: "up" }),
-            code,
-            key: key.key,
-            modifiers: 0,
-            ...(this.editing ? { location: key.location ?? 0, isKeypad: key.location === 3 } : {}),
-          });
+          await binding.cdp
+            .send("Input.dispatchKeyEvent", {
+              ...keyEventParameters({ ...key, action: "up" }),
+              code,
+              key: key.key,
+              modifiers: 0,
+              ...(this.editing
+                ? { location: key.location ?? 0, isKeypad: key.location === 3 }
+                : {}),
+            })
+            .catch(ignoreDepartedInput);
           keys.delete(code);
         }
       this.keys.delete(surfaceId);
@@ -3121,14 +3287,16 @@ export class BrowserController {
         const remaining = new Set(gesture.buttons);
         remaining.delete(button);
         // Keep ownership fenced until a live target actually acknowledges cleanup.
-        await gesture.cdp.send("Input.dispatchMouseEvent", {
-          button,
-          buttons: pressedButtonMask(remaining),
-          clickCount: 1,
-          type: "mouseReleased",
-          x: gesture.x,
-          y: gesture.y,
-        });
+        await gesture.cdp
+          .send("Input.dispatchMouseEvent", {
+            button,
+            buttons: pressedButtonMask(remaining),
+            clickCount: 1,
+            type: "mouseReleased",
+            x: gesture.x,
+            y: gesture.y,
+          })
+          .catch(ignoreDepartedInput);
         gesture.buttons.delete(button);
       }
     }
@@ -3140,13 +3308,15 @@ export class BrowserController {
     const hover = this.hoverOwners.get(surfaceId);
     if (!hover || hover.owner !== owner || this.liveGesture(surfaceId)) return;
     if (this.ledger.binding(surfaceId))
-      await hover.cdp.send("Input.dispatchMouseEvent", {
-        type: "mouseMoved",
-        button: "none",
-        buttons: 0,
-        x: -1,
-        y: -1,
-      });
+      await hover.cdp
+        .send("Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          button: "none",
+          buttons: 0,
+          x: -1,
+          y: -1,
+        })
+        .catch(ignoreDepartedInput);
     this.hoverOwners.delete(surfaceId);
   }
 
@@ -3167,12 +3337,21 @@ export class BrowserController {
         .safeParse(p);
       if (!parsed.success) return () => undefined;
       const { type, x, y, button } = parsed.data;
-      const cdp = this.cdpRouter.inputChannel(this.claims.sessionId, command);
-      this.hoverOwners.set(surfaceId, { owner: inputProducer(message), cdp });
+      // Trusted releases go straight to the agent channel, outside its command router.
+      const channel = this.cdpRouter.inputChannel(this.claims.sessionId, command);
+      const cdp: PointerGesture["cdp"] = {
+        ...(channel.cancelDragging && { cancelDragging: channel.cancelDragging.bind(channel) }),
+        send: (method, params) => {
+          const send = () => channel.send(method, params);
+          return this.observers.get(surfaceId)?.observer.guardInput(method, params, send) ?? send();
+        },
+      };
+      this.hoverOwners.set(surfaceId, { owner: inputProducer(message), cdp, point: { x, y } });
       let gesture = this.liveGesture(surfaceId);
       if (type === "mousePressed" && button && button !== "none") {
         gesture ??= {
           cdp,
+          press: { x, y },
           cleanup: null,
           surfaceId,
           owner: inputProducer(message),
@@ -3293,6 +3472,13 @@ export class BrowserController {
         this.needsRemoteEditing(surfaceId),
         binding.page.nativeEditing,
       );
+      observer.pointerTarget = ({ type, x, y }) => {
+        if (typeof x !== "number" || typeof y !== "number") return undefined;
+        if (type === "mouseWheel") return { x, y };
+        const press = this.liveGesture(surfaceId)?.press;
+        if (press) return press;
+        return x === -1 && y === -1 ? this.hoverOwners.get(surfaceId)?.point : { x, y };
+      };
       const unsubscribeCapture =
         binding.page.capture?.subscribe(() => {
           if (binding.page.capture?.read()) observer.refresh();
@@ -3898,6 +4084,38 @@ export class BrowserController {
     }
   }
 
+  // A normal navigation can beat the acknowledgement by a few milliseconds.
+  // Only this request waits for it, never the input lane or the physical channel.
+  private async answerDepartedInput(
+    message: Extract<BrowserClientMessage, { type: "cdp.command" }>,
+    reply: Promise<unknown> | null,
+  ): Promise<void> {
+    const requestId = message.requestId;
+    if (reply) {
+      try {
+        const result = await withTimeout(reply, 1000, {
+          timeoutError: () => new Error("Input acknowledgement did not arrive."),
+        });
+        // Both dispatch methods have an empty result. Never forward arbitrary late data.
+        if (z.strictObject({}).safeParse(result).success) {
+          this.cdpRouter.admitPageResult({}, message.replyBudget);
+          return this.send({ type: "cdp.result", requestId, result: {} });
+        }
+      } catch {
+        // The document left after dispatch. A lost channel cannot prove a refusal.
+      }
+    }
+    const input = message.command.method === "Input.dispatchKeyEvent" ? "key" : "pointer event";
+    await this.send({
+      type: "cdp.error",
+      requestId,
+      error: new BrowserRuntimeError(
+        "conflict",
+        `The page went on before the browser confirmed the ${input}.`,
+      ).toProtocolError(),
+    });
+  }
+
   private async dispatchAgentCommandInScope(
     message: Extract<BrowserClientMessage, { type: "cdp.command" }>,
   ): Promise<void> {
@@ -3919,8 +4137,32 @@ export class BrowserController {
         inputSurface,
         requested.method === "Input.insertText" || typeof requested.parameters?.text === "string",
       );
+    const observer = inputSurface ? this.observers.get(inputSurface)?.observer : undefined;
+    const dispatchInput = async (send: () => Promise<unknown>) => {
+      if (!observer || !inputSurface) return send();
+      let reply: Promise<unknown> | undefined;
+      try {
+        return await observer.guardInput(
+          requested.method,
+          requested.parameters,
+          () => (reply = send()),
+        );
+      } catch (error) {
+        if (error instanceof InputDocumentLeft && reply)
+          // Nobody may be waiting for this answer, and a socket that is closing refuses it.
+          this.departedInputReplies.set(
+            message,
+            this.answerDepartedInput(
+              message,
+              error instanceof InputGraceExpired ? null : reply,
+            ).catch(() => undefined),
+          );
+        throw error;
+      }
+    };
     const command: CdpCommand = {
       method: requested.method,
+      ...(requested.method.startsWith("Input.dispatch") ? { dispatchInput } : {}),
       ...(message.replyBudget ? { replyBudget: message.replyBudget } : {}),
       ...(message.scriptAttachmentId ? { scriptAttachmentId: message.scriptAttachmentId } : {}),
       ...(message.connection ? { connection: true as const } : {}),
@@ -4021,7 +4263,8 @@ export class BrowserController {
                 ? await navigation(send)
                 : await send();
     } catch (error) {
-      settleInput(false);
+      // A release that went to the old widget must not be repeated on the new one.
+      settleInput(error instanceof InputDocumentLeft);
       throw error;
     } finally {
       script?.stop();

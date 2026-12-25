@@ -13,6 +13,7 @@ import { createPortal } from "react-dom";
 import { VoiceContext, useHostSelector, useVoiceValue } from "@opensteer/client/react";
 import type { DictationController } from "@opensteer/client/dictation";
 import type { HostClient } from "@opensteer/client/host";
+import type { AppScreen } from "@opensteer/client/screen";
 import {
   VoiceController,
   callClock,
@@ -21,7 +22,6 @@ import {
   voiceBar,
   voiceRecovery,
   type voiceHistoryMode,
-  type VoiceControllerInput,
   type VoiceControls,
   type VoiceNotice,
   type VoiceSnapshot,
@@ -37,32 +37,29 @@ import { ComposerNotice } from "./composer-notices.js";
 import { useStandingPopUp, type PopUpAction } from "./pop-up.js";
 
 /**
- * The runtime's one voice controller for this Host. What is on screen is read
- * through a ref so the controller outlives re-renders; starting voice ends
- * dictation, keeping its words, so only one thing holds the microphone.
+ * The runtime's one voice controller for this Host and window. It outlives re-renders; starting
+ * voice ends dictation, keeping its words, so only one thing holds the microphone.
  */
 export function useVoiceRuntime(
   hostClient: HostClient,
   dictation: DictationController | null,
-  currentView: NonNullable<VoiceControllerInput["currentView"]>,
-  navigate: NonNullable<VoiceControllerInput["navigate"]>,
+  screen: AppScreen | null,
 ): VoiceController | null {
-  const latest = useRef({ dictation, currentView, navigate });
+  const dictating = useRef(dictation);
   useLayoutEffect(() => {
-    latest.current = { dictation, currentView, navigate };
+    dictating.current = dictation;
   });
   const [controller, setController] = useState<VoiceController | null>(null);
   useEffect(() => {
+    if (!screen) return;
     const created = new VoiceController({
       hostClient,
+      screen,
       media: createBrowserVoiceMediaPort(),
       createId: () => crypto.randomUUID(),
-      currentView: () => latest.current.currentView(),
-      navigate: (target) => latest.current.navigate(target),
       onStart: async () => {
-        const dictating = latest.current.dictation;
-        const owner = dictating?.getSnapshot().owner;
-        if (dictating && owner) await dictating.stop(owner);
+        const owner = dictating.current?.getSnapshot().owner;
+        if (owner) await dictating.current?.stop(owner);
       },
     });
     setController(created);
@@ -70,7 +67,7 @@ export function useVoiceRuntime(
       created.dispose();
       setController(null);
     };
-  }, [hostClient]);
+  }, [hostClient, screen]);
   return controller;
 }
 

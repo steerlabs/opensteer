@@ -93,7 +93,6 @@ const overrides: Partial<Record<CommandType, Record<string, unknown>>> = {
   "tab.open": { target: { kind: "page", url: "about:blank", guest: true } },
   "browser.session.start": { input: { fresh: true } },
   "execution.preferences.remember": { accessMode: "approval-required" },
-  "viewer.timeZone.update": { timeZone: "UTC" },
   "ui.activate": { expectedActiveBuildId: null },
   "iphone.screen.attach": {
     target: { kind: "existing", deviceId: `dev_${randomUUID()}`, expectedGeneration: 1 },

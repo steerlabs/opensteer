@@ -737,6 +737,7 @@ describe("native transcript prose", () => {
     const hostClient = Object.assign(new MockHostClient({ latencyMs: 0 }), {
       setThreadLimitRecovery,
     }) as unknown as HostClient;
+    const signIn = vi.fn();
     const switchAccount = { title: "Codex 2", disabled: false, run: vi.fn(async () => undefined) };
     function draw(limit: Partial<ActiveUsageLimit> | null, conversation = false) {
       const screen = setup(conversation);
@@ -752,7 +753,7 @@ describe("native transcript prose", () => {
             }}
           >
             <ActiveUsageLimitContext
-              value={limit && { canRespond: true, model, switchAccount, ...limit }}
+              value={limit && { canRespond: true, model, signIn, switchAccount, ...limit }}
             >
               {row}
             </ActiveUsageLimitContext>

@@ -2,7 +2,8 @@ import { visualMediaType, isPlayableMedia } from "@opensteer/shared/transcriptMe
 import { TranscriptMedia } from "../transcript-media.js";
 import { TranscriptVisual } from "../transcript-visual.js";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { AttachmentIdSchema, type ArtifactContentPart } from "@opensteer/core";
+import { AttachmentIdSchema, type ArtifactContentPart, type AttachmentId } from "@opensteer/core";
+import { TranscriptImageContext, useAssetImage } from "@opensteer/client/react";
 import type { HostClient, MessageEntry } from "@opensteer/client/host";
 import { act, failureWords } from "../use-action.js";
 import { saveFile } from "../file-actions.js";
@@ -44,6 +45,8 @@ export function MessageAttachments({
   readonly visualTitle?: string | null;
 }) {
   const client = useContext(TranscriptHostClientContext);
+  // A photo is the person's, whichever task shows it: one address, so it is loaded once.
+  const images = useMemo(() => (client ? { client, threadId: null } : null), [client]);
   if (attachments.length === 0) return null;
   const media = client?.getSnapshot().transcriptMediaAvailable === true;
   return (
@@ -65,8 +68,10 @@ export function MessageAttachments({
                 />
                 <FileAttachment client={client} part={part} />
               </>
-            ) : client && isInlineImageType(part.mediaType) ? (
-              <ImageAttachment client={client} part={part} />
+            ) : client && id && isInlineImageType(part.mediaType) ? (
+              <TranscriptImageContext value={images}>
+                <ImageAttachment attachmentId={id} client={client} part={part} />
+              </TranscriptImageContext>
             ) : (
               <FileAttachment client={client} part={part} />
             )}
@@ -77,18 +82,32 @@ export function MessageAttachments({
   );
 }
 
+/** A picture this light comes as it is: a smaller copy would save nothing and blur thin lines. */
+const lightImageBytes = 128 * 1024;
+
+/**
+ * A photo at the size of a page, not the size the camera took: opening or saving it reads that one.
+ * Where the Host has no smaller one, the original is shown.
+ */
 function ImageAttachment({
+  attachmentId,
   client,
   part,
 }: {
+  readonly attachmentId: AttachmentId;
   readonly client: HostClient;
   readonly part: ArtifactContentPart;
 }) {
   const frameRef = useRef<HTMLButtonElement | null>(null);
   const near = useNearViewport(frameRef);
-  const image = useAttachmentImage(client, part, near);
+  const light = (part.sizeBytes ?? Infinity) <= lightImageBytes;
+  const preview = useAssetImage(
+    { kind: "attachment", attachmentId },
+    light ? "original" : "preview",
+    { enabled: near },
+  );
+  const original = useOriginalImage(client, part, near && (preview.failed || preview.unsupported));
   const scope = useReferenceScope();
-  const attachmentId = AttachmentIdSchema.safeParse(part.artifactId);
   const { artifactId, mediaType, name } = part;
   const read = useMemo(
     () => async () =>
@@ -97,7 +116,7 @@ function ImageAttachment({
   );
   const actions = useImageActions(read);
 
-  if (image.failed) {
+  if (original.failed) {
     return <FileAttachment client={client} note="Preview unavailable" part={part} />;
   }
   return (
@@ -106,19 +125,17 @@ function ImageAttachment({
         aria-label={`Open ${part.name}`}
         className="message-attachment message-attachment--image"
         onClick={() => {
-          if (scope && attachmentId.success)
-            void scope.navigation.openReference({
-              kind: "attachment",
-              attachmentId: attachmentId.data,
-            });
+          if (scope) void scope.navigation.openReference({ kind: "attachment", attachmentId });
         }}
         ref={frameRef}
         title={part.name}
         type="button"
         {...actions.target}
       >
-        {image.url ? (
-          <img alt="" src={image.url} />
+        {original.url ? (
+          <img alt="" src={original.url} />
+        ) : preview.image ? (
+          <img alt="" key={preview.retry} onError={preview.onError} src={preview.image.source} />
         ) : (
           <span aria-hidden className="message-attachment__placeholder">
             <span className="spinner" />
@@ -178,11 +195,10 @@ function FileAttachment({
 }
 
 /**
- * The image's bytes as an object URL, read through the signed-in client once
- * the thumbnail is near the screen and revoked when it leaves. The Host's
- * declared type labels the bytes; only a native raster type reaches here.
+ * The original's bytes as an object URL, read through the signed-in client and revoked when the
+ * image leaves. The Host's declared type labels the bytes; only a native raster type reaches here.
  */
-function useAttachmentImage(
+function useOriginalImage(
   client: HostClient,
   part: ArtifactContentPart,
   enabled: boolean,
@@ -214,7 +230,7 @@ function useAttachmentImage(
     };
   }, [artifactId, client, enabled, mediaType]);
 
-  return image?.id === artifactId ? image : { failed: false, url: null };
+  return enabled && image?.id === artifactId ? image : { failed: false, url: null };
 }
 
 function useDownload(

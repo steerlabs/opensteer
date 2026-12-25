@@ -47,9 +47,10 @@ Only a result tells you what changed.
 ## How the agent sees the app
 
 The app sends compact changes in focus and pending request IDs. The agent can
-read `opensteer_state` with `area: "view"` for the current screen, focused
-object, ordered visible IDs, overlay and available navigation actions. If
-the view changed, `atSpeech` gives the view captured on the first speech
+read `opensteer_state` with `area: "view"` for the calling app's screen: what
+is open, the focused object, ordered visible IDs, overlay and available
+navigation actions. Any of your agents can read your open screens this way.
+A call's agent has only the app the call is on. If the view changed, `atSpeech` gives the view captured on the first speech
 event or caption for that utterance. This can lag the start of speech.
 The app reports whether there is a draft without including its contents.
 Custom navigation labels are visible to the agent on this read.
@@ -59,7 +60,8 @@ view has room for 32 actions. Custom pages take priority over shortcuts to
 individual Settings sections when space runs out.
 
 `show_to_person` can open a task, tab or supported reference, or use an
-advertised action with its view revision. Only the calling app can answer.
+advertised action with its view revision. During a call only the calling app
+can answer.
 A stale action yields the current view. If the app cannot confirm an outcome,
 the agent can read the view again. The Host never replays navigation on
 reconnect. A personal confirmation still needs the person.
