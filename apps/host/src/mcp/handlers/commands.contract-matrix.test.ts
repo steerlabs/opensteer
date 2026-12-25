@@ -120,3 +120,99 @@ it("keeps person-only faces out of reach even for automation and anyone-chat sub
     }
   }
 });
+
+it("explains failed engine sign-ins in opensteer_state(engines) until active or ready", async () => {
+  const userId = createId("user");
+  const environmentId = createId("environment");
+  const harnessId = createId("harnessInstance");
+  let catalogStatus: "authentication-required" | "ready" = "authentication-required";
+  let active: { methodId: string; expiresAt: string } | null = null;
+  const failure = {
+    methodId: "muse-login",
+    detail: "Provider rejected the sign-in",
+    failedAt: "2026-12-24T12:00:00.000Z",
+  };
+  vi.spyOn(dispatch, "agentCommandScope").mockReturnValue(
+    async () =>
+      ({
+        mode: "full-access",
+        scope: null,
+        grant: null,
+        anyoneChat: false,
+      }) as never,
+  );
+  const tools = new CommandTools({
+    database: {} as never,
+    registry: {} as never,
+    requests: () => undefined,
+    secretDigestKey: Buffer.alloc(32),
+    reads: () => ({
+      harnesses: async () => [
+        {
+          id: harnessId,
+          environmentId,
+          driverKind: "muse",
+          name: "Muse Code",
+          enabled: true,
+          config: {},
+          reportedSignedOut: false,
+        } as never,
+      ],
+    }),
+    administration: {
+      service: {
+        dependencies: {
+          store: {
+            listEnvironmentsForUser: async () => [{ id: environmentId, runnerId: "run_1" }],
+            listHarnessCatalogs: async () => [
+              {
+                environmentId,
+                harnessInstanceId: harnessId,
+                capturedAt: "2026-12-24T12:00:00.000Z",
+                catalog: {
+                  driverKind: "muse",
+                  status: catalogStatus,
+                  connections: [],
+                  setupMethods: [],
+                  models: [],
+                },
+              },
+            ],
+          },
+          runners: {
+            identityForEnvironment: () => undefined,
+            isRunnerConnected: () => true,
+          },
+        },
+      },
+    } as never,
+    authentication: {
+      activeMethod: () => active,
+      lastFailure: () => failure,
+    } as never,
+  });
+  const caller = { kind: "run", userId } as unknown as AgentCaller;
+  const read = () =>
+    tools.opensteer_state({
+      caller,
+      input: { area: "engines" },
+      operationKey: "read-engines",
+      signal: new AbortController().signal,
+    }) as Promise<{ view: { harnesses: Record<string, unknown>[] } }>;
+
+  // Signed-out account with a recent sign-in failure surfaces the reason.
+  expect((await read()).view.harnesses[0]).toMatchObject({
+    status: "authentication-required",
+    signIn: null,
+    signInFailure: failure,
+  });
+
+  // An active sign-in hides the old failure.
+  active = { methodId: "muse-login", expiresAt: "2026-12-24T12:15:00.000Z" };
+  expect((await read()).view.harnesses[0]).not.toHaveProperty("signInFailure");
+
+  // Once the account is ready, stale failures are not shown even if active is null.
+  active = null;
+  catalogStatus = "ready";
+  expect((await read()).view.harnesses[0]).not.toHaveProperty("signInFailure");
+});

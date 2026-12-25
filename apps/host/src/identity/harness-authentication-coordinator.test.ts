@@ -555,6 +555,36 @@ describe("HarnessAuthenticationCoordinator", () => {
       environmentStatus: "connected",
     });
     expect(ended).toHaveBeenCalledOnce();
+    expect(fixture.coordinator.lastFailure(environmentId, harnessInstanceId)).toMatchObject({
+      methodId: selection.methodId,
+      detail: "The service said no",
+      failedAt: expect.any(String),
+    });
+
+    // Starting a fresh attempt or completing sign-in clears the recorded failure.
+    fixture.setState(pending);
+    await fixture.coordinator.ensure(target, signal, selection);
+    expect(fixture.coordinator.lastFailure(environmentId, harnessInstanceId)).toBeNull();
+  });
+
+  it("clears a recorded sign-in failure on cancel, logout, or success, and ignores MCP server failures", async () => {
+    const fixture = coordinatorFixture({ connected: true });
+    await fixture.coordinator.ensure(target, signal, { mcpServer: "natural" });
+    fixture.setState({ detail: "MCP auth failed", status: "failed" });
+    await fixture.coordinator.read(target, signal);
+    expect(fixture.coordinator.lastFailure(environmentId, harnessInstanceId)).toBeNull();
+
+    fixture.setState(pending);
+    await fixture.coordinator.ensure(target, signal, selection);
+    fixture.setState({ detail: "Provider rejected device code", status: "failed" });
+    await fixture.coordinator.read(target, signal);
+    expect(fixture.coordinator.lastFailure(environmentId, harnessInstanceId)).toMatchObject({
+      methodId: selection.methodId,
+      detail: "Provider rejected device code",
+    });
+
+    await fixture.coordinator.cancel(target, signal);
+    expect(fixture.coordinator.lastFailure(environmentId, harnessInstanceId)).toBeNull();
   });
 
   it("starts over for another server or for the account itself, and rejoins the same one", async () => {
