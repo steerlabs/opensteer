@@ -104,10 +104,16 @@ const choiceCameAlong = sql<boolean>`harness_instances.removed_at is null and ex
   where choice->>'harnessInstanceId' = harness_instances.id
     and choice->>'environmentId' <> harness_instances.environment_id)`;
 
+/** Agent home's settings.json names it for background work, or keeps it out of that. */
+const namedInSettings = sql<boolean>`exists (
+  select 1 from agent_home_settings
+  where agent_home_settings.environment_id = harness_instances.environment_id
+    and strpos(agent_home_settings.settings::text, harness_instances.id) > 0)`;
+
 /**
  * The accounts that following tasks, or one task, name: their own and those picked for a message
  * that waits; those of the person's choices that follow; and with following tasks every account the
- * person added on that computer. Empty when nothing waits to be placed.
+ * person added on that computer or named in settings.json. Empty when nothing waits to be placed.
  */
 export async function followedAccounts(
   database: Kysely<DatabaseSchema>,
@@ -150,7 +156,7 @@ export async function followedAccounts(
           ? [
               choiceCameAlong,
               eb.and([
-                eb("stateKind", "=", "isolated"),
+                eb.or([eb("stateKind", "=", "isolated"), namedInSettings]),
                 eb("removedAt", "is", null),
                 eb("environmentId", "in", tasks().select("threads.environmentId")),
               ]),

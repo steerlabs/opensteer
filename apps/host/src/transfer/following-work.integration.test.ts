@@ -526,6 +526,29 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
         modelSelection: own.modelSelection,
       })
     ).thread.id;
+    // Background work never runs on the second one, and prefers the gateway.
+    const homeSettings = JSON.stringify({
+      backgroundModels: {
+        light: [{ engine: "codex", account: gateway!.id }],
+        excludedAccounts: [second!.id],
+      },
+    });
+    const forBackground = async (on: Store) => {
+      const { settings } = await on.getAgentHomeSettings(ownerId);
+      return {
+        prefers: settings.backgroundModels?.light?.map(({ account }) => account),
+        without: settings.backgroundModels?.excludedAccounts,
+      };
+    };
+    await writeFile(join(macHome, "settings.json"), homeSettings);
+    await vi.waitFor(
+      async () =>
+        expect(await forBackground(initial.host.store)).toEqual({
+          prefers: [gateway!.id],
+          without: [second!.id],
+        }),
+      { timeout: 20_000, interval: 50 },
+    );
     /** The accounts of that provider on a computer, and which one ran the task on the second. */
     const accountsOf = async (on: Store, environment: EnvironmentId) => ({
       names: (await on.listHarnessInstances({ environmentIds: [environment] }))
@@ -745,6 +768,16 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
         cameFrom,
         wasSignedInAs: "me@example.test",
       });
+    // The same file means the same accounts there.
+    await writeFile(join(linuxHome, "settings.json"), homeSettings);
+    await vi.waitFor(
+      async () =>
+        expect(await forBackground(cloud)).toEqual({
+          prefers: [copy.id],
+          without: [second!.id, ranOn[0]],
+        }),
+      { timeout: 20_000, interval: 50 },
+    );
     await say(cloud, taxes, "six, in the folder that moved");
     await answered(cloud, taxes, 2);
     expect(await place(cloud, taxes)).toMatchObject({ environmentId, folder: "taxes-2026" });
@@ -846,6 +879,10 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
     expect(await accountsOf(returned, macEnvironment)).toEqual({
       names: ["Native", "Native 2", "Native 3"],
       ranOn: [second!.id],
+    });
+    expect(await forBackground(returned)).toEqual({
+      prefers: [gateway!.id],
+      without: [second!.id],
     });
     // Two go on in the conversation their engine still has here, the one that left included. The
     // second account's began in the cloud.
