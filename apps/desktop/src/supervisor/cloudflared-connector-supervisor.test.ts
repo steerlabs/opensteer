@@ -248,6 +248,7 @@ describe("CloudflaredConnectorSupervisor", () => {
       });
       return {
         ...fixture,
+        startAgain: () => fixture.supervisor.start(configuration),
         startNext: () => next.start(configuration),
         stopNext: () => next.stop(),
         token: tokenPath(fixture.spawn.calls[0]!),
@@ -261,6 +262,30 @@ describe("CloudflaredConnectorSupervisor", () => {
       expect(await readFile(fixture.token, "utf8")).toBe(tunnelToken("both"));
       await fixture.stopNext();
       await expect(lstat(fixture.token)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
+    it("writes no token any more when it was still preparing its start", async () => {
+      const fixture = await replacedConnector();
+      await fixture.supervisor.stop();
+      const files = fixture.privateFiles;
+      const write = files.writeFileAtomic.bind(files);
+      const preparing = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<void>();
+      vi.spyOn(files, "writeFileAtomic").mockImplementation(async (file, content) => {
+        await write(file, content);
+        if (!file.endsWith("connector.v1.json")) return;
+        preparing.resolve();
+        await held.promise;
+      });
+      const late = expect(fixture.startAgain()).rejects.toThrow("Opensteer Connect is stopping.");
+      await preparing.promise;
+      vi.mocked(files.writeFileAtomic).mockImplementation(write);
+      const stopped = fixture.supervisor.stop();
+      await fixture.startNext();
+      held.resolve();
+      await Promise.all([late, stopped]);
+      expect(await readFile(fixture.token, "utf8")).toBe(tunnelToken("both"));
+      await fixture.stopNext();
     });
 
     it("has removed its own before the next one writes its token", async () => {
