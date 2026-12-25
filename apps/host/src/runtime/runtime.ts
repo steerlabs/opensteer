@@ -3114,11 +3114,15 @@ export async function createHostRuntime(
       const unnamed = confirmed ? [...known].filter((browserId) => !named.has(browserId)) : [];
       // Everything is made ready first and then told to the Home at once: no road into a browser
       // sees half an answer.
-      const ready: { catalog: HostedCatalog; main?: boolean; missing?: "unlisted" | "erased" }[] =
-        [];
+      const ready: {
+        catalog: HostedCatalog;
+        colour?: number | undefined;
+        main?: boolean;
+        missing?: "unlisted" | "erased";
+      }[] = [];
       const make = async (
-        { browserId, name }: Pick<PlacedBrowser, "browserId" | "name">,
-        state: Omit<(typeof ready)[number], "catalog">,
+        { browserId, name, colour }: Pick<PlacedBrowser, "browserId" | "name" | "colour">,
+        state: Omit<(typeof ready)[number], "catalog" | "colour">,
       ) => {
         const catalog =
           hostedHome?.ofBrowser(browserId)?.catalog ??
@@ -3134,7 +3138,7 @@ export async function createHostRuntime(
             },
             name,
           ));
-        if (catalog) ready.push({ catalog, ...state });
+        if (catalog) ready.push({ catalog, colour, ...state });
         return catalog;
       };
       for (const { erased, main, ...placed } of placement.browsers)
@@ -3183,8 +3187,13 @@ export async function createHostRuntime(
       home.earlier = earlier;
       home.room = placement.room;
       home.keep(main, true);
-      for (const { catalog, missing } of browsers) {
+      let coloursChanged = false;
+      for (const { catalog, colour, missing } of browsers) {
         const one = home.keep(catalog);
+        if (one.colour !== colour) {
+          one.colour = colour;
+          coloursChanged = true;
+        }
         // What was erased stays so, also when the Account no longer speaks of it.
         if (missing !== "unlisted" || one.missing !== "erased") one.missing = missing;
       }
@@ -3194,7 +3203,8 @@ export async function createHostRuntime(
       const changed = JSON.stringify(home.placement) !== before;
       if (runnersRegistry && changed)
         announceResources("browser-placement", "browser-availability", "tab");
-      return changed;
+      if (coloursChanged) announceResources("browser-profile");
+      return changed || coloursChanged;
     };
     /**
      * Tells the Account what the person did here since it last answered: the names they gave and the

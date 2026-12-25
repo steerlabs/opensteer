@@ -806,6 +806,7 @@ export interface BrowserProfileDeletionSummary {
 }
 
 export interface BrowserProfileSummary {
+  colour?: number | undefined;
   /** The computer it lives on; null for an old profile not opened yet, or from an older Host. */
   homeRunnerId: string | null;
   id: string;

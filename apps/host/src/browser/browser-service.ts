@@ -1583,6 +1583,17 @@ export class BrowserService {
     await this.pruneHistory();
   }
 
+  publicProfile(record: Omit<BrowserProfileRecord, "ownerId">): BrowserProfile {
+    const colour = this.hosted?.ofProfile(record.id)?.colour;
+    return {
+      homeRunnerId: record.homeRunnerId ?? null,
+      id: record.id,
+      name: record.name,
+      ...(colour === undefined ? {} : { colour }),
+      ...(record.purpose === "engine-sign-in" ? { purpose: record.purpose } : {}),
+    };
+  }
+
   async workspaceBootstrap(
     ownerId: UserId,
   ): Promise<import("@opensteer/protocol").HostedBrowserBootstrap> {
@@ -1594,7 +1605,7 @@ export class BrowserService {
       throw new OpensteerError({ code: "conflict", message: "Browser catalog limit exceeded." });
     return {
       profileHomes: homes.map((home) => home.id),
-      profiles: profiles.map(publicProfile),
+      profiles: profiles.map((profile) => this.publicProfile(profile)),
       available:
         !this.#closed && this.#eligiblePlacements(homes).some((placement) => placement.available),
       placements: this.#eligiblePlacements(homes).map(publicPlacement),
@@ -1666,7 +1677,7 @@ export class BrowserService {
             ? {}
             : { homeRunnerId: homeRunnerId === null ? null : RunnerIdSchema.parse(homeRunnerId) }),
         });
-        return publicProfile(profile);
+        return this.publicProfile(profile);
       }
     }
     const homeRunnerId =
@@ -1685,7 +1696,7 @@ export class BrowserService {
     }
     const profile = await this.#repository.createBrowserProfile({ ...input, homeRunnerId });
     await this.#ownerProfilesChanged(input.ownerId);
-    return publicProfile(profile);
+    return this.publicProfile(profile);
   }
 
   /** A profile on the Cloud Computer is a browser of its own, which the Account makes. */
@@ -1695,7 +1706,7 @@ export class BrowserService {
     const profile = await this.#repository.getBrowserProfile(catalog.profileId, catalog.ownerId);
     if (!profile)
       throw new OpensteerError({ code: "not_found", message: "This profile was deleted." });
-    return publicProfile(profile);
+    return this.publicProfile(profile);
   }
 
   async ensureEngineSignInProfile(input: { ownerId: UserId; runnerId: RunnerId; name: string }) {
@@ -1729,7 +1740,7 @@ export class BrowserService {
       if (this.hosted?.room !== undefined) void this.hosted.refresh?.();
     }
     await this.#ownerProfilesChanged(input.ownerId);
-    return publicProfile(profile);
+    return this.publicProfile(profile);
   }
 
   /**
@@ -8534,7 +8545,7 @@ export class BrowserService {
     if (resolved.request.status === "fulfilled" && resolved.profile)
       this.#onProfilesChanged(input.resolvedBy);
     return {
-      profile: resolved.profile ? publicProfile(resolved.profile) : null,
+      profile: resolved.profile ? this.publicProfile(resolved.profile) : null,
       request: resolved.request,
     };
   }
@@ -13971,15 +13982,6 @@ export class BrowserConsumerOutlet {
     clearInterval(this.#accessTimer);
     this.#onClose();
   }
-}
-
-export function publicProfile(record: BrowserProfileRecord): BrowserProfile {
-  return {
-    homeRunnerId: record.homeRunnerId ?? null,
-    id: record.id,
-    name: record.name,
-    ...(record.purpose === "engine-sign-in" ? { purpose: record.purpose } : {}),
-  };
 }
 
 function publicSession(record: BrowserSessionRecord): HostedBrowserSession {

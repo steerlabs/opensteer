@@ -1655,6 +1655,7 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
   const shape = ([browserId, { name, erasing, byPerson }]: [string, Kept]) => ({
     browserId,
     main: browserId === "main",
+    colour: browserId === "main" ? 0 : 3,
     ...(name ? { name } : {}),
     ...(erasing === undefined ? {} : { erased: true }),
     ...(byPerson ? { erasedByPerson: byPerson } : {}),
@@ -1753,7 +1754,13 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
 
     // Made once, however often it is asked for.
     const work = await make("Work", "make-work");
-    expect(work).toMatchObject({ name: "Work", homeRunnerId: runnerId });
+    expect(work).toMatchObject({ name: "Work", homeRunnerId: runnerId, colour: 3 });
+    expect((await host.browser.workspaceBootstrap(ownerId)).profiles).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ colour: 0 }),
+        expect.objectContaining({ id: work.id, colour: 3 }),
+      ]),
+    );
     expect(await make("Work", "make-work")).toEqual(work);
     expect(await shown()).toEqual({ profiles: ["Cloud Computer", "Work"], room: 1, erasing: 0 });
     // Its answer is lost: that is said, never that it failed. The list brings it, and the same
