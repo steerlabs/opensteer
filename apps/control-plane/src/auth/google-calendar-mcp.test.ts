@@ -250,9 +250,15 @@ describe.each(published)("published $provider settings", (app) => {
   it("stay exactly as existing sign-ins were bound to", () => {
     const scenario = providerScenario(app, vi.fn(), app.allowedScopes.slice(0, 1));
     const settings = scenario.broker.metadata().pluginProviders[app.provider];
-    expect(createHash("sha256").update(JSON.stringify(settings)).digest("hex")).toBe(
-      publishedSettings[app.provider],
-    );
+    const expected = publishedSettings[app.provider];
+    expect(
+      expected,
+      `Pin published settings for ${app.provider} in publishedSettings once added; changing them later signs out every linked account.`,
+    ).toBeDefined();
+    expect(
+      createHash("sha256").update(JSON.stringify(settings)).digest("hex"),
+      `Published metadata for ${app.provider} changed. Homes hash this payload into clientDigest; changing it signs out every linked account on refresh. Add a new provider entry instead of mutating a live one, or update this digest only when intentionally forcing reconnects.`,
+    ).toBe(expected);
   });
 });
 

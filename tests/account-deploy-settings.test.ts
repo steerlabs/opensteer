@@ -81,6 +81,7 @@ async function deployedEnvironment(
   writeFileSync(join(directory, "raw/account-app-review"), "r".repeat(24));
   const [node, ...options] = expand.command;
   const expanded = spawnSync(node!, [...options, inside(expand.args[0]!)], { encoding: "utf8" });
+  expect(expanded.status).toBe(0);
   expect(expanded.stderr).toBe("");
   const settings = read("account.env")
     .split("\n")
