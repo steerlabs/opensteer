@@ -111,7 +111,7 @@ test("a new integration file starts before the short ones and counts toward its 
     "short",
   ]);
   const bound = (planned) => integrationBudgetMs(planned, durations, { ci: true, workers: 1 });
-  assert.equal(bound(files) - bound(["short", "long"]), unknownDuration.integration * 2);
+  assert.equal(bound(files) - bound(["short", "long"]), unknownDuration.integration * 1.5);
 });
 
 test("no integration shard is held up by one long file or a long run-last tail", () => {

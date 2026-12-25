@@ -292,7 +292,7 @@ describe("integration-test launcher", () => {
     expect(integrationSuiteBudgetMs({ vitestArguments: [`./${file}`] }, {}, root)).toBe(
       3 * durations[file]! + 120_000,
     );
-    // In CI, the shard `--shard` names out of every recorded file, twice over.
+    // In CI, the shard `--shard` names out of every recorded file, half again.
     expect(
       integrationSuiteBudgetMs({ vitestArguments: ["--shard=2/6"] }, { CI: "true" }, root),
     ).toBe(

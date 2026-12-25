@@ -53,10 +53,8 @@ export function shardWallMs(files, durations, workers, unknownDuration, runLast 
 /**
  * How long `pnpm test:integration` lets Vitest run (scripts/test-integration.ts) before it stops
  * the process group and names the files still running: the planned files' predicted wall time,
- * twice over in CI, three times on a developer's machine, and two minutes for Vitest's startup,
- * global setup and teardown. It catches a hang, not a slow machine: one shard's same files took
- * 428 s on one hosted runner and 688 s on another, and at half again the predicted time the
- * bound stopped 20 shards in December of which none had hung or failed a test. `workers` is how many files
+ * half again in CI, where these durations were recorded, three times on a developer's machine,
+ * and two minutes for Vitest's startup, global setup and teardown. `workers` is how many files
  * Vitest runs at once: vitest.integration.config.ts's four unless the caller asked for fewer.
  * @param {{ shard?: { index: number, count: number }, ci?: boolean, workers?: number }} [options]
  */
@@ -78,7 +76,7 @@ export function integrationBudgetMs(files, durations, options = {}) {
     unknownDuration.integration,
     integrationRunLast,
   );
-  return Math.round(predicted * (ci ? 2 : 3)) + 120_000;
+  return Math.round(predicted * (ci ? 1.5 : 3)) + 120_000;
 }
 
 /** Longest-processing-time first; stable ties make independently computed shards agree. */
