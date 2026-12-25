@@ -188,6 +188,7 @@ describe("a Cloud Computer's connector, on a real database", () => {
   it("starts nothing for a link that a claim is just replacing", async () => {
     const { account, claimed, database, launch, started, subject } = await cloudComputer();
     const commit = Promise.withResolvers<void>();
+    onTestFinished(() => commit.resolve());
     let claim: Promise<void> | undefined;
     // The claim has written the link, and has not committed, when the connector is to start.
     launch.beforeStart = async () => {
