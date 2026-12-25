@@ -20,10 +20,7 @@ import {
 import { z } from "zod";
 import { preparePrivateDesktopDeploymentDirectories } from "../app/application-paths.js";
 import { packagedCloudflaredOrRefuse } from "../releases/cloudflared-release.js";
-import {
-  DesktopPrivateFilesystemError,
-  type DesktopPrivateFilesystem,
-} from "../secrets/desktop-private-files.js";
+import type { DesktopPrivateFilesystem } from "../secrets/desktop-private-files.js";
 import {
   PersonalHostRuntimeRecordSchema,
   type PersonalHostRuntimeSource,
@@ -333,7 +330,7 @@ export class CloudflaredConnectorSupervisor {
     if (signal?.aborted) force();
     return this.#mutations
       .run(async () => {
-        if (this.#state === "stopped" && !this.#active && !this.#child) return;
+        if (this.#state === "stopped" && !this.#active) return;
         this.#setState("stopping");
         await this.#stopRunningConnector();
         await this.#log?.flush().catch(() => undefined);
@@ -350,8 +347,6 @@ export class CloudflaredConnectorSupervisor {
   }
 
   async #launch(configuration: ActiveConfiguration): Promise<void> {
-    // One that would not end before may still run: none starts beside it, or takes its place here.
-    await this.#stopRunningConnector();
     await this.#assertRuntimeIdentity(configuration.parsed);
     const paths = await preparePrivateDesktopDeploymentDirectories(
       this.#privateFiles,
@@ -388,7 +383,7 @@ export class CloudflaredConnectorSupervisor {
     try {
       metricsPort = validPort(await this.#allocateMetricsPort());
     } catch (error) {
-      await this.#removeToken(tokenFilePath);
+      await this.#privateFiles.removeFile(tokenFilePath);
       throw error;
     }
     const arguments_ = [
@@ -421,7 +416,7 @@ export class CloudflaredConnectorSupervisor {
       });
     } catch (error) {
       this.#attemptAbort = undefined;
-      await this.#removeToken(tokenFilePath);
+      await this.#privateFiles.removeFile(tokenFilePath);
       throw error;
     }
     const exit = childExit(child);
@@ -587,8 +582,8 @@ export class CloudflaredConnectorSupervisor {
       if (this.#stopping || this.#child !== running || !this.#active || this.#state === "rejected")
         return;
       this.#cancelScheduledWork();
-      // Rejected also when it would not end: whoever stops or starts it next tries that again.
-      await this.#stopRunningConnector().catch(() => undefined);
+      await this.#stopConnector(running);
+      if (this.#child === running) this.#child = undefined;
       this.#setState("rejected", credentialRejectedError());
     });
   }
@@ -600,7 +595,7 @@ export class CloudflaredConnectorSupervisor {
       for (const collector of running.logCollectors) collector.end();
       this.#child = undefined;
       try {
-        await this.#removeToken(running.tokenFilePath);
+        await this.#privateFiles.removeFile(running.tokenFilePath);
       } catch (error) {
         this.#setState("fenced", error);
         return;
@@ -716,21 +711,8 @@ export class CloudflaredConnectorSupervisor {
       if (!stopped) throw new Error("cloudflared did not stop after forced termination.");
     } finally {
       for (const collector of running.logCollectors) collector.end();
-      await this.#removeToken(running.tokenFilePath);
+      await this.#privateFiles.removeFile(running.tokenFilePath);
       await this.#log?.flush().catch(() => undefined);
-    }
-  }
-
-  /**
-   * Nothing is left to remove when its folder is gone: a move to another computer sets aside all of
-   * this Mac's Opensteer, also while the connector still runs. Any other failure counts.
-   */
-  async #removeToken(tokenFilePath: string): Promise<void> {
-    try {
-      await this.#privateFiles.removeFile(tokenFilePath);
-    } catch (error) {
-      if (!(error instanceof DesktopPrivateFilesystemError && error.code === "not-found"))
-        throw error;
     }
   }
 

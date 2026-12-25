@@ -49,11 +49,7 @@ export interface PersonalHostConnectorSupervisor {
 }
 
 export interface PersonalHostConnectResourceRevoker {
-  /** Refuses when this Mac's Home is no longer the one whose resource is meant. */
-  revokeConnectResource(
-    operationId: ConnectOperationId,
-    authority: PersonalHostRuntimeRecord,
-  ): Promise<void>;
+  revokeConnectResource(operationId: ConnectOperationId): Promise<void>;
 }
 
 type ConnectStore = Pick<DesktopConnectCredentialStore, "clear" | "load" | "save">;
@@ -94,38 +90,31 @@ export class PersonalHostConnectTeardownCoordinator {
 
   /** Stops the connector, revokes the external resource, and publishes the
    * disabled projection. Identical whether an owner asked for it or a
-   * reconcile pass found enabled Host state with no Desktop intent behind it.
-   * Like the others, it refuses when this Mac's Home is no longer the one meant. */
-  async disable(home: PersonalHostRuntimeRecord): Promise<void> {
-    await this.#execute(home, null, false);
+   * reconcile pass found enabled Host state with no Desktop intent behind it. */
+  async disable(): Promise<void> {
+    await this.#execute(null, false);
   }
 
-  async revokeResourceForUnlink(
-    operationId: ConnectOperationId,
-    home: PersonalHostRuntimeRecord,
-  ): Promise<void> {
-    await this.#execute(home, ConnectOperationIdSchema.parse(operationId), false);
+  async revokeResourceForUnlink(operationId: ConnectOperationId): Promise<void> {
+    await this.#execute(ConnectOperationIdSchema.parse(operationId), false);
   }
 
   /** Removes stale Connect state only when Desktop actually has durable work.
    * This lets Off/Private startup stay a no-op when no resource ever existed. */
-  reconcileIfPresent(home: PersonalHostRuntimeRecord): Promise<boolean> {
-    return this.#execute(home, null, true);
+  reconcileIfPresent(): Promise<boolean> {
+    return this.#execute(null, true);
   }
 
   stopConnector(signal?: AbortSignal): Promise<void> {
     return this.#supervisor.stop(signal);
   }
 
-  #execute(
-    home: PersonalHostRuntimeRecord,
-    operationId: ConnectOperationId | null,
-    requireStoredState: boolean,
-  ): Promise<boolean> {
+  #execute(operationId: ConnectOperationId | null, requireStoredState: boolean): Promise<boolean> {
     return this.#mutations.run(async () => {
-      const authority = await this.#assertCurrentAuthority(home);
+      const authority = await this.#requireCurrentRuntime();
       let state = await this.#store.load(this.#deploymentId);
       if (!state && requireStoredState) return false;
+      await this.#supervisor.stop();
       if (state) {
         this.#assertStoredAuthority(state, authority);
         state = await this.#store.load(this.#deploymentId, authority);
@@ -151,10 +140,8 @@ export class PersonalHostConnectTeardownCoordinator {
 
       // Revoking wins over any interrupted provision/rotate intent. The new
       // revoke operation is durable before the first authority-reducing side
-      // effect, so a crash can only replay this same operation. One that was
-      // already asked to end and would not ends with its tunnel.
-      if (this.#supervisor.status.state !== "stopping") await this.#supervisor.stop();
-      await this.#revocation.revokeConnectResource(revokeOperationId, authority);
+      // effect, so a crash can only replay this same operation.
+      await this.#revocation.revokeConnectResource(revokeOperationId);
       await this.#publish(authority);
       await this.#store.clear(this.#deploymentId);
       return true;
@@ -221,7 +208,6 @@ const maxSelfHealRepairCooldownMs = 15 * 60_000;
  * Account Connect API, protected credential storage, and cloudflared.
  */
 export class PersonalHostConnectOrchestrator {
-  readonly #beforeStart: () => Promise<void>;
   readonly #controlPlane: Pick<PersonalHostConnectControlPlane, "provision" | "rotate">;
   readonly #deploymentId: DeploymentId;
   readonly #livenessIntervalMs: number;
@@ -264,8 +250,6 @@ export class PersonalHostConnectOrchestrator {
   #status: PersonalHostConnectStatus;
 
   constructor(options: {
-    /** Waited for whenever a connector is about to start; none starts when it rejects. */
-    readonly beforeStart?: () => Promise<void>;
     readonly controlPlane: Pick<PersonalHostConnectControlPlane, "provision" | "rotate">;
     readonly deploymentId: DeploymentId | string;
     readonly jitter?: (delayMs: number) => number;
@@ -282,7 +266,6 @@ export class PersonalHostConnectOrchestrator {
     readonly supervisor: PersonalHostConnectorSupervisor;
     readonly teardown: PersonalHostConnectTeardownCoordinator;
   }) {
-    this.#beforeStart = options.beforeStart ?? (async () => undefined);
     this.#controlPlane = options.controlPlane;
     this.#deploymentId = DeploymentIdSchema.parse(options.deploymentId);
     this.#livenessIntervalMs =
@@ -290,7 +273,9 @@ export class PersonalHostConnectOrchestrator {
     this.#newOperationId =
       options.newOperationId ?? (() => ConnectOperationIdSchema.parse(`cop_${randomUUID()}`));
     this.#now = options.now ?? (() => new Date());
-    this.#onConnectorReachChange = options.onConnectorReachChange;
+    this.#onConnectorReachChange = (healthy) => {
+      if (!this.#stopping) options.onConnectorReachChange?.(healthy);
+    };
     this.#projection = options.projection;
     this.#repairCooldownMs = options.repairCooldownMs ?? defaultRepairCooldownMs;
     this.#retryBackoffMs =
@@ -558,7 +543,7 @@ export class PersonalHostConnectOrchestrator {
     if (input.desiredState === "disabled") this.#stopReconcileTimer();
     if (input.desiredState === "disabled" || input.pendingOperation?.kind === "revoke") {
       await this.#routes.disableConnect();
-      await this.#teardown.disable(input.authority);
+      await this.#teardown.disable();
       this.#clearPublishedRoute();
       this.#activeConfiguration = null;
       this.#activeIdentity = null;
@@ -621,6 +606,7 @@ export class PersonalHostConnectOrchestrator {
     }
     if (this.#stopping) return this.#status;
     const route = await this.#routes.configureConnect(state.credential.routeOrigin);
+    if (this.#stopping) return this.#status;
     const connectorState = this.#supervisor.status.state;
     const healthy = connectorState === "healthy";
     const projectionState = healthy ? "ready" : "offline";
@@ -756,7 +742,6 @@ export class PersonalHostConnectOrchestrator {
         await this.#supervisor.rotateToken(configuration);
       } else {
         await this.#stopConnector();
-        await this.#beforeStart();
         if (this.#stopping) return;
         await this.#supervisor.start(configuration);
       }
