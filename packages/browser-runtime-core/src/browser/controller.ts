@@ -1583,7 +1583,6 @@ export class BrowserController {
                   ? {}
                   : { sessionId: message.command.sessionId }),
               });
-            void this.endHover(producer);
           })
           .catch(() => undefined);
       }
@@ -1606,8 +1605,6 @@ export class BrowserController {
       }
     }
     await this.run(message);
-    // Not waited for: a page under a dialog takes no pointer until it closes.
-    void this.endHover(producer);
   }
 
   private inputLane(surfaceId: BrowserSurfaceId): BrowserInputLane {
@@ -1783,8 +1780,9 @@ export class BrowserController {
   }
 
   /**
-   * Takes the pointer of a viewer or agent that is gone off the pages it was the last to point at,
-   * in turn with everybody's input. One that only pointed holds nothing else by now.
+   * Takes the pointer of a viewer that is gone off the pages it was the last to point at, in turn
+   * with everybody's input. One that only pointed holds nothing else by now. An agent's stays: each
+   * of its programs lets go of the page at its end, and the next goes on in the menu it opened.
    */
   private async endHover(producer: string, only?: BrowserSurfaceId): Promise<void> {
     await Promise.all(
@@ -3339,8 +3337,7 @@ export class BrowserController {
     const hover = this.hoverOwners.get(surfaceId);
     if (!hover || hover.owner !== owner || this.liveGesture(surfaceId)) return;
     const binding = this.ledger.binding(surfaceId);
-    // The person at the page's own window moved over it since: the hover is theirs. The page's own
-    // channel, since an agent's is gone with the agent.
+    // The person at the page's own window moved over it since: the hover is theirs.
     if (binding && !binding.page.ownPointerHovers?.())
       await binding.cdp
         .send("Input.dispatchMouseEvent", {
@@ -4927,14 +4924,15 @@ export class BrowserController {
           },
         });
       }
-      const producer = message.scriptAttachmentId;
-      const cleaned = Promise.allSettled(
-        this.cancelProducerOperations({ type: "input.cancel", producerId: producer }).map(
-          ({ done }) => done,
-        ),
+      const cleanups = this.cancelProducerOperations({
+        type: "input.cancel",
+        producerId: message.scriptAttachmentId,
+      });
+      void this.cdpRouter.closeScriptAttachment(
+        this.claims.sessionId,
+        message.scriptAttachmentId,
+        Promise.allSettled(cleanups.map(({ done }) => done)),
       );
-      void cleaned.then(() => this.endHover(producer));
-      void this.cdpRouter.closeScriptAttachment(this.claims.sessionId, producer, cleaned);
       await this.send({ type: "cdp.result", requestId: message.requestId, result: {} });
       return;
     }
