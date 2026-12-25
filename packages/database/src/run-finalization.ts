@@ -1003,11 +1003,14 @@ async function finalizeRunOutcome(
   await endOpenAttempts(transaction, run.id, input.status, { locked: !offline });
 }
 
+const quietUsageLimitMs = 24 * 60 * 60 * 1_000;
+
 /**
  * An automation's own task is off the task list and alerts nobody, and its script succeeded once it
  * woke the agent. So a wake that fails is reported as a failing script is: to the task above, and
- * once until a wake works again. Not reported are a usage limit with a known reset, which ends by
- * itself, and a lost AI sign-in, which the person is asked for and the task above may lack too.
+ * once until a wake works again. Not reported are a usage limit that ends by itself within a day, and
+ * a lost AI sign-in, which the person is asked for and the task above may lack too. A weekly limit
+ * can leave the work undone for days, so that one is told.
  */
 async function reportFailedWake(
   transaction: Transaction<DatabaseSchema>,
@@ -1017,7 +1020,9 @@ async function reportFailedWake(
 ): Promise<void> {
   if (
     thread.parentThreadId === null ||
-    (failure?.code === harnessUsageLimitFailureCode && failure.usageLimitResetAt) ||
+    (failure?.code === harnessUsageLimitFailureCode &&
+      failure.usageLimitResetAt &&
+      Date.parse(failure.usageLimitResetAt) - Date.now() <= quietUsageLimitMs) ||
     (failure && classifyHomeAuthFailure(failure.code, failure.message))
   )
     return;

@@ -94,10 +94,12 @@ export interface HarnessAuthenticationRunnerRegistry {
  * a browser left open would become unbounded process-lifetime demand. Ready and
  * failed observations are deleted rather than retained because the Runner's
  * private home is the durable outcome; keeping terminal copies here would only
- * let stale process memory disagree with it.
+ * let stale process memory disagree with it. Why an attempt failed is kept for
+ * agents until that same deadline: it says what happened, not what is.
  */
 export class HarnessAuthenticationCoordinator {
   readonly #attempts = new Map<string, HarnessAuthenticationAttempt>();
+  readonly #failures = new Map<string, { readonly detail: string; readonly until: number }>();
   readonly #ended = new Set<
     (environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId) => void
   >();
@@ -340,6 +342,12 @@ export class HarnessAuthenticationCoordinator {
       : null;
   }
 
+  /** Why the last sign-in to the account failed, until another starts or its time is over. */
+  failure(environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId): string | null {
+    const failure = this.#failures.get(this.#key(environmentId, harnessInstanceId));
+    return failure && failure.until > this.#now() ? failure.detail : null;
+  }
+
   /** The time left on this exact attempt, or zero after it ends or is replaced. */
   trackAttempt(environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId): () => number {
     const attempt = this.#liveAttempt(environmentId, harnessInstanceId);
@@ -479,7 +487,13 @@ export class HarnessAuthenticationCoordinator {
   ): void {
     if (authentication.status !== "ready" && authentication.status !== "failed") return;
     if (!this.#deleteAttempt(attempt)) return;
-    if (authentication.status === "ready" && attempt.selection.mcpServer === undefined) {
+    if (attempt.selection.mcpServer !== undefined) return;
+    if (authentication.status === "failed") {
+      this.#failures.set(this.#key(attempt.environmentId, attempt.harnessInstanceId), {
+        detail: authentication.detail,
+        until: attempt.hardExpiresAt,
+      });
+    } else {
       attempt.authenticated = true;
       this.#notifyAuthenticated(attempt.environmentId, attempt.harnessInstanceId);
     }
@@ -499,6 +513,7 @@ export class HarnessAuthenticationCoordinator {
       return existing;
     }
     if (existing) this.#deleteAttempt(existing);
+    this.#failures.delete(this.#key(target.environment.id, target.harness.id));
     const createdAt = this.#now();
     const attempt: HarnessAuthenticationAttempt = {
       stop: new AbortController(),

@@ -4,7 +4,7 @@ import { collisionSkills } from "@opensteer/shared/test-support/agentSkills";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
@@ -1772,6 +1772,27 @@ describe("Pi resume", () => {
     const resumeLaunch = captured.filter((entry) => entry.fakePiProcess).at(-1)
       ?.fakePiProcess as JsonRecord;
     expect((resumeLaunch.argv as string[]).at(-1)).toBe(reference);
+    await resumed.stop();
+    await fixture.adapter.close();
+  });
+
+  it("keeps the history in the person's own Pi folder, where the next start finds it", async () => {
+    const fixture = await setup();
+    const ownPi = await temporaryDirectory();
+    const { FAKE_PI_SESSION_DIR: _fixed, ...environment } = fixture.context.environment;
+    const context: HarnessSessionContext = {
+      ...fixture.context,
+      environment: { ...environment, PI_CODING_AGENT_DIR: ownPi },
+      providerState: testProviderState(ownPi, "ambient"),
+    };
+    const first = await fixture.adapter.startSession(context);
+    await first.execute(fixture.turn("Remember this"));
+    const reference = first.providerSessionReference;
+    expect(dirname(reference)).toBe(join(ownPi, "sessions"));
+    await first.stop();
+
+    const resumed = await fixture.adapter.resumeSession(reference, context);
+    expect(resumed.providerSessionReference).toBe(reference);
     await resumed.stop();
     await fixture.adapter.close();
   });
