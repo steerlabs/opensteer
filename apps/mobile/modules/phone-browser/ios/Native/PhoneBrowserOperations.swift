@@ -269,13 +269,15 @@ import WebKit
     guard let url = action.request.url else { decisionHandler(.cancel); return }
     let scheme = url.scheme?.lowercased() ?? ""
     if action.navigationType == .formResubmitted {
-      // Reload and history must never silently repeat a purchase. A live page stays
-      // where it is. Only a lost main document needs a fresh GET for recovery.
+      // This page came from a form. Loading it again, for a reload, a step through history or a page
+      // that was let go, would send the form again and can repeat a purchase, so its address is
+      // visited afresh instead, as on Android. WebKit says nothing more of the load refused here:
+      // the fresh one takes over its ID, and ends the loading state it began.
       decisionHandler(.cancel)
       guard action.targetFrame?.isMainFrame == true,
-        let tab = tabs.values.first(where: { $0.webView === webView }), tab.documentId.isEmpty else { return }
+        let tab = tabs.values.first(where: { $0.webView === webView }) else { return }
       startLoad(tab, view: webView, url: tab.pendingURL.flatMap(URL.init(string:)) ?? url,
-        id: tab.recoveryNavigationId ?? UUID().uuidString)
+        id: tab.pendingURL == nil ? UUID().uuidString : tab.navigatingId)
       changed(tab)
       return
     }
