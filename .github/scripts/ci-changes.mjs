@@ -147,7 +147,7 @@ const harness = {
     "scripts/test-integration.ts",
     "deploy/compose",
     // Starts and stops nearly every process these tests run.
-    "apps/desktop/process-supervisor",
+    "apps/desktop/scripts/build-process-supervisor.ts",
   ],
   "browser-journeys": ["vitest.browser.config.ts"],
 };
@@ -584,6 +584,14 @@ export function decide(
         (testExtraInputs[test] ?? []).some((input) => under(file, input))
       )
         direct.add(test);
+    // The integration launcher builds the Linux supervisor. Go leaves out tests and other OSes.
+    if (
+      under(file, "apps/desktop/process-supervisor") &&
+      !/(_test|_windows|_darwin)\.go$|\.test\.ts$/.test(file)
+    ) {
+      whole.integration = true;
+      reasons.push(`integration runner: ${file}`);
+    }
     for (const [lane, runner] of Object.entries(runners)) {
       if (runner.roots.some((root) => under(file, root)) || runner.files.has(file)) {
         whole[lane] = true;

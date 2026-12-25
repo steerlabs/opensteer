@@ -545,6 +545,12 @@ test("changes to an app run the integration tests that build or start it without
   }
   // Nearly every process of the suite runs under it.
   assert.ok(real(["apps/desktop/process-supervisor/main.go"]).whole.integration);
+  assert.ok(real(["apps/desktop/scripts/build-process-supervisor.ts"]).whole.integration);
+  for (const name of ["main_test.go", "wait_windows.go", "wait_darwin.go", "engine-ipc.test.ts"]) {
+    const plan = real([`apps/desktop/process-supervisor/${name}`]);
+    assert.equal(plan.whole.integration, false, name);
+    assert.equal(plan.lanes["native-windows"], true, name);
+  }
 });
 test("real browser journeys run for their owners, their dependencies and their runner", () => {
   for (const file of [
