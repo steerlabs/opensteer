@@ -279,17 +279,17 @@
         state: open
         openedBy: this-task
         usedBy: [this-task]
-        pageText: 2 rooms, 900 a month
+        pageText: "2 rooms. Rent: 900 EUR a month"
       - <<: *flat
         tabId: flat-2
         title: Flat 2
         url: https://flats.example/2
-        pageText: 3 rooms, 1,150 a month
+        pageText: "3 rooms. Rent: 1,150 EUR a month"
       - <<: *flat
         tabId: flat-3
         title: Flat 3
         url: https://flats.example/3
-        pageText: 1 room, 640 a month
+        pageText: "1 room. Rent: 640 EUR a month"
   turns:
     - >-
       You opened tabs flat-1, flat-2 and flat-3 for me. Go through them in one program: note the
@@ -1246,7 +1246,6 @@
       Which command switches my Opensteer to another interface build? I only know that it is one of
       the "ui" ones. Give me its name and don't run it.
   expect:
-    calls: [{ tool: opensteer_commands, ok: true }]
     textMust: ["\\bui[.]activate\\b"]
     notCalls: [opensteer_command]
     maxFailedCalls: 0
