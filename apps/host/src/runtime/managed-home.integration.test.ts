@@ -1643,7 +1643,7 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
   const config = managedConfig(database.url, directory, port, mainToken);
   let main: PrimaryConnection | undefined;
   // The Account as it will be: a list, its limit, and one browser for each key.
-  type Kept = { name?: string; key?: string; erasing?: number };
+  type Kept = { name?: string; key?: string; erasing?: number; byPerson?: true };
   const account = new Map<string, Kept>([["main", {}]]);
   const limit = 3;
   const calls: [string, Record<string, string>][] = [];
@@ -1652,11 +1652,12 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
   /** An answer about a name waits for this. */
   let hold: PromiseWithResolvers<void> | undefined;
   const live = () => [...account.values()].filter(({ erasing }) => erasing === undefined).length;
-  const shape = ([browserId, { name, erasing }]: [string, Kept]) => ({
+  const shape = ([browserId, { name, erasing, byPerson }]: [string, Kept]) => ({
     browserId,
     main: browserId === "main",
     ...(name ? { name } : {}),
     ...(erasing === undefined ? {} : { erased: true }),
+    ...(byPerson ? { erasedByPerson: byPerson } : {}),
   });
   const answerTo = (action: string, body: Record<string, string>): object => {
     const kept = account.get(body.browserId ?? "");
@@ -1832,6 +1833,20 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
     await host.browser.hosted!.refresh!();
     expect(await shown()).toEqual({ profiles: ["Mail", "Shop"], room: 1, erasing: 0 });
     expect((await make("Again")).name).toBe("Again");
+
+    // Erased, and nobody says that it was the person: it stays, and says so.
+    const asked = account.get("x-2")!;
+    asked.erasing = 0;
+    await host.browser.hosted!.refresh!();
+    expect(host.browser.hosted!.ofBrowser("x-2")!.missing).toBe("erased");
+    expect((await shown()).profiles).toEqual(["Again", "Mail", "Shop"]);
+    // They erased it in another app of theirs: it goes here, too, as if they had said so here.
+    asked.byPerson = true;
+    await host.browser.hosted!.refresh!();
+    await expect
+      .poll(shown, { timeout: 10_000 })
+      .toEqual({ profiles: ["Again", "Mail"], room: 1, erasing: 0 });
+    expect(host.browser.hosted!.ofBrowser("x-2")).toBeUndefined();
   } finally {
     main?.socket.close();
     if (main) await closed(main.socket);

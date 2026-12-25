@@ -35,6 +35,8 @@ export interface PlacedBrowser {
   readonly name?: string | undefined;
   /** The Account's own word that nothing of it is left. That it is not listed says less. */
   readonly erased?: true | undefined;
+  /** And that it was the person who erased it. Without this word its profile stays, marked. */
+  readonly erasedByPerson?: true | undefined;
 }
 export interface HostedPlacement {
   readonly browsers: readonly PlacedBrowser[];
@@ -56,6 +58,7 @@ const placementAnswer = z.object({
         main: z.boolean(),
         name: z.string().optional(),
         erased: z.literal(true).optional(),
+        erasedByPerson: z.literal(true).optional(),
       }),
     )
     .optional(),
@@ -134,7 +137,7 @@ export class HostedAccount {
       const main = { ...browsers.find((b) => b.browserId === hosted.browserId), ...hosted };
       return {
         browsers: [
-          { ...main, main: true, erased: undefined },
+          { ...main, main: true, erased: undefined, erasedByPerson: undefined },
           ...browsers
             .filter((b) => b.browserId !== hosted.browserId)
             .map((b) => ({ ...b, main: false })),

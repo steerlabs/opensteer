@@ -657,6 +657,48 @@ describeStore("Several cloud browsers of one Home", (it) => {
     }
   });
 
+  it("deletes a profile whose browser the person erased elsewhere, while an agent works in it", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "erased-elsewhere");
+    const { authority, browser, home, ownerId, personal, work } = f;
+    const { sessionId } = work;
+    const names = async () => (await f.store.listBrowserProfiles(ownerId)).map(({ name }) => name);
+    const placed = { browserId: "x-two", main: false };
+    try {
+      // As the runtime has it, with an Account that keeps a list.
+      home.room = 0;
+      await browser.openAgentSession({ ...authority, sessionId });
+      const ended = vi.fn();
+      await browser.attachCdpForAgent({ ...authority, sessionId }, () => {}, ended);
+      const before = await names();
+      // Not on the list, erased with its computer, and the main one: none of it is the person's word.
+      for (const said of [placed, { ...placed, erased: true as const }])
+        expect(await browser.deleteErasedProfiles([said])).toBe(true);
+      const main = { browserId: "one", main: true, erasedByPerson: true as const };
+      expect(await browser.deleteErasedProfiles([main])).toBe(true);
+      expect(await names()).toEqual(before);
+      expect(ended).not.toHaveBeenCalled();
+
+      home.ofBrowser("x-two")!.missing = "erased";
+      const erased = { ...placed, erased: true, erasedByPerson: true } as const;
+      expect(await browser.deleteErasedProfiles([erased])).toBe(true);
+      expect(await names()).toEqual(["Personal"]);
+      expect((await work.tabs.snapshot(ownerId)).rows.map(({ id }) => id)).toEqual([
+        personal.id("mail"),
+      ]);
+      // The agent hears what it hears of any deleted profile.
+      expect(ended).toHaveBeenCalledTimes(1);
+      await expect(
+        browser.attachCdpForAgent({ ...authority, sessionId }, () => {}),
+      ).rejects.toThrow("This tab has ended");
+      // Named again, there is nothing left to do.
+      expect(await browser.deleteErasedProfiles([erased])).toBe(true);
+    } finally {
+      await f.close();
+    }
+  });
+
   it.for(["page", "putting away"] as const)(
     "saves a browser's first page or puts its profile away, never both: the %s came first",
     async (first, { storeFixture }) => {

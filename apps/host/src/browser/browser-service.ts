@@ -1,5 +1,10 @@
 import { BrowserConnectionLost, HostedCdp, hostedStandard } from "./hosted-cdp.js";
-import { profileName, type HostedBrowser, type HostedHome } from "./hosted-home.js";
+import {
+  profileName,
+  type HostedBrowser,
+  type HostedHome,
+  type PlacedBrowser,
+} from "./hosted-home.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { canMergeWheelDeltas } from "@opensteer/shared/browserTouch";
@@ -1792,6 +1797,25 @@ export class BrowserService {
     return (await this.#localProfiles?.pendingDeletions(input.ownerId))?.find(
       (item) => item.profileId === input.profileId,
     );
+  }
+
+  /**
+   * Deletes the profiles of the cloud browsers that the person erased in another app of theirs, as
+   * if they had said so here. Answers whether none of them is left.
+   */
+  async deleteErasedProfiles(browsers: readonly PlacedBrowser[]): Promise<boolean> {
+    let done = true;
+    for (const { browserId, erasedByPerson } of browsers) {
+      const hosted = erasedByPerson && this.hosted?.ofBrowser(browserId);
+      // The one in front stays: the Home has no other yet.
+      if (!hosted || hosted === this.hosted?.main) continue;
+      const { ownerId, profileId } = hosted.catalog;
+      await this.deleteProfile({ ownerId, profileId }).catch((error: unknown) => {
+        this.#onError(error);
+        done = false;
+      });
+    }
+    return done;
   }
 
   #stopDeletedProfileSession(session: BrowserSessionRecord): Promise<void> {

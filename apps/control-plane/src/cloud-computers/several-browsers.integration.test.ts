@@ -207,6 +207,10 @@ integration("Several cloud browsers of one computer", () => {
     for (const browserId of [h.main, h.second])
       expect(await h.ask("open", { ...who, browserId })).toEqual(url(browserId));
     await set({ deletionRequestedAt: f.now, vmDestroyedAt: f.now, backupsUnreadableAt: f.now });
+    // Erased with its computer, and not at the person's word for this one.
+    const { browsers } = await h.ask("placement", {}, lists);
+    expect(browsers).toMatchObject([{ browserId: h.second, erased: true }]);
+    expect(browsers[0]).not.toHaveProperty("erasedByPerson");
     const gone = () =>
       db
         .selectFrom("cloudComputers")
@@ -362,10 +366,14 @@ integration("Several cloud browsers of one computer", () => {
     await pass();
     expect(new Set(asked("/close"))).toEqual(new Set([browserId]));
     expect(await erase(browserId)).toEqual({ erased: true });
-    // It stays on the list as erased, takes no room, and its key makes no new one.
+    // It stays on the list as erased, takes no room, and its key makes no new one. The list also
+    // says that it was the person: they still have the computer.
     const erased = { browserId, main: false, name: "Work", erased: true };
     expect(await h.ask("placement", {}, lists)).toMatchObject({
-      browsers: [{ browserId: h.main, main: true }, erased],
+      browsers: [
+        { browserId: h.main, main: true },
+        { ...erased, erasedByPerson: true },
+      ],
       room: 1,
     });
     expect(await h.ask("make", asking)).toEqual({ browser: erased });

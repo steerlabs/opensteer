@@ -3082,8 +3082,9 @@ export async function createHostRuntime(
     };
     /**
      * Makes the Home's cloud browsers those of this answer. None disappears by itself: one the
-     * Account does not name stays with its tabs, marked, until the person deletes it. Only a profile
-     * nothing was ever in goes silently. One the person deleted never comes back, whatever is named.
+     * Account does not name stays with its tabs, marked, until the person deletes it, here or in
+     * another app of theirs (`deleteErasedProfiles`). Only a profile nothing was ever in goes
+     * silently. One the person deleted never comes back, whatever is named.
      * Answers whether anything changed.
      */
     const bindBrowsers = async (
@@ -3238,10 +3239,12 @@ export async function createHostRuntime(
         const changed = await bindBrowsers(runnerId, placement);
         if (!placement?.confirmed || !hostedHome?.runs(runnerId))
           return { changed, settled: false };
+        const gone = await browser.deleteErasedProfiles(placement.browsers);
         const told = placement.room === undefined || (await tellAccount(hostedHome, placement));
         return {
           changed,
-          settled: told && hostedHome.main.catalog.browserId === placement.browsers[0]?.browserId,
+          settled:
+            gone && told && hostedHome.main.catalog.browserId === placement.browsers[0]?.browserId,
         };
       });
       if (initialMain) questions.asked();

@@ -288,8 +288,10 @@ export function registerBrowserAppRoutes(
         : undefined;
 
   type Computer = NonNullable<Awaited<ReturnType<CloudBrowsers["ofAccount"]>>>;
-  const shown = ({ erased, ...browser }: ListedBrowser, usable: boolean) => ({
-    ...browser,
+  const shown = ({ browserId, main, name, erased }: ListedBrowser, usable: boolean) => ({
+    browserId,
+    main,
+    ...(name === undefined ? {} : { name }),
     state: erased ? "erased" : usable ? "ready" : "unavailable",
   });
   /** Changes a list: refused as opening is, and answered as the list says it. */

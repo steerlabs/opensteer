@@ -42,8 +42,10 @@ export interface ListedBrowser {
   readonly browserId: string;
   readonly main: boolean;
   readonly name?: string;
-  /** The person deleted it. It never opens again. */
+  /** It never opens again: the person deleted it, or its computer is being deleted. */
   readonly erased?: true;
+  /** It was the person, who still has the computer. Said to the Home, whose profile of it goes too. */
+  readonly erasedByPerson?: true;
 }
 
 const login = z
@@ -421,12 +423,20 @@ export class CloudBrowsers {
     if (!this.options.controller) return [];
     const rows = await this.#kept(this.db, deploymentId)
       .select(["b.browser", "b.main", "b.name", "b.state"])
+      // Two things end a further browser: the person's word (`erase`), and losing the computer.
+      .select(
+        sql<boolean>`c.deletion_requested_at is null and c.tombstoned_at is null
+          and c.state <> 'deleted' and c.account_id is not null`.as("kept"),
+      )
       .where((eb) => eb.or([eb("b.state", "in", ["first", "open"]), eb("b.main", "=", false)]))
       .orderBy("b.main", "desc")
       .orderBy("b.createdAt")
       .orderBy("b.browser")
       .execute();
-    return rows.map(listed);
+    return rows.map(({ kept, ...row }) => {
+      const browser = listed(row);
+      return browser.erased && kept ? { ...browser, erasedByPerson: true } : browser;
+    });
   }
   /** How many browsers the Home's computer may have, and how many more can be made now. */
   async room(deploymentId: string) {
