@@ -4456,7 +4456,7 @@ function memoryPassOffHome() {
     select 1 from threads anchor
     join execution_environments env on env.id = anchor.environment_id
     join personal_settings personal on personal.agent_home_computer_id = env.runner_id
-    where anchor.id = triggers.anchor_thread_id and anchor.purpose = 'background-job'
+    where anchor.id = triggers.anchor_thread_id
       and env.kind = 'main' and not personal.agent_home_rebind
       and personal.owner_id = triggers.created_by and anchor.created_by = personal.owner_id
   ))`;
