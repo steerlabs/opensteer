@@ -242,27 +242,34 @@ async function lastSeen(
   run: Pick<RunRow, "id" | "runOrdinal" | "seedInputId" | "threadId">,
 ): Promise<string> {
   const said = await replyBefore(transaction, run);
-  const finished = await transaction
+  // A call that started something in the background ended at once. What it started did not.
+  const behind = (status: "running" | "ended") =>
+    sql<boolean>`exists (select from execution_nodes node where node.run_id = tool_calls.run_id
+      and node.origin_call_id = tool_calls.call_id
+      and ${status === "running" ? sql`node.status = 'running'` : sql`node.status <> 'completed'`})`;
+  const ended = await transaction
     .selectFrom("toolCalls")
-    .select(["isError", "step", "tool"])
+    .select(["isError", "step", "tool", behind("ended").as("cutOff")])
     .select(sql<string | null>`left(arguments::text, 400)`.as("argumentPreview"))
     .where("runId", "=", run.id)
     .where("nodeId", "is", null)
     .where("status", "=", "completed")
+    // The note names it already, among what was running.
+    .where((expression) => expression.not(behind("running")))
     .orderBy("completionOrder", "desc")
     .limit(10)
     .execute();
   return [
     "The end of your conversation may be gone. Opensteer saw this happen:",
     ...(said ? [`- You had finished the work before this one with: ${utf8Prefix(said, 600)}`] : []),
-    ...(finished.length ? [] : ["- No step of the present work had finished."]),
-    ...finished
-      .reverse()
-      .map(
-        (call) =>
-          `- ${call.step.result?.declined ? "Declined" : call.isError ? "Failed" : "Finished"} in the present work: ${utf8Prefix(call.tool?.name ?? "Tool", 80)} ${utf8Prefix(call.argumentPreview ?? "", 300)}`,
-      ),
-    ...(finished.length === 10
+    ...(ended.length ? [] : ["- No step of the present work had finished."]),
+    ...ended.reverse().map(
+      (call) =>
+        // "Finished" only what was seen to end well. An orderly stop ends a running command with an
+        // error, and it may have had its effect by then.
+        `- ${call.step.result?.declined ? "Declined in the present work" : call.isError || call.cutOff ? "Failed or was cut off in the present work, unknown whether it took effect" : "Finished in the present work"}: ${utf8Prefix(call.tool?.name ?? "Tool", 80)} ${utf8Prefix(call.argumentPreview ?? "", 300)}`,
+    ),
+    ...(ended.length === 10
       ? ["- Read earlier steps with opensteer_task_read view activity."]
       : []),
   ].join("\n");
