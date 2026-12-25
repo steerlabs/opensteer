@@ -841,6 +841,7 @@ export function Sidebar({
             ...(doneMore ? ["done:more"] : []),
           ]
         : [
+            ...namedDrafts.map(({ draftId }) => `draft:${draftId}`),
             ...activeRows.map((row) => row.key),
             ...(snoozed.length > 0 ? ["snoozed", ...snoozed.map((row) => row.threadId)] : []),
             ...(list.hasMore ? ["show-more"] : []),
@@ -853,7 +854,6 @@ export function Sidebar({
   const taskSignature = [
     ...pinnedRows.map((row) => row.key),
     tasksHeadKey,
-    ...(view === "active" ? namedDrafts.map(({ draftId }) => `draft:${draftId}`) : []),
     ...viewKeys,
     ...[...pinnedRows, ...activeRows].flatMap((row) => {
       const group = groupOver(row);
