@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { glob, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { glob, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -109,6 +110,64 @@ describe("container build context", () => {
     }
   });
 
+  it.each([
+    ["arm64", ["cli-linux-arm64", "cli-linux-arm64-musl"]],
+    [
+      "x64",
+      [
+        "cli-linux-x64",
+        "cli-linux-x64-baseline",
+        "cli-linux-x64-baseline-musl",
+        "cli-linux-x64-musl",
+      ],
+    ],
+  ])("keeps the one OpenCode build a glibc %s Runner starts", async (architecture, installed) => {
+    const containerfile = await readFile(resolve("deploy/container/Containerfile"), "utf8");
+    const prune = /find \/output\/runner [^\n]*@opencode[^\n]* -exec rm -rf \{\} \+/u.exec(
+      containerfile,
+    )?.[0];
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-opencode-"));
+    try {
+      // As pnpm lays them out: each package in its store directory, linked from the stub's own
+      // node_modules and from the store's.
+      const store = join(directory, "node_modules/.pnpm");
+      const stub = join(store, "@opencode+cli@2.5.1/node_modules/@opencode");
+      const hoisted = join(store, "node_modules/@opencode");
+      await Promise.all([
+        mkdir(join(stub, "cli/bin"), { recursive: true }),
+        mkdir(hoisted, { recursive: true }),
+      ]);
+      await writeFile(join(stub, "cli/package.json"), '{"name":"@opencode/cli"}');
+      for (const name of installed) {
+        const own = `@opencode+${name}@2.5.1/node_modules/@opencode/${name}`;
+        await mkdir(join(store, own, "bin"), { recursive: true });
+        await writeFile(join(store, own, "bin/opencode"), name);
+        await symlink(join("../../..", own), join(stub, name));
+        await symlink(join("../..", own), join(hoisted, name));
+      }
+      await promisify(execFile)("sh", ["-c", prune!.replaceAll("/output/runner", directory)]);
+      const kept = `cli-linux-${architecture}`;
+      expect((await readdir(store)).sort()).toEqual([
+        `@opencode+${kept}@2.5.1`,
+        "@opencode+cli@2.5.1",
+        "node_modules",
+      ]);
+      expect(await readdir(hoisted)).toEqual([kept]);
+      // What the Runner resolves (packages/harness-opencode/src/executable.ts).
+      const resolved = createRequire(join(stub, "cli/package.json")).resolve(
+        `@opencode/${kept}/bin/opencode`,
+      );
+      expect(await readFile(resolved, "utf8")).toBe(kept);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+    // The built image holds one, and `verify-harness-runtimes-main.js` beside this runs it.
+    const runner = containerfile.slice(containerfile.indexOf("FROM node-runtime AS runner\n"));
+    expect(runner).toMatch(
+      /test "\$\(find node_modules\/\.pnpm [^\n]*'@opencode\+cli-\*'[^\n]*\)" = 1 && \\\n[^\n]*node dist\/verify-harness-runtimes-main\.js/u,
+    );
+  });
+
   it("builds every deployable image from one exact release identity", async () => {
     const [containerfile, bake] = await Promise.all([
       readFile(resolve("deploy/container/Containerfile"), "utf8"),
@@ -140,9 +199,7 @@ describe("container build context", () => {
     expect(host).toContain(
       "OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE=/app/process-supervisor/opensteer-process-supervisor",
     );
-    expect(host).toContain(
-      "COPY --from=process-supervisor-build --chmod=0555 /output/opensteer-process-supervisor ./process-supervisor/opensteer-process-supervisor",
-    );
+    expect(host).toContain("COPY --from=process-supervisor-build /layer/ /");
   });
 
   it("packages the verified Web distribution into the Host image", async () => {
@@ -180,11 +237,59 @@ describe("container build context", () => {
     expect(runnerStage).toContain(
       "OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE=/app/process-supervisor/opensteer-process-supervisor",
     );
-    expect(runnerStage).toContain(
-      "COPY --from=process-supervisor-build --chmod=0555 /output/opensteer-process-supervisor ./process-supervisor/opensteer-process-supervisor",
-    );
+    expect(runnerStage).toContain("COPY --from=process-supervisor-build /layer/ /");
     expect(runnerStage).not.toContain("fuse3");
     expect(runnerStage).not.toContain("/etc/mtab");
+  });
+
+  it("proves the native file helper opens a folder under its containment, in a request it accepts", async () => {
+    const containerfile = await readFile(resolve("deploy/container/Containerfile"), "utf8");
+    const main = resolve("apps/runner/native-fs-helper/main.go");
+    const source = await readFile(main, "utf8");
+    const probe =
+      /printf '%s' '([^'\n]+)' \| \\\n\s*\.\/native-fs-helper\/opensteer-native-fs \| \\\n\s*node -e '([^'\n]+)' \/tmp\/native-fs-main\.go/u.exec(
+        containerfile,
+      );
+    expect(probe).not.toBeNull();
+    const [, sent, program] = probe!;
+    // The helper refuses a property it does not know, and one of these policies is required.
+    const known = [
+      .../type request struct \{([^}]*)\}/u.exec(source)![1]!.matchAll(/json:"([^",]+)/gu),
+    ].map(([, name]) => name);
+    const request = JSON.parse(sent!) as Record<string, string>;
+    expect(known).toEqual(expect.arrayContaining(Object.keys(request)));
+    expect(request).toMatchObject({ operation: "probe", rootPolicy: "isolated-mount" });
+
+    const version = /helperBinaryVersion\s*=\s*"([^"]+)"/u.exec(source)![1];
+    const opened = {
+      binaryIdentity: "opensteer-native-fs",
+      binaryVersion: version,
+      containment: "linux-openat2",
+      ok: true,
+      platform: "linux",
+      result: {},
+    };
+    const accepts = async (answer: string) => {
+      const child = promisify(execFile)(process.execPath, ["-e", program!, main]);
+      child.child.stdin!.end(answer);
+      return await child.then(
+        () => true,
+        () => false,
+      );
+    };
+    const refusal = { code: "invalid-request", message: "Native filesystem request is invalid" };
+    expect(
+      await Promise.all(
+        [
+          JSON.stringify(opened),
+          // What the build took for a proof before: a refusal that names the binary.
+          JSON.stringify({ ...opened, ok: false, result: undefined, error: refusal }),
+          JSON.stringify({ ...opened, binaryVersion: "0.0.1" }),
+          JSON.stringify({ ...opened, containment: "posix-openat-nofollow" }),
+          "",
+        ].map(accepts),
+      ),
+    ).toEqual([true, false, false, false, false]);
   });
 
   it("projects exact Browser and Runner OCI seccomp profiles", async () => {

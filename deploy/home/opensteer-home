@@ -137,7 +137,9 @@ case "${1:-}" in
     recover_home
     snapshot=$(pod_snapshot) || snapshot=''
     pid=$(snapshot_host_pid "$snapshot") || pid=''
-    if [[ -n $pid ]] && host_is_superseded; then
+    # A yes stops this Home for good, so its Host is asked again through Docker: the PID is from a
+    # look a moment ago, and another process may have it by now.
+    if [[ -n $pid ]] && host_is_superseded "$pid" && host_is_superseded; then
       durable_marker "$home_dir/superseded"
       compose down
       echo 'This Home moved to another computer; stopping it.'
