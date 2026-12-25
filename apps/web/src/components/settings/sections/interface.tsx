@@ -128,7 +128,12 @@ function InterfaceUpdate({
         ", release " +
         update.release +
         ".",
-      update.merged && "The merge is kept in ui/updates/" + update.merged + ".bundle.",
+      update.merged &&
+        "The merge is kept in ui/updates/" +
+          update.merged +
+          ".bundle, and what stopped its build in " +
+          update.merged +
+          ".log beside it.",
       "Work in a separate copy and ask me to use the result in this task.",
     ]
       .filter(Boolean)
