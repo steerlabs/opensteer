@@ -270,7 +270,7 @@ it("checks all disconnected destinations in one read and only signals the manage
     signal.signal,
   );
   await setImmediate();
-  expect(enrollment).toHaveBeenCalledExactlyOnceWith([other.id, run.id, script.id]);
+  expect(enrollment).toHaveBeenCalledExactlyOnceWith([other.environmentId, environmentId]);
   expect(fetch).toHaveBeenCalledTimes(1);
   const [target, init] = fetch.mock.calls[0]!;
   expect(String(target)).toBe(

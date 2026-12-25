@@ -26,7 +26,6 @@ import {
   freshContextBoundary,
   sinceClear,
 } from "./fresh-context.js";
-import { isMemoryPassWake } from "./memory-pass-store.js";
 import { moveTranscriptMessageToTail } from "./message-visibility.js";
 import { endAttempt, type RunAttemptRow, type RunnerStatementAttempt } from "./run-attempts.js";
 import { settleFinishChildren, finalizeRunTransaction } from "./run-finalization.js";
@@ -105,13 +104,6 @@ async function replyBefore(
   transaction: Transaction<DatabaseSchema>,
   run: Pick<RunRow, "runOrdinal" | "seedInputId" | "threadId">,
 ): Promise<string | undefined> {
-  const seed = await transaction
-    .selectFrom("threadInputs")
-    .select("authoritySource")
-    .where("messageId", "=", run.seedInputId)
-    .executeTakeFirst();
-  if (!seed || (await isMemoryPassWake(transaction, run.threadId, seed.authoritySource)))
-    return undefined;
   const boundary = await freshContextBoundary(transaction, run);
   const reply = await transaction
     .selectFrom("messages")
@@ -894,24 +886,19 @@ export async function recoverPreStartBrokenSessionTransaction(
   const seed = await tx
     .selectFrom("threadInputs")
     .innerJoin("messages", "messages.id", "threadInputs.messageId")
-    .select([
-      "threadInputs.authoritySource",
-      "threadInputs.freshContext",
-      "messages.sequence as seedSequence",
-    ])
+    .select(["threadInputs.freshContext", "messages.sequence as seedSequence"])
     .where("threadInputs.messageId", "=", run.seedInputId)
     .executeTakeFirst();
   if (!seed) return false;
 
-  const initialContext =
-    !seed.freshContext && !(await isMemoryPassWake(tx, run.threadId, seed.authoritySource))
-      ? await computeFreshSessionInitialContext(tx, {
-          threadId: run.threadId,
-          seedSequence: seed.seedSequence,
-          runOrdinal: run.runOrdinal,
-          boundary: await freshContextBoundary(tx, run),
-        })
-      : null;
+  const initialContext = seed.freshContext
+    ? null
+    : await computeFreshSessionInitialContext(tx, {
+        threadId: run.threadId,
+        seedSequence: seed.seedSequence,
+        runOrdinal: run.runOrdinal,
+        boundary: await freshContextBoundary(tx, run),
+      });
 
   await lockRunProjectionRows(tx, { threadIds: [run.threadId], runIds: [run.id] });
 

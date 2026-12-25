@@ -29,6 +29,11 @@ it("keeps the plan stable across tasks and invalidates a warm plan when instruct
   expect(RunAgentToolsPlanSchema.parse(ordinary)).toEqual(ordinary);
   expect(ordinary.skills).toContain("opensteer:memory");
   expect(ordinary.skills).toContain("opensteer:home-setup");
+  // A Runner from before the manager skill refuses a Run that names it.
+  expect(agentToolsPlanForRun({ ...input, managerSkill: false }).skills).toEqual(
+    ordinary.skills.filter((name) => name !== "opensteer:manager"),
+  );
+  expect(ordinary.skills).toContain("opensteer:manager");
   expect(agentToolsPlanForRun({ ...input }).toolsRevision).toBe(ordinary.toolsRevision);
   // A Runner from before this skill refuses a Run that names it.
   expect(ordinary.skills).toContain("opensteer:code");
@@ -129,7 +134,7 @@ it("describes work beyond the turn only when the run can arrange it", () => {
   expect(shared.skills).not.toContain("opensteer:automations");
   expect(restricted.skills).not.toContain("opensteer:interface");
   expect(restricted.skills).not.toContain("opensteer:plugins");
-  expect(personal.instructions).toContain("memory/open.md");
+  expect(personal.instructions).toContain("`memory/` (notes)");
   expect(shared.instructions).not.toMatch(/Agent home|AGENTS\.md|memory\//u);
 });
 

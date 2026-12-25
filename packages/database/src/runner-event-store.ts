@@ -93,6 +93,7 @@ import { requestInsert } from "./request-store.js";
 import { enqueueChannelConversationStatus, enqueueChannelReply } from "./channel-deliveries.js";
 import { executionBindingHolds, refuseExecutionBinding } from "./execution-authority.js";
 import { runAnswers, undeliveredRunAnswers } from "./run-reply.js";
+import { tellTurnReply } from "./person-message-store.js";
 import {
   revokeRunGrants,
   runHasActiveGrant,
@@ -170,6 +171,7 @@ async function lockStatementThread(tx: Transaction<DatabaseSchema>, threadId: Th
       "threads.harnessInstanceId",
       "threads.accessMode",
       "threads.modelSelection",
+      "threads.chat",
       eb
         .selectFrom("principals")
         .select("displayName")
@@ -847,7 +849,7 @@ async function applyEventProjection(
       }
       break;
     case "run.phase":
-      await projectRunPhase(transaction, mutation, event, links, run);
+      await projectRunPhase(transaction, mutation, event, links, run, thread);
       break;
     case "node.started":
       if (event.data.parentNodeId)
@@ -1055,11 +1057,12 @@ async function applyEventProjection(
 
 /**
  * A turn ended with background work still running, or another turn began in
- * the same Run. A channel hears each turn's reply when that turn ends, once,
- * rather than only when the Run does. Entering `background` — or receiving a
- * coalesced `background` activity checkpoint while already in `background` —
- * sets a fresh inactivity deadline (`runBackgroundMaxMs` from now); returning
- * to an active foreground turn (`turn`) clears it.
+ * the same Run. A channel, and the person who waits in a chat, hear each turn's
+ * reply when that turn ends, once, rather than only when the Run does. Entering
+ * `background` — or receiving a coalesced `background` activity checkpoint while
+ * already in `background` — sets a fresh inactivity deadline
+ * (`runBackgroundMaxMs` from now); returning to an active foreground turn
+ * (`turn`) clears it.
  */
 async function projectRunPhase(
   transaction: Transaction<DatabaseSchema>,
@@ -1075,11 +1078,14 @@ async function projectRunPhase(
     RunRow,
     | "assignmentId"
     | "backgroundHoldsCompletion"
+    | "personWaited"
     | "phase"
     | "replyTarget"
+    | "requestedBy"
     | "threadId"
     | "turnReplyMessageId"
   >,
+  thread: Pick<StatementThread, "chat">,
 ): Promise<void> {
   const background = event.data.phase === "background";
   const phaseChanged = event.data.phase !== run.phase;
@@ -1089,8 +1095,9 @@ async function projectRunPhase(
   const completionChanged = holdsCompletion !== run.backgroundHoldsCompletion;
   const now = executionDate(transaction);
   const replyTarget = run.replyTarget ? ReplyTargetSchema.parse(run.replyTarget) : null;
+  const inChat = replyTarget === null && thread.chat;
   const answers =
-    background && replyTarget?.kind === "channel"
+    background && (inChat || replyTarget?.kind === "channel")
       ? await runAnswers(transaction, {
           id: event.runId,
           threadId: run.threadId,
@@ -1151,6 +1158,20 @@ async function projectRunPhase(
       });
     }
   }
+  // What a chat's own Run said while nobody waited is passed over: a message that joins it is not
+  // answered with that.
+  if (pendingReplies.length > 0 && inChat && run.personWaited)
+    await tellTurnReply(
+      transaction,
+      mutation,
+      pendingReplies.map(({ id }) => id),
+      {
+        threadId: run.threadId,
+        runId: event.runId,
+        addressedToUserId: run.requestedBy,
+        at: now,
+      },
+    );
   if (wakingAssignment)
     await deliverConversationInputsInTransaction(transaction, event.runId, true);
   if (completionChanged) mutation.ownWorkChanged(run.threadId);

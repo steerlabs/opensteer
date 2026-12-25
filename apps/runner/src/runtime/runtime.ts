@@ -182,7 +182,6 @@ import {
   readAgentHomeSettings,
   watchAgentHomeSettings,
 } from "../settings/agent-home-settings.js";
-import { syncMemoryPassPrompts } from "../settings/memory-pass-prompts.js";
 import { BrowserCdpRelay } from "../browser/browser-cdp-relay.js";
 import { CredentialProxy } from "../credentials/credential-proxy.js";
 import { RunCredentials } from "../credentials/run-credentials.js";
@@ -955,22 +954,8 @@ export class RunnerRuntime {
       if (workspace) this.#settingsHome = workspace.path;
     }
     if (!this.#settingsHome) return;
-    await this.#syncMemoryPassPrompts(this.#settingsHome);
     if (!this.#stopSettingsWatch) this.#watchAgentHomeSettings(this.#settingsHome);
     return this.#settingsReports;
-  }
-  async #syncMemoryPassPrompts(agentHomePath: string): Promise<void> {
-    const memorySkillPath = this.#agentSkills.paths["opensteer:memory"];
-    if (!memorySkillPath) return;
-    await syncMemoryPassPrompts({
-      agentHomePath,
-      memorySkillPath,
-      stateDirectory: this.#privateStateDirectory,
-    }).catch((error: unknown) => {
-      this.#logger?.error("Failed to sync memory pass prompts", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
   }
   #readAgentHomeSettingsInBackground(path: string): void {
     void this.#readAgentHomeSettings(path).catch((error: unknown) => {
@@ -5453,9 +5438,6 @@ export class RunnerRuntime {
         : undefined;
       if (folders.agentHome) {
         this.#readAgentHomeSettingsInBackground(folders.agentHome);
-        if (context.personalContext && context.agentTools.skills.includes("opensteer:memory")) {
-          await this.#syncMemoryPassPrompts(folders.agentHome);
-        }
       }
       for (const warning of new Set(homeSkills.warnings)) {
         this.#logger?.info(warning, {

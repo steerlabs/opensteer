@@ -53,6 +53,7 @@ const testAgentSkills = {
     "opensteer:skills": "/runner/agent-skills/skills/skills",
     "opensteer:memory": "/runner/agent-skills/skills/memory",
     "opensteer:home-setup": "/runner/agent-skills/skills/home-setup",
+    "opensteer:manager": "/runner/agent-skills/skills/manager",
     "opensteer:plugins": "/runner/agent-skills/skills/plugins",
     "opensteer:browser": "/runner/agent-skills/skills/browser",
     "opensteer:code": "/runner/agent-skills/skills/code",

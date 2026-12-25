@@ -123,10 +123,18 @@ const taskFields = [
   "pinned",
   "orderKey",
   "groupId",
+  "chat",
 ] as const;
 
 /** A Run of this thread waits to start and none is executing (the task row's `runQueued`). */
 export const threadRunQueued = sql<boolean>`(exists (select 1 from runs where runs.thread_id = threads.id and runs.status = 'queued') and not exists (select 1 from runs where runs.thread_id = threads.id and runs.status in ('starting','running','waiting')))`;
+
+/**
+ * The person waits for the Run under way, the one the task's status is of: they wrote in it, or
+ * answered it (the task row's `personWaiting`). Nobody waits for what works on its own, nor for
+ * work a reply left running.
+ */
+export const threadPersonWaiting = sql<boolean>`(threads.status in ('running','waiting') and coalesce((select runs.person_waited and runs.phase = 'turn' from runs where runs.thread_id = threads.id and runs.maintenance is null and runs.status in ('queued','starting','running','waiting') order by runs.run_ordinal asc limit 1), false))`;
 
 /** Active provider retry on the earliest executing Run, or null (short-circuited for settled tasks). */
 export const threadProviderRetry = sql<
@@ -139,6 +147,7 @@ export function currentTasks(tx: PersonalMutationTransaction, viewerId: UserId) 
     .selectFrom("threads")
     .select(taskFields)
     .select(threadRunQueued.as("runQueued"))
+    .select(threadPersonWaiting.as("personWaiting"))
     .select(threadProviderRetry.as("retry"))
     .where("createdBy", "=", viewerId)
     .where("removedAt", "is", null);
@@ -149,6 +158,10 @@ function currentSidebarTasks(tx: PersonalMutationTransaction, viewerId: UserId) 
   return currentTasks(tx, viewerId).where(sidebarTaskSql());
 }
 
+/**
+ * Every open chat is among them, at work or not, so it is loaded however long ago it began: the
+ * person goes on in it, and its place is not among the settled tasks.
+ */
 function activeTaskIds(viewerId: UserId) {
   return sql<{ taskId: ThreadId }>`(
     select threads.id as task_id
@@ -167,6 +180,12 @@ function activeTaskIds(viewerId: UserId) {
     where threads.created_by = ${viewerId} and ${sidebarTaskSql()}
       and threads.removed_at is null and threads.done_at is null
       and threads.status not in ('archived','running','waiting')
+    union
+    select threads.id as task_id
+    from threads
+    where threads.created_by = ${viewerId} and threads.chat and ${sidebarTaskSql()}
+      and threads.removed_at is null and threads.done_at is null
+      and threads.status <> 'archived'
   )`.as("active_tasks");
 }
 
@@ -195,11 +214,15 @@ export function taskWindowQuery(
     .$if(input.window === "done", (part) => part.where(sql<boolean>`status <> 'archived'`))
     // The shell lists every active task, so the open list beside it is the settled ones.
     .$if(input.window === "recent", (part) =>
-      part.where(sql<boolean>`status not in ('archived','running','waiting')`)
-        .where(sql<boolean>`not exists (
+      part
+        .where(sql<boolean>`status not in ('archived','running','waiting')`)
+        .where(
+          sql<boolean>`not exists (
           select 1 from delegations d
           where d.parent_thread_id = threads.id and ${outstandingDelegation("d")} offset 0
-        )`),
+        )`,
+        )
+        .where("chat", "=", false),
     )
     .$if(input.window === "recent", (part) =>
       part.orderBy("pinned", "desc").orderBy("orderKey", "asc").orderBy("id", "asc"),

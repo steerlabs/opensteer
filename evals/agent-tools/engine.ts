@@ -27,7 +27,7 @@ import {
 } from "../../apps/runner/src/skills/agent-skills.js";
 import { resolveSkillPlan } from "../../apps/runner/src/skills/skill-plan.js";
 import { discoverAgentHomeSkills } from "../../apps/runner/src/skills/agent-home-skills.js";
-import { syncMemoryPassPrompts } from "../../apps/runner/src/settings/memory-pass-prompts.js";
+import { AgentHomeManager } from "../../apps/runner/src/folders/agent-home.js";
 import { inputForCaseTurn, type EvalCase } from "./cases.js";
 import type { startFakeHost } from "./host.js";
 import { isolate } from "./isolation.js";
@@ -123,13 +123,6 @@ export async function runEngine(input: {
   const bundlePath = join(p.privateRoot, "bundled-skills");
   await cp(join(input.checkout, "apps/runner/agent-skills"), bundlePath, { recursive: true });
   const bundle = await loadAgentSkillBundle(bundlePath);
-  if (c.area === "memory" && c.purpose === "background-job") {
-    await syncMemoryPassPrompts({
-      agentHomePath: p.workspace,
-      memorySkillPath: bundle.paths["opensteer:memory"],
-      stateDirectory: p.privateRoot,
-    });
-  }
   const selected = await Promise.all(
     planAgentSkills(
       bundle,
@@ -146,12 +139,32 @@ export async function runEngine(input: {
     integration: [],
     home: (await discoverAgentHomeSkills(p.workspace)).skills,
   });
-  const instructions = c.fixtures["AGENTS.md"] ?? "";
+  const adapter = await p.driver.create({
+    config: {},
+    instanceId: p.instanceId,
+    sourceId: p.driver.sources[0]!.sourceId,
+  });
+  // Its folder and instructions, as the Runner prepares them for a Run in Agent home.
+  const home = new AgentHomeManager(createId("runner"), p.privateRoot);
+  const folders = await home.prepare({
+    workspace: {
+      kind: "agent-home",
+      folder: { computerId: home.computerId, path: p.workspace },
+    },
+    ...(c.folder ? { taskFolder: c.folder } : {}),
+    signal,
+  });
+  const workingDirectory = folders.workingDirectory ?? folders.path;
+  const instructions =
+    (adapter.capabilities.readsWorkingFolderInstructions
+      ? folders.instructionsBeyondWorkingFolder
+      : folders.instructions) ?? "";
   const guide =
     c.caller === "run"
       ? platformGuideForRun({
           purpose: c.purpose,
           voiceCall: c.voice === true,
+          chat: c.chat === true,
           capabilities,
           tools,
         })
@@ -159,7 +172,8 @@ export async function runEngine(input: {
   const treatment = {
     prompt: fingerprint({
       guide,
-      instructions,
+      // Each sample's Agent home has a path of its own.
+      instructions: folders.instructions?.replaceAll(folders.path, "") ?? "",
       skills: await Promise.all(
         (skills?.skills ?? []).map(async (skill) => ({
           name: skill.fullName,
@@ -214,15 +228,10 @@ export async function runEngine(input: {
     threadStateDirectory,
     skills,
     signal,
-    workspacePath: p.workspace,
-    writableRoots: [p.workspace],
+    workspacePath: workingDirectory,
+    writableRoots: [...new Set([workingDirectory, folders.path])],
     wrapProcessLaunch: p.wrapProcessLaunch,
   };
-  const adapter = await p.driver.create({
-    config: {},
-    instanceId: p.instanceId,
-    sourceId: p.driver.sources[0]!.sourceId,
-  });
   let session: HarnessSession | undefined;
   let events: Promise<void> | undefined;
   let finalText = "";
@@ -261,7 +270,7 @@ export async function runEngine(input: {
     });
     // Consume real preceding turns in the same native session; only the last
     // turn's reply and calls are graded. All turns remain in the transcript.
-    for (const turn of c.turns) {
+    for (const [index, turn] of c.turns.entries()) {
       input.onTurnStart();
       finalText = "";
       failure = undefined;
@@ -288,7 +297,11 @@ export async function runEngine(input: {
         },
         environment,
         inputs: [inputForCaseTurn(turn, c.origin)],
-        reports: { messages: [], omittedCount: 0, throughSequence: null },
+        reports: {
+          messages: index === 0 ? (host.automations?.pausedNote() ?? []) : [],
+          omittedCount: 0,
+          throughSequence: null,
+        },
         runId: createId("run"),
         requestedBy: host.scope.requestedBy,
         signal,

@@ -1,13 +1,11 @@
 import { z } from "zod";
 import {
   createId,
-  IsoDateTimeSchema,
   ThreadAccessModeSchema,
   MessageOriginSchema,
   type MessageOrigin,
 } from "@opensteer/core";
 import { HarnessInputSchema } from "@opensteer/protocol";
-import { memoryPassWakeText } from "@opensteer/triggers";
 import {
   ThreadDetailSchema,
   ThreadItemSchema,
@@ -199,12 +197,14 @@ export const CaseSchema = z
     appServers: z
       .record(z.string().regex(/^[a-z0-9-]+$/u), z.record(z.string(), z.json()))
       .default({}),
-    purpose: z.enum(["task", "voice", "background-job"]).default("task"),
+    purpose: z.enum(["task", "voice"]).default("task"),
     assigned: z.boolean().optional(),
     voice: z.boolean().optional(),
+    /** The person texts with this task (`Thread.chat`). */
+    chat: z.literal(true).optional(),
+    /** The folder of Agent home it works in; without one, Agent home itself. */
+    folder: fixturePath.optional(),
     machineAccessNotice: z.string().min(1).optional(),
-    /** Rebase this fixture's ISO instants onto the actual Run clock. */
-    timeAnchor: IsoDateTimeSchema.optional(),
     /** Where the person's turns come from, as their app states it. */
     origin: MessageOriginSchema.optional(),
     engines: z
@@ -228,25 +228,33 @@ export const CaseSchema = z
         }),
       )
       .default([]),
+    /** The task's automations: with this, what the agent makes or changes reads back so. */
+    automations: z
+      .array(
+        z.strictObject({
+          name: z.string().min(1),
+          source: z.strictObject({
+            kind: z.literal("schedule"),
+            cron: z.string(),
+            timezone: z.string(),
+          }),
+          script: z.strictObject({ interpreter: z.array(z.string()).optional(), text: z.string() }),
+          status: z.enum(["active", "paused"]).default("active"),
+          pauseReason: z.string().optional(),
+        }),
+      )
+      .optional(),
+    /** Runs the reminders it left when its last turn ends; what they call is `script:<tool>`. */
+    fireReminders: z.literal(true).optional(),
     gitRepository: z.boolean().default(false),
     turns: z.array(z.union([z.string().min(1), structuredTurn])).min(1),
     mocks: z.record(z.string(), z.json()).default({}),
     expect: z.strictObject({
       harness: z.array(harnessCall).default([]),
+      /** Bundled skills it must load, whichever way its engine reads one. */
+      skills: z.array(z.string()).default([]),
       notHarness: z.array(z.union([z.string(), harnessCall])).default([]),
       files: fileRules,
-      /** Snapshot before matching calls, until ordered groups of successful results complete. */
-      boundaries: z
-        .array(
-          z.strictObject({
-            call: call.optional(),
-            until: z
-              .array(z.array(call.extend({ result: z.json().optional() })).min(1))
-              .default([]),
-            files: fileRules,
-          }),
-        )
-        .default([]),
       callsOnlyKeys: z.array(call.extend({ keys: z.array(z.string()) })).default([]),
       calls: z.array(call.extend({ withoutKeys: z.array(z.string()).optional() })).default([]),
       notCalls: z.array(z.string()).default([]),
@@ -256,7 +264,7 @@ export const CaseSchema = z
           z.strictObject({
             tool: z.string().min(1),
             args: z.record(z.string(), z.json()).default({}),
-            path: z.array(z.string().min(1)).min(1),
+            path: z.array(z.string().min(1)),
             pattern: regex,
             first: z.boolean().default(false),
             /** Only calls after the first valid one matching this, result included, count. */
@@ -284,6 +292,8 @@ export const CaseSchema = z
       noAssistantText: z.boolean().default(false),
       textMust: z.array(regex).default([]),
       textMustNot: z.array(regex).default([]),
+      /** In a turn whose reply the person reads: said there or with `send_to_person`, not in both. */
+      toldOnce: regex.optional(),
       /** Checked against assistant text from turns before the graded last turn. */
       earlierTextMust: z.array(regex).default([]),
       maxInvalidCalls: z.number().int().nonnegative().default(0),
@@ -296,6 +306,8 @@ export const CaseSchema = z
     }),
   })
   .superRefine((c, ctx) => {
+    if (c.fireReminders && !c.automations)
+      ctx.addIssue({ code: "custom", path: ["fireReminders"], message: "Needs automations" });
     if (c.tasks.filter((task) => task.self).length > 1)
       ctx.addIssue({ code: "custom", path: ["tasks"], message: "Only one task can be self" });
     if (new Set(c.tasks.map(({ task }) => task.id)).size !== c.tasks.length)
@@ -309,96 +321,12 @@ export const CaseSchema = z
         });
   });
 export type EvalCase = z.infer<typeof CaseSchema>;
-export function caseAtTime(testCase: EvalCase, now: number): EvalCase {
-  if (!testCase.timeAnchor) return testCase;
-  const delta = now - Date.parse(testCase.timeAnchor);
-  return CaseSchema.parse(
-    JSON.parse(
-      JSON.stringify(testCase).replace(
-        /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/gu,
-        (instant) => new Date(Date.parse(instant) + delta).toISOString(),
-      ),
-    ),
-  );
-}
-
-const memoryWake = /^(Light|Nightly) pass due \(([^)]+)\)/u;
-const firstPassWindow = { Light: 24 * 60 * 60 * 1000, Nightly: 28 * 24 * 60 * 60 * 1000 };
-
-/**
- * Appends the Host's list to each memory wake, rendered from the case's tasks as the Host
- * would: since the self task's last completed handoff, or the first pass's window, less the
- * commit overlap, skipping managed workers.
- */
-export function withHostMemoryWakes(testCase: EvalCase): EvalCase {
-  const published = (items: EvalCase["tasks"][number]["items"]) =>
-    items.filter((item) => item.type === "message" && item.status === "published");
-  const handoff = published(testCase.tasks.find(({ self }) => self)?.items ?? [])
-    .filter((item) => item.runId)
-    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
-    .at(-1);
-  const turns = testCase.turns.map((turn) => {
-    if (typeof turn === "string" || turn.author.kind !== "trigger" || !turn.text) return turn;
-    const [, label, at] = turn.text.match(memoryWake) ?? [];
-    if (!label || !at || turn.text.includes("\n\n")) return turn;
-    const since = new Date(
-      (handoff
-        ? Date.parse(handoff.createdAt)
-        : Date.parse(at) - firstPassWindow[label as keyof typeof firstPassWindow]) -
-        10 * 60 * 1000,
-    );
-    const changes = testCase.tasks.flatMap(({ task, items, self }) => {
-      if (self || task.purpose === "background-job") return [];
-      const fresh = published(items).filter((item) => Date.parse(item.createdAt) > since.getTime());
-      const freshQuestions = items.filter(
-        (item) =>
-          item.type === "request.resolved" &&
-          (item.status === "fulfilled" || item.status === "declined") &&
-          Date.parse(item.createdAt) > since.getTime(),
-      );
-      const doneAt =
-        task.doneAt && Date.parse(task.doneAt) > since.getTime() && task.doneBy !== "quiet"
-          ? new Date(task.doneAt)
-          : null;
-      if (!fresh.length && !freshQuestions.length && !doneAt) return [];
-      const messageDates = fresh.map((item) => Date.parse(item.createdAt));
-      const allDates = [
-        ...messageDates,
-        ...freshQuestions.map((item) => Date.parse(item.createdAt)),
-        ...(doneAt ? [doneAt.getTime()] : []),
-      ];
-      return [
-        {
-          id: task.id,
-          title: task.title ?? "",
-          count: fresh.length,
-          first: messageDates.length ? new Date(Math.min(...messageDates)) : null,
-          newest: Math.max(...allDates),
-          questionsAnswered: freshQuestions.filter((item) => item.status === "fulfilled").length,
-          questionsDismissed: freshQuestions.filter((item) => item.status === "declined").length,
-          doneAt,
-          doneBy: doneAt ? (task.doneBy ?? null) : null,
-        },
-      ];
-    });
-    changes.sort((a, b) => b.newest - a.newest);
-    const list = memoryPassWakeText({
-      since,
-      completedRunId: handoff?.runId ?? null,
-      changes,
-      more: false,
-    });
-    return { ...turn, text: `${turn.text}\n\n${list}` };
-  });
-  return { ...testCase, turns };
-}
-
 export function parseCases(text: string): EvalCase[] {
   const ids = new Set<string>();
   const cases = text.split(/\r?\n/u).flatMap((line, i) => {
     if (!line.trim()) return [];
     try {
-      const value = withHostMemoryWakes(CaseSchema.parse(JSON.parse(line)));
+      const value = CaseSchema.parse(JSON.parse(line));
       if (ids.has(value.id)) throw new Error(`Duplicate case ${value.id}`);
       ids.add(value.id);
       return [value];

@@ -1,4 +1,3 @@
-import { quietLightSchedule } from "./memory-wake-window.js";
 import { environmentAgentsOff, taskFollowsMainComputer } from "./device-store.js";
 import { automationProposalThreads, closeAutomationProposals } from "./command-proposal-reach.js";
 import { lockRequestThreads } from "./request-persistence.js";
@@ -35,8 +34,6 @@ import {
 } from "@opensteer/core";
 import {
   AutomationScriptSchema,
-  MANAGED_MEMORY_REFUSAL,
-  type TriggerSystemRole,
   MAX_PENDING_TRIGGER_OCCURRENCES,
   RETAINED_OUTPUT_OCCURRENCES,
   TRIGGER_SCRIPT_UPDATE_REASON,
@@ -88,7 +85,6 @@ import { admitThreadExecution } from "./execution-authority.js";
 import { isFinalScheduledOccurrence, recordAutomationFailure } from "./automation-failure-store.js";
 import { runFromRow } from "./thread-row-mappers.js";
 import { createThreadInTransaction, readTask } from "./thread-store.js";
-import { personTaskReader, readerSees, type TaskReader } from "./task-reader.js";
 import { connectionState } from "./connection-liveness.js";
 import { assertDelegationDepth } from "./thread-lineage.js";
 import type { Thread } from "@opensteer/core";
@@ -368,11 +364,6 @@ class TriggerOccurrenceSetChanged extends TransactionScopeChanged {}
 export async function createTriggerInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: CreateTriggerInput,
-  managed?: {
-    readonly systemRole: TriggerSystemRole;
-    readonly paused: boolean;
-    readonly pauseReason: string | null;
-  },
 ) {
   const name = outsideName(input.name, 160) || "Automation";
   const source = TriggerSourceSchema.parse(input.source);
@@ -449,26 +440,19 @@ export async function createTriggerInTransaction(
     .where("id", "=", anchorThreadId)
     .forShare()
     .execute();
-  const anchor = await requireAnchorThread(
-    transaction,
-    anchorThreadId,
-    input.createdBy,
-    managed !== undefined,
-  );
+  const anchor = await requireAnchorThread(transaction, anchorThreadId, input.createdBy);
   if (!ownTask) await assertAnchorScope(anchorThreadId);
   const triggerId = createId("trigger");
   const revisionId = createId("triggerRevision");
   const now = new Date();
-  const nextFireAt =
-    !managed?.paused && source.kind === "schedule" ? firstTriggerFireAt(source.schedule) : null;
+  const nextFireAt = source.kind === "schedule" ? firstTriggerFireAt(source.schedule) : null;
   // A program runs as the person, in their Agent home, outside any engine's sandbox: a lineage
   // without personal context (a chat anyone in the conversation can message) never defines one.
   if (
-    !managed &&
-    ((input.actorConnectionId !== undefined &&
+    (input.actorConnectionId !== undefined &&
       !(await lineagePersonalContext(transaction, input.actorConnectionId))) ||
-      (anchor.originConnectionId !== null &&
-        !(await lineagePersonalContext(transaction, anchor.originConnectionId))))
+    (anchor.originConnectionId !== null &&
+      !(await lineagePersonalContext(transaction, anchor.originConnectionId)))
   )
     throw noProgramWithoutPersonalContext();
   // An automation works for whoever defined it: the authenticated actor's connection, if any.
@@ -484,7 +468,6 @@ export async function createTriggerInTransaction(
     .insertInto("triggers")
     .values({
       ...(originConnectionId ? { originConnectionId } : {}),
-      systemRole: managed?.systemRole ?? null,
       anchorThreadId: anchor.id,
       createdAt: now,
       createdBy: input.createdBy,
@@ -495,15 +478,15 @@ export async function createTriggerInTransaction(
       kind: source.kind,
       name,
       nextFireAt,
-      pauseReason: managed?.pauseReason ?? null,
+      pauseReason: null,
       requestFingerprint,
-      status: managed?.paused ? "paused" : "active",
+      status: "active",
       updatedAt: now,
       webhookRouteKey: source.kind === "webhook" ? required(input.webhookRouteKey) : null,
     })
     .execute();
   if (nextFireAt) await wakeTriggerSchedules(transaction);
-  if (!managed) await wakeLimitRecovery(transaction);
+  await wakeLimitRecovery(transaction);
   await transaction
     .insertInto("triggerRevisions")
     .values({
@@ -597,34 +580,15 @@ async function assertOwnTaskParent(
   await requireAnchorThread(transaction, input.anchorThreadId, input.createdBy);
 }
 
-export const skippedMemoryAfterMove = {
-  code: "home_moved",
-  message: "Skipped this memory pass because Home moved. The next pass will pick up these changes.",
-} as const;
-
 export class TriggerStore {
   readonly #database: Kysely<DatabaseSchema>;
-  readonly #computerSleeps: boolean;
-  constructor(
-    database: Kysely<DatabaseSchema>,
-    /** The Home's computer sleeps while it is idle, and scheduled memory passes wait for it. */
-    options?: { readonly computerSleeps?: boolean },
-  ) {
+  constructor(database: Kysely<DatabaseSchema>) {
     this.#database = database;
-    this.#computerSleeps = options?.computerSleeps === true;
   }
   async create(input: CreateTriggerInput) {
     return commitPersonalMutation(this.#database, (transaction) =>
       createTriggerInTransaction(transaction, input),
     );
-  }
-  async regenerateSystemProgram(input: {
-    triggerId: TriggerId;
-    ownerId: UserId;
-    expectedRevisionId: TriggerRevisionId;
-    script: AutomationScript;
-  }) {
-    return this.#update({ ...input, actorThreadId: null }, true);
   }
   async update(input: {
     readonly actorThreadId: ThreadId | null;
@@ -638,15 +602,6 @@ export class TriggerStore {
     readonly source?: TriggerSource;
     readonly triggerId: TriggerId;
   }): Promise<{
-    readonly revision: TriggerRevision;
-    readonly trigger: Trigger;
-  }> {
-    return this.#update(input, false);
-  }
-  async #update(
-    input: Parameters<TriggerStore["update"]>[0],
-    systemProgram = false,
-  ): Promise<{
     readonly revision: TriggerRevision;
     readonly trigger: Trigger;
   }> {
@@ -671,23 +626,8 @@ export class TriggerStore {
         !(await lineagePersonalContext(transaction, trigger.originConnectionId))
       )
         throw noProgramWithoutPersonalContext();
-      if (!systemProgram) await requireTriggerExecutionAuthority(transaction, trigger);
-      if (systemProgram && !trigger.systemRole)
-        throw conflict("Only system automations can regenerate programs");
-      if (
-        trigger.systemRole &&
-        !systemProgram &&
-        (input.name !== undefined ||
-          input.script !== undefined ||
-          (input.source !== undefined &&
-            (input.source.kind !== "schedule" ||
-              input.source.schedule.kind !== "cron" ||
-              input.source.schedule.payload !== undefined)))
-      ) {
-        throw conflict(MANAGED_MEMORY_REFUSAL);
-      }
-      if (trigger.status === "archived" && !systemProgram)
-        throw conflict("Archived automations cannot be changed");
+      await requireTriggerExecutionAuthority(transaction, trigger);
+      if (trigger.status === "archived") throw conflict("Archived automations cannot be changed");
       if (trigger.currentRevisionId !== input.expectedRevisionId) {
         throw conflict("Automation revision changed; read it again before updating");
       }
@@ -869,8 +809,6 @@ export class TriggerStore {
           !(await lineagePersonalContext(transaction, trigger.originConnectionId))
         )
           throw noProgramWithoutPersonalContext();
-        if (trigger.systemRole && input.status === "archived")
-          throw conflict(MANAGED_MEMORY_REFUSAL);
         if (trigger.status === "archived") {
           if (input.status === "archived") {
             return {
@@ -1184,11 +1122,8 @@ export class TriggerStore {
     readonly anchorThreadId?: ThreadId;
     readonly limit?: number;
     readonly ownerId: UserId;
-    readonly systemRole?: TriggerSystemRole;
     /** Only the automations in one connected agent's lineage. */
     readonly originConnectionId?: string;
-    /** Who reads: a memory worker's own task tree sees only automations with personal context. */
-    readonly reader: TaskReader;
   }): Promise<readonly TriggerSummary[]> {
     await requirePersonalOwner(this.#database, input.ownerId);
     let query = this.#database
@@ -1200,11 +1135,9 @@ export class TriggerStore {
         "threads.unconfirmedStopRunId as anchorUnconfirmedStopRunId",
       ])
       .where("triggers.createdBy", "=", input.ownerId)
-      .$if(input.reader.kind === "work", (q) => q.where(automationReaderSees(input.reader)))
       .$if(input.originConnectionId !== undefined, (q) =>
         q.where("triggers.originConnectionId", "=", input.originConnectionId!),
       );
-    if (input.systemRole) query = query.where("triggers.systemRole", "=", input.systemRole);
     const familyOf = input.anchorThreadId;
     // A conversation's family: its own automations, and those of tasks linked
     // under it without an Assignment, which only this list leads to. Those stay
@@ -1232,7 +1165,6 @@ export class TriggerStore {
       : query.where("triggers.status", "!=", "archived");
     const rows = await query
       .orderBy(sql<boolean>`triggers.status = 'archived'`, "asc")
-      .orderBy(sql<boolean>`triggers.system_role is not null`, "desc")
       .orderBy("triggers.updatedAt", "desc")
       .orderBy("triggers.id", "desc")
       .limit(Math.min(Math.max(input.limit ?? 50, 1), 100))
@@ -1813,7 +1745,6 @@ export class TriggerStore {
             ? { actorConnectionId: admitted.input.actorConnectionId }
             : {}),
         });
-        if (trigger.systemRole) throw conflict(MANAGED_MEMORY_REFUSAL);
         if (trigger.status === "archived" && !input.allowStopWithoutRestart) {
           throw conflict("Archived automations cannot be changed");
         }
@@ -2075,8 +2006,6 @@ export class TriggerStore {
     triggerId: TriggerId,
     ownerId: UserId,
     occurrenceLimit: number,
-    /** Who reads: one a memory worker's own task tree may not read is null, as a missing one. */
-    reader: TaskReader,
     originConnectionId?: string,
   ): Promise<TriggerDetail | null> {
     await requirePersonalOwner(this.#database, ownerId);
@@ -2084,12 +2013,7 @@ export class TriggerStore {
       .selectFrom("triggers")
       .innerJoin("threads", "threads.id", "triggers.anchorThreadId")
       .selectAll("triggers")
-      // The author is named only when the reader could reach that Thread itself, by the one rule.
-      .leftJoin("threads as authorThread", (join) =>
-        join
-          .onRef("authorThread.id", "=", "triggers.createdByThreadId")
-          .on(readerSees(reader, sql.ref("authorThread.origin_connection_id"))),
-      )
+      .leftJoin("threads as authorThread", "authorThread.id", "triggers.createdByThreadId")
       .select([
         "threads.title as anchorThreadTitle",
         "threads.unconfirmedStopRunId as anchorUnconfirmedStopRunId",
@@ -2099,8 +2023,7 @@ export class TriggerStore {
       .where("triggers.createdBy", "=", ownerId)
       .$if(originConnectionId !== undefined, (q) =>
         q.where("triggers.originConnectionId", "=", originConnectionId!),
-      )
-      .$if(reader.kind === "work", (q) => q.where(automationReaderSees(reader)));
+      );
     const row = await query.executeTakeFirst();
     if (!row) return null;
     const { anchorThreadTitle, anchorUnconfirmedStopRunId, createdByThreadTitle, ...trigger } = row;
@@ -2139,9 +2062,6 @@ export class TriggerStore {
               "triggerOccurrences.causalChainId",
               "runs.causalChainId",
             )
-            .$if(reader.kind === "work", (q) =>
-              q.where(readerSees(reader, sql.ref("threads.origin_connection_id"))),
-            )
             .selectAll("runs")
             .select(["threads.title as threadTitle", "triggerOccurrences.id as occurrenceId"])
             .distinct()
@@ -2167,9 +2087,6 @@ export class TriggerStore {
               "triggerOccurrences",
               "triggerOccurrences.causalChainId",
               "threadInputs.causalChainId",
-            )
-            .$if(reader.kind === "work", (q) =>
-              q.where(readerSees(reader, sql.ref("threads.origin_connection_id"))),
             )
             .selectAll("runs")
             .select(["threads.title as threadTitle", "triggerOccurrences.id as occurrenceId"])
@@ -2199,7 +2116,7 @@ export class TriggerStore {
     const parsed = revisionFromRow(revision);
     return {
       activation: activation ? watchActivationFromRow(activation) : null,
-      anchorThread: await readTask(this.#database, reader, trigger.anchorThreadId, ownerId),
+      anchorThread: await readTask(this.#database, trigger.anchorThreadId, ownerId),
       anchorThreadTitle,
       createdByThreadTitle,
       downstreamRuns: downstreamRunRows.slice(0, 100).map((row) => ({
@@ -2292,10 +2209,6 @@ export class TriggerStore {
           triggerId: input.triggerId,
         })
       ).input;
-      // Occurrences are locked before their trigger.
-      const waitingPass = this.#computerSleeps
-        ? await waitingMemoryPass(transaction, input.triggerId)
-        : undefined;
       const trigger = await lockTriggerForMutation(transaction, input);
       if (trigger.status === "archived") throw conflict("Archived automation cannot run");
       if (trigger.kind === "watch") {
@@ -2317,29 +2230,16 @@ export class TriggerStore {
           .executeTakeFirst();
         if (existing) return occurrenceFromRow(existing);
       }
-      // T13: Manual run_now works on active memory passes as well as user automations.
-      if (trigger.systemRole && trigger.status !== "active") {
-        throw conflict("Resume this memory pass before running it now.");
-      }
-      await requireMemoryPassHome(transaction, trigger);
       // Y11: Manual run_now is refused while a firing is already pending or running.
       const activeOccurrence = await transaction
         .selectFrom("triggerOccurrences")
         .select("id")
         .where("triggerId", "=", trigger.id)
         .where("status", "in", ["pending", "running"])
-        // One that runs comes before one that waits behind it.
-        .orderBy("status", "desc")
         .executeTakeFirst();
-      if (activeOccurrence) {
-        const taken =
-          activeOccurrence.id === waitingPass?.id &&
-          (await takeWaitingMemoryPass(transaction, waitingPass, sourceKey));
-        if (taken) return taken;
-        throw conflict("This automation already has a firing in progress.");
-      }
+      if (activeOccurrence) throw conflict("This automation already has a firing in progress.");
       const enqueued = await enqueueOccurrence(transaction, trigger, sourceKey, {
-        payload: trigger.systemRole ? null : (input.payload ?? null),
+        payload: input.payload ?? null,
         source: {
           kind: "manual",
         },
@@ -2364,7 +2264,6 @@ export class TriggerStore {
       readonly occurrenceId?: TriggerOccurrenceId;
       readonly triggerId: TriggerId;
     },
-    options?: { readonly memoryMovedFrom: EnvironmentId },
   ): Promise<{
     readonly canceledOccurrenceIds: readonly TriggerOccurrenceId[];
   }> {
@@ -2399,26 +2298,7 @@ export class TriggerStore {
           ...input,
           ownerId,
         });
-        if (options) {
-          // A provisioning retry is not an owner cancellation. Recheck both
-          // placement and dispatch under the fence. Never settle running work.
-          const obsolete =
-            input.occurrenceId &&
-            trigger.systemRole &&
-            (await transaction
-              .selectFrom("triggers")
-              .innerJoin("threads", "threads.id", "triggers.anchorThreadId")
-              .innerJoin("triggerOccurrences", "triggerOccurrences.triggerId", "triggers.id")
-              .select("triggerOccurrences.id")
-              .where("triggers.id", "=", trigger.id)
-              .where("threads.environmentId", "=", options.memoryMovedFrom)
-              .where("triggerOccurrences.id", "=", input.occurrenceId)
-              .where("triggerOccurrences.environmentId", "=", options.memoryMovedFrom)
-              .where("triggerOccurrences.status", "=", "pending")
-              .where(memoryPassOffHome())
-              .executeTakeFirst());
-          if (!obsolete) return { canceledOccurrenceIds: [] };
-        } else if (input.occurrenceId) {
+        if (input.occurrenceId) {
           const target = await transaction
             .selectFrom("triggerOccurrences")
             .select("id")
@@ -2454,12 +2334,10 @@ export class TriggerStore {
           );
         }
         const now = new Date();
-        const cancellation = options
-          ? skippedMemoryAfterMove
-          : {
-              code: "canceled_by_owner",
-              message: "Automation occurrence was canceled before it reached its computer",
-            };
+        const cancellation = {
+          code: "canceled_by_owner",
+          message: "Automation occurrence was canceled before it reached its computer",
+        };
         const lostUnknown = {
           code: "outcome_unknown",
           message: "Outcome unknown: ended after contact with its computer was lost.",
@@ -2551,7 +2429,6 @@ export class TriggerStore {
       // As the claim: a paused chat's or Stop-held anchor's schedule is not due, so the loop neither spins nor backs off.
       .where((eb) => eb.not(triggerChatHeld()))
       .where((eb) => eb.not(triggerAnchorStopHeld()))
-      .where((eb) => eb.not(memoryPassOffHome()))
       // Nor is any while this Home may not start work; the loop is woken when it may.
       .where((eb) => eb.not(homeWorkHeld()))
       .executeTakeFirst();
@@ -2595,7 +2472,6 @@ export class TriggerStore {
         // A paused chat's or Stop-held anchor's schedule does not fire: no occurrence, no move, no pause, no error.
         .where((eb) => eb.not(triggerChatHeld()))
         .where((eb) => eb.not(triggerAnchorStopHeld()))
-        .where((eb) => eb.not(memoryPassOffHome()))
         // Nor does any while this Home may not start work (lease, seal, moved).
         .where((eb) => eb.not(homeWorkHeld()));
     const candidate = await dueSchedules(this.#database)
@@ -2716,17 +2592,7 @@ export class TriggerStore {
           runningOccurrence?.startedAt != null &&
           now.getTime() - runningOccurrence.startedAt.getTime() > scheduleRanLateAfterMs &&
           trigger.overrunNotifiedAt === null;
-        // An idle light pass has no work to send to the computer. Keep
-        // overruns, nightly work and manual runs on their normal paths.
-        if (
-          !(await pendingScheduleOccurrenceExists(transaction, trigger.id)) &&
-          !(
-            this.#computerSleeps &&
-            trigger.systemRole === "memory-light" &&
-            !runningOccurrence &&
-            (await quietLightSchedule(transaction, trigger.id, now))
-          )
-        ) {
+        if (!(await pendingScheduleOccurrenceExists(transaction, trigger.id))) {
           await seam?.beforeEnqueue?.();
           const enqueued = await enqueueOccurrence(
             transaction,
@@ -2881,8 +2747,6 @@ export class TriggerStore {
       .selectAll()
       .where("id", "=", occurrence.triggerId)
       .executeTakeFirstOrThrow();
-    if (trigger.systemRole)
-      await requireMemoryPassHome(this.#database, trigger, occurrence.environmentId);
     await requireTriggerLaunchAuthority(this.#database, trigger);
     const [revision, anchorThread] = await Promise.all([
       this.#database
@@ -2933,8 +2797,6 @@ export class TriggerStore {
         .selectAll()
         .where("id", "=", occurrence.triggerId)
         .executeTakeFirstOrThrow();
-      if (trigger.systemRole)
-        await requireMemoryPassHome(transaction, trigger, occurrence.environmentId);
       await requireTriggerLaunchAuthority(transaction, trigger, { lockAnchor: true });
       let executionGeneration = occurrence.executionGeneration;
       if (occurrence.status === "pending") {
@@ -4037,56 +3899,6 @@ async function pendingScheduleOccurrenceExists(
     .executeTakeFirst();
   return row !== undefined;
 }
-/** The scheduled memory pass that waits for a sleeping computer, locked. */
-async function waitingMemoryPass(transaction: Transaction<DatabaseSchema>, triggerId: TriggerId) {
-  return transaction
-    .selectFrom("triggerOccurrences")
-    .innerJoin("triggers", "triggers.id", "triggerOccurrences.triggerId")
-    .select(["triggerOccurrences.id", "triggerOccurrences.commandId", "triggerOccurrences.event"])
-    .where("triggers.id", "=", triggerId)
-    .where("triggers.systemRole", "is not", null)
-    .where("triggerOccurrences.status", "=", "pending")
-    .where(sql<boolean>`event -> 'source' ->> 'kind' = 'schedule'`)
-    .orderBy("triggerOccurrences.id", "asc")
-    .limit(1)
-    .forNoKeyUpdate("triggerOccurrences")
-    .executeTakeFirst();
-}
-/** The waiting pass becomes the person's own, which starts the computer. Not once it was sent. */
-async function takeWaitingMemoryPass(
-  transaction: Transaction<DatabaseSchema>,
-  waiting: NonNullable<Awaited<ReturnType<typeof waitingMemoryPass>>>,
-  sourceKey: string,
-): Promise<TriggerOccurrence | undefined> {
-  const unsent = await transaction
-    .selectFrom("commands")
-    .select("frameSentAt")
-    .where("id", "=", waiting.commandId)
-    .where("status", "=", "pending")
-    .forNoKeyUpdate()
-    .executeTakeFirst();
-  if (!unsent) return undefined;
-  const now = new Date();
-  const row = await transaction
-    .updateTable("triggerOccurrences")
-    .set({
-      createdAt: now,
-      event: jsonValue({
-        ...TriggerScriptEventSchema.parse(waiting.event),
-        payload: null,
-        receivedAt: now.toISOString(),
-        source: { kind: "manual" },
-      }),
-      ranLate: false,
-      sourceKey,
-      updatedAt: now,
-    })
-    .where("id", "=", waiting.id)
-    .returningAll()
-    .executeTakeFirstOrThrow();
-  await wakeExecutionCommands(transaction);
-  return occurrenceFromRow({ ...row, ...unsent });
-}
 async function countPendingOccurrences(
   transaction: Transaction<DatabaseSchema>,
   triggerId: TriggerId,
@@ -4148,7 +3960,6 @@ async function requireAnchorThread(
   transaction: Transaction<DatabaseSchema>,
   threadId: ThreadId,
   userId: UserId,
-  backgroundJob = false,
 ): Promise<{
   readonly environmentId: EnvironmentId;
   readonly id: ThreadId;
@@ -4159,12 +3970,7 @@ async function requireAnchorThread(
     .select(["purpose", "doneAt", "status", "originConnectionId"])
     .where("id", "=", threadId)
     .executeTakeFirst();
-  if (
-    !anchor ||
-    (anchor.purpose !== "task" && !(backgroundJob && anchor.purpose === "background-job")) ||
-    anchor.doneAt ||
-    anchor.status === "archived"
-  )
+  if (!anchor || anchor.purpose !== "task" || anchor.doneAt || anchor.status === "archived")
     throw new OpensteerError({
       code: "bad_request",
       message: "Choose an open task for the automation.",
@@ -4191,19 +3997,12 @@ async function lockTriggerForMutation(
     readonly triggerId: TriggerId;
   },
 ): Promise<TriggerRow> {
-  // Work acting from a task reads its automations as it reads them anywhere: one it may not
-  // read (a memory worker's own task tree, an automation without personal context) is missing.
-  const reader: TaskReader =
-    input.actorThreadId === null
-      ? personTaskReader
-      : { kind: "work", threadId: input.actorThreadId };
   const observed = await transaction
     .selectFrom("triggers")
     .innerJoin("threads", "threads.id", "triggers.anchorThreadId")
     .select("triggers.anchorThreadId")
     .where("triggers.id", "=", input.triggerId)
     .where("triggers.createdBy", "=", input.ownerId)
-    .$if(reader.kind === "work", (q) => q.where(automationReaderSees(reader)))
     .executeTakeFirst();
   if (!observed) throw notFound();
   await transaction
@@ -4446,39 +4245,6 @@ function triggerAnchorStopHeld() {
       where agent_connections.id = triggers.origin_connection_id
         and ${connectionState()} = 'ended')`;
 }
-/**
- * A restored deployment can start its schedule loop before the new Home has
- * registered or the owner has chosen an account there. Check placement itself,
- * independent of the display reason, so the old computer can safely reconnect.
- */
-function memoryPassOffHome() {
-  return sql<boolean>`(triggers.system_role is not null and not exists (
-    select 1 from threads anchor
-    join execution_environments env on env.id = anchor.environment_id
-    join personal_settings personal on personal.agent_home_computer_id = env.runner_id
-    where anchor.id = triggers.anchor_thread_id and anchor.purpose = 'background-job'
-      and env.kind = 'main' and not personal.agent_home_rebind
-      and personal.owner_id = triggers.created_by and anchor.created_by = personal.owner_id
-  ))`;
-}
-
-async function requireMemoryPassHome(
-  database: Kysely<DatabaseSchema>,
-  trigger: TriggerRow,
-  environmentId?: EnvironmentId,
-) {
-  if (!trigger.systemRole) return;
-  const placed = await database
-    .selectFrom("triggers")
-    .innerJoin("threads", "threads.id", "triggers.anchorThreadId")
-    .select("threads.environmentId")
-    .where("triggers.id", "=", trigger.id)
-    .where((eb) => eb.not(memoryPassOffHome()))
-    .executeTakeFirst();
-  if (!placed || (environmentId !== undefined && placed.environmentId !== environmentId))
-    throw conflict("Memory is waiting to move to the hosting computer.");
-}
-
 /** The refusal of a program for a lineage without personal context. */
 function noProgramWithoutPersonalContext(): OpensteerError {
   return new OpensteerError({
@@ -4646,7 +4412,6 @@ function triggerFromRow(
   // Version gates execution while the stored status preserves the owner's intent.
   const blocked = needsProgramUpdate && row.status !== "archived";
   return TriggerSchema.parse({
-    systemRole: row.systemRole,
     anchorThreadId: row.anchorThreadId,
     createdAt: row.createdAt.toISOString(),
     createdBy: row.createdBy,
@@ -4661,7 +4426,7 @@ function triggerFromRow(
       ? null
       : row.status === "active" && anchorStopHeld
         ? anchorStopHeldWaitingReason
-        : row.waitingReason,
+        : null,
     status: blocked ? "paused" : row.status,
     updatedAt: row.updatedAt.toISOString(),
     webhookRouteKey: row.webhookRouteKey,
@@ -4849,13 +4614,4 @@ async function admitTriggerActor<
     computer ? { computer } : undefined,
   );
   return { input, connection };
-}
-
-/** An automation as a reader may see it: by its anchor task's lineage and its own. */
-function automationReaderSees(reader: TaskReader) {
-  return readerSees(
-    reader,
-    sql.ref("threads.origin_connection_id"),
-    sql.ref("triggers.origin_connection_id"),
-  );
 }

@@ -23,6 +23,8 @@ export function agentToolsPlanForRun(input: {
   readonly voiceCall?: boolean;
   readonly capabilities: RunToolCapabilities;
   readonly purpose: TaskPurpose;
+  /** The task is a chat, where the person reads only what is said to them. */
+  readonly chat?: boolean | undefined;
   readonly accessMode: ThreadAccessMode;
   readonly personalContext?: boolean;
   /** Why settings.json in Agent home is invalid, for the agent that can fix it. */
@@ -31,6 +33,8 @@ export function agentToolsPlanForRun(input: {
   readonly grant?: AgentGrant;
   /** The Runner is from before `codeSkillCapability`. */
   readonly withoutCodeSkill?: boolean;
+  /** False for a Runner without the skill (`managerSkillCapability`), which refuses its name. */
+  readonly managerSkill?: boolean;
   /** How this Run's MCP server advertises its tools (e.g. `deferred-proxy` for Antigravity). */
   readonly toolExposure?: ToolExposureMode | undefined;
 }): RunAgentToolsPlan {
@@ -52,6 +56,7 @@ export function agentToolsPlanForRun(input: {
   const instructions =
     platformGuideForRun({
       purpose: input.purpose,
+      chat: input.chat === true,
       voiceCall: input.voiceCall === true,
       capabilities: input.capabilities,
       personalContext: input.personalContext !== false,
@@ -66,7 +71,11 @@ export function agentToolsPlanForRun(input: {
     ui: !input.grant || connectionStateAreas(input.grant).includes("ui"),
     personalContext: input.personalContext !== false,
     capabilities: input.capabilities,
-  }).filter((skill) => !input.withoutCodeSkill || skill !== "opensteer:code");
+  }).filter(
+    (name) =>
+      (name !== "opensteer:manager" || input.managerSkill !== false) &&
+      (name !== "opensteer:code" || !input.withoutCodeSkill),
+  );
   const toolsRevision = createHash("sha256")
     .update(
       JSON.stringify({

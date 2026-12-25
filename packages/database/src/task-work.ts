@@ -12,7 +12,6 @@ import { executePrepared } from "./connection.js";
 import type { PersonalMutationTransaction } from "./personal-mutation.js";
 import { connectionRequests } from "./request-agent-response.js";
 import type { ThreadCallerAuthority } from "./thread-caller.js";
-import { readerSees, type TaskReader } from "./task-reader.js";
 import { outstandingDelegation, runHoldsCompletion } from "./work-predicates.js";
 
 const activeStatuses = sql.join(nonTerminalRunStatuses.map((status) => sql.lit(status)));
@@ -29,7 +28,6 @@ export async function readAgentTaskWork(
   threadIds: readonly ThreadId[],
   options: {
     readonly ownerId: UserId;
-    readonly reader: TaskReader;
     readonly lineageConnectionId?: string;
     readonly connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
   },
@@ -52,7 +50,6 @@ export async function readAgentTaskWork(
           ? sql``
           : sql`and visible.origin_connection_id = ${options.lineageConnectionId}`
       }
-      and ${readerSees(options.reader, sql.ref("visible.origin_connection_id"))}
   )`,
     requests
       ? sql<boolean>`t.pending_request_count > 0 and exists (

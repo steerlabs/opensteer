@@ -67,7 +67,7 @@ export function mockScopedTask(
   lastReplyPreview: string | null,
   failurePreview: string | null,
   runs: readonly { readonly threadId: string; readonly status: string }[] = [],
-  summary?: Pick<ThreadSummary, "failureCode" | "work">,
+  summary?: Pick<ThreadSummary, "failureCode" | "personWaiting" | "work">,
   failureCode?: string | null,
 ) {
   const own = runs.filter(({ threadId }) => threadId === thread.id);
@@ -79,6 +79,7 @@ export function mockScopedTask(
     ...(thread.pinned === undefined ? {} : { pinned: thread.pinned }),
     ...(thread.orderKey === undefined ? {} : { orderKey: thread.orderKey }),
     ...(thread.groupId === undefined ? {} : { groupId: thread.groupId }),
+    ...(thread.chat === undefined ? {} : { chat: thread.chat }),
     id: thread.id,
     revision,
     status: thread.status,
@@ -101,6 +102,7 @@ export function mockScopedTask(
     runQueued:
       own.some(({ status }) => status === "queued") &&
       !own.some(({ status }) => status !== "queued"),
+    ...(summary?.personWaiting === undefined ? {} : { personWaiting: summary.personWaiting }),
   };
 }
 

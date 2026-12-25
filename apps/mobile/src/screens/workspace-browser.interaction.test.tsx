@@ -998,10 +998,15 @@ vi.mock("./thread-header.js", () => ({
   ),
 }));
 vi.mock("./new-task.js", () => ({
-  NewTaskPane: (props: { onStarted: (threadId: string) => boolean }) => (
+  NewTaskPane: (props: {
+    onManager: (manager: boolean) => void;
+    onStarted: (threadId: string) => boolean;
+  }) => (
     <section>
       New task beside
       <button onClick={() => props.onStarted("thread-started")}>Start the task</button>
+      <button onClick={() => props.onManager(false)}>Take a task back</button>
+      <button onClick={() => props.onManager(true)}>Take a manager back</button>
     </section>
   ),
 }));
@@ -3979,6 +3984,28 @@ describe("a page beside its agent's thread", () => {
     expect(state.dispatch).not.toHaveBeenCalled();
     closeBeside(container, "thread-started");
     expect(second(container)).toBeNull();
+  });
+
+  it("goes to Home for a manager taken back beside the page, where its words are", async () => {
+    state.pair = { height: 1000, width: 744 };
+    state.routes = overHome("NewTask");
+    const { container } = await openPage([]);
+    act(() => chatButton().click());
+    press(container, "Take a task back");
+    expect(state.dispatch).not.toHaveBeenCalled();
+    press(container, "Take a manager back");
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      payload: {
+        index: 0,
+        routes: [
+          expect.objectContaining({
+            name: "Home",
+            params: { deploymentId: "deployment-a", manager: true },
+          }),
+        ],
+      },
+      type: "RESET",
+    });
   });
 
   it("puts the bar away while typing into the page, and keeps it mounted", async () => {

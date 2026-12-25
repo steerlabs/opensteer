@@ -327,6 +327,7 @@ const paths = {
       <path d="m13.8 7.2 3 3" />
     </>
   ),
+  power: <path d="M12 3.5v8M7.2 6.3a7.6 7.6 0 1 0 9.6 0" />,
   pushpin: (
     <>
       <path d="M9 4h6l-1 5 3 3v2H7v-2l3-3-1-5Z" />

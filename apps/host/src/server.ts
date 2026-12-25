@@ -104,7 +104,7 @@ import {
 } from "./main-computer/move-copies.js";
 import { registerTransferArchiveDownload } from "./main-computer/transfer-archive.js";
 import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
-import { followingWork, requirePersonalOwner, personTaskReader } from "@opensteer/database";
+import { followingWork, requirePersonalOwner } from "@opensteer/database";
 
 import { readAutomaticModelPreview } from "./agents/automatic-models.js";
 import { registerDesktopUpdateMaintenance } from "./access/personal-desktop-update-routes.js";
@@ -2293,7 +2293,6 @@ export async function createHostServer(
       const assignment = await dependencies.store.getAssignmentForOwner({
         assignmentId: input.assignmentId,
         ownerId: requireRpcSession(context).user.id,
-        reader: personTaskReader,
       });
       if (!assignment) throw new OpensteerError({ code: "not_found", message: "Task not found" });
       return rpcSuccess(assignment);
@@ -2435,6 +2434,19 @@ export async function createHostServer(
             requestedBy: userId,
             threadId: command.threadId,
             icon: command.icon,
+          })),
+          type: command.type,
+        };
+      }
+      case "thread.chat.set": {
+        const thread = await dependencies.store.getThreadForOwner(command.threadId, userId);
+        if (!thread) throw new OpensteerError({ code: "not_found", message: "Task not found" });
+        return {
+          ...(await dependencies.commands.setThreadChat({
+            idempotencyKey: command.idempotencyKey,
+            requestedBy: userId,
+            threadId: command.threadId,
+            chat: command.chat,
           })),
           type: command.type,
         };
@@ -4386,6 +4398,7 @@ export function advertisedCapabilities(
     "automation-reschedule-v1",
     "file-pieces-v1",
     "work-follows-main-computer-v1",
+    "chat-tasks-v1",
     "harness-update-v1",
     "automatic-engine-updates-v1",
     "ownerViewWindows",

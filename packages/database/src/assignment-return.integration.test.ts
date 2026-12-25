@@ -1557,4 +1557,94 @@ describeStore("Assignment result delivery", (it) => {
       expect(JSON.stringify((await s.returns())[0]!.content)).toContain("Recovered result");
     });
   }
+
+  // Stop holds an ordinary task's queue, and with it what the stopped subtask came to. A chat's
+  // queue goes on, so there the same news must not start what the person has just stopped.
+  it.for([false, true])(
+    "does not go on after Stop with a subtask's end (chat: %s)",
+    async (chat, { storeFixture }) => {
+      const s = await deliveryFixture(storeFixture, `stop-${chat}`);
+      const { environmentId, runnerBootId, runnerId, userId } = s.f;
+      const threadId = s.f.thread.id;
+      if (chat)
+        await s.store.setThreadChat({
+          threadId,
+          requestedBy: userId,
+          chat: true,
+          idempotencyKey: "chat",
+        });
+      const child = await s.delegate("Research the trip");
+      const stop = {
+        type: "thread.stop" as const,
+        idempotencyKey: "stop",
+        threadId,
+        requestedBy: userId,
+        subject: { kind: "person" as const },
+        authoritySource: { kind: "user-session" as const, userId },
+      };
+      const { threadIds } = await s.store.taskStopScope(stop);
+      const { interruptCommands } = (await s.store.stopTask(stop, new Set(threadIds)))!;
+      for (const { id } of interruptCommands) await s.store.claimCommand(id, `claim-${id}`);
+      const ordinal = async (runId: RunId) =>
+        (
+          await s.database
+            .selectFrom("runs")
+            .select("nextRunnerOrdinal")
+            .where("id", "=", runId)
+            .executeTakeFirstOrThrow()
+        ).nextRunnerOrdinal;
+      const interrupted = {
+        type: "run.interrupted" as const,
+        data: { status: "interrupted" as const },
+      };
+      await s.store.commitRunnerEvent({
+        environmentId,
+        runnerBootId,
+        runnerId,
+        event: pendingEvent({
+          environmentId,
+          threadId,
+          runId: s.f.run.id,
+          bindingGeneration: s.f.bindingGeneration,
+          ordinal: await ordinal(s.f.run.id),
+          ...interrupted,
+        }),
+      });
+      await child.emit({ ordinal: await ordinal(child.run.id), ...interrupted });
+      await s.store.drainPendingAssignmentReturns();
+      const runs = await s.database
+        .selectFrom("runs")
+        .select("status")
+        .where("threadId", "=", threadId)
+        .execute();
+      expect(runs).toEqual([{ status: "interrupted" }]);
+      // It still hears of it, with its next turn.
+      if (chat) expect(await s.returns()).toMatchObject([{ policy: "report" }]);
+    },
+  );
+
+  it("goes on in a chat when a subtask is cut short by anything but Stop", async ({
+    storeFixture,
+  }) => {
+    const s = await deliveryFixture(storeFixture, "cut-short");
+    await s.store.setThreadChat({
+      threadId: s.f.thread.id,
+      requestedBy: s.f.userId,
+      chat: true,
+      idempotencyKey: "chat",
+    });
+    const child = await s.delegate("Research the trip");
+    const { nextRunnerOrdinal: ordinal } = await s.database
+      .selectFrom("runs")
+      .select("nextRunnerOrdinal")
+      .where("id", "=", child.run.id)
+      .executeTakeFirstOrThrow();
+    await child.emit({
+      ordinal,
+      type: "run.interrupted",
+      data: { status: "interrupted", cause: "engine-retired" },
+    });
+    await s.store.drainPendingAssignmentReturns();
+    expect(await s.returns()).toMatchObject([{ policy: "queue" }]);
+  });
 });

@@ -14,11 +14,10 @@ asleep. You return to the same personal computer each time. Your projects,
 installed apps and settings stay on disk when Linux stops.
 Heavy commands run on [extra computers](#extra-computers-for-heavy-work).
 
-The checkout page shows the time zone for new memory schedules. Opensteer
-uses your browser’s named zone when available and defaults to UTC. A new
-Ubuntu installation starts in that zone if supported. A later sign-in from
-a different place won’t change the computer’s clock. Existing schedules keep
-their own time zones, including when you move from a Mac.
+The checkout page shows the time zone your computer’s clock starts in.
+Opensteer uses your browser’s named zone when available and defaults to UTC.
+A later sign-in from a different place won’t change the clock. Automations
+keep their own time zones, including when you move from a Mac.
 
 If your plan instead offers **Linux workspace** as an optional device,
 follow [the separate setup steps](#add-linux-as-an-optional-device).
@@ -54,11 +53,12 @@ the Cloud Computer and go on there once it has connected. Those that work in a
 folder outside Agent home stay on the Mac with that folder and need it awake.
 **Change…** says how many before you confirm. Choose **Continue on** in such a
 task to go on without that folder. Sign in to your AI accounts on the Cloud
-Computer. For memory, choose an AI account for a task there.
+Computer.
 
 Opensteer moves your Agent home, including `AGENTS.md` and memory files,
-to the computer the first time it connects. A download or another move
-uses the current files there. If you stopped the computer manually, start
+to the computer the first time it connects. What your agents remember about you
+is in those files; a personal manager, if you have one, keeps them in order. A
+download or another move uses the current files there. If you stopped the computer manually, start
 it before making a copy. If the destination folder already contains files,
 Opensteer will wait for you to move them aside before finishing setup.
 
@@ -329,12 +329,6 @@ After an idle stop, messages in existing Linux tasks, queued automation
 programs and active watches can wake the connected device. Resuming a
 watch on Linux can start billable compute. Pause the watch to let Linux
 sleep again once everything else finishes.
-
-Automatic memory updates never wake your Cloud Computer. One that comes due
-while it sleeps runs the next time the computer is awake and picks up work
-since the last successful update. You can still run an update yourself,
-which wakes the computer. While the computer is awake and quiet, Opensteer
-gives it at least two hours between scheduled light passes.
 
 For a new task, pick your Cloud Computer. On mobile, open the picker in
 **+**.
