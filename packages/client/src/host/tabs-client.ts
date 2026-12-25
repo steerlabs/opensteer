@@ -1,5 +1,5 @@
 import { hostedIdentity } from "./hosted-browser-home.js";
-import { tabLayoutIds, tabReopenedSince, type Tab, type TabId } from "@opensteer/core";
+import type { Tab, TabId } from "@opensteer/core";
 import type {
   TabCommand,
   TabCommandResult,
@@ -77,26 +77,21 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
     const told = new Map(
       tabs.map(({ tabId, generation }) => [tabId, generation ?? port.store.generationOf(tabId)]),
     );
-    const { type: _type, ...result } = await send(command, signal);
+    // The Home closes a tab up to the generation it is told. A pinned one that let go of its page
+    // since is one further, and is meant too; one opened again is two further, another page.
+    const closedTabs = closes.closedTabs?.map((tab) => ({
+      ...tab,
+      generation: tab.generation + 1,
+    }));
+    const { type: _type, ...result } = await send(
+      closedTabs ? { ...command, closedTabs } : command,
+      signal,
+    );
     port.store.applyLocalSync(
       { ...result, tabs: result.tabs as Tab[] },
       [...(closes.closedTabIds ?? []), ...(closes.closedTabs ?? []).map(({ tabId }) => tabId)],
       told,
     );
-    // A Home up to 0.2.186 leaves a pinned tab that let go of its page just before: that is one
-    // generation more, though nobody opened it again. It takes the close of that one.
-    const listed = new Set(tabLayoutIds(result.layout));
-    const left = (closes.closedTabs ?? []).flatMap(({ tabId, generation }) => {
-      const now = port.store.generationOf(tabId);
-      return listed.has(tabId) && now > generation && !tabReopenedSince(now, generation)
-        ? [{ tabId, generation: now }]
-        : [];
-    });
-    if (left.length)
-      await report(
-        { type: "tab.syncLocal", runnerId: command.runnerId, tabs: [], closedTabs: left },
-        signal,
-      );
     return result;
   }
   return {

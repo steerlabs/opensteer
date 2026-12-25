@@ -5,7 +5,6 @@ import {
   DeviceIdSchema,
   tabGroupOf,
   tabLayoutIds,
-  tabReopenedSince,
   withOpenedTab,
   withoutTabs,
   withTab,
@@ -165,8 +164,7 @@ export class ModelHome {
       ...(input.closedTabs ?? []).map((tab) => [tab.tabId, tab.generation] as const),
     ]);
     for (const [tabId, generation] of closes)
-      if (this.isOpen(tabId) && !tabReopenedSince(this.rows.get(tabId)!.generation, generation))
-        this.close(tabId);
+      if (this.isOpen(tabId) && this.rows.get(tabId)!.generation <= generation) this.close(tabId);
     const synced: TabId[] = [];
     const closeTabIds: TabId[] = [];
     for (const entry of input.tabs) {

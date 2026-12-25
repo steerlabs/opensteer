@@ -474,12 +474,6 @@ integration("workspace tabs", () => {
       expect(await ended(other)).toBe(false);
       expect(await ended(kept)).toBe(false);
       expect(tabLayoutIds(await layout())).toEqual([kept, guest]);
-      // The person closed the pin where its page was, before that device heard of the page's end.
-      const { generation } = (await tabs.get(ownerId, kept))!;
-      const closedTabs = [{ tabId: kept, generation: generation - 1 }];
-      const target = { ownerId, computerId: DeviceIdSchema.parse(computerId), tabs: [] };
-      await syncLocal(tabs, { ...target, closedTabs }, "close-pin");
-      expect(tabLayoutIds(await layout())).toEqual([guest]);
     });
   });
 
