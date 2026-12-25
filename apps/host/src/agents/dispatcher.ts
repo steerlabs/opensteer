@@ -411,12 +411,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       cachedCatalog?.status === "ready" ? cachedCatalog : await inspectCatalog();
     // Inspection answers with nothing only once the Runner has gone.
     if (!catalog) throw new CommandDispatchError("Runner is offline", "retry");
-    if (catalog.status !== "ready") {
-      throw new CommandDispatchError(
-        catalog.detail,
-        isRetryableHarnessCatalogStatus(catalog.status) ? "retry" : "failed",
-      );
-    }
+    if (catalog.status !== "ready") throw engineNotReady(catalog);
     // The selection was admitted against the catalog of whichever engine
     // release answered then; the one that runs it now fills in its defaults. A
     // cached catalog that says no is read again once.
@@ -425,12 +420,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     if (admitted.kind === "model-unavailable" && catalog === cachedCatalog) {
       catalog = await inspectCatalog(true);
       if (!catalog) throw new CommandDispatchError("Runner is offline", "retry");
-      if (catalog.status !== "ready") {
-        throw new CommandDispatchError(
-          catalog.detail,
-          isRetryableHarnessCatalogStatus(catalog.status) ? "retry" : "failed",
-        );
-      }
+      if (catalog.status !== "ready") throw engineNotReady(catalog);
       admitted = matchModelSelection(catalog.models, chosen, "saved", allowed);
     }
     if (admitted.kind === "model-unavailable")
@@ -1315,6 +1305,19 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     }
     await this.#store.succeedCommand(command.id);
   }
+}
+
+/** A Run of a signed-out account ends as one whose engine says so does: the person is asked to sign in. */
+function engineNotReady(
+  catalog: Exclude<HarnessInstanceCatalog, { readonly status: "ready" }>,
+): CommandDispatchError {
+  return new CommandDispatchError(
+    catalog.detail,
+    isRetryableHarnessCatalogStatus(catalog.status) ? "retry" : "failed",
+    catalog.status === "authentication-required"
+      ? { failureCode: "authentication_required" }
+      : undefined,
+  );
 }
 
 /** Work waits while this Home may not start work (lease, seal, moved): never failed. */
