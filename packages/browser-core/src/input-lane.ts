@@ -107,11 +107,7 @@ export class BrowserInputLane {
               message.type === "input.key" &&
               entry.message.code === message.code)),
       );
-      if (waiting) {
-        // What a later cancel says beyond the waiting one (its viewer left) still holds.
-        if (message.type === "input.cancel") waiting.message = { ...waiting.message, ...message };
-        return waiting.done;
-      }
+      if (waiting) return waiting.done;
     }
     const previous = this.#pending.at(-1);
     if (previous && previous.wheelGesture === wheelGesture && merge(previous, message)) {

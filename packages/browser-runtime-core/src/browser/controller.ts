@@ -752,7 +752,7 @@ export class BrowserController {
   private readonly canceledGenerations = new Map<string, number>();
   private readonly hoverOwners = new Map<
     BrowserSurfaceId,
-    { owner: string; cdp: PointerGesture["cdp"]; point: { x: number; y: number } }
+    { owner: string; point: { x: number; y: number } }
   >();
   private readonly cleanupReservations = new Set<string>();
   private readonly laneIdleTimers = new Map<BrowserSurfaceId, ReturnType<typeof setTimeout>>();
@@ -1583,6 +1583,7 @@ export class BrowserController {
                   ? {}
                   : { sessionId: message.command.sessionId }),
               });
+            void this.endHover(producer);
           })
           .catch(() => undefined);
       }
@@ -1605,6 +1606,8 @@ export class BrowserController {
       }
     }
     await this.run(message);
+    // Not waited for: a page under a dialog takes no pointer until it closes.
+    void this.endHover(producer);
   }
 
   private inputLane(surfaceId: BrowserSurfaceId): BrowserInputLane {
@@ -1776,6 +1779,26 @@ export class BrowserController {
     message: Extract<BrowserClientMessage, { type: "input.cancel" }>,
   ): Promise<void> {
     await Promise.all(this.cancelProducerOperations(message).map(({ done }) => done));
+    if (producerLeft(message)) await this.endHover(inputProducer(message), message.surfaceId);
+  }
+
+  /**
+   * Takes the pointer of a viewer or agent that is gone off the pages it was the last to point at,
+   * in turn with everybody's input. One that only pointed holds nothing else by now.
+   */
+  private async endHover(producer: string, only?: BrowserSurfaceId): Promise<void> {
+    await Promise.all(
+      [...this.hoverOwners].flatMap(([surfaceId, { owner }]) =>
+        owner === producer && (!only || only === surfaceId)
+          ? [
+              this.inputLane(surfaceId).enqueue(
+                { type: "input.cancel", producerId: producer, ended: true },
+                true,
+              ),
+            ]
+          : [],
+      ),
+    );
   }
 
   private cancelProducerOperations(
@@ -1786,22 +1809,14 @@ export class BrowserController {
     this.canceledGenerations.set(producer, message.inputGeneration ?? 0);
     if (this.canceledGenerations.size > 256)
       this.canceledGenerations.delete(this.canceledGenerations.keys().next().value!);
-    // A viewer that only hovered holds no lane by now.
-    const hovered = producerLeft(message)
-      ? [...this.hoverOwners].flatMap(([id, { owner }]) => (owner === producer ? [id] : []))
-      : [];
-    return [...new Set([...this.lanes.keys(), ...hovered])].flatMap((surfaceId) => {
+    return [...this.lanes].flatMap(([surfaceId, lane]) => {
       if (message.surfaceId && message.surfaceId !== surfaceId) return [];
-      const lane = this.lanes.get(surfaceId);
       const concerned =
-        hovered.includes(surfaceId) ||
-        lane?.contains((entry) => inputProducer(entry) === producer) ||
+        lane.contains((entry) => inputProducer(entry) === producer) ||
         this.liveGesture(surfaceId)?.owner === producer ||
         this.keyOwners.get(surfaceId) === producer;
-      lane?.cancel((entry) => inputProducer(entry) === producer);
-      return concerned
-        ? [{ surfaceId, done: this.inputLane(surfaceId).enqueue(message, true) }]
-        : [];
+      lane.cancel((entry) => inputProducer(entry) === producer);
+      return concerned ? [{ surfaceId, done: lane.enqueue(message, true) }] : [];
     });
   }
 
@@ -3139,7 +3154,7 @@ export class BrowserController {
     try {
       this.recordPasskeyInput(message, message.surfaceId);
       const cdp = gesture?.cdp ?? binding.cdp;
-      this.hoverOwners.set(message.surfaceId, { owner: inputProducer(message), cdp, point });
+      this.hoverOwners.set(message.surfaceId, { owner: inputProducer(message), point });
       await cdp.send("Input.dispatchMouseEvent", {
         button: effectiveButton,
         buttons: pressedButtonMask(held),
@@ -3323,10 +3338,11 @@ export class BrowserController {
   private async leavePointer(surfaceId: BrowserSurfaceId, owner: string): Promise<void> {
     const hover = this.hoverOwners.get(surfaceId);
     if (!hover || hover.owner !== owner || this.liveGesture(surfaceId)) return;
-    const page = this.ledger.binding(surfaceId)?.page;
-    // The person at the page's own window moved over it since: the hover is theirs.
-    if (page && !page.ownPointerHovers?.())
-      await hover.cdp
+    const binding = this.ledger.binding(surfaceId);
+    // The person at the page's own window moved over it since: the hover is theirs. The page's own
+    // channel, since an agent's is gone with the agent.
+    if (binding && !binding.page.ownPointerHovers?.())
+      await binding.cdp
         .send("Input.dispatchMouseEvent", {
           type: "mouseMoved",
           button: "none",
@@ -3364,7 +3380,7 @@ export class BrowserController {
           return this.observers.get(surfaceId)?.observer.guardInput(method, params, send) ?? send();
         },
       };
-      this.hoverOwners.set(surfaceId, { owner: inputProducer(message), cdp, point: { x, y } });
+      this.hoverOwners.set(surfaceId, { owner: inputProducer(message), point: { x, y } });
       let gesture = this.liveGesture(surfaceId);
       if (type === "mousePressed" && button && button !== "none") {
         gesture ??= {
@@ -4911,15 +4927,14 @@ export class BrowserController {
           },
         });
       }
-      const cleanups = this.cancelProducerOperations({
-        type: "input.cancel",
-        producerId: message.scriptAttachmentId,
-      });
-      void this.cdpRouter.closeScriptAttachment(
-        this.claims.sessionId,
-        message.scriptAttachmentId,
-        Promise.allSettled(cleanups.map(({ done }) => done)),
+      const producer = message.scriptAttachmentId;
+      const cleaned = Promise.allSettled(
+        this.cancelProducerOperations({ type: "input.cancel", producerId: producer }).map(
+          ({ done }) => done,
+        ),
       );
+      void cleaned.then(() => this.endHover(producer));
+      void this.cdpRouter.closeScriptAttachment(this.claims.sessionId, producer, cleaned);
       await this.send({ type: "cdp.result", requestId: message.requestId, result: {} });
       return;
     }
