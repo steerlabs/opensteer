@@ -318,6 +318,7 @@ export class RunnerDataDirectoryLock {
     // The whole contest is bounded: one window to prove the lease is dead, plus
     // a renewal interval of slack for the owner's next tick to land.
     const giveUpAt = Date.now() + staleAfterMs + renewalIntervalMs;
+    const retryMs = Math.max(25, Math.floor(renewalIntervalMs / 4));
     let firstSeenAt: number | undefined;
     let firstSeenMtimeMs: number | undefined;
 
@@ -335,8 +336,9 @@ export class RunnerDataDirectoryLock {
       const existing = await stat(path).catch(() => undefined);
       // The owner released it between our create and our stat; race again.
       if (!existing) continue;
-      if (await ownerIsDead(path, namespace)) {
-        await rm(path, { force: true });
+      const content = await readIdentityFile(path).catch(() => undefined);
+      if (ownerIsDead(content, namespace)) {
+        if (!(await removeAbandoned(path, content, staleAfterMs))) await sleep(retryMs);
         continue;
       }
 
@@ -361,14 +363,15 @@ export class RunnerDataDirectoryLock {
       const stale =
         now - existing.mtimeMs >= staleAfterMs || now - (firstSeenAt ?? now) >= staleAfterMs;
       if (!stale) {
-        await sleep(Math.max(25, Math.floor(renewalIntervalMs / 4)));
+        await sleep(retryMs);
         continue;
       }
 
       // An unreadable or unparseable lock is reclaimed on exactly these terms:
       // its content was never the evidence of ownership, and a file nothing has
       // renewed for a full window is abandoned whatever it happens to contain.
-      await rm(path, { force: true });
+      if (!(await removeAbandoned(path, content, staleAfterMs, existing.mtimeMs)))
+        await sleep(retryMs);
     }
   }
 
@@ -475,9 +478,43 @@ export class RunnerDataDirectoryLock {
 
 const LockOwnerSchema = z.object({ namespace: z.string(), pid: z.number().int().positive() });
 
+/**
+ * Takes away the lock that was found abandoned, and no other. Two Runners that start after the same
+ * crash find the same one, and the slower of them must not remove the lock the faster has made since.
+ * So one at a time looks again and removes, under a second file. False while another is at it.
+ */
+async function removeAbandoned(
+  path: string,
+  content: string | undefined,
+  staleAfterMs: number,
+  mtimeMs?: number,
+): Promise<boolean> {
+  const turn = `${path}.reclaim`;
+  try {
+    await (await open(turn, "wx", 0o600)).close();
+  } catch (error) {
+    // Windows says EPERM while the file of the one before is still going away.
+    if (!isNodeError(error) || (error.code !== "EEXIST" && error.code !== "EPERM")) throw error;
+    // Held for an instant, unless its holder died in it.
+    const since = await stat(turn).catch(() => undefined);
+    if (since && Date.now() - since.mtimeMs >= staleAfterMs) await rm(turn, { force: true });
+    return false;
+  }
+  try {
+    const now = await stat(path).catch(() => undefined);
+    const same =
+      now !== undefined &&
+      (mtimeMs === undefined || now.mtimeMs === mtimeMs) &&
+      (await readIdentityFile(path).catch(() => undefined)) === content;
+    if (same) await rm(path, { force: true });
+    return true;
+  } finally {
+    await rm(turn, { force: true });
+  }
+}
+
 /** Whether the lock names a process of this namespace that is gone. Anything unclear is no. */
-async function ownerIsDead(path: string, namespace: string | null): Promise<boolean> {
-  const content = await readIdentityFile(path).catch(() => undefined);
+function ownerIsDead(content: string | undefined, namespace: string | null): boolean {
   try {
     const owner = LockOwnerSchema.parse(JSON.parse(content ?? ""));
     if (owner.namespace === namespace) process.kill(owner.pid, 0);
