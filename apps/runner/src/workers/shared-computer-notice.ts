@@ -17,6 +17,7 @@ const heavyElsewhere = [
   'Other tasks run on this computer at the same time, and heavy commands (a test suite, a large typecheck or build) side by side miss test time limits or run out of memory ("Killed", exit code 137).',
   "Use `pcc run -- <command>`. If extra computers are off, it waits its turn here. Otherwise it runs on a separate computer, on a copy of this project with its installed packages.",
   comesBack,
+  "If a whole-repo check fills 16 GB, try one package at a time (`pnpm -r --workspace-concurrency=1 typecheck`).",
 ].join(" ");
 // Asked for heavy commands, agents kept the type check of one package here: 1 to 11 GB each, and with
 // forty agents that was what filled the computer. So where others are to be had, name the small ones.
