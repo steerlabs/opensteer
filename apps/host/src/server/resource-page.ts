@@ -20,9 +20,10 @@ export const resourcePageMaxRows = 100;
 /**
  * The models of all AI accounts are one list, often of a thousand and more. Its pages hold about
  * 1,300 ordinary models, about 40 KB compressed: each page costs a request, and a change between
- * two starts the read again. The rows only bound what one page reads from the database.
+ * two starts the read again. The rows and accounts only bound what one page reads from the
+ * database: an account's list is at most the 1 MiB its Runner can report.
  */
-export const modelListPage = { maxRows: 1_500, maxBytes: 512 * 1024 };
+export const modelListPage = { maxRows: 1_500, maxAccounts: 40, maxBytes: 512 * 1024 };
 
 export function resourceConflict(): never {
   throw new OpensteerError({

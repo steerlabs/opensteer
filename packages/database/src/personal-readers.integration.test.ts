@@ -126,7 +126,7 @@ describeStore("Personal readers", (it) => {
       ],
       expectedRevisions: new Map([[f.harnessInstance.id, f.harnessInstance.runtimeRevision]]),
     });
-    const first = await readHarnessCatalogModelPage(database, f.userId, { limit: 2 });
+    const first = await readHarnessCatalogModelPage(database, f.userId, { accounts: 2, limit: 2 });
     const last = first.at(-1)!;
     expect(first.map(({ ordinal, catalog }) => [ordinal, catalog.models])).toEqual([
       [1, [models[0]]],
@@ -138,12 +138,15 @@ describeStore("Personal readers", (it) => {
     ).toEqual([[{ kind: "command", name: "compact" }], undefined]);
     const next = await readHarnessCatalogModelPage(database, f.userId, {
       after: [last.environmentId, last.harnessInstanceId, last.ordinal],
+      accounts: 2,
       limit: 2,
     });
     expect(next.map(({ ordinal, catalog }) => [ordinal, catalog.models])).toEqual([
       [3, [models[2]]],
     ]);
-    expect(await readHarnessCatalogModelPage(database, createId("user"), { limit: 2 })).toEqual([]);
+    expect(
+      await readHarnessCatalogModelPage(database, createId("user"), { accounts: 2, limit: 2 }),
+    ).toEqual([]);
   });
   it("reads a person's model rules once a page, and what an account says of itself once", async ({
     storeFixture,
@@ -209,6 +212,7 @@ describeStore("Personal readers", (it) => {
       const last = accounts[from <= 3 ? 0 : 1]!;
       const page = await readHarnessCatalogModelPage(watched, f.userId, {
         ...(from ? { after: [f.environmentId, last.id, from <= 3 ? from : from - 3] } : {}),
+        accounts: 2,
         limit: 10,
       });
       expect(page.map(({ catalog }) => catalog)).toEqual(whole.slice(from));
@@ -238,7 +242,10 @@ describeStore("Personal readers", (it) => {
       });
     await record();
     const read = async () => {
-      const pages = await readHarnessCatalogModelPage(database, f.userId, { limit: 10 });
+      const pages = await readHarnessCatalogModelPage(database, f.userId, {
+        accounts: 2,
+        limit: 10,
+      });
       const own = (await store.getHarnessCatalog(f.environmentId, id))!.models;
       const all = (await store.listHarnessCatalogs([f.environmentId]))[0]!.catalog.models;
       expect(all).toEqual(own);

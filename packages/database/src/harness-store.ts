@@ -1210,13 +1210,17 @@ export async function listHarnessCatalogs(
   return (await query.execute()).map(projectedCatalog);
 }
 
-/** Models use their source array order within the revision of each catalog. */
+/**
+ * Models use their source array order within the revision of each catalog. At most `limit` of them,
+ * of `accounts` accounts and at least one more where more follow, for the caller to end before.
+ */
 export async function readHarnessCatalogModelPage(
   tx: Kysely<DatabaseSchema>,
   ownerId: UserId,
   input: {
     readonly environmentId?: EnvironmentId;
     readonly after?: readonly [string, string, number];
+    readonly accounts: number;
     readonly limit: number;
   },
 ) {
@@ -1242,7 +1246,8 @@ export async function readHarnessCatalogModelPage(
           and (c.environment_id, c.harness_instance_id) >= (${environment}, ${harness})
           ${input.environmentId ? sql`and c.environment_id = ${input.environmentId}` : sql``}
         order by c.environment_id, c.harness_instance_id
-        limit ${input.limit + 1}
+        -- The next account shows that more follow, and the cursor's may have no model left.
+        limit ${input.accounts + 2}
       ), spans as (
         select *, coalesce(sum(greatest(0, last - first + 1)) over (
           order by environment_id, harness_instance_id rows between unbounded preceding and 1 preceding

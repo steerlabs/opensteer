@@ -346,21 +346,40 @@ it("refuses the second page of models once one changed, and a new read has the c
   });
 });
 
-it("keeps 100 environments to a page of models, and 100 rows to a page of any other kind", async () => {
+it("ends a page of models at 40 accounts, each complete, and other kinds at 100 rows", async () => {
   await withHost(async (host) => {
-    const accounts = [];
-    for (let index = 0; index < 101; index++) {
-      const environmentId = await host.store.createEnvironment({
-        kind: "local",
-        name: `Environment ${index}`,
-        runnerId: host.hostingComputerId,
-      });
-      const { id, list } = await createAccount(host, environmentId, `Account ${index}`);
-      accounts.push({ id, models: await list(2) });
-    }
-    const { pages } = await readWhole(host, "harness-catalog");
-    expect(pages.map((page) => modelsIn(page).length)).toEqual([200, 2]);
-    for (const { id, models } of accounts) expect(namesOf(pages, id)).toEqual(models);
+    const accounts: { id: string; models: string[] }[] = [];
+    const add = async (count: number) => {
+      for (let index = 0; index < count; index++) {
+        const name = `Account ${accounts.length}`;
+        const environmentId = await host.store.createEnvironment({
+          kind: "local",
+          name,
+          runnerId: host.hostingComputerId,
+        });
+        const { id, list } = await createAccount(host, environmentId, name);
+        accounts.push({ id, models: await list(3) });
+      }
+    };
+    /** How many accounts each page has, once no account is split, lost or repeated. */
+    const accountsByPage = async () => {
+      const { pages } = await readWhole(host, "harness-catalog");
+      for (const { id, models } of accounts) {
+        expect(namesOf(pages, id)).toEqual(models);
+        expect(pages.filter((page) => namesOf([page], id).length)).toHaveLength(1);
+      }
+      return pages.map((page) => catalogsIn(page).length);
+    };
+    await add(40);
+    expect(await accountsByPage()).toEqual([40]);
+    await add(1);
+    expect(await accountsByPage()).toEqual([40, 1]);
+    // The second page begins after an account without a model left, and is full itself.
+    await add(39);
+    expect(await accountsByPage()).toEqual([40, 40]);
+    await add(21);
+    expect(await accountsByPage()).toEqual([40, 40, 21]);
+
     for (const kind of ["environment", "harness"] as const) {
       const [page] = (await readWhole(host, kind)).pages;
       const rows =
@@ -372,5 +391,25 @@ it("keeps 100 environments to a page of models, and 100 rows to a page of any ot
       expect(rows.length).toBeLessThanOrEqual(100);
       expect(utf8ByteLength(JSON.stringify(page))).toBeLessThanOrEqual(64 * 1024);
     }
+  });
+});
+
+it("counts the account a page of models goes on with among its 40", async () => {
+  await withHost(async (host) => {
+    const environmentId = await environmentOf(host);
+    const accounts = [];
+    for (let index = 0; index < 81; index++)
+      accounts.push(await createAccount(host, environmentId, `Account ${index}`));
+    accounts.sort((left, right) => (left.id < right.id ? -1 : 1));
+    const models = [await accounts[0]!.list(1_600)];
+    for (const { list } of accounts.slice(1)) models.push(await list(1));
+    const { pages } = await readWhole(host, "harness-catalog");
+    expect(pages.map((page) => [catalogsIn(page).length, modelsIn(page).length])).toEqual([
+      [1, 1_500],
+      [40, 139],
+      [40, 40],
+      [1, 1],
+    ]);
+    expect(accounts.map(({ id }) => namesOf(pages, id))).toEqual(models);
   });
 });

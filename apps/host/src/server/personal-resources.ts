@@ -223,18 +223,17 @@ export class PersonalResources {
         const models = await readHarnessCatalogModelPage(tx, ownerId, {
           ...(input.id ? { environmentId: EnvironmentIdSchema.parse(input.id) } : {}),
           ...(after ? { after: catalogKey.parse(JSON.parse(after)) } : {}),
+          accounts: modelListPage.maxAccounts,
           limit: modelListPage.maxRows + 1,
         });
-        // A page names no more environments than any other kind's: it ends before the next one.
-        const ids = [...new Set(models.map(({ environmentId }) => environmentId))].slice(
+        // The page ends before the first account past its limit, whose rows say that more follow.
+        const accounts = [...new Set(models.map((row) => row.harnessInstanceId))].slice(
           0,
-          resourcePageMaxRows,
+          modelListPage.maxAccounts,
         );
-        const past = models.findIndex(({ environmentId }) => !ids.includes(environmentId));
-        const environments = await this.#environments(store, ownerId, {
-          ids,
-          limit: resourcePageMaxRows,
-        });
+        const past = models.findIndex((row) => !accounts.includes(row.harnessInstanceId));
+        const ids = [...new Set(models.map(({ environmentId }) => environmentId))];
+        const environments = await this.#environments(store, ownerId, { ids, limit: ids.length });
         return page(
           models.map((row) => ({
             ...row,
