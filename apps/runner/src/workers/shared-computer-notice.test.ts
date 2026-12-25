@@ -72,6 +72,8 @@ describe("sharedComputerNotice", () => {
       for (const fact of [
         "systemd-run --user --unit=<name> <command>`",
         "`ttyd -W -O -i 127.0.0.1 ",
+        "systemctl --user show <name> -p Result",
+        "oom-kill",
         "cron and timers do not wake it",
         "`sourceOnTarget` (opensteer:plugins)",
         "`docker` needs `sudo`",
