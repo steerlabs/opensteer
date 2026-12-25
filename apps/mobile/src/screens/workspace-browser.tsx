@@ -1666,6 +1666,7 @@ const AppTab = memo(function AppTab(props: {
   readonly title: string;
 }): ReactNode {
   const { pluginId, hostClient, onTyping, pair } = props;
+  const focused = useIsFocused();
   const drawn = useScreenDrawn();
   const handleAppUiAction = useAppUiActionHandler(
     hostClient.getSnapshot().deploymentId ?? "",
@@ -1725,6 +1726,7 @@ const AppTab = memo(function AppTab(props: {
           onUiAction={handleAppUiAction}
           pluginId={pluginId}
           tab={tab}
+          uiActionsEnabled={focused}
         />
       )}
       {props.closeFailure === null ? null : (

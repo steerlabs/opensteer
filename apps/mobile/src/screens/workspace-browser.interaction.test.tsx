@@ -242,13 +242,33 @@ vi.mock("../client/mobile-client.js", () => ({
   operationDetail: (_error: unknown, fallback: string) => fallback,
 }));
 vi.mock("react-native-webview", () => ({
-  WebView: (props: { source: { uri: string }; style: unknown; onError?: () => void }) => (
+  WebView: (props: {
+    source: { uri: string };
+    style: unknown;
+    onError?: () => void;
+    onMessage?: (event: { nativeEvent: { data: string } }) => void;
+  }) => (
     <div
       data-style={JSON.stringify(flatten(props.style))}
       data-testid="app-webview"
       data-uri={props.source.uri}
     >
       <button onClick={props.onError}>Fail app load</button>
+      <button
+        onClick={() =>
+          props.onMessage?.({
+            nativeEvent: {
+              data: JSON.stringify({
+                type: "opensteer-app:ui-action",
+                action: "navigate",
+                target: { path: "/" },
+              }),
+            },
+          })
+        }
+      >
+        Send app action
+      </button>
     </div>
   ),
 }));
@@ -632,6 +652,7 @@ vi.mock("react-native-reanimated", async () => {
         accessibilityElementsHidden?: boolean;
         children?: ReactNode;
         importantForAccessibility?: string;
+        onTouchStart?: () => void;
         style?: unknown;
         testID?: string;
       }) => (
@@ -639,6 +660,7 @@ vi.mock("react-native-reanimated", async () => {
           aria-hidden={props.accessibilityElementsHidden === true || undefined}
           data-a11y={props.importantForAccessibility}
           data-style={JSON.stringify(flatten(props.style))}
+          onTouchStart={props.onTouchStart}
           data-testid={props.testID}
         >
           {props.children}
@@ -3455,12 +3477,28 @@ describe("a plugin page open as a tab", () => {
   });
 
   it("keeps the WebView, with what was typed in the app, under a sheet", async () => {
-    const { render } = await openApp();
+    const { container, render } = await openApp();
     const first = webView();
     expect(first).not.toBeNull();
+    // Simulate a recent touch inside the app, then open a sheet over it.
+    first!.parentElement?.dispatchEvent(new Event("touchstart", { bubbles: true }));
     state.focused = false;
     await render();
     expect(webView()).toBe(first);
+    state.dispatch.mockClear();
+    await pressAsync(container, "Send app action");
+    expect(state.dispatch).not.toHaveBeenCalled();
+    state.focused = true;
+    await render();
+    first!.parentElement?.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    await pressAsync(container, "Send app action");
+    expect(state.dispatch).toHaveBeenCalledWith({
+      type: "NAVIGATE",
+      payload: {
+        name: "Home",
+        params: { deploymentId: "", compose: undefined, folder: undefined },
+      },
+    });
   });
 
   it("keeps the WebView when the phone locks or another app comes forward", async () => {
