@@ -92,7 +92,7 @@ export class ManagedConnector {
     readonly spawn?: typeof spawn;
     readonly fetch?: typeof globalThis.fetch;
     readonly intervalMs?: number;
-    /** A connector ended by itself or could not start; the same is told once in six hours. */
+    /** A connector ended by itself or its program could not run; the same is told once in six hours. */
     readonly onEnded: (ending: ConnectorEnding) => void;
     readonly onError: (error: unknown) => void;
   }) {
@@ -192,7 +192,8 @@ export class ManagedConnector {
     try {
       await this.#launch(credential.link, credential.tunnelToken);
     } catch (error) {
-      this.#ended({ code: errorCode(error), signal: null, livedMs: 0, wasReady: false });
+      // Such as a full disk: told whole, and the Home is still reported offline.
+      this.#onError(error);
     }
   }
 

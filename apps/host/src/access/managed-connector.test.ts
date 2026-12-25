@@ -255,6 +255,21 @@ describe("a connector that keeps ending", () => {
     expect(home.errors).toEqual([]);
   });
 
+  it("tells why it could not be started on this computer, and reports the Home offline", async () => {
+    const full = new Error("no space left on device");
+    const home = await underFakeClock(() => {
+      throw full;
+    });
+    home.subject.start();
+    await home.until(4 * minute);
+    await home.close();
+    expect(home.setUps).toHaveLength(3);
+    expect(home.errors).toEqual([full, full, full]);
+    expect(home.endings).toEqual([]);
+    expect(home.reports.length).toBeGreaterThanOrEqual(4);
+    expect(home.reports.every(({ state }) => state === "offline")).toBe(true);
+  });
+
   it("waits one, two, four and then five minutes, whatever is done to the computer's clock", async () => {
     const home = await underFakeClock(() => ({ endsMs: 0 }));
     home.subject.start();
