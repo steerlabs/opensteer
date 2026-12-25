@@ -1,5 +1,3 @@
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,26 +11,6 @@ import {
   providerContinuationIdentityProjector,
 } from "./identity.js";
 
-/** What a test does before a file is opened or removed, to stop a Runner while it takes over. */
-const files = vi.hoisted(() => ({
-  opening: undefined as ((path: string) => void) | undefined,
-  removing: undefined as ((path: string) => Promise<void>) | undefined,
-}));
-vi.mock("node:fs/promises", async (original) => {
-  const real = await original<typeof import("node:fs/promises")>();
-  return {
-    ...real,
-    open: (...args: Parameters<typeof real.open>) => {
-      files.opening?.(String(args[0]));
-      return real.open(...args);
-    },
-    rm: async (...args: Parameters<typeof real.rm>) => {
-      await files.removing?.(String(args[0]));
-      return real.rm(...args);
-    },
-  };
-});
-
 const directories: string[] = [];
 
 /** An agents Runner has exactly one work location; a module-only one has none. */
@@ -41,8 +19,6 @@ function agentEnvironmentIds(identity: { readonly environmentId: EnvironmentId |
 }
 
 afterEach(async () => {
-  files.opening = undefined;
-  files.removing = undefined;
   await Promise.all(
     directories.splice(0).map((path) => rm(path, { force: true, recursive: true })),
   );
@@ -367,89 +343,6 @@ describe("Runner data directory lease", () => {
     // directory is usable.
     expect(Date.now() - started).toBeGreaterThanOrEqual(timings.staleAfterMs - 50);
     await lock.release();
-  });
-
-  // Windows has no process namespace to compare, so there every lease is waited out.
-  it.skipIf(process.platform === "win32")(
-    "starts at once after an owner that died here, and waits for one it cannot see",
-    async () => {
-      const window = { ...timings, staleAfterMs: 2_000 };
-      const child = spawn(process.execPath, ["-e", ""]);
-      await once(child, "exit");
-      const waited = async (change: object) => {
-        const directory = await temporaryDirectory();
-        const path = lockPath(directory);
-        const own = await RunnerDataDirectoryLock.acquire(directory, window);
-        const record = JSON.parse(await readFile(path, "utf8")) as object;
-        await own.release();
-        await writeFile(path, JSON.stringify({ ...record, nonce: "gone", ...change }), {
-          mode: 0o600,
-        });
-        const started = Date.now();
-        await (await RunnerDataDirectoryLock.acquire(directory, window)).release();
-        return Date.now() - started;
-      };
-      const [dead, elsewhere, reused] = await Promise.all([
-        waited({ pid: child.pid }),
-        waited({ pid: child.pid, namespace: "another container" }),
-        waited({}),
-      ]);
-      expect(dead).toBeLessThan(window.staleAfterMs / 2);
-      expect(elsewhere).toBeGreaterThanOrEqual(window.staleAfterMs - 50);
-      expect(reused).toBeGreaterThanOrEqual(window.staleAfterMs - 50);
-    },
-  );
-
-  // Both start after the same crash and find the same dead owner.
-  it.skipIf(process.platform === "win32")(
-    "lets one of two Runners take over, however late the other removes what they both found",
-    async () => {
-      const window = { ...timings, staleAfterMs: 2_000 };
-      const child = spawn(process.execPath, ["-e", ""]);
-      await once(child, "exit");
-      const directory = await temporaryDirectory();
-      const path = lockPath(directory);
-      const own = await RunnerDataDirectoryLock.acquire(directory, window);
-      const record = JSON.parse(await readFile(path, "utf8")) as object;
-      await own.release();
-      await writeFile(path, JSON.stringify({ ...record, nonce: "gone", pid: child.pid }), {
-        mode: 0o600,
-      });
-      const taken: Promise<RunnerDataDirectoryLock>[] = [];
-      const other = Promise.withResolvers<void>();
-      let turns = 0;
-      files.opening = (opened) => {
-        if (opened === `${path}.reclaim` && ++turns === 2) other.resolve();
-      };
-      let late = false;
-      files.removing = async (removed) => {
-        if (removed !== path || late) return;
-        late = true;
-        // Held up until the other has taken over, or has found that it is not its turn.
-        await Promise.race([Promise.any(taken).catch(() => undefined), other.promise]);
-      };
-      taken.push(
-        RunnerDataDirectoryLock.acquire(directory, window),
-        RunnerDataDirectoryLock.acquire(directory, window),
-      );
-      const outcomes = await Promise.allSettled(taken);
-      expect(late).toBe(true);
-      expect(outcomes.map(({ status }) => status).toSorted()).toEqual(["fulfilled", "rejected"]);
-      for (const outcome of outcomes)
-        if (outcome.status === "fulfilled") await outcome.value.release();
-      await expect(stat(path)).rejects.toThrow();
-      await expect(stat(`${path}.reclaim`)).rejects.toThrow();
-    },
-  );
-
-  it("takes over although the one before died in the middle of taking over", async () => {
-    const directory = await temporaryDirectory();
-    const path = lockPath(directory);
-    await writeAbandonedLock(path, timings.staleAfterMs * 4);
-    await writeFile(`${path}.reclaim`, "", { mode: 0o600 });
-    const past = new Date(Date.now() - timings.staleAfterMs * 4);
-    await utimes(`${path}.reclaim`, past, past);
-    await (await RunnerDataDirectoryLock.acquire(directory, timings)).release();
   });
 
   it("reclaims an unreadable lock on exactly the same terms", async () => {

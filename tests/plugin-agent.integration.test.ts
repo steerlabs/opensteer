@@ -20,7 +20,6 @@ import { seedRetainedPackage } from "../packages/database/src/plugin-publication
 import { traceQueries } from "../apps/host/src/runtime/trace-queries.test-support.js";
 import { hasUnfinishedPluginWorkflows } from "../apps/host/src/plugins/engine-storage.js";
 import * as engineProcess from "../apps/host/src/plugins/engine-process.js";
-import * as processNamespaces from "@opensteer/shared/processNamespace";
 import {
   PluginExecutions,
   pluginInterruptedReason,
@@ -1044,7 +1043,9 @@ test("Disconnect settles after the same Mac reboots and keeps unverified plugin 
       return { caller, id, proof };
     }),
   );
-  const namespace = vi.spyOn(processNamespaces, "processNamespace").mockResolvedValue("this boot");
+  const namespace = vi
+    .spyOn(engineProcess, "engineProcessNamespace")
+    .mockResolvedValue("this boot");
   const machine = vi.spyOn(engineProcess, "engineProcessMachineId").mockResolvedValue(null);
   const unidentified = createPluginService();
   const unidentifiedHome = createPluginExecutions(unidentified);

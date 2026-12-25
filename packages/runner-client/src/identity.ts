@@ -5,7 +5,6 @@ import {
   securePrivateDirectory,
 } from "@opensteer/shared/atomicPrivateFile";
 import { isNodeError } from "@opensteer/shared/nodeError";
-import { processNamespace } from "@opensteer/shared/processNamespace";
 import {
   createHash,
   createPrivateKey,
@@ -277,14 +276,12 @@ export interface RunnerDataDirectoryLockTimings {
 /**
  * Exclusive ownership of a Runner data directory, held as a renewed lease.
  *
- * The recorded pid proves one thing only: an owner of this same process
- * namespace whose pid is gone is dead, and its successor starts at once. A pid
- * that is there proves nothing: every container restart is a fresh PID
- * namespace, so a successor lands on the same low pid its dead predecessor wrote
- * and would read its own abandoned lock as held by a living process. There a
- * successor can trust only that nobody has touched the file — a lease nothing
- * has renewed for a whole staleness window has no owner, whatever it claims
- * about itself.
+ * The recorded pid is informational only. Process liveness cannot decide
+ * ownership here: every container restart is a fresh PID namespace, so a
+ * successor lands on the same low pid its dead predecessor wrote and would read
+ * its own abandoned lock as held by a living process. What a successor can
+ * trust is that nobody has touched the file — a lease nothing has renewed for a
+ * whole staleness window has no owner, whatever it claims about itself.
  */
 export class RunnerDataDirectoryLock {
   readonly #directory: string;
@@ -313,22 +310,15 @@ export class RunnerDataDirectoryLock {
     const directory = resolve(runtimeDirectory);
     await securePrivateDirectory(directory);
     const path = join(directory, ".runner.lock");
-    const namespace = await processNamespace();
     const held = (): Error => new Error(`Another Opensteer Runner is already using ${directory}`);
     // The whole contest is bounded: one window to prove the lease is dead, plus
     // a renewal interval of slack for the owner's next tick to land.
     const giveUpAt = Date.now() + staleAfterMs + renewalIntervalMs;
-    const retryMs = Math.max(25, Math.floor(renewalIntervalMs / 4));
     let firstSeenAt: number | undefined;
     let firstSeenMtimeMs: number | undefined;
 
     for (;;) {
-      const lock = await RunnerDataDirectoryLock.#create(
-        directory,
-        path,
-        renewalIntervalMs,
-        namespace,
-      );
+      const lock = await RunnerDataDirectoryLock.#create(directory, path, renewalIntervalMs);
       if (lock) return lock;
 
       const now = Date.now();
@@ -336,11 +326,6 @@ export class RunnerDataDirectoryLock {
       const existing = await stat(path).catch(() => undefined);
       // The owner released it between our create and our stat; race again.
       if (!existing) continue;
-      const content = await readIdentityFile(path).catch(() => undefined);
-      if (ownerIsDead(content, namespace)) {
-        if (!(await removeAbandoned(path, content, staleAfterMs))) await sleep(retryMs);
-        continue;
-      }
 
       if (firstSeenMtimeMs === undefined) {
         firstSeenAt = now;
@@ -363,15 +348,14 @@ export class RunnerDataDirectoryLock {
       const stale =
         now - existing.mtimeMs >= staleAfterMs || now - (firstSeenAt ?? now) >= staleAfterMs;
       if (!stale) {
-        await sleep(retryMs);
+        await sleep(Math.max(25, Math.floor(renewalIntervalMs / 4)));
         continue;
       }
 
       // An unreadable or unparseable lock is reclaimed on exactly these terms:
       // its content was never the evidence of ownership, and a file nothing has
       // renewed for a full window is abandoned whatever it happens to contain.
-      if (!(await removeAbandoned(path, content, staleAfterMs, existing.mtimeMs)))
-        await sleep(retryMs);
+      await rm(path, { force: true });
     }
   }
 
@@ -405,14 +389,13 @@ export class RunnerDataDirectoryLock {
     directory: string,
     path: string,
     renewalIntervalMs: number,
-    namespace: string | null,
   ): Promise<RunnerDataDirectoryLock | undefined> {
     const nonce = randomUUID();
     const lock = new RunnerDataDirectoryLock(directory, path, nonce, renewalIntervalMs);
     try {
       lock.#handle = await open(path, "wx", 0o600);
       await lock.#handle.writeFile(
-        `${JSON.stringify({ namespace, nonce, pid: process.pid, startedAt: new Date().toISOString() })}\n`,
+        `${JSON.stringify({ nonce, pid: process.pid, startedAt: new Date().toISOString() })}\n`,
         "utf8",
       );
       await lock.#handle.sync();
@@ -473,54 +456,6 @@ export class RunnerDataDirectoryLock {
       `Another process took the Opensteer Runner lock on ${this.#directory}`,
     );
     this.#onLost?.(this.#lostReason);
-  }
-}
-
-const LockOwnerSchema = z.object({ namespace: z.string(), pid: z.number().int().positive() });
-
-/**
- * Takes away the lock that was found abandoned, and no other. Two Runners that start after the same
- * crash find the same one, and the slower of them must not remove the lock the faster has made since.
- * So one at a time looks again and removes, under a second file. False while another is at it.
- */
-async function removeAbandoned(
-  path: string,
-  content: string | undefined,
-  staleAfterMs: number,
-  mtimeMs?: number,
-): Promise<boolean> {
-  const turn = `${path}.reclaim`;
-  try {
-    await (await open(turn, "wx", 0o600)).close();
-  } catch (error) {
-    // Windows says EPERM while the file of the one before is still going away.
-    if (!isNodeError(error) || (error.code !== "EEXIST" && error.code !== "EPERM")) throw error;
-    // Held for an instant, unless its holder died in it.
-    const since = await stat(turn).catch(() => undefined);
-    if (since && Date.now() - since.mtimeMs >= staleAfterMs) await rm(turn, { force: true });
-    return false;
-  }
-  try {
-    const now = await stat(path).catch(() => undefined);
-    const same =
-      now !== undefined &&
-      (mtimeMs === undefined || now.mtimeMs === mtimeMs) &&
-      (await readIdentityFile(path).catch(() => undefined)) === content;
-    if (same) await rm(path, { force: true });
-    return true;
-  } finally {
-    await rm(turn, { force: true });
-  }
-}
-
-/** Whether the lock names a process of this namespace that is gone. Anything unclear is no. */
-function ownerIsDead(content: string | undefined, namespace: string | null): boolean {
-  try {
-    const owner = LockOwnerSchema.parse(JSON.parse(content ?? ""));
-    if (owner.namespace === namespace) process.kill(owner.pid, 0);
-    return false;
-  } catch (error) {
-    return isNodeError(error) && error.code === "ESRCH";
   }
 }
 
