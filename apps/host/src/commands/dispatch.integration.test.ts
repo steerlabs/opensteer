@@ -870,7 +870,7 @@ describeStore("the door with the Home's own admission", (it) => {
         closeOwnerViews: async () => {},
         onTargetAcquired: () => () => {},
       },
-      plugins: { page: unused },
+      plugins: { page: unused, pages: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: true,

@@ -720,7 +720,7 @@ describeStore("Host browser homes", (it) => {
         closeOwnerViews: async () => undefined,
         onTargetAcquired: () => () => undefined,
       },
-      plugins: { page: unused },
+      plugins: { page: unused, pages: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: true,
@@ -956,7 +956,7 @@ describeStore("Host browser homes", (it) => {
         closeOwnerViews: async () => undefined,
         onTargetAcquired: () => () => undefined,
       },
-      plugins: { page: unused },
+      plugins: { page: unused, pages: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: true,

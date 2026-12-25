@@ -97,7 +97,7 @@ function fixture(rows: TabRecord[]) {
       requireDeviceSelfRunnerId: async (id) => RunnerIdSchema.parse(id),
     },
     nativeTargets: native,
-    plugins: { page: unavailable },
+    plugins: { page: unavailable, pages: unavailable },
     pages: {
       open: unavailable,
       activate: unavailable,
@@ -299,7 +299,7 @@ it("keeps unrelated tabs listable while a plugin is deleting or missing", async 
   const ordinary = row(),
     app = { ...row(), kind: "plugin" as const, pluginId: `app_${randomUUID()}` };
   const f = fixture([ordinary, app]);
-  f.options.plugins.page = async () => null;
+  f.options.plugins.pages = async () => new Map([[app.pluginId, null]]);
   const listed = await f.service.list(actor, {});
   expect(listed.tabs).toMatchObject([
     { tabId: ordinary.id },
@@ -1277,8 +1277,10 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
       selfRunnerId,
     });
     const requireRunner = vi.spyOn(f.options.devices, "requireDeviceSelfRunnerId");
-    const pluginPage = vi.fn(async () => ({ name: "Dashboard", state: "open" as const }));
-    f.options.plugins.page = pluginPage;
+    const pluginPages = vi.fn(
+      async () => new Map([[pluginId, { name: "Dashboard", state: "open" as const }]]),
+    );
+    f.options.plugins.pages = pluginPages;
     const windowStatesBatch = vi.fn(
       async (_owner: unknown, windows: readonly { readonly tabId: TabRecord["id"] }[]) =>
         new Map(
@@ -1291,10 +1293,63 @@ describe("targeted tab mutations, single-tab reads, and projection batching", ()
     const projected = await f.service.project(actor);
     expect(projected.tabs).toHaveLength(4);
     expect(requireRunner).not.toHaveBeenCalled();
-    expect(pluginPage).toHaveBeenCalledTimes(1);
+    expect(pluginPages.mock.calls).toEqual([[ownerId, [pluginId], f.options.store.database]]);
     expect(windowStatesBatch).toHaveBeenCalledTimes(1);
     expect(windowStatesBatch.mock.calls[0]?.[1]).toHaveLength(2);
     expect(singleWindowState).not.toHaveBeenCalled();
+    f.service.dispose();
+  });
+
+  it("asks once for the plugins of all its tabs, and never for one on a removed computer", async () => {
+    const plugin = (title: string, computer: string = computerId) => ({
+      ...row(),
+      kind: "plugin" as const,
+      title,
+      computerId: DeviceIdSchema.parse(computer),
+      pluginId: `app_${randomUUID()}`,
+    });
+    const gone = DeviceIdSchema.parse(createId("runner"));
+    const shown = {
+      open: plugin("Old name"),
+      off: plugin("Off"),
+      stopped: plugin("Stopped"),
+      failed: plugin("Failed"),
+      offline: plugin("Offline"),
+    };
+    const none = plugin("No page"),
+      removed = plugin("Removed computer", gone);
+    const f = fixture([removed, none, ...Object.values(shown).reverse()]);
+    f.options.computer = async (_owner, id) => ({
+      name: "Computer",
+      connected: true,
+      removed: id === gone,
+    });
+    // `page` stays the fixture's, which throws: a plugin without a page is not looked up again.
+    const pages = vi.fn<TabServiceOptions["plugins"]["pages"]>(
+      async () =>
+        new Map([
+          [none.pluginId, null],
+          ...Object.entries(shown).map(
+            ([state, { pluginId }]) =>
+              [pluginId, { name: `Now ${state}`, state: state as keyof typeof shown }] as const,
+          ),
+        ]),
+    );
+    f.options.plugins.pages = pages;
+    const { tabs } = await f.service.project(actor);
+    expect(pages).toHaveBeenCalledTimes(1);
+    expect(new Set(pages.mock.calls[0]![1])).toEqual(
+      new Set([none, ...Object.values(shown)].map(({ pluginId }) => pluginId)),
+    );
+    expect(tabs.map((tab) => [tab.title, tab.unavailableCode ?? tab.state])).toEqual([
+      ["Removed computer", "computer-removed"],
+      ["No page", "plugin-no-page"],
+      ["Now offline", "computer-offline"],
+      ["Now failed", "plugin-failed"],
+      ["Now stopped", "plugin-stopped"],
+      ["Now off", "plugin-off"],
+      ["Now open", "open"],
+    ]);
     f.service.dispose();
   });
 });

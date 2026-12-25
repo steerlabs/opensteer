@@ -1354,7 +1354,7 @@ export async function createWorld(
       bind: vi.fn(),
       closeViewers: vi.fn(),
     },
-    plugins: { page: vi.fn() },
+    plugins: { page: vi.fn(), pages: vi.fn() },
     computer: async (ownerId, computerId, db) => ({
       ...(await tabComputer(ownerId, computerId, db)),
       // As the runtime reads it: by the device, whichever of its Runners serves it.
