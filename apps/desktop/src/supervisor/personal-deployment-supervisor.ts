@@ -2905,7 +2905,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
             return;
           }
         }
-        await this.#stopChildren(undefined, "restart");
+        // Once all of it has stopped there is nothing left to stop, only a proof that one Runner
+        // did, which no retry can bring back: the next Runner looks for what that one left.
+        if (this.#children.size || this.#browser) await this.#stopChildren(undefined, "restart");
         if (!intentIsCurrent()) return;
         await this.#startOperation(
           true,

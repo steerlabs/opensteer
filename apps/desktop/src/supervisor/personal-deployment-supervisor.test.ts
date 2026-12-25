@@ -700,8 +700,6 @@ describe("PersonalDeploymentSupervisor", () => {
 
       await expect(pass(fixture.supervisor.start())).resolves.toMatchObject({ state: "ready" });
       expect(onUncontainedBoot).not.toHaveBeenCalled();
-      // This Runner is made of nothing, so its stop leaves no proof to confirm.
-      await pass(fixture.supervisor.stop()).catch(() => undefined);
     });
 
     it("ends every wait at once when a service it needs stops", async () => {
@@ -2792,6 +2790,25 @@ describe("PersonalDeploymentSupervisor", () => {
       });
     });
 
+    it("starts again though the Runner before left no proof that it stopped", async () => {
+      // On a busy computer a Runner can need longer to stop than it is given, and is ended.
+      const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+        agentsStoppedSince: () => null,
+        readRunnerBootReceipt: async () =>
+          JSON.stringify({ earlierBootsContained: true, port: 1, token: randomUUID() }),
+      });
+      await fixture.supervisor.start();
+      const observed = observeStatus(fixture.supervisor);
+
+      childrenOf(fixture, "postgresql")[0]!.emit("exit", 1, null);
+      // Failure mode: every retry asks for that proof again and gives up before it starts
+      // anything, until the person presses Try again, which does not ask.
+      // Looking for what that Runner left reads this computer's real processes.
+      await waitForRecovery(fixture, observed, 4_000);
+      expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
+      expect(childrenOf(fixture, "runner")).toHaveLength(2);
+    });
+
     it("keeps recovering through plain disk errors reading the release or the secrets", async () => {
       for (const [source, code] of [
         ["release", "EMFILE"],
@@ -4386,6 +4403,7 @@ function observeStatus(
 async function waitForRecovery(
   fixture: SupervisorFixture,
   observed: readonly DesktopPersonalDeploymentStatus[],
+  timeout = 1_000,
 ): Promise<void> {
   await vi.waitFor(
     () => {
@@ -4401,7 +4419,7 @@ async function waitForRecovery(
         state: "ready",
       });
     },
-    { interval: 5 },
+    { interval: 5, timeout },
   );
 }
 
