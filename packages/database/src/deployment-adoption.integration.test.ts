@@ -12,6 +12,7 @@ import {
 import { createDeviceSessionBindingSignature } from "@opensteer/runner-auth";
 import { sql } from "kysely";
 import { expect } from "vitest";
+import { assertHomeOwner, assertPersonalOwner } from "./private-resource-owner.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { createDatabase, withDatabaseTransaction } from "./connection.js";
 import {
@@ -605,6 +606,23 @@ describeStore("adopting a Deployment", (test) => {
     expect(await f.store.getExecutionPreferences(task.userId)).toEqual({
       ...before,
       history: [onDevice],
+    });
+  });
+
+  test("after a change, what needs the new main computer waits for it instead of refusing the owner", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("adopt-waits");
+    await f.enablePersonalRemoteAccess();
+    await mainComputer(f);
+    await adopt(f);
+    await expect(assertPersonalOwner(f.database, task.userId)).rejects.toMatchObject({
+      code: "conflict",
+      retryable: true,
+    });
+    await assertHomeOwner(f.database, task.userId);
+    await expect(assertHomeOwner(f.database, createId("user"))).rejects.toMatchObject({
+      code: "forbidden",
     });
   });
 
