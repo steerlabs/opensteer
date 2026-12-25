@@ -129,7 +129,7 @@ import type { ComputerUseService } from "../../computer-use/computer-use-service
 
 import type { DeviceNeedAsk } from "../../devices/device-need-ask.js";
 import { delegationPlacement } from "../../agents/delegation-placement.js";
-import { automaticTaskDefault } from "../../agents/new-task-selection.js";
+import { newTaskSelection } from "../../agents/new-task-selection.js";
 import { aiAccountDiscovery } from "../ai-accounts.js";
 
 import type { RunToolScope } from "../../agents/run-tool-tokens.js";
@@ -2157,12 +2157,10 @@ export class ProductToolHandlers {
         .executeTakeFirst();
       if (assignment) throw conflict("task already has an open delegation");
     }
-    const preferences = await this.#store.getExecutionPreferences(caller.userId);
-    const preferred = chosenOn(preferences.history, environmentId);
-    const named = existing?.harnessInstanceId ?? input.aiAccountId ?? preferred?.harnessInstanceId;
+    const named = existing?.harnessInstanceId ?? input.aiAccountId;
     const automatic = named
       ? null
-      : await automaticTaskDefault(this.#store, caller.userId, environmentId);
+      : await newTaskSelection(this.#store, caller.userId, environmentId);
     const harnessInstanceId = named ?? automatic?.harnessInstanceId;
     if (!harnessInstanceId)
       throw badRequest(
@@ -2171,8 +2169,11 @@ export class ProductToolHandlers {
     const modelSelection =
       existing?.modelSelection ??
       input.model ??
-      (preferred?.harnessInstanceId === harnessInstanceId ? preferred.modelSelection : undefined) ??
       automatic?.modelSelection ??
+      chosenOn(
+        (await this.#store.getExecutionPreferences(caller.userId)).history,
+        environmentId,
+      ).find((choice) => choice.harnessInstanceId === harnessInstanceId)?.modelSelection ??
       catalogDefaultModelSelection(
         await this.#store.getHarnessCatalog(environmentId, harnessInstanceId),
       );

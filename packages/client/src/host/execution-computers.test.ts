@@ -7,6 +7,8 @@ import {
   type MachineSummary,
 } from "@opensteer/protocol";
 import type { EnvironmentSummary, HarnessSummary } from "./client.js";
+import { blockedChoiceReason } from "./composer-execution.js";
+import type { ExecutionSelection } from "./execution-preferences.js";
 import {
   executionComputerForEnvironment,
   executionComputers,
@@ -14,13 +16,11 @@ import {
   resolveComposerEnvironmentId,
   resolveComposerExecution,
   resolveDeviceDisplayName,
-  selectionForExecutionComputer,
   showTaskComputerLabel,
   canStartTaskOnComputer,
   wakesForTask,
 } from "./execution-computers.js";
 import { visibleDeviceConnectedNotices } from "../computers/computers.js";
-import { threadPlacementOptions } from "./thread-placement.js";
 
 function makeEnvironment(
   id: string,
@@ -781,16 +781,16 @@ describe("executionComputers", () => {
         }),
       ],
     });
-    const placements = threadPlacementOptions([laptopEnv, unsignedEnv], harnesses);
+    const startsOn = (chosenEnvironmentId: string, history: readonly ExecutionSelection[]) =>
+      resolveComposerExecution({
+        chosenEnvironmentId,
+        environments: [laptopEnv, unsignedEnv],
+        executionPreferences: { history },
+        harnesses,
+      }).selection;
 
     // Without history for env-laptop, falls back to its default placement (Codex ranks first).
-    expect(
-      selectionForExecutionComputer({
-        environmentId: "env-laptop",
-        history: [],
-        placements,
-      }),
-    ).toMatchObject({
+    expect(startsOn("env-laptop", [])).toMatchObject({
       environmentId: "env-laptop",
       harnessInstanceId: codexId,
       modelSelection: { modelId: "gpt-5", providerId: "openai" },
@@ -798,30 +798,26 @@ describe("executionComputers", () => {
 
     // With history for env-laptop, picks newest history entry for that environment.
     expect(
-      selectionForExecutionComputer({
-        environmentId: "env-laptop",
-        history: [
-          {
-            environmentId: "env-home",
-            harnessInstanceId: "hin_home",
-            modelSelection: ModelSelectionSchema.parse({
-              modelId: "gpt-5",
-              options: {},
-              providerId: "openai",
-            }),
-          },
-          {
-            environmentId: "env-laptop",
-            harnessInstanceId: claudeId,
-            modelSelection: ModelSelectionSchema.parse({
-              modelId: "opus",
-              options: {},
-              providerId: "anthropic",
-            }),
-          },
-        ],
-        placements,
-      }),
+      startsOn("env-laptop", [
+        {
+          environmentId: "env-home",
+          harnessInstanceId: "hin_home",
+          modelSelection: ModelSelectionSchema.parse({
+            modelId: "gpt-5",
+            options: {},
+            providerId: "openai",
+          }),
+        },
+        {
+          environmentId: "env-laptop",
+          harnessInstanceId: claudeId,
+          modelSelection: ModelSelectionSchema.parse({
+            modelId: "opus",
+            options: {},
+            providerId: "anthropic",
+          }),
+        },
+      ]),
     ).toMatchObject({
       environmentId: "env-laptop",
       harnessInstanceId: claudeId,
@@ -829,13 +825,7 @@ describe("executionComputers", () => {
     });
 
     // A computer whose engines are not signed in yet returns null so the sign-in flow is reached.
-    expect(
-      selectionForExecutionComputer({
-        environmentId: "env-unsigned",
-        history: [],
-        placements,
-      }),
-    ).toBeNull();
+    expect(startsOn("env-unsigned", [])).toBeNull();
   });
 
   it("resolveComposerExecution keys remembered history to the resolved computer when the last computer was removed", () => {
@@ -1055,6 +1045,100 @@ describe("executionComputers", () => {
       environmentId: "env-home",
       harnessInstanceId: "hin_00000000-0000-4000-8000-000000000099",
     });
+  });
+
+  it("keeps the person's model on the new main computer and says it needs a sign-in", () => {
+    const claude = "hin_00000000-0000-4000-8000-000000000021";
+    const opencode = "hin_00000000-0000-4000-8000-000000000022";
+    const driver = (driverKind: "claude" | "opencode", sourceId: string) => ({
+      accessModes: [...ThreadAccessModeSchema.options],
+      driverKind,
+      readiness: "configured" as const,
+      sources: [
+        {
+          fields: [],
+          kind: "first-party" as const,
+          label: driverKind,
+          quota: "windows" as const,
+          sourceId,
+          stateKinds: ["ambient" as const],
+        },
+      ],
+    });
+    const cloud = makeEnvironment("env-cloud", "main", "Cloud Computer", {
+      managedWorkspace: true,
+      harnessDrivers: [driver("claude", "anthropic"), driver("opencode", "opencode")],
+      harnessCatalogs: [
+        HarnessInstanceCatalogSchema.parse({
+          detail: "Sign in to Claude Code",
+          driverKind: "claude",
+          harnessInstanceId: claude,
+          models: [],
+          setupMethods: [],
+          status: "authentication-required",
+        }),
+        HarnessInstanceCatalogSchema.parse({
+          continuationIdentity: {
+            continuationKey: "runner:v1:XBFO4gDBdSg2fXioCLyTd-RGpc_Zcz838BvyfVUY5d0",
+            driverKind: "opencode",
+          },
+          driverKind: "opencode",
+          harnessInstanceId: opencode,
+          models: [
+            {
+              displayName: "Hy4.1 flash Free",
+              isDefault: true,
+              modelId: "hy4-flash-free",
+              options: [],
+              providerId: "opencode",
+            },
+          ],
+          status: "ready",
+        }),
+      ],
+    });
+    const harnesses = (
+      [
+        ["claude", claude, "anthropic", "Claude Code"],
+        ["opencode", opencode, "opencode", "OpenCode"],
+      ] as const
+    ).map(([driverKind, id, sourceId, name]): HarnessSummary => ({
+      driverKind,
+      enabled: true,
+      environmentId: "env-cloud",
+      id,
+      isDefault: true,
+      name,
+      runtimeRevision: 1,
+      sourceId,
+      stateKind: "ambient",
+    }));
+    const opus = {
+      environmentId: "env-cloud",
+      harnessInstanceId: claude,
+      modelSelection: ModelSelectionSchema.parse({
+        modelId: "claude-opus-5-6",
+        options: {},
+        providerId: "anthropic",
+      }),
+    };
+    const box = (history: readonly ExecutionSelection[]) =>
+      resolveComposerExecution({
+        environments: [cloud],
+        executionPreferences: { history },
+        harnesses,
+      });
+    const moved = box([opus]);
+    expect(moved.selection).toBeNull();
+    expect(moved.blocked).toEqual(opus);
+    expect(moved.blockedPlacement).toMatchObject({ availability: "authentication-required" });
+    expect(blockedChoiceReason(moved)).toBe(
+      "Sign in to Claude Code, or choose another AI to start.",
+    );
+    // The first hour of somebody who has no AI of their own.
+    expect(box([]).selection?.modelSelection.modelId).toBe("hy4-flash-free");
+    // They have one, on a computer that is no longer the main one.
+    expect(box([{ ...opus, environmentId: "env-mac" }]).selection).toBeNull();
   });
 
   it("marks temporary computers in executionComputers without hiding them", () => {

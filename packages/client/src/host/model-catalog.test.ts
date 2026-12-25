@@ -1,16 +1,11 @@
 import { describe, expect, it } from "vitest";
-import {
-  catalogDefaultModelSelection,
-  ModelSelectionSchema,
-  ThreadAccessModeSchema,
-} from "@opensteer/core";
+import { ModelSelectionSchema, ThreadAccessModeSchema } from "@opensteer/core";
 import {
   HarnessInstanceCatalogSchema,
   HarnessModelDescriptorSchema,
   type HarnessModelDescriptor,
 } from "@opensteer/protocol";
 import {
-  composerExecutionSelection,
   executionEngines,
   findRoute,
   placementAccountDetail,
@@ -324,90 +319,6 @@ describe("resolveExecutionSelection", () => {
   });
 });
 
-describe("composerExecutionSelection", () => {
-  const onCodex = {
-    environmentId: "environment-main",
-    harnessInstanceId: "hin-codex",
-    modelSelection: selectionForModel(gptOnCodex),
-  };
-  const onClaude = {
-    environmentId: "environment-main",
-    harnessInstanceId: "hin-claude",
-    modelSelection: selectionForModel(sonnetOnClaude),
-  };
-
-  it("blocks rather than falling back when an explicit choice stops resolving", () => {
-    const codexOff = placement({
-      available: false,
-      engineLabel: "Codex",
-      environmentId: "environment-main",
-      harnessInstanceId: "hin-codex",
-      models: [gptOnCodex],
-    });
-
-    expect(
-      composerExecutionSelection({
-        chosen: onCodex,
-        defaultPlacement: claudeMain,
-        placements: [codexOff, claudeMain],
-        remembered: onClaude,
-      }),
-    ).toBeNull();
-  });
-
-  it("keeps an explicit choice that still resolves", () => {
-    expect(
-      composerExecutionSelection({
-        chosen: onCodex,
-        defaultPlacement: claudeMain,
-        placements: [codexMain, claudeMain],
-        remembered: onClaude,
-      })?.harnessInstanceId,
-    ).toBe("hin-codex");
-  });
-
-  it("starts from the remembered choice when nothing was picked this visit", () => {
-    expect(
-      composerExecutionSelection({
-        chosen: null,
-        defaultPlacement: claudeMain,
-        placements: [codexMain, claudeMain],
-        remembered: onCodex,
-      })?.harnessInstanceId,
-    ).toBe("hin-codex");
-  });
-
-  it("blocks on a remembered choice that stopped resolving rather than defaulting", () => {
-    expect(
-      composerExecutionSelection({
-        chosen: null,
-        defaultPlacement: claudeMain,
-        placements: [claudeMain],
-        remembered: onCodex,
-      }),
-    ).toBeNull();
-  });
-
-  it("uses the default placement only when nothing was ever chosen", () => {
-    expect(
-      composerExecutionSelection({
-        chosen: null,
-        defaultPlacement: claudeMain,
-        placements: [claudeMain],
-        remembered: null,
-      })?.harnessInstanceId,
-    ).toBe("hin-claude");
-    expect(
-      composerExecutionSelection({
-        chosen: null,
-        defaultPlacement: undefined,
-        placements: [claudeMain],
-        remembered: null,
-      }),
-    ).toBeNull();
-  });
-});
-
 describe("selectionForModelEffort", () => {
   it("uses offered effort and Pi thinking values", () => {
     const effort = model({
@@ -634,30 +545,6 @@ function serverPlacements(
   };
   return threadPlacementOptions([environment], harnesses);
 }
-
-it("uses the core catalog default for empty Chat and task previews", () => {
-  const expected = catalogDefaultModelSelection({ status: "ready", models: codexMain.models });
-  expect(
-    composerExecutionSelection({
-      chosen: null,
-      remembered: null,
-      defaultPlacement: codexMain,
-      placements: [codexMain],
-    })?.modelSelection,
-  ).toEqual(expected);
-  const withoutDefault = {
-    ...codexMain,
-    models: codexMain.models.map((model) => ({ ...model, isDefault: false })),
-  };
-  expect(
-    composerExecutionSelection({
-      chosen: null,
-      remembered: null,
-      defaultPlacement: withoutDefault,
-      placements: [withoutDefault],
-    }),
-  ).toBeNull();
-});
 
 it("treats an unreadableResources-only change as unequal in sameStableHostSnapshot (M8)", () => {
   const base = {

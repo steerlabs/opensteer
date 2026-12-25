@@ -39,6 +39,7 @@ import {
 } from "@opensteer/core";
 import {
   DesktopPersonalDeploymentStatusSchema,
+  personalMovedAwayLine,
   personalUpgradeHeartbeatLine,
   personalUpgradeProgressLine,
   type DesktopPersonalComponentState,
@@ -415,6 +416,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   readonly #onSuperseded: PersonalDeploymentSupervisorOptions["onSuperseded"];
   readonly #supersededPollMs: number;
   #supersededWatch: (() => void) | null = null;
+  #askSuperseded: (() => void) | null = null;
 
   constructor(options: PersonalDeploymentSupervisorOptions) {
     this.#extensionOptions = options;
@@ -1147,7 +1149,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     return manifest;
   }
 
-  /** Asks the ready Host, now and then, whether Opensteer moved to another computer. */
+  /** Asks the ready Host whether Opensteer moved to another computer: now and then, and when it says so. */
   #watchSuperseded(manifest: PersonalDeploymentManifest): void {
     this.#supersededWatch?.();
     this.#supersededWatch = null;
@@ -1160,6 +1162,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     const tick = async () => {
       const runtime = this.#runtime;
       if (stopped) return;
+      clearTimeout(timer);
       if (runtime && runtime.discovery.hostInstanceId === home.hostInstanceId) {
         const superseded = await ask(
           runtime.localOrigin,
@@ -1174,9 +1177,11 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           return;
         }
       }
+      clearTimeout(timer);
       timer = setTimeout(() => void tick(), this.#supersededPollMs);
       timer.unref?.();
     };
+    this.#askSuperseded = () => void tick();
     this.#supersededWatch = () => {
       stopped = true;
       if (timer) clearTimeout(timer);
@@ -1838,6 +1843,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         this.#releaseTrack,
       ),
       (line) => {
+        if (line === personalMovedAwayLine) return this.#askSuperseded?.();
         const stage = line.startsWith(`${personalUpgradeProgressLine}: `)
           ? line.slice(personalUpgradeProgressLine.length + 2)
           : null;

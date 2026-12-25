@@ -307,13 +307,16 @@ export class MainComputerLeaseKeeper {
 
   /**
    * Only an answer here tells this Home that the other computer took over, and until then the
-   * person reads that it waits: it asks often at first, then ever less the longer the move takes.
+   * person reads that it waits: it asks often at first, then ever less the longer that takes.
    */
   async #nextRenewal(): Promise<number> {
     const change = (await this.#options.state.read())?.change;
     if (change?.step !== "waiting") return hostLeaseRenewIntervalMilliseconds;
-    const underWay = this.#clock.wall() - Date.parse(String(change.startedAt));
-    return Math.min(Math.max(underWay / 10, clockCheckMs), hostLeaseRenewIntervalMilliseconds);
+    const since = Date.parse(String(change.pausedSince ?? change.startedAt));
+    return Math.min(
+      Math.max((this.#clock.wall() - since) / 10, clockCheckMs),
+      hostLeaseRenewIntervalMilliseconds,
+    );
   }
 
   /** What this Home tells the Account of its work beside the lease (`HostLeaseRequest`). */

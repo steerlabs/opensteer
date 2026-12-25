@@ -1091,9 +1091,15 @@ integration("Runs that outlive their connection", () => {
     active.network.unblock();
     await waitFor(() => executionConnected(active, true), 30_000, "runner reconnected");
     const reconnectedAt = Date.now();
+    // Prompt is the dispatch; how long an engine takes to start is the machine's.
+    await waitFor(
+      async () => (await observation.snapshot(command.id)).command.status !== "pending",
+      5_000,
+      "prompt dispatch after reconnecting",
+    );
     await waitFor(
       async () => (await liveAssistant(active, childThread.id)) === heldText,
-      5_000,
+      30_000,
       "continuation executing",
     );
     const engineStartDelayAfterReconnectMs = Date.now() - reconnectedAt;

@@ -504,9 +504,13 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   // Every place this window has been in, so the chooser never reopens one by itself.
   const visited = useRef(new Set<string>());
   const selectedId = snapshot?.selectedDeploymentId ?? null;
+  // A move onto this computer closes whatever was open, not a failure or the person: once it is
+  // over, the place opens by itself again.
+  const movingHere = Boolean(snapshot?.mainComputer?.move);
   useEffect(() => {
-    if (selectedId) visited.current.add(selectedId);
-  }, [selectedId]);
+    if (movingHere) visited.current.clear();
+    else if (selectedId) visited.current.add(selectedId);
+  }, [movingHere, selectedId]);
   const stopFollowingCheckout = cloud.stopFollowingCheckout;
   useEffect(() => {
     if (!following || !selection.id) return;

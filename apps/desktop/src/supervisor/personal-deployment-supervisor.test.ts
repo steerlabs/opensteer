@@ -10,6 +10,7 @@ import { testDiscoveryEnvelope } from "@opensteer/client/test-support";
 import { createId, type EnvironmentId, type RunnerId } from "@opensteer/core";
 import { runnerFinishingSignInMs, runnerFinishingSignInReceipt } from "@opensteer/runner";
 import {
+  personalMovedAwayLine,
   personalUpgradeHeartbeatLine,
   personalUpgradeProgressLine,
   type DesktopPersonalDeploymentStatus,
@@ -4004,6 +4005,7 @@ function supervisorFixture(
     readonly moveHoldsHome?: () => Promise<boolean>;
     readonly onSuperseded?: (home: { deploymentId: string; hostInstanceId: string }) => void;
     readonly superseded?: NonNullable<PersonalHostControlPort["superseded"]>;
+    readonly supersededPollMs?: number;
     readonly computerUse?: Partial<
       NonNullable<ConstructorParameters<typeof PersonalDeploymentSupervisor>[0]["computerUse"]>
     >;
@@ -4176,7 +4178,7 @@ function supervisorFixture(
     ...(restarts.shelf ? { shelf: restarts.shelf } : {}),
     ...(restarts.moveHoldsHome ? { moveHoldsHome: restarts.moveHoldsHome } : {}),
     ...(restarts.onSuperseded ? { onSuperseded: restarts.onSuperseded } : {}),
-    supersededPollMs: 5,
+    supersededPollMs: restarts.supersededPollMs ?? 5,
   });
   return {
     browsers,
@@ -5334,6 +5336,30 @@ describe("this Mac's own Opensteer moving", () => {
       expect(fixture.supervisor.status.state).toBe("ready");
       await fixture.supervisor.stop();
     }
+  });
+
+  it("asks at once when the running Host says Opensteer moved, and believes its answer alone", async () => {
+    let moved = false;
+    let asked = 0;
+    const heard = deferred<{ deploymentId: string; hostInstanceId: string }>();
+    const fixture = supervisorFixture(deploymentManifest(), undefined, undefined, undefined, {
+      shelf: fakeShelf() as never,
+      supersededPollMs: 60_000,
+      superseded: async () => {
+        asked += 1;
+        return moved;
+      },
+      onSuperseded: (home) => heard.resolve(home),
+    });
+    await fixture.supervisor.start();
+    const host = childrenOf(fixture, "host")[0]!;
+    const before = asked;
+    host.stdout.write(`${personalMovedAwayLine}\n`);
+    await vi.waitFor(() => expect(asked).toBe(before + 1));
+    moved = true;
+    host.stdout.write(`${personalMovedAwayLine}\n`);
+    await expect(heard.promise).resolves.toMatchObject({ hostInstanceId: expect.any(String) });
+    await fixture.supervisor.stop();
   });
 
   it("hears the running Host say Opensteer moved, then stops it and sets it aside", async () => {

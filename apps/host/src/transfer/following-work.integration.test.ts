@@ -463,6 +463,45 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
         .where("id", "=", threadId)
         .executeTakeFirstOrThrow();
 
+    const own = {
+      environmentId: macEnvironment,
+      harnessInstanceId: macEngine.id,
+      modelSelection: {
+        providerId: ModelProviderIdSchema.parse("native"),
+        modelId: ModelIdSchema.parse("test-model"),
+        options: {},
+      },
+    };
+    await initial.host.store.rememberExecutionChoice(ownerId, { selection: own });
+    // An account the Cloud Computer has nothing like: the engine through the person's own gateway.
+    const gateway = await initial.host.store.createHarnessInstance({
+      config: { baseUrl: "https://gateway.example.test" },
+      driverKind: macEngine.driverKind,
+      environmentId: macEnvironment,
+      name: "My gateway",
+      sourceId: "gateway",
+      stateKind: "isolated",
+    });
+    const throughGateway = (
+      await initial.host.store.createThread({
+        createdBy: ownerId,
+        environmentId: macEnvironment,
+        harnessInstanceId: gateway.id,
+        idempotencyKey: "Through my gateway",
+        title: "Through my gateway",
+        modelSelection: own.modelSelection,
+      })
+    ).thread.id;
+    /** What new tasks start on, and what the task on the gateway runs on. */
+    const choices = async (on: Store) => ({
+      newTasks: (await on.getExecutionPreferences(ownerId)).history,
+      throughGateway: await on.database
+        .selectFrom("threads")
+        .select(["environmentId", "harnessInstanceId", "modelSelection"])
+        .where("id", "=", throughGateway)
+        .executeTakeFirstOrThrow(),
+    });
+
     const older = await task("Older task");
     const taxes = await task("Taxes", join(macHome, "taxes-2026"));
     const project = await task("A project on the Mac", outside);
@@ -532,7 +571,7 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
         .orderBy("createdAt")
         .execute();
     expect(await followingWork(initial.host.store.database, ownerId)).toEqual({
-      tasks: 2,
+      tasks: 3,
       automations: 2,
       staying: { tasks: 1, automations: 1, folders: [outside] },
     });
@@ -616,6 +655,28 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
       folder: null,
       followsMainComputer: false,
     });
+    // The person's choices came along. The gateway waits for its sign-in; nothing else runs there.
+    const engine = await engineOn(cloud, environmentId);
+    const copy = await vi.waitFor(
+      async () => {
+        const accounts = await cloud.listHarnessInstances({ environmentIds: [environmentId] });
+        const found = accounts.filter(({ sourceId }) => sourceId === "gateway");
+        expect(found).toMatchObject([
+          { config: gateway.config, name: "My gateway", isDefault: false },
+        ]);
+        expect((await choices(cloud)).throughGateway.environmentId).toBe(environmentId);
+        return found[0]!;
+      },
+      { timeout: 20_000, interval: 50 },
+    );
+    expect(await choices(cloud)).toEqual({
+      newTasks: [{ ...own, environmentId, harnessInstanceId: engine.id }],
+      throughGateway: {
+        environmentId,
+        harnessInstanceId: copy.id,
+        modelSelection: own.modelSelection,
+      },
+    });
     await say(cloud, taxes, "six, in the folder that moved");
     await answered(cloud, taxes, 2);
     expect(await place(cloud, taxes)).toMatchObject({ environmentId, folder: "taxes-2026" });
@@ -654,7 +715,7 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
 
     // And back to the same Mac, by the same way: that device becomes the main computer again.
     expect(await followingWork(cloud.database, ownerId)).toEqual({
-      tasks: 2,
+      tasks: 3,
       automations: 2,
       staying: { tasks: 0, automations: 0, folders: [] },
     });
@@ -702,6 +763,14 @@ it("takes the person's tasks and automations along to a Cloud Computer, once eac
     expect((await answered(returned, project, 3))[2]!.reportContext).not.toHaveProperty(
       "executionChange",
     );
+    expect(await choices(returned)).toEqual({
+      newTasks: [own],
+      throughGateway: {
+        environmentId: macEnvironment,
+        harnessInstanceId: gateway.id,
+        modelSelection: own.modelSelection,
+      },
+    });
     // Both go on in the conversation their engine still has here, the one that left included.
     expect(again.map(({ resumed }) => resumed)).toEqual([true, true]);
     expect(await place(returned, taxes)).toEqual({

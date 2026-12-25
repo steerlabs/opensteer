@@ -50,7 +50,7 @@ function closeIdle(server: Server): void {
  *
  * Closing closes the connections idle at that moment and waits for the rest.
  * One still serving a request then answers and sits in keep-alive for the whole
- * keep-alive timeout, 72 s by Fastify's default, holding the process open that
+ * keep-alive timeout, more than ten minutes, holding the process open that
  * long. Here connections are closed as they become idle, and any request still
  * unanswered when the grace runs out is cut off.
  */

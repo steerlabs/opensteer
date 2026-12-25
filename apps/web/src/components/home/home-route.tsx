@@ -2,19 +2,19 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalSt
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { normalizeThreadFolder, type TaskGroupView } from "@opensteer/core";
 import {
-  accountGettingReady,
   assertMessageLogin,
+  blockedChoiceReason,
   enqueueDraft,
   localRow,
   placementForSelection,
-  type ThreadPlacementOption,
+  type NewTaskExecution,
 } from "@opensteer/client/host";
 import {
   useClientConnection,
   useHomeSuggestions,
   useHostSelector,
   useTaskStarts,
-  useWakeWhileWriting,
+  useWakeForPerson,
   useWorkspaceWake,
 } from "@opensteer/client/react";
 import { clientScopeKey } from "@opensteer/client/connections";
@@ -192,19 +192,18 @@ function HomeDraft(props: HomeDraftProps) {
 }
 
 function placeholderFor(
-  hasSelection: boolean,
-  blocked: ThreadPlacementOption | null,
+  execution: NewTaskExecution,
   canCreate: boolean,
   /** The models here were read; until then, none being chosen says nothing about them. */
   modelsRead: boolean,
 ): string {
   if (!canCreate) return "This computer can’t start tasks right now.";
-  if (blocked?.availability === "preparing")
-    return `${accountGettingReady(`${blocked.accountName} on ${blocked.whereLabel}`)} — wait for it or choose another option.`;
-  if (blocked)
-    return `${blocked.accountName} on ${blocked.whereLabel} is unavailable — choose another option or wait for it to reconnect.`;
-  if (!hasSelection && modelsRead) return "Choose an available model to start.";
-  return "Ask Opensteer to…";
+  return (
+    blockedChoiceReason(execution) ??
+    (execution.selection || !modelsRead
+      ? "Ask Opensteer to…"
+      : "Choose an available model to start.")
+  );
 }
 
 function NewTaskComposer({
@@ -249,7 +248,6 @@ function NewTaskComposer({
   });
   const pickerActions = useModelPickerActions(hostClient, shell.reportFailure);
   const {
-    blockedPlacement,
     environmentId: activeEnvironmentId,
     placements: environmentPlacements,
     selection,
@@ -260,7 +258,7 @@ function NewTaskComposer({
     home: execution.computers.options.find((item) => item.home),
     select: pickComputer,
   });
-  const wakeWhileWriting = useWakeWhileWriting(hostClient, activeComputer);
+  const wakeComputer = useWakeForPerson(hostClient, activeComputer, "new");
   const startingSelection = wake && !wake.sends ? null : selection;
   const canCreateThread = canCreate && startingSelection !== null;
   const inputRef = useRef<HTMLElement | null>(null);
@@ -427,17 +425,12 @@ function NewTaskComposer({
           }}
           connection={hostClient.connection}
           onSend={startThread}
-          onWrite={wakeWhileWriting}
+          onWrite={wakeComputer}
           placeContext={placeContext}
           placeholder={
             wake
               ? "Write a task…"
-              : placeholderFor(
-                  selection !== null,
-                  blockedPlacement,
-                  canCreate,
-                  shell.executionResourcesLoaded !== false,
-                )
+              : placeholderFor(execution, canCreate, shell.executionResourcesLoaded !== false)
           }
           references={(query) => personalReferenceCandidates(hostClient, query)}
           commands={

@@ -283,6 +283,104 @@ describe("the gate's count of one request", () => {
     await until(() => sealedHome.running() === 0);
   });
 
+  /** Asks for `path` and hangs up as soon as some of the answer is there. */
+  const brokenOff = (port: number, path: string, method = "GET") =>
+    new Promise<void>((resolve) => {
+      const request = httpRequest({ port, host: "127.0.0.1", method, path, agent: false });
+      request.on("error", () => undefined);
+      request.on("close", () => resolve());
+      request.on("response", (response) => response.once("data", () => request.destroy()));
+      request.end();
+    });
+  /** More than any socket buffers: whoever hangs up leaves in the middle of it. */
+  const large = () => Readable.from(Array.from({ length: 400 }, () => Buffer.alloc(65_536, 1)));
+
+  it("is released when its client leaves in the middle of the answer, every time", async () => {
+    const { app, sealedHome } = await gated();
+    app.post("/large", async (_request, reply) => {
+      await new Promise((resolve) => setImmediate(resolve));
+      return reply.type("text/javascript").send(large());
+    });
+    app.post("/large-at-once", (_request, reply) => reply.type("text/plain").send(large()));
+    const port = await listening(app);
+    for (const path of ["/large", "/large-at-once"])
+      await Promise.all(Array.from({ length: 40 }, () => brokenOff(port, path, "POST")));
+    await until(() => sealedHome.running() === 0);
+  });
+
+  it("does not count Opensteer's own page, which loads while Opensteer moves too", async () => {
+    const { app, sealedHome } = await gated(true);
+    app.get("/*", async (_request, reply) => {
+      expect(sealedHome.running()).toBe(0);
+      return reply.type("text/html").send("the page");
+    });
+    expect((await app.inject("/assets/page.js")).body).toBe("the page");
+  });
+
+  it("is held by an upload whose client left until what came of it is written", async () => {
+    const { app, sealedHome } = await gated();
+    app.addContentTypeParser("application/octet-stream", (_request, payload, done) =>
+      done(null, payload),
+    );
+    let brokeOff = false;
+    let write!: () => void;
+    const written = new Promise<void>((resolve) => (write = resolve));
+    app.post("/upload", async (request) => {
+      await (async () => {
+        for await (const _ of request.body as Readable);
+      })().catch(() => (brokeOff = true));
+      // Kept as unfinished, or thrown away: either way this Home still writes.
+      await written;
+      return { ok: false };
+    });
+    const port = await listening(app);
+    const upload = httpRequest({
+      port,
+      host: "127.0.0.1",
+      method: "POST",
+      path: "/upload",
+      headers: { "content-type": "application/octet-stream", "content-length": "1000000" },
+    });
+    upload.on("error", () => undefined);
+    upload.write(Buffer.alloc(1_000));
+    await until(() => sealedHome.running() === 1);
+    upload.destroy();
+    await until(() => brokeOff);
+    expect(sealedHome.holders()).toEqual([expect.stringMatching(/^POST \/upload since /u)]);
+    write();
+    await until(() => sealedHome.running() === 0);
+  });
+
+  it("is held by an answer that changes something while it is sent, though its client left", async () => {
+    const { app, sealedHome } = await gated();
+    let write!: () => void;
+    const written = new Promise<void>((resolve) => (write = resolve));
+    let kept = false;
+    app.post("/answer", async (_request, reply) =>
+      reply.type("text/plain").send(
+        Readable.from(
+          (async function* () {
+            yield "the first words";
+            await written;
+            kept = true;
+            yield "the rest";
+          })(),
+        ),
+      ),
+    );
+    let closed = false;
+    app.addHook("onRequest", async (_request, reply) => {
+      reply.raw.once("close", () => (closed = true));
+    });
+    const port = await listening(app);
+    await brokenOff(port, "/answer", "POST");
+    await until(() => closed);
+    expect(sealedHome.running()).toBe(1);
+    write();
+    await until(() => sealedHome.running() === 0);
+    expect(kept).toBe(true);
+  });
+
   it("is released after a hijacked reply and a streamed one", async () => {
     const { app, sealedHome } = await gated();
     app.post("/hijack", async (_request, reply) => {

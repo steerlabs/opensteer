@@ -2124,6 +2124,33 @@ describe("the main computer's entry screens", () => {
     await mac.close();
   });
 
+  it("opens by itself again once Opensteer moved here, though this window was in it before", async () => {
+    let revision = 1;
+    const place: DeploymentAccessDeployment = { ...cloudRow(), availableActions: ["select"] };
+    const seen = (overrides: Partial<Standing>, selected = false) =>
+      snapshot({
+        account: ada as never,
+        deployments: [place],
+        ...(selected ? { selectedDeploymentId: place.id } : {}),
+        mainComputer: standing({ here: "main", ...overrides }),
+        revision: revision++,
+      });
+    const mac = await app(seen({ here: "none" }, true));
+    await mac.emit(
+      seen({
+        here: "none",
+        move: { kind: "change", step: "adopting", until: null, problem: null },
+      }),
+    );
+    expect(mac.text()).toContain("Moving to this computer…");
+    expect(mac.bridge.select).not.toHaveBeenCalled();
+    await mac.emit(seen({}));
+    await vi.waitFor(() =>
+      expect(mac.bridge.select).toHaveBeenCalledExactlyOnceWith({ deploymentId: place.id }),
+    );
+    await mac.close();
+  });
+
   it("says once, in one sentence, what happened to the main computer", async () => {
     const mac = await app(
       snapshot({

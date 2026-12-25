@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isFreeModel, pickedByItself } from "./free-models.js";
+import { pickedByItself } from "./free-models.js";
 import type { EnvironmentId, HarnessInstanceId } from "./ids.js";
 import type { HarnessId, ModelSelection } from "./models.js";
 import type { ModelWant } from "./background-models.js";
@@ -377,22 +377,4 @@ export function catalogDefaultModelSelection(
         model,
       )
     : null;
-}
-
-export function catalogDefaultCandidate<
-  T extends AccountEligibilityFacts & { readonly isDefault: boolean; readonly sourceId: string },
->(
-  input: AccountEligibilityInput<T> & { readonly accounts: readonly T[] },
-): { readonly account: T; readonly modelSelection: ModelSelection } | null {
-  // The free models of a first task come after every account of the person's own.
-  let starter: { readonly account: T; readonly modelSelection: ModelSelection } | null = null;
-  for (const account of automaticAccountOrder(input.accounts)) {
-    if (account.sourceId === "openai-compatible") continue;
-    if (!automaticAccountEligibility(account, input).ok) continue;
-    const modelSelection = catalogDefaultModelSelection(account.catalog);
-    if (!modelSelection) continue;
-    if (!isFreeModel(modelSelection)) return { account, modelSelection };
-    starter ??= { account, modelSelection };
-  }
-  return starter;
 }

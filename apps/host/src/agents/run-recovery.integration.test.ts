@@ -729,7 +729,7 @@ integration.sequential("Run recovery acceptance", () => {
       await current.active.restartRunner();
       const message = await recovery(current, queued.runId);
       expect(textOf(message.content)).toContain(seed);
-      expect(textOf(message.content)).toMatch(/could not confirm|unconfirmed/iu);
+      expect(textOf(message.content)).toContain("You may have worked on them all the same");
       await waitFor(
         async () => (await current.captures()).filter((entry) => entry.recoveryTurn).length === 2,
         "recovery receives quote",

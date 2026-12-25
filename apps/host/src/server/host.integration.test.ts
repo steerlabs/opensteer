@@ -2519,6 +2519,7 @@ describe("durable harness catalogs", () => {
       connectionGenerationFor: () => (options.connected ? 1 : undefined),
       isAvailable: () => options.connected,
       startsAnew: () => false,
+      isAgentHomeArriving: () => false,
       offeredAgents: () =>
         options.connected ? { harnessDrivers: options.harnessDrivers ?? [] } : undefined,
       takesWork: () => options.connected,

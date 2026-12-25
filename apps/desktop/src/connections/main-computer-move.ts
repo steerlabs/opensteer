@@ -769,6 +769,8 @@ export class MainComputerMove {
     await this.#ports.files.writeRecord(record);
     this.#record = record;
     this.#problem = null;
+    // What is still said of an earlier move is over.
+    this.#notice = null;
     this.#emit();
     // A pass running now (the one that noticed a Change) goes round once more for it.
     this.#again = true;
@@ -1118,6 +1120,8 @@ export class MainComputerMove {
     this.#record = null;
     this.#problem = null;
     this.#retry = 0;
+    // Opensteer runs here now, so what was said of an earlier move is no longer true.
+    this.#notice = null;
     this.#emit();
     this.#ports.opened?.(record.deploymentId);
   }

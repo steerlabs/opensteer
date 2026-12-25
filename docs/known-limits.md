@@ -27,7 +27,9 @@ until the rest has moved. With an older app on either computer they pause for al
 Your tasks and automations move along. Packages in a `node_modules` folder with a lockfile
 beside it stay behind and are installed again on the new computer. An Agent home that is
 already there is kept beside the new one.
-Each task goes on with its messages so far. What it had left running stays behind. A task
+Each task goes on with its messages so far, on the AI you chose for it. The sign-ins to
+your AI accounts stay on the computer they were made on, so sign in once on the new
+one. What a task had left running stays behind. A task
 that works in a folder outside Agent home stays on the previous computer with that
 folder. So does one whose last run, or an automation that runs all the time, was never
 confirmed as stopped, until that computer confirms it. Either can go on at the main

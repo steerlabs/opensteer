@@ -94,7 +94,12 @@ describe("MainComputerSeal", () => {
 
   it("stays sealed and says so when something is still in flight", async () => {
     const { seal, state, steps } = harness({});
-    await expect(seal.seal("trf_1")).rejects.toBeInstanceOf(SealStillInFlight);
+    const refused = await seal.seal("trf_1").catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(SealStillInFlight);
+    // The log names what holds it.
+    expect((refused as SealStillInFlight).cause).toMatchObject({
+      message: "Still under way: run run_1",
+    });
     expect(steps).not.toContain("end-apps");
     expect(state.row?.sealedTransferId).toBe("trf_1");
   });
