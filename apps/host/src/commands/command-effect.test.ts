@@ -29,6 +29,7 @@ const completedOnReply: Partial<Record<CommandType, string>> = {
   "harness.authentication.logout":
     "Requests logout. The authentication envelope is its own UI state.",
   "harness.authentication.cancel": "Cancels the authentication flow. Its state is the output.",
+  "harness.mcpServer.signIn": "Starts an authentication flow. Its state is the output.",
   "plugins.hosted.inspect":
     "Inspection completed. The returned status belongs to the hosted release.",
   "plugin.authorization.return": "Reconciles an OAuth return. The OAuth state is the output.",

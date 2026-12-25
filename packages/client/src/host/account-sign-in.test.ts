@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createId } from "@opensteer/core";
 import type { HarnessSetupMethod, HostApiCommandOutput } from "@opensteer/protocol";
-import type { HarnessAuthenticationEnvelope, HostSnapshot } from "./client.js";
+import {
+  HostClientRequestError,
+  type HarnessAuthenticationEnvelope,
+  type HostSnapshot,
+} from "./client.js";
 import {
   startAccountSignIn,
   type AccountSignInTarget,
@@ -56,6 +60,7 @@ function fixture(
     localRunnerId?: string | null;
     refuseBrowse?: string;
     authentication?: HarnessAuthenticationEnvelope["authentication"];
+    mcpServer?: string;
   } = {},
 ) {
   const harness = {
@@ -162,7 +167,16 @@ function fixture(
           slots.push(command.connectionSlot ?? "");
           return { ...envelope, type: command.type };
         }
+        case "harness.mcpServer.signIn":
+          attempts.add(command.mcpServer);
+          return { ...envelope, type: command.type };
         case "harness.authentication.submit":
+          if (command.value === "mistyped")
+            throw new HostClientRequestError({
+              code: "bad_request",
+              message: "That isn't it",
+              status: 400,
+            });
           return { ...envelope, type: command.type };
         case "harness.authentication.browse": {
           browsed.push(command.harnessInstanceId);
@@ -199,12 +213,16 @@ function fixture(
         environmentId,
         harnessInstanceId: harness.id,
         ...(options.requested ? { request: options.requested } : {}),
+        ...(options.mcpServer ? { mcpServer: options.mcpServer } : {}),
       }
     : { kind: "create", request };
   const flow = startAccountSignIn({
     client,
     target,
-    errorMessage: (cause) => (cause instanceof Error ? cause.message : "Failed"),
+    errorMessage: (cause) =>
+      cause instanceof Error && !(cause instanceof HostClientRequestError)
+        ? cause.message
+        : "Failed",
     ...(options.selectMethod ? { selectMethod: options.selectMethod } : {}),
     ...(options.localRunnerId === undefined ? {} : { localRunnerId: options.localRunnerId }),
   });
@@ -405,6 +423,69 @@ describe("sign-in from a request", () => {
     await flush();
     expect(explicit.attempts).toEqual(new Set(["local"]));
     await explicit.flow.cancel();
+  });
+});
+
+describe("signing in to one of an account's MCP servers", () => {
+  const page = {
+    challenge: {
+      authorizationUrl:
+        "https://service.example/authorize?state=s&redirect_uri=http%3A%2F%2Flocalhost%3A4100%2Fcallback",
+      inputPrompt: "Paste the address your browser ended on",
+      kind: "browser-code",
+    },
+    status: "pending",
+  } as const;
+
+  it("goes straight to the server's page, whatever the account itself still needs", async () => {
+    const test = fixture({ authentication: page, existing: true, mcpServer: "natural" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect([...test.attempts]).toEqual(["natural"]);
+    expect(test.flow.getState()).toMatchObject({
+      kind: "signing-in",
+      methods: [],
+      session: { view: { kind: "pending", returnsToComputer: true } },
+    });
+    // The account is as it was, so there is nothing to wait for or read again.
+    test.status("connected", "ready");
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(test.flow.getState()).toMatchObject({ accountLabel: null, kind: "done" });
+    expect(test.client.refresh).not.toHaveBeenCalled();
+  });
+
+  it("says what was wrong with a mistyped address until another one is tried", async () => {
+    const test = fixture({ authentication: page, existing: true, mcpServer: "natural" });
+    await vi.advanceTimersByTimeAsync(0);
+    await test.flow.submit("mistyped");
+    const waiting = { kind: "signing-in", session: { view: { kind: "pending" } } };
+    expect(test.flow.getState()).toMatchObject({ ...waiting, error: "That isn't it" });
+    // The sign-in goes on waiting, and its next readings say nothing of the address.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(test.flow.getState()).toMatchObject({ ...waiting, error: "That isn't it" });
+    await test.flow.submit("http://localhost:4100/callback?code=1&state=s");
+    expect(test.flow.getState()).toMatchObject({ ...waiting, error: null });
+    await test.flow.cancel();
+  });
+
+  it("starts over when it failed, and stops for good when canceled", async () => {
+    const test = fixture({
+      authentication: { detail: "access denied", status: "failed" },
+      existing: true,
+      mcpServer: "natural",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.flow.getState()).toMatchObject({ error: "access denied", kind: "signing-in" });
+    test.challenge(page);
+    test.flow.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.flow.getState()).toMatchObject({
+      error: null,
+      session: { view: { kind: "pending" } },
+    });
+    await test.flow.cancel();
+    expect(test.flow.getState()).toEqual({ kind: "cancelled" });
+    expect(test.attempts.size).toBe(0);
+    expect(test.accounts()).toHaveLength(1);
   });
 });
 

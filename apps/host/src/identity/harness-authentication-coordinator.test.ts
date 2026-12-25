@@ -494,6 +494,85 @@ describe("HarnessAuthenticationCoordinator", () => {
     );
   });
 
+  it("signs in to an MCP server without touching what waits for the account's own sign-in", async () => {
+    const fixture = coordinatorFixture({ connected: true });
+    const { coordinator, manageHarnessAuthentication } = fixture;
+    const authenticated = vi.fn();
+    const ended = vi.fn();
+    coordinator.onAuthenticated(authenticated);
+    coordinator.onAttemptEnded(ended);
+
+    await coordinator.ensure(target, signal, { mcpServer: "plugin:posthog:posthog" });
+    expect(manageHarnessAuthentication.mock.lastCall?.[1]).toEqual({
+      action: "start-mcp-server",
+      harness: target.harness,
+      mcpServer: "plugin:posthog:posthog",
+    });
+    expect(coordinator.signingInTo(environmentId, harnessInstanceId)).toBe(
+      "plugin:posthog:posthog",
+    );
+    // An agent asking about the account hears of no sign-in to the account.
+    expect(coordinator.activeMethod(environmentId, harnessInstanceId)).toBeNull();
+    // The person is still signing in, so the computer stays awake for it.
+    expect(coordinator.hasPendingAttempt(environmentId)).toBe(true);
+
+    fixture.setState({ status: "ready" });
+    await coordinator.submit(target, "http://localhost:4100/callback?code=1", signal);
+    expect(ended).toHaveBeenCalledOnce();
+    expect(authenticated).not.toHaveBeenCalled();
+    expect(coordinator.signingInTo(environmentId, harnessInstanceId)).toBeUndefined();
+  });
+
+  it.each([selection, { mcpServer: "natural" }])(
+    "keeps a sign-in that still waits after a mistyped answer: %o",
+    async (selected) => {
+      const { coordinator, manageHarnessAuthentication } = coordinatorFixture({ connected: true });
+      const ended = vi.fn();
+      coordinator.onAttemptEnded(ended);
+      await coordinator.ensure(target, signal, selected);
+      manageHarnessAuthentication.mockResolvedValueOnce({ detail: "Not it", status: "failed" });
+      await expect(coordinator.submit(target, "http://localhost/", signal)).rejects.toMatchObject({
+        code: "bad_request",
+        message: "Not it",
+      });
+      expect(ended).not.toHaveBeenCalled();
+      expect(coordinator.signingInTo(environmentId, harnessInstanceId)).toBe(
+        "mcpServer" in selected ? "natural" : undefined,
+      );
+      expect(coordinator.hasPendingAttempt(environmentId)).toBe(true);
+    },
+  );
+
+  it("ends one that a refused answer finished", async () => {
+    const fixture = coordinatorFixture({ connected: true });
+    const ended = vi.fn();
+    fixture.coordinator.onAttemptEnded(ended);
+    await fixture.coordinator.ensure(target, signal, selection);
+    const refused = { detail: "The service said no", status: "failed" } as const;
+    fixture.setState(refused);
+    expect(await fixture.coordinator.submit(target, "code", signal)).toEqual({
+      authentication: refused,
+      environmentStatus: "connected",
+    });
+    expect(ended).toHaveBeenCalledOnce();
+  });
+
+  it("starts over for another server or for the account itself, and rejoins the same one", async () => {
+    const { coordinator, manageHarnessAuthentication } = coordinatorFixture({ connected: true });
+    const ended = vi.fn();
+    coordinator.onAttemptEnded(ended);
+    const actions = () => manageHarnessAuthentication.mock.calls.map(([, { action }]) => action);
+
+    await coordinator.ensure(target, signal, { mcpServer: "natural" });
+    await coordinator.ensure(target, signal, { mcpServer: "natural" });
+    expect(actions()).toEqual(["start-mcp-server", "read"]);
+    await coordinator.ensure(target, signal, { mcpServer: "vercel" });
+    await coordinator.ensure(target, signal, selection);
+    expect(actions()).toEqual(["start-mcp-server", "read", "start-mcp-server", "start"]);
+    expect(ended).toHaveBeenCalledTimes(2);
+    expect(coordinator.signingInTo(environmentId, harnessInstanceId)).toBeUndefined();
+  });
+
   it("notifies onAuthenticated only when an interactive sign-in completes as ready (never on passive read)", async () => {
     const fixture = coordinatorFixture({ connected: true, state: { status: "ready" } });
     const authenticated = vi.fn();

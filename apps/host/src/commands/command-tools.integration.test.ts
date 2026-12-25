@@ -1525,6 +1525,13 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       ["computer.apps.installed", { runnerId: machine.runnerId }],
       ["file.open", { threadId: readTask, source: { kind: "path", path: "/tmp/none.txt" } }],
       ["file.search", { place: { threadId: readTask }, query: "notes" }],
+      [
+        "harness.mcpServers.list",
+        {
+          environmentId: machine.environmentId,
+          harnessInstanceId: machine.harnessInstanceId,
+        },
+      ],
       ["harness.modelServers.discover", { environmentId: machine.environmentId }],
       ["needsYou.get", {}],
       ["references.resolve", { ids: [readTask] }],
@@ -2016,6 +2023,10 @@ const doorRoutes = new Map<string, DoorRoute>([
   ],
   [
     "POST /v1/rpc/file.search",
+    { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
+  ],
+  [
+    "POST /v1/rpc/harness.mcpServers.list",
     { kind: "not a Home command", why: "a read sent as POST: its handler writes nothing" },
   ],
   [

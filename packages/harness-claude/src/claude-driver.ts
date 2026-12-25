@@ -63,6 +63,11 @@ import {
   withClaudeSkillDispatch,
   type ClaudeSkillTarget,
 } from "./skill-dispatch.js";
+import {
+  listClaudeMcpServers,
+  signInToClaudeMcpServer,
+  type ClaudeMcpServerControl,
+} from "./mcp-servers.js";
 import { mergeEnvironment } from "@opensteer/shared/userEnvironment";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import { z } from "zod";
@@ -189,6 +194,7 @@ import {
   type HarnessInspectionContext,
   type HarnessInspectionResult,
   type HarnessLogoutSelection,
+  type HarnessMcpServers,
   type HarnessObservedConnection,
   type HarnessProviderState,
   type HarnessProviderStoreScope,
@@ -281,7 +287,7 @@ const claudeSteerMoveIntervalMs = 1_000;
 /** How long a tool call of a turn no Run has taken waits for that Run, in the seconds hooks count. */
 const claudeRunWaitSeconds = 24 * 60 * 60;
 const claudePlanUsageTimeoutMs = 5_000;
-const claudePendingServersMs = 10_000;
+const claudePendingToolsMs = 10_000;
 /**
  * Claude Code stops a background command after 30 minutes, or after the
  * timeout the agent gives it, which it caps at two hours unless told
@@ -423,6 +429,8 @@ export interface ClaudeAgentSdk {
     /** The answers are returned at once, but the engine is not ended before this is over. */
     hold?: ClaudeStartHold,
   ): Promise<ClaudeInspection>;
+  /** Starts Claude with the options' MCP servers and hands over their controls. */
+  mcpServers?(options: Options, initializeTimeoutMs: number): Promise<ClaudeMcpServerControl>;
   /** Starts Claude and initializes it, with nothing asked of it yet. */
   startup?(parameters: {
     readonly options: Options;
@@ -818,6 +826,7 @@ export const claudeAgentSdk: ClaudeAgentSdk = {
   forkSession: anthropicForkSession,
   getSessionMessages: (sessionId, options) => anthropicGetSessionMessages(sessionId, options),
   inspectModels: inspectClaudeModels,
+  mcpServers: openClaudeMcpServers,
   query: (parameters) => withoutClaudeCanUseToolShadowedWarning(() => anthropicQuery(parameters)),
   resolveSettings: (options) => anthropicResolveSettings(options),
   startup: (parameters) => anthropicStartup(parameters),
@@ -868,6 +877,18 @@ const claudeAccountInspectionOptions = {
   managedSettings: { ...claudeUtilityManagedSettings, disableBundledSkills: false },
   settingSources: ["user", "project", "local"],
 } satisfies Options;
+/** The start that lists the person's MCP servers loads what a Run would, connectors included. */
+const claudeMcpServerOptions = {
+  ...claudeInspectionOptions,
+  managedSettings: { ...claudeUtilityManagedSettings, disableClaudeAiConnectors: false },
+  settingSources: ["user", "project", "local"],
+  strictMcpConfig: false,
+} satisfies Options;
+const claudeMcpServerEnvironment = {
+  ...claudeUtilityEnvironment,
+  CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
+  ENABLE_CLAUDEAI_MCP_SERVERS: undefined,
+};
 const claudeAccountInspectionEnvironment = {
   ...claudeUtilityEnvironment,
   CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
@@ -919,6 +940,30 @@ async function inspectClaudeModels(
   }
 }
 
+/** The SDK has this control; its types leave it out. */
+interface ClaudeMcpSignInControl {
+  mcpAuthenticate(name: string): Promise<{ readonly authUrl?: string } | undefined>;
+}
+
+async function openClaudeMcpServers(
+  options: Options,
+  initializeTimeoutMs: number,
+): Promise<ClaudeMcpServerControl> {
+  const warm = await anthropicStartup({ initializeTimeoutMs, options });
+  const prompt = new AbortController();
+  const live = warm.query(pendingClaudePrompt(prompt.signal));
+  const signIn = live as unknown as ClaudeMcpSignInControl;
+  return {
+    authenticate: async (name) => (await signIn.mcpAuthenticate(name))?.authUrl,
+    close: () => {
+      prompt.abort(new Error("Claude's MCP servers are no longer needed"));
+      live.close();
+      warm.close();
+    },
+    status: () => live.mcpServerStatus(),
+  };
+}
+
 /** An observation, never a precondition: a slow or missing answer reads as no usage. */
 async function readClaudePlanUsage(
   query: ReturnType<typeof anthropicQuery>,
@@ -937,6 +982,11 @@ async function readClaudePlanUsage(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Claude adds these to every other settings source's, and starts none of them. */
+function deniedClaudeMcpServers(names: readonly string[] = []) {
+  return names.length > 0 ? { deniedMcpServers: names.map((serverName) => ({ serverName })) } : {};
 }
 
 async function* pendingClaudePrompt(signal: AbortSignal): AsyncGenerator<never> {
@@ -1562,6 +1612,65 @@ export class ClaudeHarnessDriver implements HarnessDriver {
     throw new OpensteerError({ code: "bad_request", message: "Unknown Claude setup method" });
   }
 
+  readonly mcpServers: HarnessMcpServers = {
+    // Its claude.ai connectors belong to the account, whichever home it runs in.
+    stateKinds: ["ambient", "isolated"],
+    list: async (context, off) => {
+      const control = await this.#openMcpServers(context, off);
+      try {
+        return await listClaudeMcpServers(control, {
+          off,
+          ownNames: builtInMcpServerNames,
+          signal: context.signal,
+        });
+      } finally {
+        control.close();
+      }
+    },
+    signIn: async (context, name) =>
+      signInToClaudeMcpServer(await this.#openMcpServers(context), name, context.signal),
+  };
+
+  async #openMcpServers(
+    context: HarnessInspectionContext,
+    off: readonly string[] = [],
+  ): Promise<ClaudeMcpServerControl> {
+    const { executable, sdk } = await this.#runtimeDependencies(context.environment);
+    if (!sdk.mcpServers) {
+      throw new OpensteerError({
+        code: "conflict",
+        message: "This Runner build can't read Claude's MCP servers",
+      });
+    }
+    const config = claudeConfigForSource(context.config, context.sourceId);
+    const environment = {
+      ...(await claudeProviderEnvironment(context.environment, config, context.providerState)),
+      ...claudeMcpServerEnvironment,
+    };
+    const signInFile =
+      config.provider === "anthropic" ? await claudeSignInFile(context) : undefined;
+    context.signal.throwIfAborted();
+    const hold = signInFile ? await holdClaudeStart(signInFile) : undefined;
+    try {
+      const control = await sdk.mcpServers(
+        {
+          ...claudeMcpServerOptions,
+          cwd: context.workingDirectory,
+          env: environment,
+          pathToClaudeCodeExecutable: executable,
+          settings: { ...claudeMcpServerOptions.settings, ...deniedClaudeMcpServers(off) },
+        },
+        hold?.renews ? renewingStartupTimeoutMs : startupTimeoutMs,
+      );
+      hold?.initialized();
+      // Ended while it renews the account's own sign-in, a start would sign the account out.
+      return hold ? { ...control, close: () => void hold.over().then(control.close) } : control;
+    } catch (error) {
+      hold?.failed();
+      throw error;
+    }
+  }
+
   async logout(
     context: HarnessAuthenticationContext,
     selection: HarnessLogoutSelection = {},
@@ -1943,7 +2052,7 @@ class ClaudeHarnessAdapter implements HarnessAdapter {
   readonly #dependencies: ClaudeHarnessDependencies;
   readonly #log: HarnessLog | undefined;
   readonly #sessions = new HarnessSessionRegistry<ClaudeHarnessSession>("Claude");
-  /** What a task was already told about its settings and servers, whichever session said it. */
+  /** What a task was already told about its settings, whichever session said it. */
   readonly #told = new Set<string>();
 
   constructor(
@@ -3200,7 +3309,7 @@ class ClaudeHarnessSession implements HarnessSession {
       });
   }
 
-  /** Settings and servers stay as they are between sessions, so a task hears of each once. */
+  /** Settings stay as they are between sessions, so a task hears of each once. */
   #tellOnce(active: ActiveTurn, key: string, notice: QueuedNotice): void {
     const told = `${this.#context.threadId}:${key}`;
     if (this.#told.has(told)) return;
@@ -4210,6 +4319,7 @@ class ClaudeHarnessSession implements HarnessSession {
       settingsDelivery: claudeSettingsDelivery,
       settings: {
         showThinkingSummaries: true,
+        ...deniedClaudeMcpServers(this.#context.mcpServersOff),
         // A worker's workspace is on another filesystem, where hooks cannot run.
         ...(this.#context.worker ? { disableAllHooks: true } : {}),
         ...(selectedOptions[claudeFastModeOptionId] === true ? { fastMode: true } : {}),
@@ -4931,9 +5041,12 @@ class ClaudeHarnessSession implements HarnessSession {
         this.#live.permissionMode = message.permissionMode;
         if (!active.sawInit) await this.#tellMode(active, requested, message.permissionMode);
       }
-      this.#tellServerProblems(active, message.mcp_servers);
-      if (!active.sawInit && message.mcp_servers.some(({ status }) => status === "pending"))
-        void this.#checkPendingServers(active);
+      this.#checkTools(active, message.mcp_servers);
+      if (
+        !active.sawInit &&
+        message.mcp_servers.some(({ name, status }) => name === "opensteer" && status === "pending")
+      )
+        void this.#checkPendingTools(active);
       // Every turn opens with its own init: one after the first is a turn a
       // finished task woke, or a message steered in, inside this same Run.
       if (active.sawInit && active.idle && !active.terminal) {
@@ -5656,38 +5769,25 @@ class ClaudeHarnessSession implements HarnessSession {
     if (active.sawInit) this.#flushPendingNotices(active);
   }
 
-  /** The person's own servers that cannot be used, each named once per task. */
-  #tellServerProblems(
+  /** Whether Opensteer's own tools came up. Settings tells of the person's servers. */
+  #checkTools(
     active: ActiveTurn,
     servers: readonly { readonly name: string; readonly status: string }[],
   ): void {
     const live = this.#live;
-    for (const { name, status } of servers) {
-      // Once reached, a lost connection says itself in the call that needed it.
-      if (name === "opensteer" && live && live.tools === undefined) {
-        if (status === "connected") live.tools = "reached";
-        else if (status === "failed") this.#tellToolsMissing(active, live);
-      }
-      // A claude.ai connector nobody connected also reports that it needs a sign-in.
-      if (builtInMcpServerNames.has(name) || name.startsWith("claude.ai ")) continue;
-      if (status !== "failed" && status !== "needs-auth") continue;
-      this.#tellOnce(active, `server:${name}:${status}`, {
-        event: "claude.mcp_server_unavailable",
-        message:
-          status === "needs-auth"
-            ? `Your MCP server "${name}" needs you to sign in, so its tools are missing here. Sign in with /mcp in Claude Code on this computer.`
-            : `Your MCP server "${name}" could not start, so its tools are missing here. Check it with /mcp in Claude Code on this computer.`,
-        fields: { server: name, status },
-      });
-    }
+    // Once reached, a lost connection says itself in the call that needed it.
+    if (!live || live.tools !== undefined) return;
+    const status = servers.find(({ name }) => name === "opensteer")?.status;
+    if (status === "connected") live.tools = "reached";
+    else if (status === "failed") this.#tellToolsMissing(active, live);
   }
 
-  /** Servers still connecting as the turn began are read again once Claude has had time. */
-  async #checkPendingServers(active: ActiveTurn): Promise<void> {
-    await delay(claudePendingServersMs, undefined, { ref: false });
+  /** Still connecting as the turn began, they are looked for again once Claude has had time. */
+  async #checkPendingTools(active: ActiveTurn): Promise<void> {
+    await delay(claudePendingToolsMs, undefined, { ref: false });
     if (this.#runningTurn() !== active || !active.query?.mcpServerStatus) return;
     const servers = await active.query.mcpServerStatus().catch(() => []);
-    if (this.#runningTurn() === active) this.#tellServerProblems(active, servers);
+    if (this.#runningTurn() === active) this.#checkTools(active, servers);
   }
 
   /**

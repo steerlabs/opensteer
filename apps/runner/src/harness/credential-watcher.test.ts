@@ -96,6 +96,90 @@ describe("AmbientCredentialWatcher", () => {
     }
   });
 
+  it("hears of who is signed in to Claude, not of all else Claude keeps beside it", async () => {
+    const home = await mkdtemp(join(tmpdir(), "opensteer-claude-account-"));
+    cleanups.push(home);
+    await Promise.all([mkdir(join(home, ".claude")), mkdir(join(home, ".fx"))]);
+    const credentials = join(home, ".claude", ".credentials.json");
+    const settings = join(home, ".claude.json");
+    /** As Claude does, so no half-written file is ever read. */
+    const replace = async (path: string, content: unknown) => {
+      await writeFile(`${path}.tmp`, JSON.stringify(content));
+      await rename(`${path}.tmp`, path);
+    };
+    const claudeAiOauth = { accessToken: "a" };
+    const oauthAccount = { emailAddress: "a@example.com", profileFetchedAt: 1 };
+    await replace(settings, { numStartups: 1, oauthAccount });
+    const seen: string[] = [];
+    const watcher = new AmbientCredentialWatcher({
+      debounceMs: 40,
+      environment: { HOME: home },
+      homeDirectory: home,
+      onChanged: (driverKind) => seen.push(driverKind),
+    });
+    const heard = (driverKind: string) =>
+      vi.waitFor(() => expect(seen).toContain(driverKind), { timeout: 2_000 });
+    try {
+      const mcpOAuth = { service: { accessToken: "b" } };
+      // The first one makes the file, with no account in it.
+      await replace(credentials, { mcpOAuth });
+      await replace(settings, {
+        mcpServers: {},
+        numStartups: 2,
+        oauthAccount: { ...oauthAccount, profileFetchedAt: 2 },
+      });
+      // Another engine's change, made after them, is heard first.
+      await writeFile(join(home, ".fx", "auth.json"), '{"sentinel":1}');
+      await heard("fx");
+      expect(seen).not.toContain("claude");
+
+      await replace(settings, { numStartups: 2, oauthAccount: null });
+      await heard("claude");
+      for (const signedIn of [{ claudeAiOauth }, {}]) {
+        seen.length = 0;
+        await replace(credentials, { mcpOAuth, ...signedIn });
+        await heard("claude");
+      }
+    } finally {
+      watcher.close();
+    }
+  });
+
+  it("hears of Muse Code's account, not of the MCP servers signed in to beside it", async () => {
+    const home = await mkdtemp(join(tmpdir(), "opensteer-muse-account-"));
+    cleanups.push(home);
+    await Promise.all([
+      mkdir(join(home, ".config", "muse"), { recursive: true }),
+      mkdir(join(home, ".fx")),
+    ]);
+    const file = join(home, ".config", "muse", "auth.json");
+    const replace = async (providers: object) => {
+      await writeFile(`${file}.tmp`, JSON.stringify({ providers, schema_version: 2 }));
+      await rename(`${file}.tmp`, file);
+    };
+    const meta = { storage: "keychain", user_email: "a@example.com" };
+    await replace({ meta });
+    const seen: string[] = [];
+    const watcher = new AmbientCredentialWatcher({
+      debounceMs: 40,
+      environment: { HOME: home },
+      homeDirectory: home,
+      onChanged: (driverKind) => seen.push(driverKind),
+    });
+    const heard = (driverKind: string) =>
+      vi.waitFor(() => expect(seen).toContain(driverKind), { timeout: 2_000 });
+    try {
+      await replace({ "mcp_oauth:1d49": { token: "a" }, "mcp_oauth_client:1d49": {}, meta });
+      await writeFile(join(home, ".fx", "auth.json"), '{"sentinel":1}');
+      await heard("fx");
+      expect(seen).not.toContain("muse");
+      await replace({ "mcp_oauth:1d49": { token: "a" } });
+      await heard("muse");
+    } finally {
+      watcher.close();
+    }
+  });
+
   it("ignores unrelated dotfiles and temp files in shared install directories like ~/.local/bin", async () => {
     const home = await mkdtemp(join(tmpdir(), "opensteer-local-bin-noise-"));
     cleanups.push(home);

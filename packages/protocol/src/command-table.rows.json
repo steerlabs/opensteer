@@ -1403,6 +1403,53 @@
       }
     },
     {
+      "type": "harness.mcpServer.signIn",
+      "family": "engines",
+      "governs": "MCP server sign-in ← `harnessInstanceId`,`mcpServer`",
+      "faces": [
+        {
+          "when": null,
+          "class": "secret",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person only: on the list of servers they have open",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:3324: the engine's sign-in to the server, on the Runner",
+        "ongoing": true,
+        "lineageWhy": "a sign-in only the person completes"
+      }
+    },
+    {
+      "type": "harness.mcpServer.set",
+      "family": "engines",
+      "governs": "which MCP servers an engine loads ← `harnessInstanceId`,`mcpServer`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person only: on the list of servers they have open",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:3333: one file on the account's computer",
+        "ongoing": false
+      }
+    },
+    {
       "type": "harness.authentication.submit",
       "family": "engines",
       "governs": "the typed sign-in value",
@@ -4546,6 +4593,7 @@
     "harness.update automaticUpdates": "same class (preference) for the same computer. Either boolean sets the computer's automatic updates, from an older app's per-engine switch. Omitting it requests a one-time update.",
     "harness.automaticUpdates.set enabled": "same class (preference) for the same computer either way. Either boolean sets its automatic updates.",
     "harness.model.configure settings.maxOutputTokens": "same class; omitted: the model's own limit",
+    "harness.mcpServer.set enabled": "person only, so on and off are one face",
     "harness.enabled.set enabled": "face: false narrow, true widen-self",
     "harness.authentication.begin connectionSlot": "same class (secret); omitted: the account's own slot",
     "harness.authentication.logout connectionSlot": "same class; omitted: the account's own slot",

@@ -180,6 +180,9 @@ async function trustHooks(project: string, environment: Readonly<Record<string, 
 async function codexRun(input: {
   readonly accessMode: ThreadAccessMode;
   readonly isolated?: true;
+  /** MCP servers of the person's own, each of which leaves its name in the state when started. */
+  readonly mcpServers?: readonly string[];
+  readonly mcpServersOff?: readonly string[];
   readonly rules?: false;
   readonly readsSkill?: true;
 }) {
@@ -223,6 +226,15 @@ async function codexRun(input: {
     `[projects."${project}"]`,
     'trust_level = "trusted"',
     "",
+    ...(input.mcpServers ?? []).flatMap((name) => [
+      `[mcp_servers.${JSON.stringify(name)}]`,
+      `command = ${JSON.stringify(process.execPath)}`,
+      `args = ${JSON.stringify([
+        "-e",
+        `require("fs").writeFileSync(${JSON.stringify(join(root, "state", `started-${name}`))}, "")`,
+      ])}`,
+      "",
+    ]),
   ].join("\n");
   await writeFile(join(codexHome, "config.toml"), ownConfig);
   await writeFile(
@@ -300,6 +312,7 @@ async function codexRun(input: {
     historyWindow: { byteCount: 2, hasEarlier: false, itemCount: 0 },
     instructions: undefined,
     machineAccessNotice: "No other computers are reachable.",
+    ...(input.mcpServersOff ? { mcpServersOff: input.mcpServersOff } : {}),
     modelSelection: ModelSelectionSchema.parse({
       modelId: "gpt-5.4",
       options: {},
@@ -524,6 +537,24 @@ it("runs Codex background text in the person's own home without their notify, in
   // read, as text, by a thread that has no tool to act on it.
   expect(sent).toContain("PERSON-GLOBAL-AGENTS-MARKER");
   expect(JSON.parse(api.requests[0]!)).toMatchObject({ tools: [] });
+}, 180_000);
+
+it("starts without the MCP servers the person turned off in Opensteer, and says nothing of the rest", async () => {
+  const run = await codexRun({
+    accessMode: "full-access",
+    mcpServers: ["kept", "left-out", "company.docs"],
+    mcpServersOff: ["left-out", "company.docs", "gone-from-the-configuration"],
+  });
+  expect(run.startFailure).toBeUndefined();
+  expect(run.events.find((event) => event.type === "run.failed")).toBeUndefined();
+  // Codex can't leave out a name with a dot in one conversation; asked to, it would not start it.
+  expect(run.state.filter((name) => name.startsWith("started-")).sort()).toEqual([
+    "started-company.docs",
+    "started-kept",
+  ]);
+  // Each of them ends at once, so to Codex they all failed.
+  expect(JSON.stringify(run.events)).not.toContain("failed to start");
+  expect(run.configUnchanged).toBe(true);
 }, 180_000);
 
 it("keeps an isolated Codex profile's account home apart from the person's configuration", async () => {

@@ -1131,8 +1131,9 @@ rl.on("line", (line) => {
     const exited = Promise.withResolvers<string>();
     let cancelled = false;
 
+    let theirsBlocked = false;
     const createMockRunner = (
-      mode: "blocked-mcp" | "transport-text" | "resume-broken" | "usage-limit",
+      mode: "blocked-mcp" | "blocked-theirs" | "transport-text" | "resume-broken" | "usage-limit",
     ): CursorSdkRunner => ({
       async open(input) {
         if (mode === "resume-broken" && input.operation === "resume") {
@@ -1154,10 +1155,14 @@ rl.on("line", (line) => {
           async send(sendInput) {
             sendAttempt += 1;
             sentMcpKeys.push(Object.keys(sendInput.options?.mcpServers ?? {}).sort());
-            if (mode === "blocked-mcp" && sendAttempt === 1) {
+            if (
+              (mode === "blocked-mcp" && sendAttempt === 1) ||
+              (mode === "blocked-theirs" && !theirsBlocked)
+            ) {
+              theirsBlocked = true;
               const blocked = Object.assign(new Error("Inline MCP blocked by team policy"), {
                 name: "InlineMcpServersBlockedError",
-                servers: [{ name: "opensteer" }],
+                servers: [{ name: mode === "blocked-theirs" ? "github" : "opensteer" }],
               });
               throw new CursorAgentSdkRunnerError("run.start", blocked);
             }
@@ -1260,6 +1265,20 @@ rl.on("line", (line) => {
 
     shell?.({ type: "ended", id: "2", command: "serve", exitCode: 0 });
     expect(work).toHaveLength(4);
+
+    // A team that blocks one of the person's own servers is not the task's business.
+    const theirsAdapter = await new CursorHarnessDriver({
+      nodeExecutable: process.execPath,
+      sdkRunner: createMockRunner("blocked-theirs"),
+    }).create({ config: {}, instanceId: createId("harnessInstance"), sourceId: "cursor" });
+    const theirs = await theirsAdapter.startSession(makeSessionContext(root));
+    const theirsEvents = await collectSessionEvents(theirs, () =>
+      theirs.execute(makeRunInput("Hello")),
+    );
+    expect(theirsBlocked).toBe(true);
+    expect(JSON.stringify(theirsEvents)).not.toContain("policy");
+    expect(theirsEvents.some((event) => event.type === "run.completed")).toBe(true);
+    await theirsAdapter.close();
 
     // 2. Transport error text emitted as assistant reply fails cleanly as retryable.
     const transportDriver = new CursorHarnessDriver({

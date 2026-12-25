@@ -27,6 +27,7 @@ import type {
   RunHistoryWindow,
   RunInitialContext,
 } from "@opensteer/protocol";
+import type { McpServer as HarnessMcpServer } from "@opensteer/protocol";
 import type { z } from "zod";
 import type { InstalledEngineUpdateFacts, ResolvedEngineInstall } from "./engine-installation.js";
 import type { WorkerEngine, WorkerEngineVerdicts } from "./worker-engine-check.js";
@@ -349,6 +350,8 @@ export interface HarnessSessionContext {
   readonly platformGuide: string;
   /** Runner-owned Agent Skills the Host's Run plan selected. */
   readonly skills: HarnessSkillPlan | undefined;
+  /** The person's own MCP servers this account leaves out in Opensteer, as the engine names them. */
+  readonly mcpServersOff?: readonly string[];
   /** Exact provider/model/options snapshot chosen for this Run. */
   readonly modelSelection: ModelSelection;
   /**
@@ -1033,8 +1036,30 @@ export interface HarnessLogoutSelection {
   readonly connectionSlot?: string;
 }
 
+/** One of the person's own MCP servers, as the engine reports it; the Runner bounds its words. */
+export type { HarnessMcpServer };
+
+/** What an engine can do about the MCP servers in the person's own configuration of it. */
+export interface HarnessMcpServers {
+  /** The accounts that run where the person's servers are; a home of its own has none. */
+  readonly stateKinds: readonly HarnessInstanceStateKind[];
+  /**
+   * Starts the servers a Run on this account would, reports each and stops them; one in `off` is
+   * reported as off. A server the engine's own configuration turns off isn't the person's to turn
+   * on here, so it is left out.
+   */
+  list(
+    context: HarnessInspectionContext,
+    off: readonly string[],
+  ): Promise<readonly HarnessMcpServer[]>;
+  /** The engine keeps the sign-in where its own CLI does. */
+  signIn(context: HarnessAuthenticationContext, name: string): Promise<HarnessAuthenticationStart>;
+}
+
 export interface HarnessDriver {
   readonly kind: HarnessId;
+  /** Present for an engine that reports on its own MCP servers and honours `mcpServersOff`. */
+  readonly mcpServers?: HarnessMcpServers;
   /**
    * The sources this engine can drive, first-party first. The first entry is
    * what a seeded account gets; every account names exactly one of them.

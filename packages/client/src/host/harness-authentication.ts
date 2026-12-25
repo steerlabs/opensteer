@@ -61,6 +61,18 @@ export function harnessAuthenticationSettled(view: HarnessAuthenticationView): b
   return view.kind === "ready" || view.kind === "failed";
 }
 
+/** Whether a sign-in still waits for the same answer, so what was wrong with the last one stands. */
+function samePage(
+  before: HarnessAuthenticationSession | null,
+  { view }: HarnessAuthenticationSession,
+): boolean {
+  return (
+    before?.view.kind === "pending" &&
+    view.kind === "pending" &&
+    before.view.verificationUrl === view.verificationUrl
+  );
+}
+
 export function harnessAuthenticationEnsureDue(
   view: HarnessAuthenticationView,
   lastEnsureAt: number,
@@ -132,11 +144,17 @@ export interface HarnessAuthenticationRun {
   submit: (value: string) => Promise<void>;
 }
 
+/** What a sign-in is to: the account itself, by one of its methods, or one of its MCP servers. */
+export type HarnessSignInStart =
+  | { readonly connectionSlot?: string; readonly mcpServer?: never; readonly methodId: string }
+  | { readonly connectionSlot?: never; readonly mcpServer: string; readonly methodId?: never };
+
 export function startHarnessAuthentication({
   client,
   connectionSlot,
   environmentId,
   harnessInstanceId,
+  mcpServer,
   methodId,
   now = Date.now,
   onError,
@@ -147,14 +165,12 @@ export function startHarnessAuthentication({
   readonly client: HarnessAuthenticationClient;
   readonly environmentId: string;
   readonly harnessInstanceId: string;
-  readonly methodId: string;
-  readonly connectionSlot?: string;
   readonly now?: () => number;
   readonly onError: (message: string) => void;
   readonly onReady: () => void;
   readonly onSession: (session: HarnessAuthenticationSession) => void;
   readonly sleep?: (ms: number) => Promise<void>;
-}): HarnessAuthenticationRun {
+} & HarnessSignInStart): HarnessAuthenticationRun {
   let stopped = false;
   let current: HarnessAuthenticationSession | null = null;
   let lastEnsureAt = 0;
@@ -181,18 +197,28 @@ export function startHarnessAuthentication({
   };
   const ensure = async () => {
     lastEnsureAt = now();
-    const request = client.dispatch({
-      ...(connectionSlot ? { connectionSlot } : {}),
+    const target = {
       environmentId,
       harnessInstanceId,
       idempotencyKey: mutationIdempotencyKey(`harness-auth:${harnessInstanceId}`),
-      methodId,
-      type: "harness.authentication.begin",
-    });
+    };
+    const request = client.dispatch(
+      mcpServer === undefined
+        ? {
+            ...target,
+            ...(connectionSlot ? { connectionSlot } : {}),
+            methodId,
+            type: "harness.authentication.begin",
+          }
+        : { ...target, mcpServer, type: "harness.mcpServer.signIn" },
+    );
     inFlightEnsure = request;
     try {
       const result = await request;
-      if (result.type !== "harness.authentication.begin") {
+      if (
+        result.type !== "harness.authentication.begin" &&
+        result.type !== "harness.mcpServer.signIn"
+      ) {
         throw new Error("Harness authentication command mismatch.");
       }
       return apply(result);
@@ -210,7 +236,8 @@ export function startHarnessAuthentication({
           return;
         }
         if (session.view.kind === "ready") {
-          await client.refresh();
+          // Signing in to a server changes nothing the Home keeps about the account.
+          if (mcpServer === undefined) await client.refresh();
           if (!stopped) onReady();
           return;
         }
@@ -409,6 +436,8 @@ export type AccountSignInTarget =
       readonly kind: "existing";
       readonly environmentId: string;
       readonly harnessInstanceId: string;
+      /** One of the account's MCP servers, signed in to instead of the account. */
+      readonly mcpServer?: string;
       readonly request?: RequestedSignIn;
     };
 
@@ -536,6 +565,7 @@ export function startAccountSignIn({
   if (typeof environmentId !== "string") throw new Error("The account needs a work location.");
   let harnessInstanceId = target.kind === "existing" ? target.harnessInstanceId : null;
   const requested = target.kind === "existing" ? target.request : undefined;
+  const mcpServer = target.kind === "existing" ? target.mcpServer : undefined;
   let live:
     Extract<HarnessAuthenticationEnvelope["authentication"], { status: "pending" }> | undefined;
   let run: HarnessAuthenticationRun | null = null;
@@ -573,6 +603,8 @@ export function startAccountSignIn({
     for (const listener of listeners) listener();
   };
   const fail = (cause: unknown) => publish({ kind: "failed", message: errorMessage(cause) });
+  /** What was wrong with a code or address, as the Home put it. */
+  const answerRefused = (cause: unknown) => homeFailureText(cause, errorMessage(cause));
   const catalog = () =>
     client
       .getSnapshot()
@@ -666,6 +698,11 @@ export function startAccountSignIn({
     if (cancelling || state.kind === "finishing" || harnessInstanceId === null) return;
     run?.stop();
     generation += 1;
+    // The account's own details, which the rest waits for, are as they were.
+    if (mcpServer !== undefined) {
+      publish({ accountLabel: null, harnessInstanceId, kind: "done" });
+      return;
+    }
     const token = ++finishGeneration;
     publish({ kind: "finishing", harnessInstanceId });
     if (cancelling || token !== finishGeneration) return;
@@ -713,7 +750,7 @@ export function startAccountSignIn({
   };
   const begin = (methods: readonly HarnessSetupMethod[], methodId: string) => {
     const method = methods.find((item) => item.methodId === methodId);
-    if (!method || harnessInstanceId === null || cancelling) return;
+    if ((!method && mcpServer === undefined) || harnessInstanceId === null || cancelling) return;
     stopRelay();
     const current = catalog();
     readyBeforeSignIn = current?.status === "ready" ? current : undefined;
@@ -734,8 +771,12 @@ export function startAccountSignIn({
       client,
       environmentId,
       harnessInstanceId,
-      methodId,
-      ...(method.connectionSlot ? { connectionSlot: method.connectionSlot } : {}),
+      ...(mcpServer === undefined
+        ? {
+            methodId,
+            ...(method?.connectionSlot ? { connectionSlot: method.connectionSlot } : {}),
+          }
+        : { mcpServer }),
       now,
       ...(sleep ? { sleep } : {}),
       onError: (message) => {
@@ -750,7 +791,12 @@ export function startAccountSignIn({
         publish({
           ...state,
           session,
-          error: session.view.kind === "failed" ? session.view.detail : null,
+          error:
+            session.view.kind === "failed"
+              ? session.view.detail
+              : samePage(state.session, session)
+                ? state.error
+                : null,
           isLocalLoopback: isLocalLoopbackFor(session),
           loopbackRelay: loopbackRelayFor(session, state.loopbackRelay),
           homeBrowser: homeBrowserFor(session, state.homeBrowser),
@@ -838,6 +884,11 @@ export function startAccountSignIn({
     }
   };
   const prepare = async () => {
+    // A server has one way in, and starting it again rejoins one already under way.
+    if (mcpServer !== undefined) {
+      begin([], "");
+      return;
+    }
     if (target.kind === "existing" && harnessInstanceId !== null) {
       // Another device may already be showing the challenge. Rejoin its method
       // instead of replacing it with the local client's preference.
@@ -870,7 +921,7 @@ export function startAccountSignIn({
     if (
       cancelling ||
       state.kind !== "signing-in" ||
-      !state.methods.some((item) => item.methodId === methodId)
+      (mcpServer === undefined && !state.methods.some((item) => item.methodId === methodId))
     )
       return;
     const methods = state.methods;
@@ -1049,10 +1100,11 @@ export function startAccountSignIn({
         } catch (cause) {
           const afterSubmit = current();
           if (afterSubmit !== null) {
+            const error = answerRefused(cause);
             publish({
               ...afterSubmit,
-              error: errorMessage(cause),
-              loopbackRelay: { error: errorMessage(cause), status: "failed", url },
+              error,
+              loopbackRelay: { error, status: "failed", url },
             });
           }
           return false;
@@ -1072,11 +1124,12 @@ export function startAccountSignIn({
     submit: async (value) => {
       if (cancelling || state.kind !== "signing-in") return;
       const token = generation;
+      publish({ ...state, error: null });
       try {
         await run?.submit(value);
       } catch (cause) {
         if (!cancelling && token === generation && state.kind === "signing-in")
-          publish({ ...state, error: errorMessage(cause) });
+          publish({ ...state, error: answerRefused(cause) });
       }
     },
     retry: () => {

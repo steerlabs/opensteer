@@ -6675,6 +6675,26 @@ it("runs a skill named with a slash as Codex names it", async () => {
   }
 });
 
+it("leaves out only the person's servers Codex has, by names it can take in a conversation", async () => {
+  const fixture = await setup("ambient-extensions");
+  const session = await fixture.adapter.startSession({
+    ...fixture.context,
+    mcpServersOff: ["github", "company.docs", "removed", "opensteer"],
+  });
+  try {
+    const start = (await fixture.capture()).find(({ method }) => method === "thread/start");
+    const { config } = start!.params as { config: Record<string, unknown> };
+    expect(config).toMatchObject({
+      "mcp_servers.github.enabled": false,
+      "mcp_servers.opensteer.enabled": true,
+    });
+    expect(Object.keys(config).filter((key) => /removed|company/u.test(key))).toEqual([]);
+  } finally {
+    await session.stop();
+    await fixture.adapter.close();
+  }
+});
+
 it("places a slash input first and projects plan and diagnostic notifications", async () => {
   const fixture = await setup("transcript", { serverArguments: ["--token-usage"] });
   const session = await fixture.adapter.startSession(fixture.context);
@@ -6693,8 +6713,10 @@ it("places a slash input first and projects plan and diagnostic notifications", 
     expect((start!.params as { input: unknown[] }).input[0]).toMatchObject({
       text: "/unknown  example",
     });
-    for (const line of ["Test", "Warning text", "Stopped by hook", "Review reason", "Login needed"])
+    for (const line of ["Test", "Warning text", "Stopped by hook", "Review reason"])
       expect(JSON.stringify(observer.events)).toContain(line);
+    // One of the person's own servers needing them is Settings' to say, not the conversation's.
+    expect(JSON.stringify(observer.events)).not.toContain("Login needed");
   } finally {
     await session.stop();
     await fixture.adapter.close();
