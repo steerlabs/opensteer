@@ -93,28 +93,45 @@ export async function createPrivateFileAtomically(
   return created;
 }
 
+/** The replacements of each path that are under way, numbered as they were asked for. */
+const replacements = new Map<string, { open: number; asked: number; published: number }>();
+
 /**
  * Replaces `path` whole. A reader either sees the previous content or the new
  * content, never a partial write, and the directory sync makes the rename
- * survive a crash.
+ * survive a crash. Of several at once, the one asked for last stays, however
+ * long each takes to write; none waits for another's writing, only for its
+ * publication.
  */
 export async function replacePrivateFileAtomically(
   path: string,
   content: string,
   assertCurrent?: () => void | Promise<void>,
 ): Promise<void> {
-  await serializePrivateFileCommit(path, async () => {
+  const line = replacements.get(path) ?? { open: 0, asked: 0, published: 0 };
+  replacements.set(path, line);
+  line.open += 1;
+  const turn = (line.asked += 1);
+  try {
     const temporary = await writePrivateTemporaryFile(path, content);
     try {
-      await assertCurrent?.();
-      await rename(temporary, path);
-      await setPrivateFileMode(path);
-      await syncDirectory(dirname(path));
+      await serializePrivateFileCommit(path, async () => {
+        await assertCurrent?.();
+        // One asked for later is there already, and would have replaced this one.
+        if (turn < line.published) return rm(temporary, { force: true });
+        await rename(temporary, path);
+        await setPrivateFileMode(path);
+        await syncDirectory(dirname(path));
+        line.published = turn;
+      });
     } catch (error) {
       await rm(temporary, { force: true });
       throw error;
     }
-  });
+  } finally {
+    line.open -= 1;
+    if (line.open === 0) replacements.delete(path);
+  }
 }
 
 /** Only an exclusive directory owner may discard writes that never reached their committed name. */
