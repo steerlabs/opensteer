@@ -76,7 +76,6 @@ describe("integration-test launcher", () => {
           ...(options?.environment ? { environment: options.environment } : {}),
         });
         if (arguments_[0] === "create") return "a".repeat(64);
-        if (arguments_[0] === "inspect") return "healthy";
         if (arguments_[0] === "port") return "127.0.0.1:49152\n";
         return "";
       },
@@ -93,7 +92,7 @@ describe("integration-test launcher", () => {
     expect(commands.map(({ arguments_ }) => arguments_[0])).toEqual([
       "create",
       "start",
-      "inspect",
+      "exec",
       "port",
       "/test/pnpm.cjs",
       "rm",
@@ -202,6 +201,47 @@ describe("integration-test launcher", () => {
     ).rejects.toThrow(/Set both OPENSTEER_TEST_DATABASE_URL/);
   });
 
+  const startingDatabase = async (attempts: number, running: string) => {
+    const asked: string[] = [];
+    let refused = attempts;
+    const run = runIntegrationTests({
+      environment: {},
+      home: await sharingHome(resolve(import.meta.dirname, "..")),
+      packageManager: "/test/pnpm.cjs",
+      repositoryRoot: resolve(import.meta.dirname, ".."),
+      runCommand: async (_command, arguments_) => {
+        asked.push(arguments_[0]!);
+        if (arguments_[0] === "create") return "c".repeat(64);
+        if (arguments_[0] === "exec" && refused-- > 0) throw new Error("no response");
+        if (arguments_[0] === "inspect") return running;
+        if (arguments_[0] === "port") return "127.0.0.1:49154";
+        return "";
+      },
+    });
+    return { asked, run };
+  };
+
+  it("asks a starting database again until it answers, and not after that", async () => {
+    const { asked, run } = await startingDatabase(2, "true\n");
+    await run;
+    expect(asked.filter((step) => step !== "inspect")).toEqual([
+      "create",
+      "start",
+      "exec",
+      "exec",
+      "exec",
+      "port",
+      "/test/pnpm.cjs",
+      "rm",
+    ]);
+  });
+
+  it("says at once why a database that stopped while starting gave no answer", async () => {
+    const { asked, run } = await startingDatabase(1, "false\n");
+    await expect(run).rejects.toThrow(/stopped while starting: no response/);
+    expect(asked).toEqual(["create", "start", "exec", "inspect", "rm"]);
+  });
+
   it("removes the disposable database even when the suite fails", async () => {
     const commands: string[] = [];
     await expect(
@@ -214,7 +254,6 @@ describe("integration-test launcher", () => {
           commands.push(`${command} ${arguments_.join(" ")}`);
           if (command === process.execPath) throw new Error("test failure");
           if (arguments_[0] === "create") return "b".repeat(64);
-          if (arguments_[0] === "inspect") return "healthy";
           if (arguments_[0] === "port") return "127.0.0.1:49153";
           return "";
         },
