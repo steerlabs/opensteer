@@ -477,6 +477,18 @@ describe("what the open task shows of itself", () => {
     await act(async () => rewrite(field, "A"));
     await act(async () => rewrite(field, "And"));
     expect(wake.mock.calls).toEqual([[{ environmentId }]]);
+    // Sent, the computer that is asleep is what the task waits for.
+    const transcript = fixture.source.getThreadTranscript(expenses)!;
+    const run = { id: "run_1", runOrdinal: 1, createdAt: new Date().toISOString() };
+    vi.spyOn(transcript, "getSnapshot").mockReturnValue({
+      ...transcript.getSnapshot(),
+      runQueue: [{ ...run, status: "queued", threadId: expenses }],
+    });
+    fixture.publish(withThread(expenses, (thread) => ({ ...thread, status: "running" })));
+    act(() => fixture.source.setEnvironmentConnected(environmentId, false));
+    await until("the wait for its computer never showed", () =>
+      expect(element(".thread__connection-label").textContent).toBe("Waking · Mac mini"),
+    );
   });
 
   it("starts its sleeping Cloud Computer as the person opens a task there", async () => {

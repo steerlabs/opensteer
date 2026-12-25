@@ -6679,6 +6679,19 @@ it("keeps the task's computer in the title menu and its offline status in the he
   await type(container, "Message", "A");
   await type(container, "Message", "And");
   expect(wake.mock.calls).toEqual([[{ environmentId: id }]]);
+  // Sent, it says what the task waits for, not "Starting" on a computer that is asleep.
+  const asleep = host.client.getSnapshot() as typeof initial;
+  const run = { createdAt: at, id: "run_1", runOrdinal: 1, threadId: workId };
+  host.move({
+    ...asleep,
+    runQueue: [{ ...run, status: "queued" }],
+    threads: asleep.threads.map((thread) =>
+      thread.id === workId ? { ...thread, status: "running" } : thread,
+    ),
+  });
+  await settle();
+  expect(container.textContent).toContain(`Waking ${environment.name}. This starts once it connects.`);
+  expect(container.querySelector("header")?.textContent).toContain(`${name} waking`);
   // Opened while it sleeps, the task starts it at once.
   await mount(host, workId, {});
   expect(wake).toHaveBeenCalledTimes(2);

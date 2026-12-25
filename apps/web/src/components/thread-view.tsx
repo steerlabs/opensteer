@@ -1228,14 +1228,15 @@ const ThreadView = memo(function ThreadView({
 
   const canRespond = useHostSelector(hostClient, selectCanRespond) && detailCurrent;
   const connectionLive = useConnectionLive(hostClient.connection);
-  const live = detailCurrent && connectionLive && environmentStatus === "connected";
-  // What this client holds of the account is current only while it is live.
+  const current = detailCurrent && connectionLive;
+  const live = current && environmentStatus === "connected";
+  // It can be the computer that everything waits for, so it need not be connected.
   const startHold = useHostSelector(
     hostClient,
     useCallback(
       (snapshot: HostSnapshot) =>
-        live ? threadStartHold({ environments: snapshot.environments, runQueue, thread }) : null,
-      [live, runQueue, thread],
+        current ? threadStartHold({ environments: snapshot.environments, runQueue, thread }) : null,
+      [current, runQueue, thread],
     ),
   );
   // A task whose origin ended, or whose computer was removed, takes no more messages.
@@ -1272,7 +1273,7 @@ const ThreadView = memo(function ThreadView({
     const name = taskComputer?.name ?? thread.runnerLabel;
     taskLabel = (
       <>
-        {taskComputer && wakesForTask(taskComputer) ? "Asleep" : "Offline"}
+        {taskComputer && wakesForTask(taskComputer) ? (startHold ? "Waking" : "Asleep") : "Offline"}
         <span className="thread__connection-name">{` · ${name}`}</span>
       </>
     );
