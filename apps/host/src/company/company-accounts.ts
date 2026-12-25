@@ -13,6 +13,7 @@ import {
 } from "@opensteer/core";
 import {
   accountComputer,
+  followedAccounts,
   hasWorkUnderWay,
   listProvidedAccounts,
   personalDeploymentOwner,
@@ -67,6 +68,8 @@ class AccountWaits extends Error {}
  * - The rules no longer name it, or name another engine: it is taken back. Its work stops, its
  *   sign-in is cleared and its row goes. A conversation belongs to its engine, so there the person
  *   chooses how a task goes on.
+ * - Another computer is the main one now: the row there is taken back once this one has its own and
+ *   no task, message or choice waits to go on from it (`FollowingWork`).
  *
  * One pass looks at all of them, each alone. It runs when the rules change, when a computer
  * attaches, when an account's row or readiness changes, and again with a growing delay while
@@ -141,6 +144,8 @@ export class CompanyAccounts {
     const main = await mainEnvironment();
     const rows = await listProvidedAccounts(store.database);
     const kept = new Map<string, ProvidedAccountRecord>();
+    /** Still given, on a computer that was the main one before. */
+    const former: ProvidedAccountRecord[] = [];
     /** Whether the person had turned off the account a new row takes the place of. */
     const off = new Set<string>();
     let unfinished = false;
@@ -148,15 +153,17 @@ export class CompanyAccounts {
 
     const gone: ProvidedAccountRecord[] = [];
     for (const row of rows) {
-      const { engine } = given.get(row.providedBy) ?? {};
-      if (!row.removedAt && row.environmentId === main && row.driverKind === engine) {
+      const still = !row.removedAt && row.driverKind === given.get(row.providedBy)?.engine;
+      if (still && row.environmentId === main) {
         kept.set(row.providedBy, row);
         continue;
       }
-      gone.push(row);
+      (still ? former : gone).push(row);
       this.#ready.delete(row.id);
       if (row.removedAt) continue;
-      if (!row.enabled) off.add(row.providedBy);
+      if (row.enabled) off.delete(row.providedBy);
+      else off.add(row.providedBy);
+      if (still) continue;
       // Out of every list first, so its successor can take its place whatever becomes of the rest.
       await removeProvidedAccount(store.database, row.environmentId, row.id).catch(
         (error: unknown) => {
@@ -177,7 +184,7 @@ export class CompanyAccounts {
       ),
       Promise.all(
         [...given].map(([key, account]) =>
-          this.#account({ account, enabled: !off.has(key), inForce, kept, key, main })
+          this.#account({ account, enabled: !off.has(key), former, inForce, kept, key, main })
             .finally(() => {
               const row = kept.get(key);
               if (row) this.#settled.add(row.id);
@@ -202,6 +209,21 @@ export class CompanyAccounts {
       ),
     ]);
     unfinished ||= cleared.includes(false) || reports.some(({ done }) => !done);
+    // Without a row here nothing can go on yet, and what brings one wakes this.
+    const replaced = former.filter((row) => kept.has(row.providedBy));
+    const followed = replaced.length > 0 ? await followedAccounts(store.database) : [];
+    for (const row of replaced)
+      try {
+        if (followed.some(({ harnessInstanceId }) => harnessInstanceId === row.id))
+          unfinished = true;
+        else {
+          await removeProvidedAccount(store.database, row.environmentId, row.id);
+          unfinished = !(await this.#takeBack(row, inForce)) || unfinished;
+        }
+      } catch (error) {
+        unfinished = true;
+        onError(error);
+      }
     // With nothing given any more, the empty report says that nothing is left here either.
     if (given.size > 0 || !unfinished)
       report(
@@ -259,6 +281,7 @@ export class CompanyAccounts {
 
   async #account(input: AccountInput): Promise<AccountOutcome> {
     const { account, inForce, kept, key, main } = input;
+    const former = input.former.filter(({ providedBy }) => providedBy === key);
     const { definitions, store, runners, wakeExecution } = this.#options;
     const { database } = store;
     const { name, source: sourceId } = account;
@@ -275,27 +298,36 @@ export class CompanyAccounts {
       code: Code,
       problem: string,
       why = problem,
+      from = row ? [row] : [],
     ): Promise<AccountOutcome> => {
       let done = true;
-      if (row) {
-        this.#ready.delete(row.id);
-        await store.stopRunsOnWithdrawnAccount(row.id, why, wakeExecution);
-        done = await this.#forget(row, "logout");
+      for (const one of from) {
+        this.#ready.delete(one.id);
+        await store.stopRunsOnWithdrawnAccount(one.id, why, wakeExecution);
+        done = (await this.#forget(one, "logout")) && done;
       }
       return { done, report: { ...named, state: "error", code, problem } };
     };
+    // Without a key nothing may run on it anywhere. For any other reason what is to follow here waits.
+    const everywhere = row ? [row, ...former] : former;
     if (account.secret === null)
       return withhold(
         "opensteer-outdated",
         companyAccountSays.later(name),
         companyAccountSays.later(),
+        everywhere,
       );
     const secret = inForce.secrets.get(account.secret);
     // Rules and secrets are stored together, so this is no moment in between: IT deletes a key to
     // stop its account, whether or not the person had turned it off.
     if (secret === undefined) {
       const { noKey } = companyAccountSays;
-      return withhold("account-secret-missing", noKey(inForce.policy, name), noKey(inForce.policy));
+      return withhold(
+        "account-secret-missing",
+        noKey(inForce.policy, name),
+        noKey(inForce.policy),
+        everywhere,
+      );
     }
     // Its engine would send the key, and the person's chats, to whatever listens there.
     const leadsHere = account.baseUrl ? await this.#options.leadsHere(account.baseUrl) : false;
@@ -317,8 +349,8 @@ export class CompanyAccounts {
     // An engine that comes with a later version may sign in to it, so it is looked at again.
     if (plan instanceof AccountProblem)
       return { ...(await withhold(plan.code, plan.message)), done: false };
-    row ??= {
-      ...(await store.createHarnessInstance({
+    if (!row) {
+      const made = await store.createHarnessInstance({
         config: plan.config,
         driverKind: plan.driverKind,
         enabled: input.enabled,
@@ -327,11 +359,15 @@ export class CompanyAccounts {
         providedBy: key,
         sourceId,
         stateKind: "isolated",
-      })),
-      providedBy: key,
-      providedDigest: null,
-      providedStart: false,
-    };
+      });
+      // The person's choices follow, and what they chose after the company's stays the last one.
+      const state = {
+        providedDigest: null,
+        providedStart: former.some(({ providedStart }) => providedStart),
+      };
+      if (state.providedStart) await setProvidedState(database, made.id, state);
+      row = { ...made, ...state, providedBy: key };
+    }
     kept.set(key, row);
     if (!row.enabled) return { done: true, report: { ...named, state: "off" } };
     // From here on it may be signed out for a moment. Work sent before this counts as under way.
@@ -499,6 +535,8 @@ interface AccountInput {
   readonly account: CompanyAccount;
   /** How a new row starts. */
   readonly enabled: boolean;
+  /** The rows of computers that were the main one before. */
+  readonly former: readonly ProvidedAccountRecord[];
   readonly inForce: CompanyInForce;
   /** The row of each account that has one; a new one is added. */
   readonly kept: Map<string, ProvidedAccountRecord>;

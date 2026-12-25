@@ -604,6 +604,11 @@ export function engineAccounts(options: {
           .unlink({ app, account })
           .pipe(Effect.catchTag("WebhookNotFound", () => Effect.void));
     });
+  /** The accounts a company provides, or this one if it does. No statement without a company. */
+  const provided = (account?: string) =>
+    Effect.suspend(() =>
+      options.company() ? storage(providedAccounts(sql, account)) : Effect.succeed([]),
+    );
   const companyManaged = () =>
     Effect.fail(
       new PluginServiceError("forbidden", "Your company manages this account.", "CompanyManaged"),
@@ -612,7 +617,7 @@ export function engineAccounts(options: {
   const notProvided = (account: string) =>
     Effect.gen(function* () {
       if (yield* Providing) return;
-      if ((yield* storage(providedAccounts(sql, account))).length) return yield* companyManaged();
+      if ((yield* provided(account)).length) return yield* companyManaged();
     });
   const review = (input: { plugin: string; requirement: string; scope: "app" | "user" }) =>
     Effect.gen(function* () {
@@ -646,12 +651,15 @@ export function engineAccounts(options: {
             return yield* Effect.fail(
               new PluginServiceError("invalid", "Account provider does not match the requirement"),
             );
-          const slot = (yield* read(sdk, appId)).filter(
-            (row) =>
-              row.requirement === input.requirement &&
-              row.scope === input.scope &&
-              row.account !== accountId,
-          );
+          const slot =
+            required.cardinality === "one" || options.company()
+              ? (yield* read(sdk, appId)).filter(
+                  (row) =>
+                    row.requirement === input.requirement &&
+                    row.scope === input.scope &&
+                    row.account !== accountId,
+                )
+              : [];
           const providing = yield* Providing;
           if (!providing && slot.some((row) => row.provided)) return yield* companyManaged();
           // What the person linked waits beneath the company's, and is there again after it.
@@ -1130,7 +1138,7 @@ export function engineAccounts(options: {
       Effect.gen(function* () {
         const sdk = yield* engine;
         // What the company provided it is of no use to anything else.
-        for (const { account, app: holder } of yield* storage(providedAccounts(sql)))
+        for (const { account, app: holder } of yield* provided())
           if (holder === app)
             yield* storage(sdk.accounts.remove({ owner, account: AccountId.make(account) }));
         yield* hostRegistryWrite(async (tx, userId, PluginStore) => {
@@ -1258,7 +1266,7 @@ export function engineAccounts(options: {
         ),
       ),
     notProvided,
-    provided: Effect.suspend(() => storage(providedAccounts(sql))),
+    provided,
   };
 }
 

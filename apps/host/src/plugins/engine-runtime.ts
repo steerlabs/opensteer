@@ -1145,7 +1145,7 @@ export async function startEngine(
       const listed = yield* engine.accounts.list({ owner });
       if (!listed.length) return [];
       // The company's own are nobody's to look at, link or change.
-      const provided = new Set((yield* accountAdapter.provided).map(({ account }) => account));
+      const provided = new Set((yield* accountAdapter.provided()).map(({ account }) => account));
       const accounts = provided.size ? listed.filter(({ id }) => !provided.has(id)) : listed;
       // Stored checks only. Opening Settings never invokes a plugin or contacts a provider.
       const health = yield* engine.accounts.listHealth({ owner, links: [] });

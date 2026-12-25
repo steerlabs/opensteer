@@ -1,4 +1,5 @@
 import { companyOf, PluginAgentStore } from "@opensteer/database";
+import { putCompanyInForce } from "@opensteer/database/test-support/company";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { testRpcData } from "../server/test-host-api-request.js";
@@ -242,4 +243,28 @@ it("lets nobody else's version of a plugin become active that the rules took ove
   // It is still the catalog's version, now with the company's account.
   expect((await installed())[0]).toMatchObject({ id: pluginId, version: 1, update: "current" });
   expect(await call(pluginId, "whoami")).toBe("200 Bearer company-secret");
+}, 240_000);
+
+it("keeps a plugin the company gives again while its removal waited for the engine", async (test) => {
+  const home = await startCompanyHome(test);
+  const { host, give, given, call, parts } = home;
+  const rules = { plugins: { calendar: { catalog: "calendar", required: true } } };
+  await give(rules);
+  const { id } = (await given()).get("calendar")!;
+  const engine = host.runtime.plugins;
+  const remove = engine.remove.bind(engine);
+  const removed = vi.spyOn(engine, "remove").mockImplementationOnce((...asked) => {
+    const [input, caller, signal, admit] = asked;
+    // The Host let it pass. Before the engine is ready for it, the company gives it again.
+    putCompanyInForce(parts().database, { name: "Acme", ...rules });
+    return remove(input, caller, signal, admit);
+  });
+  await give({});
+  expect(removed).toHaveBeenCalledTimes(1);
+  expect((await given()).get("calendar")).toMatchObject({ id, activeVersion: 1 });
+  expect(await call(id, "today")).toBe("free");
+  // What it gives no more still goes.
+  await give({});
+  expect(removed).toHaveBeenCalledTimes(2);
+  expect((await given()).size).toBe(0);
 }, 240_000);

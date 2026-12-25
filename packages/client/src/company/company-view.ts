@@ -221,12 +221,21 @@ export function companyGateView(state: CompanyState | null, finishOn: string | n
       help: null,
     };
   const { name, server } = state;
+  const stopped = `Opensteer is stopped on ${finishOn ?? "this computer"}`;
+  // The Home lets nobody join while the rules here can't be used: that is IT's to put right.
+  if (state.status === "untrusted")
+    return {
+      key: state.status,
+      title: stopped,
+      detail: state.problem,
+      facts: null,
+      join: null,
+      help: help(state),
+    };
   const ended = state.status === "ended";
   return {
     key: state.status,
-    title: ended
-      ? `Opensteer is stopped on ${finishOn ?? "this computer"}`
-      : `Join ${name} to use Opensteer${finishOn ? "" : " here"}`,
+    title: ended ? stopped : `Join ${name} to use Opensteer${finishOn ? "" : " here"}`,
     detail: [
       ended || !finishOn ? state.problem : `${finishOn} belongs to ${name}.`,
       finishOn && `Join in Opensteer on ${finishOn}.`,

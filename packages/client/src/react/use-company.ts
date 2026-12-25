@@ -210,6 +210,9 @@ export function useCompanyGate(
     // Also at every step of a join: joined, the gate opens.
   }, [client, kind]);
   const view = companyGateView(company, finishOn);
+  // Nothing of a join, under way or refused, helps now; it is there again once the rules are.
+  if (company?.status === "untrusted" && !join.joined)
+    return { ...join, error: null, waiting: null, view };
   const step = join.joined
     ? { key: "joined", title: companyWords.joined, detail: null }
     : join.waiting && {

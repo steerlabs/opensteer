@@ -289,7 +289,7 @@ export class CompanyPlugins {
    * While the company is suspended all of it stays exactly as it is, and only stops.
    */
   async #bring(current: CompanyInForce, context: Pass["context"], attempt: Attempt): Promise<void> {
-    const { catalog, company, plugins, report, serialize } = this.#options;
+    const { catalog, company, plugins, report } = this.#options;
     const given = current.rules?.plugins ?? new Map<string, CompanyPlugin>();
     const here = new Map<string, CompanyPluginRow>();
     let left = false;
@@ -301,9 +301,11 @@ export class CompanyPlugins {
       }
       let gone = false;
       await attempt(row.key, async () => {
-        const known = await serialize(row.id, () => this.#takeBack(context, row));
-        gone = true;
-        return known;
+        const known = await this.#turn(current, row.id, () =>
+          this.#takeBack(current, context, row),
+        );
+        gone = known !== undefined;
+        return known ?? true;
       });
       left ||= !gone;
     }
@@ -346,6 +348,20 @@ export class CompanyPlugins {
     if (given.size > 0 || !left) report(current, said);
   }
 
+  /**
+   * One change of a plugin that is here, once it is its turn. It may have waited behind other work
+   * on that plugin, and newer rules may say the opposite: then nothing is done, and their own pass
+   * decides.
+   */
+  #turn<T>(
+    current: CompanyInForce,
+    pluginId: string,
+    change: () => Promise<T>,
+  ): Promise<T | undefined> {
+    const { company, serialize } = this.#options;
+    return serialize(pluginId, async () => (company.current === current ? change() : undefined));
+  }
+
   /** One plugin of the company's; the first answer is false while it waits for open work to end. */
   async #give(
     pass: Pass,
@@ -354,7 +370,7 @@ export class CompanyPlugins {
     release: CatalogRelease | "unknown" | "unlisted",
     row: CompanyPluginRow | undefined,
   ): Promise<readonly [boolean, Outcome]> {
-    const { computers, plugins, serialize, updater } = this.#options;
+    const { computers, plugins, updater } = this.#options;
     const { context } = pass;
     if (pass.current.suspended)
       return [true, { state: row || entry.required ? "waiting" : "offered" }];
@@ -408,7 +424,9 @@ export class CompanyPlugins {
         (installed?.version !== here.activeVersion || installed.digest !== release.digest) &&
         !(await updater.held(here.id, release))
       ) {
-        const version = await serialize(here.id, () => this.#replace(context, here.id, release));
+        const version = await this.#turn(pass.current, here.id, () =>
+          this.#replace(context, here.id, release),
+        );
         done = version !== false;
         if (typeof version === "number") plugin = { id: here.id, ...plugin, version };
       }
@@ -511,19 +529,32 @@ export class CompanyPlugins {
    * What the company gives no more: gone with all it has, or, without the company's, theirs again.
    * Answers false while the engine does not know yet whose it is.
    */
-  async #takeBack(context: Pass["context"], { id, key, source }: CompanyPluginRow) {
-    const { plugins, provideAccounts, publisher, updater } = this.#options;
+  async #takeBack(
+    current: CompanyInForce,
+    context: Pass["context"],
+    { id, key, source }: CompanyPluginRow,
+  ) {
+    const { company, plugins, provideAccounts, publisher, updater } = this.#options;
     const theirs = source.origin === "catalog" && source.company?.own;
     if (theirs) {
       if (!source.provided) return true;
       await provideAccounts(id, {});
       await plugins.setProvided(context.owner, id, null);
     } else
-      await publisher.remove(context, {
-        type: "plugins.remove",
-        pluginId: id,
-        idempotencyKey: newKey(),
-      });
+      await publisher.remove(
+        {
+          ...context,
+          // The removal may wait too, for the engine.
+          readmit: async () => {
+            if (company.current !== current)
+              throw refused(
+                "conflict",
+                "The company's rules changed before the plugin was removed.",
+              );
+          },
+        },
+        { type: "plugins.remove", pluginId: id, idempotencyKey: newKey() },
+      );
     for (const hold of [id, accountsOf(id), companyCatalogId(key)])
       await updater.hold(hold, undefined);
     if (!theirs) return true;

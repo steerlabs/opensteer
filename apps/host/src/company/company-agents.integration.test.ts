@@ -108,12 +108,20 @@ async function homeWithAgent() {
       },
       { interval: 100, timeout: waitMs },
     );
-  /** It is in the engine's hands. */
+  /** Its computer has it. Until then a start that fails goes back to the queue, and waits there. */
   const handedOver = (id: RunId) =>
-    vi.waitFor(async () => expect((await run(id)).admittedGrantRevision).not.toBeNull(), {
-      interval: 100,
-      timeout: waitMs,
-    });
+    vi.waitFor(
+      async () => {
+        const { frameSentAt } = await database()
+          .selectFrom("commands")
+          .select("frameSentAt")
+          .where("runId", "=", id)
+          .where("type", "=", "run.execute")
+          .executeTakeFirstOrThrow();
+        expect(frameSentAt).not.toBeNull();
+      },
+      { interval: 100, timeout: waitMs },
+    );
   const ended = (id: RunId) => until(id, "completed", "failed", "interrupted");
   return {
     agent,

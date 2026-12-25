@@ -116,10 +116,12 @@ async function movedHome(f: StoreFixture, suffix: string) {
     );
   const errors: unknown[] = [];
   const added = vi.fn();
+  /** Whether the new main computer has said which engines it has. */
+  const known = vi.fn(() => true);
   const work = new FollowingWork({
     store: f.store,
     connectedBoot: () => null,
-    accountsKnown: () => true,
+    accountsKnown: known,
     onAccountAdded: added,
     companyAccounts: async () => undefined,
     onError: (error) => errors.push(error),
@@ -129,7 +131,7 @@ async function movedHome(f: StoreFixture, suffix: string) {
     await work.idle();
     expect(errors).toEqual([]);
   };
-  return { ...own, accounts, add, added, at, everything, here, place, task, there, work };
+  return { ...own, accounts, add, added, at, everything, here, known, place, task, there, work };
 }
 
 describeStore("The work that follows a main computer, under a company", (it) => {
@@ -200,5 +202,37 @@ describeStore("The work that follows a main computer, under a company", (it) => 
     expect([await home.at(company), await home.at(picked)]).toEqual([given, here.own]);
     const [, , [input]] = await home.everything(picked);
     expect(input).toMatchObject({ execution: { harnessInstanceId: given } });
+  });
+
+  it("never gives a message for the person's own account to the company's", async ({
+    storeFixture: f,
+    onTestFinished,
+  }) => {
+    const home = await movedHome(f, "follow-message");
+    onTestFinished(() => home.work.close());
+    const { here, there, userId, work } = home;
+    // One like it can be added here only once this computer has said which engines it has.
+    await commitPersonalMutation(f.database, (tx) =>
+      tx
+        .updateTable("threads")
+        .set({ status: "archived" })
+        .where("id", "=", home.threadId)
+        .execute(),
+    );
+    await f.store.removeHarnessInstance(home.environmentId, here.own);
+    home.known.mockReturnValue(false);
+    const task = await home.task("message", there.company, there.own);
+    const left = await home.everything(task);
+    await home.place();
+    expect(await home.everything(task)).toEqual(left);
+    await expect(work.continueTask(userId, task)).rejects.toMatchObject({ code: "conflict" });
+    expect(await home.everything(task)).toEqual(left);
+
+    home.known.mockReturnValue(true);
+    await home.place();
+    expect(await home.at(task)).toBe(here.company);
+    const [own] = (await home.accounts()).filter(([, providedBy]) => providedBy === null);
+    const [, , [input]] = await home.everything(task);
+    expect(input).toMatchObject({ execution: { harnessInstanceId: own![0] } });
   });
 });

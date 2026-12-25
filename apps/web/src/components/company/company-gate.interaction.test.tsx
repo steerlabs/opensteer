@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { MockHostClient, type MockCompanyScene } from "@opensteer/client/mock";
+import { companyHomeSays } from "@opensteer/core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -111,6 +112,30 @@ it("signs an Opensteer without an account in from the gate, then lets it join", 
   await click("Join Acme");
   await pass(12_000);
   expect(client.connection.getSnapshot().phase).toBe("ready");
+});
+
+it("says only that the rules can't be used while they can't, and goes on once they can", async () => {
+  await open("locked", { account: "none", portalOrigin: "https://app.opensteer.example" });
+  await click("Join Acme");
+  await pass(100);
+  expect(button("Sign in to Opensteer")).not.toBeUndefined();
+
+  const problem = companyHomeSays.unusable("settings.json is not valid JSON.");
+  await act(async () => client.mockCompany("locked", { status: "untrusted", problem }));
+  await pass(6_000);
+  const gate = document.querySelector(".setup-frame")!;
+  expect(gate.querySelector("h1")?.textContent).toBe("Opensteer is stopped on this computer");
+  expect(gate.textContent).toContain(problem);
+  expect(gate.textContent).toContain("Get help from Acme");
+  // Nothing the person does here helps: no join, nothing of what it means, no sign-in.
+  expect(gate.textContent).not.toMatch(/Join|Acme can|Acme may|with your work account/u);
+  expect([...gate.querySelectorAll("button")].map((each) => each.textContent)).toEqual([
+    "Sign out…",
+  ]);
+
+  await act(async () => client.mockCompany("locked"));
+  await pass(6_000);
+  expect(text()).toContain("Join Acme to use Opensteer here");
 });
 
 it("says where to sign in when this browser can't", async () => {

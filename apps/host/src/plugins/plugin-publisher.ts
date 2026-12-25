@@ -688,7 +688,13 @@ export class PluginPublisher {
     const { pluginId } = command;
     // What the company takes back is no new work: it goes also from a Home that may start none.
     const admit = context.company
-      ? (database: Kysely<DatabaseSchema>) => beforeEffect(assertHomeTakesChanges(database))
+      ? (database: Kysely<DatabaseSchema>) =>
+          beforeEffect(
+            (async () => {
+              await assertHomeTakesChanges(database);
+              await context.readmit?.(database as Transaction<DatabaseSchema>);
+            })(),
+          )
       : this.#admission(context, command, false);
     const versions = await beforeEffect(
       (async () => {

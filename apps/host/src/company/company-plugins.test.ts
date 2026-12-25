@@ -17,6 +17,7 @@ import {
   type InstalledSource,
 } from "@opensteer/database";
 import { quietDatabase } from "@opensteer/database/test-support/quiet-database";
+import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { expect, it, vi, type TestContext } from "vitest";
 import { companyRelease } from "../plugins/company-release.js";
 import { installFailure } from "../plugins/parts/sandbox-part.js";
@@ -70,6 +71,8 @@ async function setup(test: TestContext) {
     placed: new Map<string, object>(),
     /** The computers that are not connected. */
     offline: new Set<string>(),
+    /** One change of a plugin at a time, the person's and the agents' included. */
+    changes: new KeyedMutationQueue(),
     errors: [] as unknown[],
   };
   const publisher = {
@@ -200,7 +203,7 @@ async function setup(test: TestContext) {
       },
       computers: async () => home.computers,
       working: async (id) => home.working.has(id),
-      serialize: (_id, work) => work(),
+      serialize: (id, work) => home.changes.run(id, work),
       onError: (error) => home.errors.push(error),
     } satisfies Pick<
       PluginUpdaterOptions & CompanyPluginsOptions,
@@ -871,12 +874,86 @@ it("removes what the company gives no more, and only empties what was the person
   await wake(updater);
   expect(publisher.remove.mock.calls).toEqual([
     [
-      { owner, signal: expect.any(AbortSignal), company: true },
+      {
+        owner,
+        signal: expect.any(AbortSignal),
+        company: true,
+        readmit: expect.any(Function),
+      },
       { type: "plugins.remove", pluginId: "app_crm", idempotencyKey: expect.any(String) },
     ],
   ]);
   expect(company.report).toHaveBeenLastCalledWith(company.company.current, []);
   expect(home.plugins.map(({ id }) => id)).toEqual(["app_mail"]);
+});
+
+it.for([
+  ["gives it again", false],
+  ["is suspended", true],
+] as const)(
+  "takes back no plugin that waited behind other work while the company %s",
+  async ([, suspended], test) => {
+    const { home, publisher, company, open, change, plugins } = await setup(test);
+    home.releases.set("mail", release("mail", "one"));
+    home.plugins.push({
+      ...installed("mail"),
+      source: {
+        ...(installed("mail").source as Extract<InstalledSource, { origin: "catalog" }>),
+        company: { key: "mail", own: true },
+      },
+    });
+    const crm = { required: true };
+    const mail = { catalog: "mail", accounts: { mail: { token: "mail-key" } } };
+    const files = { crm: "one" };
+    const secrets = { "mail-key": "s3cret" };
+    const updater = open();
+    await change(updater, { plugins: { crm, mail } }, files, secrets);
+    const before = structuredClone(home.plugins);
+    expect(before.map(({ id }) => id)).toEqual(["app_mail", "app_crm"]);
+    company.provideAccounts.mockClear();
+    const turns = vi.spyOn(home.changes, "run");
+    for (const [id, rest] of [
+      ["app_crm", { mail }],
+      ["app_mail", { crm }],
+    ] as const) {
+      const other = Promise.withResolvers<void>();
+      const work = home.changes.run(id, () => other.promise);
+      turns.mockClear();
+      give(company.company, { plugins: rest }, id === "app_crm" ? {} : files, secrets);
+      plugins().changed();
+      await vi.waitFor(() => expect(turns).toHaveBeenCalledWith(id, expect.any(Function)));
+      give(company.company, { plugins: { crm, mail } }, files, secrets, suspended);
+      plugins().changed();
+      other.resolve();
+      await work;
+      await updater.idle();
+      expect(home.plugins).toEqual(before);
+    }
+    expect(publisher.remove).not.toHaveBeenCalled();
+    expect(company.provideAccounts).not.toHaveBeenCalled();
+    expect(home.errors).toEqual([]);
+  },
+);
+
+it("brings nothing over a plugin that became the person's again while that waited", async (test) => {
+  const { home, publisher, company, open, plugins } = await setup(test);
+  home.releases.set("mail", release("mail", "two"));
+  home.plugins.push(installed("mail"));
+  const other = Promise.withResolvers<void>();
+  const work = home.changes.run("app_mail", () => other.promise);
+  const turns = vi.spyOn(home.changes, "run");
+  const updater = open();
+  give(company.company, { plugins: { mail: { catalog: "mail" } } });
+  plugins().changed();
+  await vi.waitFor(() => expect(turns).toHaveBeenCalled());
+  // The person keeps the version they have here, so only the company would bring another.
+  home.plugins[0]!.activeVersion = 2;
+  give(company.company, {});
+  plugins().changed();
+  other.resolve();
+  await work;
+  await updater.idle();
+  expect(publisher.update).not.toHaveBeenCalled();
 });
 
 it("leaves everything as it is while the company is suspended, also from the start", async (test) => {

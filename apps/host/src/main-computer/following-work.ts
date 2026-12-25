@@ -96,7 +96,7 @@ export class FollowingWork {
       !environmentId ||
       !accounts ||
       !accounts.has(task.harnessInstanceId) ||
-      companysWithout(accounts, followed).length > 0
+      withoutCounterpart(accounts, followed).length > 0
     )
       throw new OpensteerError({
         code: "conflict",
@@ -128,7 +128,7 @@ export class FollowingWork {
     do {
       const page: Awaited<ReturnType<typeof placeFollowingTasks>> = await placeFollowingTasks(
         store.database,
-        { environmentId, accounts, waiting: companysWithout(accounts, followed), after },
+        { environmentId, accounts, waiting: withoutCounterpart(accounts, followed), after },
       );
       after = page.last;
     } while (after !== null);
@@ -203,11 +203,16 @@ export class FollowingWork {
   }
 }
 
-/** The company's accounts that have no counterpart: what names one of them waits for the company. */
-const companysWithout = (
+/**
+ * What has no counterpart yet. A message for it waits with its task: with the company's accounts
+ * among them, the task's own may be another owner's. Without a company it goes on with its task.
+ */
+const withoutCounterpart = (
   accounts: ReadonlyMap<HarnessInstanceId, FollowingAccount>,
   followed: readonly FollowedAccount[],
 ): readonly HarnessInstanceId[] =>
-  followed.flatMap(({ harnessInstanceId, providedBy }) =>
-    providedBy !== null && !accounts.has(harnessInstanceId) ? harnessInstanceId : [],
-  );
+  followed.some(({ providedBy }) => providedBy !== null)
+    ? followed.flatMap(({ harnessInstanceId }) =>
+        accounts.has(harnessInstanceId) ? [] : harnessInstanceId,
+      )
+    : [];

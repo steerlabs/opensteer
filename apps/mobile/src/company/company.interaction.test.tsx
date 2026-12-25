@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { MockHostClient, type MockCompanyScene } from "@opensteer/client/mock";
-import type { HostClient } from "@opensteer/client/host";
+import { unwrapRpcResult, type HostClient } from "@opensteer/client/host";
+import { companyHomeSays } from "@opensteer/core";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -127,8 +128,8 @@ afterEach(() => {
 });
 
 const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
-async function show(node: ReactNode, scene: MockCompanyScene, away = false) {
-  client = new MockHostClient({ company: { away, joinMs: 1_000 }, latencyMs: 0 });
+async function show(node: ReactNode, scene: MockCompanyScene, away = false, joinMs = 1_000) {
+  client = new MockHostClient({ company: { away, joinMs }, latencyMs: 0 });
   client.mockCompany(scene);
   commands = [];
   const send = client.rpc["commands.dispatch"];
@@ -263,6 +264,45 @@ it("covers the whole phone when the gate closes an open connection, and signs ou
   await pass(12_000);
   expect(client.connection.getSnapshot().phase).toBe("ready");
   expect(text()).toBe("");
+});
+
+it.each([
+  ["at the computer", false, "Opensteer is stopped on this computer"],
+  ["away from it", true, "Opensteer is stopped on Studio Mac"],
+])("says only that the rules can't be used while they can't, %s", async (_, away, title) => {
+  await show(<CompanyGateOverlay />, "locked-failed", away);
+  await pass(1_000);
+  // What the join before came to.
+  expect(text()).toContain("You signed in to Acme as sam@acme.example");
+
+  const problem = companyHomeSays.unusable("settings.json is not valid JSON.");
+  await act(async () =>
+    client.mockCompany("locked-failed", { status: "untrusted", problem, supportUrl: null }),
+  );
+  await pass(6_000);
+  expect(text()).toBe(`${title}${problem}Questions? Ask your company’s IT.Sign out`);
+});
+
+it("says it also over a join that is open in the browser, and goes back to that", async () => {
+  await show(<CompanyGateOverlay />, "locked", false, 60_000);
+  await pass(1_000);
+  await press("Join Acme");
+  expect(text()).toContain("Continue in your browser");
+  const ask = client.rpc["company.get"];
+  const { company, ...open } = await ask({}).then(unwrapRpcResult);
+  const problem = companyHomeSays.unusable("settings.json is not valid JSON.");
+  let broken = true;
+  Object.defineProperty(client.rpc, "company.get", {
+    value: async () => ({
+      ok: true,
+      data: { ...open, company: broken ? { ...company, status: "untrusted", problem } : company },
+    }),
+  });
+  await pass(6_000);
+  expect(text()).toBe(`Opensteer is stopped on this computer${problem}Get help from AcmeSign out`);
+  broken = false;
+  await pass(6_000);
+  expect(text()).toContain("Continue in your browser");
 });
 
 it("opens another Opensteer from the gate, as the phone's own list would", async () => {

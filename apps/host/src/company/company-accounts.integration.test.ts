@@ -1,14 +1,18 @@
 import {
   chosenOn,
+  createId,
   ModelSelectionSchema,
   type EnvironmentId,
   type HarnessInstanceId,
   type RunId,
   type ThreadId,
 } from "@opensteer/core";
+import { listProvidedAccounts, personalComputerGrant, setProvidedState } from "@opensteer/database";
+import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { putCompanyInForce } from "@opensteer/database/test-support/company";
 import {
   describeStore,
+  enrollTestRunner,
   testContinuationIdentity,
   type StoreFixture,
 } from "@opensteer/database/test-support/store";
@@ -19,6 +23,7 @@ import {
 } from "@opensteer/protocol";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { expect, vi } from "vitest";
+import { FollowingWork } from "../main-computer/following-work.js";
 import { CompanyAccounts, type CompanyAccountsOptions } from "./company-accounts.js";
 import type { CompanyAccountReport } from "./company-state.js";
 
@@ -253,6 +258,78 @@ async function mainComputer({ database, store, createRunFixture }: StoreFixture,
 }
 const pick = (modelId: string) =>
   ModelSelectionSchema.parse({ modelId, options: {}, providerId: "openai" });
+
+/** The same Home just after another computer became its main one, which is not connected yet. */
+async function movedHome(f: StoreFixture, suffix: string) {
+  const main = await mainComputer(f, suffix);
+  main.computer.attached = false;
+  await f.enablePersonalRemoteAccess();
+  const former = createId("environment");
+  await enrollTestRunner(f.store, {
+    allowedModules: personalComputerGrant,
+    createdBy: main.userId,
+    environmentId: former,
+    name: "Former computer",
+    runnerId: createId("runner"),
+    runnerKind: "local",
+    tokenSuffix: suffix,
+  });
+  const both = { b: { ...account, name: "Acme B" } };
+  await main.apply(rules({ default: true }, both));
+  /** What the company gave the former one, as it was there. */
+  const there = async (providedBy: string, name: string, enabled = true) => {
+    const { id } = await f.store.createHarnessInstance({
+      config: { baseUrl: account.baseUrl },
+      driverKind: main.harnessInstance.driverKind,
+      enabled,
+      environmentId: former,
+      name,
+      providedBy,
+      sourceId: account.source,
+      stateKind: "isolated",
+    });
+    await setProvidedState(f.database, id, {
+      providedDigest: "there",
+      providedStart: providedBy === "ai",
+    });
+    return id;
+  };
+  const ai = await there("ai", "Acme AI");
+  const b = await there("b", "Acme B", false);
+  /** A task that follows, with a message queued in it. */
+  const task = await f.createRunFixture(`${suffix}-task`);
+  await commitPersonalMutation(f.database, (tx) =>
+    tx
+      .updateTable("threads")
+      .set({ environmentId: former, harnessInstanceId: ai, followsMainComputer: true })
+      .where("id", "=", task.threadId)
+      .execute(),
+  );
+  const queued = await f.enqueueHumanTrigger({
+    requestedBy: main.userId,
+    threadId: task.threadId,
+    content: [{ type: "text", text: "Go on" }],
+    idempotencyKey: `${suffix}-queued`,
+  });
+  const run = async () => {
+    const { status, harnessInstanceId } = await f.database
+      .selectFrom("runs")
+      .select(["status", "harnessInstanceId"])
+      .where("id", "=", queued.run.id)
+      .executeTakeFirstOrThrow();
+    return [status, harnessInstanceId];
+  };
+  const pass = async () => {
+    main.accounts.wake();
+    await main.accounts.settled();
+  };
+  /** The company's accounts still on the former computer. */
+  const left = async () =>
+    (await listProvidedAccounts(f.database))
+      .filter((row) => row.environmentId === former && !row.removedAt)
+      .map(({ id }) => id);
+  return { ...main, both, former: { ai, b }, left, pass, run };
+}
 
 describeStore("The pass over a company's AI accounts", (it) => {
   it("makes, signs in, renews, moves and takes back an account as the rules say", async ({
@@ -525,10 +602,8 @@ describeStore("The pass over a company's AI accounts", (it) => {
     // Looked up at last, it is set up by itself.
     computer.unknown = "";
     clock.advanceBy(5_000);
-    await vi.waitFor(async () => {
-      await accounts.settled();
-      expect(main.reports.at(-1)).toMatchObject([{ key: "ai", state: "ready" }]);
-    });
+    await accounts.settled();
+    expect(main.reports.at(-1)).toMatchObject([{ key: "ai", state: "ready" }]);
     const [made] = await rows();
     // One that is set up keeps what it has, and takes no address nobody knows.
     computer.unknown = "ai2.acme.com";
@@ -539,10 +614,8 @@ describeStore("The pass over a company's AI accounts", (it) => {
     computer.unknown = "";
     computer.here = "ai2.acme.com";
     clock.advanceBy(5_000);
-    await vi.waitFor(async () => {
-      await accounts.settled();
-      expect(main.reports.at(-1)).toMatchObject([{ code: "account-own-computer" }]);
-    });
+    await accounts.settled();
+    expect(main.reports.at(-1)).toMatchObject([{ code: "account-own-computer" }]);
     expect(computer.keys.size).toBe(0);
     expect(main.errors).toEqual([]);
   });
@@ -863,5 +936,93 @@ describeStore("The pass over a company's AI accounts", (it) => {
     expect(computer.keys.size).toBe(0);
     expect(main.reports.at(-1)).toEqual([]);
     expect((await store.getHarnessInstance(row!.id))?.removedAt).not.toBeNull();
+  });
+
+  it("leaves what is on a former main computer until its work and the person's choices went on here", async ({
+    storeFixture,
+    onTestFinished,
+  }) => {
+    const { store } = storeFixture;
+    const main = await movedHome(storeFixture, "accounts-former");
+    onTestFinished(() => main.accounts.close());
+    const { computer, former, left, pass, rows, run } = main;
+    const own = main.harnessInstance.id;
+    const choose = (harnessInstanceId: HarnessInstanceId) =>
+      store.rememberExecutionChoice(main.userId, {
+        selection: {
+          environmentId: main.environmentId,
+          harnessInstanceId,
+          modelSelection: pick("m"),
+        },
+      });
+    // Both came along with the change (`deployment-adoption.ts`). Their own was the last one.
+    await choose(former.ai);
+    await choose(own);
+    const history = async () =>
+      (await store.getExecutionPreferences(main.userId)).history.map(
+        (choice) => choice.harnessInstanceId,
+      );
+
+    // This computer is not there yet: all of it waits, over more than one pass.
+    await pass();
+    await pass();
+    expect(await run()).toEqual(["queued", former.ai]);
+    expect(await left()).toEqual([former.ai, former.b]);
+    expect(await history()).toEqual([own, former.ai]);
+
+    // Nor can anything go on while it lacks the engine.
+    computer.attached = true;
+    const { drivers } = computer;
+    computer.drivers = [];
+    await pass();
+    expect(await run()).toEqual(["queued", former.ai]);
+    expect(await left()).toEqual([former.ai, former.b]);
+
+    computer.drivers = drivers;
+    await pass();
+    const made = new Map((await rows()).map((row) => [row.providedBy, row]));
+    const here = made.get("ai")!.id;
+    expect(made.get("ai")).toMatchObject({ enabled: true });
+    // The person had turned this one off, and nothing follows from it.
+    expect(made.get("b")).toMatchObject({ enabled: false });
+    expect(await left()).toEqual([former.ai]);
+    expect(await run()).toEqual(["queued", former.ai]);
+
+    const work = new FollowingWork({
+      store,
+      connectedBoot: () => null,
+      accountsKnown: () => true,
+      onAccountAdded: vi.fn(),
+      companyAccounts: () => main.accounts.settled(),
+      onError: (error) => main.errors.push(error),
+    });
+    onTestFinished(() => work.close());
+    work.wake();
+    await work.idle();
+    expect(await run()).toEqual(["queued", here]);
+    // The company's was their choice before, and is no news here.
+    expect(await history()).toEqual([own, here]);
+    await pass();
+    expect(await left()).toEqual([]);
+    expect(await run()).toEqual(["queued", here]);
+    expect(await history()).toEqual([own, here]);
+    expect(main.errors).toEqual([]);
+  });
+
+  it("stops at once what the company withdraws, on a former main computer too", async ({
+    storeFixture,
+    onTestFinished,
+  }) => {
+    const main = await movedHome(storeFixture, "accounts-former-withdrawn");
+    onTestFinished(() => main.accounts.close());
+    const { apply, both, former, left, run } = main;
+    // Without its key nothing runs on it, wherever it is. It stays for the day the key is back.
+    await apply(rules({ default: true }, both), {});
+    expect(await run()).toEqual(["failed", former.ai]);
+    expect(await left()).toEqual([former.ai, former.b]);
+    await apply({ name: "Acme", accounts: both });
+    expect(await left()).toEqual([former.b]);
+    await apply(null);
+    expect(await left()).toEqual([]);
   });
 });

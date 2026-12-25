@@ -152,6 +152,21 @@ describe("what the screens say", () => {
     expect(companyGateView(null, null).join).toBeNull();
   });
 
+  it("offers no way on while the rules can't be used, and says the Home's own sentence", () => {
+    const problem = companyHomeSays.unusable("settings.json is not valid JSON.");
+    const broken = { ...mockCompanyState("locked")!, status: "untrusted", problem };
+    for (const [finishOn, where] of [
+      [null, "this computer"],
+      ["Studio Mac", "Studio Mac"],
+    ] as const)
+      expect(companyGateView(broken, finishOn)).toMatchObject({
+        title: `Opensteer is stopped on ${where}`,
+        detail: problem,
+        facts: null,
+        join: null,
+      });
+  });
+
   it("names the computer that waits to whoever isn't at it, and offers no join there", () => {
     for (const scene of ["locked", "locked-ended"] as const) {
       const view = companyGateView(mockCompanyState(scene), "Studio Mac");
