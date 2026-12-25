@@ -68,6 +68,7 @@ export { readIntegrationAccountBinding } from "./integration-account-binding.js"
 export { requestSettlementActor } from "./request-settlement.js";
 export * from "./memory-pass-store.js";
 export { environmentsToWake } from "./memory-wake-window.js";
+export { accountLine, knownAccounts, sameLine, type KnownAccount } from "./account-line.js";
 export {
   continueAtMainComputer,
   followedAccounts,

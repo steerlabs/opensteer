@@ -155,6 +155,23 @@ export async function compactionReturnHint(
   return (await compactionReturnHints(database, [threadId])).get(threadId) ?? null;
 }
 
+/** A task's return hint; asked further only where its own row does not answer it already. */
+export async function threadReturnHint(
+  database: Kysely<DatabaseSchema>,
+  thread: {
+    readonly id: ThreadId;
+    readonly status: string;
+    readonly providerSessionId: HintedSession["id"] | null;
+    readonly contextSnapshot: ProviderContextSnapshot | null;
+  },
+): Promise<CompactionReturnHint | null> {
+  const plain = plainReturnHint(thread, {
+    id: thread.providerSessionId,
+    contextSnapshot: thread.contextSnapshot,
+  });
+  return plain === undefined ? compactionReturnHint(database, thread.id) : plain;
+}
+
 type HintedSession = Pick<Selectable<DatabaseSchema["providerSessions"]>, "id" | "contextSnapshot">;
 
 function returnHint(

@@ -1035,7 +1035,10 @@ export class CloudComputerStore {
    * given before and has ended comes back with its browser and files, as a renewal's does.
    * With the address named again, it may be somebody who has not signed in yet.
    */
-  async give(person: string, again?: string) {
+  async give(
+    person: string,
+    { again, forTheirOpensteer }: { again?: string | undefined; forTheirOpensteer?: boolean } = {},
+  ) {
     const { config } = this.#options;
     if (config.snapshotCapacity === undefined)
       throw new ControlPlaneError("conflict", "Set the snapshot capacity before giving a computer");
@@ -1073,6 +1076,12 @@ export class CloudComputerStore {
         existing,
         now,
       );
+      // Somebody's Opensteer is only offered this computer when the operator knows it is there.
+      if (adopts && !forTheirOpensteer)
+        throw new ControlPlaneError(
+          "conflict",
+          "This person already has an Opensteer. To give a computer it can move to, add --for-their-opensteer",
+        );
       const billing = { ...givenBilling(), billingCurrency: config.plan.currency };
       if (!existing) {
         const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);

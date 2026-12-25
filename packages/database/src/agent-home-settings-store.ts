@@ -1,7 +1,9 @@
 import {
   AgentHomeSettingsSchema,
+  excludedBackgroundAccounts,
   type AgentHomeSettings,
   type EnvironmentId,
+  type HarnessInstanceId,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -14,6 +16,7 @@ import {
 import { sql, type Kysely } from "kysely";
 import { isDeepStrictEqual } from "node:util";
 import type { DatabaseSchema } from "./schema.js";
+import { accountLine, knownAccounts, type KnownAccount } from "./account-line.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { assertPersonalOwner } from "./private-resource-owner.js";
 
@@ -109,6 +112,62 @@ export async function reportAgentHomeSettings(
   });
 }
 
+/**
+ * settings.json for the main computer now. The file moves along as it is, so an account it names
+ * is the one that took its place there. One kept out of background work stays out: while its
+ * place isn't known, so does every account there that could be it.
+ */
+export function settingsHere(
+  settings: AgentHomeSettings,
+  accounts: readonly KnownAccount[],
+  computers: {
+    readonly main: EnvironmentId;
+    /** Every computer that is or was the main one. */
+    readonly mains: ReadonlySet<EnvironmentId>;
+  },
+): AgentHomeSettings {
+  const models = settings.backgroundModels;
+  if (!models) return settings;
+  const there = accounts.filter(({ environmentId }) => environmentId === computers.main);
+  /** The account itself, or those there on its line. */
+  const here = (named: HarnessInstanceId): readonly KnownAccount[] => {
+    const found = accountLine(accounts, named).filter(
+      ({ environmentId }) => environmentId === computers.main,
+    );
+    return found[0]?.id === named ? found.slice(0, 1) : found;
+  };
+  const choices = (list: typeof models.light) =>
+    list?.map((choice) => {
+      const account =
+        choice.account && here(choice.account).find(({ removedAt }) => removedAt === null)?.id;
+      return account ? { ...choice, account } : choice;
+    });
+  const out = excludedBackgroundAccounts(settings).flatMap((named) => {
+    const known = here(named);
+    const former = accounts.find(({ id }) => id === named);
+    const could =
+      known.length > 0 || !former || !computers.mains.has(former.environmentId)
+        ? known
+        : there.filter(
+            ({ driverKind, id, sourceId }) =>
+              driverKind === former.driverKind &&
+              sourceId === former.sourceId &&
+              accountLine(accounts, id).length === 1,
+          );
+    return [named, ...could.map(({ id }) => id)];
+  });
+  return {
+    ...settings,
+    backgroundModels: {
+      ...models,
+      ...(models.naming ? { naming: choices(models.naming) } : {}),
+      ...(models.light ? { light: choices(models.light) } : {}),
+      ...(models.deep ? { deep: choices(models.deep) } : {}),
+      ...(models.excludedAccounts ? { excludedAccounts: [...new Set(out)] } : {}),
+    },
+  };
+}
+
 /** Before the hosting Runner first reads the file, background models follow the recommended order. */
 export async function readAgentHomeSettings(
   database: Kysely<DatabaseSchema>,
@@ -122,6 +181,7 @@ export async function readAgentHomeSettings(
       "personalSettings.agentHomeComputerId",
     )
     .select([
+      "agentHomeSettings.environmentId",
       "agentHomeSettings.settings",
       "agentHomeSettings.fileStatus",
       "agentHomeSettings.fileError",
@@ -129,8 +189,19 @@ export async function readAgentHomeSettings(
     .where("personalSettings.ownerId", "=", ownerId)
     .executeTakeFirst();
   if (!row) return { settings: {}, file: { status: "missing" } };
+  const settings = AgentHomeSettingsSchema.parse(row.settings);
+  const [accounts, mains] = settings.backgroundModels
+    ? await Promise.all([
+        knownAccounts(database),
+        // Only the main computer ever reports the file.
+        database.selectFrom("agentHomeSettings").select("environmentId").execute(),
+      ])
+    : [[], []];
   return {
-    settings: AgentHomeSettingsSchema.parse(row.settings),
+    settings: settingsHere(settings, accounts, {
+      main: row.environmentId,
+      mains: new Set(mains.map(({ environmentId }) => environmentId)),
+    }),
     file: { status: row.fileStatus, ...(row.fileError ? { error: row.fileError } : {}) },
   };
 }
