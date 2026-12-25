@@ -809,8 +809,10 @@ jobs:
         with:
           path: ${{ runner.temp }}/evidence
       # A Stable promotion reads this step, so a red job for a platform no release publishes
-      # does not hold it (ci-release-gate.mjs). The next step still fails Check for any job.
+      # does not hold it (ci-release-gate.mjs). The next step still fails Check for any job, and
+      # is all a pull request needs: no release is made from one.
       - name: Verify release-gating jobs
+        if: github.event_name != 'pull_request'
         run: node scripts/ci-check.ts "$RUNNER_TEMP/evidence" --release-gating
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
@@ -823,11 +825,3 @@ jobs:
           CI_EVENT: ${{ github.event_name }}
           # Reads job timings to name a lane that hit its time limit.
           GITHUB_TOKEN: ${{ github.token }}
-      - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: aggregate-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/evidence/plan-${{ github.sha }}/ci-plan.json
-            ${{ runner.temp }}/evidence/combined-lock-graph.json
-          if-no-files-found: error
