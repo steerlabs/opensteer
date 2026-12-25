@@ -458,6 +458,33 @@ test("still refuses a frame whose own address or order it cannot read", () => {
   ).toBe(false);
 });
 
+test.each([
+  ["changes", { fromSequence: "not-a-sequence" }],
+  ["changes", { fromSequence: "2" }],
+  ["a snapshot", { throughSequence: "not-a-sequence" }],
+])("refuses %s it cannot order (%o), whether or not it can read the open task", (kind, broken) => {
+  const f = fixture();
+  f.syncShell();
+  f.syncDetail();
+  const first = f.detailSnapshot();
+  const row = { entityKind: "thread", entityId: threadId, operation: "upsert", sequence: "2" };
+  for (const status of ["running", "a-later-status"]) {
+    const thread = { ...detailThread(task), status };
+    const frame =
+      kind === "changes"
+        ? {
+            ...f.address,
+            type: "host.changes",
+            fromSequence: "1",
+            throughSequence: "2",
+            changes: [{ ...row, ordinal: 0, value: { ...thread, revision: "2" } }],
+          }
+        : { ...first, snapshot: { ...first.snapshot, thread } };
+    expect(f.stream.receive({ ...frame, ...broken })).toBe(false);
+  }
+  expect(f.detail.transcript.getSnapshot().removed).toBe(false);
+});
+
 test("restores resource watches on shell repair and ignores revisions for an old generation", () => {
   const changed: PersonalResourceRevisions[] = [];
   const f = fixture(undefined, {

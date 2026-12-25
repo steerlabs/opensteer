@@ -817,14 +817,15 @@ function readableChanges(rows: readonly unknown[], through: unknown): unknown[] 
   return ownTask ? kept : null;
 }
 
-/** What a detail scope's frame says to a build that cannot read the scope's own task. */
-const unavailable = ({ subscriptionId, generation, scope }: Record<string, unknown>) => ({
-  type: "host.removed",
-  subscriptionId,
-  generation,
-  scope,
-  reason: "unavailable",
-});
+/**
+ * What a detail scope's `frame` says to a build that cannot read the scope's own task. `addressed`
+ * is the frame without what it carries: one that cannot be read either is refused as it came.
+ */
+function unavailable(frame: Record<string, unknown>, addressed: unknown): unknown {
+  if (!ScopedHostMessageSchema.safeParse(addressed).success) return frame;
+  const { subscriptionId, generation, scope } = frame;
+  return { type: "host.removed", subscriptionId, generation, scope, reason: "unavailable" };
+}
 
 /** `input` without the rows and items this build has no shape for. */
 function withoutUnreadable(input: unknown): unknown {
@@ -833,7 +834,7 @@ function withoutUnreadable(input: unknown): unknown {
   if (frame.type === "host.changes") {
     const changes =
       Array.isArray(frame.changes) && readableChanges(frame.changes, frame.throughSequence);
-    if (changes === null) return unavailable(frame);
+    if (changes === null) return unavailable(frame, { ...frame, changes: [] });
     return changes ? { ...frame, changes } : input;
   }
   if (
@@ -854,7 +855,10 @@ function withoutUnreadable(input: unknown): unknown {
         .map(([name, schema]) => [name, readable(schema, snapshot[name])]),
     );
   if (!("tasks" in snapshot)) {
-    if (!PersonalDetailThreadSchema.safeParse(snapshot.thread).success) return unavailable(frame);
+    if (!PersonalDetailThreadSchema.safeParse(snapshot.thread).success) {
+      const { snapshot: _snapshot, ...address } = frame;
+      return unavailable(frame, { ...address, type: "host.synchronized" });
+    }
     return {
       ...frame,
       snapshot: {
