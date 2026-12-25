@@ -73,10 +73,14 @@ test("an answer a notice overtook installs nothing and is read again; without on
   expect(applied).toEqual([]);
   pending[1]!.answer("1", true);
   await vi.waitFor(() => expect(applied).toEqual([{ kind: "machine", available: true }]));
-  reads.overtaken("machine");
-  // What would read again does so by the next turn, as above.
-  await new Promise((resolve) => setTimeout(resolve));
-  expect(pending).toHaveLength(2);
+  vi.useFakeTimers();
+  try {
+    reads.overtaken("machine");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(pending).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
   release();
 });
 
