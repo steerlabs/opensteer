@@ -20,8 +20,10 @@ the calls a sample spent. One cause alone: `--cause plugin-not-found --samples 5
 Take a change only when the score rises by more than the spread, no guard drops, and
 `--set held-out` does not drop either. Don't read held-out transcripts while you tune.
 
-Runs use an existing local subscription login, never an API key, and count towards its limits: a full
-tuning run is 120 tasks. One that reaches the limit stops, and its unfinished cases have no score.
+Runs use an existing local subscription login, never an API key, and count towards its limits. A run
+first says how many turns it takes, and starts none of them if that is more than `--max-turns`: 150
+unless you set it, which fits the 120 of a tuning run but not the roughly 1,250 of all cases. A run that
+reaches the subscription's limit stops, and its unfinished cases have no score.
 
 ## Cases
 
@@ -44,8 +46,8 @@ pnpm exec vitest run evals/agent-tools            # the fakes and the grader, no
 
 ## What a sample can reach
 
-A sample has its own home folder and a login it can use but not renew: a copied refresh token would
-sign you out everywhere. Its folder is removed when the run ends, even if the run is killed.
+A sample has its own home folder and only the named parts of your login that let it use, not renew it:
+a copied refresh token would sign you out everywhere. Its folder is removed when the run ends, even if the run is killed.
 
 On macOS its engine runs in a sandbox ([isolation.ts](isolation.ts)) that denies: files under
 `/Users`, `/Volumes` and the temporary folders, except its own and the engine's program; writes
@@ -54,7 +56,7 @@ TCP ports that something listened on when the sample started. **It allows everyt
 rest of the disk for reading, and a server you start later. The engine's version and model list are
 asked for once, before the samples, outside the sandbox.
 
-Elsewhere there is no sandbox and a run refuses to start: on a machine without your files and
+Elsewhere there is no sandbox and a run refuses to start before it reads a login: on a machine without your files and
 sign-ins, set `OPENSTEER_EVAL_UNCONFINED=1`. Output folders hold full transcripts.
 
 ## Known limits

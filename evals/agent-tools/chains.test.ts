@@ -2,8 +2,8 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { casesIn, parseCases } from "./cases.js";
-import { caseChain, copyWorkspace } from "./chains.js";
+import { allCases, casesIn, parseCases } from "./cases.js";
+import { caseChain, copyWorkspace, plan } from "./chains.js";
 
 it("copies actual output to the cold workspace, excludes harness state, and rejects symlinks", async () => {
   const root = await mkdtemp(join(tmpdir(), "eval-chain-"));
@@ -37,4 +37,17 @@ it("resolves the real memory chains and rejects missing or forward dependencies"
     expect(caseChain(c, cases).map((c) => c.id)).toEqual([c.after, c.id]);
   const c = cases[0]!;
   expect(() => parseCases(JSON.stringify({ ...c, after: "missing" }))).toThrow("earlier");
+});
+
+it("starts no run of more turns than allowed, and all cases only when asked for them", async () => {
+  const cases = await allCases();
+  // The turns before a case count too, once for each sample.
+  const last = cases.filter((c) => c.id === "memory-reenable-after-erasure");
+  const once = caseChain(last[0]!, cases).flatMap(({ turns }) => turns).length;
+  expect(once).toBeGreaterThan(last[0]!.turns.length);
+  expect(plan(last, cases, 3, once * 3)).toEqual({ turns: once * 3 });
+  expect(plan(last, cases, 3, once * 3 - 1).refusal).toContain("Not started");
+  expect(plan(cases, cases, 1).refusal).toContain("Not started");
+  const tuning = cases.filter((c) => c.cause !== undefined && !c.heldOut);
+  expect(plan(tuning, cases, 3).refusal).toBeUndefined();
 });

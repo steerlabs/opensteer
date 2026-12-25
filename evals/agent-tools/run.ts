@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { ModelSelectionSchema } from "@opensteer/core";
-import { caseChain, copyWorkspace } from "./chains.js";
+import { caseChain, copyWorkspace, plan, usualTurns } from "./chains.js";
 import { allCases, caseAtTime } from "./cases.js";
 import {
   effortOf,
@@ -44,6 +44,7 @@ const parsed = parseArgs({
     case: { type: "string", multiple: true },
     samples: { type: "string", default: "3" },
     concurrency: { type: "string", default: "2" },
+    "max-turns": { type: "string", default: String(usualTurns) },
     baseline: { type: "string" },
     out: { type: "string" },
     "regression-budget": { type: "string", default: "0" },
@@ -55,6 +56,8 @@ if (parsed.values.help) {
 
 Behavioral evals of how real engines use Opensteer's tools, guide and bundled skills.
 Uses an existing local subscription login (no API keys; spends local subscription capacity).
+A sample still reaches the network and can read parts of the disk (README.md, "What a sample can
+reach"): a computer and a subscription kept for this are safest.
 Run credential-free harness tests first: pnpm exec vitest run evals/agent-tools
 
 Options:
@@ -66,8 +69,10 @@ Options:
   --set all|tuning|held-out Cases with a cause: those to improve against, or those kept aside to
                             check that an improvement is real (default: all cases)
   --case ID                 Filter by case ID (repeatable or comma-separated)
-  --validate                Validate case selection only, without running an engine
+  --validate                Check the selected cases and count their turns, without an engine
   --samples N               Samples per case (default: 3; an odd number, for a majority)
+  --max-turns N             Start nothing that takes more turns of your subscription than this
+                            (default: ${usualTurns}, so a run of all cases has to be asked for)
   --concurrency N           Max concurrent samples (1-16, default: 2)
   --baseline PATH           Compare against a results.jsonl of the same engine, version, model, effort
                             and cases; it may hold more cases than this run
@@ -84,9 +89,13 @@ See evals/agent-tools/README.md for case format and scoring details.`);
 async function evalCode(): Promise<string> {
   const files = [
     "browser-harness.ts",
+    "cases.ts",
+    "chains.ts",
+    "engine.ts",
     "fake-browser.mjs",
     "grader.ts",
     "host.ts",
+    "isolation.ts",
     "ordinary-home.ts",
     "plugin-fixture.ts",
     "tab-fixture.ts",
@@ -112,6 +121,7 @@ async function main() {
   const filters = parsed.values.case?.flatMap((value) => value.split(","));
   if (filters?.some((id) => !corpus.some((c) => c.id === id)))
     throw new Error("Unknown case filter");
+  const maxTurns = integer.parse(parsed.values["max-turns"]);
   const cases = corpus.filter(
     (c) =>
       (!c.engines || c.engines.includes(engine)) &&
@@ -126,10 +136,10 @@ async function main() {
   ];
   if (usedCases.some((c) => c.engines && !c.engines.includes(engine)))
     throw new Error("A chain predecessor does not support the selected engine");
-  if (parsed.values.validate) {
-    console.log(`Validated ${cases.length} cases for ${engine}`);
-    return;
-  }
+  const { turns, refusal } = plan(cases, corpus, samples, maxTurns);
+  console.log(`${cases.length} cases for ${engine}, ${samples} samples each: ${turns} turns`);
+  if (parsed.values.validate) return;
+  if (refusal) throw new Error(refusal);
   provideBuiltProcessSupervisor(process.env, checkout);
   const { engineVersion, evalToolNamespace, prepareEngine, runEngine } =
     await import("./engine.js");

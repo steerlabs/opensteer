@@ -7,8 +7,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { isolate } from "./isolation.js";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { isolate, lendSignIn } from "./isolation.js";
 
 const exec = promisify(execFile);
 const folders: string[] = [];
@@ -22,68 +22,84 @@ const clear = async () => {
   await Promise.all(folders.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 };
 const signal = () => AbortSignal.timeout(30_000);
-// Only what a sample is lent is looked at here; no engine starts on a system without a sandbox.
-beforeEach(() => void vi.stubEnv("OPENSTEER_EVAL_UNCONFINED", "1"));
+/** What a sample gets of a login. */
+async function lent(engine: "claude" | "codex", login: object): Promise<unknown> {
+  const [home, sample] = [await folder(), await folder()];
+  const file = engine === "claude" ? ".credentials.json" : "auth.json";
+  vi.stubEnv(engine === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME", home);
+  onTestFinished(clear);
+  await writeFile(join(home, file), JSON.stringify(login));
+  await lendSignIn[engine](sample, signal());
+  return JSON.parse(await readFile(join(sample, file), "utf8"));
+}
+/** However a version spells it, and wherever it puts it. */
+const renewals = {
+  refreshToken: "works-once",
+  refresh_token: "works-once",
+  RefreshToken: "works-once",
+  renewal: { refreshToken: "works-once" },
+  accounts: [{ refresh_token: "works-once" }],
+};
 
-it("lends a Claude login that cannot be renewed, and no other login", async () => {
-  const [home, root] = [await folder(), await folder()];
-  vi.stubEnv("CLAUDE_CONFIG_DIR", home);
-  await writeFile(
-    join(home, ".credentials.json"),
-    JSON.stringify({
-      claudeAiOauth: {
-        accessToken: "access",
-        refreshToken: "works-once",
-        expiresAt: Date.now() + 3_600_000,
-        subscriptionType: "max",
-      },
+it("lends the named parts of a Claude login, and nothing that renews it", async () => {
+  const login = {
+    accessToken: "access",
+    expiresAt: Date.now() + 3_600_000,
+    scopes: ["user:inference"],
+    subscriptionType: "max",
+    rateLimitTier: "tier",
+  };
+  expect(
+    await lent("claude", {
+      ...renewals,
+      claudeAiOauth: { ...login, ...renewals },
       mcpOAuth: { mail: { accessToken: "mail" } },
     }),
+  ).toEqual({ claudeAiOauth: login });
+  for (const least of [{ accessToken: "access" }, { accessToken: "access", expiresAt: null }])
+    expect(await lent("claude", { claudeAiOauth: least })).toEqual({ claudeAiOauth: least });
+  await expect(lent("claude", { claudeAiOauth: { accessToken: renewals } })).rejects.toThrow(
+    "not signed in with a subscription",
   );
-  onTestFinished(clear);
-  const sample = await isolate(root, "claude", signal());
-  const lent = JSON.parse(await readFile(join(sample.providerHome, ".credentials.json"), "utf8"));
-  expect(lent).toEqual({
-    claudeAiOauth: {
-      accessToken: "access",
-      expiresAt: expect.any(Number),
-      subscriptionType: "max",
-    },
-  });
 });
 
 it("says so at once when the Claude login has run out", async () => {
-  const home = await folder();
-  vi.stubEnv("CLAUDE_CONFIG_DIR", home);
-  onTestFinished(clear);
-  await writeFile(
-    join(home, ".credentials.json"),
-    JSON.stringify({ claudeAiOauth: { accessToken: "access", expiresAt: Date.now() - 1 } }),
-  );
-  await expect(isolate(await folder(), "claude", signal())).rejects.toThrow("has run out");
+  await expect(
+    lent("claude", { claudeAiOauth: { accessToken: "access", expiresAt: Date.now() - 1 } }),
+  ).rejects.toThrow("has run out");
 });
 
 const tokens = { access_token: "access", account_id: "account", id_token: "id" };
 const login = { auth_mode: "chatgpt", last_refresh: "2026-01-01T00:00:00Z" };
 it("lends a Codex subscription that cannot be renewed, and never an API key", async () => {
-  const home = await folder();
-  vi.stubEnv("CODEX_HOME", home);
-  onTestFinished(clear);
-  const lend = async (login: object) => {
-    await writeFile(join(home, "auth.json"), JSON.stringify(login));
-    const sample = await isolate(await folder(), "codex", signal());
-    return JSON.parse(await readFile(join(sample.providerHome, "auth.json"), "utf8")) as unknown;
-  };
   expect(
-    await lend({
+    await lent("codex", {
+      ...renewals,
       ...login,
       OPENAI_API_KEY: "costs-money",
-      tokens: { ...tokens, refresh_token: "works-once" },
+      tokens: { ...renewals, ...tokens },
     }),
   ).toEqual({ ...login, OPENAI_API_KEY: null, tokens: { ...tokens, refresh_token: "" } });
-  await expect(lend({ auth_mode: "apikey", OPENAI_API_KEY: "costs-money" })).rejects.toThrow(
-    "not signed in with a subscription",
-  );
+  // A login that does not say it is the subscription's may use something else beside it.
+  for (const mode of [{}, { auth_mode: null }, { auth_mode: "apikey" }])
+    await expect(
+      lent("codex", { ...mode, last_refresh: login.last_refresh, tokens }),
+    ).rejects.toThrow("not signed in with a subscription");
+});
+
+it("reads no login where nothing can hide the person's files", async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...platform, value: "linux" });
+  onTestFinished(async () => {
+    Object.defineProperty(process, "platform", platform);
+    await clear();
+  });
+  vi.stubEnv("OPENSTEER_EVAL_UNCONFINED", "");
+  // Reading either would fail in another way: there is none.
+  vi.stubEnv("CLAUDE_CONFIG_DIR", await folder());
+  vi.stubEnv("CODEX_HOME", await folder());
+  for (const engine of ["claude", "codex"] as const)
+    await expect(isolate(await folder(), engine, signal())).rejects.toThrow("Only macOS");
 });
 
 it("removes a run's folder when the run is killed with everything it started", async () => {

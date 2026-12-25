@@ -49,6 +49,11 @@ const claudeRenewalMs = 5 * 60_000;
  */
 export async function isolate(root: string, engine: Engine, signal: AbortSignal) {
   signal.throwIfAborted();
+  // Before a login is read.
+  if (process.platform !== "darwin" && process.env.OPENSTEER_EVAL_UNCONFINED !== "1")
+    throw new Error(
+      "Only macOS can hide your files and sign-ins from a sample. Where neither is on this computer, set OPENSTEER_EVAL_UNCONFINED=1.",
+    );
   const rootPath = await realpath(root);
   const privateRoot = join(rootPath, "private");
   const providerHome = join(privateRoot, "provider");
@@ -107,11 +112,14 @@ export async function isolate(root: string, engine: Engine, signal: AbortSignal)
  * token. Nothing else is copied: no MCP logins, plugins, instructions, hooks,
  * history or provider routing.
  */
-const lendSignIn: Record<Engine, (providerHome: string, signal: AbortSignal) => Promise<void>> = {
+export const lendSignIn: Record<
+  Engine,
+  (providerHome: string, signal: AbortSignal) => Promise<void>
+> = {
   claude: async (providerHome, signal) => {
     for (;;) {
-      const { refreshToken: _, ...login } = await readClaudeLogin(signal);
-      const left = Number(login.expiresAt ?? Infinity) - Date.now();
+      const login = await readClaudeLogin(signal);
+      const left = (login.expiresAt ?? Infinity) - Date.now();
       if (left > claudeRenewalMs) {
         await writeFile(
           join(providerHome, ".credentials.json"),
@@ -131,11 +139,15 @@ const lendSignIn: Record<Engine, (providerHome: string, signal: AbortSignal) => 
   codex: async (providerHome) => {
     const source = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "auth.json");
     const login = CodexLoginSchema.safeParse(readLogin("Codex", await readFile(source, "utf8")));
-    if (!login.success) throw new Error("Codex is not signed in with a subscription");
+    if (!login.success)
+      throw new Error(
+        "Codex is not signed in with a subscription, or its login is too old to say so. Sign in to Codex again.",
+      );
     await writeFile(
       join(providerHome, "auth.json"),
       JSON.stringify({
         ...login.data,
+        // It costs money.
         OPENAI_API_KEY: null,
         tokens: { ...login.data.tokens, refresh_token: "" },
       }),
@@ -143,11 +155,26 @@ const lendSignIn: Record<Engine, (providerHome: string, signal: AbortSignal) => 
     );
   },
 };
-/** All a sample gets of a Codex login. An API key beside it, which costs money, stays behind. */
+/**
+ * All a sample gets of a login: what the engine needs to use it, by name. Whatever else is in the
+ * file, now or in a later version, stays behind.
+ */
+const ClaudeLoginSchema = z.object({
+  accessToken: z.string(),
+  expiresAt: z.number().nullish(),
+  scopes: z.array(z.string()).optional(),
+  subscriptionType: z.string().nullish(),
+  rateLimitTier: z.string().nullish(),
+});
 const CodexLoginSchema = z.object({
+  // Without it, Codex takes an API key and others beside the subscription first.
   auth_mode: z.literal("chatgpt"),
   last_refresh: z.string(),
-  tokens: z.object({ access_token: z.string(), account_id: z.string(), id_token: z.string() }),
+  tokens: z.object({
+    access_token: z.string(),
+    account_id: z.string().nullish(),
+    id_token: z.string(),
+  }),
 });
 
 /** A parser's own error quotes what it read, and errors are kept with the results. */
@@ -159,7 +186,7 @@ function readLogin(engine: string, text: string): unknown {
   }
 }
 
-async function readClaudeLogin(signal: AbortSignal): Promise<Record<string, unknown>> {
+async function readClaudeLogin(signal: AbortSignal) {
   const file = join(
     process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"),
     ".credentials.json",
@@ -181,11 +208,11 @@ async function readClaudeLogin(signal: AbortSignal): Promise<Record<string, unkn
           { maxBuffer: 1024 * 1024, timeout: 5000, signal },
         )
       ).stdout;
-  const { claudeAiOauth } = readLogin("Claude Code", text) as {
-    claudeAiOauth?: Record<string, unknown>;
-  };
-  if (!claudeAiOauth) throw new Error("Claude Code is not signed in with a subscription");
-  return claudeAiOauth;
+  const login = z
+    .object({ claudeAiOauth: ClaudeLoginSchema })
+    .safeParse(readLogin("Claude Code", text));
+  if (!login.success) throw new Error("Claude Code is not signed in with a subscription");
+  return login.data.claudeAiOauth;
 }
 
 /**
@@ -198,12 +225,7 @@ async function sandbox(
   profile: string,
   signal: AbortSignal,
 ): Promise<HarnessProcessLaunchWrapper> {
-  if (process.platform !== "darwin") {
-    if (process.env.OPENSTEER_EVAL_UNCONFINED === "1") return (launch) => launch;
-    throw new Error(
-      "Only macOS can hide your files and sign-ins from a sample. Where neither is on this computer, set OPENSTEER_EVAL_UNCONFINED=1.",
-    );
-  }
+  if (process.platform !== "darwin") return (launch) => launch;
   const temporary = await realpath(tmpdir());
   const hidden = ["/Users", "/Volumes", "/private/tmp", temporary];
   const listening = await exec("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"], {
