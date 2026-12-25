@@ -7,49 +7,49 @@ import {
   type PersonalProcessSpec,
 } from "./personal-process-port.js";
 
-/** A computer that takes `tookMs` over each check, with the check's own limits kept as the process port keeps them. */
-function checks(
-  answers: ReadonlyArray<{ readonly code: number | null; readonly tookMs?: number }>,
-) {
-  const specs: PersonalProcessSpec[] = [];
-  const run = vi.fn(
-    (spec: PersonalProcessSpec, options: PersonalOneShotProcessOptions) =>
-      new Promise<PersonalProcessResult>((resolve, reject) => {
-        const answer = answers[Math.min(specs.length, answers.length - 1)]!;
-        specs.push(spec);
-        const tookMs = answer.tookMs ?? 1;
-        options.signal.addEventListener("abort", () => reject(options.signal.reason), {
-          once: true,
-        });
-        if (tookMs > options.timeoutMs)
-          setTimeout(
-            () => reject(new PersonalProcessTimeoutError(options.timeoutMs)),
-            options.timeoutMs,
-          );
-        else
-          setTimeout(
-            () => resolve({ code: answer.code, signal: null, stderr: "cannot run", stdout: "" }),
-            tookMs,
-          );
-      }),
-  );
-  return { run, specs };
-}
-
-function wait(processes: ReturnType<typeof checks>, signal = new AbortController().signal) {
-  return waitForPostgresReady({
-    cwd: "/data",
-    environment: {},
-    pgIsReady: "/release/pg_isready",
-    port: 4_311,
-    processes: { run: processes.run },
-    signal,
-  });
-}
-
 describe("waitForPostgresReady", () => {
   beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
   afterEach(() => vi.useRealTimers());
+
+  /** A computer that takes `tookMs` over each check, with the check's own limits kept as the process port keeps them. */
+  function checks(
+    answers: ReadonlyArray<{ readonly code: number | null; readonly tookMs?: number }>,
+  ) {
+    const specs: PersonalProcessSpec[] = [];
+    const run = vi.fn(
+      (spec: PersonalProcessSpec, options: PersonalOneShotProcessOptions) =>
+        new Promise<PersonalProcessResult>((resolve, reject) => {
+          const answer = answers[Math.min(specs.length, answers.length - 1)]!;
+          specs.push(spec);
+          const tookMs = answer.tookMs ?? 1;
+          options.signal.addEventListener("abort", () => reject(options.signal.reason), {
+            once: true,
+          });
+          if (tookMs > options.timeoutMs)
+            setTimeout(
+              () => reject(new PersonalProcessTimeoutError(options.timeoutMs)),
+              options.timeoutMs,
+            );
+          else
+            setTimeout(
+              () => resolve({ code: answer.code, signal: null, stderr: "cannot run", stdout: "" }),
+              tookMs,
+            );
+        }),
+    );
+    return { run, specs };
+  }
+
+  function wait(processes: ReturnType<typeof checks>, signal = new AbortController().signal) {
+    return waitForPostgresReady({
+      cwd: "/data",
+      environment: {},
+      pgIsReady: "/release/pg_isready",
+      port: 4_311,
+      processes: { run: processes.run },
+      signal,
+    });
+  }
 
   it("waits for a check a busy computer takes long over", async () => {
     // As seen on a Windows laptop: the check alone took 2,253 ms, and the start ended there.

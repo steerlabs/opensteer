@@ -742,6 +742,7 @@ describe("PersonalDeploymentSupervisor", () => {
     });
 
     it("stops asking for the database once the start has failed", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const fixture = supervisorFixture(returning());
       const run = vi
         .spyOn(fixture.processes, "run")
@@ -749,9 +750,9 @@ describe("PersonalDeploymentSupervisor", () => {
       const starting = expect(fixture.supervisor.start()).rejects.toThrow(/stopped unexpectedly/u);
       await vi.waitFor(() => expect(run).toHaveBeenCalled());
       childrenOf(fixture, "postgresql")[0]!.emit("exit", 1, null);
-      await starting;
+      await pass(starting);
       const asked = run.mock.calls.length;
-      await delay(300);
+      await vi.advanceTimersByTimeAsync(5_000);
       expect(run).toHaveBeenCalledTimes(asked);
     });
 
@@ -1875,7 +1876,7 @@ describe("PersonalDeploymentSupervisor", () => {
     runner.stdout.write(report(true));
     pending(undefined);
     runner.stdout.write(report(false));
-    await delay(20);
+    await new Promise((resolve) => setImmediate(resolve));
     expect(ended).toBe(false);
 
     pending("agent-home");

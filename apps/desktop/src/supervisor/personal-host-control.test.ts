@@ -6,7 +6,7 @@ import {
   PersonalHostAccountLinkChallengeIdSchema,
   ConnectOperationIdSchema,
 } from "@opensteer/control-plane-protocol";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PersonalDeploymentManifest } from "../secrets/personal-deployment-store.js";
 import {
   NativePersonalHostControl,
@@ -127,6 +127,10 @@ describe("NativePersonalHostControl bootstrap", () => {
   });
 
   describe("on a busy computer", () => {
+    // The clock runs on by itself; a test that needs hours of it moves it.
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    });
     afterEach(() => {
       vi.useRealTimers();
     });
@@ -156,7 +160,6 @@ describe("NativePersonalHostControl bootstrap", () => {
     }
 
     it("waits for a Host that takes longer than two seconds over each answer", async () => {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const deployment = manifest();
       const host = slowHost(5_000);
       const control = new NativePersonalHostControl({ fetch: host.fetch });
@@ -221,7 +224,6 @@ describe("NativePersonalHostControl bootstrap", () => {
     });
 
     it("ends the wait with the start it belongs to", async () => {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const deployment = manifest();
       const host = slowHost(600_000);
       const control = new NativePersonalHostControl({ fetch: host.fetch });
