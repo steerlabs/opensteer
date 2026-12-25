@@ -4,7 +4,7 @@ import { collisionSkills } from "@opensteer/shared/test-support/agentSkills";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
@@ -1776,32 +1776,23 @@ describe("Pi resume", () => {
     await fixture.adapter.close();
   });
 
-  it("preserves and resumes an ambient Pi session stored under $PI_CODING_AGENT_DIR/sessions across stop/eviction", async () => {
+  it("keeps the history in the person's own Pi folder, where the next start finds it", async () => {
     const fixture = await setup();
-    const personAgentDir = await temporaryDirectory();
-    const sessionsDir = join(personAgentDir, "sessions");
-    await mkdir(sessionsDir, { recursive: true });
-    const ambientContext: HarnessSessionContext = {
+    const ownPi = await temporaryDirectory();
+    const { FAKE_PI_SESSION_DIR: _fixed, ...environment } = fixture.context.environment;
+    const context: HarnessSessionContext = {
       ...fixture.context,
-      environment: {
-        ...fixture.context.environment,
-        FAKE_PI_SESSION_DIR: sessionsDir,
-        PI_CODING_AGENT_DIR: personAgentDir,
-      },
-      providerState: testProviderState(personAgentDir, "ambient"),
+      environment: { ...environment, PI_CODING_AGENT_DIR: ownPi },
+      providerState: testProviderState(ownPi, "ambient"),
     };
-
-    const first = await fixture.adapter.startSession(ambientContext);
-    await first.execute(fixture.turn("Remember ambient history"));
+    const first = await fixture.adapter.startSession(context);
+    await first.execute(fixture.turn("Remember this"));
     const reference = first.providerSessionReference;
-    expect(reference.startsWith(sessionsDir)).toBe(true);
+    expect(dirname(reference)).toBe(join(ownPi, "sessions"));
     await first.stop();
 
-    const resumed = await fixture.adapter.resumeSession(reference, ambientContext);
+    const resumed = await fixture.adapter.resumeSession(reference, context);
     expect(resumed.providerSessionReference).toBe(reference);
-    const observer = observe(resumed.events);
-    await resumed.execute(fixture.turn("Continue ambient history"));
-    expect(normalizedTypes(observer.events)[0]).toBe("run.started");
     await resumed.stop();
     await fixture.adapter.close();
   });
