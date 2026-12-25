@@ -2226,17 +2226,7 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
     const binding = ledger.binding(id)!;
     const post = async (action: string) => {
       const loaded = Promise.withResolvers<void>();
-      // The woken page's own load can still arrive: only a load after the
-      // post's navigation commits is the post's.
-      let navigated = false;
-      const committed = (parameters: unknown) => {
-        const frame = (parameters as { frame?: { parentId?: string } } | undefined)?.frame;
-        if (frame && !frame.parentId) navigated = true;
-      };
-      const finished = () => {
-        if (navigated) loaded.resolve();
-      };
-      binding.cdp.on("Page.frameNavigated", committed);
+      const finished = () => loaded.resolve();
       binding.cdp.on("Page.loadEventFired", finished);
       try {
         await binding.cdp.send("Runtime.evaluate", {
@@ -2246,10 +2236,14 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
           timeoutError: () => new Error("POST navigation never finished"),
         });
       } finally {
-        binding.cdp.off("Page.frameNavigated", committed);
         binding.cdp.off("Page.loadEventFired", finished);
       }
     };
+    // Chromium can drop a form submitted while its page still loads: let the woken page finish.
+    await binding.cdp.send("Runtime.evaluate", {
+      awaitPromise: true,
+      expression: `new Promise((loaded) => document.readyState === "complete" ? setTimeout(loaded) : addEventListener("load", () => setTimeout(loaded)))`,
+    });
     await post("/post");
     expect(await binding.page.keepAwake?.()).toBe("post");
     expect(await ledger.sleep(id, () => null)).toBe(false);

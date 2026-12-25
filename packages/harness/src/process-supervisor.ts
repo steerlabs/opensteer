@@ -200,6 +200,10 @@ export function spawnSupervised(options: SupervisedProcessOptions): SupervisedPr
     });
   });
 
+  // Whoever waits for the exit hears that the start failed. If nobody does yet, that must not end
+  // this process, and everything it runs, as an unhandled rejection.
+  exited.catch(() => undefined);
+
   let childClosed = false;
   child.once("close", () => {
     childClosed = true;

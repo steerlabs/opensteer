@@ -5217,7 +5217,7 @@ describe("this Mac's own Opensteer moving", () => {
       archiveId: "arc_1",
       copies: [],
     };
-    const outcomes: (number | Error)[] = [0, new PersonalProcessTimeoutError(600_000), 5, 6, 1];
+    const outcomes: (number | Error)[] = [0, new PersonalProcessTimeoutError(600_000), 5, 6, 7, 1];
     const specs: PersonalProcessSpec[] = [];
     fixture.processes.run = async (spec) => {
       specs.push(spec);
@@ -5227,7 +5227,7 @@ describe("this Mac's own Opensteer moving", () => {
     };
     const { signal } = new AbortController();
     const receive = () => fixture.supervisor.receiveArriving(offer, "/move/arrived", signal);
-    for (const expected of ["done", "again", "ended", "full"])
+    for (const expected of ["done", "again", "ended", "full", "away"])
       await expect(receive()).resolves.toBe(expected);
     await expect(receive()).rejects.toThrow("The line broke");
     expect(specs[0]).toMatchObject({
@@ -5239,8 +5239,9 @@ describe("this Mac's own Opensteer moving", () => {
         "--agent-home",
         agentHome,
       ],
-      // What opens the copies goes by standard input alone.
-      environment: {},
+      // What opens the copies goes by standard input alone; this computer's own certificates, as a
+      // company's network needs them, count as they do for the Host.
+      environment: { NODE_USE_SYSTEM_CA: "1" },
       stdin: JSON.stringify(offer),
     });
     // This Mac's own Home has no part in it.

@@ -92,7 +92,7 @@ function world() {
     /** What the old main computer offers to travel ahead; an older one offers nothing. */
     offer: null as TransferCopyOffer | null,
     /** How bringing it goes, one after the other; `done` after that. */
-    receives: [] as ("again" | "ended" | "full" | "wait")[],
+    receives: [] as ("again" | "ended" | "full" | "away" | "wait")[],
     steps: [] as string[],
   };
   const crash = (step: NonNullable<typeof state.crashAfter>) => {
@@ -524,6 +524,18 @@ describe("a Change aimed at this Mac", () => {
       move.observe(listed());
       await elapse(1);
       expect(move.view()).toMatchObject({ problem: "space" });
+      await elapse(3);
+      expect(move.view()).toBeNull();
+      expect(state.steps.filter((step) => step === "receive").length).toBeGreaterThan(1);
+    });
+
+    it("waits for the disk Agent home is on, before anything pauses", async () => {
+      const { move, state, elapse, listed } = preparing();
+      state.receives = ["away"];
+      move.observe(listed());
+      await elapse(1);
+      expect(move.view()).toMatchObject({ problem: "start" });
+      expect(state.steps).not.toContain("claim");
       await elapse(3);
       expect(move.view()).toBeNull();
       expect(state.steps.filter((step) => step === "receive").length).toBeGreaterThan(1);
@@ -992,6 +1004,39 @@ describe("a move that can't finish by itself", () => {
     state.startFails = false;
     await settle();
     expect(state.opened).toEqual([deploymentId]);
+  });
+});
+
+describe("Opensteer moved away from here", () => {
+  it("names the computer it runs on now, never this Mac from a list read before the move", () => {
+    const { move, state, listed } = world();
+    const here = state.activeHostInstanceId;
+    move.observe(listed());
+    move.movedAway(here);
+    expect(move.notice()).toEqual({ kind: "moved-away", computerName: null });
+    // Still the old list: read again, it says nothing new.
+    move.observe(listed());
+    expect(move.notice()).toEqual({ kind: "moved-away", computerName: null });
+
+    const changed = vi.fn();
+    move.subscribe(changed);
+    state.activeHostInstanceId = "hin_cloud";
+    move.observe({
+      ...listed(),
+      mainComputer: {
+        kind: "cloud-computer",
+        name: "Cloud Computer",
+        lastSeenAt: "2026-12-01T10:05:00.000Z",
+      },
+    });
+    expect(move.notice()).toEqual({ kind: "moved-away", computerName: "Cloud Computer" });
+    expect(changed).toHaveBeenCalled();
+    // A list that can't be read any more takes nothing back.
+    move.observe(null);
+    expect(move.notice()).toEqual({ kind: "moved-away", computerName: "Cloud Computer" });
+    move.dismissNotice();
+    move.observe(listed());
+    expect(move.notice()).toBeNull();
   });
 });
 

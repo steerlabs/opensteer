@@ -332,10 +332,19 @@ describe("transferUpdate", () => {
     const archive = randomBytes(attempt.size);
     const { options } = await setup({ archive });
     let first = true;
-    const server = connection((request) => {
-      if (!first) throw new Error("net::ERR_INTERNET_DISCONNECTED");
+    // The other workers fail once the first has all it gets, not while it is still reading.
+    const delivered = Promise.withResolvers<void>();
+    const server = connection(async (request) => {
+      if (!first) {
+        await delivered.promise;
+        throw new Error("net::ERR_INTERNET_DISCONNECTED");
+      }
       first = false;
-      return served(archive, request, chunks(archive.subarray(0, attempt.received)));
+      const body = async function* () {
+        yield* chunks(archive.subarray(0, attempt.received));
+        delivered.resolve();
+      };
+      return served(archive, request, body());
     });
     await expect(transferUpdate({ ...options, connections: [server] })).rejects.toMatchObject({
       name: "UpdateConnectionLostError",

@@ -44,7 +44,8 @@ line.
 Exit 3: the archive needs a newer Opensteer ("Update Opensteer on this computer").
 Exit 4: the archive did not authenticate under its key, or is not an archive: nothing was placed,
 and a fresh download of it may go through.
-Exit 5: the old computer no longer offers the copies; what arrived is gone. Exit 6: the disk is full.`;
+Exit 5: the old computer no longer offers the copies; what arrived is gone. Exit 6: the disk is full.
+Exit 7: Agent home has no place here now, as when the disk it is on is not connected.`;
 
 async function readSecretFile(path: string, name: string): Promise<string> {
   const handle = await open(path, fsConstants.O_RDONLY | noFollowFlag());

@@ -1,27 +1,38 @@
-import { mkdir, readdir, realpath, rm } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { mkdir, readdir, readlink, realpath, rm } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { TreeCopyReceiver, type TreeCopyReceiverOptions } from "./copying.js";
 import { CopyEndedError, CopyNoRoomError, receiveCopy } from "./copy-fetch.js";
 
 const arrivingFolder = /^\.arriving-arc_[0-9a-f-]{36}$/u;
 
-/** Agent home's own name, whether it is there yet or only the folder it goes into. */
-async function ownName(folder: string): Promise<string> {
-  return realpath(folder).catch(async (error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-    return join(await realpath(dirname(folder)), basename(folder));
-  });
+function absent(error: NodeJS.ErrnoException): null {
+  if (error.code === "ENOENT") return null;
+  throw error;
+}
+
+/**
+ * Where Agent home really is, whether it is there yet or not. A link the person made, say to
+ * another disk, stays one: whatever puts something beside Agent home, sets it aside or puts it in
+ * place does so here. ENOENT when a link leads nowhere: its disk is not connected.
+ */
+export async function agentHomePlace(folder: string): Promise<string> {
+  const there = await realpath(folder).catch(absent);
+  if (there !== null) return there;
+  const parent = await realpath(dirname(folder)).catch(absent);
+  if (parent === null) return resolve(folder);
+  const leadsTo = await readlink(folder).catch(absent);
+  if (leadsTo === null) return join(parent, basename(folder));
+  const target = resolve(parent, leadsTo);
+  await realpath(dirname(target));
+  return agentHomePlace(target);
 }
 
 /** Removes what copies brought, but for the folder of the one that is still wanted. */
 export async function clearArrivals(folder: string, wanted?: string): Promise<void> {
-  const agentHome = await ownName(folder).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
+  const agentHome = await agentHomePlace(folder).catch(absent);
   if (agentHome === null) return;
   const [parent, home] = [dirname(agentHome), basename(agentHome)];
-  for (const name of await readdir(parent))
+  for (const name of (await readdir(parent).catch(absent)) ?? [])
     if (
       name.startsWith(home) &&
       arrivingFolder.test(name.slice(home.length)) &&
@@ -93,16 +104,28 @@ export async function arrive(
   }
 }
 
-/** Brings Agent home beside the one here (`agentHomeArrival`); its answer is `arrive`'s. */
+/** Agent home's disk is not connected, or nothing can be put beside it. */
+const unreachable = new Set(["ENOENT", "EACCES", "EPERM", "EROFS"]);
+
+/**
+ * Brings Agent home beside the one here (`agentHomeArrival`). Its answer is `arrive`'s, or 7: there
+ * is no place for it now, as when the disk it is on is not connected.
+ */
 export async function arriveAgentHome(
   folder: string,
   copy: OfferedCopy,
   signal?: AbortSignal,
-): Promise<0 | 5 | 6> {
-  await mkdir(dirname(folder), { recursive: true, mode: 0o700 });
-  const agentHome = await ownName(folder);
-  const place = agentHomeArrival(agentHome, copy.archiveId);
-  // What an earlier move that ended brought is of no use to this one.
-  await clearArrivals(agentHome, place.folder);
+): Promise<0 | 5 | 6 | 7> {
+  let place: ReturnType<typeof agentHomeArrival>;
+  try {
+    const agentHome = await agentHomePlace(folder);
+    place = agentHomeArrival(agentHome, copy.archiveId);
+    // What an earlier move that ended brought is of no use to this one.
+    await clearArrivals(agentHome, place.folder);
+    await mkdir(place.folder, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    if (unreachable.has((error as NodeJS.ErrnoException).code ?? "")) return 7;
+    throw error;
+  }
   return arrive(copy, place, signal);
 }

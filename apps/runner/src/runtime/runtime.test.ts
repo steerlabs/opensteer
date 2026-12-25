@@ -2178,6 +2178,117 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  describe("an engine whose version could not be read", () => {
+    function unreadable(failures: number) {
+      const driverKind = HarnessIdSchema.parse("codex");
+      const driver = catalogDriver(driverKind);
+      const registry = new HarnessRegistry();
+      registry.registerDriver(
+        driver,
+        { status: "configured" },
+        {
+          create: () => driver,
+          locate: () => "/test/engine",
+          missing: "Engine missing",
+          scope: "all",
+          update: {
+            executableName: "Test engine",
+            minimumVersion: "1.0.0",
+            version: { args: ["--version"], pattern: /(\d+\.\d+\.\d+)/ },
+          },
+        },
+      );
+      const read = vi.spyOn(registry, "driverInstallation").mockImplementation(async () => {
+        if (read.mock.calls.length <= failures)
+          throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+        return {
+          descriptor: { latestVersion: null, scope: "all", update: "manual", version: "1.2.3" },
+        };
+      });
+      const logger = { error: vi.fn(), info: vi.fn() };
+      const runtime = configuredRuntime({
+        environmentId: createId("environment"),
+        logger,
+        registry,
+      });
+      const versions: (string | null)[] = [];
+      const start = async () => {
+        await runtime.attach(
+          {
+            ...testConnectionFence,
+            leaseMs: 60_000,
+            results: [],
+            type: "host.executions.attached",
+          },
+          {
+            send: async (message) => {
+              if (message.type === "runner.harness-installation")
+                versions.push(message.installation.version);
+            },
+          },
+        );
+        vi.useFakeTimers({ toFake: ["clearTimeout", "setTimeout"] });
+        await runtime.harnessDrivers();
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      const unread = () =>
+        logger.error.mock.calls.flatMap(([message, fields]) =>
+          message === "AI engine version could not be read" ? [fields] : [],
+        );
+      return { read, runtime, start, unread, versions };
+    }
+
+    it("is asked again after 1, 2 and 4 seconds, until it answers", async () => {
+      const { read, runtime, start, unread, versions } = unreadable(3);
+      try {
+        await start();
+        expect(read).toHaveBeenCalledTimes(1);
+        for (const [index, seconds] of [1, 2, 4].entries()) {
+          await vi.advanceTimersByTimeAsync(seconds * 1_000 - 1);
+          expect(read).toHaveBeenCalledTimes(index + 1);
+          expect(versions).toEqual([]);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(read).toHaveBeenCalledTimes(index + 2);
+        }
+        expect(versions).toEqual(["1.2.3"]);
+        expect(unread()).toEqual(
+          [1_000, 2_000, 4_000].map((retryInMs) => ({
+            detail: expect.stringContaining("timeout"),
+            driverKind: "codex",
+            retryInMs,
+          })),
+        );
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(read).toHaveBeenCalledTimes(4);
+      } finally {
+        vi.useRealTimers();
+        await runtime.close();
+      }
+    });
+
+    it("is left to the regular look after ten minutes, and never asked once the Runner stops", async () => {
+      const broken = unreadable(Infinity);
+      const stopped = unreadable(Infinity);
+      try {
+        await broken.start();
+        await vi.advanceTimersByTimeAsync(20 * 60_000);
+        expect(broken.read).toHaveBeenCalledTimes(15);
+        expect(broken.unread().at(-1)).not.toHaveProperty("retryInMs");
+
+        vi.useRealTimers();
+        await stopped.start();
+        await stopped.runtime.close();
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(stopped.read).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+        await broken.runtime.close();
+        await stopped.runtime.close();
+      }
+    });
+  });
+
   it.each(["all", "ambient"] as const)(
     "drops the old version and update controls when a CLI disappears (%s)",
     async (scope) => {

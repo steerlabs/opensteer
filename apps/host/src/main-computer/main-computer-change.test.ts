@@ -317,7 +317,7 @@ describe("a move whose files travel first", () => {
     change.close();
   });
 
-  it("carries everything after all when a target is gone after a pause that took too long", async () => {
+  it("ends when a target is gone after a pause that took too long", async () => {
     const copies = fakeCopies();
     copies.caughtUp = true;
     const { change, state, steps, advance } = await harness({ copies });
@@ -326,11 +326,15 @@ describe("a move whose files travel first", () => {
     Object.assign(copies, { caughtUp: false, asked: false });
     advance(5 * 60_000 + 1);
     await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    const seals = () => steps.filter((step) => step === "seal:trf_1").length;
+    const before = seals();
     await vi.waitFor(() => {
       advance(60_000);
-      expect(steps.at(-1)).toMatch(/^write/u);
+      expect(state.row!.change).toBeNull();
     });
-    expect(steps.at(-1)).toBe("write");
+    // Nobody waits a second time.
+    expect(seals()).toBe(before);
+    expect(state.row!.sealedAt).toBeNull();
   });
 
   it("unseals first when it stopped on the way back to work", async () => {
@@ -347,15 +351,40 @@ describe("a move whose files travel first", () => {
     again.change.close();
   });
 
-  it("carries everything in the archive when the target never asks for a copy", async () => {
+  it("ends, and nobody ever paused, when a Cloud Computer never asks for a copy", async () => {
     const copies = { ...fakeCopies(), asked: false };
     const { change, state, steps, advance } = await harness({ copies });
     await change.start(cloud);
     await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
     advance(15 * 60_000 + 1);
-    await change.idle();
-    expect(steps).toEqual(["unseal:trf_1", "seal:trf_1", "write"]);
-    expect(recorded(state).step).toBe("waiting");
+    await vi.waitFor(() => expect(state.row!.change).toBeNull());
+    expect(steps).not.toContain("seal:trf_1");
+    expect(steps.some((step) => step.startsWith("write"))).toBe(false);
+    expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("write-failed");
+  });
+
+  it("keeps what a Cloud Computer has when this computer started again and the other is late", async () => {
+    let looks = 0;
+    const copies = {
+      ...fakeCopies(),
+      asked: false,
+      get caughtUp() {
+        looks += 1;
+        return false;
+      },
+    };
+    const first = await harness({ copies: { ...fakeCopies(), fraction: 0.4 } });
+    await first.change.start(cloud);
+    await vi.waitFor(() => expect(recorded(first.state).fraction).toBe(0.4));
+    first.change.close();
+    const again = await harness({ copies, state: first.state, account: first.account });
+    await again.change.resume();
+    await vi.waitFor(() => expect(looks).toBeGreaterThan(0));
+    again.advance(24 * 60 * 60_000);
+    const before = looks;
+    await vi.waitFor(() => expect(looks).toBeGreaterThan(before + 2));
+    expect(recorded(first.state)).toMatchObject({ step: "copying", fraction: 0.4 });
+    again.change.close();
   });
 
   it("waits for a Mac whose person has yet to sign in there: nobody is kept from working", async () => {
@@ -517,7 +546,27 @@ describe("MainComputerChange", () => {
     expect(state.row!.change).toBeNull();
     // They did not turn the Cloud Computer down: it is still offered.
     expect(state.row!.declinedCloudComputerIds).toEqual([]);
-    expect(renewals()).toBe(asked);
+    expect(renewals()).toBe(asked + 1);
+  });
+
+  it("asks at once after a stopped move whether the Cloud Computer waits again", async () => {
+    const cloud = await harness();
+    await cloud.change.start({ kind: "cloud-computer", computerId: "cc_chosen" });
+    await cloud.change.idle();
+    const asked = cloud.renewals();
+    await cloud.change.cancel();
+    await cloud.change.idle();
+    expect(cloud.state.row!.change).toBeNull();
+    expect(cloud.renewals()).toBe(asked + 1);
+
+    // Another Mac is offered from the devices, which this Home knows itself.
+    const other = await harness();
+    await other.change.start(mac);
+    await other.change.idle();
+    const before = other.renewals();
+    await other.change.cancel();
+    await other.change.idle();
+    expect(other.renewals()).toBe(before);
   });
 
   it("answers a narrowing only once the Account confirmed the move ended", async () => {
