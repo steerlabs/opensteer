@@ -413,8 +413,14 @@ export class ControlPlaneStore {
     ownerAccountId: ControlPlaneAccountId,
     input: AdoptExistingDeploymentRequest,
     options: {
-      /** Runs inside the adoption transaction after its locks; throwing rolls the adoption back. */
-      readonly guard?: (transaction: Transaction<ControlPlaneDatabaseSchema>) => Promise<void>;
+      /**
+       * Runs inside the adoption transaction, once its locks are held and again when everything is
+       * written; throwing rolls the adoption back.
+       */
+      readonly guard?: (
+        transaction: Transaction<ControlPlaneDatabaseSchema>,
+        writes: "ahead" | "done",
+      ) => Promise<void>;
     } = {},
   ): Promise<AdoptExistingDeploymentResponse> {
     if (
@@ -454,7 +460,7 @@ export class ControlPlaneStore {
       }
       const result = await this.#database.transaction().execute(async (transaction) => {
         const { completed: meanwhile, existing, owner } = await lock(transaction);
-        await options.guard?.(transaction);
+        await options.guard?.(transaction, "ahead");
         if (meanwhile) return meanwhile;
         if (initialExisting && !existing) {
           throw new ControlPlaneError(
@@ -498,6 +504,7 @@ export class ControlPlaneStore {
             updatedAt: now,
           })
           .executeTakeFirstOrThrow();
+        await options.guard?.(transaction, "done");
         return {
           provisioningBundle: bundle,
           receipt: verifiedReceipt,
