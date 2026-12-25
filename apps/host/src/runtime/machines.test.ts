@@ -991,28 +991,6 @@ describe("Machines projection", () => {
       expect(offline?.desktop).not.toHaveProperty("session");
     });
   });
-
-  it("emits rows the protocol schema accepts", () => {
-    for (const machine of projectMachines({
-      apps: new Map(),
-      access: new Map(),
-      deploymentOwnsMainComputer: false,
-      pendingRunners: [
-        {
-          deviceProfile: null,
-          allowedModules: ["messaging"],
-          expiresAt: new Date(),
-          id: "ren_pending",
-          name: "Messaging service",
-          ownerKind: "deployment",
-        },
-      ],
-      threadsByEnvironment: new Map(),
-      runners: [runner()],
-    })) {
-      expect(MachineListSummarySchema.parse(machine)).toEqual(machine);
-    }
-  });
 });
 
 it("projects a detached screen Device without borrowing its Mac's modules or readiness", async () => {

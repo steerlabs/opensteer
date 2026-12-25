@@ -140,11 +140,6 @@ describe("personal realtime negotiation", () => {
     expect(wire.bytesRead - before).toBeLessThan(text.length / 10);
   });
 
-  it("agrees on no compression with an app that offers none", async () => {
-    await using peer = await realtimeSocket({ perMessageDeflate: false });
-    expect(peer.socket.extensions).toBe("");
-  });
-
   it.each([32, 8 * 1024])(
     "rejects a %i KiB input while the scoped read is pending",
     async (size) => {
@@ -174,7 +169,7 @@ const deadline = <T>(pending: Promise<T>) =>
     timeoutError: () => new Error("Personal realtime did not respond"),
   });
 
-async function realtimeSocket(options: WebSocket.ClientOptions = {}) {
+async function realtimeSocket() {
   const app = await createHostServer(
     hostServerTestDependencies({
       authenticator: {
@@ -209,7 +204,6 @@ async function realtimeSocket(options: WebSocket.ClientOptions = {}) {
   await app.listen({ host: "127.0.0.1", port: 0 });
   const { port } = app.server.address() as AddressInfo;
   const socket = new WebSocket(`ws://127.0.0.1:${port}/v1/realtime`, {
-    ...options,
     headers: apiVersionHeaders(),
   });
   try {

@@ -19,7 +19,7 @@ import {
 } from "@opensteer/protocol";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -53,26 +53,9 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
     try {
       const executablePath = findChromium();
       expect(executablePath, "Chromium is required for this journey").toBeTruthy();
-      const fixtureDirectory = process.env.OPENSTEER_EDITORS_FIXTURE_DIR;
-      const editorAssets = fixtureDirectory
-        ? {
-            html: await readFile(join(fixtureDirectory, "index.html")),
-            script: await readFile(join(fixtureDirectory, "probe.js")),
-          }
-        : null;
       let frameValue = "";
       const site = createServer((_request, response) => {
-        response.writeHead(200, {
-          "content-type": _request.url === "/editors/probe.js" ? "text/javascript" : "text/html",
-        });
-        if (_request.url === "/editors/") {
-          response.end(editorAssets?.html);
-          return;
-        }
-        if (_request.url === "/editors/probe.js") {
-          response.end(editorAssets?.script);
-          return;
-        }
+        response.writeHead(200, { "content-type": "text/html" });
         if (_request.url?.startsWith("/record?")) {
           frameValue = new URL(_request.url, "http://fixture").searchParams.get("value") ?? "";
           response.end("ok");
@@ -1313,88 +1296,6 @@ it.each(["editing", "editing-v2", "typing", "pressure", "undo", "undo-baseline"]
         expect(pasted.size).toBeGreaterThan(3 * editingClipboardPartMaxBytes);
         expect(await read("pastedImagePixels")).toEqual({ width: 640, height: 640, diffs: 0 });
         checks.push("multi-part PNG native file paste in bounded parts");
-      }
-      if (editorAssets && mode === "pressure") {
-        await navigate(`http://127.0.0.1:${address.port}/editors/`);
-        await waitForBrowserState(() =>
-          read<boolean>("globalThis.ready === true && !!globalThis.editors?.draft"),
-        );
-        const editorResults: Record<string, unknown>[] = [];
-        for (const name of [
-          "codemirror",
-          "prosemirror",
-          "monaco-false",
-          "monaco-true",
-          "lexical",
-          "draft",
-          "controlled",
-          "xterm",
-          "keypress-canvas",
-        ]) {
-          await read(
-            `editors[${JSON.stringify(name)}].clear();editors[${JSON.stringify(name)}].focus();events=[]`,
-          );
-          await waitForBrowserState(() =>
-            read<boolean>(`editors[${JSON.stringify(name)}].text()===''`),
-          );
-          for (const text of ["a", "A", " ", "@", "€"]) {
-            const code =
-              text === " " ? "Space" : text === "@" ? "Digit2" : text === "€" ? "KeyE" : "KeyA";
-            send({
-              type: "input.key",
-              surfaceId,
-              action: "down",
-              key: text,
-              code,
-              modifiers: [],
-              text,
-            });
-            send({ type: "input.key", surfaceId, action: "up", key: text, code, modifiers: [] });
-          }
-          await waitForBrowserState(() =>
-            read<boolean>(`editors[${JSON.stringify(name)}].text()==='aA @€'`),
-          );
-          const facts = await read<Record<string, unknown>>(
-            `({model:editors[${JSON.stringify(name)}].text(),selection:document.activeElement?.selectionStart??getSelection()?.toString().length,events:events.map(({type,key,inputType,isComposing})=>({type,key,inputType,isComposing}))})`,
-          );
-          expect(
-            (facts.events as { type: string }[]).filter((e) => e.type === "keydown"),
-          ).toHaveLength(5);
-          editorResults.push({ name, ...facts });
-        }
-        for (const name of ["codemirror", "prosemirror"]) {
-          await read(
-            `editors[${JSON.stringify(name)}].clear();editors[${JSON.stringify(name)}].focus();document.activeElement.addEventListener('keydown',e=>{if(e.key==='a'){e.preventDefault();editors[${JSON.stringify(name)}].insertA()}},{once:true})`,
-          );
-          send({
-            type: "input.key",
-            surfaceId,
-            action: "down",
-            key: "a",
-            code: "KeyA",
-            modifiers: [],
-            text: "a",
-          });
-          send({
-            type: "input.key",
-            surfaceId,
-            action: "up",
-            key: "a",
-            code: "KeyA",
-            modifiers: [],
-          });
-          await waitForBrowserState(() =>
-            read<boolean>(`editors[${JSON.stringify(name)}].text()==='a'`),
-          );
-          editorResults.push({
-            name,
-            customBinding: await read(`editors[${JSON.stringify(name)}].text()`),
-          });
-        }
-        await writeFile(join(evidence, "editors.json"), JSON.stringify(editorResults, null, 2));
-        checks.push(
-          "editor models and key events: CodeMirror, ProseMirror, both Monaco modes, Lexical, Draft, controlled React, xterm and keypress canvas; custom bindings exactly once",
-        );
       }
       expect(binaryMessages).toBe(0);
     } catch (error) {

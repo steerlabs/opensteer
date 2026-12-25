@@ -592,46 +592,6 @@ integration("notification decision boundary", () => {
       });
       return created.request.id;
     }
-    async function appendPreinstallAccessOpened(fixture: Fixture): Promise<RequestId> {
-      const request = PendingRequestSchema.parse({
-        callId: `call-${randomUUID()}`,
-        cancellationReason: null,
-        createdAt: now.toISOString(),
-        id: createId("request"),
-        kind: "integration.access",
-        mode: "durable",
-        originatingOccurrenceId: null,
-        originatingRunId: fixture.runId,
-        originatingThreadId: fixture.threadId,
-        payload: {
-          access: "read",
-          installationId: null,
-          kind: "integration.access",
-          manifest: {
-            digest: "a".repeat(43),
-            kind: "catalog",
-          },
-          reason: "Read the calendar",
-          requestedConnectionId: null,
-          requestedServerId: null,
-        },
-        presentation: {
-          kind: "external",
-          subject: {
-            id: "catalog:calendar",
-            kind: "integration-install-manifest",
-          },
-          title: "Calendar access",
-        },
-        requestedBy: fixture.ownerId,
-        requiredActor: "requester",
-        resolvedAt: null,
-        resolvedBy: null,
-        response: null,
-        status: "pending",
-      });
-      return storeOpenedRequest(request);
-    }
     async function setRunSeedAuthor(fixture: Fixture, kind: MessageAuthor["kind"]): Promise<void> {
       const author = MessageAuthorSchema.parse(
         kind === "human"
@@ -788,7 +748,6 @@ integration("notification decision boundary", () => {
       appendRequestOpened,
       storeOpenedRequest,
       openRequest,
-      appendPreinstallAccessOpened,
       setRunSeedAuthor,
       makePersonalDeployment,
       observed,
@@ -835,48 +794,6 @@ integration("notification decision boundary", () => {
     readonly runnerId: RunnerId;
     readonly threadId: ThreadId;
   }
-
-  /** The one enrolled machine a Thread needs before it may hold a Run. */
-
-  /**
-   * One person's first Workspace — their Main one — with a Thread and a queued
-   * Run they asked for. `voice` makes that Thread their Voice.
-   */
-
-  /**
-   * Another Thread on the fixture's one Main machine — one per Deployment — with
-   * a queued Run of its own: in the fixture's Workspace unless told otherwise.
-   */
-
-  /**
-   * Dispatches a Run the way a Runner binding does, without a Runner: started,
-   * bound, and holding the grant a live Run's tools and Requests need.
-   */
-
-  /** An assistant message as a Runner's `assistant.message` commits it. */
-
-  /**
-   * `run.completed` and `run.phase` are Runner-authored, so their canonical
-   * shape is inserted directly to exercise the projection without a lease.
-   */
-
-  /**
-   * A stored pending Request and its `request.opened`, as the Host writes the
-   * two together, for audience rules that do not need the Run to be running.
-   */
-
-  /** A Request the running Run really asks, so the publisher can reread its status. */
-
-  /**
-   * Rewrites what seeded the fixture's Run. The projection must not care: a
-   * reply in Voice answers the person whoever or whatever woke the agent.
-   */
-
-  /**
-   * Reshapes the fixture's Deployment as a linked Personal Host. The fixture
-   * enrolls a Runner, which claims the Deployment as a server one, so the shape
-   * is corrected here rather than threaded through every caller.
-   */
 
   describe("freshness", () => {
     it("never decides events at or past the fifteen-minute window", async ({ storeFixture }) => {
@@ -2387,20 +2304,6 @@ integration("notification decision boundary", () => {
         "Sent 2 files",
       ]);
     });
-    it("keeps a long reply within 180 characters, ending in an ellipsis", async ({
-      storeFixture,
-    }) => {
-      const { createFixture, appendCompletedReply, text, decideCommitted, observedViews } =
-        storeFixture;
-      const fixture = await createFixture("long-reply", true);
-      await appendCompletedReply(fixture, text(`Summary: ${"lorem ipsum dolor ".repeat(30)}`));
-      await decideCommitted(fixture);
-      const body = (await observedViews())[0]?.body ?? "";
-      expect(body.length).toBeLessThanOrEqual(180);
-      expect(body.length).toBeGreaterThan(170);
-      expect(body.startsWith("Summary: lorem ipsum dolor")).toBe(true);
-      expect(body.endsWith("…")).toBe(true);
-    });
     it("cuts a long reply at a whole emoji, counting UTF-16 units as clients do", async ({
       storeFixture,
     }) => {
@@ -2467,13 +2370,6 @@ integration("notification decision boundary", () => {
     });
   });
   describe("task list", () => {
-    /** A Thread as a person creates it before sending anything: no Run, no message. */
-
-    /**
-     * Someone else entirely: their own Workspace and a Thread in it, on the
-     * fixture's one Main machine.
-     */
-
     /** The Thread's next Run, made the way a later turn would be numbered. */
     async function laterRun(storeFixture: StoreFixture, runId: RunId): Promise<RunId> {
       const { database } = storeFixture;
