@@ -1,13 +1,10 @@
 #!/usr/bin/env node
-// node split-modules.mjs APP MODULES LAYER, in the workspace's root: moves the third-party packages
-// of a deployed app (its node_modules, MODULES inside APP) out of it into LAYER/app/MODULES, the tree
-// its image copies to / before the app, as one layer. A Home downloads a layer again when a single
-// byte of it differs, so this one holds nothing that changes while the packages stay the same:
-//   - not this workspace's own packages: the app's bundle has them already (scripts/tsup-node-app.ts);
-//   - not pnpm's own records, which say when it installed;
-//   - one fixed time on every entry, the folders above the packages included. Copying to / keeps
-//     them; COPY into a folder an image already has writes that folder again, with the time of the
-//     build. Without this the layer is the same only while the builder still has its cache.
+// node split-modules.mjs APP MODULES LAYER, in the workspace's root: moves a deployed app's third-party
+// packages (its node_modules, MODULES inside APP) to LAYER/app/MODULES, one layer its image copies to /
+// before the app. A Home downloads a layer again when a single byte of it differs, so this one leaves
+// out this workspace's own packages, which the app's bundle has, and pnpm's records of the install, and
+// has one fixed time on every entry. That includes the folders above: COPY into a folder an image
+// already has would write it again with the time of the build.
 import {
   existsSync,
   globSync,

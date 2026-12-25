@@ -37,13 +37,9 @@ def sample(tokens):
         if "/" in token or token in ("", ".", ".."):
             continue
         try:
-            picked = {}
-            for line in (Path("/sys/fs/cgroup") / ("opensteer-" + token) / "memory.stat").read_text().splitlines():
-                parts = line.split()
-                if len(parts) == 2 and parts[0] in KEYS:
-                    picked[parts[0]] = int(parts[1])
-            stats[token] = picked
-        except (OSError, ValueError):
+            text = (Path("/sys/fs/cgroup") / ("opensteer-" + token) / "memory.stat").read_text()
+            stats[token] = "\\n".join(line for line in text.splitlines() if line.split(" ")[0] in KEYS)
+        except OSError:
             pass
     free = int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0])
     return [free * 1024, stats]
@@ -104,12 +100,8 @@ export function workerControl(
   const sample = async () => {
     const tokens = [...groups.keys()];
     const command = tokens.length ? "sample " + tokens.join(" ") : "sample";
-    const [available, stats]: [number, Record<string, string | Record<string, number>>] =
-      await request(command);
-    for (const token of tokens) {
-      const memory = groups.get(token);
-      if (memory) memory.sample(stats[token] ?? { anon: 0 }, available);
-    }
+    const [available, stats]: [number, Record<string, string>] = await request(command);
+    for (const token of tokens) groups.get(token)?.sample(stats[token] ?? "anon 0", available);
     return available;
   };
   const memoryBytes = () =>

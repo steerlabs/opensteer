@@ -317,7 +317,7 @@ export class HostedHome {
   readonly #clock: Clock;
   readonly #drain: DeadlineDrain;
   #main: HostedBrowser;
-  #moreQueued = false;
+  #batchFull = false;
   readonly #sending = new Map<AuthSessionId | "agent", Promise<void>>();
   #lastDeliveries: readonly Promise<void>[] = [];
   readonly #ending = new AbortController();
@@ -629,7 +629,7 @@ export class HostedHome {
       .orderBy("expiresAt")
       .limit(32)
       .execute();
-    this.#moreQueued = rows.length === 32;
+    this.#batchFull = rows.length === 32;
     let nextWake = Infinity;
     const deliveries: Promise<void>[] = [];
     for (const { sessionId, expiresAt, ended } of rows) {
@@ -679,7 +679,7 @@ export class HostedHome {
         .where("expiresAt", "=", expiresAt)
         .returning("sessionId")
         .executeTakeFirst();
-      if (deleted && this.#moreQueued) this.wake();
+      if (deleted && this.#batchFull) this.wake();
     }
   }
 }
