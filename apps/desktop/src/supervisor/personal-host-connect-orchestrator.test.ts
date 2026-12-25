@@ -1,7 +1,5 @@
-import { createHash } from "node:crypto";
-import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { arch, platform, tmpdir } from "node:os";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { createId, type DeploymentId } from "@opensteer/core";
 import {
@@ -16,18 +14,16 @@ import {
 import { hostKeyFingerprint } from "@opensteer/deployment-authority";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonalHostConnectControlPlane } from "@opensteer/client/connections";
-import {
-  CloudflaredConnectorSupervisor,
-  type CloudflaredChildProcess,
-  type CloudflaredConnectorConfiguration,
-  type CloudflaredConnectorStatus,
+import type {
+  CloudflaredConnectorConfiguration,
+  CloudflaredConnectorStatus,
 } from "./cloudflared-connector-supervisor.js";
+import { testConnectors } from "./cloudflared-connector-test-support.js";
 import {
   DesktopConnectCredentialStateSchema,
   DesktopConnectCredentialStore,
   type DesktopConnectCredentialState,
 } from "../secrets/connect-credential-store.js";
-import type { DesktopPrivateFilesystem } from "../secrets/desktop-private-files.js";
 import {
   PersonalHostConnectOrchestrator,
   PersonalHostConnectTeardownCoordinator,
@@ -639,9 +635,9 @@ describe("Connect reports while the connector runs", () => {
   it("reports an outage and the recovery as soon as a check sees them", async () => {
     const live = await liveConnector();
     await vi.advanceTimersByTimeAsync(21_000);
-    live.connector.ready = false;
+    live.connectors.online = false;
     await vi.advanceTimersByTimeAsync(5_000);
-    live.connector.ready = true;
+    live.connectors.online = true;
     await vi.advanceTimersByTimeAsync(20_000);
 
     expect(live.reports).toEqual([
@@ -655,9 +651,9 @@ describe("Connect reports while the connector runs", () => {
   it("reports again at the next check after a report was lost", async () => {
     const live = await liveConnector();
     await vi.advanceTimersByTimeAsync(21_000);
-    live.connector.ready = false;
+    live.connectors.online = false;
     await vi.advanceTimersByTimeAsync(5_000);
-    live.connector.ready = true;
+    live.connectors.online = true;
     live.home.answer = async () => {
       throw new Error("The Home did not answer.");
     };
@@ -694,6 +690,16 @@ describe("Connect reports while the connector runs", () => {
     expect(live.reports.length).toBeLessThanOrEqual(11);
   });
 
+  it("keeps the Home fresh also when the computer's clock is set back meanwhile", async () => {
+    const live = await liveConnector();
+    live.routes.configureConnect = () => new Promise(() => undefined);
+    await vi.advanceTimersByTimeAsync(30_000);
+    vi.setSystemTime(Date.now() - 2 * 60_000);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+
+    expect(live.longestGapSeconds()).toBeLessThanOrEqual(65);
+  });
+
   it("does not take an older ready report that finishes late for the Home's latest word", async () => {
     const live = await liveConnector();
     let finishOlder!: () => void;
@@ -701,11 +707,11 @@ describe("Connect reports while the connector runs", () => {
     const refresh = live.orchestrator.reconcile();
     await vi.advanceTimersByTimeAsync(1_000);
     live.home.answer = async () => undefined;
-    live.connector.ready = false;
+    live.connectors.online = false;
     await vi.advanceTimersByTimeAsync(5_000);
     finishOlder();
     await refresh;
-    live.connector.ready = true;
+    live.connectors.online = true;
     await vi.advanceTimersByTimeAsync(5_000);
 
     expect(live.reports).toEqual([
@@ -719,7 +725,7 @@ describe("Connect reports while the connector runs", () => {
 
   it("reports a recovery at once while the offline report is still on its way", async () => {
     const live = await liveConnector();
-    live.connector.ready = false;
+    live.connectors.online = false;
     let landOffline!: () => void;
     live.home.answer = async (state) => {
       if (state === "offline") await new Promise<void>((resolve) => (landOffline = resolve));
@@ -729,7 +735,7 @@ describe("Connect reports while the connector runs", () => {
       .catch(() => undefined);
     // The new token's connector misses its startup deadline, then starts on its own a second later.
     await vi.advanceTimersByTimeAsync(30_000);
-    live.connector.ready = true;
+    live.connectors.online = true;
     await vi.advanceTimersByTimeAsync(2_000);
 
     expect(live.reports).toEqual([
@@ -748,9 +754,9 @@ describe("Connect reports while the connector runs", () => {
     live.home.answer = async (state) => {
       if (state === "offline") await new Promise<void>((resolve) => (landOffline = resolve));
     };
-    live.connector.ready = false;
+    live.connectors.online = false;
     await vi.advanceTimersByTimeAsync(6_000);
-    live.connector.ready = true;
+    live.connectors.online = true;
     await live.orchestrator.rotate(ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`));
     await vi.advanceTimersByTimeAsync(7_000);
     landOffline();
@@ -767,9 +773,9 @@ describe("Connect reports while the connector runs", () => {
 
   it("does not take a late report of the old route for one of the new route", async () => {
     const live = await liveConnector();
-    live.connector.ready = false;
+    live.connectors.online = false;
     await vi.advanceTimersByTimeAsync(6_000);
-    live.connector.ready = true;
+    live.connectors.online = true;
     let finishOldRoute!: () => void;
     live.home.answer = () => new Promise((resolve) => (finishOldRoute = resolve));
     await vi.advanceTimersByTimeAsync(5_000);
@@ -790,33 +796,16 @@ describe("Connect reports while the connector runs", () => {
 });
 
 async function liveConnector() {
-  const resourcesDirectory = await mkdtemp(path.join(tmpdir(), "opensteer-connect-live-"));
-  temporaryDirectories.push(resourcesDirectory);
-  const binary = "fixture-cloudflared";
-  await mkdir(path.join(resourcesDirectory, "cloudflared"));
-  await writeFile(path.join(resourcesDirectory, "cloudflared", "cloudflared"), binary, {
-    mode: 0o755,
-  });
-  await writeFile(
-    path.join(resourcesDirectory, "cloudflared", "release.json"),
-    JSON.stringify({
-      architecture: arch() === "x64" ? "amd64" : arch(),
-      binarySha256: createHash("sha256").update(binary).digest("hex"),
-      operatingSystem: platform(),
-      schemaVersion: 1,
-      version: "2026.8.0",
-    }),
-  );
+  const connectors = await testConnectors();
   vi.useFakeTimers();
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   const authority = personalHostRuntime();
   const deploymentId = authority.discovery.deploymentId;
   const runtime = { current: async () => structuredClone(authority) };
-  const connector = { ready: true };
   const reach: boolean[] = [];
   const reports: Array<{ readonly seconds: number; readonly state: string }> = [];
   const accepted: Array<{ readonly seconds: number; readonly state: string }> = [];
-  const seconds = () => Math.round((Date.now() - startedAt) / 1_000);
+  const seconds = () => Math.round((performance.now() - startedAt) / 1_000);
   const home = { answer: async (_state: string): Promise<void> => undefined };
   const projection = {
     publish: async ({ state }: PersonalHostConnectProjection) => {
@@ -833,19 +822,9 @@ async function liveConnector() {
       structuredClone((stored = state)),
   };
   let orchestrator: PersonalHostConnectOrchestrator | undefined;
-  const supervisor = new CloudflaredConnectorSupervisor({
-    allocateMetricsPort: async () => 20_421,
-    fetch: async () => new Response(null, { status: connector.ready ? 200 : 503 }),
+  const supervisor = connectors.supervisor({
     onStatus: (status) => orchestrator?.onConnectorStatus(status),
-    privateFiles: {
-      ensureDirectory: async () => undefined,
-      removeFile: async () => undefined,
-      root: resourcesDirectory,
-      writeFileAtomic: async () => undefined,
-    } as unknown as DesktopPrivateFilesystem,
-    resourcesDirectory,
     runtime,
-    spawn: () => new FakeConnectorProcess(),
   });
   const controlPlane = new FakeControlPlane(authority);
   const routes = new FakeRoutes(authority);
@@ -876,7 +855,7 @@ async function liveConnector() {
   };
   return {
     accepted,
-    connector,
+    connectors,
     home,
     longestGapSeconds,
     orchestrator,
@@ -884,16 +863,6 @@ async function liveConnector() {
     reports,
     routes,
   };
-}
-
-class FakeConnectorProcess extends EventEmitter implements CloudflaredChildProcess {
-  readonly stderr = null;
-  readonly stdout = null;
-
-  kill(signal: NodeJS.Signals = "SIGTERM"): boolean {
-    queueMicrotask(() => this.emit("exit", null, signal));
-    return true;
-  }
 }
 
 async function orchestratorFixture(

@@ -58,11 +58,14 @@ export async function testConnectors() {
   /** Every process so far, by its order: each answers its checks on a port of its own. */
   const processes: TestConnectorProcess[] = [];
   const firstPort = 20_000;
-  return {
+  const connectors = {
     dataDirectory: resourcesDirectory,
+    /** Whether any of them can reach the internet, also one that starts now. */
+    online: true,
     processes,
     running: () => processes.filter(({ running }) => running),
     supervisor: (options: {
+      readonly healthIntervalMs?: number;
       readonly onStatus: (status: CloudflaredConnectorStatus) => void;
       readonly runtime: PersonalHostRuntimeSource;
     }) =>
@@ -71,7 +74,8 @@ export async function testConnectors() {
         allocateMetricsPort: async () => firstPort + processes.length,
         fetch: async (input) => {
           const asked = processes[Number(new URL(String(input)).port) - firstPort];
-          return new Response(null, { status: asked?.running && asked.ready ? 200 : 503 });
+          const ready = connectors.online && asked?.running && asked.ready;
+          return new Response(null, { status: ready ? 200 : 503 });
         },
         privateFiles: {
           ensureDirectory: async (directory) => void mkdirSync(directory, { recursive: true }),
@@ -93,4 +97,5 @@ export async function testConnectors() {
         },
       }),
   };
+  return connectors;
 }

@@ -433,8 +433,11 @@ describe("the connector of this Mac's Home", () => {
 
   it("is kept, and is the only one to report, when the Home restarts", async () => {
     const mac = await connectedMac();
+    mac.reports.splice(0);
     await mac.homeReady({ ...mac.home, observedAt: new Date().toISOString() });
     expect(mac.connectors.processes).toHaveLength(1);
+    // The Home forgot what it was told before it restarted, so it is told at once.
+    expect(mac.reports).toEqual(["ready"]);
 
     mac.reports.splice(0);
     mac.connectors.processes[0]!.ready = false;
