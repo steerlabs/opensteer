@@ -60,7 +60,18 @@ diff --git a/ios/RNSScreenStackHeaderConfig.mm b/ios/RNSScreenStackHeaderConfig.
 index e217b2411d20c85db3ec84bb87765c1e9407fd3b..4dc60669c04dd549bf9c9d9252642ff2588fb970 100644
 --- a/ios/RNSScreenStackHeaderConfig.mm
 +++ b/ios/RNSScreenStackHeaderConfig.mm
-@@ -240,16 +240,32 @@ RNS_IGNORE_SUPER_CALL_END
+@@ -212,7 +212,9 @@ RNS_IGNORE_SUPER_CALL_END
+   [self updateShadowStateWithSize:navigationBar.frame.size
+                        edgeInsets:[self computeEdgeInsetsOfNavigationBar:navigationBar]
+                       frameOrigin:navBarFrameInScreenView.origin];
+-  for (RNSScreenStackHeaderSubview *subview in self.reactSubviews) {
++  // Updating shadow state can synchronously unmount a header child and mutate
++  // the array we are enumerating.
++  for (RNSScreenStackHeaderSubview *subview in [self.reactSubviews copy]) {
+     [subview updateShadowStateInContextOfAncestorView:navigationBar];
+   }
+ }
+@@ -240,16 +242,32 @@ RNS_IGNORE_SUPER_CALL_END
    NSDirectionalEdgeInsets navBarMargins = [navigationBar directionalLayoutMargins];
    NSDirectionalEdgeInsets navBarContentMargins = [navigationBar.rnscreens_findContentView directionalLayoutMargins];
  

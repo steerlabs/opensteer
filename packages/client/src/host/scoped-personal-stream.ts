@@ -600,13 +600,16 @@ export class ScopedPersonalStream {
   }
 
   /**
-   * Applies one frame. `wireBytes` is the received text's size, checked against the frame's limit;
-   * a frame from the socket must also carry its shell's session.
+   * Applies one frame. `wireBytes` is the received text's size, checked against the limit of the
+   * frame the Host sent, whatever it reads as; a shell from the socket must also carry its session.
    */
   receive(input: unknown, wireBytes?: number) {
     const parsed = readScopedHostMessage(input);
     if (!parsed.success) return false;
-    if (wireBytes !== undefined && wireBytes > personalHostFrameMaxBytes(parsed.data))
+    if (
+      wireBytes !== undefined &&
+      wireBytes > personalHostFrameMaxBytes(input as ScopedHostMessage)
+    )
       throw new Error("Personal scope frame exceeds its encoded limit.");
     if (
       wireBytes !== undefined &&
@@ -908,7 +911,8 @@ export class ScopedPersonalStream {
       return;
     }
     if (frame.type === "host.removed") {
-      this.#deactivate(detail);
+      // The Host may still be sending it: a task this app cannot read is there all the same.
+      this.#unsubscribe(frame.subscriptionId, detail);
       this.#removeCheckpoint(detail.scope);
       return;
     }

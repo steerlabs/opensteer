@@ -797,10 +797,11 @@ const rowAddress = z.object({ ...change, operation: z.string(), entityKind: z.st
  * A commit's rows as this build can read them, or undefined when the commit cannot be trusted.
  * Every row's sequence and order is checked first, readable or not. A value it cannot read, of a
  * kind it knows, is that entity's removal: absent here exactly as it would be from the next
- * snapshot. A kind it does not know is left out. The scope's own task must read.
+ * snapshot. A kind it does not know is left out. Null: the scope's own task cannot be read.
  */
-function readableChanges(rows: readonly unknown[], through: unknown): unknown[] | undefined {
+function readableChanges(rows: readonly unknown[], through: unknown): unknown[] | null | undefined {
   const kept: unknown[] = [];
+  let ownTask = true;
   let last = -1;
   for (const row of rows) {
     const at = rowAddress.safeParse(row);
@@ -809,11 +810,21 @@ function readableChanges(rows: readonly unknown[], through: unknown): unknown[] 
     const { operation, entityKind, ...address } = at.data;
     const known = PersonalEntityKindSchema.safeParse(entityKind);
     if (PersonalChangeSchema.safeParse(row).success) kept.push(row);
-    else if (known.success && known.data === "thread") return undefined;
+    else if (known.success && known.data === "thread") ownTask = false;
     else if (known.success && operation === "upsert")
       kept.push({ ...address, operation: "remove", entityKind: known.data });
   }
-  return kept;
+  return ownTask ? kept : null;
+}
+
+/**
+ * What a detail scope's `frame` says to a build that cannot read the scope's own task. `addressed`
+ * is the frame without what it carries: one that cannot be read either is refused as it came.
+ */
+function unavailable(frame: Record<string, unknown>, addressed: unknown): unknown {
+  if (!ScopedHostMessageSchema.safeParse(addressed).success) return frame;
+  const { subscriptionId, generation, scope } = frame;
+  return { type: "host.removed", subscriptionId, generation, scope, reason: "unavailable" };
 }
 
 /** `input` without the rows and items this build has no shape for. */
@@ -823,6 +834,7 @@ function withoutUnreadable(input: unknown): unknown {
   if (frame.type === "host.changes") {
     const changes =
       Array.isArray(frame.changes) && readableChanges(frame.changes, frame.throughSequence);
+    if (changes === null) return unavailable(frame, { ...frame, changes: [] });
     return changes ? { ...frame, changes } : input;
   }
   if (
@@ -842,7 +854,11 @@ function withoutUnreadable(input: unknown): unknown {
         .filter(([name]) => name in snapshot)
         .map(([name, schema]) => [name, readable(schema, snapshot[name])]),
     );
-  if (!("tasks" in snapshot))
+  if (!("tasks" in snapshot)) {
+    if (!PersonalDetailThreadSchema.safeParse(snapshot.thread).success) {
+      const { snapshot: _snapshot, ...address } = frame;
+      return unavailable(frame, { ...address, type: "host.synchronized" });
+    }
     return {
       ...frame,
       snapshot: {
@@ -856,6 +872,7 @@ function withoutUnreadable(input: unknown): unknown {
         }),
       },
     };
+  }
   const lists = kept({ tasks: PersonalShellTaskSchema, visits: visit, attention });
   const tasks = new Set(
     Array.isArray(lists.tasks) ? lists.tasks.map((task: { id?: unknown }) => task.id) : [],
@@ -878,8 +895,9 @@ function withoutUnreadable(input: unknown): unknown {
  * A frame as an app reads it. A Home newer than the app may send a row, a task or a transcript
  * item whose shape this build does not have: a new kind, or a new value of something it knows.
  * That one thing is absent from what the app holds until the app updates, and the rest of the
- * frame applies, so its sequence is acknowledged and the session stays. Everything a frame and
- * its rows are addressed and ordered by must still read, and so must a detail scope's own task.
+ * frame applies, so its sequence is acknowledged and the session stays. A detail scope whose own
+ * task cannot be read is unavailable, as that task is absent from the lists. Everything a frame
+ * and its rows are addressed and ordered by must still read.
  * Writers use `ScopedHostMessageSchema`, which leaves nothing out.
  */
 export function readScopedHostMessage(input: unknown) {
