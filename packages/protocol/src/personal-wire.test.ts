@@ -300,7 +300,8 @@ describe("personal wire compatibility", () => {
       ).toEqual(retired.sort());
     }
     if (process.env[updateVariable] === "1") {
-      writeFileSync(baselinePath, `${JSON.stringify(current)}\n`);
+      // One property a line, so that git joins the changes of two branches by itself.
+      writeFileSync(baselinePath, `${JSON.stringify(current, null, 1)}\n`);
       return;
     }
     expect(
