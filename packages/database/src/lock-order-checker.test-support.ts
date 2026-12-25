@@ -403,18 +403,23 @@ function traceEdge(edge: LockOrderEdge): boolean {
   tracedSignatures.add(signature);
   return true;
 }
-type State = {
+/** What a transaction holds and has written, as far as the checks ask. */
+type Holdings = {
+  held: Map<string, Held>;
+  privateRows: Set<string>;
+  mutatedTables: Set<string>;
+  high?: Held;
+  last: Map<string, string>;
+};
+type State = Holdings & {
+  /** What it held as each savepoint began, oldest first. */
+  savepoints: { readonly name: string; readonly before: Holdings }[];
   database: string;
   tableNamespace: string;
   legacyPluginTables: boolean;
   statementId: number;
   statementEdges: Set<string>;
   statementViolations: Set<string>;
-  held: Map<string, Held>;
-  privateRows: Set<string>;
-  mutatedTables: Set<string>;
-  high?: Held;
-  last: Map<string, string>;
   migration: boolean;
   functions: Map<string, readonly string[]>;
   triggers: Map<string, readonly string[]>;
@@ -845,6 +850,7 @@ function sessionState(client: Client): State {
       high = strongest;
   }
   return {
+    savepoints: [],
     database: JSON.stringify([client.host, client.port, client.database]),
     tableNamespace: "",
     legacyPluginTables: false,
@@ -1055,6 +1061,32 @@ function requireSyncLock(
 function issuedInProduct(issuer: StatementOrigin): boolean {
   return !issuer.fromMigration && (productScope.getStore() === true || issuer.fromProduct);
 }
+const transactionControl = new Set(["begin", "start", "commit", "end", "rollback", "abort"]);
+function copyHoldings({ held, privateRows, mutatedTables, high, last }: Holdings): Holdings {
+  return {
+    held: new Map(held),
+    privateRows: new Set(privateRows),
+    mutatedTables: new Set(mutatedTables),
+    ...(high ? { high } : {}),
+    last: new Map(last),
+  };
+}
+/** Going back to a savepoint gives up what was locked since; releasing one keeps it. */
+function followSavepoint(state: State, ts: readonly Token[]): void {
+  const name = ts.findLast(({ text }) => text !== ";")!.text;
+  if (ts[0]!.text === "savepoint") {
+    state.savepoints.push({ name, before: copyHoldings(state) });
+    return;
+  }
+  const index = state.savepoints.findLastIndex((savepoint) => savepoint.name === name);
+  if (index < 0) return;
+  const [savepoint] = state.savepoints.splice(index);
+  if (ts[0]!.text === "release") return;
+  delete state.high;
+  Object.assign(state, copyHoldings(savepoint!.before));
+  // The savepoint itself stays, to go back to again.
+  state.savepoints.push(savepoint!);
+}
 async function checked(
   client: Client,
   config: QueryConfig,
@@ -1070,7 +1102,7 @@ async function checked(
     let starts = true;
     let control = false;
     for (const token of statementTokens) {
-      if (starts && ["begin", "start", "commit", "rollback"].includes(token.text)) control = true;
+      if (starts && transactionControl.has(token.text)) control = true;
       starts = token.text === ";" && token.depth === 0;
     }
     if (!control) {
@@ -1187,12 +1219,14 @@ async function checked(
     await trackAdvisories(client, config, origin, sessionState(client));
     return raw(client, config);
   }
-  if (op === "commit" || (op === "rollback" && !/rollback\s+to/iu.test(sql))) {
+  const commits = op === "commit" || op === "end";
+  const toSavepoint = op === "rollback" && statementTokens.some(({ text }) => text === "to");
+  if (commits || op === "abort" || (op === "rollback" && !toSavepoint)) {
     try {
       // Without an xid, no row change could have queued a deferred trigger.
       // Probing their tables anyway can deadlock a reader against fixture TRUNCATE.
       if (
-        op === "commit" &&
+        commits &&
         !state.migration &&
         state.deferredTables.length &&
         (await raw(client, "select pg_current_xact_id_if_assigned() is not null as assigned"))
@@ -1214,6 +1248,11 @@ async function checked(
   // It cannot participate in application row-lock cycles; test/application DML is checked.
   if (/kysely_migration_lock/u.test(sql) || origin.fromMigration) state.migration = true;
   if (state.migration) return raw(client, config);
+  if (toSavepoint || op === "savepoint" || op === "release") {
+    const result = await raw(client, config);
+    followSavepoint(state, statementTokens);
+    return result;
+  }
   state.statementId = ++statementSequence;
   state.statementEdges.clear();
   state.statementViolations.clear();
@@ -1310,14 +1349,18 @@ async function checked(
     ...config,
     text: statement,
   });
+  // An open savepoint locks and writes under an ID of its own, which this backend holds a lock on.
+  const ids = state.savepoints.length
+    ? "select $2::text union select transactionid::text from pg_locks where locktype = 'transactionid' and pid = pg_backend_pid() and mode = 'ExclusiveLock'"
+    : "select $2::text";
   const observed = await raw(client, {
-    text: tables
+    text: `with own(id) as (${ids}) select -1 as t, false as locked, id as key, null as value from own union all ${tables
       .map((table, index) => {
         const key = keyExpression(table, "r", keys[index]!);
         const relation = relations[index]!;
-        return `select ${index} as t, true as locked, ${key} as key, held.mode as value from public.pgrowlocks($${index + 3}) p join ${relation} r on r.ctid=p.locked_row cross join lateral unnest(p.pids,p.modes) as held(pid,mode) where held.pid=pg_backend_pid() and (held.mode <> 'For Key Share' or $1) union all select ${index}, false, ${key}, r.xmin::text from ${relation} r where r.xmin::text = $2`;
+        return `select ${index} as t, true as locked, ${key} as key, held.mode as value from public.pgrowlocks($${index + 3}) p join ${relation} r on r.ctid=p.locked_row cross join lateral unnest(p.xids,p.modes) as held(xid,mode) where held.xid::text in (select id from own) and (held.mode <> 'For Key Share' or $1) union all select ${index}, false, ${key}, r.xmin::text from ${relation} r where r.xmin::text in (select id from own)`;
       })
-      .join(" union all "),
+      .join(" union all ")}`,
     values: [
       classification.ts
         .map((token) => token.text)
@@ -1327,13 +1370,14 @@ async function checked(
       ...relations,
     ],
   });
+  const own = new Set(observed.rows.filter(({ t }) => t === -1).map(({ key }) => String(key)));
   for (const [index, table] of tables.entries()) {
     const prior = before[index]!;
     const rows = observed.rows.filter((row) => row.t === index);
     const locked = rows.filter((row) => row.locked);
     // Rows this transaction wrote, excluding those it had written before this statement.
     const written = rows
-      .filter((row) => !row.locked && prior.get(String(row.key)) !== xid)
+      .filter((row) => !row.locked && !own.has(prior.get(String(row.key)) ?? ""))
       .map((row) => String(row.key));
     const returned =
       mutation?.table === table ? result.rows.map((row) => String(row.__opensteer_lock_key)) : [];
