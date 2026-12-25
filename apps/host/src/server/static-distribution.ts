@@ -485,6 +485,10 @@ async function sendStaticFile(
   ownerOnly = false,
 ) {
   const cache = reply.hasHeader("set-cookie") ? "none" : file.cache;
+  // The stock interface's own scripts and styles: a browser fetches each once per release.
+  const compressed =
+    cache === "immutable" && !ownerOnly && /^text\/(?:css|javascript);/u.test(file.contentType);
+  if (compressed) void reply.header("vary", "Accept-Encoding");
   void reply
     .header(
       "cache-control",
@@ -494,7 +498,8 @@ async function sendStaticFile(
           ? "no-cache"
           : "no-store",
     )
-    .header("etag", file.etag);
+    // Weak: one tag for the same file in every encoding.
+    .header("etag", compressed ? `W/${file.etag}` : file.etag);
   if (matchesIfNoneMatch(request.headers["if-none-match"], file.etag)) {
     return reply.code(304).send();
   }
@@ -516,10 +521,11 @@ async function sendStaticFile(
       await handle.close();
       return reply.code(500).send();
     }
-    return reply
-      .header("content-length", String(file.size))
-      .type(file.contentType)
-      .send(handle.createReadStream());
+    void reply.header("content-length", String(file.size)).type(file.contentType);
+    const stream = handle.createReadStream();
+    if (compressed) reply.compress(stream);
+    else void reply.send(stream);
+    return reply;
   } catch (error) {
     await handle.close().catch(() => undefined);
     throw error;
