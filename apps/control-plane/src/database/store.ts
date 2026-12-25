@@ -434,7 +434,9 @@ export class ControlPlaneStore {
     const lock = (transaction: Transaction<ControlPlaneDatabaseSchema>) =>
       this.#lockAdoption(transaction, ownerAccountId, input, fingerprint);
     await this.purgeExpiredAdoptionResults();
-    const { completed } = await this.#database.transaction().execute(lock);
+    const { completed, existing: initialExisting } = await this.#database
+      .transaction()
+      .execute(lock);
     if (completed) {
       ({ receipt, provisioningBundle, resultExpiresAt } = completed);
     } else {
@@ -452,7 +454,14 @@ export class ControlPlaneStore {
       }
       const result = await this.#database.transaction().execute(async (transaction) => {
         const { completed: meanwhile, existing, owner } = await lock(transaction);
+        await options.guard?.(transaction);
         if (meanwhile) return meanwhile;
+        if (initialExisting && !existing) {
+          throw new ControlPlaneError(
+            "conflict",
+            "Account adoption authority is no longer current",
+          );
+        }
         let response: DeploymentProvisioningResult;
         if (existing) {
           if (!("admissionId" in verifiedReceipt.authorizedBy))
@@ -470,7 +479,6 @@ export class ControlPlaneStore {
             transaction,
             true,
           );
-        await options.guard?.(transaction);
         const bundle = adoptedHostProvisioningBundle(this.#issuer, input, response);
         const sealed = this.#adoptionOperationCipher!.seal(input.proof.proofId, bundle);
         const now = new Date();
