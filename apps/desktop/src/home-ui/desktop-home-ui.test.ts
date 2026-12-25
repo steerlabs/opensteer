@@ -1018,7 +1018,7 @@ describe("the main window's UI for its Home", () => {
   });
 
   it("reloads an externally killed renderer without blaming the custom build", async () => {
-    const { ui, home, window } = await setup();
+    const { ui, home, window, advance } = await setup();
     const { deployment, origin } = newHome();
     home.active = { n: 1, compatible: true };
     await ui.attach(deployment);
@@ -1027,6 +1027,27 @@ describe("the main window's UI for its Home", () => {
     expect(window.loads).toEqual([place, place]);
     await ui.reload();
     expect(ui.servedOrigin()).toBe(origin);
+    advance(60_000);
+    await ui.rendererFailed(place, new Error("SIGTERM"), "killed");
+    expect(ui.servedOrigin()).toBe(origin);
+    // One that keeps ending is the build's own doing, and must not load for ever.
+    await ui.rendererFailed(place, new Error("SIGTERM"), "killed");
+    expect(ui.servedOrigin()).toBeNull();
+    expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
+  });
+
+  it("loads Opensteer's own page again when its process ends, and not for ever", async () => {
+    const { ui, window, advance } = await setup();
+    const place = window.current;
+    await ui.rendererFailed(place, new Error("load failed"));
+    expect(window.loads).toEqual([]);
+    await ui.rendererFailed(place, new Error("crashed"), "crashed");
+    expect(window.loads).toEqual([place]);
+    await ui.rendererFailed(place, new Error("crashed"), "crashed");
+    expect(window.loads).toEqual([place]);
+    advance(60_000);
+    await ui.rendererFailed(place, new Error("SIGTERM"), "killed");
+    expect(window.loads).toEqual([place, place]);
   });
 
   it("falls back to stock UI on empty-URL boot timeout and on renderer/load/preload failures", async () => {
