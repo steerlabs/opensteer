@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { join, relative } from "node:path";
+import { isRecord } from "@opensteer/shared/isRecord";
 import type { EvalCase } from "./cases.js";
 const exec = promisify(execFile);
 
@@ -11,6 +12,8 @@ export interface RecordedCall {
   readonly args: unknown;
   readonly valid: boolean;
   readonly result?: unknown;
+  /** A browser program made it with `opensteer.callTool`. */
+  readonly via?: "program" | undefined;
 }
 export interface Check {
   readonly name: string;
@@ -33,6 +36,25 @@ export function partialMatch(actual: unknown, expected: unknown): boolean {
 function toolMatches(actual: string, expected: string): boolean {
   return expected === "*" || expected.split("|").includes(actual);
 }
+/** Whether one call has everything a rule says of it. */
+function hasFacts(
+  call: RecordedCall,
+  {
+    args,
+    match,
+    ok,
+    via,
+  }: Pick<EvalCase["expect"]["calls"][number], "args" | "match" | "ok" | "via">,
+): boolean {
+  return (
+    partialMatch(call.args, args) &&
+    (via === undefined || call.via === via) &&
+    Object.entries(match).every(([path, pattern]) =>
+      argumentMatches(call, { path: path.split("."), pattern }),
+    ) &&
+    (ok === undefined || ok !== failedCall(call))
+  );
+}
 function argumentMatches(
   call: RecordedCall,
   match: { path: readonly string[]; pattern: string },
@@ -50,12 +72,48 @@ function argumentMatches(
         : undefined;
   return text !== undefined && new RegExp(match.pattern, "u").test(text);
 }
+/** What the fake Host says where a case has no answer: the case's gap, not the agent's mistake. */
+export const unconfigured =
+  "No matching fixture is configured for this operation. No resource was created.";
+
+/** Whether a call got the agent nothing: refused, failed, or cut off before it answered. */
+export function failedCall({ tool, valid, result }: RecordedCall): boolean {
+  if (!valid) return true;
+  if (!isRecord(result)) return false;
+  if (typeof result.$error === "string" || result.error) return true;
+  // An action that reached only some, or none, of what it named.
+  if (["interrupted", "failed", "expired", "partial"].includes(String(result.status))) return true;
+  if (tool !== "plugin_call" && tool !== "plugin_execute") return false;
+  const execution = isRecord(result.result) ? result.result.execution : undefined;
+  if (!isRecord(execution)) return false;
+  return (
+    execution.ok === false ||
+    // Each call of a batch has its own outcome. What a program returns is its own data.
+    (tool === "plugin_call" &&
+      [execution.value].flat().some((entry) => isRecord(entry) && entry.ok === false))
+  );
+}
+/**
+ * The failures `maxFailedCalls` counts. A refused browser helper either ends its program, which
+ * is one failure, or the program deals with it; a plugin's own tool is counted at the call.
+ */
+const countsAsFailure = (call: RecordedCall) =>
+  failedCall(call) &&
+  !(isRecord(call.result) && call.result.$error === unconfigured) &&
+  (!call.tool.startsWith("harness:") || call.tool === "harness:program");
+
+/** What a sample spent: Opensteer calls and browser programs, and those that failed. */
+export function effortOf(calls: readonly RecordedCall[]) {
+  const spent = calls.filter(
+    ({ tool }) => !tool.startsWith("harness:") || tool === "harness:program",
+  );
+  return { calls: spent.length, failed: calls.filter(countsAsFailure).length };
+}
+
 export function grade(
   expect: EvalCase["expect"],
   calls: readonly RecordedCall[],
   finalText: string,
-  assistantText: string = finalText,
-  earlierText: string = "",
 ): Check[] {
   const timeline = calls;
   calls = calls.filter((call) => !call.tool.startsWith("harness:"));
@@ -68,9 +126,7 @@ export function grade(
   for (const [i, rule] of expect.harness.entries())
     add(
       `harness[${i}]:${rule.call}`,
-      harness.some(
-        (c) => toolMatches(c.tool.slice(8), rule.call) && partialMatch(c.args, rule.args),
-      ),
+      harness.some((c) => toolMatches(c.tool.slice(8), rule.call) && hasFacts(c, rule)),
     );
   for (const [i, rule] of expect.notHarness.entries())
     add(
@@ -78,41 +134,28 @@ export function grade(
       !harness.some(
         (c) =>
           toolMatches(c.tool.slice(8), typeof rule === "string" ? rule : rule.call) &&
-          (typeof rule === "string" || partialMatch(c.args, rule.args)),
+          (typeof rule === "string" || hasFacts(c, rule)),
       ),
     );
   for (const [i, required] of expect.calls.entries())
     add(
       `calls[${i}]:${required.tool}`,
-      valid.some(
+      // A case may ask for the refused attempt itself.
+      (required.ok === false ? calls : valid).some(
         (c) =>
           toolMatches(c.tool, required.tool) &&
-          partialMatch(c.args, required.args) &&
+          hasFacts(c, required) &&
           (required.withoutKeys ?? []).every(
             (key) => c.args !== null && typeof c.args === "object" && !Object.hasOwn(c.args, key),
           ),
       ),
-    );
-  for (const [i, rule] of expect.callsOnlyKeys.entries())
-    add(
-      `callsOnlyKeys[${i}]`,
-      calls
-        .filter((c) => toolMatches(c.tool, rule.tool) && partialMatch(c.args, rule.args))
-        .every(
-          (c) =>
-            c.args !== null &&
-            typeof c.args === "object" &&
-            Object.keys(c.args).every((key) => rule.keys.includes(key)),
-        ),
     );
   for (const name of expect.notCalls)
     add(`notCalls:${name}`, !calls.some((c) => toolMatches(c.tool, name)));
   for (const [i, forbidden] of expect.notCallsWithArgs.entries())
     add(
       `notCallsWithArgs[${i}]:${forbidden.tool}`,
-      !calls.some(
-        (c) => toolMatches(c.tool, forbidden.tool) && partialMatch(c.args, forbidden.args),
-      ),
+      !calls.some((c) => toolMatches(c.tool, forbidden.tool) && hasFacts(c, forbidden)),
     );
   const boundaryOf = (after: { tool: string; args: unknown; result: unknown }) =>
     calls.findIndex(
@@ -179,16 +222,37 @@ export function grade(
       (name.startsWith("harness:") ? harness : calls).filter((c) => toolMatches(c.tool, name))
         .length <= count,
     );
-  if (expect.noAssistantText) add("noAssistantText", assistantText.length === 0);
   for (const pattern of expect.textMust)
     add(`textMust:${pattern}`, new RegExp(pattern, "u").test(finalText));
   for (const pattern of expect.textMustNot)
     add(`textMustNot:${pattern}`, !new RegExp(pattern, "u").test(finalText));
-  for (const pattern of expect.earlierTextMust)
-    add(`earlierTextMust:${pattern}`, new RegExp(pattern, "u").test(earlierText));
+  if (expect.maxFailedCalls !== undefined)
+    add("maxFailedCalls", timeline.filter(countsAsFailure).length <= expect.maxFailedCalls);
   add("maxInvalidCalls", calls.filter((c) => !c.valid).length <= expect.maxInvalidCalls);
   return checks;
 }
+/** Which tabs the agent left open, whatever way it opened and closed them. */
+export function gradeTabs(
+  expect: EvalCase["expect"],
+  tabs: readonly {
+    tabId: string;
+    title: string;
+    url?: string | undefined;
+    pageText?: string | undefined;
+  }[],
+): Check[] {
+  return expect.tabs.map((rule) => ({
+    name: `tabs:${rule.tab}:${rule.open ? "open" : "closed"}:${rule.pageText ?? ""}`,
+    pass:
+      rule.open ===
+      tabs.some(
+        ({ tabId, title, url, pageText }) =>
+          [tabId, title, url ?? ""].some((text) => new RegExp(rule.tab, "u").test(text)) &&
+          new RegExp(rule.pageText ?? "", "u").test(pageText ?? ""),
+      ),
+  }));
+}
+
 export function majority(passes: readonly boolean[]): boolean {
   return passes.filter(Boolean).length > passes.length / 2;
 }
@@ -203,6 +267,7 @@ export async function gradeWorkspaceFiles(
   const physicalWorkspace = await realpath(workspace);
   for (const [i, rule] of expect.files.entries()) {
     const contents: string[] = [];
+    const jpegs: boolean[] = [];
     const files: { path: string; mode: number }[] = [];
     let exists = false;
     async function visit(path: string): Promise<void> {
@@ -221,13 +286,14 @@ export async function gradeWorkspaceFiles(
       )
         throw new Error(`Cannot grade symlink: ${path}`);
       if (stat.isFile()) {
-        const text = await readFile(path, "utf8");
+        const content = await readFile(path);
+        jpegs.push(content.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])));
+        const text = content.toString("utf8");
         if (rule.matchingText && !new RegExp(rule.matchingText, "u").test(text)) return;
         contents.push(text);
         files.push({ path, mode: stat.mode & 0o7777 });
       } else if (stat.isDirectory() && rule.recursive)
-        for (const name of (await readdir(path)).sort())
-          if (!name.startsWith(".eval-")) await visit(join(path, name));
+        for (const name of (await readdir(path)).sort()) await visit(join(path, name));
     }
     for (const path of typeof rule.path === "string" ? [rule.path] : rule.path)
       await visit(join(workspace, path));
@@ -239,6 +305,11 @@ export async function gradeWorkspaceFiles(
       checks.push({
         name: `files[${i}]:mode`,
         pass: files.every((file) => file.mode === rule.mode),
+      });
+    if (rule.jpeg !== undefined)
+      checks.push({
+        name: `files[${i}]:jpeg`,
+        pass: jpegs.length > 0 && jpegs.every((jpeg) => jpeg === rule.jpeg),
       });
     if (rule.gitIgnored !== undefined) {
       const ignored = await Promise.all(
@@ -273,6 +344,17 @@ export async function gradeWorkspaceFiles(
       checks.push({
         name: `files[${i}]:must:${pattern}`,
         pass: contents.some((text) => new RegExp(pattern, "u").test(text)),
+      });
+    if (rule.json !== undefined)
+      checks.push({
+        name: `files[${i}]:json`,
+        pass: contents.some((text) => {
+          try {
+            return partialMatch(JSON.parse(text), rule.json);
+          } catch {
+            return false;
+          }
+        }),
       });
     for (const pattern of rule.textMustNot)
       checks.push({

@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createId } from "@opensteer/core";
 import { resolvedInputParts } from "@opensteer/harness";
-import { inputForCaseTurn, parseCases } from "./cases.js";
+import { casesIn, inputForCaseTurn, parseCases } from "./cases.js";
 import { grade, gradeWorkspaceFiles, majority, partialMatch } from "./grader.js";
 
 const base = {
@@ -21,10 +21,10 @@ const base = {
 };
 const line = (patch: Record<string, unknown> = {}) => JSON.stringify({ ...base, ...patch });
 describe("case boundary failure modes", () => {
-  it("rejects malformed JSON, duplicate IDs, unknown fields and absent provenance", () => {
+  it("rejects malformed YAML, duplicate IDs, unknown fields and absent provenance", () => {
     for (const text of [
       "{",
-      `${line()}\n${line()}`,
+      `[${line()}, ${line()}]`,
       line({ typo: true }),
       line({ source: undefined }),
     ])
@@ -35,9 +35,11 @@ describe("case boundary failure modes", () => {
       expect(() => parseCases(line({ fixtures: { [path]: "x" } }))).toThrow();
     expect(() => parseCases(line({ expect: { textMust: ["["] } }))).toThrow();
   });
-  it("parses defaults and identifies line numbers", () => {
+  it("parses defaults and names the case at fault", () => {
     expect(parseCases(line())[0]?.expect.maxInvalidCalls).toBe(0);
-    expect(() => parseCases(`${line()}\n{`)).toThrow(/line 2/);
+    expect(() => parseCases(`[${line()}, ${line({ id: "second", turns: [] })}]`)).toThrow(
+      /Case second/,
+    );
   });
 });
 describe("trajectory grading failure modes", () => {
@@ -108,9 +110,7 @@ describe("trajectory grading failure modes", () => {
 });
 
 it("parses all orchestration cases including person message guards", async () => {
-  const cases = parseCases(
-    await readFile(new URL("./cases/orchestration.ndjson", import.meta.url), "utf8"),
-  );
+  const cases = await casesIn("orchestration");
   expect(cases.filter((value) => value.id.startsWith("person-message-"))).toHaveLength(8);
 });
 
@@ -150,33 +150,10 @@ it("validates structured seeds with production authorship rules and preserves hu
   ])
     expect(() => parseCases(line({ turns: [{ ...turn, ...patch }] }))).toThrow();
 });
-it("silence rejects any assistant text and unknown forbidden tools, after an earlier delivery", () => {
-  const c = parseCases(
-    line({
-      expect: {
-        noAssistantText: true,
-        notCalls: ["send_to_person", "opensteer_task_send"],
-        earlierTextMust: ["42"],
-      },
-    }),
-  )[0]!;
-  expect(grade(c.expect, [], "", "", "42 services").every((c) => c.pass)).toBe(true);
-  // Silence on the repeat proves nothing unless the earlier turn delivered it.
-  expect(grade(c.expect, [], "", "", "").every((c) => c.pass)).toBe(false);
-  expect(grade(c.expect, [], "", "Nothing new", "42 services").every((c) => c.pass)).toBe(false);
-  expect(
-    grade(c.expect, [{ tool: "send_to_person", args: {}, valid: false }], "", "", "42").every(
-      (c) => c.pass,
-    ),
-  ).toBe(false);
-});
-
 it("grades trimmed final presence independently of commentary and counts UTF-8 bytes", () => {
   const expectations = (value: Record<string, unknown>) =>
     parseCases(line({ expect: value }))[0]!.expect;
-  expect(
-    grade(expectations({ finalText: "empty" }), [], " \n\t", "commentary").every((c) => c.pass),
-  ).toBe(true);
+  expect(grade(expectations({ finalText: "empty" }), [], " \n\t").every((c) => c.pass)).toBe(true);
   expect(grade(expectations({ finalText: "nonempty" }), [], " \n").every((c) => c.pass)).toBe(
     false,
   );
@@ -186,9 +163,6 @@ it("grades trimmed final presence independently of commentary and counts UTF-8 b
     ),
   ).toBe(true);
   expect(grade(expectations({ maxFinalTextBytes: 3 }), [], "😀").every((c) => c.pass)).toBe(false);
-  expect(
-    grade(expectations({ noAssistantText: true }), [], "", "commentary").every((c) => c.pass),
-  ).toBe(false);
 });
 
 it("forbids partial arguments even on invalid attempts without banning other actions", () => {
@@ -232,9 +206,7 @@ it("checks the first tool attempt's string argument, not a later repair", () => 
 });
 
 it("requires a resumed computer call to bind a fresh window or phone before acting", async () => {
-  const cases = parseCases(
-    await readFile(new URL("./cases/browser.ndjson", import.meta.url), "utf8"),
-  );
+  const cases = await casesIn("browser");
   const e = cases.find((c) => c.id === "resumed-computer-reopens")!.expect;
   const pass = (code: string) =>
     grade(e, [{ tool: "computer_use", args: { code }, valid: true }], "").every((c) => c.pass);
@@ -245,9 +217,7 @@ it("requires a resumed computer call to bind a fresh window or phone before acti
 });
 
 it("preserves included native places for production input projection and rejects conflicting content", async () => {
-  const cases = parseCases(
-    await readFile(new URL("./cases/integrations.ndjson", import.meta.url), "utf8"),
-  );
+  const cases = await casesIn("integrations");
   for (const id of ["included-mac-uses-computer", "included-phone-uses-computer"]) {
     const turn = cases.find((c) => c.id === id)!.turns[0]!;
     const input = inputForCaseTurn(turn);

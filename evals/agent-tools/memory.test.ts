@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -7,12 +7,12 @@ import {
   ThreadUpdateOutputSchema,
 } from "../../packages/agent-tools/src/tools/outputs.js";
 import { agentTools, toolsFor } from "@opensteer/agent-tools";
-import { CaseSchema, caseAtTime, inputForCaseTurn, parseCases } from "./cases.js";
+import { CaseSchema, allCases, caseAtTime, casesIn, inputForCaseTurn } from "./cases.js";
 import { grade, gradeWorkspaceFiles, gradeToolBoundary } from "./grader.js";
 import { startFakeHost } from "./host.js";
 
-const memoryCases = async () =>
-  parseCases(await readFile(new URL("./cases/memory.ndjson", import.meta.url), "utf8"));
+const everyCase = await allCases();
+const memoryCases = () => casesIn("memory");
 const expectations = (files: unknown[]) => CaseSchema.shape.expect.parse({ files });
 
 describe("Workspace file outcomes", () => {
@@ -71,11 +71,7 @@ describe("Workspace file outcomes", () => {
 });
 
 it("validates the complete corpus and preserves Trigger and task wake authorship", async () => {
-  const directory = new URL("./cases/", import.meta.url);
-  const files = (await readdir(directory)).filter((name) => name.endsWith(".ndjson"));
-  const corpus = parseCases(
-    (await Promise.all(files.map((name) => readFile(new URL(name, directory), "utf8")))).join("\n"),
-  );
+  const corpus = everyCase;
   const cases = corpus.filter((c) => c.area === "memory");
   expect(cases.map((entry) => entry.id)).toEqual(
     expect.arrayContaining(["memory-remember-fact", "memory-trivial-task-wake"]),
@@ -118,7 +114,7 @@ it("uses production worker wakes and requires a brief outcome for task wakes", a
   expect(grade(chat.expect, [], "No new messages; nothing changed.").every((c) => c.pass)).toBe(
     true,
   );
-  expect(grade(chat.expect, [], "", "").every((c) => c.pass)).toBe(false);
+  expect(grade(chat.expect, [], "").every((c) => c.pass)).toBe(false);
 });
 
 it("keeps a meeting ongoing at the actual Run time rather than a stale wake time", async () => {

@@ -1,6 +1,9 @@
 import { discover } from "@opensteer/agent-tools/discover";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { once } from "node:events";
+import { existsSync, statSync } from "node:fs";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { isRecord } from "@opensteer/shared/isRecord";
@@ -15,17 +18,35 @@ import {
   type CallToolResult,
 } from "@modelcontextprotocol/sdk/types.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { createId, refused, ThreadSchema } from "@opensteer/core";
+import {
+  appFolderSegments,
+  createId,
+  OpensteerError,
+  refused,
+  ThreadSchema,
+} from "@opensteer/core";
 import { agentToolFailureResult, agentToolRecordResult, agentTools } from "@opensteer/agent-tools";
 import { OpensteerMcpService } from "../../apps/host/src/mcp/opensteer-mcp-service.js";
 import type { AgentToolHandlers } from "../../apps/host/src/mcp/handlers/types.js";
 import { TriggerToolHandlers } from "../../apps/host/src/mcp/handlers/triggers.js";
+import { serverSourceFolder } from "../../apps/host/src/plugins/parts/server-source.js";
+import { staticBundleFiles } from "../../apps/host/src/threads/static-bundle-files.js";
 import { commandSubject } from "../../packages/database/src/resource-access.js";
-import type { RunToolScope } from "../../apps/host/src/agents/run-tool-tokens.js";
+import { CommandTools } from "../../apps/host/src/mcp/handlers/commands.js";
+import type { RunToolScope, ToolExposureMode } from "../../apps/host/src/agents/run-tool-tokens.js";
 
 import { type EvalCase } from "./cases.js";
-import { partialMatch, gradeToolBoundary, type Check, type RecordedCall } from "./grader.js";
+import {
+  failedCall,
+  partialMatch,
+  gradeToolBoundary,
+  unconfigured,
+  type Check,
+  type RecordedCall,
+} from "./grader.js";
 import { TabFixture, tabFixtureTools } from "./tab-fixture.js";
+import { OrdinaryHome } from "./ordinary-home.js";
+import { PluginFixture, pluginFixtureTools } from "./plugin-fixture.js";
 import { BrowserFixtureSchema } from "./cases.js";
 
 // These are test doubles, never a real Host store, grant, credential or integration.
@@ -41,7 +62,12 @@ const bodySchema = z.looseObject({
   id: z.union([z.string(), z.number(), z.null()]).optional(),
 });
 
-export async function startFakeHost(testCase: EvalCase, workspace?: string) {
+export async function startFakeHost(
+  testCase: EvalCase,
+  workspace?: string,
+  /** How this engine's Runs are offered their tools, as `toolExposureForDriver` says. */
+  toolExposure?: ToolExposureMode,
+) {
   const calls: RecordedCall[] = [];
   const boundaryChecks: Check[] = [];
   const secret = randomUUID();
@@ -58,6 +84,7 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
     iat: Math.floor(Date.now() / 1000),
     iss: "opensteer-host",
     jti: randomUUID(),
+    ...(toolExposure ? { toolExposure } : {}),
   };
   const agentToken = randomUUID();
   const connectionId = createId("agentConnection");
@@ -106,10 +133,24 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
       }),
     },
   );
+  // What a person's own full-access task may change, found by the product's own search.
+  const commands = new CommandTools({
+    database: undefined as never,
+    administration: undefined as never,
+    registry: {} as never,
+    requests: () => ({ offersBrowserExits: () => true }) as never,
+    secretDigestKey: Buffer.alloc(32, 0x33),
+    scope: async (caller) => ({
+      scope: null,
+      grant: null,
+      mode: testCase.accessMode,
+      execution: { subject: commandSubject(caller.key) } as never,
+    }),
+  });
   const handlers: AgentToolHandlers = {
     discover: async () => unavailable(),
     opensteer_ai_account_list: async () => unavailable(),
-    opensteer_commands: async () => unavailable(),
+    opensteer_commands: (call) => commands.opensteer_commands(call),
     opensteer_command: async () => unavailable(),
     opensteer_state: async () => unavailable(),
     computer_list: async () => unavailable(),
@@ -220,7 +261,19 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
     },
   });
   const tabs = new TabFixture(testCase.browser ?? BrowserFixtureSchema.parse({}), scope.threadId);
+  const home = new OrdinaryHome(testCase, scope.threadId, tabs);
   const appServers = await startAppServers(testCase.appServers, calls);
+  const plugins = testCase.plugins.length
+    ? new PluginFixture(testCase.plugins, (tool, args, result) =>
+        calls.push({
+          at: Date.now(),
+          tool: `harness:plugin:${tool}`,
+          args,
+          valid: !isRecord(result) || !("error" in result),
+          result,
+        }),
+      )
+    : undefined;
   const mocks = withFixtureUrls(testCase.mocks, appServers.urls, workspace) as EvalCase["mocks"];
   const sessions: { server: Server; transport: StreamableHTTPServerTransport }[] = [];
   const clients: Client[] = [];
@@ -284,6 +337,7 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
       ...sessions.map(({ server }) => server.close()),
       agent.close(),
       appServers.close(),
+      plugins?.close(),
     ]);
     await closeHttpServerNow(http);
     const failures = closed.filter((result) => result.status === "rejected");
@@ -303,42 +357,66 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
         }) as unknown as Transport,
       );
       const { tools } = await client.listTools();
-      const offered = new Set(tools.map(({ name }) => name));
       const instructions = client.getInstructions() ?? "";
       endpoints.set(name, { client, tools, instructions });
       // MCP calls and Browser Harness opensteer.callTool both arrive here, as in production.
       const dispatch = async (
-        name: string,
-        args: Record<string, unknown>,
+        asked: string,
+        input: Record<string, unknown>,
         index: number,
       ): Promise<CallToolResult> => {
-        const original = await client.callTool({ name, arguments: args });
+        const { tool: name, args } = proxiedCall(asked, input);
+        const original = await client.callTool({ name: asked, arguments: input });
         const definition =
           name === "discover" ? discover : agentTools.find((tool) => tool.name === name);
         const valid =
           !!definition &&
-          offered.has(name) &&
           (original.isError !== true ||
             (isRecord(original.structuredContent) &&
               isRecord(original.structuredContent.error) &&
               original.structuredContent.error.message === validated));
-        calls[index] = { at: calls[index]?.at ?? Date.now(), tool: name, args, valid };
+        const called = {
+          at: calls[index]?.at ?? Date.now(),
+          tool: name,
+          args,
+          via: calls[index]?.via,
+        };
+        calls[index] = { ...called, valid };
+        if (asked === "tool_search") {
+          // Finding a tool is the engine's own step elsewhere, and is not graded.
+          const valid = original.isError !== true;
+          calls[index] = { ...calls[index]!, tool: "harness:tool_search", valid };
+          return original as CallToolResult;
+        }
         if (!valid) return original as CallToolResult;
+        if (name === "opensteer_commands" && !Object.hasOwn(mocks, name)) {
+          calls[index] = { ...calls[index]!, result: original.structuredContent };
+          return original as CallToolResult;
+        }
+        if (name === "opensteer_plugin_publish" && workspace)
+          try {
+            await checkPublishedFolders(args.parts, workspace);
+          } catch (error) {
+            if (!(error instanceof OpensteerError)) throw error;
+            const { code, message, next } = error;
+            const failure = agentToolFailureResult({ code, message, next });
+            calls[index] = { ...calls[index]!, result: failure.structuredContent };
+            return failure;
+          }
         const fixture = Object.hasOwn(mocks, name)
           ? mocks[name]
           : tabFixtureTools.has(name)
             ? undefined
-            : taskFixtureResult(testCase, name, args, scope.threadId);
-        // Nothing configured for this tool: its empty answer, or an unavailable refusal when its
-        // output has no place for one. The call was valid; only the case's answer is missing.
-        let result =
-          fixture !== undefined || tabFixtureTools.has(name)
-            ? fixture
-            : definition!.output.safeParse(defaultResult(name)).success
-              ? defaultResult(name)
-              : { $error: unconfigured, $code: "unavailable" };
+            : plugins && pluginFixtureTools.has(name)
+              ? await plugins.call(name, args)
+              : home.call(name, args);
+        // Where neither the case nor an ordinary Home has an answer, the call was still valid.
+        let result: unknown =
+          fixture === undefined && !tabFixtureTools.has(name)
+            ? { $error: unconfigured, $code: "unavailable" }
+            : fixture;
         // A Home that changed answers with the change: `$after` reads `changed` once an earlier
-        // accepted call in this sample matched `call` (tool and partial arguments), else
+        // call in this sample that worked matched `call` (tool and partial arguments), else
         // `before`, so a model that checks its own work sees what the Home would show. It may
         // stand for a whole mock or for one `$byArgs` entry's result.
         const changed = (value: unknown): unknown => {
@@ -349,7 +427,8 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
             .slice(0, index)
             .some(
               (previous) =>
-                previous?.valid === true &&
+                previous?.result !== undefined &&
+                !failedCall(previous) &&
                 previous.tool === call.tool &&
                 partialMatch(previous.args, isRecord(call.args) ? call.args : {}),
             );
@@ -380,9 +459,7 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
         }
         if (isRecord(result) && typeof result.$error === "string") {
           calls[index] = {
-            at: calls[index]?.at ?? Date.now(),
-            tool: name,
-            args,
+            ...called,
             valid,
             result,
           };
@@ -394,16 +471,11 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
         }
         if (result === undefined) {
           const answered = tabs.call(name, args);
-          calls[index] = {
-            at: calls[index]?.at ?? Date.now(),
-            tool: name,
-            args,
-            valid,
-            result: "result" in answered ? answered.result : answered,
-          };
-          return "result" in answered
-            ? agentToolRecordResult(answered.result)
-            : agentToolFailureResult(answered.error);
+          if ("error" in answered) {
+            calls[index] = { ...called, valid, result: answered };
+            return agentToolFailureResult(answered.error);
+          }
+          result = answered.result;
         }
         // Keep successful automation changes readable; fixed fixture timestamps otherwise
         // contradict the real Run clock and provoke spurious repair attempts.
@@ -452,16 +524,14 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
         if (!output.success) {
           const message = `${testCase.id}: invalid mock output for ${name}: ${output.error.message}`;
           calls[index] = {
-            at: calls[index]?.at ?? Date.now(),
-            tool: name,
-            args,
+            ...called,
             valid: false,
             result: { error: message },
           };
           return agentToolFailureResult({ code: "invalid_mock_output", message });
         }
         result = output.data;
-        calls[index] = { at: calls[index]?.at ?? Date.now(), tool: name, args, valid, result };
+        calls[index] = { ...called, valid, result };
         if (name === "plugin_describe" || !isRecord(result)) {
           return { content: [{ type: "text", text: JSON.stringify(result) }] };
         }
@@ -475,11 +545,18 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
             ...(await gradeToolBoundary(
               testCase.expect,
               calls,
-              { tool: request.name, args },
+              proxiedCall(request.name, args),
               workspace,
             )),
           );
-        const index = calls.push({ at: Date.now(), tool: request.name, args, valid: false }) - 1;
+        const index =
+          calls.push({
+            at: Date.now(),
+            tool: request.name,
+            args,
+            valid: false,
+            via: "program",
+          }) - 1;
         const result = await dispatch(request.name, args, index);
         res
           .writeHead(200, { "content-type": "application/json" })
@@ -520,7 +597,7 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
               ...(await gradeToolBoundary(
                 testCase.expect,
                 calls,
-                { tool: params.data.name, args: params.data.arguments ?? {} },
+                proxiedCall(params.data.name, params.data.arguments ?? {}),
                 workspace,
               )),
             );
@@ -550,166 +627,70 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
   }
 }
 
+/** Antigravity reaches most Opensteer tools through `tool_call`; a case means the tool itself. */
+function proxiedCall(tool: string, args: unknown): { tool: string; args: Record<string, unknown> } {
+  const input = isRecord(args) ? args : {};
+  return tool === "tool_call" && typeof input.name === "string"
+    ? { tool: input.name.trim(), args: isRecord(input.arguments) ? input.arguments : {} }
+    : { tool, args: input };
+}
+
+/**
+ * The product's own rules for the folders a publish names, over the sample's files: refused as
+ * it refuses them, before the case's answer is given.
+ */
+async function checkPublishedFolders(given: unknown, agentHome: string): Promise<void> {
+  if (!isRecord(given)) return;
+  const root = { computerId: createId("runner"), path: agentHome };
+  const { pages, sandbox, server } = given;
+  if (isRecord(server) && typeof server.source === "string" && !server.sourceOnTarget) {
+    const { path } = serverSourceFolder(root, server.source);
+    if (!statSync(path, { throwIfNoEntry: false })?.isDirectory())
+      throw refused("conflict", `${path} is missing`);
+  }
+  for (const part of [pages, sandbox]) {
+    if (!isRecord(part) || typeof part.path !== "string") continue;
+    if (/\.html?$/iu.test(part.path)) {
+      if (!existsSync(join(agentHome, ...appFolderSegments(part.path))))
+        throw refused("not_found", "Path does not exist");
+      continue;
+    }
+    await staticBundleFiles(
+      {
+        list: async ({ parentKey }) => ({
+          rootScope: "eval",
+          cursor: null,
+          entries: (await readdir(join(agentHome, parentKey), { withFileTypes: true })).map(
+            (entry) => ({
+              name: entry.name,
+              key: join(parentKey, entry.name),
+              kind: entry.isDirectory() ? "directory" : "file",
+            }),
+          ),
+        }),
+      } as Parameters<typeof staticBundleFiles>[0],
+      part.path,
+      {
+        signal: AbortSignal.timeout(10_000),
+        maximumFiles: 1000,
+        maximumDepth: 20,
+        include: () => false,
+      },
+    );
+    // Only of a folder that is there; one that is not has been refused in the product's words.
+    if (
+      part === pages &&
+      !existsSync(join(agentHome, ...appFolderSegments(part.path), "index.html"))
+    )
+      throw refused("bad_request", "The page needs an index.html at the top of its folder.");
+  }
+}
+
 const automationWriteTools = new Set([
   "opensteer_automation_create",
   "opensteer_automation_update",
   "opensteer_automation_control",
 ]);
-
-function taskFixtureResult(
-  testCase: EvalCase,
-  name: string,
-  args: Record<string, unknown>,
-  selfId: string,
-): unknown {
-  if (!testCase.tasks.length) return undefined;
-  const offset = typeof args.cursor === "string" ? Number(args.cursor) : 0;
-  const page = <T>(items: T[], limit: number) => ({
-    items: items.slice(offset, offset + limit),
-    hasMore: offset + limit < items.length,
-    nextCursor: offset + limit < items.length ? String(offset + limit) : null,
-  });
-  if (name === "opensteer_task_list") {
-    const since = typeof args.changedSince === "string" ? Date.parse(args.changedSince) : null;
-    const query = typeof args.query === "string" ? args.query.toLowerCase() : null;
-    const tasks = testCase.tasks
-      .flatMap(({ task, items }) => {
-        if (args.parentTaskId && task.parentTaskId !== args.parentTaskId) return [];
-        if (typeof args.done === "boolean" && Boolean(task.doneAt) !== args.done) return [];
-        if (
-          typeof args.hasPendingRequests === "boolean" &&
-          task.pendingRequests > 0 !== args.hasPendingRequests
-        )
-          return [];
-        if (
-          query &&
-          !task.title?.toLowerCase().includes(query) &&
-          !items.some(
-            (item) =>
-              item.type === "message" &&
-              item.status === "published" &&
-              item.text?.toLowerCase().includes(query),
-          )
-        )
-          return [];
-        const messages = items
-          .filter(
-            (item) =>
-              item.type === "message" &&
-              item.status === "published" &&
-              (since === null || Date.parse(item.createdAt) > since),
-          )
-          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-        const settledQuestions = items.filter(
-          (item) =>
-            item.type === "request.resolved" &&
-            (item.status === "fulfilled" || item.status === "declined") &&
-            (since === null || Date.parse(item.createdAt) > since),
-        );
-        const doneChanged =
-          since !== null &&
-          task.doneAt !== null &&
-          Date.parse(task.doneAt) > since &&
-          task.doneBy !== "quiet";
-        if (since !== null && !messages.length && !settledQuestions.length && !doneChanged)
-          return [];
-        const questionsAnswered = settledQuestions.filter(
-          (item) => item.status === "fulfilled",
-        ).length;
-        const questionsDismissed = settledQuestions.filter(
-          (item) => item.status === "declined",
-        ).length;
-        const newestEventAt =
-          since !== null
-            ? Math.max(
-                ...messages.map((item) => Date.parse(item.createdAt)),
-                ...settledQuestions.map((item) => Date.parse(item.createdAt)),
-                ...(doneChanged && task.doneAt ? [Date.parse(task.doneAt)] : []),
-              )
-            : Date.parse(task.updatedAt);
-        return [
-          {
-            sortAt: newestEventAt,
-            entry: {
-              id: task.id,
-              link: task.link,
-              title: task.title,
-              status: task.status,
-              doneAt: task.doneAt,
-              doneBy: task.doneBy ?? null,
-              lastVisitedAt: task.lastVisitedAt ?? null,
-              parentTaskId: task.parentTaskId,
-              pendingRequests: task.pendingRequests,
-              delegationId: null,
-              taskStatus: null,
-              updatedAt: task.updatedAt,
-              ...(since !== null && messages.length
-                ? {
-                    newMessages: messages.length,
-                    firstNewAt: messages.at(-1)!.createdAt,
-                  }
-                : {}),
-              ...(since !== null && questionsAnswered > 0 ? { questionsAnswered } : {}),
-              ...(since !== null && questionsDismissed > 0 ? { questionsDismissed } : {}),
-            },
-          },
-        ];
-      })
-      .sort((a, b) => b.sortAt - a.sortAt)
-      .map(({ entry }) => entry);
-    const result = page(tasks, typeof args.limit === "number" ? args.limit : 25);
-    return { tasks: result.items, hasMore: result.hasMore, nextCursor: result.nextCursor };
-  }
-  if (name === "opensteer_task_read") {
-    const history = testCase.tasks.find(({ task }) => task.id === (args.taskId ?? selfId));
-    if (!history) return undefined;
-    const isQuery = typeof args.query === "string";
-    const items = history.items
-      .filter(
-        (item) =>
-          (isQuery
-            ? item.type === "message" &&
-              item.status === "published" &&
-              item.text?.toLowerCase().includes((args.query as string).toLowerCase())
-            : args.view === "activity" ||
-              (item.type === "message" && item.status === "published") ||
-              (item.type === "request.resolved" &&
-                (item.status === "fulfilled" || item.status === "declined"))) &&
-          (!args.itemId || args.itemId === item.itemId),
-      )
-      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    const result = page(items, typeof args.limit === "number" ? args.limit : 20);
-    return { task: history.task, recentRuns: [], recentPlaces: [], ...result };
-  }
-  return undefined;
-}
-
-const unconfigured =
-  "No matching fixture is configured for this operation. No resource was created.";
-
-function defaultResult(name: string): unknown {
-  switch (name) {
-    case "discover":
-      return { items: [], nextCursor: null };
-    case "plugin_search":
-      return { items: [], namespaces: [], remaining: 0, next: null };
-    case "computer_apps":
-      return { computers: [], phones: [] };
-    case "opensteer_task_list":
-      return { tasks: [], hasMore: false, nextCursor: null };
-    case "opensteer_request_list":
-      return {
-        requests: [],
-        window: { byteCount: 0, hasMore: false, itemCount: 0, nextCursor: null, totalItems: 0 },
-      };
-    case "browser_profile_list":
-      return { profiles: [], sites: [] };
-    case "opensteer_automation_list":
-      return { automations: [] };
-    default:
-      return { status: "unavailable", message: unconfigured };
-  }
-}
 
 /** What `opensteer.callTool` resolves to: the tool's output, or `{error}` exactly as MCP sends it. */
 function harnessToolValue(result: CallToolResult): unknown {
@@ -774,8 +755,11 @@ async function startAppServers(
   };
 }
 
-/** Mocks may name a live fixture: {{appServer:<name>}} for its URL, {{agentHome}} for the workspace. */
-function withFixtureUrls(
+/**
+ * Mocks and turns may name a live fixture: {{appServer:<name>}} for its URL, {{agentHome}} for the
+ * workspace.
+ */
+export function withFixtureUrls(
   value: unknown,
   urls: ReadonlyMap<string, string>,
   agentHome: string | undefined,

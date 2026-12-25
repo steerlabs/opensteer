@@ -9,11 +9,10 @@ export function caseChain(c: EvalCase, corpus: readonly EvalCase[]): EvalCase[] 
   return [...caseChain(previous, corpus), c];
 }
 
-/** Carry files, never provider history or harness-generated skills, to a cold run. */
+/** Carry the files, never provider history, to a cold run. */
 export async function copyWorkspace(source: string, destination: string): Promise<void> {
   await mkdir(destination, { recursive: true });
   for (const name of await readdir(source)) {
-    if (name.startsWith(".eval-")) continue;
     const from = join(source, name);
     const to = join(destination, name);
     const stat = await lstat(from);

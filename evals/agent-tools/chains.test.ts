@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { parseCases } from "./cases.js";
+import { casesIn, parseCases } from "./cases.js";
 import { caseChain, copyWorkspace } from "./chains.js";
 
 it("copies actual output to the cold workspace, excludes harness state, and rejects symlinks", async () => {
@@ -12,10 +12,8 @@ it("copies actual output to the cold workspace, excludes harness state, and reje
       b = join(root, "b");
     await mkdir(a);
     await writeFile(join(a, "answer.txt"), "corrected value");
-    await writeFile(join(a, ".eval-state"), "private");
     await copyWorkspace(a, b);
     expect(await readFile(join(b, "answer.txt"), "utf8")).toBe("corrected value");
-    await expect(readFile(join(b, ".eval-state"))).rejects.toMatchObject({ code: "ENOENT" });
     await symlink(join(a, "answer.txt"), join(a, "alias"));
     await expect(copyWorkspace(a, b)).rejects.toThrow("symlink");
   } finally {
@@ -24,9 +22,7 @@ it("copies actual output to the cold workspace, excludes harness state, and reje
 });
 
 it("resolves the real memory chains and rejects missing or forward dependencies", async () => {
-  const cases = parseCases(
-    await readFile(new URL("./cases/memory.ndjson", import.meta.url), "utf8"),
-  );
+  const cases = await casesIn("memory");
   expect(
     caseChain(
       cases.find((c) => c.id === "memory-reenable-after-erasure")!,

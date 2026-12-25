@@ -1,4 +1,4 @@
-import { copyFile, writeFile, readFile, mkdir } from "node:fs/promises";
+import { copyFile, cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { setFileMode } from "@opensteer/shared/privateFiles";
 import { join } from "node:path";
 import { BrowserFixtureSchema, type EvalCase } from "./cases.js";
@@ -15,6 +15,12 @@ export async function prepareBrowserHarness(
   const statePath = join(directory, "browser-state.json");
   const log = join(directory, "browser-calls.jsonl");
   await copyFile(new URL("./fake-browser.mjs", import.meta.url), executable);
+  await copyFile(new URL("./tab-lock.ts", import.meta.url), join(directory, "tab-lock.ts"));
+  await cp(
+    new URL("../../apps/runner/browser-harness/", import.meta.url),
+    join(directory, "harness"),
+    { recursive: true, filter: (path) => !path.endsWith(".test.ts") },
+  );
   await setFileMode(executable, 0o700);
   await writeFile(statePath, JSON.stringify(browser ?? BrowserFixtureSchema.parse({})));
   await writeFile(log, "");

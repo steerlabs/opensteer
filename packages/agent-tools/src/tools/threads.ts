@@ -38,6 +38,8 @@ import {
   ThreadQueueOutputSchema,
 } from "./outputs.js";
 export const threadWaitMaxMs = 100_000;
+/** What a wait that ran out answers. */
+export const waitTimedOutText = "The wait timed out. It did not stop the work.";
 const ThreadWaitTimeoutSchema = z.number().int().min(1).max(threadWaitMaxMs).default(50_000);
 
 const TargetTaskIdSchema = ThreadIdSchema.optional().describe(
