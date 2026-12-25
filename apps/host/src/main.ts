@@ -8,7 +8,6 @@ import { parseHostConfig } from "@opensteer/config";
 import { hostStopper } from "./runtime/host-stop.js";
 import { createHostRuntime } from "./runtime/runtime.js";
 import { startFailure } from "./runtime/start-failure.js";
-import { surviveStrayFailures } from "./runtime/stray-failures.js";
 import { defaultPlugins } from "@opensteer/plugin-engine-catalog/defaults";
 import { shutdownSignals, startedDirectly } from "@opensteer/shared/processControl";
 
@@ -73,7 +72,6 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
       serializers: { req: safeRequestLog },
     },
   });
-  surviveStrayFailures(runtime.app.log);
   const address = await runtime.listen();
   runtime.app.log.info({ address }, "Opensteer Host listening");
 
