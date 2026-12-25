@@ -161,16 +161,11 @@ export interface IntegrationTestOptions {
  * another's output (`after`).
  */
 export const integrationPrerequisites = [
-  // The two files of the framework a Host reads, without the package's declarations.
+  // The file of the framework a Host reads, without the package's declarations or reference.
   {
     filter: "apps",
     script: "build:runtime",
     output: "packages/plugin-engine/apps/dist/runtime.json",
-  },
-  {
-    filter: "apps",
-    script: "build:reference",
-    output: "packages/plugin-engine/apps/dist/framework-reference.json",
   },
   {
     filter: "@opensteer/host",

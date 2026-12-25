@@ -386,5 +386,3 @@ export async function writeFrameworkReference() {
     JSON.stringify(await generateFrameworkReference()),
   );
 }
-
-if (import.meta.main) await writeFrameworkReference();
