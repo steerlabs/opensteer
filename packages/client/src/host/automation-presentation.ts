@@ -272,12 +272,17 @@ const viewerTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const viewerUses24Hours =
   new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12 === false;
 
+/** The name people know it by; as it is written while it is still being typed, or unknown here. */
 function timeZoneName(timeZone: string): string {
-  return (
-    new Intl.DateTimeFormat(undefined, { timeZone, timeZoneName: "longGeneric" })
-      .formatToParts(0)
-      .find(({ type }) => type === "timeZoneName")?.value ?? timeZone
-  );
+  try {
+    return (
+      new Intl.DateTimeFormat(undefined, { timeZone, timeZoneName: "longGeneric" })
+        .formatToParts(0)
+        .find(({ type }) => type === "timeZoneName")?.value ?? timeZone
+    );
+  } catch {
+    return timeZone;
+  }
 }
 
 /**
