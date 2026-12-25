@@ -209,8 +209,8 @@ function harness(
     readonly resolveActor?: ComputerUseServiceOptions["resolveActor"];
     readonly onPlaceActivity?: ComputerUseServiceOptions["onPlaceActivity"];
     readonly onPresenceChanged?: ComputerUseServiceOptions["onPresenceChanged"];
-    /** Runs before each frame leaves; a throw is the Host refusing to send it. */
-    readonly beforeSend?: () => void;
+    /** Runs before each frame leaves: the Host refuses to send it by a throw, or by an answer. */
+    readonly beforeSend?: () => ComputerUseOutcome | undefined;
     readonly findPlaceTab?: ComputerUseServiceOptions["findPlaceTab"];
   } = {},
 ): Harness {
@@ -249,7 +249,8 @@ function harness(
       attached: () => true,
       machinesFor: () => machines,
       sendComputerUse: async (input) => {
-        options.beforeSend?.();
+        const refusal = options.beforeSend?.();
+        if (refusal) return { outcome: Promise.resolve(refusal) };
         sent.push(input);
         input.submitted?.();
         const gate = pending.shift();
@@ -918,18 +919,27 @@ describe("ComputerUseService", () => {
   });
 
   // Failure mode: the card shows an app the computer was never even asked for.
-  it("gives an app back whose first frame never left", async () => {
-    let refused = false;
-    const { onSessionsChanged, service } = harness({
-      beforeSend: () => {
-        if (refused) throw new ComputerUseError("unsupported", "Access ended.");
+  it.each([
+    [
+      "refused",
+      () => {
+        throw new ComputerUseError("unsupported", "Access ended.");
       },
-    });
+      "unsupported",
+    ],
+    [
+      "cancelled",
+      () => ({ code: "failed", kind: "error", message: "Cancelled.", retryable: true }) as const,
+      "failed",
+    ],
+  ])("gives an app back whose first frame never left: %s", async (_how, refuse, code) => {
+    let beforeSend: () => ComputerUseOutcome | undefined = () => undefined;
+    const { onSessionsChanged, service } = harness({ beforeSend: () => beforeSend() });
     await observe(service, callable, context);
     onSessionsChanged.mockClear();
-    refused = true;
+    beforeSend = refuse;
     await expect(observe(service, { ...callable, app: calendar }, context)).rejects.toMatchObject({
-      code: "unsupported",
+      code,
     });
     expect(service.sessionsForRunner(runnerId)[0]).toMatchObject({
       apps: [notes],

@@ -982,6 +982,13 @@ export class ComputerUseService {
     const { session, authority } = this.#spend(lease);
     const key = sessionKey(session.runId, session.authority.bindingGeneration, session.deviceId);
     let addedApp = false;
+    let submitted = false;
+    /** An app this call was the first to name, when its frame never left: nobody was asked for it. */
+    const takeBackUnsentApp = () => {
+      if (!addedApp || submitted || target.kind !== "app") return;
+      addedApp = false;
+      this.#releaseApp(session, target.app);
+    };
     const requestId = RunnerAuxiliaryRequestIdSchema.parse(`cai:${randomUUID()}`);
     const saved = new Map<number, LoginText>();
     if (operation === "act" && Array.isArray(params.actions)) {
@@ -1251,6 +1258,7 @@ export class ComputerUseService {
           sessionId: session.sessionId,
           signal: AbortSignal.any([session.cancellation.signal, ...(signal ? [signal] : [])]),
           submitted: () => {
+            submitted = true;
             session.dispatched = true;
             connected?.submitted?.(mayHaveEffect);
           },
@@ -1259,10 +1267,9 @@ export class ComputerUseService {
         });
       });
     } catch (error) {
-      // The act never left, or its frame was refused before it: the seat goes back to what it was,
-      // and an app this call was the first to name was never asked for.
+      // The act never left, or its frame was refused before it: the seat goes back to what it was.
       seatRollback?.();
-      if (addedApp && target.kind === "app") this.#releaseApp(session, target.app);
+      takeBackUnsentApp();
       session.inFlight -= 1;
       if (!session.dispatched && session.inFlight === 0) await this.#forget(session);
       throw error;
@@ -1297,6 +1304,7 @@ export class ComputerUseService {
         // nothing, so this act's seat take is undone; only an unknown outcome keeps it.
         if (outcome.kind === "error" && !outcome.abandoned && outcome.code !== "outcome-unknown")
           seatRollback?.();
+        if (outcome.kind === "error") takeBackUnsentApp();
         if (
           operation === "observe" &&
           target.kind === "display" &&
