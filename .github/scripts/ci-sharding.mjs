@@ -1,5 +1,5 @@
 /** Startup allowance in ms that scripts/ci-durations.ts adds to each recorded duration. */
-export const startupAllowance = { tests: 1_500, integration: 3_000 };
+export const startupAllowance = { tests: 1_500, integration: 5_500 };
 
 /**
  * Weight in ms for a file without a recorded duration. Integration files take 42 s on average:
