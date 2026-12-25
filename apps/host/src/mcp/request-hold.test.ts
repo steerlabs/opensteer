@@ -178,10 +178,11 @@ describe("Request hold", () => {
       // Another task's work, a browser tab and the sidebar are no concern of this call.
       f.committed(`thread:${createId("thread")}`, "shell", "tab:one");
     }
-    expect(f.holdSnapshot).toHaveBeenCalledTimes(40);
+    // The last of them just before the limit, while an answer can still be handed over.
+    expect(f.holdSnapshot).toHaveBeenCalledTimes(41);
     expect(f.stopHeldRun).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(10);
-    expect(f.holdSnapshot).toHaveBeenCalledTimes(41);
+    expect(f.holdSnapshot).toHaveBeenCalledTimes(42);
     expect(f.stopHeldRun).toHaveBeenCalledExactlyOnceWith(f.input.caller.claims, "limit");
     await expect(call).rejects.toThrow("stopped");
     expect(vi.getTimerCount()).toBe(0);
@@ -216,6 +217,18 @@ describe("Request hold", () => {
     expect(await call).toMatchObject({ record: { status: "declined" } });
   });
 
+  it("hands over an answer whose commit told nobody just before the limit", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const call = f.hold.wait(f.input);
+    void call.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(36_000);
+    f.snapshot.request = { ...f.snapshot.request, status: "declined" } as Request;
+    await vi.advanceTimersByTimeAsync(f.input.limitMs - 36_000);
+    expect(f.stopHeldRun).not.toHaveBeenCalled();
+    expect(await call).toMatchObject({ record: { status: "declined" } });
+  });
+
   it("reads at most twice a second in a busy task, and an answer after a quiet time at once", async () => {
     vi.useFakeTimers();
     const f = fixture();
@@ -239,10 +252,10 @@ describe("Request hold", () => {
     const f = fixture();
     const call = f.hold.wait(f.input);
     void call.catch(() => undefined);
-    await vi.advanceTimersByTimeAsync(f.input.limitMs - 100);
+    await vi.advanceTimersByTimeAsync(f.input.limitMs - 600);
     f.holdSnapshot.mockRejectedValue(new Error("connection lost"));
     f.committed(f.thread);
-    await vi.advanceTimersByTimeAsync(99);
+    await vi.advanceTimersByTimeAsync(599);
     expect(f.onError).toHaveBeenCalledOnce();
     expect(f.stopHeldRun).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);

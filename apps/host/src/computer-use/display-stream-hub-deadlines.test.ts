@@ -287,6 +287,20 @@ describe("phone display deadlines when both ends fall silent", () => {
     );
   });
 
+  it("tells the phone to stop within a minute, though the clock was set back meanwhile", async () => {
+    const f = await fixture();
+    const viewer = await f.viewer();
+    f.phone();
+    await f.phoneState("live", 1);
+    viewer.close();
+    const wrongMs = 60 * 60_000;
+    vi.setSystemTime(Date.now() - wrongMs);
+    await vi.advanceTimersByTimeAsync(displayDemandGraceMs + slackMs);
+    vi.setSystemTime(Date.now() + wrongMs);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.sent("host.integrations.display.stop")).toHaveLength(1);
+  });
+
   it("ends a returned viewer retryably when no new picture follows within 2 s", async () => {
     const f = await fixture();
     const first = await f.viewer();

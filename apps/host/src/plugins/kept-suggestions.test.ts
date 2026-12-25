@@ -83,4 +83,9 @@ describe("KeptSuggestions", () => {
     expect(answer()).toBeDefined();
     expect(answer({}, owner, now + 1_000)).toBeUndefined();
   });
+
+  it("asks again once the clock was set back, as what had expired may stand again", () => {
+    const { answer } = kept();
+    expect(answer({}, owner, now - 1)).toBeUndefined();
+  });
 });

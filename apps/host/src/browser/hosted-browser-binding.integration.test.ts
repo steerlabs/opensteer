@@ -958,6 +958,22 @@ it("catches an unannounced deletion within 30 s and reports endAgents Account fa
   }
 });
 
+it("says that endAgents could not read what waits, and sends it a second later", async () => {
+  const clock = new ManualClock();
+  const f = await signedInHome(clock);
+  try {
+    vi.spyOn(f.db, "selectFrom").mockImplementationOnce(() => {
+      throw new Error("read failed");
+    });
+    await expect(f.home.endAgents()).rejects.toThrow("read failed");
+    expect(f.call).not.toHaveBeenCalled();
+    clock.advanceBy(1_000);
+    await vi.waitFor(() => expect(f.call).toHaveBeenCalledOnce());
+  } finally {
+    await f.close();
+  }
+});
+
 it("keeps a real wait distinct from unavailable or incompatible Account replies", async () => {
   const f = await signedInHome();
   try {

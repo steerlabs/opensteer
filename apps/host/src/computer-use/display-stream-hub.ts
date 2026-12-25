@@ -1852,7 +1852,8 @@ export class DisplayStreamHub {
         this.#timerAt = Infinity;
         this.sweep();
       },
-      delay <= 0 ? (afterSweep ? 100 : 1) : Math.min(delay, 2_147_483_647),
+      // The clock can be set, so it is looked at again within a minute.
+      delay <= 0 ? (afterSweep ? 100 : 1) : Math.min(delay, 60_000),
     );
     this.#timer.unref();
   }

@@ -13,6 +13,8 @@ interface Kept {
   /** The activation that answered. Any later one, also of the same version, may answer otherwise. */
   readonly activation: number;
   readonly result: PluginCallResult;
+  /** When it was asked. A clock set back since may bring back what had expired. */
+  readonly from: number;
   /** When its first suggestion expires: the plugin may then have another to give. */
   readonly until: number;
 }
@@ -56,6 +58,7 @@ export class KeptSuggestions {
       kept?.owner === owner &&
       kept.pluginId === plugin.id &&
       kept.activation === activation &&
+      kept.from <= now &&
       kept.until > now;
     const reading = { pluginId: plugin.id };
     this.#reading = reading;
@@ -68,7 +71,7 @@ export class KeptSuggestions {
         const until = Math.min(
           ...items.map(({ expiresAt }) => (expiresAt ? Date.parse(expiresAt) : Infinity)),
         );
-        this.#kept = { owner, pluginId: plugin.id, activation, result, until };
+        this.#kept = { owner, pluginId: plugin.id, activation, result, from: now, until };
       },
     };
   }

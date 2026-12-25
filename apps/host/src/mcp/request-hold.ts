@@ -25,6 +25,8 @@ import { changeSignals } from "./request-wait.js";
 
 /** Only a failed read or stop is tried again by the clock: nothing says when it would work. */
 const retryMs = 500;
+/** The last look comes this long before the limit: at the limit an answer is too late to hand over. */
+const lastLookMs = 500;
 
 type HoldStore = Pick<OpensteerStore, "stopHeldRun"> & {
   readonly requests: Pick<
@@ -159,7 +161,8 @@ export class RequestHold {
         const left = deadline - Date.now();
         if (!stopped && left <= 0) await stopRun("limit").catch(survive);
         const atMost = failed ? retryMs : Infinity;
-        await changes.next(!stopped && left > 0 ? Math.min(atMost, left) : atMost);
+        const look = left > lastLookMs ? left - lastLookMs : left;
+        await changes.next(!stopped && left > 0 ? Math.min(atMost, look) : atMost);
       }
     } finally {
       changes.close();

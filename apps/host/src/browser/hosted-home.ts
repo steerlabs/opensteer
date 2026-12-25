@@ -332,8 +332,14 @@ export class HostedHome {
     this.#clock = clock;
     this.#drain = new DeadlineDrain({
       clock,
-      // A failed read cannot show that nothing waits; retry within one second.
-      drain: () => this.#drainPass().catch(() => new Date(this.#clock.now() + 1_000)),
+      drain: () =>
+        this.#drainPass().catch((error: unknown) => {
+          // Whoever waits for an end hears of it. It cannot show that nothing waits, so look again.
+          const failed = Promise.reject(error);
+          failed.catch(() => undefined);
+          this.#lastDeliveries = [failed];
+          return new Date(this.#clock.now() + 1_000);
+        }),
     });
     this.#drain.start();
   }
