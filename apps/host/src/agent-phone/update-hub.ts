@@ -115,14 +115,14 @@ export class AgentPhoneUpdateHub {
     this.#sockets.clear();
   }
 
-  attach(socket: WebSocket, releaseChallenge: () => void, userAgent?: string): void {
+  attach(socket: WebSocket, releaseChallenge: () => void): void {
     if (this.#sockets.size >= 256) {
       releaseChallenge();
       socket.close(1013, "Phone update capacity reached");
       return;
     }
     this.#sockets.add(socket);
-    const challenge = this.#options.authenticator.issueChallenge(userAgent);
+    const challenge = this.#options.authenticator.issueChallenge("phone");
     let authenticated = false;
     let downloaded = false;
     let proof: z.infer<typeof RunnerUpdateProofSchema> | null = null;

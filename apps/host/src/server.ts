@@ -4051,10 +4051,10 @@ export async function createHostServer(
   app.get(
     hostInternalRoutePaths.phoneUpdate,
     { config: { browser: "protocol" }, websocket: true },
-    (socket, request) => {
+    (socket) => {
       const releaseChallenge = runnerChallenges.acquire();
       if (!releaseChallenge) return socket.close(1013, "Phone update capacity reached");
-      phoneUpdates.attach(socket, releaseChallenge, request.headers["user-agent"]);
+      phoneUpdates.attach(socket, releaseChallenge);
     },
   );
 
@@ -4541,7 +4541,11 @@ export function attachRunnerSocket(
   });
   /** The proven identity behind this socket, once it has proven one. */
   let runner: RunnerIdentity | undefined;
-  const challenge = authenticator.issueChallenge(userAgent);
+  // On the shared route the Android app identifies itself only by its WebSocket client
+  // before the challenge. This changes the advertised features alone, never admission.
+  const challenge = authenticator.issueChallenge(
+    userAgent?.startsWith("okhttp/") ? "phone" : "computer",
+  );
   const challengeTimeout = setTimeout(
     () => {
       if (!runner && socket.readyState === socket.OPEN) {

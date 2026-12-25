@@ -508,12 +508,8 @@ export class RunnerAuthenticator {
     };
   }
 
-  /**
-   * `userAgent` is the connecting client's own. A phone's app is an Android WebSocket, and released
-   * ones refuse a challenge with any field they do not know, then never connect or update again.
-   * What a Host advertises here is for computers that run agents, so a phone is sent none of it.
-   */
-  issueChallenge(userAgent?: string): RunnerChallenge {
+  /** Released phone apps refuse any challenge field they do not know. */
+  issueChallenge(client: "computer" | "phone" = "computer"): RunnerChallenge {
     return RunnerChallengeSchema.parse({
       challengeId: RunnerChallengeIdSchema.parse(`rch_${randomUUID()}`),
       expiresAt: new Date(this.#now() + this.#challengeLifetimeMs).toISOString(),
@@ -521,7 +517,7 @@ export class RunnerAuthenticator {
       nonce: randomBytes(32).toString("base64url"),
       type: "host.challenge",
       proofFormatVersion: runnerProofFormatVersion,
-      ...(userAgent?.startsWith("okhttp/") ? {} : advertisedToComputers),
+      ...(client === "phone" ? {} : advertisedToComputers),
     });
   }
 

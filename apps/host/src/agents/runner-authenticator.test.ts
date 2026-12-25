@@ -59,7 +59,7 @@ describe("Runner v2 wire admission", () => {
   }
   it("tells a phone's app nothing it does not know, and a computer what this Host can do", () => {
     // Released phone apps read exactly these and end the connection at any other field.
-    expect(Object.keys(authenticator.issueChallenge("okhttp/5.5.1")).sort()).toEqual([
+    expect(Object.keys(authenticator.issueChallenge("phone")).sort()).toEqual([
       "challengeId",
       "expiresAt",
       "hostSessionId",

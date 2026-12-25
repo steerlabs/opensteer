@@ -1,9 +1,10 @@
+import { generateKeyPairSync } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { WebSocket } from "ws";
 import type { OpensteerStore } from "@opensteer/database";
 import { createId } from "@opensteer/core";
 import { afterEach, expect, it, vi } from "vitest";
-import type { RunnerAuthenticator } from "../agents/runner-authenticator.js";
+import { RunnerAuthenticator } from "../agents/runner-authenticator.js";
 import { AgentPhoneUpdateHub } from "./update-hub.js";
 import type { AgentPhoneUpdateRelease } from "./update-release.js";
 
@@ -94,21 +95,27 @@ it.each(["awaiting-user", "closed-awaiting-user", "reconnected", "installing"] a
   },
 );
 
-it("sends the challenge the connecting phone's app can read", () => {
-  const issueChallenge = vi.fn((userAgent?: string) => ({ type: "host.challenge", userAgent }));
+it("sends only the fields a released phone can read even without a user agent", () => {
   const hub = new AgentPhoneUpdateHub({
-    authenticator: { issueChallenge } as unknown as RunnerAuthenticator,
-    store: {} as unknown as Pick<OpensteerStore, "runnerForAuthentication">,
+    authenticator: new RunnerAuthenticator({
+      issuancePrivateKey: generateKeyPairSync("ed25519").privateKey,
+      store: {} as never,
+    }),
+    store: {} as never,
     release: () => null,
     changed: vi.fn(),
   });
   const socket = new UpdateSocket();
   try {
-    hub.attach(socket as unknown as WebSocket, vi.fn(), "okhttp/5.5.1");
-    expect(JSON.parse(socket.sent[0]!)).toEqual({
-      type: "host.challenge",
-      userAgent: "okhttp/5.5.1",
-    });
+    hub.attach(socket as unknown as WebSocket, vi.fn());
+    expect(Object.keys(JSON.parse(socket.sent[0]!)).sort()).toEqual([
+      "challengeId",
+      "expiresAt",
+      "hostSessionId",
+      "nonce",
+      "proofFormatVersion",
+      "type",
+    ]);
   } finally {
     hub.close();
   }

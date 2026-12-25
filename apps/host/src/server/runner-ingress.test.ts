@@ -382,9 +382,9 @@ describe("Host runner ingress integration", () => {
           isRunnerConnected: () => false,
         } as unknown as HostServerDependencies["runners"],
         runnerAuthenticator: {
-          issueChallenge: (userAgent?: string) => ({
+          issueChallenge: (client: string) => ({
             type: "host.challenge",
-            userAgent,
+            client,
             challengeId: "chl_1",
             nonce: "n".repeat(32),
             expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -456,7 +456,7 @@ describe("Host runner ingress integration", () => {
         headers: { "user-agent": "okhttp/5.5.1" },
       });
       const [challenge] = (await once(socket, "message")) as [Buffer];
-      expect(JSON.parse(challenge.toString())).toMatchObject({ userAgent: "okhttp/5.5.1" });
+      expect(JSON.parse(challenge.toString())).toMatchObject({ client: "phone" });
       socket.close();
     }
   });
