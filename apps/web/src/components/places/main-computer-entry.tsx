@@ -54,7 +54,16 @@ export function entryGate(snapshot: DeploymentAccessSnapshot): EntryGate | null 
     if (main.choose === true) return null;
     if (main.here === "unlinked" && (main.elsewhere || main.startNew))
       return { kind: "add-this-mac", replacing: true };
-    if (snapshot.selectedDeploymentId !== null) return null;
+    if (snapshot.selectedDeploymentId !== null) {
+      // The Opensteer that moved away from this computer stays selected here. While the computer it
+      // moved to is silent for good, the way on from what this one kept is on that same screen.
+      const selected = snapshot.deployments.find(({ id }) => id === snapshot.selectedDeploymentId);
+      return main.startNew?.keptFrom &&
+        main.startNew.deploymentId === selected?.id &&
+        selected.statusInfo.status === "offline"
+        ? { kind: "add-this-mac", replacing: false }
+        : null;
+    }
     // Nothing of this account's runs here: none at all, or another account's, kept for it.
     if (main.here !== "none" && main.here !== "other-account") return null;
     // Already one of its devices (its main computer until Opensteer moved away): never asked again.
@@ -241,7 +250,7 @@ export function AddThisMacScreen({
           home={kind}
           lastSeenAt={startNew ? Date.parse(startNew.lastSeenAt) : null}
           onRetry={() => run(() => bridge.checkDeployments())}
-          progress={{ journey: "join", step: 1 }}
+          progress={main.joined === true ? null : { journey: "join", step: 1 }}
           retrying={pending}
           signedOut={away.case === "paused"}
           tips={away.help}

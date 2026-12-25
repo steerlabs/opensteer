@@ -1988,14 +1988,17 @@ describe("the main computer's entry screens", () => {
   });
 
   it("offers to go on from what this computer kept, and says what comes back and what is lost", async () => {
-    const cloud = cloudRow("offline");
+    // As the move left this computer: a device of that Opensteer, with it still selected.
+    const cloud = { ...cloudRow("offline"), status: "needs-remote-access" as const };
     const keptFrom = "2026-12-20T15:04:00.000Z";
     const leaseEndsAt = "2026-12-26T10:10:00.000Z";
     const mac = await app(
       snapshot({
         account: ada as never,
         deployments: [cloud],
+        selectedDeploymentId: cloud.id,
         mainComputer: standing({
+          joined: true,
           startNew: {
             deploymentId: cloud.id,
             computerName: "k7q2",
@@ -2568,6 +2571,37 @@ describe("which entry screen stands in front", () => {
     expect(
       entryGate(snapshot({ account: signedIn, mainComputer: main({ ...moved, joined: true }) })),
     ).toBeNull();
+  });
+
+  it("puts what this computer kept in front only while the Opensteer it moved away from is silent", () => {
+    const deploymentId = createId("deployment");
+    const gate = (status: "offline" | "ready", keptFrom?: string) =>
+      entryGate(
+        snapshot({
+          account: signedIn,
+          deployments: [
+            { ...accessDeployment("idle"), id: deploymentId, statusInfo: { reason: null, status } },
+          ],
+          selectedDeploymentId: deploymentId,
+          mainComputer: main({
+            here: "none",
+            hereName: null,
+            joined: true,
+            startNew: {
+              deploymentId,
+              computerName: "Cloud Computer",
+              computerKind: "cloud-computer",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+              ...(keptFrom ? { keptFrom } : {}),
+            },
+          }),
+        }),
+      );
+    const kept = "2026-11-30T12:00:00.000Z";
+    expect(gate("offline", kept)).toEqual({ kind: "add-this-mac", replacing: false });
+    expect(gate("ready", kept)).toBeNull();
+    // Any other device keeps its own words for a computer that sleeps.
+    expect(gate("offline")).toBeNull();
   });
 
   it("puts Start new in front once the account's main computer hasn't been heard from in time", () => {
