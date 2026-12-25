@@ -6,6 +6,7 @@ import {
   sameExecutionChoice,
   type EnvironmentId,
   type HarnessInstanceId,
+  type HarnessInstanceStateKind,
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
@@ -86,8 +87,14 @@ function folderInAgentHome(folder: string | null, agentHome: string): string | n
 /** An account of the former main computer that following tasks, or the person's choices, name. */
 export interface FollowedAccount {
   readonly harnessInstanceId: HarnessInstanceId;
+  readonly environmentId: EnvironmentId;
+  readonly config: unknown;
   readonly driverKind: string;
+  readonly name: string;
   readonly sourceId: string;
+  readonly stateKind: HarnessInstanceStateKind;
+  readonly cameFrom: HarnessInstanceId | null;
+  readonly wasSignedInAs: string | null;
 }
 
 /** A choice that came along to a computer its account is not on (`keepComputerChoices`). */
@@ -99,7 +106,8 @@ const choiceCameAlong = sql<boolean>`harness_instances.removed_at is null and ex
 
 /**
  * The accounts that following tasks, or one task, name: their own and those picked for a message
- * that waits; and those of the person's choices that follow. Empty when nothing waits to be placed.
+ * that waits; those of the person's choices that follow; and with following tasks every account the
+ * person added on that computer. Empty when nothing waits to be placed.
  */
 export async function followedAccounts(
   database: Kysely<DatabaseSchema>,
@@ -115,7 +123,17 @@ export async function followedAccounts(
       );
   return database
     .selectFrom("harnessInstances")
-    .select(["id as harnessInstanceId", "driverKind", "sourceId"])
+    .select([
+      "id as harnessInstanceId",
+      "environmentId",
+      "config",
+      "driverKind",
+      "name",
+      "sourceId",
+      "stateKind",
+      "cameFrom",
+      "wasSignedInAs",
+    ])
     .where((eb) =>
       eb.or([
         eb("id", "in", tasks().select("threads.harnessInstanceId")),
@@ -128,7 +146,16 @@ export async function followedAccounts(
             .where("threadInputs.state", "=", "pending")
             .where("threadInputs.execution", "is not", null),
         ),
-        ...(threadId === undefined ? [choiceCameAlong] : []),
+        ...(threadId === undefined
+          ? [
+              choiceCameAlong,
+              eb.and([
+                eb("stateKind", "=", "isolated"),
+                eb("removedAt", "is", null),
+                eb("environmentId", "in", tasks().select("threads.environmentId")),
+              ]),
+            ]
+          : []),
       ]),
     )
     .orderBy("id")
@@ -171,7 +198,7 @@ export async function placeChoices(
       .set({
         executionPreferences: jsonValue({
           ...preferences,
-          // Two former accounts may have the same counterpart.
+          // The person may have chosen that account there before.
           history: history.filter(
             (choice, index) =>
               history.findIndex((other) => sameExecutionChoice(other, choice)) === index,

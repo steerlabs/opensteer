@@ -1,11 +1,4 @@
-export function nextAccountName(engineName: string, takenNames: readonly string[]): string {
-  const taken = new Set(takenNames);
-  if (!taken.has(engineName)) return engineName;
-  for (let index = 2; ; index += 1) {
-    const candidate = `${engineName} ${index}`;
-    if (!taken.has(candidate)) return candidate;
-  }
-}
+export { nextAccountName } from "@opensteer/core";
 
 export function accountDisplayName(input: {
   readonly name: string;
