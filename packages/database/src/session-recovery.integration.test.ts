@@ -1,4 +1,8 @@
-import { createId, harnessSessionBrokenFailureCode } from "@opensteer/core";
+import {
+  createId,
+  harnessSessionBrokenFailureCode,
+  messageContentMaxSerializedBytes,
+} from "@opensteer/core";
 import { expect } from "vitest";
 import { jsonValue, threadPathLinks } from "./store-primitives.js";
 import { migrationProvider } from "./migrations.js";
@@ -797,8 +801,23 @@ describeStore("Broken provider session recovery", (it) => {
     const lost = await attempt("before-the-loss");
     await lost.report("run.started", { status: "running" });
     await lost.say("I look for the address.");
-    // The person's answers go to a call whose computer is already gone.
-    const ask = async (title: string, secret: boolean, answer?: string | null) => {
+    const step = async (callId: string, outcome?: "declined") => {
+      const call = { callId, tool: { namespace: "harness", name: "Bash" } };
+      await lost.report("tool.started", { ...call, arguments: { command: callId } });
+      await lost.report("tool.completed", {
+        ...call,
+        isError: true,
+        output: { text: "no" },
+        ...(outcome ? { outcome } : {}),
+      });
+    };
+    await step("send the mail");
+    await step("delete the list", "declined");
+    let asking = lost;
+    /** Asks, and returns how its person answers it. */
+    const ask = async (title: string, secret = false) => {
+      const tool = { namespace: "opensteer", name: "ask_person" };
+      await asking.report("tool.started", { callId: title, tool, arguments: { title } });
       const { request } = await store.requests.create({
         callId: title,
         kind: "person.question",
@@ -814,27 +833,55 @@ describeStore("Broken provider session recovery", (it) => {
           fields: [{ id: "it", prompt: `${title}?`, custom: true, multiSelect: false, secret }],
         },
       });
-      if (answer === undefined) return;
-      await store.requests.answerPersonQuestion({
-        requestId: request.id,
-        resolvedBy: userId,
-        expectedRevision: (await store.requests.revision(request.id))!,
-        response:
-          answer === null
-            ? { kind: "external", value: { decision: "declined" } }
-            : { kind: "form", answers: { it: [answer] } },
-      });
+      return async (answer: string | null) =>
+        store.requests.answerPersonQuestion({
+          requestId: request.id,
+          resolvedBy: userId,
+          expectedRevision: (await store.requests.revision(request.id))!,
+          response:
+            answer === null
+              ? { kind: "external", value: { decision: "declined" } }
+              : { kind: "form", answers: { it: [answer] } },
+        });
     };
-    await ask("Which address", false, "Harbour Street 4");
-    await ask("Which password", true, "hunter2");
-    await ask("Which key", true, null);
-    await ask("Which colour", false);
+    const address = await ask("Which address");
+    const password = await ask("Which password", true);
+    const key = await ask("Which key", true);
+    const street = await ask("Which street");
+    const pin = await ask("Which pin", true);
+    const door = await ask("Which door");
+    await ask("Which colour");
+    // The person's answers go to a call whose computer is already gone.
+    await address("Harbour Street 4");
+    await password("hunter2");
+    await database
+      .updateTable("requestContinuations")
+      .set({ status: "delivered" })
+      .where("status", "=", "waiting")
+      .execute();
     await lose();
+    // The note is written, and the computer still away.
+    await key(null);
+    await street("Mill Lane");
+    await pin("4711");
+    /** The questions whose answer would come as a message of its own now that the Run is over. */
+    const comeLater = async () =>
+      (await store.requests.listPendingContinuations()).map(
+        ({ request }) => request.presentation.title,
+      );
 
     // The engine finds no conversation. The same Run goes on in a new one, and reads the note.
     const resumed = await attempt("after-the-loss");
     expect(resumed.providerSessionReference).toBe("written-nowhere");
     expect(resumed.initialContext).toBeNull();
+    expect(resumed.inputs).toMatch(/Failed in the present work: Bash .*send the mail/u);
+    expect(resumed.inputs).toMatch(/Declined in the present work: Bash .*delete the list/u);
+    expect(resumed.inputs).toContain("'Which address' was answered");
+    expect(resumed.inputs).toContain("'Which street' was answered: Which street? Mill Lane");
+    expect(resumed.inputs).toMatch(
+      /'Which pin' was answered\. The answer comes to you as a message/u,
+    );
+    await door("The left one");
     await resumed.missing();
     expect(await run()).toMatchObject({ status: "queued" });
     expect((await run()).providerSessionId).not.toBe(lost.providerSessionId);
@@ -846,6 +893,9 @@ describeStore("Broken provider session recovery", (it) => {
     expect(anew.inputs).toContain("'Which address' was answered: Which address? Harbour Street 4");
     expect(anew.inputs).toMatch(/'Which password' was answered with a secret/u);
     expect(anew.inputs).toContain("'Which key' was dismissed without an answer.");
+    expect(anew.inputs).toContain("'Which door' was answered: Which door? The left one");
+    expect(anew.inputs.match(/'Which address' was/gu)).toHaveLength(1);
+    expect(anew.inputs).not.toContain("4711");
     expect(anew.inputs).not.toMatch(/hunter2|'Which colour' was/u);
     const history = JSON.stringify(anew.initialContext?.messages);
     expect(history).toContain("Who is Alex?");
@@ -854,6 +904,62 @@ describeStore("Broken provider session recovery", (it) => {
     // It has nothing left to lose, so it is not tried again.
     await anew.missing();
     expect(await run()).toMatchObject({ status: "failed" });
+    // No agent ever started with that note: each answer still comes. The first two went to a call.
+    expect((await comeLater()).toSorted()).toEqual([
+      "Which door",
+      "Which key",
+      "Which pin",
+      "Which street",
+    ]);
+
+    // This one starts with its note, so only what the note did not say in full still comes.
+    turn = await send("Once more");
+    const cut = await attempt("before-the-next-loss");
+    await cut.report("run.started", { status: "running" });
+    asking = cut;
+    const bed = await ask("Which bed");
+    const code = await ask("Which code", true);
+    const long = await ask("Which story");
+    await lose();
+    await bed("The soft one");
+    await code("0815");
+    await long("Once upon a time ".repeat(2_000));
+    const back = await attempt("after-the-next-loss");
+    expect(back.inputs).toContain("'Which bed' was answered: Which bed? The soft one");
+    expect(back.inputs).toMatch(/'Which story' was answered\. The answer comes to you/u);
+    await back.report("run.started", { status: "running" });
+    await back.report("run.completed", { status: "completed" });
+    const later = await comeLater();
+    expect(later).toEqual(expect.arrayContaining(["Which code", "Which story"]));
+    expect(later).not.toContain("Which bed");
+
+    // A note without room for one more answer is handed out as it is.
+    turn = await send("And again");
+    const full = await attempt("before-the-last-loss");
+    await full.report("run.started", { status: "running" });
+    asking = full;
+    const cup = await ask("Which cup");
+    await lose();
+    await cup("The blue one");
+    const note = await database
+      .selectFrom("messages")
+      .select(["id", "content"])
+      .where("runId", "=", turn.run.id)
+      .where("kind", "=", "continuation")
+      .executeTakeFirstOrThrow();
+    const room = messageContentMaxSerializedBytes - Buffer.byteLength(JSON.stringify(note.content));
+    const padding = { type: "text" as const, text: "x".repeat(Math.floor(room / 2) - 60) };
+    await database
+      .updateTable("messages")
+      .set({ content: jsonValue([...note.content, padding, padding]) })
+      .where("id", "=", note.id)
+      .execute();
+    const last = await attempt("after-the-last-loss");
+    expect(last.inputs).toContain("And again");
+    expect(last.inputs).not.toContain("'Which cup' was");
+    await last.report("run.started", { status: "running" });
+    await last.report("run.completed", { status: "completed" });
+    expect(await comeLater()).toContain("Which cup");
   });
 
   it("0131 migration rotates idle pre-overhaul (personal_context=true, person_lineage=false) sessions while preserving own and non-personal sessions", async ({
