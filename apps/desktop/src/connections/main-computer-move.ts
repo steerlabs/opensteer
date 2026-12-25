@@ -1120,6 +1120,8 @@ export class MainComputerMove {
     this.#record = null;
     this.#problem = null;
     this.#retry = 0;
+    // Opensteer runs here now, so what was said of an earlier move is no longer true.
+    this.#notice = null;
     this.#emit();
     this.#ports.opened?.(record.deploymentId);
   }
