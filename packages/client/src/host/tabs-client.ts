@@ -132,7 +132,11 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
         { type: "tab.syncLocal", ...input },
         options?.signal,
       );
-      port.store.applyLocalSync({ ...result, tabs: result.tabs as Tab[] }, input.closedTabIds);
+      port.store.applyLocalSync(
+        { ...result, tabs: result.tabs as Tab[] },
+        input.closedTabIds,
+        input.tabs,
+      );
       return result;
     },
     upsertLocalTab(tab, options) {

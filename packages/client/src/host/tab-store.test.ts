@@ -510,6 +510,59 @@ describe("TabStore", () => {
     expect(store.pendingLocalCloseCount).toBe(0);
   });
 
+  it("shows a tab opened again elsewhere, though this device's close or old page of it came first", () => {
+    const store = new TabStore();
+    const first = tab("first");
+    const was = tab("again", "Before", { generation: 1 });
+    const again = tab("again", "Again", { generation: 3 });
+    const list = (revision: number, row: Tab) => ({
+      tabs: [first, row],
+      layout: layout(revision, "first", "again"),
+      complete: true,
+    });
+    store.seed(list(5, was));
+    store.markLocalClosed(was.tabId);
+    // The list from before the close still has it.
+    store.replaceCurrent(list(5, was));
+    expect(store.strip.ordered).toEqual(["first"]);
+    store.replaceCurrent(list(7, again));
+    expect(store.get(again.tabId)?.title).toBe("Again");
+    expect(store.pendingLocalCloseCount).toBe(0);
+    // The Home refused the first generation. Its answer, or a replay of it, carries today's list.
+    store.applyLocalSync(
+      { layout: layout(7, "first", "again"), tabs: [], closeTabIds: [again.tabId] },
+      [],
+      [{ tabId: again.tabId, generation: 1 }],
+    );
+    expect(store.strip.ordered).toEqual(["first", "again"]);
+    expect(store.pendingLocalCloseCount).toBe(0);
+  });
+
+  it("keeps a closed reopened tab hidden against a stale list even before the Home listed it", () => {
+    const store = new TabStore();
+    const first = tab("first");
+    const reopened = tab("reopened", "Third", { generation: 3 });
+    const later = tab("reopened", "Fifth", { generation: 5 });
+    store.seed({ tabs: [first], layout: layout(5, "first"), complete: false });
+    store.upsertLocalTab(reopened);
+    store.markLocalClosed(reopened.tabId);
+    // A stale snapshot from before the close arrives with the same generation that was closed.
+    store.replaceCurrent({
+      tabs: [first, reopened],
+      layout: layout(5, "first", "reopened"),
+      complete: true,
+    });
+    expect(store.strip.ordered).toEqual(["first"]);
+    // Only a later generation shows it again.
+    store.replaceCurrent({
+      tabs: [first, later],
+      layout: layout(7, "first", "reopened"),
+      complete: true,
+    });
+    expect(store.strip.ordered).toEqual(["first", "reopened"]);
+    expect(store.get(later.tabId)?.title).toBe("Fifth");
+  });
+
   it("keeps place snapshots stable across navigation patches and reprojects display changes", () => {
     const tabs = new TabStore();
     const row = tab("place");

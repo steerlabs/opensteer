@@ -408,33 +408,30 @@ class RemoteInputEditText(context: Context) : EditText(context) {
   }
   private fun paste() {
     val clip = (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
-    val items = mutableListOf<Map<String, Any>>()
-    var total = 0
-    fun append(type: String, bytes: ByteArray) {
-      total += bytes.size
-      if (total <= 16 * 1024 * 1024 && items.size < 16) items.add(mapOf("type" to type, "data" to Base64.encodeToString(bytes, Base64.NO_WRAP)))
-    }
+    val pasted = RemoteInputPaste()
     if (clip != null) for (i in 0 until clip.itemCount) {
       val item = clip.getItemAt(i)
-      item.text?.let { append("text/plain", it.toString().toByteArray(Charsets.UTF_8)) }
-      item.htmlText?.let { append("text/html", it.toByteArray(Charsets.UTF_8)) }
+      item.text?.let { pasted.add("text/plain", it.toString().toByteArray(Charsets.UTF_8)) }
+      item.htmlText?.let { pasted.add("text/html", it.toByteArray(Charsets.UTF_8)) }
       item.uri?.let { uri ->
         val type = context.contentResolver.getType(uri)
         if (type?.startsWith("image/") == true) {
           try { context.contentResolver.openInputStream(uri)?.use { stream ->
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(16384)
-            while (output.size() <= 16 * 1024 * 1024) {
-              val count = stream.read(buffer, 0, minOf(buffer.size, 16 * 1024 * 1024 + 1 - output.size()))
+            while (output.size() <= RemoteInputPaste.MAX_BYTES) {
+              val count = stream.read(buffer, 0, minOf(buffer.size, RemoteInputPaste.MAX_BYTES + 1 - output.size()))
               if (count < 0) break
               output.write(buffer, 0, count)
             }
-            append(type, output.toByteArray())
+            pasted.add(type, output.toByteArray())
           } } catch (_: Exception) { /* The OS can revoke a provider's clipboard URI. */ }
         }
       }
     }
-    gate.notify(mapOf("type" to "paste", "items" to if (total <= 16 * 1024 * 1024) items else emptyList<Map<String, Any>>()))
+    gate.notify(mapOf("type" to "paste", "items" to pasted.items.map { (type, bytes) ->
+      mapOf("type" to type, "data" to Base64.encodeToString(bytes, Base64.NO_WRAP))
+    }))
   }
   fun configure(context: Map<String, Any?>?, focused: Boolean, softKeyboard: Boolean = true, keyboardMayReplaceText: Boolean = true) {
     gate.enqueue {

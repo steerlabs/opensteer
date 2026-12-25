@@ -136,8 +136,15 @@ export class TabStore implements TabsReadModel {
   #authoritativeRows: ReadonlyMap<TabId, Tab> = new Map();
   readonly #localTabs = new Map<TabId, LocalTabEntry>();
   readonly #localPatches = new Map<TabId, LocalTabPatch>();
-  /** A missing row only confirms a local close after the layout advances or the RPC acknowledges it. */
-  readonly #localClosed = new Map<TabId, number>();
+  /**
+   * Tabs closed here, by the layout revision and the generation each was closed at. A missing row
+   * only confirms the close after the layout advances or the RPC acknowledges it. A row of a later
+   * generation is the tab opened again since, which this close says nothing about.
+   */
+  readonly #localClosed = new Map<
+    TabId,
+    { readonly revision: number; readonly generation: number }
+  >();
   readonly #replacements = new Map<TabId, TabId>();
   /** A descriptor can change without a new layout. Keep it until that row's next stream update. */
   readonly #syncedRows = new Map<TabId, { base: Tab | undefined; tab: Tab }>();
@@ -392,14 +399,23 @@ export class TabStore implements TabsReadModel {
     const hadLocal = this.#localTabs.delete(tabId);
     const hadPatch = this.#localPatches.delete(tabId);
     if (this.#localClosed.has(tabId) && !hadLocal && !hadPatch) return false;
-    this.#localClosed.set(tabId, this.#layout.revision);
+    this.#hide(tabId, this.#layout.revision);
     return true;
+  }
+  #hide(tabId: TabId, revision: number, generation?: number): void {
+    const known = Math.max(
+      this.#rows.get(tabId)?.generation ?? 1,
+      this.#authoritativeRows.get(tabId)?.generation ?? 1,
+    );
+    this.#localClosed.set(tabId, { revision, generation: generation ?? known });
   }
 
   /** Apply a partial sync atomically, preserving every untouched row and newer stream layout. */
   applyLocalSync(
     effect: TabCommandEffect & { closeTabIds: readonly TabId[] },
     acknowledged: readonly TabId[] = [],
+    /** What the Home was told, for the generation of a tab it refuses. */
+    told: readonly { readonly tabId: TabId; readonly generation?: number | undefined }[] = [],
   ): void {
     const current = effect.layout.revision >= this.#layout.revision;
     const members = new Set(tabLayoutIds(effect.layout));
@@ -428,11 +444,11 @@ export class TabStore implements TabsReadModel {
       this.#localPatches.delete(id);
       this.#syncedRows.delete(id);
       if (this.#authoritativeRows.has(id) && members.has(id))
-        this.#localClosed.set(id, effect.layout.revision);
+        this.#hide(id, effect.layout.revision, told.find(({ tabId }) => tabId === id)?.generation);
       else this.#localClosed.delete(id);
     }
     for (const id of acknowledged) {
-      const barrier = this.#localClosed.get(id);
+      const barrier = this.#localClosed.get(id)?.revision;
       if (barrier !== undefined && barrier <= effect.layout.revision && !members.has(id))
         this.#localClosed.delete(id);
     }
@@ -605,10 +621,17 @@ export class TabStore implements TabsReadModel {
       )
         this.#localTabs.delete(tabId);
     }
+    for (const [tabId, { generation }] of this.#localClosed)
+      if ((authoritativeRows.get(tabId)?.generation ?? 1) > generation)
+        this.#localClosed.delete(tabId);
     if (this.#complete && this.#localClosed.size) {
       const members = new Set(tabLayoutIds(authoritativeLayout));
-      for (const [tabId, barrier] of this.#localClosed) {
-        if (streamLayout.revision > barrier && !members.has(tabId) && !authoritativeRows.has(tabId))
+      for (const [tabId, { revision }] of this.#localClosed) {
+        if (
+          streamLayout.revision > revision &&
+          !members.has(tabId) &&
+          !authoritativeRows.has(tabId)
+        )
           this.#localClosed.delete(tabId);
       }
     }
