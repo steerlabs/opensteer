@@ -1,14 +1,7 @@
-import { HostTransportError } from "@opensteer/client/connections";
-import { HostClientRequestError } from "@opensteer/client/host";
-import { expect, it, vi } from "vitest";
-import { tabOpenWaits } from "./use-tab-viewer.js";
-
-vi.mock("react-native", () => ({ Platform: { OS: "ios", select: () => undefined } }));
-vi.mock("../ui/foreground.js", () => ({
-  useAppForeground: () => true,
-  useAppNotBackground: () => true,
-}));
-vi.mock("../ui/client-feedback.js", () => ({ failureWords: () => null }));
+import { expect, it } from "vitest";
+import { HostTransportError } from "../connections/host-transport-error.js";
+import { HostClientRequestError } from "./client.js";
+import { tabOpenWaits } from "./tab-viewers.js";
 
 const refused = (
   code: string,

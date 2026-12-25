@@ -5,7 +5,9 @@ import {
   actingOccupants,
   tabAskStep,
   tabAsleepAfterAnswer,
+  tabOpenWaits,
   tabViewerStands,
+  tabViewerWaitsMs,
   type TabAsk,
 } from "@opensteer/client/host";
 import {
@@ -302,8 +304,8 @@ function SelectedPlace({
   const [retry, setRetry] = useState(0);
   // The person's Open of this tab: spent by its first activation, renewed by Try again or Reopen.
   // Only it may wake a phone; reactivating an expired view never does.
-  const open = useRef({ tabId: placeKey, wake: true, retries: 0 });
-  if (open.current.tabId !== placeKey) open.current = { tabId: placeKey, wake: true, retries: 0 };
+  const open = useRef({ tabId: placeKey, wake: true, waits: 0 });
+  if (open.current.tabId !== placeKey) open.current = { tabId: placeKey, wake: true, waits: 0 };
   const tabState = live?.tab.state;
   const kind = live?.kind;
   const reconnect = useOwnerViewReconnect(
@@ -366,7 +368,7 @@ function SelectedPlace({
         answeredState: TabAsk["answeredState"];
       } = { tabId: placeKey, done: Promise.resolve(), answeredState: null };
       const wake = open.current.wake;
-      if (wake) open.current.retries = 0;
+      if (wake) open.current.waits = 0;
       const activate = () =>
         workspaceBrowsers(hostClient)
           .forTab(placeKey)
@@ -401,7 +403,7 @@ function SelectedPlace({
           ended();
           return;
         }
-        open.current.retries = 0;
+        open.current.waits = 0;
         setActivation(null);
         setAsk({
           tabId: placeKey,
@@ -417,15 +419,21 @@ function SelectedPlace({
           ended();
           return;
         }
-        // The page is already open here. Retry only its Host binding, never the navigation.
-        const delay = [500, 1_000][open.current.retries];
-        if (
-          delay !== undefined &&
-          localOpening(hostClient, placeKey)?.sessionId &&
-          classifyClientFailure(error).retryable
-        ) {
-          ended();
-          open.current.retries += 1;
+        const waits = open.current.waits;
+        // A page already open here shows meanwhile: only its Host binding is asked for, twice,
+        // and then its notice offers to. Any other tab has nothing to show, so a refusal that will
+        // pass is waited out, waking nothing.
+        const here = Boolean(localOpening(hostClient, placeKey)?.sessionId);
+        const delay = here
+          ? classifyClientFailure(error).retryable
+            ? [500, 1_000][waits]
+            : undefined
+          : tabOpenWaits(error)
+            ? tabViewerWaitsMs[Math.min(waits, tabViewerWaitsMs.length - 1)]
+            : undefined;
+        if (delay !== undefined) {
+          if (here) ended();
+          open.current.waits += 1;
           timer = setTimeout(() => setRetry((value) => value + 1), delay);
           return;
         }
