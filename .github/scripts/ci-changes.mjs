@@ -143,13 +143,7 @@ const isSmoke = (p) => /-smoke\.[cm]?[jt]s$/.test(p);
 // A lane's runner: a change to these, or to what they import, reruns the lane's whole suite.
 const harness = {
   tests: ["vitest.config.ts"],
-  integration: [
-    "vitest.integration.config.ts",
-    "scripts/test-integration.ts",
-    "deploy/compose",
-    // Starts and stops nearly every process these tests run.
-    "apps/desktop/scripts/build-process-supervisor.ts",
-  ],
+  integration: ["vitest.integration.config.ts", "scripts/test-integration.ts", "deploy/compose"],
   "browser-journeys": ["vitest.browser.config.ts"],
 };
 // These build or start another workspace without importing its code: a change to it runs the
@@ -587,8 +581,9 @@ export function decide(
         direct.add(test);
     // The integration launcher builds the Linux supervisor. Go leaves out tests and other OSes.
     if (
-      under(file, "apps/desktop/process-supervisor") &&
-      !/(_test|_windows|_darwin)\.go$|\.test\.ts$/.test(file)
+      file === "apps/desktop/scripts/build-process-supervisor.ts" ||
+      (under(file, "apps/desktop/process-supervisor") &&
+        !/(_test|_windows|_darwin)\.go$|\.test\.ts$/.test(file))
     ) {
       whole.integration = true;
       reasons.push(`integration runner: ${file}`);
