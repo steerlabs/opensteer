@@ -137,7 +137,10 @@ func processNamespace(listed []listedProcess) (string, error) {
 }
 
 // treeRuns tells whether one of these processes runs, or a child of one, as a process group does
-// elsewhere: a child may outlive its parent for a moment even though its Job has ended.
+// elsewhere: a child may outlive its parent for a moment even though its Job has ended. Direct
+// children are enough: beside the engine only its workerd carries out a plugin's call, and below
+// workerd there is just the console host Windows gives it. Nothing deeper could go on either: it may
+// still be listed, but runs no more code once Windows ended the Job with its supervisor.
 func treeRuns(tree []processIdentity, listed []listedProcess) bool {
 	holders := make(map[uint32]int64, len(listed))
 	for _, process := range listed {
