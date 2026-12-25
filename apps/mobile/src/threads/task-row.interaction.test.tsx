@@ -20,6 +20,7 @@ import { color } from "../theme.js";
  * Done hides a failure; a mark-only update is memoized away; default/search/edit
  * errors are inaccessible; targets shrink. */
 const harness = vi.hoisted(() => ({
+  copy: vi.fn(async () => undefined),
   reducedMotion: false,
   client: null as MockHostClient | null,
   navigate: vi.fn(),
@@ -29,6 +30,7 @@ const harness = vi.hoisted(() => ({
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 type Children = { readonly children?: ReactNode };
 vi.mock("../ui/pop-up.js", () => ({ useReportFailure: () => () => () => undefined }));
+vi.mock("./thread-link.js", () => ({ copyThreadLink: harness.copy }));
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   AccessibilityInfo: { announceForAccessibility: vi.fn(), setAccessibilityFocus: vi.fn() },
@@ -193,7 +195,7 @@ vi.mock("@react-navigation/native", () => ({
     isFocused: () => true,
   }),
 }));
-vi.mock("../ui/action-line.js", () => ({ RowSubtitle: () => null }));
+vi.mock("../ui/action-line.js", () => ({ ActionLineSlot: () => null, RowSubtitle: () => null }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => ({ signIn: vi.fn() }),
   useSelectedHostClient: () => null,
@@ -654,6 +656,37 @@ it("adds a phone interface's items after the row's own Done or Reopen, and holds
   expect(titles()).toEqual(["Archive", "Pin"]);
   await act(async () => button("Pin").click());
   expect(pin).toHaveBeenCalledOnce();
+});
+
+it("holds what is about the task's place in the list and its link, after Mark Done", async () => {
+  const client = new MockHostClient({ latencyMs: 0 });
+  clients.push(client);
+  await client.load();
+  const item = taskList(client.getSnapshot()).open.find((task) => task.canBeDone && !task.unread)!;
+  render(
+    <TaskRowView
+      hostClient={client}
+      live
+      menu={[{ title: "Pin", onPress: vi.fn() }]}
+      onOpen={vi.fn()}
+      onSetDone={vi.fn()}
+      row={item}
+      rowWidth={320}
+      selected={false}
+      shelf="open"
+      time={null}
+    />,
+  );
+  expect(
+    [...container.querySelectorAll("button")].slice(1).map((node) => node.textContent),
+  ).toEqual(["Mark Done", "Remind me…", "Mark unread", "Pin", "Change icon…", "Copy link"]);
+  await act(async () => button("Copy link").click());
+  expect(harness.copy).toHaveBeenCalledExactlyOnceWith(
+    client.getSnapshot().deploymentId ?? null,
+    item.threadId,
+  );
+  await act(async () => button("Change icon…").click());
+  expect(container.querySelector('[role="dialog"]')).not.toBeNull();
 });
 
 it("renders an unproven stop hold as a muted waiting caption instead of a failure alert", () => {

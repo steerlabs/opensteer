@@ -1,22 +1,13 @@
-import { heldThread, taskCanBeDone, type HostClient } from "@opensteer/client/host";
-import { useHostSelector } from "@opensteer/client/react";
+import { stopTaskLabel, type HostClient, type TaskMenuRow } from "@opensteer/client/host";
+import { useHostSelector, useTaskMenu } from "@opensteer/client/react";
 import { isVoiceThread } from "@opensteer/client/voice";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { useRef, useState, type ReactNode } from "react";
-import {
-  AccessibilityInfo,
-  findNodeHandle,
-  Platform,
-  StyleSheet,
-  type HostInstance,
-} from "react-native";
+import { useState, type ReactNode } from "react";
+import { Alert, Platform, StyleSheet } from "react-native";
 import { color, space } from "../theme.js";
 import { setTaskDone } from "../threads/task-row.js";
-import { TaskIconPicker } from "../ui/mark-picker.js";
 import { Symbol } from "../ui/symbol.js";
 import { NativeMenu, type NativeMenuOption } from "./composer-menu.js";
-import { conversationActions } from "./conversation-actions.js";
-import { useConversationRoom } from "./conversation-room.js";
 import { RenameTaskDialog } from "./rename-task-dialog.js";
 import { useAssignmentStop, useLifecycleNews } from "./task-line.js";
 import type { TaskHeading } from "./task-status.js";
@@ -46,9 +37,9 @@ interface ThreadMenuProps {
 
 /**
  * The menu behind a conversation's title. Every conversation has one, so a
- * title always answers a tap: what can be done with the task it is, then
- * with the conversation — its automations among them while it has any —
- * then stopping it, each group apart from the next.
+ * title always answers a tap: what every app offers for a task (`taskMenuRows`),
+ * its automations while it has any and who asked for it, then, apart, stopping
+ * a task someone handed out.
  */
 export function ThreadMenu(props: ThreadMenuProps): ReactNode {
   const { task, threadId } = props;
@@ -75,111 +66,52 @@ function Menu(
   const { deploymentId, hostClient, task, title, threadId } = props;
   const navigation = useNavigation();
   const [renaming, setRenaming] = useState(false);
-  const [changingIcon, setChangingIcon] = useState(false);
-  const trigger = useRef<HostInstance>(null);
-  const restoreFocus = () => {
-    const handle = findNodeHandle(trigger.current);
-    if (typeof handle === "number") AccessibilityInfo.setAccessibilityFocus(handle);
-  };
   const voice = useHostSelector(hostClient, (snapshot) => isVoiceThread(snapshot, threadId));
-  const canRename =
-    useHostSelector(hostClient, (snapshot) => snapshot.threadRenameAvailable) && !voice;
-  const canChangeIcon =
-    useHostSelector(hostClient, (snapshot) => snapshot.taskMarksAvailable) && !voice;
-  const doneThread = useHostSelector(hostClient, (snapshot) => {
-    const thread = heldThread(snapshot, threadId);
-    return thread !== null && taskCanBeDone(snapshot, thread) ? thread : null;
-  });
+  const menu = useTaskMenu(hostClient, threadId);
   // Read while the conversation is shown, as its family is.
   const hasAutomations = useHostSelector(hostClient, (snapshot) =>
     (snapshot.threadAutomations[threadId] ?? []).some(({ ended }) => !ended),
   );
-  const room = useConversationRoom(hostClient, threadId);
   const requesterThreadId = task?.requesterThreadId ?? null;
-  const taskActions: readonly NativeMenuOption[] = [
-    ...(doneThread === null
-      ? []
-      : [
-          {
-            icon:
-              doneThread.doneAt === null
-                ? ("checkmark" as const)
-                : ("arrow.uturn.backward" as const),
-            id: "done",
-            label: doneThread.doneAt === null ? "Mark Done" : "Reopen",
-            onPress: () =>
-              setTaskDone(
-                hostClient,
-                doneThread.id,
-                doneThread.doneAt === null,
-                props.onMarkedDone,
-              ),
-          },
-        ]),
-    ...(canRename
-      ? [
-          {
-            icon: "pencil" as const,
-            id: "rename",
-            label: "Rename…",
-            onPress: () => setRenaming(true),
-          },
-        ]
-      : []),
-    ...(canChangeIcon
-      ? [
-          {
-            icon: "square.grid.2x2" as const,
-            id: "icon",
-            label: "Change icon…",
-            onPress: () => setChangingIcon(true),
-          },
-        ]
-      : []),
-    ...(requesterThreadId === null
-      ? []
-      : [
-          {
-            icon: "bubble.left" as const,
-            id: "open",
-            label: `Open ${task?.requester}`,
-            onPress: () => props.onOpenThread(requesterThreadId),
-          },
-        ]),
-  ];
-  const stopAction: readonly NativeMenuOption[] = task?.open
-    ? [
-        {
-          destructive: true,
-          disabled: task.stopBlocked !== null,
-          icon: "stop.circle",
-          id: "stop",
-          label: "Stop Task…",
-          onPress: () => props.stop?.ask(),
-        },
-      ]
-    : [];
+  const option = (row: TaskMenuRow): NativeMenuOption => {
+    const { id, label } = row;
+    switch (id) {
+      case "done":
+        return {
+          icon: row.done ? "checkmark" : "arrow.uturn.backward",
+          id,
+          label,
+          onPress: () => setTaskDone(hostClient, threadId, row.done, props.onMarkedDone),
+        };
+      case "rename":
+        return { icon: "pencil", id, label, onPress: () => setRenaming(true) };
+      case "find":
+        return { icon: "magnifyingglass", id, label, onPress: props.onFind };
+      case "compact":
+        return {
+          detail: row.detail,
+          icon: compactIcon,
+          id,
+          label,
+          onPress: () => void row.compact().catch(notCompacted),
+        };
+      case "fullness":
+        return { disabled: true, icon: compactIcon, id, label, onPress: () => undefined };
+    }
+  };
   const state = props.connectionLabel ?? task?.word ?? null;
   const computer = props.computerName ? `Runs on ${props.computerName}` : null;
   const label = [title, props.connectionLabel ? null : computer, state].filter(Boolean).join(", ");
   return (
     <>
       {props.stop?.sheet}
-      {renaming && canRename ? (
+      {renaming ? (
         <RenameTaskDialog
           key={threadId}
           hostClient={hostClient}
           threadId={threadId}
           title={title}
           onClose={() => setRenaming(false)}
-        />
-      ) : null}
-      {changingIcon && canChangeIcon ? (
-        <TaskIconPicker
-          hostClient={hostClient}
-          threadId={threadId}
-          onClose={() => setChangingIcon(false)}
-          onDismiss={restoreFocus}
         />
       ) : null}
       <NativeMenu
@@ -196,10 +128,8 @@ function Menu(
                   onPress: props.onRetryConnection,
                 },
               ],
-          voice ? [] : taskActions,
           [
-            ...conversationActions({ deploymentId, onFind: props.onFind, threadId }),
-            ...(voice ? [] : room),
+            ...menu.map(option),
             ...(hasAutomations && !voice
               ? [
                   {
@@ -213,12 +143,32 @@ function Menu(
                   },
                 ]
               : []),
+            ...(requesterThreadId === null
+              ? []
+              : [
+                  {
+                    icon: "bubble.left" as const,
+                    id: "open",
+                    label: `Open ${task?.requester}`,
+                    onPress: () => props.onOpenThread(requesterThreadId),
+                  },
+                ]),
           ],
-          voice ? [] : stopAction,
+          task?.open && !voice
+            ? [
+                {
+                  destructive: true,
+                  disabled: task.stopBlocked !== null,
+                  icon: "stop.circle",
+                  id: "stop",
+                  label: stopTaskLabel,
+                  onPress: () => props.stop?.ask(),
+                },
+              ]
+            : [],
           props.extraActions ?? [],
         ]}
         title={menuHeading(props, computer)}
-        triggerRef={trigger}
         triggerStyle={[styles.trigger, { maxWidth: props.maxWidth }]}
       >
         {props.children}
@@ -227,6 +177,10 @@ function Menu(
     </>
   );
 }
+
+const compactIcon = "arrow.down.right.and.arrow.up.left";
+const notCompacted = () =>
+  Alert.alert("Conversation not compacted", "This phone could not save that. Try again.");
 
 /** The mark that says a title opens a menu. */
 export function ThreadMenuChevron(): ReactNode {

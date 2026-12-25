@@ -191,7 +191,9 @@ export * from "./brought-file.js";
 export * from "./file-mentions.js";
 export * from "./file-diff.js";
 export * from "./task-list-view.js";
-export * from "./conversation-meter.js";
+export * from "./conversation-room.js";
+export * from "./task-menu.js";
+export * from "./plan-limits.js";
 export * from "./transcript-files.js";
 
 export * from "./tabs-contract.js";

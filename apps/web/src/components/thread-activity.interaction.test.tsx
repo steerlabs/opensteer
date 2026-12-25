@@ -117,7 +117,7 @@ describe("a Thread's activity on the web", () => {
   );
 
   it.each([false, true])(
-    "stops delegated work from the composer and menu with own Run active: %s",
+    "stops delegated work from the message box, the one Stop there is, with own Run active: %s",
     async (active) => {
       const scenarios = threadActivityScenarios(thread);
       const delegated = scenarios.find(({ work }) => work?.tasks.working === 2)!;
@@ -137,14 +137,7 @@ describe("a Thread's activity on the web", () => {
       expect(stopTask).toHaveBeenCalledExactlyOnceWith(thread.id);
 
       await act(async () => node.querySelector<HTMLButtonElement>(".conv-header__menu")!.click());
-      const menuStop = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-        (button) => button.textContent === "Stop task",
-      );
-      expect(menuStop).toBeDefined();
-      expect(document.querySelector(".conversation-menu .picker__info")).not.toBeNull();
-      await act(async () => menuStop!.click());
-      expect(document.querySelector(".conversation-menu__confirm")).toBeNull();
-      expect(stopTask.mock.calls).toEqual([[thread.id], [thread.id]]);
+      expect(document.querySelector(".conversation-menu")!.textContent).not.toContain("Stop");
       expect(stopRun).not.toHaveBeenCalled();
     },
   );

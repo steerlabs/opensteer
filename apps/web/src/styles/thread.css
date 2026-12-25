@@ -314,6 +314,13 @@
   --request-tuck: var(--composer-radius);
 }
 
+/* Under a form that stands in the message box's place, where its Stop would be. */
+.input-surface__stop {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: var(--space-8);
+}
+
 .input-surface > .request-stack--docked {
   margin-bottom: calc(var(--composer-radius) * -1);
   padding: 0;
@@ -997,100 +1004,6 @@ label.action-row input {
   gap: var(--space-6);
   min-width: 0;
   flex: 1;
-}
-
-/* How full the conversation is: a ring beside the AI's name, and the plan limit that is near. */
-.context-meter {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-6);
-  min-width: var(--control-height);
-  height: var(--control-height);
-  margin-left: auto;
-  padding: 0 var(--space-6);
-  justify-content: center;
-  border-radius: var(--radius-full);
-  color: var(--muted);
-  font-size: var(--text-sm);
-  white-space: nowrap;
-}
-
-.context-meter:hover,
-.context-meter[aria-expanded="true"] {
-  background: var(--fill-quiet);
-  color: var(--text-soft);
-}
-
-[data-fold-row] > .context-meter + .exec-controls {
-  margin-left: 0;
-}
-
-.context-meter__ring {
-  width: 16px;
-  height: 16px;
-  transform: rotate(-90deg);
-}
-
-.context-meter__ring circle {
-  fill: none;
-  stroke: var(--line-strong);
-  stroke-width: 6;
-}
-
-.context-meter__ring .context-meter__fill {
-  stroke: var(--text-soft);
-}
-
-.context-meter__ring.is-low .context-meter__fill {
-  stroke: var(--amber);
-}
-
-.context-meter__ring.is-out .context-meter__fill {
-  stroke: var(--red);
-}
-
-.context-meter__near.is-low {
-  color: var(--amber-text);
-}
-
-.context-meter__near.is-out {
-  color: var(--red-text);
-}
-
-.context-meter__panel {
-  display: grid;
-  gap: var(--space-14);
-  width: min(300px, calc(100vw - 2 * var(--space-24)));
-  padding: var(--space-8) var(--space-10);
-}
-
-.context-meter__panel section {
-  display: grid;
-  gap: var(--space-8);
-}
-
-.context-meter__panel section + section {
-  padding-top: var(--space-14);
-  border-top: 1px solid var(--line);
-}
-
-.context-meter__panel .btn {
-  justify-self: start;
-}
-
-.context-meter__row {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--space-12);
-  color: var(--text-soft);
-  font-size: var(--text-md);
-}
-
-.context-meter__row .ai-usage__words {
-  color: var(--muted);
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
 }
 
 /* ---- Fold to fit ----
