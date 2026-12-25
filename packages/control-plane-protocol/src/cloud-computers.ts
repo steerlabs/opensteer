@@ -539,8 +539,9 @@ export const LinuxWorkspaceChangeRequestSchema = z.strictObject({
 });
 export type LinuxWorkspaceChangeRequest = z.infer<typeof LinuxWorkspaceChangeRequestSchema>;
 
-// Only a broad observation may leave Linux. No command, process name,
-// terminal address, project, container identifier or task information.
+// Only a broad observation may leave Linux, and beside "program" that program's plain name. No
+// argument, path, terminal address, project, container identifier or task information.
+export const LinuxProgramNameSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._+'-]{0,31}$/u);
 export const LinuxIdleBlockerSchema = z.enum([
   "ssh",
   "program",
@@ -575,6 +576,8 @@ export const LinuxWorkspaceSchema = z.object({
   // A recent observation can explain why the idle timer hasn't started.
   // Optional for existing Accounts and guests. Never authorizes a power change.
   idleBlocker: LinuxIdleBlockerSchema.optional(),
+  // What that "program" is called, where the computer knows it. Display only.
+  idleProgram: LinuxProgramNameSchema.optional().catch(undefined),
   activeWorkers: z.number().int().nonnegative(),
   workerLimit: z.number().int().nonnegative(),
   // Only opaque IDs and status cross the wire.
