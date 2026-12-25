@@ -821,6 +821,10 @@ export async function createHostServer(
   const threadService = new ThreadService(dependencies);
   const app = withBrowserCookies(
     Fastify({
+      // Whoever stands in front must close a quiet connection first. If the Home does, a call that
+      // sets off at that moment is lost, and the proxy answers it 502 because it may not repeat it.
+      // cloudflared closes after 90 s, Caddy after 2 min, Google's load balancer after 10 min.
+      keepAliveTimeout: 620_000,
       routerOptions: { maxParamLength: 8192 },
       bodyLimit: maxWebSocketFrameBytes,
       logger: options.logger ?? false,
