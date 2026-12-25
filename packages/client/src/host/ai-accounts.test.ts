@@ -547,6 +547,34 @@ describe("an AI engine row's actions", () => {
     ).toBeNull();
   });
 
+  it("says whose account it was before a move, until that address is signed in", () => {
+    const line = (accountLabel: string | null, connected = accountLabel !== null) => {
+      const { name, line } = aiEngineAccountRow({
+        catalog: {
+          ...ready([model("sample")]),
+          connections: connected
+            ? [{ ...(accountLabel ? { accountLabel } : {}), status: "connected" }]
+            : [],
+          setupMethods: [{ connectionSlot: "primary", kind: "browser", label: "Plan" }],
+          status: connected ? "ready" : "authentication-required",
+        } as never,
+        engineName: "OpenCode",
+        environment,
+        profile: { ...profile, name: "Work", wasSignedInAs: "me@example.test" },
+        source: null,
+        unavailableReason: null,
+      });
+      expect(name).toBe("Work");
+      return line;
+    };
+    expect(line(null)).toBe("Before the move: me@example.test");
+    expect(line("other@example.test")).toBe(
+      "other@example.test · Before the move: me@example.test",
+    );
+    expect(line("me@example.test")).toBe("me@example.test");
+    expect(line(null, true)).toBeNull();
+  });
+
   it("offers a working account to sign in again, first in its menu", () => {
     const method = { connectionSlot: "primary", kind: "browser", label: "Plan", methodId: "plan" };
     const signable = (catalog: ReturnType<typeof ready>, setupOpenable = true) =>

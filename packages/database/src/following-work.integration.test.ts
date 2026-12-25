@@ -22,6 +22,7 @@ import {
   type FollowingAccount,
 } from "./following-work.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
+import { writeAgentHomeSettings } from "./personal-fixture.test-support.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
 import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
@@ -230,6 +231,36 @@ describeStore("work that follows the main computer", (test) => {
       lost,
     ]);
     expect(await followedAccounts(f.database)).toEqual([]);
+  });
+
+  test("takes along an account of the computer's own once settings.json names it", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("follow-settings");
+    const [named, unnamed] = await Promise.all(
+      ["cursor", "grok"].map((driverKind) =>
+        f.store.createHarnessInstance({
+          config: {},
+          driverKind: HarnessIdSchema.parse(driverKind),
+          environmentId: task.environmentId,
+          name: driverKind,
+          stateKind: "ambient",
+        }),
+      ),
+    );
+    await f.database
+      .updateTable("personalSettings")
+      .set({ agentHomeComputerId: task.runnerId })
+      .execute();
+    await writeAgentHomeSettings(f.database, {
+      backgroundModels: { excludedAccounts: [named!.id] },
+    });
+    // Nothing waits, so nothing is asked for.
+    expect(await followedAccounts(f.database)).toEqual([]);
+    await mark(f, task.environmentId);
+    const followed = (await followedAccounts(f.database)).map((one) => one.harnessInstanceId);
+    expect(followed).toContain(named!.id);
+    expect(followed).not.toContain(unnamed!.id);
   });
 
   test("moves a waiting message with the AI picked for it, to that one's counterpart", async ({

@@ -582,6 +582,15 @@ describeStore("managed memory passes", (it) => {
       requestedBy: old.userId,
       threadId: light.trigger.anchorThreadId,
     });
+    // Read with its next pass, so it must not keep that pass on the computer Opensteer left.
+    await f.store.enqueueThreadInput({
+      content: [{ type: "text", text: "Something left running ended with its computer." }],
+      idempotencyKey: "report-before-move",
+      policy: "report",
+      requestedBy: old.userId,
+      source: { kind: "human" },
+      threadId: nightly.trigger.anchorThreadId,
+    });
     const home = await moveHome(f);
     const account = await f.store.createHarnessInstance({
       config: {},
