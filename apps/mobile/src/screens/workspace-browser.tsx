@@ -1119,7 +1119,7 @@ function Focused(
       </ConversationLinksProvider>
     ) : viewer.kind === "phone" || viewer.kind === "window" ? (
       <ComputerOwnerView
-        active={props.presence.interactive}
+        presence={props.presence}
         appKey={
           viewer.view.target.kind === "app" ? computerAppIdentityKey(viewer.view.target.app) : null
         }
