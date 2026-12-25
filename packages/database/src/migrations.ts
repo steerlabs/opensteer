@@ -10,6 +10,11 @@ import {
   applyDeviceAccessRules,
   deviceAccessRulesMigrationName,
 } from "./device-access-rules-migration.js";
+import { applyChatTasks, chatTasksMigrationName } from "./chat-tasks-migration.js";
+import {
+  applyMemoryPassesEnd,
+  memoryPassesEndMigrationName,
+} from "./memory-passes-end-migration.js";
 import { migratePluginRules } from "./plugin-rules-migration.js";
 import { applyHostedBrowserTabs } from "./hosted-browser-migration.js";
 import { UI_BUILDS_SQL, uiBuildsMigrationName } from "./ui-builds-migration.js";
@@ -2021,6 +2026,8 @@ export function migrationProvider(options?: {
               [mainComputerStayedMigrationName]: { up: applyMainComputerStayed },
               [historyIndexesMigrationName]: { up: applyHistoryIndexes },
               [accountOriginMigrationName]: { up: applyAccountOrigin },
+              [chatTasksMigrationName]: { up: applyChatTasks },
+              [memoryPassesEndMigrationName]: { up: applyMemoryPassesEnd },
             }
           : {}),
       };

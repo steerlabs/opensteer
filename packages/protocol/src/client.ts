@@ -206,6 +206,8 @@ export const TaskEntryViewSchema = z.object({
   thread: ThreadViewSchema,
   /** A Run waits to start and none is executing, as on the shell's task row. */
   runQueued: z.boolean().optional(),
+  /** The person waits for the Run under way, as on the shell's task row. */
+  personWaiting: z.boolean().optional().catch(undefined),
   /** Active provider retry on the task's executing Run, when retrying. */
   retry: RunRetryViewSchema.nullable().optional(),
   work: TaskWorkViewSchema.optional(),
@@ -219,6 +221,7 @@ export function taskPageEntryView({
   lastReply,
   originConnectionId,
   runQueued,
+  personWaiting,
   retry,
   work,
 }: Omit<TaskEntryView, "originConnectionId"> & {
@@ -230,6 +233,7 @@ export function taskPageEntryView({
     failure: failure?.slice(0, taskLineMaxLength) ?? null,
     lastReply: lastReply?.slice(0, taskLineMaxLength) ?? null,
     ...(runQueued === undefined ? {} : { runQueued }),
+    ...(personWaiting === undefined ? {} : { personWaiting }),
     ...(retry === undefined ? {} : { retry }),
     ...(work === undefined ? {} : { work }),
   };

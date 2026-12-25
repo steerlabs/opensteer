@@ -1,7 +1,6 @@
 import { testHostConnection } from "@opensteer/client/test-support";
 // @vitest-environment happy-dom
 import {
-  automationName,
   HostClientRequestError,
   scheduleList,
   sectionAutomations,
@@ -207,8 +206,8 @@ afterEach(() => {
 });
 
 /** The real mock Host's triggers and commands behind a client whose connection the test holds. */
-function host(memoryPasses?: "active" | "off" | "waiting-for-model") {
-  const mock = new MockHostClient({ latencyMs: 0, ...(memoryPasses ? { memoryPasses } : {}) });
+function host() {
+  const mock = new MockHostClient({ latencyMs: 0 });
   mocks.push(mock);
   let snapshot: HostSnapshot = { ...mock.getSnapshot(), connection: "connected" };
   const listeners = new Set<() => void>();
@@ -320,7 +319,7 @@ describe("Schedules", () => {
         [...section.querySelectorAll("button")].map(
           (row) => row.getAttribute("aria-label")!.split(". ")[0],
         ),
-      ).toEqual(expected[index]!.items.map(({ item }) => automationName(item))),
+      ).toEqual(expected[index]!.items.map(({ item }) => item.name)),
     );
     // A schedule Opensteer paused says why, in place of its next run.
     const watcher = expected
@@ -821,83 +820,10 @@ describe("One schedule", () => {
   });
 });
 
-describe("Managed memory passes", () => {
-  it("shows the waiting reason, navigates the unlisted worker and pauses/resumes", async () => {
-    const f = host("waiting-for-model");
-    const light = (await f.summaries()).find((t) => t.systemRole === "memory-light")!;
-    const screen = detailScreen(light.id);
-    await shown(
-      screen,
-      "Waiting for an eligible AI account on this task’s computer.",
-      "waiting reason missing",
-    );
-    expect(screen.textContent).not.toContain("Run now");
-    expect(screen.textContent).toContain("It tells you when something matters");
-    press(button(screen, /^Runs in /));
-    expect(pushed().at(-1)).toMatchObject({
-      payload: { params: { threadId: light.anchorThreadId } },
-    });
-    press(button(screen, "Pause"));
-    await vi.waitFor(() => expect(button(screen, "Resume").disabled).toBe(false), {
-      timeout: 2000,
-    });
-    expect(screen.textContent).not.toContain(
-      "Waiting for an eligible AI account on this task’s computer.",
-    );
-    press(button(screen, "Resume"));
-    await vi.waitFor(() => expect(button(screen, "Pause").disabled).toBe(false), { timeout: 2000 });
-  });
-
-  it("lets the person run an active memory pass now", async () => {
-    const f = host("active");
-    const light = (await f.summaries()).find((t) => t.systemRole === "memory-light")!;
-    const screen = detailScreen(light.id);
-    await shown(screen, "Pause", "detail missing");
-    press(button(screen, "Run now"));
-    await vi.waitFor(
-      () =>
-        expect(f.dispatch).toHaveBeenCalledWith(
-          expect.objectContaining({
-            type: "trigger.run",
-            triggerId: light.id,
-          }),
-        ),
-      { timeout: 2000 },
-    );
-  });
-
-  it("refreshes stopped-worker recovery from another device without streaming reads", async () => {
-    const f = host("active");
-    const light = (await f.summaries()).find((t) => t.systemRole === "memory-light")!;
-    const screen = detailScreen(light.id);
-    await shown(screen, "Pause", "detail missing");
-    const original = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: light.id }));
-    let worker = { ...original.anchorThread! };
-    f.get.mockImplementation(async () => ({
-      ok: true,
-      data: { ...original, anchorThread: worker },
-    }));
-    worker = { ...worker, inputQueuePaused: true };
-    f.emit({ triggerRevision: f.snapshot().triggerRevision + 1 });
-    await shown(screen, "Resume worker", "Stop state did not refresh");
-    const resume = vi.spyOn(harness.host, "resumeThreadInputQueue").mockImplementation(async () => {
-      worker = { ...worker, inputQueuePaused: false };
-    });
-    press(button(screen, "Resume worker"));
-    await vi.waitFor(() => expect(screen.textContent).not.toContain("Resume worker"), {
-      timeout: 2000,
-    });
-    expect(resume).toHaveBeenCalledWith(light.anchorThreadId);
-    const reads = f.get.mock.calls.length;
-    f.emit({
-      threads: f.snapshot().threads.map((t) => ({ ...t, updatedAt: "2026-11-03T11:00:00Z" })),
-    });
-    expect(f.get).toHaveBeenCalledTimes(reads);
-  });
-
+describe("Automation secrets", () => {
   it("shows automation secret names and lets the person add, replace, and remove secrets", async () => {
     const f = host();
-    const trigger = (await f.summaries()).find((t) => !t.systemRole)!;
+    const trigger = (await f.summaries())[0]!;
     const screen = detailScreen(trigger.id);
     await shown(screen, "Secrets", "secrets section did not appear");
     expect(screen.textContent).toContain("can read them there");
@@ -1031,7 +957,7 @@ describe("Managed memory passes", () => {
 
   it("shows an explicit recovery state with confirmation when secrets can no longer be read (R6)", async () => {
     const f = host();
-    const trigger = (await f.summaries()).find((t) => !t.systemRole)!;
+    const trigger = (await f.summaries())[0]!;
     const baseGet = f.mock.rpc["triggers.get"];
     let unreadable = true;
     f.get.mockImplementation(async (input) => {

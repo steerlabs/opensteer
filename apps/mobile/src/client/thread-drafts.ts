@@ -33,14 +33,15 @@ import {
   type BrowserPageContentPart,
   type PlaceContentPart,
 } from "@opensteer/core";
-import { homeDraftId } from "../home/home-draft.js";
+import { homeDraftId, managerDraftId, newTaskDraftId } from "../home/home-draft.js";
 import type { FirstMessageAttachmentDraftScope } from "../platform/attachment-draft-scope.js";
 import { insertDictationText } from "@opensteer/client/dictation";
 import { z } from "zod";
 
 /**
- * What is being written on this phone: one draft per task, and one for a new task. Sending leaves
- * its revision here until the outbox records the send, so a crash between the two sends once.
+ * What is being written on this phone: one draft per task, one for a new task and one for a
+ * personal manager being set up. Sending leaves its revision here until the outbox records the
+ * send, so a crash between the two sends once.
  * Deferred input belongs to the draft until discard or send cleanup. All live
  * editors share this store, and their callbacks cannot outlive the app process.
  */
@@ -946,7 +947,7 @@ export function createThreadDraftStore(options: {
         >();
         for (const [entryKey, record] of [...drafts, ...pending]) {
           const match = /^([^:]+):([^:]+):new-task:(.+)$/u.exec(entryKey);
-          if (!match || match[3] === homeDraftId) continue;
+          if (!match || match[3] === homeDraftId || match[3] === managerDraftId) continue;
           const existing = obsolete.get(entryKey) ?? {
             scope: {
               kind: "new-task" as const,
@@ -1048,7 +1049,7 @@ export function createThreadDraftStore(options: {
         if (isCurrent?.() === false) return;
         const { command } = entry;
         const start = command.type === "thread.start";
-        const target = start ? newTaskDraftKey(homeDraftId) : command.threadId;
+        const target = start ? newTaskDraftKey(newTaskDraftId(command.chat)) : command.threadId;
         const quotedMessageId = start ? undefined : command.quotedMessageId;
         const entryKey = key(scope.deploymentId, scope.viewerId, target);
         const held = nextDrafts.get(entryKey);

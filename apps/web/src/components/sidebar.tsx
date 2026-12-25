@@ -10,7 +10,15 @@ import {
   type TabId,
   type WorkOwner,
 } from "@opensteer/core";
-import { sameTaskRow, taskMark } from "@opensteer/client/host";
+import {
+  chatTimeLabel,
+  managerOfferWords,
+  managerWords,
+  offersManager,
+  sameTaskRow,
+  taskMark,
+  type ChatLine,
+} from "@opensteer/client/host";
 import { TaskIconEditor } from "./task-icon-editor.js";
 import { ThreadTitleEditor } from "./thread-title-editor.js";
 import { useNativeBrowserLayer, useNativeBrowserOverlay } from "./native-browser-overlays.js";
@@ -51,6 +59,7 @@ import {
   taskGroupEmpty,
   taskGroupState,
   taskOutOfGroup,
+  taskDoneLabel,
   taskList,
   taskStep,
   tasksArrangeable,
@@ -70,6 +79,7 @@ import {
   usePlace,
   usePlaceActivity,
   usePlaceList,
+  useManagerOffer,
   useSyncingPlaceholder,
   useTabLayout,
   useTabStrip,
@@ -92,10 +102,17 @@ import {
   composerDraftKey,
   composerDrafts,
   homeDraftId,
+  managerDraftId,
   useComposerDraftIndex,
   type ComposerDraftTarget,
 } from "./composer-drafts.js";
-import { TaskMark, TaskState, UnsentMark, taskStateWords } from "./workspace/task-mark.js";
+import {
+  ContactAvatar,
+  TaskMark,
+  TaskState,
+  UnsentMark,
+  taskStateWords,
+} from "./workspace/task-mark.js";
 import {
   ProfileAvatar,
   browserWords,
@@ -148,7 +165,8 @@ import {
   taskViewLabel,
   type TaskView,
 } from "./workspace/task-views.js";
-import { useMediaQuery } from "../ui-utils.js";
+import { observeOffscreenCssAnimation } from "../lib/visible-animation.js";
+import { useMediaQuery, useMinuteClock } from "../ui-utils.js";
 import { useAutomations } from "./automations/use-automations.js";
 import { organizeInput, type SortRow } from "./workspace/tab-sort.js";
 import {
@@ -220,7 +238,9 @@ export function Sidebar({
   const canRenameTasks = useHostSelector(hostClient, selectThreadRenameAvailable);
   const canChangeTaskIcon = useHostSelector(hostClient, selectTaskMarksAvailable);
   const drafts = useComposerDraftIndex(deploymentId, userId);
-  const namedDrafts = drafts.tasks.filter((draft) => draft.draftId !== homeDraftId);
+  const namedDrafts = drafts.tasks.filter(
+    ({ draftId }) => draftId !== homeDraftId && draftId !== managerDraftId,
+  );
   // The list arranges the layout's tab IDs; each row reads its own tab, so a title repaints one row.
   const fullStrip = useTabStrip(hostClient);
   const layout = useTabLayout(hostClient);
@@ -348,6 +368,7 @@ export function Sidebar({
   const openRowThreadId = openThreadId === null ? null : listedRowThreadId(snapshot, openThreadId);
   const directory = useTaskDirectory(hostClient, openRowThreadId);
   const { list } = directory;
+  const chatsList = useRef<HTMLUListElement | null>(null);
   const tasksList = useRef<HTMLUListElement | null>(null);
   const doneShelf = useRef<HTMLLIElement | null>(null);
   // Tasks shows what is under way, what is scheduled, or what is done: one list, its rows changing.
@@ -447,7 +468,14 @@ export function Sidebar({
   // The task being written stands where it will land, so where it goes shows before it is sent.
   const writing = newTaskAt({ pathname, search: query });
   const writingIn = list.groups.find(({ id }) => id === writing?.groupId)?.id ?? null;
-  const draftShown = writing !== null && !arranging;
+  const settingUpManager =
+    writing !== null && new URLSearchParams(query).get("draft") === managerDraftId;
+  const managerOffer = useManagerOffer(
+    hostClient,
+    offersManager(directory.snapshot, list),
+    list.chats,
+  );
+  const draftShown = writing !== null && !settingUpManager && !arranging;
   // A group keeps a Done task while it is unread, or open here; once Done lists it, it is there.
   const inDone = useMemo(
     () => (doneView ? new Set(doneRows.map((row) => row.threadId)) : null),
@@ -548,7 +576,10 @@ export function Sidebar({
   };
 
   // Search keeps the full directory.
-  const allTasks = useMemo(() => [...list.open, ...list.snoozed, ...list.done], [list]);
+  const allTasks = useMemo(
+    () => [...list.chats, ...list.open, ...list.snoozed, ...list.done],
+    [list],
+  );
   const wantsOrigins =
     allTasks.some(({ originConnectionId }) => originConnectionId !== undefined) ||
     doneRows.some(({ originConnectionId }) => originConnectionId !== undefined);
@@ -847,7 +878,8 @@ export function Sidebar({
             ...(list.hasMore ? ["show-more"] : []),
             ...(doneLine ? ["done-shelf"] : []),
           ];
-  const rowKeys = [...pinnedRows.map((row) => row.key), ...viewKeys];
+  const chatKeys = managerOffer ? [managerOfferKey] : list.chats.map((row) => row.threadId);
+  const rowKeys = [...chatKeys, ...pinnedRows.map((row) => row.key), ...viewKeys];
   // What the list slides on: its order, and which group each task stands in. A task joining or
   // leaving a group at its foot keeps its place in the order and moves by the group's indent and
   // the space below a group alone, so it slides there in the render that moves it.
@@ -912,7 +944,7 @@ export function Sidebar({
         origin={origins.get(row.originConnectionId ?? "")}
         pinned={section?.pinned === true}
         row={row}
-        sort={tasksMovable ? taskSort.handle : null}
+        sort={tasksMovable && !row.chat ? taskSort.handle : null}
         unsent={drafts.replies.has(row.threadId)}
       />
     );
@@ -1129,6 +1161,27 @@ export function Sidebar({
           }}
           style={sectionFloor(rowKeys.length + 1)}
         >
+          {/* The people they text go on for good, so they stand over the work, in view however far it
+              is scrolled. */}
+          {chatKeys.length > 0 ? (
+            <SideList className="side-chats" label="Chats" listRef={chatsList}>
+              <RowMotion lifted={false} list={chatsList} signature={chatKeys.join(",")} tiles>
+                {managerOffer ? (
+                  <ManagerOffer
+                    offer={managerOffer}
+                    onOpen={() => {
+                      onCloseMobile();
+                      // What this device still holds of it is there too, to see and take back.
+                      nav.openConversation("/", { draftId: managerDraftId });
+                    }}
+                    openTone={settingUpManager ? openTone : null}
+                  />
+                ) : (
+                  list.chats.map((row) => taskRow(row))
+                )}
+              </RowMotion>
+            </SideList>
+          ) : null}
           {/* One list: switching the view fades its rows in under the Tasks heading, where the last
               ones stood, and leaves Pinned as it is. */}
           <SideList
@@ -1435,11 +1488,13 @@ function sectionFloor(rows: number): CSSProperties {
  */
 function SideList({
   children,
+  className = "side-list",
   label,
   labelledBy,
   listRef,
 }: {
   readonly children: ReactNode;
+  readonly className?: string;
   /** Its name, where no heading names it. */
   readonly label?: string | undefined;
   readonly labelledBy?: string | undefined;
@@ -1452,7 +1507,7 @@ function SideList({
     <ul
       aria-label={label}
       aria-labelledby={labelledBy}
-      className="side-list"
+      className={className}
       data-scroll-edges=""
       ref={ref}
     >
@@ -1486,6 +1541,55 @@ function openConversationRow(
 }
 
 /* ---- Tasks ---- */
+
+/** In a chat's row, where a task says its state: it is typing, or when something was last said. */
+function ChatSign({ chat }: { readonly chat: ChatLine }) {
+  const now = useMinuteClock();
+  return chat.typing ? (
+    <span aria-hidden className="typing__dots side-chat__typing" ref={observeOffscreenCssAnimation}>
+      <i />
+      <i />
+      <i />
+    </span>
+  ) : (
+    <time className="side-chat__time" dateTime={chat.at}>
+      {chatTimeLabel(chat.at, now)}
+    </time>
+  );
+}
+
+const managerOfferKey = "manager:set-up";
+
+/** The person has no manager yet: where to say hi to one, and to the one being sent. */
+function ManagerOffer({
+  offer,
+  onOpen,
+  openTone,
+}: {
+  readonly offer: NonNullable<ReturnType<typeof useManagerOffer>>;
+  readonly onOpen: () => void;
+  readonly openTone: "open" | "filled" | null;
+}) {
+  return (
+    <li
+      className={openTone ? `side-task is-${openTone}` : "side-task"}
+      data-motion-key={managerOfferKey}
+    >
+      <button
+        aria-current={openTone ? "page" : undefined}
+        className="side-task__main"
+        onClick={onOpen}
+        type="button"
+      >
+        <ContactAvatar size={20} mark={taskMark({ icon: null })} name={managerWords.name} />
+        <span className="side-task__text">
+          <span className="side-task__title">{managerWords.name}</span>
+        </span>
+        <span className="side-chat__time">{managerOfferWords[offer]}</span>
+      </button>
+    </li>
+  );
+}
 
 /**
  * The task being written, standing where it will land. It wears an open task's row: it is what
@@ -1604,19 +1708,21 @@ const TaskRowItem = memo(function TaskRowItem({
   const lit = useHighlightMatch(highlight, matches);
   const asking = row.tone === "asking" && ask !== null;
   const limit = useTaskUsageLimitLabel(row);
+  const { chat, tone } = row;
   const work = limit ?? (row.failureCode === runTerminationUnprovenCode ? row.line : row.workLine);
+  const settled = chat && (tone === "idle" || tone === "finished");
   // Open, a task reads like the conversation beside it.
   const quiet = row.quiet && !open;
   const classes = [
     "side-task",
-    `side-task--${row.tone}`,
+    `side-task--${tone}`,
     branch ? "side-task--grouped" : "",
     branch === "active" ? "is-active-group" : "",
     openTone === "open" ? "is-open" : openTone === "filled" ? "is-filled" : quiet ? "is-quiet" : "",
     lit ? "is-match" : "",
     origin || work ? "has-line" : "",
   ];
-  const words = taskStateWords(row.tone);
+  const words = settled ? (chat.typing ? managerWords.typing : null) : taskStateWords(tone);
   const mainRef = useRef<HTMLAnchorElement | null>(null);
   // The conversation beside the list is never out of sight in it.
   useEffect(() => {
@@ -1630,11 +1736,26 @@ const TaskRowItem = memo(function TaskRowItem({
   ]
     .filter(Boolean)
     .join(" — ");
-  // Only an open task has a place in the list to pin or move.
-  const placeable = onPlace !== null && !row.done;
+  // Only an open task has a place in the list to pin or move; a chat stands over the list.
+  const placeable = onPlace !== null && !row.done && !chat;
   // Resolve step destinations only when a handle's menu opens.
   const moves = arranging && placeable && menuAt ? taskList(hostClient.getSnapshot()) : null;
   const remindable = useHostSelector(hostClient, selectMessageExecution);
+  // Turning a chat off is the last thing its menu offers.
+  const endsChat = chat !== null && chat !== undefined && !row.done;
+  const doneItem = row.canBeDone ? (
+    <button
+      className="picker__row"
+      role="menuitem"
+      type="button"
+      onClick={() => {
+        setMenuAt(null);
+        onSetDone(threadId, !row.done);
+      }}
+    >
+      {taskDoneLabel({ chat: endsChat, done: row.done })}
+    </button>
+  ) : null;
   const hasMenu =
     (remindable && (!row.unread || !row.done)) ||
     canRename ||
@@ -1704,7 +1825,11 @@ const TaskRowItem = memo(function TaskRowItem({
           title={asking ? `${row.title}\n${ask}` : row.title}
           to={conversationHref(path)}
         >
-          <TaskMark size={20} mark={taskMark(row)} quiet={quiet} />
+          {chat ? (
+            <ContactAvatar size={20} mark={taskMark(row)} name={row.title} />
+          ) : (
+            <TaskMark size={20} mark={taskMark(row)} quiet={quiet} />
+          )}
           <span className="side-task__text">
             <span className="side-task__title">{row.title}</span>
             <TaskOriginLine parts={origin} />
@@ -1717,8 +1842,9 @@ const TaskRowItem = memo(function TaskRowItem({
               {row.badge}
             </span>
           ) : null}
+          {settled && !row.unread && !row.done ? <ChatSign chat={chat} /> : null}
           {/* A limit passes by itself: the work waits, it did not break. */}
-          <TaskState state={limit ? "waiting" : row.tone} unread={row.unread} />
+          <TaskState state={limit ? "waiting" : tone} unread={row.unread} />
         </Link>
       )}
       {changingIcon && mainRef.current && canChangeIcon ? (
@@ -1785,20 +1911,8 @@ const TaskRowItem = memo(function TaskRowItem({
           label="Task actions"
           onClose={() => setMenuAt(null)}
         >
-          {row.canBeDone ? (
-            <button
-              className="picker__row"
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                setMenuAt(null);
-                onSetDone(threadId, !row.done);
-              }}
-            >
-              {row.done ? "Reopen" : "Mark Done"}
-            </button>
-          ) : null}
-          {remindable && !row.done ? (
+          {endsChat ? null : doneItem}
+          {remindable && !row.done && !chat ? (
             <button
               className="picker__row"
               role="menuitem"
@@ -1939,11 +2053,13 @@ const TaskRowItem = memo(function TaskRowItem({
               Discard draft
             </button>
           ) : null}
+          {endsChat ? doneItem : null}
         </Popover>
       ) : null}
       {arranging && placeable ? (
         <TaskMoveHandle name={row.title} open={setMenuAt} />
-      ) : row.canBeDone ? (
+      ) : row.canBeDone && (row.done || !chat) ? (
+        // Turning a chat off is never a slip of the pointer away: its menu has it.
         <button
           aria-label={`${row.done ? "Reopen" : "Mark Done"}: ${row.title}`}
           className="side-row-action"

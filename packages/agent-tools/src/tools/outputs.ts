@@ -183,6 +183,7 @@ export const ThreadDetailSchema = z.object({
   inputQueuePaused: task.inputQueuePaused,
   folder: task.folder,
   groupId: task.groupId,
+  chat: task.chat,
   icon: task.icon,
   color: task.color.optional(),
   listed: task.listed.optional(),
@@ -242,9 +243,8 @@ export const ThreadMessageOutputSchema = z.object({
   paused: z.boolean().optional(),
   link: AgentLinkSchema.optional(),
   delegationId: AssignmentIdSchema.nullable(),
-  disposition: z.enum(["cancelled", "pending", "steering", "run-queued", "skipped"]),
-  messageId: MessageIdSchema.nullable(),
-  reason: z.string().optional(),
+  disposition: z.enum(["cancelled", "pending", "steering", "run-queued"]),
+  messageId: MessageIdSchema,
   runId: RunSchema.shape.id.nullable(),
 });
 export const ThreadInterruptOutputSchema = z.object({

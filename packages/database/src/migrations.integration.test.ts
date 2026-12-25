@@ -6,7 +6,6 @@ import {
 } from "./migration-replay.test-support.js";
 import { iphoneDeviceKindMigrationName } from "./iphone-device-kind-migration.js";
 import { deviceUseSwitchMigrationName } from "./device-use-switch-migration.js";
-import { personTaskReader } from "./task-reader.js";
 import { requestFromRow } from "./request-persistence.js";
 import { DeviceIdSchema } from "@opensteer/core";
 import { randomUUID } from "node:crypto";
@@ -1370,21 +1369,16 @@ describe("fresh personal/team lineage", () => {
     await migrateToLatest(database);
     const triggers = new TriggerStore(database);
     for (const saved of [savedSchedule, savedWatch]) {
-      const detail = await triggers.getForOwner(saved.trigger.id, userId, 1, personTaskReader);
+      const detail = await triggers.getForOwner(saved.trigger.id, userId, 1);
       expect(detail?.revision.script).toBeNull();
       expect(detail?.revision.legacySource).toBe(saved.revision.program.source);
       expect(detail?.trigger.status).toBe("paused");
     }
-    const retiredDetail = await triggers.getForOwner(
-      retiredSchedule.trigger.id,
-      userId,
-      1,
-      personTaskReader,
-    );
+    const retiredDetail = await triggers.getForOwner(retiredSchedule.trigger.id, userId, 1);
     expect(retiredDetail?.revision.script).toBeNull();
     expect(retiredDetail?.revision.legacySource).toBe(retiredSchedule.revision.program.source);
     expect(
-      (await triggers.getForOwner(savedWatch.trigger.id, userId, 1, personTaskReader))?.activation,
+      (await triggers.getForOwner(savedWatch.trigger.id, userId, 1))?.activation,
     ).toMatchObject({
       desired: "stopped",
     });
@@ -2518,8 +2512,8 @@ it("applies 0113_automations_contract in one migration from pre-script state and
     script: null,
   });
 
-  // Memory pass and archived legacy automation stay untouched.
-  expect(triggers.get(memoryPassId)?.status).toBe("active");
+  // 0267 ended the memory pass; the archived legacy automation stays untouched.
+  expect(triggers.get(memoryPassId)?.status).toBe("archived");
   expect(triggers.get(archivedLegacyId)?.status).toBe("archived");
   expect(triggers.get(archivedLegacyId)?.pauseReason).toBeNull();
 

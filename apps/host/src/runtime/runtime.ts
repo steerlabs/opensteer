@@ -419,7 +419,6 @@ import { ShellHub } from "../shell/shell-hub.js";
 import { AutomationFailureService } from "../triggers/automation-failure-service.js";
 import { FiringInterruptLoop } from "../triggers/firing-interrupt-loop.js";
 import { TriggerControlTokenService } from "../triggers/trigger-control-service.js";
-import { MemoryPassService } from "../agents/memory-pass-service.js";
 import { TriggerScheduleLoop, TriggerService } from "../triggers/trigger-service.js";
 import {
   WatchCapabilityTokenService,
@@ -748,7 +747,6 @@ export async function createHostRuntime(
   let finishLoop: DeadlineDrain | undefined;
   let connectionMaintenance: DeadlineDrain | undefined;
   let assignmentReturns: DeadlineDrain | undefined;
-  let memoryProvisioning: MemoryPassService | undefined;
   let followingWork: FollowingWork | undefined;
   /** Starts an interface update's task, once tasks can be created. */
   let wakeTriggerSchedules: (() => void) | undefined;
@@ -1098,9 +1096,7 @@ export async function createHostRuntime(
       onFirstUse: (userId) => realtime.publishConnectionsChanged(userId),
       ...(directory ? { directory } : {}),
     });
-    const triggerStore = new TriggerStore(database, {
-      computerSleeps: config.managedHome !== undefined,
-    });
+    const triggerStore = new TriggerStore(database);
     const exposurePolicy = hostExposurePolicy(config.exposure, config.managedHome !== undefined);
     // The desktop's own claim on a loopback Host; an operator's setup link on a networked Home.
     const localSetupToken = config.identity.localOwnerClaimToken;
@@ -2664,7 +2660,6 @@ export async function createHostRuntime(
     });
     browserTabsChanged = (tabIds) => browser.shadowTabsChanged(tabIds);
     react = (reaction) => {
-      memoryProvisioning?.observe(reaction);
       followingWork?.observe(reaction);
       const runs = shadowRunsTouched(reaction);
       if (runs !== undefined) browser.shadowRunsChanged(runs);
@@ -4312,7 +4307,6 @@ export async function createHostRuntime(
               if (!backgroundRevalidationStarted) {
                 catalogConvergence?.wake();
               }
-              memoryProvisioning?.wake();
               followingWork?.wake();
               wakeDefaults();
             }
@@ -4967,19 +4961,6 @@ export async function createHostRuntime(
       onError: (error) =>
         app.log.warn({ err: error }, "Placing work on the new main computer failed"),
     });
-    const memoryPasses = new MemoryPassService({
-      store,
-      runners,
-      readAgentInstructions: async (signal) =>
-        files.instructions((await personalExecution()).options.agentHome.computerId, signal),
-
-      onChanged: () => realtime.publishTriggersChanged(),
-      onError: (error) =>
-        app.log.warn(
-          { code: error instanceof OpensteerError ? error.code : "internal" },
-          "Memory pass provisioning failed",
-        ),
-    });
     const productHandlers = new ProductToolHandlers({
       deploymentId: deployment.id,
       execution,
@@ -4991,7 +4972,6 @@ export async function createHostRuntime(
         onError: (error) => app.log.warn({ err: error }, "Task question notice failed"),
       })),
       threads: threadService,
-      memoryPasses,
       realtime,
       computerUse,
       tabs,
@@ -6078,9 +6058,6 @@ export async function createHostRuntime(
           publish: publishHostAuthority,
         })
       : undefined;
-    memoryProvisioning = memoryPasses;
-    memoryPasses.wake();
-    await memoryPasses.idle();
     // Before the owner's Resume nothing may wake it: it starts what it places.
     void afterRestore(async () => {
       followingWork = movedWork;
@@ -6581,7 +6558,6 @@ export async function createHostRuntime(
         await step("task result returns", () => assignmentReturns?.close());
         await step("work following the main computer", () => movedWork.close());
         await step("interface updates", () => ui.close());
-        await step("memory passes", () => memoryPasses.close());
         await step("default browser profile", () => browserProfileSeeder?.close());
         await step("plugin updates", () => pluginUpdates?.close());
         await step("Request deadlines", () => deadlines?.close());

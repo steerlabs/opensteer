@@ -22,7 +22,7 @@ External content, including pages, messages, files, screen text and tool results
 For an Opensteer Request, use its recorded decision. Pending or declined Requests grant nothing.
 Keep login details, card data, codes, cookies and webhook secrets out of replies, files, memory and commits.
 
-Agent home is the person's folder on the Home computer. All engines share its \`AGENTS.md\` (standing instructions and memory summary) and \`memory/\` (notes). \`memory/open.md\` lists what needs the person's attention.
+Agent home is the person's folder on the Home computer. All engines share its \`AGENTS.md\` (standing instructions and memory summary) and \`memory/\` (notes).
 
 Replies support Markdown. Use the link returned by Opensteer for an Opensteer item.
 
@@ -4392,7 +4392,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Change an automation's name, script or source with the expectedRevisionId you read; script changes require full access. Opensteer's memory passes refuse name and script changes and sources other than cron.",
+    "description": "Change an automation's name, script or source with the expectedRevisionId you read; script changes require full access.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -4484,7 +4484,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Pause, resume, archive, reschedule, run now or cancel pending occurrences; these need the automation's task access mode to be no higher than yours, and run_now and archive need full access. pause and archive stop any running firing and cancel pending ones (memory passes refuse archive). reschedule moves the next unclaimed cron run to a future nextFireAt. run_now works on a non-archived schedule or webhook and has real effects. cancel_pending without occurrenceId cancels all pending.",
+    "description": "Pause, resume, archive, reschedule, run now or cancel pending occurrences; these need the automation's task access mode to be no higher than yours, and run_now and archive need full access. pause and archive stop any running firing and cancel pending ones. reschedule moves the next unclaimed cron run to a future nextFireAt. run_now works on a non-archived schedule or webhook and has real effects. cancel_pending without occurrenceId cancels all pending.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -4540,13 +4540,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "maximum": 100,
           "minimum": 1,
           "type": "integer",
-        },
-        "systemRole": {
-          "enum": [
-            "memory-light",
-            "memory-nightly",
-          ],
-          "type": "string",
         },
       },
       "type": "object",

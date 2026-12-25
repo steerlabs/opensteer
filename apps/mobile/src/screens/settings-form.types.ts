@@ -1,3 +1,4 @@
+import type { ReactElement } from "react";
 import type { NativeSettingsFooter } from "./native-settings-page.types.js";
 import type { AutomaticModelsView } from "@opensteer/protocol";
 import type { DeploymentUpdateModel } from "./use-deployment-update.js";
@@ -131,6 +132,27 @@ export interface SearchSuggestionsSetting {
   readonly onChange: (enabled: boolean) => void;
 }
 
+/** Whoever the person texts, each with what ends it; with nobody, this phone's offer of a manager. */
+export type ManagerSetting =
+  | {
+      readonly kind: "chats";
+      readonly chats: readonly {
+        readonly id: string;
+        readonly name: string;
+        readonly detail: string;
+        readonly avatar: ReactElement;
+        /** Asks first. */
+        readonly onTurnOff: () => void;
+      }[];
+      /** How ending one went, while it is worth saying. */
+      readonly line: NativeSettingsFooter | null;
+    }
+  | {
+      readonly kind: "suggest";
+      readonly on: boolean;
+      readonly onChange: (on: boolean) => void;
+    };
+
 /** The Home's mobile interface and the way back to the standard one. */
 export interface InterfaceSetting {
   readonly title: string;
@@ -164,6 +186,8 @@ export interface SettingsFormProps extends SettingsFormActionHandlers {
   readonly passwords: PasswordsSettingsModel | null;
   /** Null while the open Host does not move quiet tasks to Done. */
   readonly quietTasks?: QuietTasksSetting | null | undefined;
+  /** Null where the Home can't have chats, or has not said yet. */
+  readonly manager?: ManagerSetting | null | undefined;
   /** Google's suggestions while typing in search, on this phone; null where the Home has none. */
   readonly searchSuggestions?: SearchSuggestionsSetting | null | undefined;
   readonly interface?: InterfaceSetting | null | undefined;

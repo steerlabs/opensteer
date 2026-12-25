@@ -19,8 +19,7 @@ export const automationGlyph = {
   watch: "eye",
 } as const satisfies Record<AutomationShape, string>;
 
-export type AutomationGroup =
-  "attention" | "upcoming" | "repeating" | "events" | "paused" | "system";
+export type AutomationGroup = "attention" | "upcoming" | "repeating" | "events" | "paused";
 
 /** The page's sections, in the order a person reads them. */
 export const automationGroups: readonly { readonly id: AutomationGroup; readonly title: string }[] =
@@ -30,7 +29,6 @@ export const automationGroups: readonly { readonly id: AutomationGroup; readonly
     { id: "repeating", title: "Repeating" },
     { id: "events", title: "When something happens" },
     { id: "paused", title: "Paused" },
-    { id: "system", title: "Built in" },
   ];
 
 /** What placing an automation reads, so the web's summaries and the phone's items share it. */
@@ -38,7 +36,6 @@ export type PlaceableAutomation = Pick<
   TriggerSummary,
   "latestOccurrence" | "name" | "nextFireAt" | "pauseReason" | "source" | "status" | "updatedAt"
 > & {
-  readonly systemRole?: TriggerSummary["systemRole"];
   readonly waitingReason?: string | null | undefined;
   readonly watch?: TriggerSummary["watch"] | undefined;
 };
@@ -54,7 +51,6 @@ export interface AutomationPlacement {
  * paused it, when its last run failed, or when a one-time automation's moment
  * came and went without a successful run — a successful one finishes it and it
  * leaves the list.
- * Opensteer's own memory passes sit apart unless they need attention.
  */
 export function placeAutomation(summary: PlaceableAutomation, now: number): AutomationPlacement {
   const shape = automationShape(summary.source);
@@ -63,12 +59,11 @@ export function placeAutomation(summary: PlaceableAutomation, now: number): Auto
     if (shape === "once" && onceAt(summary.source) <= now) {
       return attention("Its time passed while it was paused.");
     }
-    return { group: summary.systemRole ? "system" : "paused", problem: null };
+    return { group: "paused", problem: null };
   }
-  // A memory pass waiting for a usable model is active, not paused.
   if (summary.waitingReason) return attention(summary.waitingReason);
-  // Any active automation (including memory passes) whose computer lost contact mid-firing
-  // needs its owner's attention rather than looking healthy (AA12 / AB6).
+  // Any active automation whose computer lost contact mid-firing needs its owner's attention
+  // rather than looking healthy (AA12 / AB6).
   if (summary.latestOccurrence?.status === "running" && summary.latestOccurrence.contactLostAt) {
     return attention(
       `Running as far as Opensteer knows — contact lost ${formatMoment(summary.latestOccurrence.contactLostAt, now, true)}.`,
@@ -93,7 +88,6 @@ export function placeAutomation(summary: PlaceableAutomation, now: number): Auto
     return attention(
       `It failed the last time it ran${exitCodeSuffix(summary.latestOccurrence.exitCode)}.`,
     );
-  if (summary.systemRole) return { group: "system", problem: null };
   if (shape === "repeating") return { group: "repeating", problem: null };
   if (shape === "webhook" || shape === "watch") return { group: "events", problem: null };
   if (summary.nextFireAt) return { group: "upcoming", problem: null };
@@ -164,7 +158,7 @@ function compareWithin(
   left: PlaceableAutomation,
   right: PlaceableAutomation,
 ): number {
-  if (group === "upcoming" || group === "repeating" || group === "system") {
+  if (group === "upcoming" || group === "repeating") {
     // What is happening now comes first, then the soonest.
     const when = (item: PlaceableAutomation) =>
       item.nextFireAt ? Date.parse(item.nextFireAt) : Number.NEGATIVE_INFINITY;
@@ -265,15 +259,6 @@ export function describeCadence(source: TriggerSource, machine: string | null): 
   return source.schedule.kind === "cron" ? describeRepeating(source.schedule) : "Once";
 }
 
-/** The automation's name; Opensteer's memory passes are named for what they are. */
-export function automationName(item: Pick<PlaceableAutomation, "name" | "systemRole">): string {
-  return item.systemRole === "memory-light"
-    ? "Light memory pass"
-    : item.systemRole === "memory-nightly"
-      ? "Nightly memory pass"
-      : item.name;
-}
-
 const viewerTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const viewerUses24Hours =
   new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12 === false;
@@ -283,7 +268,7 @@ function timeZoneName(timeZone: string): string {
   try {
     return (
       new Intl.DateTimeFormat(undefined, { timeZone, timeZoneName: "longGeneric" })
-        .formatToParts(0)
+        .formatToParts()
         .find(({ type }) => type === "timeZoneName")?.value ?? timeZone
     );
   } catch {

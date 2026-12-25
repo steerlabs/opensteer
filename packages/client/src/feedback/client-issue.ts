@@ -711,6 +711,7 @@ export const feedbackActions = {
   undo: "Undo",
   close: "Close",
   openTask: "Open task",
+  open: "Open",
   answer: "Answer",
 } as const;
 

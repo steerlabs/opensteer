@@ -87,7 +87,7 @@ import {
   type CommandProposer,
   type CommandRequestService,
 } from "../../commands/requests.js";
-import { callerTaskList, type AgentCaller } from "../agent-caller.js";
+import { readsListedTasksOnly, type AgentCaller } from "../agent-caller.js";
 import { readConnectionDirectory } from "../connection-directory.js";
 import { operationId } from "../operations.js";
 import type { AdministrationToolHandlers } from "./administration.js";
@@ -969,7 +969,7 @@ export class CommandTools {
         if (scope === "selected") throw refuseArea();
         return {
           area: input.area,
-          view: { ...(await readTaskUsage(this.#database, callerTaskList(caller))) },
+          view: { ...(await readTaskUsage(this.#database, readsListedTasksOnly(caller))) },
         };
       }
     }

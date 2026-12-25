@@ -8,7 +8,7 @@ import { personalSettings } from "./personal-settings-store.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import "./connection.js";
 import { issueRunGrant, type RevokedRunGrant } from "./run-grants.js";
-import { pendingReplacementAttempt, runCannotWait } from "./run-attempts.js";
+import { pendingReplacementAttempt } from "./run-attempts.js";
 import { sqlPayloadFlag } from "./steer-delivery.js";
 import { earlierBootProvenContained } from "./execution-recovery.js";
 import { type CommandRow, type ProviderSessionTable, type DatabaseSchema } from "./schema.js";
@@ -106,8 +106,6 @@ export interface RunDispatchContext {
   /** The ordinal the execution's first event takes. */
   readonly firstOrdinal: number;
   readonly run: Run;
-  /** It fails at once where another waits for somebody to sign in to its account. */
-  readonly runCannotWait: boolean;
   readonly thread: Thread;
   readonly agentHome: import("@opensteer/core").ComputerFolder;
   /** The Run's own connection and its task's origin, from the rows read above. */
@@ -391,7 +389,6 @@ export async function loadRunDispatchContext(
   const runRow = await database
     .selectFrom("runs")
     .selectAll()
-    .select(runCannotWait.as("cannotWait"))
     .where("id", "=", command.runId)
     .executeTakeFirstOrThrow();
   if (runRow.reportContext === null) {
@@ -630,7 +627,6 @@ export async function loadRunDispatchContext(
         },
     firstOrdinal: runRow.nextRunnerOrdinal,
     run: runFromRow(runRow),
-    runCannotWait: runRow.cannotWait,
     lineage: {
       fromChat: contextLineage.fromChat,
       personLineage: contextLineage.personLineage,

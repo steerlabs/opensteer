@@ -762,6 +762,59 @@ describe("new-task drafts", () => {
     ).not.toContain(`new-task:${second}`);
   });
 
+  it("keeps a manager being set up through a relaunch, apart from the new task", async () => {
+    const { drafts, privateFiles } = open();
+    await drafts.load();
+    const home = newTaskDraftKey("home");
+    const manager = newTaskDraftKey("manager");
+    const file = {
+      attachmentId: null,
+      localUri: "file:///hiring.draft",
+      mediaType: "image/png",
+      name: "hiring.png",
+      sizeBytes: 3,
+      status: "staged" as const,
+    };
+    await drafts.writeDraft(deploymentId, userId, home, "Plan the offsite");
+    await drafts.writeDraftPlaces(deploymentId, userId, home, [page]);
+    await drafts.writeDraft(deploymentId, userId, manager, "Run my hiring");
+    await drafts.writeDraftPlaces(deploymentId, userId, manager, [phone]);
+    await drafts.writeDraftAttachments(deploymentId, userId, manager, [file]);
+    const forgetDraftFiles = vi.fn();
+    const relaunched = createThreadDraftStore({
+      filePath,
+      now: () => new Date(),
+      privateFiles,
+      forgetDraftFiles,
+    });
+    await relaunched.load();
+    const task = relaunched.readDraft(deploymentId, userId, home);
+    expect(task).toMatchObject({ text: "Plan the offsite", places: [page] });
+    expect(task).not.toHaveProperty("attachments");
+    expect(relaunched.readDraft(deploymentId, userId, manager)).toMatchObject({
+      text: "Run my hiring",
+      places: [phone],
+      attachments: [file],
+    });
+    expect(relaunched.readDraft(deploymentId, otherUserId, manager)).toBeNull();
+    expect(relaunched.readDraft("other", userId, manager)).toBeNull();
+    expect(forgetDraftFiles).not.toHaveBeenCalled();
+  });
+
+  it("puts a manager's refused start back in the manager's draft, and a task's in the task's", async () => {
+    const { drafts } = open();
+    await drafts.load();
+    const words = (draftId: string) =>
+      drafts.readDraft(deploymentId, userId, newTaskDraftKey(draftId))?.text;
+    await drafts.writeDraft(deploymentId, userId, newTaskDraftKey("home"), "Half a task");
+    await drafts.restoreMessage(scope, startRow({ text: "Hey!", key: "chat" }, { chat: true }));
+    expect(words("home")).toBe("Half a task");
+    expect(words("manager")).toBe("Hey!");
+    await drafts.restoreMessage(scope, startRow({ text: "Plan it", key: "task" }));
+    expect(words("home")).toBe("Plan it\n\nHalf a task");
+    expect(words("manager")).toBe("Hey!");
+  });
+
   it("forgets a discarded draft for good, and only that draft", async () => {
     const files = new FlakyFilesystem();
     const { drafts } = open(files);

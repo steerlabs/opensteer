@@ -1258,7 +1258,6 @@ describe("HostCommandDispatcher model selection", () => {
             throughSequence: null,
           },
           voiceCall: input.voiceCall,
-          runCannotWait: Boolean(input.voiceCall || input.maintenance),
           run: {
             accessMode: "full-access",
             environmentId,

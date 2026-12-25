@@ -77,6 +77,7 @@ import {
   type RunWorkspace,
   type RunAttachmentPlan,
   runAttachmentInventoryMaxEntries,
+  managerSkillCapability,
   taskTitleCapability,
 } from "@opensteer/protocol";
 import { createHash, randomBytes } from "node:crypto";
@@ -665,8 +666,10 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       settingsError: homeSettings?.file.error,
       voiceCall: Boolean(context.voiceCall),
       purpose: context.thread.purpose,
+      chat: context.thread.chat,
       personalContext: context.personalContext,
       accessMode: runAccessMode,
+      managerSkill: identity.capabilities.includes(managerSkillCapability),
       ...(toolExposure ? { toolExposure } : {}),
     });
     const maintenanceSnapshot = context.run.maintenance
@@ -1346,13 +1349,13 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
 
 /**
  * A Run whose account turns out to need a sign-in only here goes back to wait for it, as
- * `isAvailable` holds it, unless it is one that can't wait.
+ * `isAvailable` holds it. A call can't wait, and a compaction nobody wrote is not worth it.
  */
 function accountNotReady(
-  { runCannotWait }: Awaited<ReturnType<OpensteerStore["loadRunDispatchContext"]>>,
+  { run, voiceCall }: Awaited<ReturnType<OpensteerStore["loadRunDispatchContext"]>>,
   { detail, status }: Exclude<HarnessInstanceCatalog, { status: "ready" }>,
 ): CommandDispatchError {
-  if (status === "authentication-required" && !runCannotWait)
+  if (status === "authentication-required" && !voiceCall && !run.maintenance)
     return new CommandDispatchError(detail, "held", { provenNotStarted: true });
   return new CommandDispatchError(
     detail,

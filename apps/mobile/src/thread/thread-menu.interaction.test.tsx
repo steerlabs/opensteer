@@ -57,6 +57,7 @@ vi.mock("./task-line.js", () => ({
 }));
 vi.mock("./composer-menu.js", () => ({
   NativeMenu: (props: {
+    readonly accessibilityLabel: string;
     readonly children?: ReactNode;
     readonly options: readonly (readonly {
       readonly detail?: string;
@@ -66,7 +67,7 @@ vi.mock("./composer-menu.js", () => ({
       readonly onPress: () => void;
     }[])[];
   }) => (
-    <div>
+    <div aria-label={props.accessibilityLabel}>
       {props.children}
       {props.options.flat().map((option) => (
         <button
@@ -105,6 +106,7 @@ const threadId = "thr_00000000-0000-4000-8000-000000000001";
 async function menu(
   automations: readonly ThreadAutomation[] | undefined,
   earlierCalls = false,
+  chat?: Parameters<typeof ThreadMenu>[0]["chat"],
 ): Promise<HTMLElement> {
   const loaded = new MockHostClient({ latencyMs: 0 });
   clients.push(loaded);
@@ -146,6 +148,7 @@ async function menu(
   act(() =>
     root.render(
       <ThreadMenu
+        chat={chat}
         deploymentId={deploymentId}
         hostClient={client}
         maxWidth={260}
@@ -214,7 +217,7 @@ describe("what every app offers for a task", () => {
   it("runs each row's own work, in the order they are given", async () => {
     const compact = vi.fn(async () => undefined);
     harness.rows = [
-      { id: "done", label: "Mark Done", done: true },
+      { id: "done", label: "Mark Done", done: true, ends: false },
       { id: "rename", label: "Rename…" },
       { id: "find", label: "Find…" },
       ...compacting(compact),
@@ -236,6 +239,33 @@ describe("what every app offers for a task", () => {
     expect(container.querySelector("[data-renaming]")).toBeNull();
     await act(async () => row(container, "rename")!.click());
     expect(container.querySelector("[data-renaming]")).not.toBeNull();
+  });
+
+  it("shows a chat's other side, and leaves turning it off for last", async () => {
+    harness.rows = [
+      { id: "log", label: "Work log", whole: true },
+      { id: "rename", label: "Rename…" },
+      { id: "done", label: "Turn off…", done: true, ends: true },
+    ];
+    const show = vi.fn();
+    const container = await menu([automation({})], false, { show, whole: false });
+    expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+      "Work log",
+      "Rename…",
+      "Automations",
+      "Turn off…",
+    ]);
+    act(() => row(container, "log")!.click());
+    expect(show).toHaveBeenCalledExactlyOnceWith(true);
+    // The title says which of the two it stands over, as the line under it does.
+    const title = (within: HTMLElement) =>
+      within.querySelector('[aria-label$="Actions"]')!.getAttribute("aria-label");
+    expect(title(container)).toBe("Build the new architecture. Actions");
+    expect(title(await menu([], false, { show, whole: true }))).toBe(
+      "Build the new architecture, Work log. Actions",
+    );
+    act(() => row(container, "done")!.click());
+    expect(harness.setDone.mock.calls[0]!.slice(1, 3)).toEqual([threadId, true]);
   });
 
   it("says so when the request to compact could not be kept", async () => {

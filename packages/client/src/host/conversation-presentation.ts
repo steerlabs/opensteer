@@ -116,16 +116,28 @@ export function messageFoldLines(message: MessageEntry, viewerUserId: string | n
   return message.author.kind === "human" && message.author.userId === viewerUserId ? 20 : 5;
 }
 
-/** What Opensteer noted about a task, in words meant for its agent: one line the reader can open. */
-export function isPlatformNote(
-  author: MessageAuthor,
-): author is Extract<MessageAuthor, { kind: "platform" }> {
-  return (
-    author.kind === "platform" &&
-    (author.cause === "run-recovery" ||
-      author.cause === backgroundWakeCause ||
-      author.cause === backgroundEndedCause)
-  );
+/**
+ * Who a message is from when it reads as one line that opens in place, as its words are for the
+ * agent: what Opensteer noted about a task, and in a chat's work log (`log`) what its automations
+ * woke it with. Null for any other message, one sent to the person among them.
+ */
+export function noteAuthor(
+  { author, direct }: Pick<MessageEntry, "author" | "direct">,
+  log: boolean,
+): Extract<MessageAuthor, { kind: "platform" | "trigger" | "watch" }> | null {
+  switch (author.kind) {
+    case "trigger":
+    case "watch":
+      return log && !direct ? author : null;
+    case "platform":
+      return author.cause === "run-recovery" ||
+        author.cause === backgroundWakeCause ||
+        author.cause === backgroundEndedCause
+        ? author
+        : null;
+    default:
+      return null;
+  }
 }
 
 /**
@@ -201,15 +213,18 @@ function calendarDay(at: number): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
+const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" });
+const monthDay = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
+
 /** What Messages centres over a pause: the day, in the fewest words that name it. */
 export function conversationTimeLabel(at: number, now: number): string {
   const clock = formatClockTime(new Date(at).toISOString());
   const days = Math.round((calendarDay(now) - calendarDay(at)) / (24 * 60 * 60_000));
   if (days <= 0) return `Today ${clock}`;
   if (days === 1) return `Yesterday ${clock}`;
-  const options: Intl.DateTimeFormatOptions =
-    days < 7 ? { weekday: "long" } : { day: "numeric", month: "short" };
-  return `${new Intl.DateTimeFormat(undefined, options).format(at)} ${clock}`;
+  // Noon is the same day in the time zone these formats began in, should the person have left it.
+  const noon = calendarDay(at) + 12 * 60 * 60_000;
+  return `${(days < 7 ? weekday : monthDay).format(noon)} ${clock}`;
 }
 
 /** Where each row stands, one to one with `groups`. */
