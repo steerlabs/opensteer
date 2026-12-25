@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -401,9 +401,12 @@ describe("integration-test launcher", () => {
       const module = { moduleId: join(process.cwd(), "tests/one.integration.test.ts") };
       await reporter.onTestModuleStart(module as TestModule);
       await reporter.onTestModuleEnd(module as TestModule);
+      await reporter.onTestRunEnd([], [], "passed");
     } finally {
       vi.unstubAllEnvs();
     }
+    // It cannot tell whether the other reporters failed, so it must not say that the run is complete.
+    expect(await readdir(join(work, "attempt"))).toEqual(["running.jsonl"]);
     const log = await readFile(join(work, "attempt", "running.jsonl"), "utf8");
     expect(
       log

@@ -172,13 +172,16 @@ export class RunRecordReporter {
 }
 
 /**
- * The record alone, to name on a command line: `--reporter` replaces the configuration's
- * reporters, and the launcher then adds this one to those it was given.
+ * Only the log of running files, to name on a command line: `--reporter` replaces the
+ * configuration's reporters, and the launcher then adds this one to those it was given. It does not
+ * see whether those fail, so it leaves the completed record out.
  */
-export default class RunRecordOnlyReporter extends RunRecordReporter {
+export default class RunningFilesReporter extends RunRecordReporter {
   constructor() {
     super([]);
   }
+
+  override async onTestRunEnd(): Promise<void> {}
 }
 
 /** Runs the global teardown, then records that it finished and what failed. */
