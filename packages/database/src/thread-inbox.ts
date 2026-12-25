@@ -253,6 +253,31 @@ function canManageQueuedInput(
 
 type WaitingInputView = PersonalInputQueue["items"][number];
 
+export function fitWaitingInput(view: WaitingInputView, count: number, forAgent: boolean) {
+  const attachments = view.message.attachments ?? [];
+  // Keep the 900-byte preview and let file metadata use spare space in the
+  // same queue budget. At the maximum queue length every row still gets 900.
+  const previewBytes = 900;
+  const budget =
+    attachments.length && !forAgent
+      ? Math.min(
+          previewBytes + Buffer.byteLength(JSON.stringify(attachments)),
+          Math.floor((previewBytes * threadInputMaxPendingEntries) / count),
+        )
+      : previewBytes;
+  while (!forAgent && view.message.preview && Buffer.byteLength(JSON.stringify(view)) > budget) {
+    view.message.preview = utf8Prefix(
+      view.message.preview,
+      Math.floor(Buffer.byteLength(view.message.preview) / 2),
+    );
+    view.message.truncated = true;
+  }
+  while (attachments.length && Buffer.byteLength(JSON.stringify(view)) > budget) {
+    attachments.pop();
+    view.message.truncated = true;
+  }
+}
+
 export async function readThreadInputQueue(
   transaction: Transaction<DatabaseSchema>,
   request: {
@@ -433,21 +458,7 @@ export async function readThreadInputQueue(
         steerable && own && !row.freshContext && canSteerInput(active, thread, row),
       ),
     };
-    while (
-      !request.authority &&
-      view.message.preview &&
-      Buffer.byteLength(JSON.stringify(view)) > 900
-    ) {
-      view.message.preview = utf8Prefix(
-        view.message.preview,
-        Math.floor(Buffer.byteLength(view.message.preview) / 2),
-      );
-      view.message.truncated = true;
-    }
-    while (attachments.length && Buffer.byteLength(JSON.stringify(view)) > 900) {
-      attachments.pop();
-      view.message.truncated = true;
-    }
+    fitWaitingInput(view, rows.length, Boolean(request.authority));
     items.push(view);
   }
   return {
