@@ -625,6 +625,19 @@ func TestTransfersFollowLinksAsTheSystemDoes(t *testing.T) {
 			t.Errorf("%s: got the report of %s", name, got)
 		}
 	}
+	// A file took the place of the first link, so the second leads nowhere.
+	if err := os.Remove(filepath.Join(base, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "current"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newShellSSHFixture(t, shellPolicy{Reach: "deployment", Commands: true})
+	scp := exec.Command("scp", "-F", fixture.config, "test:"+filepath.ToSlash(filepath.Join(base, "beside", "report")), filepath.Join(t.TempDir(), "report"))
+	scp.Env = fixture.environment()
+	if err := scp.Run(); err == nil {
+		t.Error("copied another report through a broken link")
+	}
 }
 
 // The filesystem root is synthetic like every other ancestor: it names the top

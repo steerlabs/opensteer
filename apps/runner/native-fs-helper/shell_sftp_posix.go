@@ -230,6 +230,9 @@ func resolveShellSharePath(share *shellShare, relative string, followFinal, allo
 			components = append(strings.Split(target, "/"), components...)
 			continue
 		}
+		if !isFinal && !info.IsDir() {
+			return "", shellErrorFromOS(unix.ENOTDIR)
+		}
 		resolved = append(resolved, component)
 	}
 	return path.Clean(path.Join(resolved...)), nil
