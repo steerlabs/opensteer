@@ -755,7 +755,7 @@ interface RunnerSleep {
   readonly generation: number;
   /** The Home can wake it: it is asleep for as long as nothing does. */
   readonly wakeable: boolean;
-  /** There was no room to wake it, so it comes back without what was open. */
+  /** Its memory is gone or could not be woken, so it comes back without what was open. */
   readonly startsAnew?: true;
   /** What it said of its tasks and engines when it was last connected. */
   readonly agents: RunnerDescriptor["modules"]["agents"];

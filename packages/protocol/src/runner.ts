@@ -559,6 +559,8 @@ export const messagePhaseCapability = "message-phase-v1";
 export const runPlacementCapability = "run-placement-v1";
 export const runWorkingCapability = "run-working-v1";
 export const taskTitleCapability = "task-title-v1";
+/** The Runner has the skill `opensteer:code`; one without it refuses a Run that names it. */
+export const codeSkillCapability = "code-skill-v1";
 /**
  * A Runner that has `opensteer:manager`. It passes over a skill it doesn't have, so a skill added
  * after this one needs no name of its own here.

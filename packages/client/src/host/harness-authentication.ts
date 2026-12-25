@@ -689,7 +689,10 @@ export function startAccountSignIn({
               ?.connections ?? [],
           )?.accountLabel === accountLabel,
       );
-    const before = harness && accountLabel ? addressBefore(harness, { accountLabel }) : null;
+    const before =
+      harness && accountLabel && harness.wasSignedInAs !== accountLabel
+        ? addressBefore(harness)
+        : null;
     publish(
       duplicate && accountLabel !== null
         ? { kind: "duplicate", harnessInstanceId, accountLabel }
