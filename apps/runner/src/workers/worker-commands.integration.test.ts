@@ -178,8 +178,10 @@ time.sleep(60)'`;
           async () => {
             await control!.memoryBytes();
             expect(available()).toBeLessThan(before - workerRunLimit() * 8 * MiB);
+            // The kernel adds up each group's memory in its own time, the last one seconds later.
+            for (const run of live) expect(run.memory.peak?.anon ?? 0).toBeGreaterThan(12 * MiB);
           },
-          { timeout: 4000 },
+          { timeout: 10_000 },
         );
         expect(fits(available(), live, bytes, true)).toBe(false);
         const results = await Promise.all(live.map((run) => control!.clean(run.token)));
