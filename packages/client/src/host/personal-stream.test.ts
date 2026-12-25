@@ -2,6 +2,7 @@ import { createId, idleTaskWork, SequenceSchema, TabSchema } from "@opensteer/co
 import { afterEach, describe, expect, it, test, vi } from "vitest";
 import {
   personalChangesFrameMaxBytes,
+  personalControlFrameMaxBytes,
   type ScopedClientMessage,
 } from "@opensteer/protocol/personal-sync";
 import type { PersonalResourceRevisions } from "@opensteer/protocol/resources";
@@ -362,17 +363,63 @@ test("keeps its session with a Home that sends a task, a row and an item it cann
   expect(f.sent.at(-1)).toMatchObject({ type: "client.ack", throughSequence: "2" });
 });
 
-test("still refuses a frame whose own address, order or task it cannot read", () => {
+test("keeps its session when it cannot read the open task, and shows the task once it can", () => {
   const f = fixture();
   f.syncShell();
-  const detail = f.detailSnapshot();
-  // The scope's own task is not a thing to leave out.
+  const later = { ...detailThread(task), status: "a-later-status" };
+  const shown = () => f.stream.detail(threadScope).transcript.getSnapshot();
+  const open = () => {
+    f.stream.select(undefined);
+    f.stream.select(threadScope);
+    const { type: _type, ...address } = f.sent.at(-1) as Extract<
+      ScopedClientMessage,
+      { type: "client.subscribe" }
+    >;
+    return { ...f.detailSnapshot(), generation: address.generation };
+  };
+  const left = (generation: number) => {
+    expect(shown()).toMatchObject({ removed: true, snapshot: null });
+    // The Host is told, or it would go on sending a task nobody is shown.
+    expect(f.sent.at(-1)).toEqual({
+      type: "client.unsubscribe",
+      subscriptionId: f.address.subscriptionId,
+      generation,
+    });
+  };
+
+  const first = f.detailSnapshot();
+  // Larger than a removal may be: it is measured as the snapshot it was sent as.
+  expect(
+    f.stream.receive(
+      { ...first, snapshot: { ...first.snapshot, thread: later } },
+      personalControlFrameMaxBytes + 1,
+    ),
+  ).toBe(true);
+  left(first.generation);
+
+  const second = open();
+  expect(f.stream.receive(second)).toBe(true);
+  const synchronized = { ...f.address, generation: second.generation, throughSequence: "1" };
+  expect(f.stream.receive({ ...synchronized, type: "host.synchronized" })).toBe(true);
+  expect(shown()).toMatchObject({ removed: false, synchronized: true });
+  // The state changes while the task is open.
+  const row = { entityKind: "thread", entityId: threadId, operation: "upsert", sequence: "2" };
   expect(
     f.stream.receive({
-      ...detail,
-      snapshot: { ...detail.snapshot, thread: { ...detailThread(task), status: "a-later-status" } },
+      ...synchronized,
+      type: "host.changes",
+      fromSequence: "1",
+      throughSequence: "2",
+      changes: [{ ...row, ordinal: 0, value: { ...later, revision: "2" } }],
     }),
-  ).toBe(false);
+  ).toBe(true);
+  left(second.generation);
+  expect(f.sent).not.toContainEqual(expect.objectContaining({ throughSequence: "2" }));
+});
+
+test("still refuses a frame whose own address or order it cannot read", () => {
+  const f = fixture();
+  f.syncShell();
   f.syncDetail();
   const row = {
     entityKind: "thread",
@@ -397,16 +444,10 @@ test("still refuses a frame whose own address, order or task it cannot read", ()
       { ...later, ordinal: undefined },
       { ...row, ordinal: 1 },
     ],
+    // Nor does an unreadable task excuse the rows after it.
+    [{ ...row, value: { ...row.value, status: "a-later-status" } }, row],
   ])
     expect(f.stream.receive({ ...changes, throughSequence: "2", changes: rows })).toBe(false);
-  // The scope's own task, in a status this app has no case for.
-  expect(
-    f.stream.receive({
-      ...changes,
-      throughSequence: "2",
-      changes: [{ ...row, value: { ...row.value, status: "a-later-status" } }],
-    }),
-  ).toBe(false);
   // A row this app can read but that belongs to another scope is a broken Home, not a newer one.
   expect(
     f.stream.receive({
