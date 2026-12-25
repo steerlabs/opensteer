@@ -40,7 +40,7 @@ const bundles = {
 } as const;
 export type IntegrationBundleKind = keyof typeof bundles;
 export const integrationBundleKinds = Object.keys(bundles) as IntegrationBundleKind[];
-const rebuild = "pnpm test:integration apps/host/src/agents/runner-readiness.integration.test.ts";
+const rebuild = "pnpm test:integration tests/local-runner-startup.integration.test.ts";
 const fingerprints = z.record(z.string(), z.string().regex(/^[a-f0-9]{64}$/u));
 export const integrationManifestSchema = z.object({
   version: z.literal(1),

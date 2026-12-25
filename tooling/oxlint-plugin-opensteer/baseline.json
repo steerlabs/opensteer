@@ -266,9 +266,6 @@
     "no-polling-loop-in-tests:a2c9c3b842c6ec4ccba9": 1,
     "no-real-time-wait-in-tests:0ee1b2feef9c620c1a66": 1
   },
-  "apps/host/src/agents/runner-readiness.integration.test.ts": {
-    "no-unreasoned-skip-or-retry:048eb28ff6863259b257": 1
-  },
   "apps/host/src/agents/runner-reattach.integration.test.ts": {
     "no-real-time-wait-in-tests:147bde6da16440003777": 1,
     "no-unreasoned-skip-or-retry:048eb28ff6863259b257": 1

@@ -130,7 +130,7 @@ describe("integration Runner build freshness", () => {
         await writeFile(f.manifest, '{"version":999}');
       }
       await expect(integrationBundleEntry(f.root, f.kind)).rejects.toThrow(
-        "pnpm test:integration apps/host/src/agents/runner-readiness.integration.test.ts",
+        "pnpm test:integration tests/local-runner-startup.integration.test.ts",
       );
     },
   );
