@@ -111,6 +111,18 @@ integration("a Cloud Computer an operator gives, with nothing for sale", () => {
     expect(await cloud.operatorList()).toHaveLength(2);
   });
 
+  it("goes to somebody who already has an Opensteer only when the operator says so", async () => {
+    const person = await f.createAccount();
+    await insertMacDeployment(database, person.id);
+    await expect(operator("give", person.id)).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("already has an Opensteer"),
+    });
+    expect(await cloud.operatorList()).toHaveLength(0);
+    const { id } = await operator("give", person.id, "--for-their-opensteer");
+    expect((await listed(person)).computers).toMatchObject([{ id, given: true }]);
+  });
+
   it("can be ready before its person has ever signed in, for the address named twice", async () => {
     const email = `ada-${randomUUID()}@example.test`;
     await expect(operator("give", email)).rejects.toMatchObject({ code: "not_found" });
