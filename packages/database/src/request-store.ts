@@ -156,6 +156,8 @@ interface CreateRequestFields {
   readonly requestedBy: UserId;
   readonly requiredActor: RequestRequiredActor;
   readonly settlement?: RequestSettlement;
+  /** Set by `ask_person` alone. An approval never answers a second ask, whatever its words. */
+  readonly askedByAgent?: true;
 }
 /** One object type per origin: a connected agent's ask with a task does not compile. */
 export type CreateRequestInput = CreateRequestFields & RequestOriginInput;
@@ -2810,6 +2812,36 @@ export class RequestStore {
   }
 }
 
+/**
+ * The answer to the same question of the same Run, where the engine reported that it never got it.
+ * It asks once more, and its person is not asked twice. Once it has the answer, a new question is
+ * a new question.
+ */
+async function unheardAnswer(transaction: Transaction<DatabaseSchema>, input: CreateRequestInput) {
+  if (!input.askedByAgent || !input.originatingRunId) return undefined;
+  return transaction
+    .selectFrom("requests")
+    .innerJoin("requestContinuations", "requestContinuations.requestId", "requests.id")
+    .selectAll("requests")
+    .where("requests.originatingRunId", "=", input.originatingRunId)
+    .where(askedByItsAgent())
+    .where("requests.status", "in", ["fulfilled", "declined"])
+    .where("requestContinuations.status", "=", "waiting")
+    .where(
+      sql<boolean>`requests.presentation = ${JSON.stringify(RequestPresentationSchema.parse(input.presentation))}::jsonb`,
+    )
+    .where(
+      sql<boolean>`exists (select 1 from tool_calls lost where lost.run_id = requests.originating_run_id
+        and lost.tool->>'namespace' = 'opensteer' and lost.tool->>'name' = 'ask_person'
+        and lost.status = 'completed' and lost.is_error
+        and lost.arguments->>'title' = requests.presentation->>'title')`,
+    )
+    .orderBy("requests.createdAt", "desc")
+    .limit(1)
+    .forNoKeyUpdate("requests")
+    .executeTakeFirst();
+}
+
 /** The one Request-creation path, in the caller's transaction. */
 async function createRequestInTransaction(
   links: ChannelLinks,
@@ -2869,6 +2901,8 @@ async function createRequestInTransaction(
     });
   }
   await requirePersonalOwner(transaction, input.requestedBy);
+  const answered = await unheardAnswer(transaction, input);
+  if (answered) return { replayed: true, request: requestFromRow(answered) };
 
   if (input.kind === "browser.sign-in") {
     if (input.payload.kind !== "browser.sign-in") {
@@ -2977,7 +3011,7 @@ async function createRequestInTransaction(
       if (duplicate) return { replayed: true, request: requestFromRow(duplicate) };
     }
   }
-  const { scriptReview, ...requestInput } = input;
+  const { askedByAgent: _askedByAgent, scriptReview, ...requestInput } = input;
   const request = PendingRequestSchema.parse({
     ...requestInput,
     cancellationReason: null,
