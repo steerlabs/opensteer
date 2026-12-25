@@ -60,11 +60,16 @@ export function mainComputerStatus(
 ): MainComputerStatus | undefined {
   if (!row) return undefined;
   const state = moveStanding(row) ?? (row.pausedAt === null ? "ok" : "waiting-to-confirm");
-  const change = row.change as {
+  const recorded = row.change as {
     step?: MainComputerChangeStep;
     fraction?: number;
-    target?: { kind?: string; name?: string };
+    target?: { kind?: string; name?: string; computerId?: string };
+    ahead?: "copying" | "copied";
   } | null;
+  // Files that go ahead are no move: every app offers the Cloud Computer they go to, as before.
+  const ahead = recorded?.ahead ? recorded : null;
+  const change = ahead ? null : recorded;
+  const waiting = ahead?.target?.computerId ?? row.waitingCloudComputerId;
   const target =
     change?.target?.kind === "cloud-computer"
       ? ({ kind: "cloud-computer" } as const)
@@ -103,11 +108,14 @@ export function mainComputerStatus(
             : { step: "preparing" },
     target: change?.step ? target : null,
     ...(row.stayed ? { stayed: row.stayed } : {}),
-    ...(state === "ok" && !change?.step && row.waitingCloudComputerId
+    ...(state === "ok" && !change?.step && waiting
       ? {
           waitingCloudComputer: {
-            computerId: row.waitingCloudComputerId,
-            notNow: row.declinedCloudComputerIds.includes(row.waitingCloudComputerId),
+            computerId: waiting,
+            notNow: row.declinedCloudComputerIds.includes(waiting),
+            ...(ahead && ahead.step !== "cancelling"
+              ? { copied: Math.min(Math.max(ahead.fraction ?? 0, 0), 1) }
+              : {}),
           },
         }
       : {}),

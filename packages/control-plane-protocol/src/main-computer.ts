@@ -272,6 +272,8 @@ export const HostTransferCopyRequestSchema = z.strictObject({
   downloadToken: TransferDownloadTokenSchema,
   /** Agent home's full name on this computer, which agents wrote into their own files. */
   agentHome: z.string().min(1).max(4_096),
+  /** The target has everything there is, and the person has not started the move: nothing is fetched. */
+  resting: z.literal(true).optional(),
 });
 export type HostTransferCopyRequest = z.infer<typeof HostTransferCopyRequestSchema>;
 export const HostTransferCopyResponseSchema = z.strictObject({

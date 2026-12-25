@@ -399,6 +399,27 @@ integration("a small Home and a personal Linux main computer", () => {
       expect(await f.transfers.copyOffer(move.id, ["agent-home"])).toBeNull();
     });
 
+    it("offers none while all is there and nobody started the move, and the same one when they do", async () => {
+      const move = await moving();
+      expect((await move.copy()).statusCode).toBe(200);
+      const offered = await f.transfers.copyOffer(move.id, ["agent-home"]);
+      expect(offered).not.toBeNull();
+      arrive.mockClear();
+      expect((await move.copy({ ...move.offer, resting: true })).statusCode).toBe(200);
+      // Neither machine has anything to fetch, and the Linux computer is not woken for it.
+      expect(await move.ask()).toEqual({ claim: null });
+      expect(await f.transfers.copyOffer(move.id, ["agent-home"])).toBeNull();
+      expect(arrive).not.toHaveBeenCalled();
+
+      expect((await move.copy()).statusCode).toBe(200);
+      expect(arrive).toHaveBeenCalledTimes(1);
+      expect(await f.transfers.copyOffer(move.id, ["agent-home"])).toEqual(offered);
+      expect(await move.ask()).toMatchObject({
+        claim: null,
+        copy: { transferId: move.transferId },
+      });
+    });
+
     it("gives a Mac both copies after a recent sign-in, which then stands for its claim too", async () => {
       const owner = await f.createAccount();
       const { host, credential } = await insertMacDeployment(f.database, owner.id);

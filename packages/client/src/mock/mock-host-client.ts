@@ -4298,6 +4298,7 @@ type MockHistoryWindow = {
 /** Main computer states the preview opens on (`?mock-main=` on web). */
 export const mockMainComputerScenes = [
   "ok",
+  "cloud-copying",
   "cloud-ready",
   "cloud-put-off",
   "moving",
@@ -4324,11 +4325,16 @@ export function mockMainComputerStatus(
   switch (scene) {
     case "ok":
       return ok;
+    case "cloud-copying":
     case "cloud-ready":
     case "cloud-put-off":
       return {
         ...ok,
-        waitingCloudComputer: { computerId: "cc_mock_ready", notNow: scene === "cloud-put-off" },
+        waitingCloudComputer: {
+          computerId: "cc_mock_ready",
+          notNow: scene === "cloud-put-off",
+          ...(scene === "cloud-copying" ? { copied: 0.46 } : {}),
+        },
       };
     case "moving":
       return { ...ok, state: "moving", change: { step: "preparing" }, target: to };
