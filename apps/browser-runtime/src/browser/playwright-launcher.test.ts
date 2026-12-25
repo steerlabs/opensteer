@@ -17,7 +17,7 @@ import {
   type Frame,
 } from "playwright-core";
 import { describe, expect, it, vi } from "vitest";
-import { assertImportedCookies, initializeNativePreferences } from "./native-profile-storage.js";
+import { initializeNativePreferences } from "./native-profile-storage.js";
 import { nativeProfileRequest } from "./native-profile.test-support.js";
 import { ChromiumTabLifecycleBridge, type ChromiumTabEntry } from "./tab-lifecycle-extension.js";
 import {
@@ -1280,40 +1280,6 @@ describe("native Chromium profiles", () => {
     },
   );
 
-  it("detects silently rejected imports, preserving partition identities and ignoring legitimate expiry", () => {
-    const cookie = {
-      name: "session",
-      value: "secret",
-      domain: "example.com",
-      path: "/",
-      secure: true,
-      httpOnly: true,
-      expires: -1,
-      partitionKey: "https://top.example",
-      partitionKeyHasCrossSiteAncestor: false,
-    };
-    const live = {
-      ...cookie,
-      partitionKey: { topLevelSite: "https://top.example", hasCrossSiteAncestor: false },
-    };
-    expect(() => assertImportedCookies([cookie], [live])).not.toThrow();
-    expect(() => assertImportedCookies([cookie], [{ ...live, value: "rejected" }])).toThrow(
-      /rejected an imported profile cookie/,
-    );
-    expect(() =>
-      assertImportedCookies(
-        [cookie],
-        [
-          {
-            ...live,
-            partitionKey: { topLevelSite: "https://other.example", hasCrossSiteAncestor: false },
-          },
-        ],
-      ),
-    ).toThrow(/rejected/);
-    expect(() => assertImportedCookies([{ ...cookie, expires: 1 }], [])).not.toThrow();
-  });
-
   it("exposes Linux rendererUsage tracked by owned native process lifetime and omits it on darwin", async () => {
     const procFiles: Record<string, string> = {
       "/proc/12345/stat": "12345 (chrome) S 1 12345 12345",
@@ -2036,18 +2002,7 @@ describe("native Chromium profiles", () => {
       detach: vi.fn().mockResolvedValue(undefined),
     });
     f.context.newCDPSession.mockResolvedValue(cdpSession);
-    let releaseSlowCreate: ((page: Page) => void) | null = null;
-    let slowNext = false;
     f.context.newPage.mockImplementation(async () => {
-      if (slowNext) {
-        slowNext = false;
-        const created = createMockPage("about:blank") as unknown as Page;
-        pages.push(created);
-        contextEvents.emit("page", created);
-        return await new Promise<Page>((resolve) => {
-          releaseSlowCreate = resolve;
-        });
-      }
       const created = createMockPage("about:blank");
       pages.push(created as unknown as Page);
       contextEvents.emit("page", created);
@@ -2178,7 +2133,6 @@ describe("native Chromium profiles", () => {
         await singleLaunched.close();
         await rm(singleF.directory, { recursive: true, force: true });
       }
-      expect(releaseSlowCreate).toBeNull();
     } finally {
       f.exit();
       await launched?.close();

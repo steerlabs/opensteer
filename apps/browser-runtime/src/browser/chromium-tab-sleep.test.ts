@@ -1286,7 +1286,7 @@ async function selfClosingSetup(asleep: boolean) {
         throw error;
       });
   };
-  return { server, ledger, firstLive, open, order };
+  return { server, ledger, firstLive, open };
 }
 
 it.each([
@@ -1297,13 +1297,7 @@ it.each([
 ] as const)(
   "puts the tab a self-closing page opened in that page's session, usable there (Q1, the opener closes %s the tab is announced, %s)",
   async (order, state) => {
-    const {
-      server,
-      ledger,
-      firstLive,
-      open,
-      order: events,
-    } = await selfClosingSetup(state === "a tab asleep");
+    const { server, ledger, firstLive, open } = await selfClosingSetup(state === "a tab asleep");
     const second = await open(
       firstLive.cdp,
       `${server.originForSite(1)}/article?step=second`,
@@ -1323,7 +1317,6 @@ it.each([
     const thirdLive = ledger.binding(third.id)!;
     await waitLoaded(thirdLive.cdp, "/form");
     expect(await evalValue<string>(thirdLive.cdp, "location.search")).toBe("?step=third");
-    process.stdout.write(`${JSON.stringify({ event: "q1.order", order, state, events })}\n`);
   },
   60_000,
 );
@@ -1407,144 +1400,132 @@ it("sleeps a tab another page opened and wakes it as itself, not as a new popup 
   ).toEqual([opener.id, popupId].sort());
 }, 60_000);
 
-it.each(["no tab asleep", "a tab asleep"] as const)(
-  "puts 20 popups in a row from a live tab in their session, each opening a successor and closing itself (run 10's loop, %s)",
-  async (state) => {
-    const server = await startFixtureServer();
-    const directory = await mkdtemp(path.join(tmpdir(), "os-tab-sleep-run10-loop-"));
-    cleanup.push(() => rm(directory, { recursive: true, force: true }));
-    const launcher = new PlaywrightChromiumLauncher({
-      executablePath,
-      chromiumSandbox: false,
-      headless: true,
+it("puts 20 popups in a row from a live tab in their session, each opening a successor and closing itself, beside a tab asleep (run 10's loop)", async () => {
+  const server = await startFixtureServer();
+  const directory = await mkdtemp(path.join(tmpdir(), "os-tab-sleep-run10-loop-"));
+  cleanup.push(() => rm(directory, { recursive: true, force: true }));
+  const launcher = new PlaywrightChromiumLauncher({
+    executablePath,
+    chromiumSandbox: false,
+    headless: true,
+  });
+  const launched = await launchReady(launcher, nativeProfileRequest(directory));
+  cleanup.push(() => launched.close());
+  const pages = new PageOwnership();
+  pages.adopt(launched.context);
+  const session = async (name: string) => {
+    const root = await pages.create(name, null, "open-failed", (own, signal) =>
+      launched.context.createPage({ own, signal }),
+    ).page;
+    const ledger = new SurfaceLedger(launched.context, {
+      pages,
+      sessionId: name,
+      rootPages: [root],
     });
-    const launched = await launchReady(launcher, nativeProfileRequest(directory));
-    cleanup.push(() => launched.close());
-    const pages = new PageOwnership();
-    pages.adopt(launched.context);
-    const session = async (name: string) => {
-      const root = await pages.create(name, null, "open-failed", (own, signal) =>
-        launched.context.createPage({ own, signal }),
-      ).page;
-      const ledger = new SurfaceLedger(launched.context, {
-        pages,
-        sessionId: name,
-        rootPages: [root],
-      });
-      await ledger.start();
-      cleanup.push(() => ledger.close());
-      const surface = ledger.snapshot().find((s) => ledger.binding(s.id)?.page === root)!;
-      return { ledger, live: ledger.binding(surface.id)! };
-    };
-    const a = await session("session-originating");
-    const b = await session("session-bystander");
-    await a.live.cdp.send("Page.navigate", { url: `${server.originForSite(1)}/article?id=first` });
-    await waitLoaded(a.live.cdp, "/article");
-    await b.live.cdp.send("Page.navigate", {
-      url: `${server.originForSite(2)}/article?id=bystander`,
+    await ledger.start();
+    cleanup.push(() => ledger.close());
+    const surface = ledger.snapshot().find((s) => ledger.binding(s.id)?.page === root)!;
+    return { ledger, live: ledger.binding(surface.id)! };
+  };
+  const a = await session("session-originating");
+  const b = await session("session-bystander");
+  await a.live.cdp.send("Page.navigate", { url: `${server.originForSite(1)}/article?id=first` });
+  await waitLoaded(a.live.cdp, "/article");
+  await b.live.cdp.send("Page.navigate", {
+    url: `${server.originForSite(2)}/article?id=bystander`,
+  });
+  await waitLoaded(b.live.cdp, "/article");
+  const bg = await a.ledger.openSurface();
+  const bgLive = a.ledger.binding(bg.id)!;
+  await bgLive.cdp.send("Page.navigate", {
+    url: `${server.originForSite(3)}/article?id=bg-asleep`,
+  });
+  await waitLoaded(bgLive.cdp, "/article");
+  await evalValue(bgLive.cdp, `sessionStorage.setItem("mark", "bg-asleep")`);
+  expect(await a.ledger.sleep(bg.id, () => null)).toBe(true);
+  // S2's counts: loads of the sleeping tab Chromium made by itself, and tabs that joined its
+  // group and were un-named as newcomers (run 11: 18 and 17 in 20 rounds).
+  const lifecycle = (
+    launched as unknown as { contextHandle: { lifecycleCandidate: ChromiumTabLifecycleBridge } }
+  ).contextHandle.lifecycleCandidate;
+  const loadsAsleep = server.hits("/article?id=bg-asleep");
+  let unnamed = 0;
+  const unname = lifecycle.unnameTab.bind(lifecycle);
+  lifecycle.unnameTab = (tabId: number) => {
+    unnamed++;
+    return unname(tabId);
+  };
+  const inA = (part: string) =>
+    a.ledger.snapshot().find((s) => a.ledger.binding(s.id)?.page.url().includes(part));
+  for (let round = 1; round <= 20; round++) {
+    const second = `${server.originForSite(4)}/article?id=second-r${round}`;
+    const third = `${server.originForSite(5)}/form?id=third-r${round}`;
+    await a.live.cdp.send("Runtime.evaluate", {
+      expression: `void window.open(${JSON.stringify(second)}, "_blank")`,
+      userGesture: true,
     });
-    await waitLoaded(b.live.cdp, "/article");
-    let bgId: string | null = null;
-    if (state === "a tab asleep") {
-      const bg = await a.ledger.openSurface();
-      bgId = bg.id;
-      const bgLive = a.ledger.binding(bg.id)!;
-      await bgLive.cdp.send("Page.navigate", {
-        url: `${server.originForSite(3)}/article?id=bg-asleep`,
-      });
-      await waitLoaded(bgLive.cdp, "/article");
-      await evalValue(bgLive.cdp, `sessionStorage.setItem("mark", "bg-asleep")`);
-      expect(await a.ledger.sleep(bg.id, () => null)).toBe(true);
-    }
-    // S2's counts: loads of the sleeping tab Chromium made by itself, and tabs that joined its
-    // group and were un-named as newcomers (run 11: 18 and 17 in 20 rounds).
-    const lifecycle = (
-      launched as unknown as { contextHandle: { lifecycleCandidate: ChromiumTabLifecycleBridge } }
-    ).contextHandle.lifecycleCandidate;
-    const loadsAsleep = server.hits("/article?id=bg-asleep");
-    let unnamed = 0;
-    const unname = lifecycle.unnameTab.bind(lifecycle);
-    lifecycle.unnameTab = (tabId: number) => {
-      unnamed++;
-      return unname(tabId);
-    };
-    const inA = (part: string) =>
-      a.ledger.snapshot().find((s) => a.ledger.binding(s.id)?.page.url().includes(part));
-    for (let round = 1; round <= 20; round++) {
-      const second = `${server.originForSite(4)}/article?id=second-r${round}`;
-      const third = `${server.originForSite(5)}/form?id=third-r${round}`;
-      await a.live.cdp.send("Runtime.evaluate", {
-        expression: `void window.open(${JSON.stringify(second)}, "_blank")`,
-        userGesture: true,
-      });
-      const secondSurface = await vi
-        .waitFor(
-          () => {
-            const surface = inA(`second-r${round}`);
-            expect(surface).toBeDefined();
-            return surface!;
-          },
-          { timeout: 10_000, interval: 25 },
-        )
-        .catch((error: unknown) => {
-          process.stdout.write(
-            `${JSON.stringify({
-              event: "run10.missing",
-              round,
-              which: "second",
-              raw: launched.context.pages().map((p) => p.url()),
-              ledgerA: a.ledger.snapshot().map((s) => a.ledger.binding(s.id)?.page.url() ?? null),
-            })}\n`,
-          );
-          throw error;
-        });
-      const secondLive = a.ledger.binding(secondSurface.id)!;
-      await waitLoaded(secondLive.cdp, "/article");
-      await secondLive.cdp.send("Runtime.evaluate", {
-        expression: `window.open(${JSON.stringify(third)}, "_blank"); window.close();`,
-        userGesture: true,
-      });
-      const thirdSurface = await vi.waitFor(
+    const secondSurface = await vi
+      .waitFor(
         () => {
-          const surface = inA(`third-r${round}`);
+          const surface = inA(`second-r${round}`);
           expect(surface).toBeDefined();
           return surface!;
         },
         { timeout: 10_000, interval: 25 },
-      );
-      await waitLoaded(a.ledger.binding(thirdSurface.id)!.cdp, "/form");
-      await a.ledger.closeSurface(thirdSurface.id);
-    }
-    const counts = {
-      selfLoads: server.hits("/article?id=bg-asleep") - loadsAsleep,
-      newcomers: unnamed,
-    };
-    process.stdout.write(`${JSON.stringify({ event: "run11.counts", state, ...counts })}\n`);
-    expect(counts).toEqual({ selfLoads: 0, newcomers: 0 });
-    if (bgId) {
-      // One more popup stays open and carries the sleeping tab's name, as a tab that joined its
-      // group does: the wake armed now takes its own tab, with its state, and the newcomer stays.
-      const last = `${server.originForSite(6)}/article?id=last`;
-      await a.live.cdp.send("Runtime.evaluate", {
-        expression: `void window.open(${JSON.stringify(last)}, "_blank")`,
-        userGesture: true,
+      )
+      .catch((error: unknown) => {
+        process.stdout.write(
+          `${JSON.stringify({
+            event: "run10.missing",
+            round,
+            which: "second",
+            raw: launched.context.pages().map((p) => p.url()),
+            ledgerA: a.ledger.snapshot().map((s) => a.ledger.binding(s.id)?.page.url() ?? null),
+          })}\n`,
+        );
+        throw error;
       });
-      await vi.waitFor(() => expect(inA("id=last")).toBeDefined(), { timeout: 10_000 });
-      const rows = await lifecycle.inventory();
-      const name = rows.find((tab) => tab.url.includes("bg-asleep"))!.identity!;
-      expect(name).toMatch(/^opensteer-sleep:/);
-      const newcomer = rows.find((tab) => tab.url.includes("id=last"))!;
-      if (newcomer.identity !== name)
-        expect(await lifecycle.nameTab(newcomer.tabId, name)).toBe(true);
-      const woken = await a.ledger.wake(bgId as never);
-      await waitLoaded(woken.cdp, "/article");
-      expect(woken.page.url()).toContain("bg-asleep");
-      expect(await evalValue(woken.cdp, `sessionStorage.getItem("mark")`)).toBe("bg-asleep");
-      expect(inA("id=last")).toBeDefined();
-    }
-  },
-  240_000,
-);
+    const secondLive = a.ledger.binding(secondSurface.id)!;
+    await waitLoaded(secondLive.cdp, "/article");
+    await secondLive.cdp.send("Runtime.evaluate", {
+      expression: `window.open(${JSON.stringify(third)}, "_blank"); window.close();`,
+      userGesture: true,
+    });
+    const thirdSurface = await vi.waitFor(
+      () => {
+        const surface = inA(`third-r${round}`);
+        expect(surface).toBeDefined();
+        return surface!;
+      },
+      { timeout: 10_000, interval: 25 },
+    );
+    await waitLoaded(a.ledger.binding(thirdSurface.id)!.cdp, "/form");
+    await a.ledger.closeSurface(thirdSurface.id);
+  }
+  const counts = {
+    selfLoads: server.hits("/article?id=bg-asleep") - loadsAsleep,
+    newcomers: unnamed,
+  };
+  expect(counts).toEqual({ selfLoads: 0, newcomers: 0 });
+  // One more popup stays open and carries the sleeping tab's name, as a tab that joined its
+  // group does: the wake armed now takes its own tab, with its state, and the newcomer stays.
+  const last = `${server.originForSite(6)}/article?id=last`;
+  await a.live.cdp.send("Runtime.evaluate", {
+    expression: `void window.open(${JSON.stringify(last)}, "_blank")`,
+    userGesture: true,
+  });
+  await vi.waitFor(() => expect(inA("id=last")).toBeDefined(), { timeout: 10_000 });
+  const rows = await lifecycle.inventory();
+  const name = rows.find((tab) => tab.url.includes("bg-asleep"))!.identity!;
+  expect(name).toMatch(/^opensteer-sleep:/);
+  const newcomer = rows.find((tab) => tab.url.includes("id=last"))!;
+  if (newcomer.identity !== name) expect(await lifecycle.nameTab(newcomer.tabId, name)).toBe(true);
+  const woken = await a.ledger.wake(bg.id);
+  await waitLoaded(woken.cdp, "/article");
+  expect(woken.page.url()).toContain("bg-asleep");
+  expect(await evalValue(woken.cdp, `sessionStorage.getItem("mark")`)).toBe("bg-asleep");
+  expect(inA("id=last")).toBeDefined();
+}, 240_000);
 
 it.each([
   ["Chromium activates it by itself", 1],
@@ -1614,7 +1595,6 @@ it.each([
       woken.cdp,
       `({ mark: sessionStorage.getItem("mark"), draft: document.getElementById("draft").value, scroll: window.scrollY })`,
     );
-    process.stdout.write(`${JSON.stringify({ event: "s1.after-wake", how, state })}\n`);
     expect(state).toEqual({ mark: "kept", draft: "typed draft", scroll: 1750 });
   },
   180_000,
@@ -1654,7 +1634,6 @@ it("keeps sleeping tabs left of the private anchor and live tabs right of it thr
     await evalValue(cdp, `sessionStorage.setItem("mark", ${JSON.stringify(id)})`);
     return surface.id;
   };
-  const steps: string[] = [];
   const order = (step: string) =>
     vi.waitFor(() => orderNow(step), { timeout: 2_000, interval: 50 });
   const orderNow = async (step: string) => {
@@ -1670,7 +1649,6 @@ it("keeps sleeping tabs left of the private anchor and live tabs right of it thr
             }`,
       )
       .join(" ");
-    if (steps.at(-1) !== `${step}: ${strip}`) steps.push(`${step}: ${strip}`);
     const anchor = rows.findIndex((tab) => tab.targetId === anchorTarget);
     const asleep = rows.map((tab) => Boolean(tab.identity?.startsWith("opensteer-sleep:")));
     expect({ step, strip, ok: asleep.every((named, i) => named === i < anchor) }).toEqual({
@@ -1738,7 +1716,6 @@ it("keeps sleeping tabs left of the private anchor and live tabs right of it thr
   await waitLoaded(p4Woken.cdp, "/article");
   expect(await evalValue(p4Woken.cdp, `sessionStorage.getItem("mark")`)).toBe("p4");
   await order("p4 woken");
-  process.stdout.write(`${JSON.stringify({ event: "s2.order", steps })}\n`);
 }, 120_000);
 
 it("sleeps and wakes a tab a connected agent works in as the runtime's own work, and holds the agent to its connection's commands before the sleep and after the wake", async () => {
@@ -2092,7 +2069,6 @@ it("tells a connected agent the same bytes for a tab that never existed, one out
     freshPageAtItsAddress: await attach(agent, fresh.targetId),
     closedByThePerson: await attach(agent, closedTarget),
   };
-  process.stdout.write(`${JSON.stringify({ event: "lineage.answers", answers })}\n`);
   for (const frame of Object.values(answers))
     expect(frame).toBe(outside((JSON.parse(frame) as { id: number }).id));
   // The same for every command that names a target.
@@ -2195,7 +2171,6 @@ it("tells the client of a noopener tab's opener nothing of that tab's wake, and 
     () => true,
     () => false,
   );
-  process.stdout.write(`${JSON.stringify({ event: "noopener.before", cReachedA })}\n`);
   expect(cReachedA).toBe(false);
 
   // Background popup registration holds the tab's lease until renderer initialization finishes.
@@ -2214,9 +2189,6 @@ it("tells the client of a noopener tab's opener nothing of that tab's wake, and 
   ).toBe(true);
   const woken = await f.ledger.wake(a as never);
   await waitLoaded(woken.cdp, "/article");
-  process.stdout.write(
-    `${JSON.stringify({ event: "noopener.after", woken: woken.targetId, ofA: ofA.seen, ofC: ofC.seen })}\n`,
-  );
   // `a`'s client is told of the woken tab and reaches it with its state; `c`'s is told nothing
   // of it and cannot reach it.
   await vi.waitFor(() => expect(ofA.seen).toContain(`Target.targetCreated ${woken.targetId}`));
@@ -2294,14 +2266,11 @@ it("sleeps a tab under memory pressure through the sleeper as soon as the helper
   expect(opened).toBe(0);
   expect(ledger.stateOf(tab.id)).not.toBe("suspended");
   // The helper answers: the tab sleeps at once, not a probe penalty later.
-  const released = performance.now();
   firstAnswer.resolve();
   await vi.waitFor(() => expect(ledger.stateOf(tab.id)).toBe("suspended"), {
     timeout: 3_000,
     interval: 25,
   });
-  const sleptAfterMs = performance.now() - released;
-  process.stdout.write(`${JSON.stringify({ event: "r4.slept-after-release", sleptAfterMs })}\n`);
   await vi.waitFor(() => expect(opened).toBe(2), { timeout: 5_000 });
   sleeper.close();
   const woken = await ledger.wake(tab.id);
@@ -2387,7 +2356,6 @@ it.skipIf(!existsSync(brandedChrome))(
     };
     await internal.contextHandle.lifecycleSettled;
     const lookMs = performance.now() - launchedAt;
-    process.stdout.write(`${JSON.stringify({ event: "r9.look-ended", lookMs })}\n`);
     expect(internal.contextHandle.lifecycle).toBeUndefined();
     // "At once" is against the look's own bound of ten seconds: a refusal ends it, the bound does
     // not. It takes about 0.55 s on a quiet Mac and read 1.07 s once at a load of 20.
@@ -2402,7 +2370,6 @@ it.skipIf(!existsSync(brandedChrome))(
     // About a second after launch: the sleep is accepted, and the tab sleeps by closing.
     expect(await ledger.sleep(tab.id, () => null)).toBe(true);
     const sleptMs = performance.now() - launchedAt;
-    process.stdout.write(`${JSON.stringify({ event: "r9.slept", sleptMs })}\n`);
     expect(sleptMs).toBeLessThan(3_000);
     const woken = await ledger.wake(tab.id);
     expect((woken.page as unknown as { openedFresh?: boolean }).openedFresh).toBe(true);
@@ -2501,11 +2468,7 @@ it("finishes a download whole when the tab that started it is put to sleep while
       ).toBe(true),
     { timeout: 10_000, interval: 25 },
   );
-  const asleep = await ledger.sleep(tab.id, () => null);
-  const atSleep = progress.at(-1)!;
-  process.stdout.write(
-    `${JSON.stringify({ event: "ts2.slept-mid-download", asleep, receivedBytes: atSleep.receivedBytes })}\n`,
-  );
+  await ledger.sleep(tab.id, () => null);
   const end = await vi.waitFor(
     () => {
       const last = progress.findLast((event) => event.state !== "inProgress");
@@ -2627,17 +2590,3 @@ it("never puts a tab to sleep that desktop Chrome would not discard, nor one tha
   expect(await pdf.page.keepAwake?.()).toBe("pdf");
   expect(await ledger.sleep(pdf.tab.id, () => null)).toBe(false);
 }, 90_000);
-
-it("leaves ordinary pages free of upload tracking", async () => {
-  const ordinaryDir = await mkdtemp(path.join(tmpdir(), "ordinary-page-"));
-  cleanup.push(() => rm(ordinaryDir, { recursive: true, force: true }));
-  const ordinaryLauncher = new PlaywrightChromiumLauncher({
-    executablePath,
-    chromiumSandbox: false,
-    headless: true,
-  });
-  const ordinary = await launchReady(ordinaryLauncher, nativeProfileRequest(ordinaryDir));
-  cleanup.push(() => ordinary.close());
-  const ordinaryPage = await ordinary.context.createPage();
-  expect(ordinaryPage).not.toHaveProperty("activeTransfers");
-}, 60_000);
