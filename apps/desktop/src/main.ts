@@ -1717,7 +1717,7 @@ async function runDesktop(
       })
     : null;
   const personalRemote = new DesktopPersonalRemoteAccessService({
-    connectFactory: (runtime) => {
+    connectFactory: (runtime, beforeStart) => {
       let management: PersonalHostConnectOrchestrator | null = null;
       const supervisor = new CloudflaredConnectorSupervisor({
         fetch: serviceNetwork.fetch.bind(serviceNetwork),
@@ -1738,6 +1738,7 @@ async function runDesktop(
       });
       management = accountConnect
         ? new PersonalHostConnectOrchestrator({
+            beforeStart,
             controlPlane: {
               provision: (_deploymentId, request) =>
                 personalRemoteHost.connectCredential(runtime, request, false),

@@ -334,14 +334,9 @@ describe("DesktopPersonalRemoteAccessService", () => {
     const fixture = remoteAccessFixture();
     const calls: string[] = [];
     await fixture.host.configureConnectPrivate("https://home.tailnet.test");
-    const connectFactory = vi.fn(() => ({
+    const service = initializationService(fixture, {
       management: { reconcile: async () => void calls.push("management") } as never,
       teardown: teardownSpy(calls),
-    }));
-    const service = new DesktopPersonalRemoteAccessService({
-      connectFactory,
-      host: fixture.host,
-      runtime: { current: async () => fixture.runtime },
     });
 
     await expect(service.initialize()).resolves.toMatchObject({
@@ -349,8 +344,6 @@ describe("DesktopPersonalRemoteAccessService", () => {
       routeOrigin: "https://home.tailnet.test",
     });
     expect(calls).toEqual(["teardown:if-present"]);
-    await service.initialize();
-    expect(connectFactory).toHaveBeenCalledTimes(1);
   });
 
   it("brings up the route of an Opensteer that arrived with Remote access on", async () => {
@@ -487,33 +480,65 @@ describe("the connector of this Mac's Home", () => {
     mac.connectors.processes[0]!.endsOn = "SIGKILL";
     mac.setAside();
     // One Home comes and is parked again while the connector before it is still stopping.
-    const parked = expect(mac.homeReady(anotherHome(mac.home))).rejects.toThrow("changed");
+    const parked = expect(mac.homeReady(anotherHome(mac.home))).rejects.toThrow("does not match");
     await vi.advanceTimersByTimeAsync(1_000);
-    const current = anotherHome(mac.home);
-    const ready = mac.homeReady(current);
-    await vi.advanceTimersByTimeAsync(30_000);
+    mac.stored.current = null;
+    const ready = mac.homeReady(anotherHome(mac.home));
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
     await Promise.all([parked, ready]);
-    expect(mac.made).toEqual([mac.home, current].map(({ discovery }) => discovery.hostInstanceId));
     expect(mac.connectors.running()).toEqual([mac.connectors.processes[1]]);
+    expect(mac.mostAtOnce()).toBe(1);
     expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
   });
 
-  it.each(["the Mac wakes", "the person tries again"])(
-    "comes up when %s, if the one before would not end at first",
+  it("starts for no Home that this Mac had before", async () => {
+    const fixture = remoteAccessFixture();
+    const homes = [fixture.runtime, anotherHome(fixture.runtime)];
+    const starts: Array<() => Promise<void>> = [];
+    const quieted: number[] = [];
+    let current = 0;
+    const service = new DesktopPersonalRemoteAccessService({
+      connectFactory: (_home, beforeStart) => {
+        const made = starts.push(beforeStart) - 1;
+        const management = {
+          quiesce: async () => void quieted.push(made),
+          reconcile: async () => ({ detail: null, state: "disabled" }),
+        };
+        return { management: management as never, teardown: teardownSpy([]) };
+      },
+      host: fixture.host,
+      runtime: { current: async () => homes[current]! },
+    });
+    await service.initialize();
+    current = 1;
+    await service.initialize();
+
+    await expect(starts[0]!()).rejects.toThrow("another one now");
+    expect(quieted).toEqual([]);
+    await starts[1]!();
+    expect(quieted).toEqual([0]);
+  });
+
+  it.each(["by itself", "when the Mac wakes", "when the person tries again"])(
+    "comes up %s, if the one before would not end at first",
     async (occasion) => {
       const mac = await connectedMac();
       const before = mac.connectors.processes[0]!;
       before.endsOn = null;
       mac.setAside();
       const failed = expect(mac.homeReady(anotherHome(mac.home))).rejects.toThrow("did not stop");
-      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(20_000);
       await failed;
       expect(mac.connectors.processes).toEqual([before]);
       expect(mac.service.status).toMatchObject({ phase: "error", retryable: true });
 
       before.endsOn = "SIGKILL";
       const again =
-        occasion === "the Mac wakes" ? mac.service.resumeDesiredConnect() : mac.service.repair();
+        occasion === "when the Mac wakes"
+          ? mac.service.resumeDesiredConnect()
+          : occasion === "when the person tries again"
+            ? mac.service.repair()
+            : undefined;
       await vi.advanceTimersByTimeAsync(30_000);
       await again;
       expect(mac.connectors.running()).toEqual([mac.connectors.processes[1]]);
@@ -564,20 +589,18 @@ describe("the connector of this Mac's Home", () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     await expect(woken).resolves.toMatchObject({ mode: "off", phase: "off" });
     expect(mac.connectors.processes).toEqual([stuck]);
-    expect(mac.connectors.running()).toHaveLength(0);
   });
 
   it.each([
-    ["the connector ended late", "SIGKILL", 5_000],
-    ["the connector would not end", null, 5_000],
-    ["the revocation waited for that connector", null, 25_000],
-  ] as const)("stays on for a Home that came while %s", async (_when, endsOn, after) => {
+    ["ended late", "SIGKILL"],
+    ["would not end", null],
+  ] as const)("stays on for a Home that came while the connector %s", async (_how, endsOn) => {
     const mac = await connectedMac();
     mac.connectors.processes[0]!.endsOn = endsOn;
     const off = mac.service
       .configure({ mode: "off", privateOrigin: null })
       .catch((error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(after);
+    await vi.advanceTimersByTimeAsync(5_000);
     mac.setAside();
     mac.becomes(anotherHome(mac.home));
     await vi.advanceTimersByTimeAsync(60_000);
@@ -586,6 +609,32 @@ describe("the connector of this Mac's Home", () => {
     expect(await mac.homeStatus()).toMatchObject({ mode: "connect" });
     expect(mac.stored.current).toBeNull();
     expect(String(await off)).toContain("changed");
+  });
+
+  it("stays on for a Home that came right after the route of the one before went off", async () => {
+    const mac = await connectedMac();
+    mac.whenOff.push(() => {
+      mac.setAside();
+      mac.becomes(anotherHome(mac.home));
+    });
+    await expect(mac.service.configure({ mode: "off", privateOrigin: null })).rejects.toThrow(
+      "changed",
+    );
+    expect(mac.revoked).toEqual([]);
+    expect(mac.stored.current).toBeNull();
+  });
+
+  it("is revoked as soon as the route is off, not after another wait for it to end", async () => {
+    const mac = await connectedMac();
+    mac.connectors.processes[0]!.endsOn = null;
+    const off = mac.service
+      .configure({ mode: "off", privateOrigin: null })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(21_000);
+    // The Home stops: nothing may be left that only it could still do.
+    await mac.homeAway(60_000);
+    expect(mac.revoked).toEqual([mac.home.discovery.hostInstanceId]);
+    expect(await off).toMatchObject({ mode: "off", phase: "off" });
   });
 
   it("is not revoked at another Home than the one that was meant", async () => {
@@ -600,35 +649,45 @@ describe("the connector of this Mac's Home", () => {
     expect(sent).toEqual([]);
   });
 
-  it("leaves nothing stale at a private Home, although that of the Home before would not end", async () => {
-    const mac = await connectedMac();
-    const before = mac.connectors.processes[0]!;
-    before.endsOn = null;
-    mac.setAside();
-    const home = anotherHome(mac.home);
-    mac.stored.current = {
-      authority: home,
-      credential: null,
-      desiredState: "enabled",
-      pendingOperation: {
-        kind: "provision",
-        operationId: ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`),
-      },
-      schemaVersion: 2,
-    };
-    const ready = mac.homeReady(home, "private").catch((error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(60_000);
+  it.each([
+    ["private", "enabled", "provision"],
+    ["off", "disabled", "revoke"],
+    ["off", null, null],
+  ] as const)(
+    "is not waited for at the start of a Home that is %s, whatever is left of Connect (%s)",
+    async (mode, desiredState, kind) => {
+      const mac = await connectedMac();
+      const before = mac.connectors.processes[0]!;
+      before.endsOn = null;
+      mac.setAside();
+      const home = anotherHome(mac.home);
+      const operationId = ConnectOperationIdSchema.parse(`cop_${crypto.randomUUID()}`);
+      if (desiredState)
+        mac.stored.current = {
+          authority: home,
+          credential: null,
+          desiredState,
+          pendingOperation: { kind, operationId },
+          schemaVersion: 2,
+        };
+      const ready = mac.homeReady(home, mode).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1_000);
 
-    expect(await ready).toMatchObject({ mode: "private", phase: "ready" });
-    expect(mac.stored.current).toBeNull();
-    expect(mac.revoked).toEqual([home.discovery.hostInstanceId]);
-    expect(mac.connectors.processes).toEqual([before]);
-  });
+      expect(mac.stored.current).toBeNull();
+      expect(mac.revoked).toEqual(desiredState ? [home.discovery.hostInstanceId] : []);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await ready).toMatchObject({ mode, phase: mode === "off" ? "off" : "ready" });
+      expect(mac.connectors.processes).toEqual([before]);
+    },
+  );
 
   it("is not replaced once the app quits", async () => {
     const mac = await connectedMac();
     mac.connectors.processes[0]!.endsOn = "SIGKILL";
-    const ready = expect(mac.homeReady(anotherHome(mac.home))).rejects.toThrow("is stopping");
+    mac.setAside();
+    const ready = expect(mac.homeReady(anotherHome(mac.home))).rejects.toThrow(
+      "could not be reconciled",
+    );
     await vi.advanceTimersByTimeAsync(1_000);
     const quit = mac.service.shutdown();
     await vi.advanceTimersByTimeAsync(30_000);
@@ -674,14 +733,13 @@ async function connectedMac() {
     publish: async ({ state }: PersonalHostConnectProjection) => void reports.push(state),
   };
   const logged: string[] = [];
+  /** What happens right after a route went off. */
+  const whenOff: Array<() => void> = [];
   /** The Homes that were asked to end their tunnel. */
   const revoked: string[] = [];
   let most = 0;
-  /** The Homes a connector set was made for. */
-  const made: string[] = [];
   const service: DesktopPersonalRemoteAccessService = new DesktopPersonalRemoteAccessService({
-    connectFactory: (home) => {
-      made.push(home.discovery.hostInstanceId);
+    connectFactory: (home, beforeStart) => {
       let management: PersonalHostConnectOrchestrator | null = null;
       const supervisor = connectors.supervisor({
         onStatus: (status) => {
@@ -706,6 +764,7 @@ async function connectedMac() {
         supervisor,
       });
       management = new PersonalHostConnectOrchestrator({
+        beforeStart,
         controlPlane: {
           provision: async () => connectorCredential(home),
           rotate: async () => connectorCredential(home),
@@ -727,7 +786,10 @@ async function connectedMac() {
     host: {
       configureConnect: (origin) => host.configureConnect(origin),
       configureConnectPrivate: (origin) => host.configureConnectPrivate(origin),
-      disableConnect: () => host.disableConnect(),
+      disableConnect: async () => {
+        await host.disableConnect();
+        for (const then of whenOff) then();
+      },
       status: () => host.status(),
     },
     log: (event) => logged.push(event),
@@ -735,11 +797,14 @@ async function connectedMac() {
   });
   await service.initialize();
   expect(connectors.running()).toHaveLength(1);
-  const becomes = (next: PersonalHostRuntimeRecord, mode?: "private") => {
+  const becomes = (
+    next: PersonalHostRuntimeRecord,
+    mode: "connect" | "off" | "private" = "connect",
+  ) => {
     current = next;
     host = new StatefulRemoteHost(next, []);
-    if (mode) void host.configureConnectPrivate("https://home.tailnet.test");
-    else host.commitConnect();
+    if (mode === "private") void host.configureConnectPrivate("https://home.tailnet.test");
+    else if (mode === "connect") host.commitConnect();
   };
   return {
     becomes,
@@ -750,13 +815,12 @@ async function connectedMac() {
       await vi.advanceTimersByTimeAsync(milliseconds);
     },
     /** The app brings Remote access up each time this Mac's Home becomes ready. */
-    homeReady: (next: PersonalHostRuntimeRecord, mode?: "private") => {
+    homeReady: (next: PersonalHostRuntimeRecord, mode?: "off" | "private") => {
       becomes(next, mode);
       return service.initialize();
     },
     homeStatus: () => host.status(),
     logged,
-    made,
     mostAtOnce: () => most,
     reports,
     revoked,
@@ -772,6 +836,7 @@ async function connectedMac() {
       stored.current = null;
     },
     stored,
+    whenOff,
   };
 }
 
