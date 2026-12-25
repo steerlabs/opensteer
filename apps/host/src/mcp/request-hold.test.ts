@@ -1,3 +1,4 @@
+import { delay } from "@opensteer/shared/delay";
 import { commandRequestAnswers, createId, requestHoldLimitMs, type Request } from "@opensteer/core";
 import { RealtimeHub } from "@opensteer/orchestration";
 import { commandContinuation } from "../agents/continuation-service.js";
@@ -178,11 +179,11 @@ describe("Request hold", () => {
       // Another task's work, a browser tab and the sidebar are no concern of this call.
       f.committed(`thread:${createId("thread")}`, "shell", "tab:one");
     }
-    // The last of them just before the limit, while an answer can still be handed over.
-    expect(f.holdSnapshot).toHaveBeenCalledTimes(41);
+    // Then ten times a second for the last two, while an answer can still be handed over.
+    expect(f.holdSnapshot).toHaveBeenCalledTimes(40 + 20);
     expect(f.stopHeldRun).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(10);
-    expect(f.holdSnapshot).toHaveBeenCalledTimes(42);
+    expect(f.holdSnapshot).toHaveBeenCalledTimes(61);
     expect(f.stopHeldRun).toHaveBeenCalledExactlyOnceWith(f.input.caller.claims, "limit");
     await expect(call).rejects.toThrow("stopped");
     expect(vi.getTimerCount()).toBe(0);
@@ -217,14 +218,24 @@ describe("Request hold", () => {
     expect(await call).toMatchObject({ record: { status: "declined" } });
   });
 
-  it("hands over an answer whose commit told nobody just before the limit", async () => {
+  it.each([
+    ["whose commit told nobody", 9_000, false, async () => undefined],
+    ["found by a slow read", 9_000, false, () => delay(600)],
+    ["after a read that failed", 9_000, false, () => Promise.reject(new Error("lost"))],
+    ["told of in the last half second", 450, true, async () => undefined],
+  ])("hands over an answer just before the limit: %s", async (_, beforeMs, told, firstRead) => {
     vi.useFakeTimers();
     const f = fixture();
     const call = f.hold.wait(f.input);
     void call.catch(() => undefined);
-    await vi.advanceTimersByTimeAsync(36_000);
+    await vi.advanceTimersByTimeAsync(f.input.limitMs - beforeMs);
     f.snapshot.request = { ...f.snapshot.request, status: "declined" } as Request;
-    await vi.advanceTimersByTimeAsync(f.input.limitMs - 36_000);
+    f.holdSnapshot.mockImplementationOnce(async () => {
+      await firstRead();
+      return f.snapshot;
+    });
+    if (told) f.committed("requests");
+    await vi.advanceTimersByTimeAsync(beforeMs);
     expect(f.stopHeldRun).not.toHaveBeenCalled();
     expect(await call).toMatchObject({ record: { status: "declined" } });
   });
