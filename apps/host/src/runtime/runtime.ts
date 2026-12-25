@@ -1864,7 +1864,7 @@ export async function createHostRuntime(
     });
     await sealedHome.load();
     const browser = new BrowserService({
-      admitViewerSend: () => sealedHome.admit(),
+      admitViewerSend: () => sealedHome.admit("a browser viewer's input"),
       requireAgentAccess: async (runnerId, db = database) =>
         requireRunnerDeviceAccess(
           db,
@@ -3290,7 +3290,7 @@ export async function createHostRuntime(
       computerApps,
       computerUse,
       computerViews,
-      admitInput: () => sealedHome.admit(),
+      admitInput: () => sealedHome.admit("a display viewer's input"),
     });
     // The browser and messaging computers a Deployment supervises are
     // enrolled the same way any other machine is; the operator
@@ -5289,7 +5289,7 @@ export async function createHostRuntime(
         recordWorkflowStart(database, owner, subject, pluginId, key),
     });
     pluginOAuth = new PluginOAuthService({
-      admit: () => sealedHome.admit(),
+      admit: () => sealedHome.admit("a plugin's sign-in"),
       plugins: pluginService,
       store: new PluginOAuthStore(database, integrationVault),
       attempts: integrationAuthAttempts,
@@ -5348,7 +5348,8 @@ export async function createHostRuntime(
     });
     agentWorkLate = agentWork;
     onAgentRequestClosed = (requestId) => agentWork.requestClosed(requestId);
-    const countedForSeal = <T>(apply: () => Promise<T>): Promise<T> => sealedHome.count(apply);
+    const countedForSeal = <T>(apply: () => Promise<T>): Promise<T> =>
+      sealedHome.count("an agent's command", apply);
     const triggerTools = new TriggerToolHandlers(triggers, store, {
       requests: () => commandRequestsForTools,
       secretDigestKey: commandSecretDigestKey,
@@ -6128,7 +6129,7 @@ export async function createHostRuntime(
     const mainComputerSeal = new MainComputerSeal({
       state: mainComputerState,
       inFlight: () => readHomeWorkInFlight(database),
-      commandsRunning: () => sealedHome.running(),
+      changesRunning: () => sealedHome.holders(),
       fence: (sealed) => sealedHome.fence(sealed),
       // The copy a move takes along then knows that no watch runs any more.
       stopWork: async () => {

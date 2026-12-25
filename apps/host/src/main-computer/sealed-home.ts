@@ -38,6 +38,12 @@ export type WhileSealed =
   | { readonly kind: "reads" | "own-rule" | "narrows"; readonly why: string }
   | { readonly kind: "refused"; readonly why?: string; readonly as?: "oauth" | "service" };
 
+/** One change under way: what it is, never whose or with what, and since when. */
+interface Holder {
+  readonly what: string;
+  readonly since: Date;
+}
+
 /** The move's own commands (start, Stop) answer for themselves. */
 function governsTheMove(command: HostApiCommand): boolean {
   if (!Object.hasOwn(commandTable, command.type)) return false;
@@ -66,7 +72,7 @@ function governsTheMove(command: HostApiCommand): boolean {
  */
 export class SealedHome {
   readonly #ports: SealedHomePorts;
-  #running = 0;
+  readonly #running = new Set<Holder>();
   #sealed = false;
 
   constructor(ports: SealedHomePorts) {
@@ -89,18 +95,19 @@ export class SealedHome {
 
   /** Changes admitted and not finished: the seal's drain waits for them. */
   running(): number {
-    return this.#running;
+    return this.#running.size;
+  }
+
+  /** What is counted now, the oldest first: a seal that cannot finish names it in the log. */
+  holders(): readonly string[] {
+    return [...this.#running].map(({ what, since }) => `${what} since ${since.toISOString()}`);
   }
 
   /** Counts one change from now until the returned release, which may be called more than once. */
-  enter(): () => void {
-    this.#running += 1;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      this.#running -= 1;
-    };
+  enter(what: string): () => void {
+    const holder: Holder = { what, since: new Date() };
+    this.#running.add(holder);
+    return () => void this.#running.delete(holder);
   }
 
   /**
@@ -108,8 +115,8 @@ export class SealedHome {
    * finishing an outside exchange): counted until it is handed off or kept, or undefined while
    * sealed, when it must not go ahead.
    */
-  admit(): (() => void) | undefined {
-    return this.#sealed ? undefined : this.enter();
+  admit(what: string): (() => void) | undefined {
+    return this.#sealed ? undefined : this.enter(what);
   }
 
   /** The refusal a change gets while sealed: retryable, naming where Opensteer is moving. */
@@ -133,8 +140,8 @@ export class SealedHome {
   }
 
   /** Counted from before the seal is read until `apply` settles. */
-  async count<T>(apply: () => Promise<T>): Promise<T> {
-    const release = this.enter();
+  async count<T>(what: string, apply: () => Promise<T>): Promise<T> {
+    const release = this.enter(what);
     try {
       return await apply();
     } finally {
@@ -144,7 +151,7 @@ export class SealedHome {
 
   /** The person's command at the command door: the rule above, by the command table. */
   async run<T>(command: HostApiCommand, apply: () => Promise<T>): Promise<T> {
-    return this.count(async () => {
+    return this.count(command.type, async () => {
       if (this.#sealed && !governsTheMove(command)) {
         if (!commandMayNarrow(command as Command)) throw await this.refusal();
         await this.beforeNarrowing();

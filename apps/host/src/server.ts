@@ -1110,7 +1110,9 @@ export async function createHostServer(
             agentOperations.connectionOpened?.(bindingId, browser),
         }
       : undefined,
-    dependencies.sealedHome ? () => dependencies.sealedHome!.admit() : undefined,
+    dependencies.sealedHome
+      ? () => dependencies.sealedHome!.admit("an agent's browser connection")
+      : undefined,
   );
   registerAgentToolRoute(app, {
     callers: dependencies.agentTools.options.callers,
