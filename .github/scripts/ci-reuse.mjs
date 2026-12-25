@@ -54,7 +54,8 @@ async function problem({ run, merge }, { sha, repository, get }) {
     return `run ${run} is not a green pull request CI run from ${repository}`;
   const plans = artifacts.flatMap((artifact) => planArtifact.exec(artifact.name)?.[1] ?? []);
   if (plans.length !== 1 || plans[0] !== merge) return `run ${run} did not test ${merge}`;
-  if (tested.tree?.sha !== commit.tree?.sha) return `${merge} has another tree than ${sha}`;
+  if (!exactSha.test(commit.tree?.sha ?? "") || tested.tree?.sha !== commit.tree.sha)
+    return `${merge} has another tree than ${sha}`;
   if (!tested.parents?.[0]?.sha || tested.parents[0].sha !== commit.parents?.[0]?.sha)
     return `${merge} has another first parent than ${sha}`;
   return undefined;

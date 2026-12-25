@@ -133,6 +133,13 @@ test("Check refuses a reused run that is no longer green or did not test this tr
       /green/,
     ],
     [(state) => (state.runs[7].artifacts = [`plan-${"6".repeat(40)}`]), /did not test/],
+    [
+      (state) => {
+        delete state.commits[merge].tree;
+        delete state.commits[sha].tree;
+      },
+      /another tree/,
+    ],
     [(state) => (state.commits[merge].tree.sha = "9".repeat(40)), /another tree/],
     [(state) => (state.commits[merge].parents[0].sha = "9".repeat(40)), /another first parent/],
     [(state) => (state.fail = "actions/runs/7"), /HTTP 502/],
