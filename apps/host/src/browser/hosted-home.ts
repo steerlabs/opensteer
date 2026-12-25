@@ -17,14 +17,7 @@ import { DeadlineDrain } from "@opensteer/shared/deadlineDrain";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { sql } from "kysely";
 import { z } from "zod";
-import {
-  hostedBrowserLogoutChannel,
-  subscribeDatabaseChannel,
-  type DatabaseChannelSubscription,
-  type OpensteerStore,
-  type TabRecord,
-  type TabWrite,
-} from "@opensteer/database";
+import type { OpensteerStore, TabRecord, TabWrite } from "@opensteer/database";
 import { homeKeepsBrowsersHeader } from "@opensteer/control-plane-protocol/browser-exit";
 import type { BrowserPlacement } from "@opensteer/protocol";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
@@ -323,9 +316,7 @@ export class HostedHome {
   readonly #browsers = new Map<string, HostedBrowser>();
   readonly #clock: Clock;
   readonly #drain: DeadlineDrain;
-  readonly #channel: DatabaseChannelSubscription;
   #main: HostedBrowser;
-  #listening = false;
   #moreQueued = false;
   readonly #sending = new Map<AuthSessionId | "agent", Promise<void>>();
   #lastDeliveries: readonly Promise<void>[] = [];
@@ -333,30 +324,15 @@ export class HostedHome {
   constructor(
     main: HostedCatalog,
     account: HostedAccount,
-    options?: {
-      readonly clock?: Clock;
-      readonly listen?: typeof subscribeDatabaseChannel;
-    },
+    clock: Clock = { ...systemClock, now: Date.now },
   ) {
     this.#account = account;
     this.#main = this.keep(main);
-    this.#clock = options?.clock ?? { ...systemClock, now: Date.now };
+    this.#clock = clock;
     this.#drain = new DeadlineDrain({
-      clock: this.#clock,
+      clock,
       // A failed read cannot show that nothing waits; retry within one second.
       drain: () => this.#drainPass().catch(() => new Date(this.#clock.now() + 1_000)),
-    });
-    const listen = options?.listen ?? subscribeDatabaseChannel;
-    this.#channel = listen(main.store.database, hostedBrowserLogoutChannel, {
-      onNotification: () => this.wake(),
-      onListening: () => {
-        this.#listening = true;
-        this.wake();
-      },
-      onDisconnected: () => {
-        this.#listening = false;
-        this.wake();
-      },
     });
     this.#drain.start();
   }
@@ -496,8 +472,7 @@ export class HostedHome {
     if (z.object({ closed: z.literal(true) }).safeParse(answer).success) this.onRefused?.(person);
     return answer;
   }
-  // Wakes on sign-out, open, LISTEN notifications and reconnects, and arms
-  // only for the earliest expiry or retry (or 1 s while LISTEN is down).
+  /** Something may have ended or been opened. The database says so of a sign-out, whoever made it. */
   wake() {
     if (this.#ending.signal.aborted) return;
     this.#drain.wake();
@@ -509,7 +484,6 @@ export class HostedHome {
     this.exits?.close();
     this.#ending.abort();
     this.#lastDeliveries = [];
-    this.#channel.close();
     void this.#drain.close();
     for (const browser of this.#browsers.values()) browser.close();
   }
@@ -681,9 +655,8 @@ export class HostedHome {
       deliveries.push(tracked);
     }
     this.#lastDeliveries = deliveries;
-    // While LISTEN is down, keep the 1 s sign-out bound whenever a session exists.
-    // While LISTEN is up and any row exists, run a 30 s safety pass for silently dead sockets.
-    if (rows.length > 0) nextWake = Math.min(nextWake, now + (this.#listening ? 30_000 : 1_000));
+    // The database's word of a sign-out can be lost with a connection that died silently.
+    if (rows.length > 0) nextWake = Math.min(nextWake, now + 30_000);
     return nextWake === Infinity ? null : new Date(nextWake);
   }
   async #deliver(sessionId: AuthSessionId | "agent", expiresAt: Date, ended: boolean) {

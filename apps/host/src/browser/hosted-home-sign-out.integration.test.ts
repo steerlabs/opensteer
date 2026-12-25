@@ -1,4 +1,8 @@
-import { createDatabase } from "@opensteer/database";
+import {
+  acquireDeploymentAuthorityLease,
+  createDatabase,
+  hostedBrowserLogoutChannel,
+} from "@opensteer/database";
 import { createId, type AuthSessionId } from "@opensteer/core";
 import { sql } from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
@@ -28,6 +32,12 @@ async function home(end: End = async () => ({ queued: true })) {
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
   });
   const ends: { readonly sessionId: string | null; readonly at: number }[] = [];
+  cleanups.push(fixture.close);
+  // As the Host does, once for its lifetime.
+  let current: HostedHome | undefined;
+  const lease = await acquireDeploymentAuthorityLease(db);
+  cleanups.push(() => lease.close());
+  await lease.listen(hostedBrowserLogoutChannel, () => current?.wake());
   const make = () => {
     const account = new HostedAccount(catalog.store, new URL("https://account.test"), vi.fn());
     vi.spyOn(account, "call").mockImplementation(async (action, body) => {
@@ -36,11 +46,10 @@ async function home(end: End = async () => ({ queued: true })) {
       ends.push({ sessionId: deviceSessionId, at: Date.now() });
       return end(deviceSessionId);
     });
-    const made = new HostedHome(catalog, account);
+    const made = (current = new HostedHome(catalog, account));
     cleanups.push(async () => made.close());
     return made;
   };
-  cleanups.push(fixture.close);
   const signIn = async (lastsMs = 3_600_000) => {
     const id = createId("authSession");
     const now = new Date();
