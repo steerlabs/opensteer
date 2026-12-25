@@ -1032,16 +1032,23 @@ owns_operator_command() {
 # the files its own list names and its version, each a regular file. PINNED (a managed Home)
 # fetches only from public addresses.
 fetch_recipe() {
-  local url=$1 sha=$2 directory=$3 pinned=$4 bundle="$3/.bundle" archive="$3/.bundle.tgz" name list args=()
+  local url=$1 sha=$2 directory=$3 pinned=$4 bundle="$3/.bundle" archive="$3/.bundle.tgz" name list args=() hop
   [[ ${#url} -le 2048 && $url =~ ^https://[^@/?#[:space:]]+(/[^?#[:space:]]*)?$ && $sha =~ ^[0-9a-f]{64}$ ]] ||
     { echo 'The release names an invalid recipe.' >&2; return 1; }
-  if $pinned; then
-    name=$(public_address_resolution "$url") || { echo 'The recipe must resolve only to public HTTPS addresses.' >&2; return 1; }
-    args=(--noproxy '*' --resolve "$name")
-  fi
-  curl -q --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
-    --max-filesize 16777216 "${args[@]}" --output "$bundle" -- "$url" ||
-    { echo 'The recipe could not be downloaded.' >&2; return 1; }
+  # GitHub answers for a release's file with the address where it lies for some minutes. Followed
+  # once, and by hand, so that a managed Home checks that address like the first.
+  for hop in first second; do
+    if $pinned; then
+      name=$(public_address_resolution "${url%%\?*}") || { echo 'The recipe must resolve only to public HTTPS addresses.' >&2; return 1; }
+      args=(--noproxy '*' --resolve "$name")
+    fi
+    url=$(curl -q --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
+      --max-filesize 16777216 "${args[@]}" --output "$bundle" --write-out '%{redirect_url}' --globoff -- "$url") ||
+      { echo 'The recipe could not be downloaded.' >&2; return 1; }
+    [[ -n $url ]] || break
+    [[ $hop == first && ${#url} -le 4096 && $url =~ ^https://[^@/?#[:space:]]+/[^#[:space:]]*$ ]] ||
+      { echo 'The recipe leads somewhere else.' >&2; return 1; }
+  done
   [[ $(openssl dgst -sha256 -r "$bundle" | cut -d' ' -f1) == "$sha" ]] ||
     { echo 'The recipe does not match its SHA-256.' >&2; return 1; }
   sed -n "/^base64 -d <<'OPENSTEER_HOME_FILES'/,/^OPENSTEER_HOME_FILES\$/p" "$bundle" | sed '1d;$d' |
