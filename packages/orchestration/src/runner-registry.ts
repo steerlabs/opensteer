@@ -536,6 +536,8 @@ interface OwnedRunBinding {
 }
 interface RunnerConnection {
   agentHomeReady: boolean;
+  /** Opensteer moved to it: its Agent home was offered to this Runner and is not confirmed yet. */
+  agentHomeArriving: boolean;
   /** The Runs this Runner was last told somebody reads. */
   liveReaders?: string;
   /**
@@ -985,6 +987,7 @@ export class RunnerRegistry {
       pendingHomeFiles: new Map(),
       pendingTaskAnswers: new Map(),
       agentHomeReady: false,
+      agentHomeArriving: agentHome?.agentHomeHandover !== undefined,
       ownedRunIds: new Set(),
       ownedRunBindings: new Map(),
       ownedTriggerOccurrenceIds: new Set(),
@@ -1102,6 +1105,10 @@ export class RunnerRegistry {
   }
   identityForRunner(runnerId: RunnerId): RunnerIdentity | undefined {
     return this.#byRunner.get(runnerId)?.identity;
+  }
+  /** Whether this computer still takes over Agent home after a move, so its work waits. */
+  isAgentHomeArriving(runnerId: RunnerId): boolean {
+    return this.#byRunner.get(runnerId)?.agentHomeArriving === true;
   }
   isAgentHomeReady(runnerId: RunnerId): boolean {
     const connection = this.#byRunner.get(runnerId);
@@ -3452,7 +3459,10 @@ export class RunnerRegistry {
             (await this.#runHook(() =>
               this.#hooks.onAgentHomeReport?.(connection.identity, message, signal),
             )) === true;
-          if (connection.agentHomeReady) this.#hooks.onAgentHomeReady?.();
+          if (connection.agentHomeReady) {
+            connection.agentHomeArriving = false;
+            this.#hooks.onAgentHomeReady?.();
+          }
         }
         break;
       case "runner.output-image.publish":

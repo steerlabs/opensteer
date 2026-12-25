@@ -422,6 +422,9 @@ export class PersonalResources {
           const stopped = runnerId ? this.#dependencies.runners.agentsStoppedSince(runnerId) : null;
           return stopped ? { agentsStoppedSince: stopped.toISOString() } : {};
         })(),
+        ...(runner && this.#dependencies.runners.isAgentHomeArriving(runner.runnerId)
+          ? { filesArriving: true as const }
+          : {}),
       };
     });
   }

@@ -941,7 +941,7 @@ describe("HostCommandDispatcher model selection", () => {
     });
 
     it("holds the Run for retry when the Home cannot answer, never starting it without", async () => {
-      const { acquireExecutionBinding, dispatch, run } = dispatchRun({
+      const { acquireExecutionBinding, agentHome, dispatch, run } = dispatchRun({
         ...plan,
         away: true,
         readAgentInstructions: async () => {
@@ -953,7 +953,8 @@ describe("HostCommandDispatcher model selection", () => {
       });
       const failure = await run().catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(CommandDispatchError);
-      expect(failure).toMatchObject({ disposition: "retry" });
+      // The Run is another computer's: only the name of this one ends its wait when it returns.
+      expect(failure).toMatchObject({ disposition: "retry", waitsFor: agentHome.computerId });
       expect(dispatch).not.toHaveBeenCalled();
       // Nothing was bound for a Run that did not start.
       expect(acquireExecutionBinding).not.toHaveBeenCalled();

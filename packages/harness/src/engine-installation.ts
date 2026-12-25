@@ -90,6 +90,8 @@ export interface ResolvedEngineInstall {
 export interface ResolvedEngineInstallation {
   readonly descriptor: HarnessInstallation;
   readonly plan?: EngineUpdatePlan;
+  /** Why the package manager did not say whose this is: only the version is known. */
+  readonly ownerError?: unknown;
 }
 
 interface CommandResult {
@@ -136,6 +138,10 @@ interface ResolvedOwnership {
   readonly manager?: string;
 }
 
+const unprovenOwnership: ResolvedOwnership = {
+  detail:
+    "Opensteer could not prove how this engine was installed. Update it with the tool that installed it.",
+};
 const hourMs = 60 * 60 * 1_000;
 const maxInspectionBytes = 128 * 1_024;
 const defaultInspectionTimeoutMs = 5_000;
@@ -224,8 +230,16 @@ export class EngineInstallationResolver {
     )
       return cached.value;
     const version = await this.#readVersion(visibleExecutable, executable, facts, signal, fresh);
-    const ownership = await this.#ownership(visibleExecutable, executable, facts, signal);
-    // The latest release is optional: without it the person can still run the updater.
+    // Who installed it is optional: a package manager too slow to say leaves the version known.
+    let ownerError: unknown;
+    const ownership = await this.#ownership(visibleExecutable, executable, facts, signal).catch(
+      (error) => {
+        if (signal?.aborted) throw error;
+        ownerError = error;
+        return unprovenOwnership;
+      },
+    );
+    // So is the latest release: without it the person can still run the updater.
     const latestVersion = await this.#latest(ownership, facts, signal).catch((error) => {
       if (signal?.aborted) throw error;
       return null;
@@ -303,8 +317,9 @@ export class EngineInstallationResolver {
         version,
       },
       ...(plan ? { plan } : {}),
+      ...(ownerError ? { ownerError } : {}),
     };
-    if (!belowMinimum)
+    if (!belowMinimum && !ownerError)
       this.#cache.set(visibleExecutable, { expiresAt: this.#now() + hourMs, statKey, value });
     return value;
   }
@@ -458,10 +473,7 @@ export class EngineInstallationResolver {
         },
       };
     }
-    return {
-      detail:
-        "Opensteer could not prove how this engine was installed. Update it with the tool that installed it.",
-    };
+    return unprovenOwnership;
   }
 
   async #nodePackageOwnership(

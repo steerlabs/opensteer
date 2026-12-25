@@ -17,6 +17,7 @@ import {
   followedAccounts,
   followingWork,
   markFollowingTasks,
+  placeChoices,
   placeFollowingTasks,
   type FollowingAccount,
 } from "./following-work.js";
@@ -191,6 +192,44 @@ describeStore("work that follows the main computer", (test) => {
       expect((await f.store.claimCommand(id, "there"))?.command.environmentId).toBe(
         there.environmentId,
       );
+  });
+
+  test("has the person's choices name the accounts of the new main computer, once", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.createRunFixture("follow-choices");
+    const there = await newComputer(f, task.userId);
+    const { modelSelection } = task.thread;
+    const choice = (harnessInstanceId: HarnessInstanceId, environmentId = there.environmentId) => ({
+      environmentId,
+      harnessInstanceId,
+      modelSelection,
+    });
+    const former = task.harnessInstance.id;
+    const elsewhere = choice(former, task.environmentId);
+    // The person took this one away before: it doesn't come back by an old choice.
+    const [removed] = (await account(f, task.environmentId, former)).values();
+    await f.database
+      .updateTable("harnessInstances")
+      .set({ removedAt: new Date() })
+      .where("id", "=", removed!.harnessInstanceId)
+      .execute();
+    const lost = choice(removed!.harnessInstanceId);
+    const accounts = await account(f, there.environmentId, former);
+    const now = accounts.get(former)!.harnessInstanceId;
+    // Left there by the change (`deployment-adoption.ts`), beside one the person made since.
+    for (const selection of [choice(now), lost, choice(former), elsewhere])
+      await f.store.rememberExecutionChoice(task.userId, { selection });
+    expect(await followedAccounts(f.database)).toMatchObject([{ harnessInstanceId: former }]);
+
+    await placeChoices(f.database, { environmentId: there.environmentId, accounts });
+
+    expect((await f.store.getExecutionPreferences(task.userId)).history).toEqual([
+      elsewhere,
+      choice(now),
+      lost,
+    ]);
+    expect(await followedAccounts(f.database)).toEqual([]);
   });
 
   test("moves a waiting message with the AI picked for it, to that one's counterpart", async ({

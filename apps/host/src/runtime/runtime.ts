@@ -603,6 +603,8 @@ export interface PersonalHostRuntime {
 export type HostRuntime = PersonalHostRuntime;
 export interface HostRuntimeOptions {
   readonly onPersonalUpgradeHeartbeat?: () => void;
+  /** The Account told this Home that Opensteer runs on another computer now. */
+  readonly onPersonalMovedAway?: () => void;
   /** As each pending database migration starts: the `step`th of `of`. */
   readonly onDatabaseMigration?: (step: number, of: number) => void;
   readonly onPersonalUpgradeBatch?: NonNullable<
@@ -948,8 +950,7 @@ export async function createHostRuntime(
     let react = (_reaction: PersonalCommitReaction): void => undefined;
     let browserTabsChanged = (_tabIds: ReadonlySet<string>): void => undefined;
     let wakeExecutionCoordinator = (): void => undefined;
-    let wakeEnvironmentDispatch = (_environmentId: EnvironmentId): void => undefined;
-    let retryBackedOffDispatches = (): void => undefined;
+    let computerBack = (_runnerId: RunnerId): void => undefined;
     let syncHead = "0";
     // Assigned once the interface builds are read; a Disconnect can put the stock one back.
     let uiBuilds: UiBuildService | undefined;
@@ -1863,7 +1864,7 @@ export async function createHostRuntime(
     });
     await sealedHome.load();
     const browser = new BrowserService({
-      admitViewerSend: () => sealedHome.admit(),
+      admitViewerSend: () => sealedHome.admit("a browser viewer's input"),
       requireAgentAccess: async (runnerId, db = database) =>
         requireRunnerDeviceAccess(
           db,
@@ -3289,7 +3290,7 @@ export async function createHostRuntime(
       computerApps,
       computerUse,
       computerViews,
-      admitInput: () => sealedHome.admit(),
+      admitInput: () => sealedHome.admit("a display viewer's input"),
     });
     // The browser and messaging computers a Deployment supervises are
     // enrolled the same way any other machine is; the operator
@@ -3458,7 +3459,6 @@ export async function createHostRuntime(
         onAgentWork: (identity, stoppedSince) => {
           void runnerChanged(true);
           for (const environmentId of identity.environmentIds) {
-            if (stoppedSince === null) wakeEnvironmentDispatch(environmentId);
             if (identity.modules.agents) {
               administrationCatalogs?.clearEnvironment(
                 environmentId,
@@ -3636,6 +3636,7 @@ export async function createHostRuntime(
         bindRunFileTransfer: (transfer, method, binding, signal) =>
           runFileRelay.bind(transfer, method, binding, signal, { allowHttpPeer: true }),
         onAgentHomeReady: () => {
+          resourceRevisions.bump("environment");
           void ui.wake();
         },
         onAgentHomeReport: async (identity, report, signal) => {
@@ -3970,10 +3971,7 @@ export async function createHostRuntime(
         onRegistered: runnerRegistrationHook(
           (identity: RunnerIdentity) => {
             registeringRunners.delete(identity.connectionId);
-            // The Home's own Runner reads Agent home's AGENTS.md for Runs on other computers:
-            // those held while it could not answer start now, not at their backoff.
-            if (identity.runnerKind === "main") retryBackedOffDispatches();
-            else wakeExecutionCoordinator();
+            computerBack(identity.runnerId);
           },
           async (identity) => {
             registeringRunners.add(identity.connectionId);
@@ -4806,8 +4804,7 @@ export async function createHostRuntime(
     // Registration is the earliest proof that queued execution can make
     // progress. The hook is profile-neutral and changes only dispatch latency.
     wakeExecutionCoordinator = () => coordinator.wake();
-    wakeEnvironmentDispatch = (environmentId) => coordinator.wakeEnvironment(environmentId);
-    retryBackedOffDispatches = () => coordinator.retryBackedOffDispatches();
+    computerBack = (runnerId) => coordinator.computerBack(runnerId);
     dispatchingRunIds = () => coordinator.dispatchingRunIds();
     // Commands run concurrently across Threads, and a few at a time so the
     // database pool keeps room for Runner events, dispatch and reads.
@@ -4959,6 +4956,11 @@ export async function createHostRuntime(
       store,
       connectedBoot: (environmentId) =>
         runners.identityForEnvironment(environmentId)?.bootId ?? null,
+      accountsKnown: (environmentId) =>
+        catalogResetCompleted.has(
+          runners.identityForEnvironment(environmentId)?.connectionId ?? "",
+        ),
+      onAccountAdded: (environmentId) => administrationCatalogs?.schedule(environmentId),
       onError: (error) =>
         app.log.warn({ err: error }, "Placing work on the new main computer failed"),
     });
@@ -5287,7 +5289,7 @@ export async function createHostRuntime(
         recordWorkflowStart(database, owner, subject, pluginId, key),
     });
     pluginOAuth = new PluginOAuthService({
-      admit: () => sealedHome.admit(),
+      admit: () => sealedHome.admit("a plugin's sign-in"),
       plugins: pluginService,
       store: new PluginOAuthStore(database, integrationVault),
       attempts: integrationAuthAttempts,
@@ -5346,7 +5348,8 @@ export async function createHostRuntime(
     });
     agentWorkLate = agentWork;
     onAgentRequestClosed = (requestId) => agentWork.requestClosed(requestId);
-    const countedForSeal = <T>(apply: () => Promise<T>): Promise<T> => sealedHome.count(apply);
+    const countedForSeal = <T>(apply: () => Promise<T>): Promise<T> =>
+      sealedHome.count("an agent's command", apply);
     const triggerTools = new TriggerToolHandlers(triggers, store, {
       requests: () => commandRequestsForTools,
       secretDigestKey: commandSecretDigestKey,
@@ -5703,7 +5706,7 @@ export async function createHostRuntime(
               name,
               trees: copiedTrees(name, dataDirectory, (await homeWithAgents()).path),
             }),
-      // A computer from before copies, or one that is not connected: all goes in the archive.
+      // Not a computer from before copies, nor one that is not connected.
       reach: async (target, signal) => {
         if (target.kind === "device" && !copying(target.deviceId)) return false;
         if (!agentHomeApart) return true;
@@ -6126,7 +6129,7 @@ export async function createHostRuntime(
     const mainComputerSeal = new MainComputerSeal({
       state: mainComputerState,
       inFlight: () => readHomeWorkInFlight(database),
-      commandsRunning: () => sealedHome.running(),
+      changesRunning: () => sealedHome.holders(),
       fence: (sealed) => sealedHome.fence(sealed),
       // The copy a move takes along then knows that no watch runs any more.
       stopWork: async () => {
@@ -6200,7 +6203,7 @@ export async function createHostRuntime(
               const { machines } = await mainComputerReady(personReadHandlers).machines(
                 await personalOwnerId(database),
               );
-              requireReadyMoveDevice(machines, resolved.deviceId);
+              requireReadyMoveDevice(machines, resolved.deviceId, copying(resolved.deviceId));
             }
             return resolved;
           },
@@ -6249,6 +6252,7 @@ export async function createHostRuntime(
               { epoch },
               "Opensteer moved to another computer; this Host starts no work",
             );
+            options.onPersonalMovedAway?.();
             // The move is done: nothing more for it to do, and its archive was adopted.
             mainComputerChange?.close();
             void moveCopies

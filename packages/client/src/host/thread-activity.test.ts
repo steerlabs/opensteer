@@ -112,6 +112,7 @@ describe("threadStartWait", () => {
     connected?: boolean;
     wakes?: true;
     agentsStoppedSince?: string | null;
+    filesArriving?: true;
     executeTasks?: boolean;
     harnessDrivers?: readonly { readiness: string }[];
   }
@@ -132,6 +133,7 @@ describe("threadStartWait", () => {
         ...(state.wakes ? { wakeWorkspace: true } : {}),
       },
       agentsStoppedSince: state.agentsStoppedSince ?? null,
+      ...(state.filesArriving ? { filesArriving: true } : {}),
     }) as unknown as EnvironmentSummary;
   const wait = (reason: "previous-stop-unconfirmed" | null, state: State) =>
     threadStartWait({
@@ -165,6 +167,8 @@ describe("threadStartWait", () => {
     ["previous-stop-unconfirmed", {}, "stop-unconfirmed"],
     ["previous-stop-unconfirmed", { connected: false }, "stop-unconfirmed"],
     [null, { agentsStoppedSince: "2026-11-25T10:00:00.000Z" }, "agents-stopped"],
+    [null, { filesArriving: true }, "files-arriving"],
+    [null, { filesArriving: true, connected: false }, "computer-offline"],
     [null, { connected: false }, "computer-offline"],
     [null, { connected: false, wakes: true }, "computer-waking"],
     [null, { connected: false, executeTasks: false }, "computer-offline"],
@@ -174,6 +178,11 @@ describe("threadStartWait", () => {
     [null, {}, null],
   ] as const)("a Run held %s on a computer %j reads as %s", (reason, state, kind) => {
     expect(wait(reason, state)?.kind ?? null).toBe(kind);
+  });
+  it("says that a computer Opensteer just moved to still takes over the files", () => {
+    expect(wait(null, { filesArriving: true })?.label).toBe(
+      "Waiting: Cloud Computer is still taking over your agents’ files. This starts by itself. If it takes more than a few minutes, shut the computer down and start it again in Settings.",
+    );
   });
   it("says that queued work wakes a sleeping Cloud Computer", () => {
     expect(wait(null, { connected: false, wakes: true })?.label).toBe(

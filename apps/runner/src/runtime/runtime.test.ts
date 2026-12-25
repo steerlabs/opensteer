@@ -2179,7 +2179,11 @@ describe("RunnerRuntime", () => {
   });
 
   describe("an engine whose version could not be read", () => {
-    function unreadable(failures: number) {
+    type Read = Awaited<ReturnType<HarnessRegistry["driverInstallation"]>>;
+    const answer: Read = {
+      descriptor: { latestVersion: null, scope: "all", update: "manual", version: "1.2.3" },
+    };
+    function unreadable(failures: number, answers: readonly Read[] = []) {
       const driverKind = HarnessIdSchema.parse("codex");
       const driver = catalogDriver(driverKind);
       const registry = new HarnessRegistry();
@@ -2201,9 +2205,7 @@ describe("RunnerRuntime", () => {
       const read = vi.spyOn(registry, "driverInstallation").mockImplementation(async () => {
         if (read.mock.calls.length <= failures)
           throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
-        return {
-          descriptor: { latestVersion: null, scope: "all", update: "manual", version: "1.2.3" },
-        };
+        return answers[read.mock.calls.length - 1] ?? answer;
       });
       const logger = { error: vi.fn(), info: vi.fn() };
       const runtime = configuredRuntime({
@@ -2260,6 +2262,29 @@ describe("RunnerRuntime", () => {
         );
         await vi.advanceTimersByTimeAsync(10 * 60_000);
         expect(read).toHaveBeenCalledTimes(4);
+      } finally {
+        vi.useRealTimers();
+        await runtime.close();
+      }
+    });
+
+    it("keeps its version when only its package manager is slow, which is asked again", async () => {
+      const slow = { ...answer, ownerError: new DOMException("aborted", "TimeoutError") };
+      const known = {
+        descriptor: { ...answer.descriptor, latestVersion: "2.0.0", update: "available" as const },
+      };
+      const { read, runtime, start, unread, versions } = unreadable(0, [slow, known, slow, known]);
+      try {
+        await start();
+        expect(versions).toEqual(["1.2.3"]);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(versions).toEqual(["1.2.3", "1.2.3"]);
+        expect((await runtime.harnessDrivers())[0]?.installation?.update).toBe("available");
+        // The third look is slow again: the update known before it stays.
+        await vi.advanceTimersByTimeAsync(0);
+        expect(read).toHaveBeenCalledTimes(3);
+        expect((await runtime.harnessDrivers())[0]?.installation?.update).toBe("available");
+        expect(unread()).toEqual([]);
       } finally {
         vi.useRealTimers();
         await runtime.close();
@@ -7022,7 +7047,7 @@ describe("RunnerRuntime", () => {
         }));
     });
 
-    it("knows whether automation scripts are all it has run lately", async () => {
+    it("knows whether anybody has asked anything of it lately", async () => {
       const f = sharedStopFixture({
         session: () => new SharedEngineSession(Promise.resolve(), "shared"),
       });
@@ -7045,9 +7070,13 @@ describe("RunnerRuntime", () => {
         expect(f.runtime.runsQuietMs()).toBeLessThan(30_000);
         now.mockReturnValue(ended + 5 * 60_000);
         expect(f.runtime.runsQuietMs()).toBeGreaterThanOrEqual(5 * 60_000);
-        expect(f.runtime.onlyLooked()).toBe(false);
+        // Since then the computer has slept, and woke for a person who only looked.
+        expect(f.runtime.onlyLooked()).toBe(true);
         await f.runtime.handleCommand(triggerCommand(f.environmentId), f.sink);
         expect(f.runtime.onlyLooked()).toBe(true);
+        // Whoever opened a file there may open the next.
+        f.runtime.asked();
+        expect(f.runtime.onlyLooked()).toBe(false);
       } finally {
         now.mockRestore();
         await f.runtime.close();

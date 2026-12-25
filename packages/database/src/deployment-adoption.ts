@@ -31,7 +31,13 @@ import { endAllOpenShellSessions, personalDeploymentOwner } from "./machine-stor
 import { markFollowingTasks } from "./following-work.js";
 import { ensureQueuedRun, enqueueThreadInputInTransaction, reportsForRun } from "./thread-inbox.js";
 import { commitPersonalMutation, repairPersonalStateInMigration } from "./personal-mutation.js";
-import { finalizeRunTransaction } from "./run-finalization.js";
+import { drainRunFinish, finalizeRunTransaction } from "./run-finalization.js";
+import {
+  recoverLostRunTransaction,
+  restoredHomeNotice,
+  restoredRunNoteKey,
+  type RestoredHome,
+} from "./run-recovery.js";
 import { managedWorkspaceEnrollmentPrefix, revokeRunner } from "./runner-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import {
@@ -460,6 +466,11 @@ export async function settleRestoredWork(
 ): Promise<void> {
   const step = settlementStep(database);
   const message = "Opensteer was restored from a backup. The outcome is unknown.";
+  const main = await database
+    .selectFrom("mainComputer")
+    .select("leaseRenewedAt")
+    .executeTakeFirst();
+  const restored = { from: main?.leaseRenewedAt ?? null, at: now };
   // A firing still waiting in this copy has most likely run since. None runs again.
   await step(async (tx) => {
     const waiting = tx
@@ -482,10 +493,21 @@ export async function settleRestoredWork(
   await settleInFlightWork(
     database,
     step,
-    { links: threadPathLinks, message, liveOperationIds: new Set() },
+    { links: threadPathLinks, message, liveOperationIds: new Set(), restored },
     now,
   );
-  await warnWaitingTasks(database, step);
+  await warnWaitingTasks(database, step, restored);
+  await step(async (tx) => {
+    // A Runner that stayed up remembers which attempts it ended, by their number, and refuses one
+    // that comes again. The lost time counted on from here: no attempt gets a number from it.
+    const sessions = tx.selectFrom("providerSessions").select("id").where("active", "=", true);
+    await sessions.orderBy("id").forNoKeyUpdate().execute();
+    await tx
+      .updateTable("providerSessions")
+      .set((eb) => ({ bindingGeneration: eb("bindingGeneration", "+", 1_000) }))
+      .where("id", "in", sessions)
+      .execute();
+  });
   // Include any new notices from settlement, as well as deliveries released by it.
   await step(async (tx) => {
     await tx
@@ -504,7 +526,7 @@ export async function settleRestoredWork(
 }
 
 const restoredQueueNote =
-  "Opensteer was restored from a backup. The messages waiting in this task were already waiting when that backup was made, so you may have done their work since then, and nothing here would show it. Check for its effects before you repeat anything that has any outside this conversation.";
+  "The messages waiting in this task were already waiting then, so you may have done their work since. Look, go on or ask, as you judge best.";
 
 /**
  * A message still waiting for its turn may have been answered since the backup, mails and all. It
@@ -514,6 +536,7 @@ const restoredQueueNote =
 async function warnWaitingTasks(
   database: Kysely<DatabaseSchema>,
   step: ReturnType<typeof settlementStep>,
+  restored: RestoredHome,
 ): Promise<void> {
   const waiting = await database
     .selectFrom("threadWorkInputs")
@@ -527,8 +550,35 @@ async function warnWaitingTasks(
     .where("threads.inputQueuePaused", "=", false)
     .orderBy("threadWorkInputs.threadId")
     .execute();
+  // A Run that was only waiting to go on, after a crash say, has read its reports, and its note
+  // knows nothing of the gap.
+  await step(async (tx) => {
+    const unaware = await tx
+      .selectFrom("runs")
+      .select("threadId")
+      .where("status", "=", "queued")
+      .where("reportContext", "is not", null)
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom("threadInputs")
+              .select("messageId")
+              .whereRef("threadInputs.runId", "=", "runs.id")
+              .where("idempotencyKey", "like", restoredRunNoteKey("%")),
+          ),
+        ),
+      )
+      .orderBy("threadId")
+      .execute();
+    for (const { threadId } of unaware)
+      await tx
+        .updateTable("threads")
+        .set({ inputQueuePaused: true, inputQueuePausedBy: null })
+        .where("id", "=", threadId)
+        .execute();
+  });
   for (const { threadId } of waiting) {
-    const warned = await warnNextRun(step, threadId).catch((error: unknown) => {
+    const warned = await warnNextRun(step, threadId, restored).catch((error: unknown) => {
       // One task's full inbox must not keep the whole Home from coming back.
       if (error instanceof OpensteerError) return false;
       throw error;
@@ -557,6 +607,7 @@ async function warnWaitingTasks(
 async function warnNextRun(
   step: ReturnType<typeof settlementStep>,
   threadId: ThreadId,
+  restored: RestoredHome,
 ): Promise<boolean> {
   // As a starting Host would. The note goes the way of the Run it is for.
   const { run } = await step(async (tx) => {
@@ -570,21 +621,34 @@ async function warnNextRun(
   });
   if (!run) return false;
   return step(async (tx) => {
-    const { message } = await enqueueThreadInputInTransaction(tx, {
-      content: [{ type: "text", text: restoredQueueNote }],
-      idempotencyKey: `restored-from-backup:${run.id}`,
-      policy: "report",
-      requestedBy: run.requestedBy,
-      source: {
-        kind: "platform",
-        cause: "restored-from-backup",
-        referenceId: run.id,
-        sourceRunId: run.id,
-      },
-      threadId,
-    });
-    const { reportIds } = await reportsForRun(tx, run, message.sequence);
-    return reportIds.includes(message.id);
+    const idempotencyKey = `restored-from-backup:${run.id}`;
+    // A restore can be repeated, and names another time then. One note is enough.
+    const earlier = await tx
+      .selectFrom("threadInputs")
+      .innerJoin("messages", "messages.id", "threadInputs.messageId")
+      .select(["messages.id", "messages.sequence"])
+      .where("threadInputs.threadId", "=", threadId)
+      .where("threadInputs.idempotencyKey", "=", idempotencyKey)
+      .executeTakeFirst();
+    const { id, sequence } =
+      earlier ??
+      (
+        await enqueueThreadInputInTransaction(tx, {
+          content: [{ type: "text", text: `${restoredHomeNotice(restored)} ${restoredQueueNote}` }],
+          idempotencyKey,
+          policy: "report",
+          requestedBy: run.requestedBy,
+          source: {
+            kind: "platform",
+            cause: "restored-from-backup",
+            referenceId: run.id,
+            sourceRunId: run.id,
+          },
+          threadId,
+        })
+      ).message;
+    const { reportIds } = await reportsForRun(tx, run, sequence);
+    return reportIds.includes(id);
   });
 }
 
@@ -1012,6 +1076,8 @@ async function settleInFlightWork(
      * service is retired.
      */
     readonly adoption?: DeploymentAdoptionInput;
+    /** Present when a backup is being restored: what it was running goes on, once its owner says so. */
+    readonly restored?: RestoredHome;
   },
   now: Date,
 ) {
@@ -1056,31 +1122,47 @@ async function settleInFlightWork(
 
   // A Run the old computer was running: its end is unknown. It ends with an unproven stop, as a
   // Host restart ends one it cannot recover, which holds its task until its computer proves the
-  // stop.
+  // stop. At a restore it goes on instead, as after a lost computer: its owner's Resume is the word,
+  // and its agent reads first how much time is missing here.
   const runs = await database
     .selectFrom("runs")
     .select("id")
     .where("status", "in", ["starting", "running", "waiting"])
     .orderBy("id")
     .execute();
-  for (const run of runs)
-    await step((transaction) =>
-      finalizeRunTransaction(transaction, {
-        completedAt: now,
-        failure: {
-          code: runTerminationUnprovenCode,
-          message: movedMessage,
-          retryable: false,
-          status: "failed",
-        },
-        links: input.links,
-        queuedInputCancellation: "seed-input",
-        requestCancellationReason: "process-lost",
-        runId: run.id,
-        source: "host",
+  for (const run of runs) {
+    await step(async (transaction) => {
+      const failure = {
+        code: runTerminationUnprovenCode,
+        message: movedMessage,
+        retryable: false,
         status: "failed",
-      }),
-    );
+      } as const;
+      if (input.restored)
+        await recoverLostRunTransaction(transaction, {
+          failure,
+          links: input.links,
+          mayStillRun: true,
+          now,
+          restored: input.restored,
+          runId: run.id,
+        });
+      else
+        await finalizeRunTransaction(transaction, {
+          completedAt: now,
+          failure,
+          links: input.links,
+          queuedInputCancellation: "seed-input",
+          requestCancellationReason: "process-lost",
+          runId: run.id,
+          source: "host",
+          status: "failed",
+        });
+    });
+    // A long end takes more than one step, and this copy may have been in the middle of one. What
+    // follows looks at whether the Run is over.
+    if (input.restored) await drainRunFinish(database, input.links, run.id);
+  }
 
   // An automation's firing the old computer was running. None runs again.
   const firings = await database
@@ -1311,12 +1393,14 @@ async function newMainComputerAccess(
 }
 
 /**
- * The person's last choice of computer was the main one because it was the main one: new tasks
- * start on the new main computer until they choose another. `personal_settings` is held already.
+ * What the person chose on the main computer was for the main computer: it goes to the new one,
+ * so new tasks start there, on the AI the person chose. The accounts follow once that computer
+ * has some (`placeChoices`). `personal_settings` is held already.
  */
-async function forgetComputerChoices(
+async function keepComputerChoices(
   transaction: Transaction<DatabaseSchema>,
-  environmentIds: ReadonlySet<string>,
+  formerMain: ReadonlySet<string>,
+  environmentId: EnvironmentId,
 ): Promise<void> {
   const row = await transaction
     .selectFrom("personalSettings")
@@ -1329,7 +1413,9 @@ async function forgetComputerChoices(
     .set({
       executionPreferences: jsonValue({
         ...preferences,
-        history: preferences.history.filter((entry) => !environmentIds.has(entry.environmentId)),
+        history: preferences.history.map((choice) =>
+          formerMain.has(choice.environmentId) ? { ...choice, environmentId } : choice,
+        ),
       }),
     })
     .where("singletonKey", "=", "personal")
@@ -1553,7 +1639,11 @@ async function rebindMainComputer(
     .filter(({ runnerId }) => runnerId !== promote?.id)
     .map(({ id }) => id);
   if (settings && formerMain.length > 0)
-    await forgetComputerChoices(transaction, new Set(formerMain));
+    await keepComputerChoices(
+      transaction,
+      new Set(formerMain),
+      environment?.id ?? input.target.environmentId,
+    );
   for (const { runner, to } of changes)
     await transaction
       .updateTable("executionEnvironments")

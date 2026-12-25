@@ -1033,7 +1033,7 @@ describeStore("PostgreSQL store", (it) => {
       } else {
         // Nobody knows whether it had begun, so its agent reads that first.
         expect(commands.map(({ status }) => status)).toEqual([expect.any(String), "pending"]);
-        expect(JSON.stringify(notes)).toMatch(/could not confirm.*Start/u);
+        expect(JSON.stringify(notes)).toMatch(/heard nothing from you.*Start/u);
       }
     },
   );

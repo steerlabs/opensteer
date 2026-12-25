@@ -1,4 +1,7 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createId, type UserId } from "@opensteer/core";
 import {
   ensureMainComputerRow,
@@ -7,9 +10,10 @@ import {
   unsealMainComputer,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
-import { hostApi } from "@opensteer/protocol";
+import { hostApi, personalWebBuildId } from "@opensteer/protocol";
 import { createDeviceLeaveSignature } from "@opensteer/runner-auth";
 import { expect, it, vi } from "vitest";
+import { writeWebDistributionManifest } from "../../../../scripts/write-web-distribution-manifest.mjs";
 import { startPrivateMachineHost } from "../runtime/private-machine-host.test-support.js";
 import { registeredHostRoutes } from "../server.js";
 import { routesWhileSealed, whileSealed } from "./sealed-edge.js";
@@ -22,7 +26,22 @@ import { routesWhileSealed, whileSealed } from "./sealed-edge.js";
  */
 it("refuses every route and RPC method while sealed unless it says why it may pass", async () => {
   const database = await cloneTestDatabase("host");
-  const host = await startPrivateMachineHost(database.url, { logger: false });
+  const web = await mkdtemp(join(tmpdir(), "sealed-edge-web-"));
+  await writeFile(join(web, "index.html"), "<!doctype html><title>Opensteer</title>");
+  await writeFile(join(web, "page.js"), `globalThis.build=${JSON.stringify(personalWebBuildId)}`);
+  await writeWebDistributionManifest({
+    buildId: personalWebBuildId,
+    directory: web,
+    hostVersion: "0.0.0-test",
+  });
+  const host = await startPrivateMachineHost(database.url, {
+    logger: false,
+    webDistribution: {
+      directory: web,
+      expectedHostVersion: "0.0.0-test",
+      manifestPath: join(web, "opensteer-web.json"),
+    },
+  });
   try {
     const { app, sealedHome, store } = host.runtime;
     const routes = [
@@ -75,6 +94,10 @@ it("refuses every route and RPC method while sealed unless it says why it may pa
     expect(leaked).toEqual([]);
     // Every refused request was counted and released: the drain is not held by a refusal.
     expect(sealedHome.running()).toBe(0);
+    // A person who loads the page again gets it, and it reads there that Opensteer is moving.
+    const page = await app.inject({ url: "/", headers: { accept: "text/html" } });
+    expect(page.statusCode, page.body).toBe(200);
+    expect(whileSealed("GET", "/v1/rpc/personal.shell.get")).toMatchObject({ kind: "reads" });
 
     // Writers that do not come through the edge read the seal where they write: an agent's call
     // opens no work, a Runner redeems no enrollment.
@@ -100,6 +123,7 @@ it("refuses every route and RPC method while sealed unless it says why it may pa
   } finally {
     await host.close();
     await database.drop?.();
+    await rm(web, { recursive: true, force: true });
   }
 }, 300_000);
 

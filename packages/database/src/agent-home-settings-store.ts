@@ -19,7 +19,11 @@ import { assertPersonalOwner } from "./private-resource-owner.js";
 
 type Fence = RunnerConnectionFence & { readonly environmentId: EnvironmentId };
 
-/** Locks the authenticated Agent home source against Runner replacement during a report. */
+/**
+ * Locks the authenticated Agent home source against Runner replacement during a report. Nothing
+ * is taken from any other computer: a former main one goes on reporting, also before the new one
+ * has connected.
+ */
 export async function lockAgentHomeReportSource(
   transaction: Kysely<DatabaseSchema>,
   authenticated: Fence,
@@ -29,19 +33,21 @@ export async function lockAgentHomeReportSource(
     .select("ownerId")
     .executeTakeFirst();
   if (!owner) return null;
-  const personal = await assertPersonalOwner(transaction, owner.ownerId);
-  if (authenticated.runnerId !== personal.hostingComputerId) return null;
   const live = await transaction
     .selectFrom("runners")
     .innerJoin("executionEnvironments", "executionEnvironments.runnerId", "runners.id")
     .select("runners.id")
     .where("runners.id", "=", authenticated.runnerId)
+    .where("runners.kind", "=", "main")
+    .where("runners.ownerKind", "=", "deployment")
     .where("runners.revokedAt", "is", null)
     .where("runners.connectionGeneration", "=", String(authenticated.connectionGeneration))
     .where("executionEnvironments.id", "=", authenticated.environmentId)
     .forShare(["runners", "executionEnvironments"])
     .executeTakeFirst();
-  return live ? owner.ownerId : null;
+  if (!live) return null;
+  const personal = await assertPersonalOwner(transaction, owner.ownerId);
+  return authenticated.runnerId === personal.hostingComputerId ? owner.ownerId : null;
 }
 /** The last valid settings.json and its file status. */
 export interface AgentHomeSettingsState {

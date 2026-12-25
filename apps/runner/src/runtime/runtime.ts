@@ -710,7 +710,7 @@ export class RunnerRuntime {
     { readonly generation: number; readonly controller: AbortController }
   >();
   readonly #driverInstallationInspections = new Set<Promise<void>>();
-  /** Engines whose version could not be read: how often in a row, and the next try. */
+  /** Engines whose version or installer could not be read: how often in a row, and the next try. */
   readonly #driverInstallationRetries = new Map<
     HarnessId,
     { readonly failures: number; readonly timer: NodeJS.Timeout }
@@ -833,8 +833,8 @@ export class RunnerRuntime {
   /** When an automation script last began here, and until when the next one is expected. */
   #lookedAt = -Infinity;
   #nextLookBy = -Infinity;
-  /** When a Run last ended here, on the process's own clock. */
-  #lastRunAt: number | undefined;
+  /** When a Run last ended here or a file was last asked for, on the process's own clock. */
+  #askedAt: number | undefined;
   readonly #bootId: string;
   readonly #endedAttempts = new Map<string, ExecutionEndReport | "ended" | "never-seen">();
   readonly #unverifiedTriggerEnds = new Map<
@@ -1203,13 +1203,17 @@ export class RunnerRuntime {
     return [...this.#runs.keys()];
   }
 
-  /** Automation scripts are all it has run since it started, or since a Run ended five minutes ago. */
+  /**
+   * Nobody has asked anything of it for five minutes: it woke for an automation's look, or for a
+   * person who opened a task and left. A computer that has just started may have a person waiting.
+   */
   onlyLooked(): boolean {
-    return (
-      this.#ranScripts &&
-      this.#runs.size === 0 &&
-      (this.#lastRunAt === undefined || performance.now() - this.#lastRunAt >= 5 * 60_000)
-    );
+    return this.runsQuietMs() >= 5 * 60_000 && (this.#askedAt !== undefined || this.#ranScripts);
+  }
+
+  /** Somebody opened a file here, and may open the next. */
+  asked(): void {
+    this.#askedAt = performance.now();
   }
 
   /**
@@ -1222,10 +1226,10 @@ export class RunnerRuntime {
     return left > 0 && left <= closeLooksMs + 30_000;
   }
 
-  /** How long no Run has been here. */
+  /** How long no Run has been here, and nobody asked for a file. */
   runsQuietMs(): number {
     if (this.#runs.size > 0) return 0;
-    return this.#lastRunAt === undefined ? Infinity : performance.now() - this.#lastRunAt;
+    return this.#askedAt === undefined ? Infinity : performance.now() - this.#askedAt;
   }
 
   /** Containment execution IDs of idle warm or shared engines this boot owns. */
@@ -1615,12 +1619,25 @@ export class RunnerRuntime {
       // The launcher can stay unchanged when its underlying package is updated.
       .driverInstallation(kind, signal, scheduled ? "refresh" : "cached")
       .catch((error: unknown) => {
-        if (!signal.aborted) this.#retryDriverInstallation(kind, scheduled, error);
+        if (!signal.aborted)
+          this.#retryDriverInstallation(
+            kind,
+            scheduled,
+            "AI engine version could not be read",
+            error,
+          );
         throw error;
       })
       .then(async (resolved) => {
         if (signal.aborted) return;
-        this.#driverInstallationRetries.delete(kind);
+        if (resolved?.ownerError)
+          this.#retryDriverInstallation(
+            kind,
+            scheduled,
+            "AI engine's package manager did not answer",
+            resolved.ownerError,
+          );
+        else this.#driverInstallationRetries.delete(kind);
         if (!resolved) return;
         const { descriptor, due } = await this.#installationSnapshot(kind, resolved);
         if (
@@ -1631,6 +1648,12 @@ export class RunnerRuntime {
           return;
         }
         if (this.#driverInstallationOperations.has(kind)) return;
+        // What an earlier check learned about the same version still holds.
+        if (
+          resolved.ownerError &&
+          this.#driverInstallationFacts.get(kind)?.version === descriptor.version
+        )
+          return;
         const previous = this.#observeInstallation(kind, descriptor);
         if (JSON.stringify(previous) !== JSON.stringify(descriptor))
           await this.#publishDriverInstallation(kind, descriptor, undefined, generation);
@@ -1659,13 +1682,18 @@ export class RunnerRuntime {
 
   /**
    * A computer that is busy, as after a start or a sleep, misses the deadline for reading a
-   * version. Nobody else asks again before the next regular look, half an hour later.
+   * version, or whose it is. Nobody else asks again before the next regular look, half an hour later.
    */
-  #retryDriverInstallation(kind: HarnessId, scheduled: boolean, error: unknown): void {
+  #retryDriverInstallation(
+    kind: HarnessId,
+    scheduled: boolean,
+    missed: string,
+    error: unknown,
+  ): void {
     const failures = (this.#driverInstallationRetries.get(kind)?.failures ?? 0) + 1;
     const retryInMs =
       failures < maxInstallationReads ? Math.min(1_000 * 2 ** (failures - 1), 60_000) : undefined;
-    this.#logger?.error("AI engine version could not be read", {
+    this.#logger?.error(missed, {
       detail: safeMessage(error, this.#safeMessageOptions),
       driverKind: kind,
       ...(retryInMs === undefined ? {} : { retryInMs }),
@@ -6302,8 +6330,7 @@ export class RunnerRuntime {
           force: true,
         });
       this.#runs.delete(context.runId);
-      this.#lastRunAt = performance.now();
-      this.#ranScripts = false;
+      this.#askedAt = performance.now();
       this.#activityChanged();
       if (this.#threads.get(context.threadId) === context.runId) {
         this.#threads.delete(context.threadId);

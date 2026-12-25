@@ -477,6 +477,48 @@ describe("what the open task shows of itself", () => {
     await act(async () => rewrite(field, "A"));
     await act(async () => rewrite(field, "And"));
     expect(wake.mock.calls).toEqual([[{ environmentId }]]);
+    // Sent, the computer that is asleep is what the task waits for.
+    const transcript = fixture.source.getThreadTranscript(expenses)!;
+    const run = { id: "run_1", runOrdinal: 1, createdAt: new Date().toISOString() };
+    vi.spyOn(transcript, "getSnapshot").mockReturnValue({
+      ...transcript.getSnapshot(),
+      runQueue: [{ ...run, status: "queued", threadId: expenses }],
+    });
+    fixture.publish(withThread(expenses, (thread) => ({ ...thread, status: "running" })));
+    act(() => fixture.source.setEnvironmentConnected(environmentId, false));
+    await until("the wait for its computer never showed", () =>
+      expect(element(".thread__connection-label").textContent).toBe("Waking · Mac mini"),
+    );
+  });
+
+  it("starts its sleeping Cloud Computer as the person opens a task there", async () => {
+    await open(expenses);
+    const wake = vi.fn(async () => ({ ok: true, data: {} }));
+    Object.defineProperty(fixture.host.rpc, "machines.wakeWorkspace", {
+      configurable: true,
+      value: wake,
+    });
+    const environmentId = fixture.host
+      .getSnapshot()
+      .threads.find(({ id }) => id === slack)!.environmentId;
+    fixture.publish((snapshot) => ({
+      ...snapshot,
+      environments: snapshot.environments.map((environment) =>
+        environment.id === environmentId
+          ? {
+              ...environment,
+              can: { executeTasks: true, wakeWorkspace: true },
+              connected: false,
+              managedWorkspace: true,
+              status: "disconnected",
+            }
+          : environment,
+      ),
+    }));
+    await click(element(`a[href$="/tasks/${slack}"]`));
+    await until("its computer was never started", () =>
+      expect(wake.mock.calls).toEqual([[{ environmentId }]]),
+    );
   });
 
   it("follows its computer's connection and whether it is the Voice Thread", async () => {

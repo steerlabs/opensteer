@@ -5,8 +5,8 @@ import type { MainComputerState } from "./main-computer-state.js";
 export interface MainComputerSealPorts {
   readonly state: Pick<MainComputerState, "seal" | "unseal">;
   readonly inFlight: () => Promise<HomeWorkInFlight>;
-  /** Changes admitted before the seal that have not finished (`SealedHome.running`). */
-  readonly commandsRunning?: () => number;
+  /** Changes admitted before the seal that have not finished, by name (`SealedHome.holders`). */
+  readonly changesRunning?: () => readonly string[];
   /**
    * Told right after the seal mark commits (true) and after it is lifted (false), so every way in
    * that asks `SealedHome` sees the seal before the drain counts what got in before it.
@@ -34,25 +34,32 @@ export interface MainComputerSealPorts {
 
 /** Something is still running after the seal settled what it could; the seal is tried again. */
 export class SealStillInFlight extends OpensteerError {
-  constructor() {
+  constructor(work: readonly string[]) {
     super({
       code: "conflict",
       message: "Opensteer is still finishing work on this computer. It keeps trying.",
       retryable: true,
+      // For this Home's log: nobody else can say what holds a seal.
+      cause: new Error(`Still under way: ${work.slice(0, 20).join(", ")}`),
     });
     this.name = "SealStillInFlight";
   }
 }
 
-function busy(work: HomeWorkInFlight, commandsRunning: number): boolean {
-  return (
-    commandsRunning > 0 ||
-    work.runs.length > 0 ||
-    work.runningOccurrences > 0 ||
-    work.dispatchedCommands > 0 ||
-    work.openOperations > 0 ||
-    work.activeDeliveries > 0
-  );
+/** Everything under way, by name. */
+function named(work: HomeWorkInFlight, changes: readonly string[]): readonly string[] {
+  return [
+    ...work.runs.map(({ runId }) => `run ${runId}`),
+    ...(
+      [
+        ["automation runs", work.runningOccurrences],
+        ["dispatched commands", work.dispatchedCommands],
+        ["open operations", work.openOperations],
+        ["active deliveries", work.activeDeliveries],
+      ] as const
+    ).flatMap(([what, count]) => (count > 0 ? [`${count} ${what}`] : [])),
+    ...changes,
+  ];
 }
 
 /**
@@ -92,12 +99,13 @@ export class MainComputerSeal {
       }
     }
     signal?.throwIfAborted();
-    if (await this.hasWork()) throw new SealStillInFlight();
+    const work = await this.#underWay();
+    if (work.length > 0) throw new SealStillInFlight(work);
     await this.#ports.endAppSessions?.();
   }
 
-  async hasWork(): Promise<boolean> {
-    return busy(await this.#ports.inFlight(), this.#ports.commandsRunning?.() ?? 0);
+  async #underWay(): Promise<readonly string[]> {
+    return named(await this.#ports.inFlight(), this.#ports.changesRunning?.() ?? []);
   }
 
   /** Only the mark: whatever the seal settled stays settled. */
@@ -112,7 +120,7 @@ export class MainComputerSeal {
     const deadline = this.#now() + ms;
     for (;;) {
       signal?.throwIfAborted();
-      if (!(await this.hasWork())) return true;
+      if ((await this.#underWay()).length === 0) return true;
       if (this.#now() >= deadline) return false;
       const delay = Math.min(this.#ports.pollMs ?? 1_000, Math.max(deadline - this.#now(), 1));
       await this.#wait(delay, signal);
