@@ -679,6 +679,8 @@ export const ThreadReadOutputSchema = z
           createdAt: z.string(),
           startedAt: z.string().nullable(),
           completedAt: z.string().nullable(),
+          /** Why it failed. */
+          failure: z.object({ code: z.string(), message: z.string() }).optional(),
         }),
       )
       .max(50),
