@@ -237,8 +237,9 @@ export class PersonalHostConnectOrchestrator {
    * a ready report that began before it and finishes after it is not taken for the latest. */
   #lastReady: {
     accepted?: {
-      /** By the clock that only goes forward: the computer's own can be set back. */
-      readonly atMs: number;
+      /** When it was sent, since the Account may have counted from then on: the answer can be handled
+       * much later. By the clock that only goes forward; the computer's own can be set back. */
+      readonly sentAtMs: number;
       readonly route: PersonalHostConnectProjection["accessRoute"];
     };
   } = {};
@@ -415,7 +416,7 @@ export class PersonalHostConnectOrchestrator {
           if (
             healthy &&
             accepted?.route === route &&
-            performance.now() - accepted.atMs < this.#livenessIntervalMs
+            performance.now() - accepted.sentAtMs < this.#livenessIntervalMs
           )
             return;
           await this.#publish(authority, projectionState, route, connector);
@@ -766,6 +767,7 @@ export class PersonalHostConnectOrchestrator {
     const lastReady = this.#lastReady;
     try {
       await this.#assertCurrentAuthority(authority);
+      const sentAtMs = performance.now();
       await this.#projection.publish(
         PersonalHostConnectProjectionSchema.parse({
           accessRoute,
@@ -775,7 +777,7 @@ export class PersonalHostConnectOrchestrator {
         }),
       );
       await this.#assertCurrentAuthority(authority);
-      if (state === "ready") lastReady.accepted = { atMs: performance.now(), route: accessRoute };
+      if (state === "ready") lastReady.accepted = { route: accessRoute, sentAtMs };
       else this.#lastReady = {};
     } catch (error) {
       this.#lastReady = {};

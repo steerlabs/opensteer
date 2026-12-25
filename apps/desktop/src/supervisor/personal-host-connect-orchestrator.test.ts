@@ -700,6 +700,16 @@ describe("Connect reports while the connector runs", () => {
     expect(live.longestGapSeconds()).toBeLessThanOrEqual(65);
   });
 
+  it("counts a report from when it was sent, however late its answer is handled", async () => {
+    // As when the Mac sleeps in between: the Account let the report expire after two minutes.
+    const live = await liveConnector(131_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(live.accepted[0]).toEqual({ seconds: 131, state: "ready" });
+    expect(live.reports.map(({ seconds }) => seconds)).toEqual([0, 135]);
+    await live.orchestrator.shutdown();
+  });
+
   it("does not take an older ready report that finishes late for the Home's latest word", async () => {
     const live = await liveConnector();
     let finishOlder!: () => void;
@@ -795,7 +805,7 @@ describe("Connect reports while the connector runs", () => {
   });
 });
 
-async function liveConnector() {
+async function liveConnector(firstAnswerAfterMs = 0) {
   const connectors = await testConnectors();
   vi.useFakeTimers();
   const startedAt = performance.now();
@@ -806,7 +816,8 @@ async function liveConnector() {
   const reports: Array<{ readonly seconds: number; readonly state: string }> = [];
   const accepted: Array<{ readonly seconds: number; readonly state: string }> = [];
   const seconds = () => Math.round((performance.now() - startedAt) / 1_000);
-  const home = { answer: async (_state: string): Promise<void> => undefined };
+  const first = Promise.withResolvers<void>();
+  const home = { answer: (_state: string): Promise<void> => first.promise };
   const projection = {
     publish: async ({ state }: PersonalHostConnectProjection) => {
       reports.push({ seconds: seconds(), state });
@@ -847,7 +858,11 @@ async function liveConnector() {
       supervisor,
     }),
   });
-  await orchestrator.enable();
+  const enabled = orchestrator.enable();
+  await vi.advanceTimersByTimeAsync(firstAnswerAfterMs);
+  first.resolve();
+  await enabled;
+  home.answer = async () => undefined;
   /** The longest the Account went without an accepted ready report, up to now. */
   const longestGapSeconds = () => {
     const times = accepted.filter(({ state }) => state === "ready").map((report) => report.seconds);
