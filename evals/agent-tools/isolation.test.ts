@@ -1,109 +1,49 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { isolate } from "./isolation.js";
 
-const temporaryDirectories: string[] = [];
-const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
-const originalCodexHome = process.env.CODEX_HOME;
-
+let home: string;
+let sample: string;
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "eval-login-"));
+  sample = await mkdtemp(join(tmpdir(), "eval-sample-"));
+  vi.stubEnv("CLAUDE_CONFIG_DIR", home);
+  vi.stubEnv("CODEX_HOME", home);
+});
 afterEach(async () => {
-  if (originalClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-  else process.env.CLAUDE_CONFIG_DIR = originalClaudeConfigDir;
-  if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
-  else process.env.CODEX_HOME = originalCodexHome;
-  await Promise.all(
-    temporaryDirectories
-      .splice(0)
-      .map((directory) => rm(directory, { force: true, recursive: true })),
-  );
+  vi.unstubAllEnvs();
+  await Promise.all([home, sample].map((path) => rm(path, { force: true, recursive: true })));
 });
 
-async function makeTempDir(prefix: string): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), prefix));
-  temporaryDirectories.push(directory);
-  return directory;
+async function copied(engine: "claude" | "codex", file: string, login: unknown): Promise<unknown> {
+  await writeFile(join(home, file), JSON.stringify(login));
+  const { providerHome } = await isolate(sample, engine, new AbortController().signal);
+  return JSON.parse(await readFile(join(providerHome, file), "utf8"));
 }
 
-describe("eval isolation credentials", () => {
-  it("strips rotating refreshToken from copied Claude credentials and keeps accessToken", async () => {
-    const sourceHome = await makeTempDir("eval-claude-src-");
-    const sampleRoot = await makeTempDir("eval-claude-sample-");
-    process.env.CLAUDE_CONFIG_DIR = sourceHome;
-    await writeFile(
-      join(sourceHome, ".credentials.json"),
-      JSON.stringify({
-        claudeAiOauth: {
-          accessToken: "sk-ant-oat01-live-access",
-          refreshToken: "sk-ant-ort01-single-use-refresh",
-          expiresAt: Date.now() + 60 * 60_000,
-          scopes: ["user:inference"],
-          subscriptionType: "max",
-        },
-      }),
-      { mode: 0o600 },
-    );
-
-    const isolated = await isolate(sampleRoot, "claude", new AbortController().signal);
-    const copied = JSON.parse(
-      await readFile(join(isolated.providerHome, ".credentials.json"), "utf8"),
-    ) as { claudeAiOauth: Record<string, unknown> };
-
-    expect(copied.claudeAiOauth.accessToken).toBe("sk-ant-oat01-live-access");
-    expect(copied.claudeAiOauth.subscriptionType).toBe("max");
-    expect(copied.claudeAiOauth).not.toHaveProperty("refreshToken");
-    expect(copied.claudeAiOauth).not.toHaveProperty("refresh_token");
+it("gives a sample a Claude login that cannot renew itself, nor those of its MCP servers", async () => {
+  const claudeAiOauth = { accessToken: "a", expiresAt: Date.now() + 60_000, refreshToken: "r" };
+  const mcpOAuth = { docs: { accessToken: "b", refreshToken: "s" } };
+  expect(await copied("claude", ".credentials.json", { claudeAiOauth, mcpOAuth })).toEqual({
+    claudeAiOauth: { ...claudeAiOauth, refreshToken: "" },
+    mcpOAuth: { docs: { accessToken: "b", refreshToken: "" } },
   });
+});
 
-  it("refuses expired Claude credentials instead of copying a refresh token into parallel workers", async () => {
-    const sourceHome = await makeTempDir("eval-claude-expired-");
-    const sampleRoot = await makeTempDir("eval-claude-sample-");
-    process.env.CLAUDE_CONFIG_DIR = sourceHome;
-    await writeFile(
-      join(sourceHome, ".credentials.json"),
-      JSON.stringify({
-        claudeAiOauth: {
-          accessToken: "sk-ant-oat01-expired",
-          refreshToken: "sk-ant-ort01-single-use-refresh",
-          expiresAt: Date.now() - 60_000,
-        },
-      }),
-      { mode: 0o600 },
-    );
-
-    await expect(isolate(sampleRoot, "claude", new AbortController().signal)).rejects.toThrow(
-      /expired|refresh/i,
-    );
+it("gives a sample a Codex login that cannot renew itself, in the shape Codex reads", async () => {
+  const tokens = { access_token: "a", account_id: "acct", id_token: "i", refresh_token: "r" };
+  // Codex refuses the whole file when the field is missing.
+  expect(await copied("codex", "auth.json", { auth_mode: "chatgpt", tokens })).toEqual({
+    auth_mode: "chatgpt",
+    tokens: { ...tokens, refresh_token: "" },
   });
+});
 
-  it("strips rotating refresh_token from copied Codex auth.json and keeps access_token", async () => {
-    const sourceHome = await makeTempDir("eval-codex-src-");
-    const sampleRoot = await makeTempDir("eval-codex-sample-");
-    await mkdir(sourceHome, { recursive: true });
-    process.env.CODEX_HOME = sourceHome;
-    await writeFile(
-      join(sourceHome, "auth.json"),
-      JSON.stringify({
-        auth_mode: "chatgpt",
-        tokens: {
-          access_token: "codex-live-access",
-          refresh_token: "codex-single-use-refresh",
-          id_token: "codex-id-token",
-          account_id: "acct_123",
-        },
-      }),
-      { mode: 0o600 },
-    );
-
-    const isolated = await isolate(sampleRoot, "codex", new AbortController().signal);
-    const copied = JSON.parse(await readFile(join(isolated.providerHome, "auth.json"), "utf8")) as {
-      tokens: Record<string, unknown>;
-    };
-
-    expect(copied.tokens.access_token).toBe("codex-live-access");
-    expect(copied.tokens.account_id).toBe("acct_123");
-    expect(copied.tokens).not.toHaveProperty("refresh_token");
-    expect(copied.tokens).not.toHaveProperty("refreshToken");
-  });
+it("says so when the Claude login has run out", async () => {
+  const claudeAiOauth = { accessToken: "a", expiresAt: Date.now() - 1, refreshToken: "r" };
+  await expect(copied("claude", ".credentials.json", { claudeAiOauth })).rejects.toThrow(
+    /run out/u,
+  );
 });

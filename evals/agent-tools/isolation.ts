@@ -8,42 +8,22 @@ import type { HarnessProcessLaunchWrapper, HarnessProviderState } from "@openste
 
 const exec = promisify(execFile);
 
-/** Minimum remaining lifetime on a copied access token so workers never race on refresh. */
-const minimumAccessTokenLifetimeMs = 2 * 60_000;
-
-function stripRefreshTokens(value: unknown): unknown {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-  const result: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (key === "refreshToken" || key === "refresh_token") continue;
-    result[key] = stripRefreshTokens(entry);
-  }
-  return result;
-}
-
-function prepareCopiedCredentials(engine: "claude" | "codex", raw: string): string {
-  const parsed: unknown = JSON.parse(raw);
-  if (engine === "claude" && parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-    const oauth = (parsed as Record<string, unknown>).claudeAiOauth;
-    if (oauth && typeof oauth === "object" && !Array.isArray(oauth)) {
-      const expiresAt = (oauth as Record<string, unknown>).expiresAt;
-      if (typeof expiresAt === "number" && expiresAt <= Date.now() + minimumAccessTokenLifetimeMs) {
-        throw new Error(
-          "Claude login is expired or about to expire; refresh it in Claude Code before running evals (eval isolation never copies rotating refresh tokens).",
-        );
-      }
-    }
-  }
-  // Never copy single-use rotating refresh tokens into disposable eval homes:
-  // parallel workers refreshing the same token family revoke the owner's login everywhere.
-  return JSON.stringify(stripRefreshTokens(parsed));
-}
+/**
+ * The person's login, unable to renew itself. Renewing uses its token up, so copies that renew at
+ * the same time sign the person out everywhere. Blank, not left out: Codex reads no login without it.
+ */
+const withoutRenewal = (login: string) =>
+  JSON.stringify(
+    JSON.parse(login, (key, value: unknown) =>
+      key === "refreshToken" || key === "refresh_token" ? "" : value,
+    ),
+  );
 
 /**
  * One sample's disposable engine environment: a private HOME and engine
- * profile holding only a non-refreshable copy of the existing login, so engines
- * start without the user's configuration, hooks, MCP servers or history and
- * cannot rotate or revoke the user's live OAuth refresh token family.
+ * profile holding only a copy of the existing login, so engines start without
+ * the user's configuration, hooks, MCP servers or history. The engine runs
+ * under its own modes, exactly as a Run does.
  */
 export async function isolate(root: string, engine: "claude" | "codex", signal: AbortSignal) {
   signal.throwIfAborted();
@@ -57,14 +37,16 @@ export async function isolate(root: string, engine: "claude" | "codex", signal: 
       mkdir(path, { recursive: true, mode: 0o700 }),
     ),
   );
-  // Copy only non-refreshable access credentials, never user MCP servers,
-  // plugins, instructions, hooks, history, routing, or rotating refresh tokens.
+  // Copy only authentication, never user MCP servers, plugins, instructions,
+  // hooks, history or provider routing, into this sample's own directory.
   if (engine === "codex") {
     const source = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "auth.json");
-    const raw = await readFile(source, "utf8");
-    const target = join(providerHome, "auth.json");
-    await writeFile(target, prepareCopiedCredentials("codex", raw), { mode: 0o600 });
-    await setPrivateFileMode(target);
+    await writeFile(
+      join(providerHome, "auth.json"),
+      withoutRenewal(await readFile(source, "utf8")),
+      { mode: 0o600 },
+    );
+    await setPrivateFileMode(join(providerHome, "auth.json"));
   } else {
     const originalHome = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
     let credentials: string;
@@ -73,8 +55,7 @@ export async function isolate(root: string, engine: "claude" | "codex", signal: 
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
       // Claude Code's native macOS login lives in Keychain; never print it or
-      // import a user API key. The private engine profile gets a disposable copy
-      // with rotating refresh tokens stripped.
+      // import a user API key. The private engine profile gets a disposable copy.
       credentials = (
         await exec(
           "/usr/bin/security",
@@ -90,9 +71,14 @@ export async function isolate(root: string, engine: "claude" | "codex", signal: 
         )
       ).stdout.trim();
     }
-    const target = join(providerHome, ".credentials.json");
-    await writeFile(target, prepareCopiedCredentials("claude", credentials), { mode: 0o600 });
-    await setPrivateFileMode(target);
+    const login = JSON.parse(credentials) as { claudeAiOauth?: { expiresAt?: number } };
+    if ((login.claudeAiOauth?.expiresAt ?? Infinity) <= Date.now())
+      throw new Error(
+        "Your Claude login has run out, and an eval never renews it. Send Claude Code one message, then start again.",
+      );
+    await writeFile(join(providerHome, ".credentials.json"), withoutRenewal(credentials), {
+      mode: 0o600,
+    });
   }
   const providerState: HarnessProviderState = {
     continuationKey: `eval:${root}`,
