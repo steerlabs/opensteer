@@ -8288,8 +8288,11 @@ describe("RunnerRuntime", () => {
       send: (frame: string, done: () => void) => {
         const message = JSON.parse(frame) as RunnerOperationalReport;
         received.push(message);
-        // Let the session-binding reports through before stalling socket writes.
-        if (message.type === "runner.event") void releaseFirstWrite.promise.then(done);
+        // A Run reads its journal once its session report is written, and writes go one by one:
+        // stall the socket only behind the last of those reports.
+        const reported = received.filter(({ type }) => type === "runner.session-bound").length;
+        if (message.type === "runner.event" && reported === commands.length)
+          void releaseFirstWrite.promise.then(done);
         else done();
       },
     } as unknown as WebSocket;
