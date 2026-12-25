@@ -2460,7 +2460,7 @@ describe("PersonalDeploymentSupervisor", () => {
       await fixture.supervisor.stop();
     });
 
-    it("restarts the whole stack when PostgreSQL crashes", async () => {
+    it("replaces a crashed PostgreSQL and its Host while the Runner keeps running", async () => {
       const fixture = supervisorFixture(null);
       await fixture.supervisor.start();
       const observed = observeStatus(fixture.supervisor);
@@ -2468,13 +2468,113 @@ describe("PersonalDeploymentSupervisor", () => {
       childrenOf(fixture, "postgresql")[0]!.emit("exit", 1, null);
       await waitForRecovery(fixture, observed);
 
+      // Failure mode: agents at work are stopped for a database they never talk to.
+      expect(fixture.processes.kills).toEqual(["host:SIGTERM"]);
+      expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
+      expect(childrenOf(fixture, "host")).toHaveLength(2);
+      expect(childrenOf(fixture, "runner")).toHaveLength(1);
+      expect(childrenOf(fixture, "messaging")).toHaveLength(1);
+      expect(fixture.browsers[0]!.stop).not.toHaveBeenCalled();
+      expect(fixture.host.waitForRunner).toHaveBeenCalledTimes(2);
+      await fixture.supervisor.stop();
+    });
+
+    /** Answers each check of a running PostgreSQL as `pg_isready` would, until it is replaced. */
+    const checksAnswer = (fixture: SupervisorFixture, code: () => number) => {
+      const run = fixture.processes.run.bind(fixture.processes);
+      const checks = vi.fn(code);
+      vi.spyOn(fixture.processes, "run").mockImplementation(async (spec) => {
+        const result = await run(spec);
+        return spec.executable.endsWith("/pg-isready") &&
+          childrenOf(fixture, "postgresql").length === 1
+          ? { ...result, code: checks() }
+          : result;
+      });
+      return checks;
+    };
+
+    it.each([
+      ["refuses connections and waits for the Host, as after a stray SIGTERM", true, ["SIGTERM"]],
+      ["answers nothing, not even its stop", false, ["SIGTERM", "SIGKILL"]],
+    ])("ends and replaces a PostgreSQL that %s", async (_case, stops, signals) => {
+      const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+        databaseCheckMs: 2,
+      });
+      await fixture.supervisor.start();
+      const observed = observeStatus(fixture.supervisor);
+      const [postgres] = childrenOf(fixture, "postgresql");
+      if (!stops) postgres!.ignoresGracefulStop = true;
+
+      // Failure mode: it never exits, so neither does the Host, and nothing restarts either.
+      checksAnswer(fixture, () => 1);
+      await waitForRecovery(fixture, observed);
+
       expect(fixture.processes.kills).toEqual([
-        "messaging:SIGTERM",
-        "runner:SIGTERM",
+        ...signals.map((signal) => `postgresql:${signal}`),
         "host:SIGTERM",
       ]);
       expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
+      expect(childrenOf(fixture, "host")).toHaveLength(2);
+      expect(childrenOf(fixture, "runner")).toHaveLength(1);
+      await fixture.supervisor.stop();
+    });
+
+    it("leaves a PostgreSQL alone that misses a check now and then", async () => {
+      const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+        databaseCheckMs: 1,
+      });
+      await fixture.supervisor.start();
+      let check = 0;
+      const checks = checksAnswer(fixture, () => (++check % 3 === 0 ? 0 : 2));
+      await vi.waitFor(() => expect(checks.mock.calls.length).toBeGreaterThan(12));
+      expect(fixture.processes.kills).toEqual([]);
+      expect(fixture.supervisor.status.state).toBe("ready");
+      await fixture.supervisor.stop();
+    });
+
+    it("keeps the Runner though a busy computer answers a check too late while PostgreSQL returns", async () => {
+      const fixture = supervisorFixture(null);
+      await fixture.supervisor.start();
+      const observed = observeStatus(fixture.supervisor);
+      vi.spyOn(fixture.processes, "run").mockRejectedValueOnce(
+        new PersonalProcessTimeoutError(10_000),
+      );
+
+      childrenOf(fixture, "postgresql")[0]!.emit("exit", 0, null);
+      await waitForRecovery(fixture, observed);
+
+      expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
+      expect(childrenOf(fixture, "runner")).toHaveLength(1);
+      await fixture.supervisor.stop();
+    });
+
+    it("restarts the whole stack when PostgreSQL does not come back by itself", async () => {
+      let taken = false;
+      const fixture = supervisorFixture(null, undefined, undefined, {
+        assertAvailable: async (_port, component) => {
+          if (component !== "postgresql" || !taken) return;
+          taken = false;
+          throw new Error("the port is still in use");
+        },
+      });
+      await fixture.supervisor.start();
+      const observed = observeStatus(fixture.supervisor);
+
+      taken = true;
+      childrenOf(fixture, "postgresql")[0]!.emit("exit", 1, null);
+      await waitForRecovery(fixture, observed);
+
+      expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
       expect(childrenOf(fixture, "runner")).toHaveLength(2);
+      await fixture.supervisor.stop();
+    });
+
+    it("stops PostgreSQL by its fast shutdown, and no other service", async () => {
+      const fixture = supervisorFixture(null);
+      await fixture.supervisor.start();
+      const interrupted = fixture.processes.specs.filter((spec) => spec.gracefulInterrupt);
+      expect(interrupted).toHaveLength(1);
+      expect(interrupted[0]!.executable.endsWith("/postgres")).toBe(true);
       await fixture.supervisor.stop();
     });
 
@@ -2551,7 +2651,7 @@ describe("PersonalDeploymentSupervisor", () => {
           "Personal deployment secret store cannot be decrypted.",
         ),
       );
-      childrenOf(storage, "postgresql")[0]!.emit("exit", 1, null);
+      childrenOf(storage, "runner")[0]!.emit("exit", 1, null);
       await vi.waitFor(
         () =>
           expect(storage.supervisor.status).toMatchObject({
@@ -2589,7 +2689,7 @@ describe("PersonalDeploymentSupervisor", () => {
       fixture.credentials.ensure.mockRejectedValueOnce(
         new ProtectedStateUnreadableError("Personal deployment secret store is corrupt."),
       );
-      childrenOf(fixture, "postgresql")[0]!.emit("exit", 1, null);
+      childrenOf(fixture, "runner")[0]!.emit("exit", 1, null);
 
       // Failure mode: recovery retries a corrupt secret store forever, or
       // sends the person to the Keychain or to permissions for it.
@@ -3984,6 +4084,7 @@ function supervisorFixture(
       options: import("./browser-extension-directory.js").BrowserExtensionDirectoryOptions,
     ) => Promise<string | null>;
     readonly restartBackoffMs?: number;
+    readonly databaseCheckMs?: number;
     readonly passkeys?: boolean;
     readonly dataReset?: PersonalDataReset;
     readonly files?: PersonalDeploymentFilesystemPort;
@@ -4181,6 +4282,7 @@ function supervisorFixture(
     ...(restarts.moveHoldsHome ? { moveHoldsHome: restarts.moveHoldsHome } : {}),
     ...(restarts.onSuperseded ? { onSuperseded: restarts.onSuperseded } : {}),
     supersededPollMs: restarts.supersededPollMs ?? 5,
+    ...(restarts.databaseCheckMs ? { databaseCheckMs: restarts.databaseCheckMs } : {}),
   });
   return {
     browsers,
@@ -4411,6 +4513,7 @@ class MemoryChild extends EventEmitter implements PersonalChildProcess {
   readonly stderr = new PassThrough();
   readonly stdout = new PassThrough();
   readonly component: PersonalProcessSpec["component"];
+  ignoresGracefulStop = false;
   readonly #kills: string[];
   readonly #lifecycle: string[];
 
@@ -4425,6 +4528,7 @@ class MemoryChild extends EventEmitter implements PersonalChildProcess {
     const signal = mode === "graceful" ? "SIGTERM" : "SIGKILL";
     this.#kills.push(`${this.component}:${signal}`);
     this.#lifecycle.push(`${this.component}.stop`);
+    if (mode === "graceful" && this.ignoresGracefulStop) return;
     this.stderr.end();
     this.stdout.end();
     queueMicrotask(() => this.emit("exit", 0, signal));

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -34,6 +35,12 @@ func TestMain(testingMain *testing.M) {
 			os.Exit(64)
 		}
 		os.Exit(run(append([]string{"--"}, os.Args[separator+1:]...), os.Stdin, os.Stdout, os.Stderr))
+	case "interrupt-wrapper":
+		separator := slices.Index(os.Args, "--opensteer-wrapper-target")
+		os.Exit(run(append([]string{"--graceful-interrupt", "--"}, os.Args[separator+1:]...), os.Stdin, os.Stdout, os.Stderr))
+	case "names-signals":
+		runSignalNamer()
+		os.Exit(0)
 	case "root":
 		runTreeRoot(false, false)
 		os.Exit(0)
@@ -120,12 +127,80 @@ func TestControlCloseAtRootExitBoundaryStopsResidualDescendant(t *testing.T) {
 	requireProcessGone(t, identities.Descendant)
 }
 
+// PostgreSQL waits for its clients without end after a SIGTERM, whoever sent it. The supervisor's
+// own stop, and one it is told of by a signal to itself (`pkill -f` matches both), is a SIGINT, to
+// the target and not to its children.
+func TestGracefulInterruptReachesOnlyTheTarget(t *testing.T) {
+	for _, check := range []struct {
+		name string
+		stop func(wrapper *exec.Cmd, control *os.File) error
+	}{
+		{"asked on the control channel", func(_ *exec.Cmd, control *os.File) error {
+			_, err := io.WriteString(control, "graceful\n")
+			return err
+		}},
+		{"asked by a SIGTERM to the supervisor", func(wrapper *exec.Cmd, _ *os.File) error {
+			return wrapper.Process.Signal(syscall.SIGTERM)
+		}},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			wrapper, control, output := startWrapper(t, "interrupt-wrapper", "names-signals")
+			lines := bufio.NewReader(output)
+			if line, err := lines.ReadString('\n'); err != nil || line != "ready\n" {
+				t.Fatalf("target readiness = %q, %v", line, err)
+			}
+			if err := check.stop(wrapper, control); err != nil {
+				t.Fatalf("stop: %v", err)
+			}
+			reported, err := io.ReadAll(lines)
+			if err != nil {
+				t.Fatalf("read signals: %v", err)
+			}
+			if got := string(reported); got != "root interrupt\n" {
+				t.Fatalf("signals = %q, want only the target's interrupt", got)
+			}
+			if err := waitWithDeadline(wrapper, 3*time.Second); err != nil {
+				t.Fatalf("wrapper did not stop with its target: %v", err)
+			}
+		})
+	}
+}
+
+// Names the first signal it gets and exits soon after; its child names any that reaches it.
+func runSignalNamer() {
+	name, isChild := "root", len(os.Args) > 1 && os.Args[len(os.Args)-1] == "child"
+	if isChild {
+		name = "child"
+	}
+	signals := make(chan os.Signal, 4)
+	signalNotify(signals)
+	if isChild {
+		fmt.Println("ready")
+		for received := range signals {
+			fmt.Printf("%s %s\n", name, received)
+		}
+	}
+	child := exec.Command(os.Args[0], "-test.run=^$", "child")
+	child.Stdout = os.Stdout
+	if err := child.Start(); err != nil {
+		os.Exit(72)
+	}
+	fmt.Printf("%s %s\n", name, <-signals)
+	// Long enough for a signal wrongly sent to the whole group to be named by the child.
+	time.Sleep(100 * time.Millisecond)
+}
+
 type treeIdentities struct {
 	Root       int `json:"root"`
 	Descendant int `json:"descendant"`
 }
 
 func startWrapperTree(t *testing.T, targetMode string) (*exec.Cmd, *os.File, io.Reader) {
+	t.Helper()
+	return startWrapper(t, "wrapper", targetMode)
+}
+
+func startWrapper(t *testing.T, wrapperMode string, targetMode string) (*exec.Cmd, *os.File, io.Reader) {
 	t.Helper()
 	controlReader, controlWriter, err := os.Pipe()
 	if err != nil {
@@ -143,7 +218,7 @@ func startWrapperTree(t *testing.T, targetMode string) (*exec.Cmd, *os.File, io.
 		os.Args[0],
 		"-test.run=^$",
 	)
-	command.Env = replaceEnvironment(os.Environ(), helperModeEnvironment, "wrapper")
+	command.Env = replaceEnvironment(os.Environ(), helperModeEnvironment, wrapperMode)
 	command.ExtraFiles = []*os.File{controlReader}
 	output, err := command.StdoutPipe()
 	if err != nil {
