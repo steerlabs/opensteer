@@ -16,6 +16,7 @@ type Button = { onPress?: () => void; style?: string; text: string };
 const state = vi.hoisted(() => ({
   alert: vi.fn(),
   covered: false,
+  os: "ios",
 }));
 
 vi.mock("../navigation-ref.js", () => ({ useStackCovered: () => state.covered }));
@@ -23,7 +24,11 @@ vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
   Alert: { alert: state.alert },
   Modal: ({ children }: { readonly children?: ReactNode }) => <div data-sheet>{children}</div>,
-  Platform: { OS: "ios" },
+  Platform: {
+    get OS() {
+      return state.os;
+    },
+  },
   ScrollView: ({ children }: { readonly children?: ReactNode }) => <div>{children}</div>,
   StyleSheet: { create: <T,>(styles: T) => styles },
 }));
@@ -147,6 +152,7 @@ let container: HTMLDivElement | null = null;
 beforeEach(() => state.alert.mockReset());
 afterEach(() => {
   state.covered = false;
+  state.os = "ios";
   if (root) act(() => root!.unmount());
   root = null;
   container?.remove();
@@ -357,7 +363,7 @@ describe("a sign-out that fails before anything awaits", () => {
 });
 
 describe("the overlay", () => {
-  it("keeps the link pending until the native stack has dismissed its sheet", async () => {
+  it("keeps the link pending on iPhone until the native stack has dismissed its sheet", async () => {
     const world = phone();
     state.covered = true;
     await render(world);
@@ -370,6 +376,13 @@ describe("the overlay", () => {
         </MobileClientProvider>,
       ),
     );
+    expect(sheet()).not.toBeNull();
+  });
+
+  it("shows the link over an open sheet on Android, whose modals have a window of their own", async () => {
+    state.covered = true;
+    state.os = "android";
+    await render(phone());
     expect(sheet()).not.toBeNull();
   });
 
