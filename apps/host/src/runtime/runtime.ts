@@ -1947,8 +1947,9 @@ export async function createHostRuntime(
       },
       onSessionsChanged: (_sessionIds, options) =>
         announceResources(
-          "browser-placement",
-          "browser-availability",
+          ...(options?.placement === false
+            ? []
+            : (["browser-placement", "browser-availability"] as const)),
           ...(options?.tabs === false ? [] : (["tab"] as const)),
         ),
       onUsageChanged: (credits) => announceBrowserUsage(realtime, credits),
