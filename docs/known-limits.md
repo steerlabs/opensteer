@@ -29,7 +29,11 @@ beside it stay behind and are installed again on the new computer. An Agent home
 already there is kept beside the new one.
 Each task goes on with its messages so far, on the AI you chose for it. The sign-ins to
 your AI accounts stay on the computer they were made on, so sign in once on the new
-one. What a task had left running stays behind. A task
+one. Several accounts of one provider stay several, each with its own sign-in. Until its
+account is signed in, a task keeps what you or an automation send it, asks for the sign-in
+and goes on by itself afterwards. An automation that came due several times wakes it once.
+A wrong key or an account without credit is not waited for: that fails, and you send it
+again. What a task had left running stays behind. A task
 that works in a folder outside Agent home stays on the previous computer with that
 folder. So does one whose last run, or an automation that runs all the time, was never
 confirmed as stopped, until that computer confirms it. Either can go on at the main

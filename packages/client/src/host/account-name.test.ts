@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nextAccountName, accountDisplayName } from "./account-name.js";
+import { accountDisplayName, addressBefore, nextAccountName } from "./account-name.js";
 
 describe("nextAccountName", () => {
   it("takes the engine's own name first, then the lowest free number", () => {
@@ -18,4 +18,15 @@ it.each([
   ["Codex 2", undefined, "Codex 2"],
 ])("displays %s with label %s as %s", (name, accountLabel, expected) => {
   expect(accountDisplayName({ name, engineName: "Codex", accountLabel })).toBe(expected);
+});
+
+it("says whose account it was until that address is signed in here", () => {
+  const before = { wasSignedInAs: "me@example.test" };
+  const words = "Before the move: me@example.test";
+  expect(addressBefore(before, null)).toBe(words);
+  expect(addressBefore(before, { accountLabel: "other@example.test" })).toBe(words);
+  expect(addressBefore(before, { accountLabel: "me@example.test" })).toBeNull();
+  // Signed in, as nobody says whom: nothing speaks against it.
+  expect(addressBefore(before, {})).toBeNull();
+  expect(addressBefore({}, null)).toBeNull();
 });

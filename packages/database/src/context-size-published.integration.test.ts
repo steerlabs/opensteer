@@ -115,6 +115,7 @@ describe("how full a working agent's conversation is", () => {
     const run = await workingRun("context-hint");
     await run.measured(12_000);
     const sent: string[] = [];
+    let read: Awaited<ReturnType<typeof fixture.store.readTask>> | undefined;
     const query = pg.Client.prototype.query as (...args: unknown[]) => unknown;
     const trace = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
       this: pg.Client,
@@ -125,11 +126,16 @@ describe("how full a working agent's conversation is", () => {
       return Reflect.apply(query, this, args) as never;
     });
     try {
-      await withLockOrderMode("off", () => run.measured(250_000));
+      await withLockOrderMode("off", async () => {
+        await run.measured(250_000);
+        // An agent's tools read a task several times in one call.
+        read = await fixture.store.readTask({ kind: "connection" }, run.threadId, run.userId);
+      });
     } finally {
       trace.mockRestore();
     }
     expect(sent.filter((text) => text.includes("idle_compaction_policy"))).toEqual([]);
+    expect(read?.returnHint).toEqual(await compactionReturnHint(fixture.database, run.threadId));
     // The Home says of it what the full question answers.
     const before = (await head()).sequence;
     await run.measured(251_000);

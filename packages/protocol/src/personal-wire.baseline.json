@@ -99940,6 +99940,9 @@
            },
            "reportedSignedOut": {
             "type": "boolean"
+           },
+           "wasSignedInAs": {
+            "type": "string"
            }
           },
           "required": [
