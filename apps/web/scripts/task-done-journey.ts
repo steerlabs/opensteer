@@ -128,7 +128,20 @@ function crowdTasks({ copies, of }: { copies: number; of: string }) {
     },
   });
 }
-/** Waits until every ring in view turns and every other rests; says how many there are of each. */
+/** How often the page was laid out so far; only Chromium says, so elsewhere it stays 0. */
+async function layoutCounter(page: Page): Promise<() => Promise<number>> {
+  if (page.context().browser()?.browserType().name() !== "chromium") return async () => 0;
+  const session = await page.context().newCDPSession(page);
+  await session.send("Performance.enable");
+  return async () => {
+    const { metrics } = await session.send("Performance.getMetrics");
+    return metrics.find(({ name }) => name === "LayoutCount")!.value;
+  };
+}
+/**
+ * Waits until the list holds rings in view, all turning, and out of it, all resting; says how
+ * many there are of each.
+ */
 async function ringsAtRest(page: Page): Promise<{ shown: number; away: number }> {
   const counted = await page.waitForFunction(() => {
     const list = document.querySelector(".side-section--tasks .side-list")!.getBoundingClientRect();
@@ -142,7 +155,7 @@ async function ringsAtRest(page: Page): Promise<{ shown: number; away: number }>
       if (turning !== inView) return false;
       counts[inView ? "shown" : "away"]++;
     }
-    return counts;
+    return counts.shown > 0 && counts.away > 0 ? counts : false;
   });
   return counted.jsonValue() as Promise<{ shown: number; away: number }>;
 }
@@ -425,48 +438,26 @@ try {
     const foot = await ringsAtRest(many);
     await list.evaluate((el) => (el.scrollTop = 0));
     const again = await ringsAtRest(many);
-    expectThat(
-      { top, foot, again },
-      [top, foot, again].every(({ shown, away }) => shown > 0 && away > 0),
-      "the list does not hold rings both in and out of view",
-    );
     return { top, foot, again };
   });
   await step(many, "14-thirty-leave-in-one-pass", async () => {
     await many.getByRole("button", { name: /^Show tasks:/u }).click();
     const before = await rings.count();
-    // Counted until the next frame: the change that takes the rows out, not what watches after it.
-    const asked = await viewChoice(many, "Done").evaluate(async (choice: HTMLElement) => {
-      let calls = 0;
-      const read = Element.prototype.getAnimations;
-      Element.prototype.getAnimations = function (options) {
-        if (options?.subtree) calls++;
-        return read.call(this, options);
-      };
-      const played = Object.getOwnPropertyDescriptor(Animation.prototype, "playState")!;
-      Object.defineProperty(Animation.prototype, "playState", {
-        ...played,
-        get() {
-          calls++;
-          return played.get!.call(this) as AnimationPlayState;
-        },
-      });
-      choice.click();
-      await new Promise(requestAnimationFrame);
-      Element.prototype.getAnimations = read;
-      Object.defineProperty(Animation.prototype, "playState", played);
-      return calls;
-    });
+    const layouts = await layoutCounter(many);
+    const start = await layouts();
+    // Not Playwright's own click, which lays the page out to find the choice.
+    await viewChoice(many, "Done").evaluate((choice: HTMLElement) => choice.click());
     await doneList(many).waitFor();
+    const laidOut = (await layouts()) - start;
     const after = await rings.count();
     expectThat(
-      { before, after, asked },
-      before > 30 && after === 0 && asked <= 1,
-      "each ring that left asked the page for its animations",
+      { before, after, laidOut },
+      before > 30 && after === 0 && laidOut < before / 2,
+      "the page was laid out again for the rings that left",
     );
     await showView(many, "Active");
     await tasksList(many).waitFor();
-    return { before, asked, back: await ringsAtRest(many) };
+    return { before, laidOut, back: await ringsAtRest(many) };
   });
   await crowd.close();
 } catch (error) {

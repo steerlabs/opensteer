@@ -4,7 +4,7 @@ interface ObservedAnimation {
   readonly element: HTMLElement | SVGElement;
   readonly mode: "css-var" | "web-animations";
   intersecting: boolean;
-  readonly pausedAnimations: Set<Animation>;
+  readonly pausedAnimations: WeakSet<Animation>;
 }
 
 const animations = new Map<Element, ObservedAnimation>();
@@ -12,25 +12,25 @@ let observer: IntersectionObserver | null = null;
 let reducedMotion: MediaQueryList | null = null;
 let stopVisibility: (() => void) | null = null;
 
-function pauseWebAnimations({ element, pausedAnimations }: ObservedAnimation): void {
-  for (const anim of element.getAnimations({ subtree: true })) {
-    if (anim.playState !== "running") continue;
-    pausedAnimations.add(anim);
-    anim.pause();
+function syncWebAnimations(animation: ObservedAnimation, running: boolean): void {
+  if (typeof animation.element.getAnimations !== "function") return;
+  for (const anim of animation.element.getAnimations({ subtree: true })) {
+    if (running) {
+      if (animation.pausedAnimations.has(anim)) {
+        animation.pausedAnimations.delete(anim);
+        if (anim.playState === "paused") anim.play();
+      }
+    } else if (anim.playState === "running") {
+      animation.pausedAnimations.add(anim);
+      anim.pause();
+    }
   }
-}
-
-/** Starts again what was paused here. One whose style ended it meanwhile is idle and stays so. */
-function resumeWebAnimations({ pausedAnimations }: ObservedAnimation): void {
-  for (const anim of pausedAnimations) if (anim.playState === "paused") anim.play();
-  pausedAnimations.clear();
 }
 
 function updateAnimation(animation: ObservedAnimation) {
   const running = animation.intersecting && pageVisible() && !reducedMotion?.matches;
   if (animation.mode === "web-animations") {
-    if (running) resumeWebAnimations(animation);
-    else pauseWebAnimations(animation);
+    syncWebAnimations(animation, running);
     return;
   }
   animation.element.style.setProperty("--visible-animation-state", running ? "running" : "paused");
@@ -95,7 +95,7 @@ export function observeVisibleAnimation(
     element,
     mode: "css-var",
     intersecting: false,
-    pausedAnimations: new Set(),
+    pausedAnimations: new WeakSet(),
   };
   animations.set(element, animation);
   if (typeof observer?.observe === "function") observer.observe(element);
@@ -112,7 +112,8 @@ export function observeVisibleAnimation(
 
 /**
  * Pauses off-screen and hidden CSS/pseudo-element animations through the Web Animations API
- * without mutating DOM attributes or inline styles.
+ * without mutating DOM attributes or inline styles. An element has one owner: watched twice at
+ * once, it can stay paused.
  *
  * Designed as a React 19 ref callback (returns a cleanup function).
  */
@@ -132,7 +133,7 @@ export function observeOffscreenCssAnimation(
     element,
     mode: "web-animations",
     intersecting: true,
-    pausedAnimations: new Set(),
+    pausedAnimations: new WeakSet(),
   };
   animations.set(element, animation);
   if (typeof observer?.observe === "function") observer.observe(element);
@@ -141,12 +142,11 @@ export function observeOffscreenCssAnimation(
     if (animations.get(element) !== animation) return;
     animations.delete(element);
     if (observer && typeof observer.unobserve === "function") observer.unobserve(element);
-    // React calls this before it takes a leaving element out, when asking for an animation lays the
-    // whole page out, once per element. After the commit only an element that stays is asked.
-    if (animation.pausedAnimations.size > 0)
-      queueMicrotask(() => {
-        if (element.isConnected) resumeWebAnimations(animation);
-      });
+    // React calls this before it takes a leaving element out, when looking up an animation lays the
+    // whole page out, once per element. After the commit only an element that stays is looked at.
+    queueMicrotask(() => {
+      if (element.isConnected) syncWebAnimations(animation, true);
+    });
     releaseObserverIfIdle();
   };
 }
