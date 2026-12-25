@@ -48,6 +48,9 @@ describe("sharedComputerNotice", () => {
     expect(sharedComputerNotice(true, true)).toContain("Several run at once");
     expect(sharedComputerNotice(false, true)).not.toContain("Several run at once");
     expect(sharedComputerNotice(false, true)).toContain("a large typecheck");
+    expect(sharedComputerNotice(false, true)).toContain(
+      "If extra computers are off, it waits its turn here",
+    );
   });
 
   it("goes by what the computer has, because an old one keeps its pcc for months", () => {

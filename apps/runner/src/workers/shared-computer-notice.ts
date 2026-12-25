@@ -11,11 +11,11 @@ export const pccRunTakesFolder = (tools = "/opt/opensteer-pcc") =>
   existsSync(join(tools, "pcc_run.py"));
 
 const comesBack =
-  "Files it changes in the project come back; others, such as in /tmp, do not, and it cannot reach servers or databases running here.";
+  "Project changes come back from that computer. Other files, such as in /tmp, do not. It cannot reach servers or databases running here.";
 // One command for heavy work, whether or not the person lets it use other computers.
 const heavyElsewhere = [
   'Other tasks run on this computer at the same time, and heavy commands (a test suite, a large typecheck or build) side by side miss test time limits or run out of memory ("Killed", exit code 137).',
-  "`pcc run -- <command>` runs one on a computer of its own, on a copy of this project with its installed packages.",
+  "Use `pcc run -- <command>`. If extra computers are off, it waits its turn here. Otherwise it runs on a separate computer, on a copy of this project with its installed packages.",
   comesBack,
 ].join(" ");
 // Asked for heavy commands, agents kept the type check of one package here: 1 to 11 GB each, and with
