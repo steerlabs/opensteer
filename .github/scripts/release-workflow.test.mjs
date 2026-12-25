@@ -2188,11 +2188,12 @@ test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", (
     "build-windows",
     "home-images",
   ]);
-  const enabled = (windows, build, buildWindows, homeImages = "success") =>
+  const enabled = (windows, build, buildWindows, homeImages = "success", phone = "success") =>
     Boolean(
       runInNewContext(unwrap(draft.if), {
         needs: {
           preflight: { outputs: { windows } },
+          "agent-phone": { result: phone },
           build: { result: build },
           "build-windows": { result: buildWindows },
           "home-images": { result: homeImages },
@@ -2211,6 +2212,9 @@ test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", (
     assert.equal(enabled("false", "success", result), false, result);
   for (const result of ["failure", "skipped"])
     assert.equal(enabled("true", result, "success"), false, result);
+  // Rerun alone, a failed Agent Phone job leaves both apps of the attempt before.
+  for (const result of ["failure", "skipped"])
+    assert.equal(enabled("true", "success", "success", "success", result), false, result);
   const steps = draft.steps;
   const drafted = steps.findIndex(
     (step) =>

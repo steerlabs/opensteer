@@ -165,7 +165,7 @@ jobs:
             exit 1
           fi
           fetch() {
-            rm -rf agent-phone
+            rm -rf agent-phone || return
             name=$(gh api --paginate "$run/artifacts?per_page=100" --jq ".artifacts[] | select((.name | startswith(\"$ARTIFACT-\"))
               and .created_at >= \"$started\" and .created_at <= \"$completed\").name") || return
             if [[ -z "$name" ]]; then
@@ -184,7 +184,8 @@ jobs:
             fi
             sleep 15
           done
-          echo "receipt_sha256=$(sha256sum < agent-phone/desktop/agent-phone-release.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          digest=$(sha256sum < agent-phone/desktop/agent-phone-release.json)
+          echo "receipt_sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
       # As a Mac gets them from the catalog, at the addresses `discover` checked.
       - name: Check Apple's ticket on the Mac plugins this release carries
         run: |
@@ -578,7 +579,7 @@ jobs:
             exit 1
           fi
           fetch() {
-            rm -rf agent-phone
+            rm -rf agent-phone || return
             name=$(gh api --paginate "$run/artifacts?per_page=100" --jq ".artifacts[] | select((.name | startswith(\"$ARTIFACT-\"))
               and .created_at >= \"$started\" and .created_at <= \"$completed\").name") || return
             if [[ -z "$name" ]]; then
@@ -597,7 +598,8 @@ jobs:
             fi
             sleep 15
           done
-          echo "receipt_sha256=$(sha256sum < agent-phone/desktop/agent-phone-release.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          digest=$(sha256sum < agent-phone/desktop/agent-phone-release.json)
+          echo "receipt_sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/ci-setup
         with:
           go: "false"
@@ -989,7 +991,7 @@ jobs:
   draft:
     needs: [preflight, build, agent-phone, build-windows, home-images]
     # Every release preflight says ships Windows needs its Windows part; a Mac-only one never has one.
-    if: ${{ !cancelled() && needs.build.result == 'success' && ((needs.preflight.outputs.windows == 'true' && needs['build-windows'].result == 'success') || (needs.preflight.outputs.windows != 'true' && needs['build-windows'].result == 'skipped')) }}
+    if: ${{ !cancelled() && needs['agent-phone'].result == 'success' && needs.build.result == 'success' && ((needs.preflight.outputs.windows == 'true' && needs['build-windows'].result == 'success') || (needs.preflight.outputs.windows != 'true' && needs['build-windows'].result == 'skipped')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
