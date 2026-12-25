@@ -41,6 +41,7 @@ import {
 import {
   agentHomeArrival,
   agentHomePlace,
+  arriveAgentHome,
   unpackArchive,
   type ArchiveTreeRoot,
 } from "@opensteer/deployment-archive";
@@ -382,6 +383,7 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
       );
     };
   };
+  let bringAgentHomeAgain = async (): Promise<number> => 0;
   /** The same, with the files brought over before anything stops. */
   const sealAfterCopies = async (source: HostConfig, fromEpoch: number, mac?: string) => {
     const { state } = captured.change!;
@@ -441,6 +443,12 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
       copied: true,
     });
     expect(new Set(await Promise.all(bringing))).toEqual(new Set([0]));
+    // Its service starts it again while the move may still be given up, and so after the switch too,
+    // when the Opensteer that moved answers at the same address and knows no copy.
+    bringAgentHomeAgain = () => {
+      const { copies: offered, ...offer } = copies("agent-home");
+      return arriveAgentHome(mac ?? linuxHome, { ...offer, ...offered[0]! });
+    };
     const completionToken = `otc_${randomBytes(32).toString("base64url")}`;
     moves.set(transferId, {
       fromEpoch,
@@ -610,6 +618,7 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
     }
     const { host, close } = await startHost();
     await vi.waitFor(() => expect(completed).toEqual(["cloud-computer"]), { timeout: 10_000 });
+    expect(await bringAgentHomeAgain()).toBe(0);
     const enrollment = await host.app.inject({
       method: "POST",
       url: managedWorkspaceEnrollmentPath,
@@ -749,6 +758,7 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
     await vi.waitFor(() => expect(completed).toEqual(["cloud-computer", "mac"]), {
       timeout: 10_000,
     });
+    expect(await bringAgentHomeAgain()).toBe(0);
     const token = await localToken(back.host, local);
     const mac = createId("runner");
     const macRunner = await startRunner(token, {
@@ -783,6 +793,8 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
     // There again. The Linux computer slept meanwhile and still has everything of its first stay.
     // The Home beside it is a new one, which drew another place for its main computer.
     await writeFile(join(localHome, "AGENTS.md"), "edited on the Mac again\n");
+    // A move that was given up left its files there: they go once this one has all of its own.
+    await mkdir(`${linuxHome}.arriving-arc_${randomUUID()}`);
     const toCloudAgain = await sealFor(local, 3);
     await macRunner.stop();
     await back.close();
@@ -802,6 +814,7 @@ async function moveThereBackAndAgain(filesFirst: boolean) {
     await vi.waitFor(() => expect(completed).toEqual(["cloud-computer", "mac", "cloud-computer"]), {
       timeout: 10_000,
     });
+    expect(await bringAgentHomeAgain()).toBe(0);
     const renewed = await returned.host.app.inject({
       method: "POST",
       url: managedWorkspaceEnrollmentPath,

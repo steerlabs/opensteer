@@ -222,6 +222,8 @@ export interface HarnessSummary {
   /** The Host's word on whether this viewer's defaults may use it; absent means they may. */
   automaticEligible?: boolean | undefined;
   reportedSignedOut?: boolean | undefined;
+  /** The address it was signed in with on the computer it came from. */
+  wasSignedInAs?: string | undefined;
   company?: GivenByCompany | undefined;
   /** Why the Home lets nothing run on it, whatever its state: signing in would change nothing. */
   refused?: string | undefined;

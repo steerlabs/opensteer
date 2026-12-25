@@ -1074,6 +1074,7 @@ export function AiEngineSettings({
           source === null || source.kind === "first-party" ? null : source.label,
           connection?.billingLabel ??
             (connection?.authKind ? authKindLabel(connection.authKind) : null),
+          row.before,
         ];
     return {
       actions: primary ? [primary, ...menu] : menu,
@@ -1222,7 +1223,7 @@ export function AiEngineSettings({
       row.name === title || row.name === engineName ? null : row.name,
       ...facts,
       ...backgroundNotes(account),
-      waits(account) ? "Not signed in" : null,
+      waits(account) && !row.before ? "Not signed in" : null,
     ].filter((fact) => fact !== null);
     return (
       <AiRow

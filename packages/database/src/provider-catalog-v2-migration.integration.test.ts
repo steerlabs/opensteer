@@ -253,7 +253,7 @@ describeStore("0231_provider_catalog_v2 upgrade migration", (it) => {
     }
   });
 
-  it("avoids bumping catalog revisions when recording an unchanged catalog, and persists retained metadata", async ({
+  it("moves only the catalog revision, and only for a changed catalog, and persists retained metadata", async ({
     storeFixture,
   }) => {
     const { database, store } = storeFixture;
@@ -294,13 +294,16 @@ describeStore("0231_provider_catalog_v2 upgrade migration", (it) => {
       updateRequiredModels: [],
     });
     const expectedRevisions = new Map([[harness.id, harness.runtimeRevision]]);
-    const readCatalogRevision = async () =>
+    const readRevision = async (kind: "environment" | "harness-catalog") =>
       (
         await database
           .selectFrom("clientSyncState")
           .select("resourceRevisions")
           .executeTakeFirstOrThrow()
-      ).resourceRevisions["harness-catalog"];
+      ).resourceRevisions[kind];
+    const readCatalogRevision = () => readRevision("harness-catalog");
+    // An environment's answer carries no catalogs, so no catalog write may make apps read it again.
+    const environmentRevision = await readRevision("environment");
 
     await store.recordHarnessCatalogs({
       catalogs: [readyCatalog],
@@ -334,5 +337,14 @@ describeStore("0231_provider_catalog_v2 upgrade migration", (it) => {
     );
     expect(stored?.retained).toBe(true);
     expect(stored?.lastReadyAt?.toISOString()).toBe(retainedAt.toISOString());
+
+    await store.discardHarnessCatalog(f.environmentId, harness.id);
+    const revAfterDiscard = await readCatalogRevision();
+    expect(revAfterDiscard).not.toBe(revAfterRetained);
+    // Nothing left to discard: nothing to announce.
+    await store.discardHarnessCatalog(f.environmentId, harness.id);
+    expect(await readCatalogRevision()).toBe(revAfterDiscard);
+
+    expect(await readRevision("environment")).toBe(environmentRevision);
   });
 });

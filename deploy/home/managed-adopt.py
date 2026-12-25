@@ -925,7 +925,8 @@ class AdoptionController:
                 # Still offered: its agents may go on working if the rest takes too long.
                 self.next_receive = time.monotonic() + RECEIVED_AGAIN_SECONDS
             else:
-                # 5: no longer offered; 6: the disk is full; else whatever may pass by itself.
+                # 6: the disk is full; 8: nobody offers them at the old address now, and what is here
+                # stays; else whatever may pass by itself. The Account ends it, by offering nothing.
                 self.receive_failures += 1
                 # Bounded before the power: a disk may stay full for days.
                 delay = min(2.0 ** min(self.receive_failures, 10), self.max_backoff)
@@ -1123,7 +1124,8 @@ class AdoptionController:
                     log("Keeping the not-holding report to send again.")
                     return EXIT_ERROR
                 self._clear_attempt_dir()
-                shutil.rmtree(self.arrived_dir, ignore_errors=True)
+                # The files that arrived stay: the same move may go on, and the next one that brings
+                # all of its own clears them away.
                 if answer == "waiting":
                     download_failures = 0
                     claim_failures = 0

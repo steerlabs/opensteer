@@ -162,6 +162,7 @@ import { type RunDispatchContext } from "./execution-store.js";
 import { wholeCompanyOf, type Company } from "./company.js";
 import * as harnessStore from "./harness-store.js";
 import {
+  type AccountOrigin,
   type CreateHarnessInstanceInput,
   type HarnessCatalogRecord,
   type HarnessInstanceRecord,
@@ -1028,6 +1029,11 @@ export class OpensteerStore {
     readonly runnerId: RunnerId;
   }): Promise<readonly RunId[]> {
     return executionStore.renewActiveExecutionBindings(this.#database, input, this.#executionNow);
+  }
+  async recordAccountOrigins(
+    origins: ReadonlyMap<HarnessInstanceId, AccountOrigin>,
+  ): Promise<void> {
+    return harnessStore.recordAccountOrigins(this.#database, origins);
   }
   async createHarnessInstance(input: CreateHarnessInstanceInput): Promise<HarnessInstanceRecord> {
     return harnessStore.createHarnessInstance(this.#database, input);
@@ -2367,7 +2373,7 @@ export type { AnnouncedExecution } from "./execution-recovery.js";
 export type { ResumedExecution } from "./execution-recovery.js";
 export type { ExecutionAttachment } from "./execution-recovery.js";
 export type { RunRecoveryOutcome } from "./execution-recovery.js";
-export type { HarnessInstanceRecord } from "./harness-store.js";
+export type { AccountOrigin, HarnessInstanceRecord } from "./harness-store.js";
 export type { CreateHarnessInstanceInput } from "./harness-store.js";
 export type { ExecutionEnvironmentRecord, PersonalEnvironmentRecord } from "./environment-store.js";
 export type { AgentThreadListPage } from "./thread-store.js";

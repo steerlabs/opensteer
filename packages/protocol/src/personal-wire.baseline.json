@@ -100461,6 +100461,9 @@
            "reportedSignedOut": {
             "type": "boolean"
            },
+           "wasSignedInAs": {
+            "type": "string"
+           },
            "company": {
             "type": "object",
             "properties": {

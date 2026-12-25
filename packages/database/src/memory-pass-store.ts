@@ -189,7 +189,10 @@ export async function moveMemoryPassToHome(
   });
 }
 
-/** The worker is locked. Other Personal writes cannot queue work during this read. */
+/**
+ * The worker is locked. Other Personal writes cannot queue work during this read. A report is no
+ * work: it waits for the next pass, which only comes once the worker is on this Home.
+ */
 async function hasMemoryWork(
   tx: Transaction<DatabaseSchema>,
   worker: ThreadId,
@@ -198,7 +201,8 @@ async function hasMemoryWork(
   const { rows } = await sql<{ busy: boolean }>`select
     exists (select 1 from runs where thread_id = ${worker}
       and status in (${sql.join(nonTerminalRunStatuses)}))
-    or exists (select 1 from thread_inputs where thread_id = ${worker} and state in ('pending', 'claimed'))
+    or exists (select 1 from thread_inputs where thread_id = ${worker} and state in ('pending', 'claimed')
+      and policy <> 'report')
     or exists (select 1 from delegations where (parent_thread_id = ${worker} or child_thread_id = ${worker})
       and ${outstandingDelegation()})
     or exists (select 1 from trigger_occurrences where trigger_id = ${trigger} and status in ('pending', 'running'))

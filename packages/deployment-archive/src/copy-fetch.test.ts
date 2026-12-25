@@ -34,6 +34,10 @@ let sealed: boolean;
 let line: ("cut" | "refuse" | "alter" | "empty")[];
 let served: { part: number; from: number }[];
 let ended: boolean;
+/** Somebody else answers 409 at the source's address, as an Opensteer that has moved does. */
+let moved: boolean;
+let askedMoved: number;
+let finalAnswerLost: boolean;
 let cuts: number;
 
 beforeEach(async () => {
@@ -53,6 +57,9 @@ beforeEach(async () => {
   line = [];
   served = [];
   ended = false;
+  moved = false;
+  askedMoved = 0;
+  finalAnswerLost = false;
   cuts = 0;
   server = createServer((request, response) => {
     void (async () => {
@@ -60,6 +67,10 @@ beforeEach(async () => {
       const trouble = line.shift();
       const answer = (status: number, headers = {}) =>
         void response.writeHead(status, headers).end();
+      if (moved) {
+        askedMoved += 1;
+        return answer(409);
+      }
       if (ended || request.headers.authorization !== "Bearer the-token") return answer(404);
       if (trouble === "refuse") return answer(502);
       const next = await from
@@ -71,7 +82,12 @@ beforeEach(async () => {
           if (error instanceof CopyLostError) return null;
           throw error;
         });
-      if (!next) return answer(409);
+      if (!next) return answer(409, { [copyAnswerHeader]: "start-over" });
+      if (next.kind === "complete" && finalAnswerLost) {
+        // It heard that everything is there, and the other Opensteer took over; its answer is lost.
+        ended = true;
+        return void response.destroy();
+      }
       if (next.kind !== "part") return answer(204, { [copyAnswerHeader]: next.kind });
       const etag = `"${next.digest}"`;
       if (trouble === "empty")
@@ -219,4 +235,28 @@ it("ends when the source no longer offers the copy, or never did", async () => {
   await expect(receive({ downloadToken: "another" })).rejects.toBeInstanceOf(CopyEndedError);
   ended = true;
   await expect(receive()).rejects.toBeInstanceOf(CopyEndedError);
+});
+
+it("keeps a complete copy whatever answers at the source's address once Opensteer has moved", async () => {
+  await receive();
+  // Started again, as it is while the move may still be given up. The new Opensteer knows no copy.
+  ended = true;
+  await receive();
+  expect(await arrived()).toBe(true);
+  // The old one, moved but still up, is no source that lost its place either.
+  [ended, moved] = [false, true];
+  const stop = new AbortController();
+  const asking = receive({ signal: stop.signal });
+  await vi.waitFor(() => expect(askedMoved).toBeGreaterThan(2), { interval: 5 });
+  stop.abort(new Error("Stopped"));
+  await expect(asking).rejects.toThrow();
+  expect((await receiver()).complete).toBe(true);
+  expect(await arrived()).toBe(true);
+});
+
+it("is done when the last answer is lost and the source is gone after it", async () => {
+  finalAnswerLost = true;
+  await receive();
+  expect(ended).toBe(true);
+  expect(await arrived()).toBe(true);
 });

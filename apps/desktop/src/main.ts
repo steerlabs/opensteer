@@ -21,9 +21,11 @@ import {
 import { PresenceWindow, shutPresenceWindowOn } from "./app/presence-window.js";
 import {
   AccountDeploymentAbandonResponseSchema,
+  AccountDeploymentReclaimResponseSchema,
   AccountTransferViewSchema,
   TransferClaimSchema,
   accountDeploymentAbandonPath,
+  accountDeploymentReclaimPath,
   accountTransferClaimPath,
   accountTransferCopyPath,
   AccountTransferCopyResponseSchema,
@@ -2050,6 +2052,10 @@ async function runDesktop(
         AccountDeploymentAbandonResponseSchema.parse(
           await accountPost(accountDeploymentAbandonPath(deploymentId)),
         ),
+      reclaim: async (deploymentId, body) =>
+        AccountDeploymentReclaimResponseSchema.parse(
+          await accountPost(accountDeploymentReclaimPath(deploymentId), body),
+        ),
     },
     files: new NativeMoveFiles({
       dataDirectory: loaded.config.dataDirectory,
@@ -2057,7 +2063,7 @@ async function runDesktop(
     }),
     home: {
       receive: (offer, arrivedPath, signal) => personal.receiveArriving(offer, arrivedPath, signal),
-      forgetArrived: () => personal.forgetArriving(),
+      forgetArrived: (archiveId) => personal.forgetArriving(archiveId),
       adopt: async (input) => {
         const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
         const environmentId = input.promoteRunnerId
@@ -2100,7 +2106,8 @@ async function runDesktop(
         await personal.start();
       },
       hostState: (hostInstanceId) => personal.hostState(hostInstanceId),
-      park: (hostInstanceId) => personal.parkAdopted(hostInstanceId),
+      park: (hostInstanceId, kept) => personal.parkAdopted(hostInstanceId, kept),
+      kept: async (deploymentId) => (await personalShelf?.kept(deploymentId)) ?? null,
       resume: async () => {
         // Back to a device of that Opensteer, and whatever Home this Mac kept before is back.
         await localRunner.reconcile().catch(() => undefined);
@@ -2190,13 +2197,17 @@ async function runDesktop(
     })().catch((error: unknown) => reportNonFatal("desktop.main-computer.retire-failed", error));
   };
   /** A Start new the Account wanted a recent sign-in for goes again, by itself, after one. */
-  const withRecentSignIn = async <T>(deploymentId: string, operation: () => Promise<T>) => {
+  const withRecentSignIn = async <T>(
+    deploymentId: string,
+    operation: () => Promise<T>,
+    fromKept?: boolean,
+  ) => {
     try {
       return await operation();
     } catch (error) {
       if (classifyAccountFailure(error) !== "sign-in") throw error;
       await nativeAuth.beginAccountReauthorization();
-      mainComputerMove.afterSignIn(deploymentId);
+      mainComputerMove.afterSignIn(deploymentId, fromKept);
       return null;
     }
   };
@@ -2226,7 +2237,7 @@ async function runDesktop(
           ? {
               kind: notice.kind,
               computerName: notice.kind === "moved-away" ? notice.computerName : null,
-              until: notice.kind === "start-new-later" ? notice.until : null,
+              until: "until" in notice ? notice.until : null,
             }
           : null;
       },
@@ -2736,9 +2747,14 @@ async function runDesktop(
     presencePrompt: homePresencePrompt,
     presenceWindow,
     mainComputerMoves: {
-      startNewHere: async (deploymentId) => {
-        const answer = await withRecentSignIn(deploymentId, () =>
-          mainComputerMove.startNew(deploymentId),
+      startNewHere: async (deploymentId, fromKept) => {
+        const answer = await withRecentSignIn(
+          deploymentId,
+          async () =>
+            fromKept
+              ? await mainComputerMove.reclaim(deploymentId)
+              : await mainComputerMove.startNew(deploymentId),
+          fromKept,
         );
         if (answer?.status === "lease-active")
           return { outcome: "lease-active", leaseEndsAt: answer.leaseEndsAt };

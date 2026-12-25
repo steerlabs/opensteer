@@ -802,6 +802,10 @@ interface HarnessInstanceTable {
   sourceId: string;
   /** Models the person says this account runs that its engine does not list. */
   extraModels: Generated<readonly HarnessModelDescriptor[]>;
+  /** The account of a former main computer it took the place of. */
+  cameFrom: HarnessInstanceId | null;
+  /** Who was signed in to that one, for the person alone. */
+  wasSignedInAs: string | null;
   /** The company's key of an account it gave (`CompanyRules.accounts`); null for the person's own. */
   providedBy: Generated<string | null>;
   /** What of the company's entry and secret the account was last set up with. */

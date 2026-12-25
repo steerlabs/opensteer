@@ -192,6 +192,7 @@ export interface DesktopBridgeOptions {
   readonly mainComputerMoves?: {
     startNewHere(
       deploymentId: string,
+      fromKept?: boolean,
     ): Promise<import("@opensteer/protocol/desktop").DesktopStartNewHereResult>;
     retryMoveHere(): Promise<void>;
     cancelMoveHere(): Promise<void>;

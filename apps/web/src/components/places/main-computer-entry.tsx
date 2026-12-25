@@ -56,7 +56,16 @@ export function entryGate(snapshot: DeploymentAccessSnapshot): EntryGate | null 
     if (main.choose === true) return null;
     if (main.here === "unlinked" && (main.elsewhere || main.startNew))
       return { kind: "add-this-mac", replacing: true };
-    if (snapshot.selectedDeploymentId !== null) return null;
+    if (snapshot.selectedDeploymentId !== null) {
+      // The Opensteer that moved away from this computer stays selected here. While the computer it
+      // moved to is silent for good, the way on from what this one kept is on that same screen.
+      const selected = snapshot.deployments.find(({ id }) => id === snapshot.selectedDeploymentId);
+      return main.startNew?.keptFrom &&
+        main.startNew.deploymentId === selected?.id &&
+        selected.statusInfo.status === "offline"
+        ? { kind: "add-this-mac", replacing: false }
+        : null;
+    }
     // Nothing of this account's runs here: none at all, or another account's, kept for it.
     if (main.here !== "none" && main.here !== "other-account") return null;
     // Already one of its devices (its main computer until Opensteer moved away): never asked again.
@@ -182,8 +191,9 @@ export function AddThisMacScreen({
     () => !replacing || (wish !== null && wish.deploymentId === target),
   );
   const { error, pending, run, stands } = useRun();
-  // Start new, confirmed in the dialog that takes over from "Can't wake it?".
-  const [startingNew, setStartingNew] = useState(false);
+  // Start new, or going on from what this computer kept, confirmed in the dialog that takes over
+  // from "Can't wake it?".
+  const [starting, setStarting] = useState<"new" | "kept" | null>(null);
   usePlaceChecks(bridge, true);
   const row = target ? snapshot.deployments.find(({ id }) => id === target) : undefined;
   // What answers now opens; the list's reason only says why one that doesn't can't.
@@ -241,9 +251,10 @@ export function AddThisMacScreen({
               ? (closeHelp) => (
                   <StartNewHere
                     disabled={!bridge.startNewHere}
-                    onChoose={() => {
+                    keptFrom={startNew.keptFrom}
+                    onChoose={(choice) => {
                       closeHelp();
-                      setStartingNew(true);
+                      setStarting(choice);
                     }}
                   />
                 )
@@ -253,14 +264,17 @@ export function AddThisMacScreen({
           home={kind}
           lastSeenAt={startNew ? Date.parse(startNew.lastSeenAt) : null}
           onRetry={() => run(() => bridge.checkDeployments())}
-          progress={{ journey: "join", step: 1 }}
+          progress={main.joined === true ? null : { journey: "join", step: 1 }}
           retrying={pending}
           signedOut={away.case === "paused"}
           tips={away.help}
           title={away.title}
         />
-        {startingNew && startNew ? (
-          <StartNewDialog bridge={bridge} offer={startNew} onClose={() => setStartingNew(false)} />
+        {starting === "new" && startNew ? (
+          <StartNewDialog bridge={bridge} offer={startNew} onClose={() => setStarting(null)} />
+        ) : null}
+        {starting === "kept" && startNew?.keptFrom ? (
+          <GoOnHereDialog bridge={bridge} offer={startNew} onClose={() => setStarting(null)} />
         ) : null}
       </>
     );
@@ -425,28 +439,45 @@ export function UseMyAccountDialog({
 
 const timeOfDay = (iso: string) =>
   new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const dayAndTime = (iso: string) =>
+  new Date(iso).toLocaleString([], { dateStyle: "long", timeStyle: "short" });
 
 /**
  * Inside "Can't wake it?" once the account's computer hasn't been heard from for about an hour:
  * starting a new, empty Opensteer here instead. It deletes the account's Opensteer on that
  * computer for good, so it is the last thing offered and is confirmed first. The Account still
  * answers `lease-active` when that computer was heard from after all, and then says when to ask
- * again.
+ * again. When Opensteer once moved away from this computer, what it kept then is offered first.
  */
 function StartNewHere({
   disabled,
+  keptFrom,
   onChoose,
 }: {
   readonly disabled: boolean;
-  readonly onChoose: () => void;
+  readonly keptFrom: string | undefined;
+  readonly onChoose: (choice: "new" | "kept") => void;
 }) {
   return (
     <div className="away-start-new">
+      {keptFrom ? (
+        <>
+          <p>This computer still has your Opensteer as it was on {dayAndTime(keptFrom)}.</p>
+          <button
+            className="btn btn--small"
+            disabled={disabled}
+            onClick={() => onChoose("kept")}
+            type="button"
+          >
+            Go on from there…
+          </button>
+        </>
+      ) : null}
       <p>Gone for good? Start a new, empty Opensteer here instead.</p>
       <button
         className="btn btn--small btn--danger"
         disabled={disabled}
-        onClick={onChoose}
+        onClick={() => onChoose("new")}
         type="button"
       >
         Start new on this computer…
@@ -521,6 +552,77 @@ function StartNewDialog({
               ? "The Cloud Computer itself isn’t deleted, and its subscription goes on until you delete it in Cloud Computer settings."
               : `Its files stay on ${name}’s disk, but Opensteer won’t show them anymore.`,
           },
+        ]}
+      />
+      <ErrorNotice message={error} />
+    </Dialog>
+  );
+}
+
+/** What going on from this computer's own older Opensteer brings back, and what it costs. */
+function GoOnHereDialog({
+  bridge,
+  offer,
+  onClose,
+}: {
+  readonly bridge: DesktopPlaces["bridge"];
+  readonly offer: NonNullable<DesktopMainComputerStanding["startNew"]>;
+  readonly onClose: () => void;
+}) {
+  const titleId = useId();
+  const { error, pending, run, setError } = useRun();
+  const name = offer.computerKind === "cloud-computer" ? "your Cloud Computer" : offer.computerName;
+  return (
+    <Dialog
+      footer={
+        <>
+          <button
+            autoFocus
+            className="btn btn--ghost"
+            disabled={pending}
+            onClick={onClose}
+            type="button"
+          >
+            Cancel
+          </button>
+          <button
+            className="btn btn--primary"
+            disabled={pending || !bridge.startNewHere}
+            onClick={() =>
+              run(async () => {
+                const result = await bridge.startNewHere!({
+                  deploymentId: offer.deploymentId,
+                  fromKept: true,
+                });
+                if (result.outcome === "lease-active")
+                  setError(
+                    `${name[0]!.toUpperCase()}${name.slice(1)} answered not long ago. You can do this at ${timeOfDay(result.leaseEndsAt)}, an hour after its last answer.`,
+                  );
+              })
+            }
+            type="button"
+          >
+            {pending ? "Starting…" : "Go on here"}
+          </button>
+        </>
+      }
+      continued
+      labelledBy={titleId}
+      onClose={pending ? () => undefined : onClose}
+      title={<span id={titleId}>Go on with your Opensteer from this computer?</span>}
+    >
+      <DialogFacts
+        facts={[
+          {
+            icon: "check",
+            text: `Your tasks, messages and automations come back as they were on ${dayAndTime(offer.keptFrom!)}. Your files are the ones on this computer now.`,
+          },
+          {
+            danger: true,
+            icon: "trash",
+            text: `What happened on ${name} since then is lost.`,
+          },
+          { icon: "clock", text: "Nothing runs until you press Resume." },
         ]}
       />
       <ErrorNotice message={error} />
@@ -642,6 +744,10 @@ export function mainComputerNoticeWords(
         : "You can start new on this computer soon.";
     case "start-new-failed":
       return "Opensteer couldn’t start new on this computer. Try again.";
+    case "go-on-later":
+      return `Your main computer answered after all. You can go on from this computer ${notice.until ? `at ${timeOfDay(notice.until)}` : "soon"}.`;
+    case "go-on-failed":
+      return "Opensteer couldn’t go on from this computer. Try again.";
   }
 }
 

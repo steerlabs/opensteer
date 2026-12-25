@@ -11,6 +11,7 @@ export * from "./desktop-return.js";
 export * from "./errors.js";
 export * from "./events.js";
 export * from "./execution-preferences.js";
+export * from "./account-name.js";
 export * from "./harness-catalog.js";
 export * from "./home-auth-failure.js";
 export * from "./engine-version.js";

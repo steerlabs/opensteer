@@ -1308,6 +1308,8 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
       /** What that main computer is: a Cloud Computer goes on, and is billed, until it is deleted. */
       computerKind: z.enum(["mac", "cloud-computer"]).optional(),
       lastSeenAt: z.iso.datetime({ offset: true }),
+      /** This computer still has that Opensteer as it was when it moved away then. */
+      keptFrom: z.iso.datetime({ offset: true }).optional(),
     })
     .nullable()
     .optional(),
@@ -1360,10 +1362,13 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
         "start-new-later",
         /** Start new, asked before a sign-in it needed, didn't go through after it. */
         "start-new-failed",
+        /** The same two for going on from what this computer kept. */
+        "go-on-later",
+        "go-on-failed",
       ]),
       /** For `moved-away`: the computer Opensteer runs on now, when known. */
       computerName: z.string().trim().min(1).max(120).nullable(),
-      /** For `start-new-later`: when it can be asked again. */
+      /** For `start-new-later` and `go-on-later`: when it can be asked again. */
       until: z.iso.datetime({ offset: true }).nullable().optional(),
     })
     .nullable()
@@ -1374,6 +1379,8 @@ export type DesktopMainComputerStanding = z.infer<typeof DesktopMainComputerStan
 /** Start new here, for the account's Opensteer named. */
 export const DesktopMainComputerChoiceInputSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
+  /** Go on from what this computer kept (`startNew.keptFrom`) instead of empty. */
+  fromKept: z.literal(true).optional(),
 });
 export type DesktopMainComputerChoiceInput = z.infer<typeof DesktopMainComputerChoiceInputSchema>;
 /** `cancelled`: kept in the schema for compatibility with older desktop builds. */

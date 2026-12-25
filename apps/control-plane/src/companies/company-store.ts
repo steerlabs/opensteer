@@ -342,17 +342,13 @@ export class CompanyStore {
     const id = idPrefix + key;
     const people = await this.#database.transaction().execute(async (transaction) => {
       if (!(await lockCompany(transaction, id))) throw notFound(key);
-      const domains = await transaction
-        .deleteFrom("companyDomains")
-        .where("companyId", "=", id)
-        .returning(["id", "provenAt"])
-        .execute();
-      // Held in one order first, as whoever else takes several of them does.
+      const domains = await deleteDomains(transaction, id);
       await transaction
         .selectFrom("authAccounts")
         .select("id")
         .where("providerId", "=", id)
         .orderBy("id")
+        // FOR UPDATE: in id order, before they are deleted.
         .forUpdate()
         .execute();
       await transaction.deleteFrom("authAccounts").where("providerId", "=", id).execute();
@@ -441,16 +437,39 @@ function lockCompany(transaction: Transaction<ControlPlaneDatabaseSchema>, id: s
   );
 }
 
+/** Takes the company's domains away, but for `kept`. Answers which they were. */
+async function deleteDomains(
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  companyId: string,
+  kept: readonly string[] = [],
+) {
+  const domains = await transaction
+    .selectFrom("companyDomains")
+    .select(["id", "provenAt"])
+    .where("companyId", "=", companyId)
+    .$if(kept.length > 0, (query) => query.where("id", "not in", kept))
+    .orderBy("id")
+    // FOR UPDATE: in id order, before they are deleted.
+    .forUpdate()
+    .execute();
+  if (domains.length > 0)
+    await transaction
+      .deleteFrom("companyDomains")
+      .where(
+        "id",
+        "in",
+        domains.map(({ id }) => id),
+      )
+      .execute();
+  return domains;
+}
+
 async function setDomains(
   transaction: Transaction<ControlPlaneDatabaseSchema>,
   companyId: string,
   domains: readonly string[],
 ): Promise<void> {
-  await transaction
-    .deleteFrom("companyDomains")
-    .where("companyId", "=", companyId)
-    .where("id", "not in", domains)
-    .execute();
+  await deleteDomains(transaction, companyId, domains);
   for (const domain of [...new Set(domains)].sort()) {
     const claimed = await transaction
       .insertInto("companyDomains")

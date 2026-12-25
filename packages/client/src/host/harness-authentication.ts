@@ -8,6 +8,7 @@ import {
   type HostApiCommandInput,
 } from "@opensteer/protocol";
 import type { TabId, RequestSettlement } from "@opensteer/core";
+import { addressBefore } from "./account-name.js";
 import { observedAccountConnection } from "./connection-usage.js";
 import type { HarnessAuthenticationEnvelope, HostClient } from "./client.js";
 import type { ThreadPlacementOption } from "./thread-placement.js";
@@ -517,9 +518,24 @@ export type AccountSignInState =
       readonly kind: "done";
       readonly harnessInstanceId: string;
       readonly accountLabel: string | null;
+      /** Whose account it was before a move, when somebody else signed in to it now. */
+      readonly before?: string;
     }
   | { readonly kind: "cancelled" }
   | { readonly kind: "failed"; readonly message: string; readonly stands?: boolean };
+
+/** How the end of a sign-in is said, for an account just `added` or one there already. */
+export function signedInWords(
+  {
+    accountLabel,
+    before,
+  }: Pick<Extract<AccountSignInState, { kind: "done" }>, "accountLabel" | "before">,
+  added = false,
+): string {
+  if (added) return accountLabel ? `Added ${accountLabel}` : "Account added";
+  const words = accountLabel ? `Signed in as ${accountLabel}` : "Signed in";
+  return before ? `${words}. ${before}` : words;
+}
 
 export interface AccountSignInFlow {
   getState(): AccountSignInState;
@@ -687,10 +703,11 @@ export function startAccountSignIn({
               ?.connections ?? [],
           )?.accountLabel === accountLabel,
       );
+    const before = harness && accountLabel ? addressBefore(harness, { accountLabel }) : null;
     publish(
       duplicate && accountLabel !== null
         ? { kind: "duplicate", harnessInstanceId, accountLabel }
-        : { kind: "done", harnessInstanceId, accountLabel },
+        : { kind: "done", harnessInstanceId, accountLabel, ...(before ? { before } : {}) },
     );
   };
   const finishFromCatalog = () => {

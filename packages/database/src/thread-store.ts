@@ -12,7 +12,7 @@ import {
   wakeTriggerSchedules,
 } from "./personal-mutation.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
-import { compactionReturnHint } from "./compaction-eligibility.js";
+import { compactionReturnHint, threadReturnHint } from "./compaction-eligibility.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import {
   type MessageExecution,
@@ -126,6 +126,7 @@ import {
   messageMatches,
   threadPendingRequestsSelection,
   threadVisitSelection,
+  threadContextSnapshotSelection,
   threadProviderSessionSelection,
   threadContinuationIdentitySelection,
   threadStartedByOtherSelection,
@@ -1284,6 +1285,7 @@ export async function readTask(
           : threadPendingRequestsSelection,
         threadVisitSelection,
         threadProviderSessionSelection,
+        threadContextSnapshotSelection,
         threadContinuationIdentitySelection,
         threadStartedByOtherSelection,
       ])
@@ -1303,9 +1305,7 @@ export async function readTask(
       )
       .$if(reader.kind === "work", (query) => query.where(readerSees(reader, "threads")))
       .executeTakeFirst();
-    return row
-      ? { ...threadFromRow(row), returnHint: await compactionReturnHint(tx, threadId) }
-      : null;
+    return row ? { ...threadFromRow(row), returnHint: await threadReturnHint(tx, row) } : null;
   });
 }
 export function admitRunToolCall(
@@ -1339,6 +1339,7 @@ export async function readThreadForOwner(
           threadPendingRequestsSelection,
           threadVisitSelection,
           threadProviderSessionSelection,
+          threadContextSnapshotSelection,
           threadContinuationIdentitySelection,
           threadStartedByOtherSelection,
         ])
@@ -1358,7 +1359,7 @@ export async function readThreadForOwner(
         messages: messagesFromRows(messageRows.reverse()),
         thread: {
           ...threadFromRow(threadRow),
-          returnHint: await compactionReturnHint(transaction, threadId),
+          returnHint: await threadReturnHint(transaction, threadRow),
         },
       };
     },

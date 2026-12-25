@@ -59,6 +59,10 @@ import { isDeepStrictEqual } from "node:util";
 
 export interface HarnessInstanceRecord {
   readonly accentColor?: HarnessAccentColor | null | undefined;
+  /** The account of a former main computer it took the place of (`FollowingWork`). */
+  readonly cameFrom?: HarnessInstanceId | null;
+  /** Who was signed in to that one. For the person's own screens: agents never read it. */
+  readonly wasSignedInAs?: string | null;
   /** Account lists include unresolved provider refusals, independently of the local catalog. */
   readonly reportedSignedOut?: boolean;
   readonly config: unknown;
@@ -84,17 +88,21 @@ export interface HarnessInstanceRecord {
   readonly stateKind: HarnessInstanceStateKind;
 }
 
+/** What an account took the place of when Opensteer moved to its computer. */
+export type AccountOrigin = Required<Pick<HarnessInstanceRecord, "cameFrom" | "wasSignedInAs">>;
+
 /**
  * One AI engine profile to create. `idempotency` is present only for a create a
  * person requested: reconciles and seeding have no requester to key a command
  * against, and the pair travels together so neither half can go missing.
  */
-export interface CreateHarnessInstanceInput {
+export interface CreateHarnessInstanceInput extends Partial<AccountOrigin> {
   readonly accentColor?: HarnessAccentColor | null;
   readonly config: unknown;
   readonly driverKind: HarnessId;
   readonly enabled?: boolean;
   readonly environmentId: EnvironmentId;
+  readonly extraModels?: readonly HarnessModelDescriptor[] | undefined;
   readonly id?: HarnessInstanceId;
   readonly idempotency?: { readonly key: string; readonly requestedBy: UserId };
   readonly name: string;
@@ -126,6 +134,7 @@ export interface HarnessCatalogRetentionMetadata {
 /** Exactly what a `HarnessInstanceRecord` is made of, in one place. */
 const harnessInstanceColumns = [
   "accentColor",
+  "cameFrom",
   "config",
   "driverKind",
   "enabled",
@@ -139,6 +148,7 @@ const harnessInstanceColumns = [
   "runtimeRevision",
   "sourceId",
   "stateKind",
+  "wasSignedInAs",
 ] as const;
 
 export const harnessListColumns = [
@@ -287,10 +297,12 @@ export async function createHarnessInstance(
       .insertInto("harnessInstances")
       .values({
         accentColor: input.accentColor ?? null,
+        cameFrom: input.cameFrom ?? null,
         config: jsonValue(input.config),
         driverKind: input.driverKind,
         enabled: input.enabled ?? true,
         environmentId: input.environmentId,
+        ...(input.extraModels ? { extraModels: jsonValue(input.extraModels) } : {}),
         id,
         isDefault: (input.enabled ?? true) && !existingDefault,
         name: input.name,
@@ -298,6 +310,7 @@ export async function createHarnessInstance(
         runtimeRevision: 1,
         sourceId: input.sourceId ?? input.driverKind,
         stateKind: input.stateKind,
+        wasSignedInAs: input.wasSignedInAs ?? null,
       })
       .returning(harnessInstanceColumns)
       .executeTakeFirstOrThrow();
@@ -368,6 +381,19 @@ export async function listHarnessInstances(
     query = query.where("environmentId", "in", options.environmentIds);
   }
   return await query.execute();
+}
+
+/** Remembers what each account took the place of. */
+export async function recordAccountOrigins(
+  database: Kysely<DatabaseSchema>,
+  origins: ReadonlyMap<HarnessInstanceId, AccountOrigin>,
+): Promise<void> {
+  if (origins.size === 0) return;
+  await commitPersonalMutation(database, async (transaction, mutation) => {
+    for (const [id, origin] of [...origins].sort(([a], [b]) => (a < b ? -1 : 1)))
+      await transaction.updateTable("harnessInstances").set(origin).where("id", "=", id).execute();
+    mutation.bumpResource("harness");
+  });
 }
 
 /** Authorized profiles use stable keyset paging; legacy inspection includes only enabled ones. */
@@ -1077,10 +1103,8 @@ export async function recordHarnessCatalogs(
         ...(exhaustedUsage ? { exhaustedUsage } : {}),
       });
     }
-    if (semanticChange) {
-      mutation.bumpResource("harness-catalog");
-      mutation.bumpResource("environment");
-    }
+    // Apps join catalogs to environments themselves, so the environments did not change.
+    if (semanticChange) mutation.bumpResource("harness-catalog");
     // The caller learns exactly what this transaction stored.
     return currentCatalogs;
   });
@@ -1195,10 +1219,7 @@ export async function discardHarnessCatalog(
       .where("environmentId", "=", environmentId)
       .where("harnessInstanceId", "=", harnessInstanceId)
       .executeTakeFirst();
-    if (deleted.numDeletedRows > 0) {
-      mutation.bumpResource("harness-catalog");
-      mutation.bumpResource("environment");
-    }
+    if (deleted.numDeletedRows > 0) mutation.bumpResource("harness-catalog");
   });
 }
 

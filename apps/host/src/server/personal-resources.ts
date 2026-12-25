@@ -350,6 +350,7 @@ export class PersonalResources {
               ...harnessView(harness),
               ...(refused === null ? {} : { refused }),
               ...(harness.reportedSignedOut ? { reportedSignedOut: true } : {}),
+              ...(harness.wasSignedInAs ? { wasSignedInAs: harness.wasSignedInAs } : {}),
               automaticEligible: automaticallyEligible(harness, excluded),
             };
           }),

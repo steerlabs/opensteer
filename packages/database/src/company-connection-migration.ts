@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const companyConnectionMigrationName = "0265_company_connection";
+export const companyConnectionMigrationName = "0266_company_connection";
 
 /**
  * What a Home needs to work for a company:

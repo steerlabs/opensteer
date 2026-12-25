@@ -4,7 +4,7 @@ import { putCompanyInForce } from "@opensteer/database/test-support/company";
 import { HarnessRegistry } from "@opensteer/harness";
 import { CodexHarnessDriver } from "@opensteer/harness-codex";
 import { SystemFolder, type SystemFolderContent } from "@opensteer/shared/systemFolder";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,6 +31,7 @@ async function homeWithAgent() {
   onTestFinished(() => rm(scratch, { force: true, recursive: true }));
   // The engine answers a turn only while this is here.
   const answers = join(scratch, "answers");
+  const capture = join(scratch, "capture");
   const stack = await startPersonalVertical({
     catalogTimeoutMs: waitMs,
     databaseUrl: databaseUrl!,
@@ -51,6 +52,7 @@ async function homeWithAgent() {
               "--unique-threads",
               "--unique-turns",
               `--hold-turn-start-file=${answers}`,
+              `--capture=${capture}`,
             ],
             executable: process.execPath,
           },
@@ -108,20 +110,12 @@ async function homeWithAgent() {
       },
       { interval: 100, timeout: waitMs },
     );
-  /** Its computer has it. Until then a start that fails goes back to the queue, and waits there. */
-  const handedOver = (id: RunId) =>
-    vi.waitFor(
-      async () => {
-        const { frameSentAt } = await database()
-          .selectFrom("commands")
-          .select("frameSentAt")
-          .where("runId", "=", id)
-          .where("type", "=", "run.execute")
-          .executeTakeFirstOrThrow();
-        expect(frameSentAt).not.toBeNull();
-      },
-      { interval: 100, timeout: waitMs },
-    );
+  /** The engine has it. Until then a start that fails goes back to the queue, and waits there. */
+  const handedOver = () =>
+    vi.waitFor(async () => expect(await readFile(capture, "utf8")).toContain("fakeTurnStartHeld"), {
+      interval: 100,
+      timeout: waitMs,
+    });
   const ended = (id: RunId) => until(id, "completed", "failed", "interrupted");
   return {
     agent,
@@ -152,7 +146,7 @@ const notAllowed = {
     const { agent, answers, connections, database, ended, own, ownerId, run, say, stack, thread } =
       home;
     const theirs = await say(thread.id, "Work for the outside agent");
-    await home.handedOver(theirs);
+    await home.handedOver();
     expect((await run(theirs)).connectionId).toBe(agent.id);
 
     putCompanyInForce(database(), agentsHeld);
@@ -201,7 +195,7 @@ const notAllowed = {
     onTestFinished(() => read.mockRestore());
     const { database, ended, handedOver, run, say, stack, thread } = await homeWithAgent();
     const theirs = await say(thread.id, "Work across a restart");
-    await handedOver(theirs);
+    await handedOver();
     // IT's folder gets the limit while the Home is off; the engine works on.
     await stack.restartHost({
       whileDown: async () => {

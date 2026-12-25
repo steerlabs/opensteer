@@ -556,7 +556,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const inView = usePaneInView();
   const navigationFocused = useIsFocused();
   const appForeground = useAppForeground();
-  const showing = inView && navigationFocused && appForeground;
+  const onScreen = inView && navigationFocused;
+  const showing = onScreen && appForeground;
   const tabDock = props.tabDock === true && props.withPage === undefined;
   const threadDetail = useThreadTranscriptSelector(
     hostClient,
@@ -699,7 +700,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const wakeComputer = useWakeForPerson(
     props.hostClient,
     taskComputer,
-    thread && thread.status !== "archived" ? thread.id : undefined,
+    // A task stays under the screens opened over it. Coming back to it opens it again.
+    onScreen && thread && thread.status !== "archived" ? thread.id : undefined,
   );
   const computerName = useMemo(
     () =>
