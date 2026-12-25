@@ -23,6 +23,23 @@ beforeAll(async () => {
 afterAll(async () => {
   await owner?.close();
 });
+/** Holds the next answer to "is this the owner?", as a busy database does. */
+const ownerCheck = vi.hoisted(() => ({ held: undefined as Promise<void> | undefined }));
+vi.mock("./personal-remote-administration.js", async (original) => {
+  const actual = await original<typeof import("./personal-remote-administration.js")>();
+  return {
+    ...actual,
+    requirePersonalAdministrator: async (
+      ...asked: Parameters<typeof actual.requirePersonalAdministrator>
+    ) => {
+      const { held } = ownerCheck;
+      ownerCheck.held = undefined;
+      await actual.requirePersonalAdministrator(...asked);
+      await held;
+    },
+  };
+});
+
 function ownerAuthority<Value extends { selectFrom: (table: string) => unknown }>(
   database: Value,
 ): Value {
@@ -1251,6 +1268,21 @@ describe("PersonalRemoteAccessService", () => {
       online = true;
       await report("ready");
       expect(sent).toEqual(["ready", "offline", "ready"]);
+    });
+
+    it("are sent in the order they were made, although the first waits for its owner check", async () => {
+      const slow = Promise.withResolvers<void>();
+      const sent: string[] = [];
+      const report = linkedMac(({ answer, state }) => {
+        sent.push(state);
+        return answer();
+      });
+      ownerCheck.held = slow.promise;
+      const first = report("offline");
+      const newest = report("ready");
+      setTimeout(slow.resolve, 50);
+      await Promise.all([first, newest]);
+      expect(sent.at(-1)).toBe("ready");
     });
 
     it("are each refused or taken for themselves, also while they wait", async () => {

@@ -1075,7 +1075,6 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     caller: { readonly session: AuthenticatedSession },
     input: unknown,
   ): Promise<void> {
-    await requirePersonalAdministrator(this.#database, caller.session);
     const request = PublishPersonalConnectProjectionRequestSchema.parse(input);
     const publish = () => this.#publishConnectProjection(caller, request);
     if (request.state === "disabled") return publish();
@@ -1087,6 +1086,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     caller: { readonly session: AuthenticatedSession },
     request: PublishPersonalConnectProjectionRequest,
   ): Promise<void> {
+    await requirePersonalAdministrator(this.#database, caller.session);
     const admitted = await this.#database.transaction().execute(async (transaction) => {
       await lockRemoteAccess(transaction);
       const status = await this.#readStatus(transaction);
