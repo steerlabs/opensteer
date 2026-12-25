@@ -830,7 +830,7 @@ export async function completeRunReplacement(
  *  - Computes portable `initialContext` for the fresh session so the agent receives prior
  *    Thread history.
  *  - Re-queues the exact same Run on Attempt 2 without cancelling the user's input or
- *    surfacing `"Not sent: run ended before start"`.
+ *    showing a delivery failure.
  *  - Never twice in a row, and skipped if the Run was stopped, had no prior native reference, or
  *    lost execution standing.
  */

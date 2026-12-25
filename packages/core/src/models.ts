@@ -1525,6 +1525,8 @@ function cancellationReason(input: {
   readonly policy: ThreadInputPolicy;
 }): string {
   if (input.cancelReason === "stopped") return "Not sent: you stopped the reply.";
+  if (input.cancelReason === "run-ended-before-start")
+    return "The run ended before Opensteer could confirm delivery.";
   if (input.cancelReason === teamWorkEndedCancelReason) return teamWorkEndedSentence;
   if (input.cancelReason === computerRemovedCancelReason)
     return `Not sent: ${taskComputerRemovedSentence.charAt(0).toLowerCase()}${taskComputerRemovedSentence.slice(1)}`;
