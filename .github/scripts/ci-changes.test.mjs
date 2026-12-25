@@ -519,7 +519,7 @@ test("real browser journeys run for their owners, their dependencies and their r
     // Beside a change to the Host, which alone reaches the real Chromium suites.
     const plan = real([file, "apps/host/src/main.ts"]);
     assert.deepEqual(plan.browser, { chromium: true, extension, web }, file);
-    assert.equal(plan.shards["browser-journeys"], web ? 4 : 2, file);
+    assert.equal(plan.shards["browser-journeys"], web ? 3 : 2, file);
   }
   // The helper alone selects the lane, though the package that owns it has no browser test.
   for (const event of ["pull_request", "push"])

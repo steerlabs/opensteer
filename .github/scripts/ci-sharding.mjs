@@ -116,4 +116,4 @@ export function assignShards(files, durations, count, unknownDuration, contentio
 /** The browser job's three parts, and its shards: the web app's journeys are most of its work. */
 export const browserParts = ["chromium", "extension", "web"];
 export const browserShards = ({ chromium, extension, web }) =>
-  web ? 4 : chromium ? 2 : extension ? 1 : 0;
+  web ? 3 : chromium ? 2 : extension ? 1 : 0;

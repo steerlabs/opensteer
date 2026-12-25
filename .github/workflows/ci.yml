@@ -710,7 +710,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          pnpm --filter @opensteer/web test:journeys --shard ${{ matrix.shard }}/${{ strategy.job-total }} --evidence "$RUNNER_TEMP/evidence/web-journeys" --inventory "$RUNNER_TEMP/evidence/journeys-${{ matrix.shard }}.inventory.json" 2>&1 | tee "$RUNNER_TEMP/evidence/web-journeys.log"
+          pnpm --filter @opensteer/web test:journeys --shard ${{ matrix.shard }}/${{ strategy.job-total }} --jobs 2 --evidence "$RUNNER_TEMP/evidence/web-journeys" --inventory "$RUNNER_TEMP/evidence/journeys-${{ matrix.shard }}.inventory.json" 2>&1 | tee "$RUNNER_TEMP/evidence/web-journeys.log"
       - name: Collect browser journey evidence
         if: always()
         shell: bash

@@ -156,7 +156,7 @@ function mainPlan() {
     nativeMac: ["iphone"],
     files: { tests: ["a.test.ts"], integration: ["b.integration.test.ts"] },
     whole: { tests: false, integration: false },
-    shards: { tests: 1, integration: 1, "browser-journeys": 4 },
+    shards: { tests: 1, integration: 1, "browser-journeys": 3 },
     browser: { chromium: true, extension: true, web: true },
     typecheck: ["@opensteer/host"],
     build: ["@opensteer/host"],
@@ -244,7 +244,7 @@ test("main runs what the pull request left out", () => {
   const rest = applyReuse(plan, { run: 7, pullRequest: 683, merge }, ran);
   assert.deepEqual(rest.files, { tests: ["a.test.ts", "c.test.ts", "d.test.ts"], integration: [] });
   assert.deepEqual(rest.browser, { chromium: false, extension: true, web: true });
-  assert.deepEqual(rest.shards, { tests: 3, integration: 0, "browser-journeys": 4 });
+  assert.deepEqual(rest.shards, { tests: 3, integration: 0, "browser-journeys": 3 });
   assert.deepEqual(rest.reused.lanes, ["build-types", "integration"]);
   assert.equal(rest.lanes.tests, true);
   assert.equal(rest.lanes["browser-journeys"], true);
