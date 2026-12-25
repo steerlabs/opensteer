@@ -4297,7 +4297,7 @@ function permanentStartFailure(error: unknown): boolean {
   );
 }
 
-const hostedStopProblem = "Couldn't confirm that one task on this Mac stopped.";
+const hostedStopProblem = "Couldn't confirm that one task on this computer stopped.";
 
 function runtimeMatchesStopProofTarget(
   runtime: PersonalHostRuntimeRecord,

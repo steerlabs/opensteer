@@ -3462,7 +3462,7 @@ describe("PersonalDeploymentSupervisor", () => {
           expect(observed.some(({ state }) => state === "ready")).toBe(true);
         } else {
           await expect(restarting).rejects.toThrow(
-            "Couldn't confirm that one task on this Mac stopped.",
+            "Couldn't confirm that one task on this computer stopped.",
           );
           await vi.waitFor(() =>
             expect(onUncontainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince),
@@ -5167,7 +5167,7 @@ it("does not confirm an existing Home when its Stop-proof capability is unavaila
     await fixture.supervisor.start();
     await expect(
       fixture.supervisor.waitForStopProof("2026-12-12T03:35:00.000Z", new AbortController().signal),
-    ).rejects.toThrow("Couldn't confirm that one task on this Mac stopped.");
+    ).rejects.toThrow("Couldn't confirm that one task on this computer stopped.");
   } finally {
     await fixture.supervisor.stop().catch(() => undefined);
   }
@@ -5264,7 +5264,7 @@ it("reports positive and negative boot containment outcomes under a saved Stop",
         expect(onUncontainedBoot).not.toHaveBeenCalled();
       } else {
         await expect(starting).rejects.toThrow(
-          "Couldn't confirm that one task on this Mac stopped.",
+          "Couldn't confirm that one task on this computer stopped.",
         );
         await vi.waitFor(() =>
           expect(onUncontainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince),
