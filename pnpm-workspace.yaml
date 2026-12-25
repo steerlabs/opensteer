@@ -65,6 +65,7 @@ packageExtensions:
 
 patchedDependencies:
   "@better-auth/oauth-provider@1.7.17": patches/@better-auth__oauth-provider@1.7.17.patch
+  "@better-auth/sso@1.7.17": patches/@better-auth__sso@1.7.17.patch
   "effect@4.1.4": patches/plugin-engine-effect@4.1.4.patch
   "@opencode-ai/codemode@0.0.0-dev-19272": patches/plugin-engine-@opencode-ai__codemode@0.0.0-dev-19272.patch
   "@alchemy.run/cloudflare-runtime@2.0.0-beta.80": patches/plugin-engine-@alchemy.run__cloudflare-runtime@2.0.0-beta.80.patch

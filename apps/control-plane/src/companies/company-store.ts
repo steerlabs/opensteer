@@ -86,6 +86,18 @@ interface CompanyCheck {
   readonly domains: readonly { readonly domain: string; readonly result: DomainCheck }[];
 }
 
+/** What a `check` fails with: a sentence for each provider and domain that signs nobody in. */
+export function checkProblems(checked: readonly CompanyCheck[]): string[] {
+  return checked.flatMap(({ id, provider, domains }) =>
+    [
+      ...(provider === "reachable" ? [] : [provider]),
+      ...domains
+        .filter(({ result }) => result === "not-found")
+        .map(({ domain }) => `${domain} has no proof and signs nobody in`),
+    ].map((problem) => `Company ${id}: ${problem}`),
+  );
+}
+
 /** Companies and their proven domains: the operator's command writes them, sign-in reads them. */
 export class CompanyStore {
   readonly #database: Database;
@@ -320,35 +332,62 @@ export class CompanyStore {
   /**
    * Ends a company's sign-in: everybody who used it is signed out everywhere, and no Account is
    * bound to it any more. The Accounts and what they own stay; their owners sign in another way.
+   *
+   * The company loses its bindings and domains first, so nobody of it gets in from then on. Its
+   * people follow one by one, each in a transaction of their own: a large company never holds
+   * everybody's rows, and the connections of their apps, at once. Until the last one is signed out
+   * the company stays, and running this again goes on with whoever is left.
    */
   async remove(key: string): Promise<{ readonly removed: string; readonly signedOut: number }> {
     const id = idPrefix + key;
-    return this.#database.transaction().execute(async (transaction) => {
+    const people = await this.#database.transaction().execute(async (transaction) => {
       if (!(await lockCompany(transaction, id))) throw notFound(key);
+      const domains = await transaction
+        .deleteFrom("companyDomains")
+        .where("companyId", "=", id)
+        .returning(["id", "provenAt"])
+        .execute();
       await transaction.deleteFrom("authAccounts").where("providerId", "=", id).execute();
-      const people = await transaction
+      const bound = await transaction
         .selectFrom("users")
         .select("id")
         .where("companyId", "=", id)
         .orderBy("id")
         .forNoKeyUpdate()
         .execute();
-      for (const person of people) await endAccountSessions(transaction, person.id);
-      // What `allow` needs to know once the company is gone.
-      await transaction
-        .updateTable("users")
-        .set({
-          formerCompanyDomain: sql<string | null>`(
-            select id from company_domains
-              where company_id = ${id} and proven_at is not null
-                and id = split_part(users.email, '@', 2)
-          )`,
-        })
-        .where("companyId", "=", id)
-        .execute();
-      await transaction.deleteFrom("companies").where("id", "=", id).execute();
-      return { removed: key, signedOut: people.length };
+      // What `allow` needs to know once the company is gone. No domains: an earlier run took them.
+      if (domains.length > 0) {
+        const proven = domains.filter(({ provenAt }) => provenAt).map((domain) => domain.id);
+        await transaction
+          .updateTable("users")
+          .set({
+            formerCompanyDomain: sql<string | null>`(
+              select domain from unnest(${proven}::text[]) as domain
+                where domain = split_part(users.email, '@', 2)
+            )`,
+          })
+          .where("companyId", "=", id)
+          .execute();
+      }
+      return bound;
     });
+    let signedOut = 0;
+    for (const person of people)
+      await this.#database.transaction().execute(async (transaction) => {
+        const left = await transaction
+          .updateTable("users")
+          .set({ companyId: null })
+          .where("id", "=", person.id)
+          .where("companyId", "=", id)
+          .returning("id")
+          .executeTakeFirst();
+        // Whoever deleted their Account meanwhile is signed out already.
+        if (!left) return;
+        await endAccountSessions(transaction, left.id);
+        signedOut += 1;
+      });
+    await this.#database.deleteFrom("companies").where("id", "=", id).execute();
+    return { removed: key, signedOut };
   }
 
   async #config(id: string): Promise<CompanyOidcConfig | null> {

@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
-import { CompanyStore } from "./company-store.js";
+import { checkProblems, CompanyStore } from "./company-store.js";
 import { answerLookups } from "./lookups.test-support.js";
 import { ScriptedProvider } from "./scripted-provider.test-support.js";
 
@@ -123,6 +123,9 @@ integration("The operator's companies", () => {
         domains: before[0]!.domains.map(({ domain }) => ({ domain, result: "proven" })),
       },
     ]);
+    expect(checkProblems(await companies.check())).toEqual([
+      expect.stringContaining(`Company acme: The provider's discovery address`),
+    ]);
     await expect(companies.change("acme", { name: "Acme Corp" })).rejects.toThrow(why);
     expect(await companies.list()).toEqual(before);
   });
@@ -212,9 +215,15 @@ integration("The operator's companies", () => {
       "no-answer",
       "no-answer",
     ]);
+    expect(checkProblems(await companies.check())).toEqual([]);
     expect(await proven()).toEqual(["acme.example"]);
     dns = {};
-    await companies.check();
+    // What a scheduled `check` fails with, the first time and until the record is back.
+    for (let run = 0; run < 2; run += 1)
+      expect(checkProblems(await companies.check())).toEqual([
+        "Company acme: acme-labs.example has no proof and signs nobody in",
+        "Company acme: acme.example has no proof and signs nobody in",
+      ]);
     expect(await proven()).toEqual([]);
     await expect(companies.check("nobody")).rejects.toThrow("Company nobody was not found");
   });

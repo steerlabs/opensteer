@@ -60,6 +60,10 @@ export class ScriptedProvider {
   readonly codesSeen: string[] = [];
   /** Signs the next ID tokens with a key its key set doesn't have. */
   forged = false;
+  /** The address whose answers, right in themselves, are 3 MiB long. */
+  endless: "token" | "keys" | "userinfo" | undefined;
+  /** What it says about a client secret it doesn't take, as people are meant to read it. */
+  wrongSecret = "The client secret supplied for a confidential client is invalid.";
   readonly #keys = generateKeyPair("RS256");
   readonly #strangerKeys = generateKeyPair("RS256");
   readonly #codes = new Map<string, { person: ScriptedPerson; request: URLSearchParams }>();
@@ -85,6 +89,14 @@ export class ScriptedProvider {
 
   /** This provider's answer to a request from the Account, or null when it isn't its address. */
   async answer(request: Request): Promise<Response | null> {
+    const answer = await this.#answer(request);
+    const { origin, pathname } = new URL(request.url);
+    if (!answer || !this.endless || `${origin}${pathname}` !== this.shape[this.endless])
+      return answer;
+    return new Response((await answer.text()).padEnd(3 * 1024 * 1024), answer);
+  }
+
+  async #answer(request: Request): Promise<Response | null> {
     const url = new URL(request.url);
     const address = `${url.origin}${url.pathname}`;
     const { shape } = this;
@@ -112,7 +124,8 @@ export class ScriptedProvider {
   }
 
   async #token(request: Request): Promise<Response> {
-    const refuse = (error: string) => Response.json({ error }, { status: 400 });
+    const refuse = (error: string, error_description: string) =>
+      Response.json({ error, error_description }, { status: 400 });
     const form = new URLSearchParams(await request.text());
     const code = form.get("code") ?? "";
     this.codesSeen.push(code);
@@ -120,7 +133,8 @@ export class ScriptedProvider {
       request.headers.get("authorization")?.replace("Basic ", "") ?? "",
       "base64",
     ).toString();
-    if (basic !== `${this.clientId}:${this.clientSecret}`) return refuse("invalid_client");
+    if (basic !== `${this.clientId}:${this.clientSecret}`)
+      return refuse("invalid_client", this.wrongSecret);
     const issued = this.#codes.get(code);
     this.#codes.delete(code);
     const verifier = form.get("code_verifier") ?? "";
@@ -130,7 +144,7 @@ export class ScriptedProvider {
       createHash("sha256").update(verifier).digest("base64url") !==
         issued.request.get("code_challenge")
     )
-      return refuse("invalid_grant");
+      return refuse("invalid_grant", "The authorization code is invalid or has expired.");
     const { person } = issued;
     const accessToken = randomUUID();
     this.#tokens.set(accessToken, person);

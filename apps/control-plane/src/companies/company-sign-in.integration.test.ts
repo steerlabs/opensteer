@@ -50,6 +50,7 @@ const ada: ScriptedPerson = { sub: "okta-ada", email: "Ada@Acme.example" };
 const setUpNowhere = "Company sign-in isn’t set up for this email:";
 const refusedTitle = "didn’t confirm a work account of that company";
 const existsTitle = "You already have an Opensteer account";
+const didNotFinish = "Account sign-in did not finish";
 
 /**
  * Company sign-in end to end: a browser, the real server and database, and providers that answer
@@ -59,6 +60,8 @@ integration("Company sign-in", () => {
   /** Every statement the Account sent since this was last emptied, as Kysely's own nodes. */
   const statements: string[] = [];
   const allowancesUsed: { company: string; accountId: string }[] = [];
+  /** What the Account wrote to its log. */
+  const logged: Record<string, unknown>[] = [];
   const database = createControlPlaneDatabase({
     connectionString: databaseUrl ?? "postgresql://unconfigured",
     maxConnections: 4,
@@ -118,18 +121,26 @@ integration("Company sign-in", () => {
       publicOrigin,
       syntheticSignIn: synthetic,
     });
-    return createControlPlaneServer({
-      accountProfiles: createAccountProfiles(auth, database, publicOrigin),
-      appReviewSignIn: true,
-      auth,
-      authenticator: new ControlPlaneAuthenticator(auth, database, publicOrigin),
-      ...(withCompanies ? { companies } : {}),
-      connectLifecycle,
-      portalOrigin,
-      portalSessions: new PortalSessionStore(database),
-      publicOrigin,
-      store,
-    });
+    return createControlPlaneServer(
+      {
+        accountProfiles: createAccountProfiles(auth, database, publicOrigin),
+        appReviewSignIn: true,
+        auth,
+        authenticator: new ControlPlaneAuthenticator(auth, database, publicOrigin),
+        ...(withCompanies ? { companies } : {}),
+        connectLifecycle,
+        portalOrigin,
+        portalSessions: new PortalSessionStore(database),
+        publicOrigin,
+        store,
+      },
+      {
+        logger: {
+          level: "warn",
+          stream: { write: (line: string) => logged.push(JSON.parse(line)) },
+        },
+      },
+    );
   }
 
   beforeEach(async () => {
@@ -147,6 +158,7 @@ integration("Company sign-in", () => {
     });
     providers = [];
     allowancesUsed.length = 0;
+    logged.length = 0;
     names.clear();
     dns.clear();
     vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
@@ -477,16 +489,84 @@ integration("Company sign-in", () => {
       await companyTokens(browse(), okta, ada);
     });
 
-    it("limits how many addresses can be tried", async () => {
+    it("takes 300 sign-ins a minute from one address, an office's first day, and no more", async () => {
+      const okta = await acme();
+      const used = (count: number) =>
+        database.updateTable("authRateLimits").set({ count }).execute();
+      const guess = async () =>
+        (await browse().post("/sign-in/company", { email: "a@guess.example" })).statusCode;
+      const back = async () => {
+        const browser = browse();
+        const authorize = await toProvider(browser, desktop());
+        return browser.open(okta.signIn(authorize, ada));
+      };
+      expect(await guess()).toBe(400);
+      await used(299);
+      expect(await guess()).toBe(400);
+      expect(await guess()).toBe(429);
+
+      await used(0);
+      expect((await back()).statusCode).toBe(302);
+      // Only what the provider sends back is used up now.
+      const callbacks = (count: number) =>
+        database
+          .updateTable("authRateLimits")
+          .set({ count })
+          .where("key", "like", "%/sso/callback/%")
+          .executeTakeFirstOrThrow();
+      expect((await callbacks(299)).numUpdatedRows).toBe(1n);
+      expect((await back()).statusCode).toBe(302);
+      expect((await back()).statusCode).toBe(429);
+    });
+
+    it.each(["token", "keys", "userinfo"] as const)(
+      "ends a sign-in whose provider answers without end (%s)",
+      async (endless) => {
+        const okta = await acme();
+        okta.endless = endless;
+        const ended = await companySignIn(browse(), okta, ada);
+        expect(appAnswer(ended).searchParams.get("error")).toBe("server_error");
+        expect(await rows()).toEqual({ users: [], accounts: [], sessions: [] });
+      },
+    );
+
+    it("logs which company's provider refused and why, in words that name nobody", async () => {
+      const okta = await acme();
+      const { clientSecret } = okta;
+      okta.clientSecret = "a-new-secret";
+      okta.wrongSecret =
+        "AADSTS7000222: The provided client secret keys for app '3f2504e0-4f89-41d3-9a0c-0305e82c3301' " +
+        "are expired. ada@acme.example should visit https://example.test/keys?user=ada to create new ones.";
+      expect(appAnswer(await companySignIn(browse(), okta, ada)).searchParams.get("error")).toBe(
+        "server_error",
+      );
+      const detail = "aadsts7000222_the_provided_client_secret_keys_for_app_are_expire";
+      expect(logged).toMatchObject([
+        { company: "company.acme", reason: "invalid_provider", detail, msg: didNotFinish },
+      ]);
+      expect(detail).toHaveLength(64);
+
+      // Our own refusals keep their one word, and a sign-in with Google its own line.
+      logged.length = 0;
+      okta.clientSecret = clientSecret;
+      await companySignIn(browse(), okta, { ...ada, email: "ada@other.example" });
       const browser = browse();
-      const seen: number[] = [];
-      for (let attempt = 0; attempt < 31; attempt += 1)
-        seen.push(
-          (await browser.post("/sign-in/company", { email: `a@guess${attempt}.example` }))
-            .statusCode,
-        );
-      expect(seen.slice(0, 30)).toEqual(Array(30).fill(400));
-      expect(seen[30]).toBe(429);
+      const failed = new URL("/sign-in/failed?error=access_denied", publicOrigin);
+      failed.searchParams.set("error_description", "Not for the log");
+      await browser.open(failed);
+      expect(logged).toMatchObject([
+        { company: "company.acme", reason: "company_refused", detail: "domain_not_proven" },
+        { reason: "access_denied", msg: didNotFinish },
+      ]);
+      expect(Object.keys(logged[1]!).sort()).toEqual([
+        "hostname",
+        "level",
+        "msg",
+        "pid",
+        "reason",
+        "reqId",
+        "time",
+      ]);
     });
   });
 
@@ -1002,14 +1082,54 @@ integration("Company sign-in", () => {
     const late = await underWay.open(location(await underWay.open(okta.signIn(authorize, ada))));
     expect(appAnswer(late).searchParams.get("error")).toBe("server_error");
 
-    // The Account is still the person's: Google opens it as any other with a verified email.
-    const back = await googleTokens(browse(), {
-      email: "ada@acme.example",
-      name: "Ada",
-      sub: "google-ada",
-    });
-    expect(subject(back.access_token)).toBe(subject(company.access_token));
-    expect(await companyOf(back.access_token)).toBeNull();
+    // It is an ordinary Account now: Google opens it for whoever has its email, the person or
+    // somebody who gets the address later. That one was there first keeps nobody out.
+    for (const sub of ["google-ada", "google-successor"]) {
+      const back = await googleTokens(browse(), { email: "ada@acme.example", name: "Ada", sub });
+      expect(subject(back.access_token)).toBe(subject(company.access_token));
+      expect(await companyOf(back.access_token)).toBeNull();
+    }
+  });
+
+  it("finishes a removal that broke off, and lets nobody of the company in meanwhile", async () => {
+    const okta = await acme();
+    const grace = { sub: "okta-grace", email: "grace@acme.example" };
+    const tokensOf = [
+      await companyTokens(browse(), okta, ada),
+      await companyTokens(browse(), okta, grace),
+    ].map(({ access_token }) => access_token);
+    const underWay = browse();
+    const authorize = await toProvider(underWay, desktop());
+    // People are signed out one after another, by their Account's ID: the second one fails.
+    const [first, second] = tokensOf.map(subject).sort();
+    const tokenOf = (id = "") => tokensOf.find((token) => subject(token) === id) ?? "";
+    await sql`create function public.refuse_sign_out() returns trigger language plpgsql as $$
+      begin raise exception 'broken off'; end $$`.execute(database);
+    await sql`create trigger refuse_sign_out before delete on public.auth_sessions
+      for each row when (old.user_id = ${sql.lit(second ?? "")})
+      execute function public.refuse_sign_out()`.execute(database);
+    try {
+      await expect(companies.remove("acme")).rejects.toThrow("broken off");
+      expect((await ask(accountProfilePath, tokenOf(first))).statusCode).toBe(401);
+      expect((await ask(accountProfilePath, tokenOf(second))).statusCode).toBe(200);
+      expect((await companies.list()).map(({ people }) => people)).toEqual([1]);
+
+      const late = await underWay.open(location(await underWay.open(okta.signIn(authorize, ada))));
+      expect(late.body).toContain(refusedTitle);
+      const again = await browse().post("/sign-in/company", { email: "ada@acme.example" });
+      expect(again.body).toContain(setUpNowhere);
+    } finally {
+      await sql`drop function public.refuse_sign_out cascade`.execute(database);
+    }
+    expect(await companies.remove("acme")).toEqual({ removed: "acme", signedOut: 1 });
+    expect((await ask(accountProfilePath, tokenOf(second))).statusCode).toBe(401);
+    expect(await companies.list()).toEqual([]);
+    expect((await rows()).accounts).toEqual([]);
+
+    // Both still count as the company's own people when it comes back.
+    await register("acme", new ScriptedProvider("entra", ""));
+    for (const { email } of [ada, grace])
+      expect(await companies.allow("acme", email)).toMatchObject({ usedAt: null });
   });
 
   it("asks the database nothing more for someone without a company, from sign-in to token", async () => {
