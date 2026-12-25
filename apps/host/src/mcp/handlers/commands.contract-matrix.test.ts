@@ -127,11 +127,6 @@ it("explains failed engine sign-ins in opensteer_state(engines) until active or 
   const harnessId = createId("harnessInstance");
   let catalogStatus: "authentication-required" | "ready" = "authentication-required";
   let active: { methodId: string; expiresAt: string } | null = null;
-  const failure = {
-    methodId: "muse-login",
-    detail: "Provider rejected the sign-in",
-    failedAt: "2026-12-24T12:00:00.000Z",
-  };
   vi.spyOn(dispatch, "agentCommandScope").mockReturnValue(
     async () =>
       ({
@@ -188,7 +183,7 @@ it("explains failed engine sign-ins in opensteer_state(engines) until active or 
     } as never,
     authentication: {
       activeMethod: () => active,
-      lastFailure: () => failure,
+      failure: () => "Provider rejected the sign-in",
     } as never,
   });
   const caller = { kind: "run", userId } as unknown as AgentCaller;
@@ -204,7 +199,7 @@ it("explains failed engine sign-ins in opensteer_state(engines) until active or 
   expect((await read()).view.harnesses[0]).toMatchObject({
     status: "authentication-required",
     signIn: null,
-    signInFailure: failure,
+    signInFailure: "Provider rejected the sign-in",
   });
 
   // An active sign-in hides the old failure.
