@@ -1270,6 +1270,7 @@ export async function createHostRuntime(
             questions?.now();
             void ownerProfile.refresh().catch(reportOwnerProfileError);
             void leaseKeeper?.renewNow();
+            managedConnector?.linked();
           },
           // A changed route reaches every browser the Home owns as its new state (G1).
           onRouteChanged: (routeOrigin) => {
@@ -6308,6 +6309,8 @@ export async function createHostRuntime(
             ...(options.managedConnectorBinary
               ? { binaryPath: options.managedConnectorBinary }
               : {}),
+            onEnded: (ending) =>
+              app.log.warn(ending, "The Cloud Computer's connector ended or could not start"),
             onError: (error) =>
               app.log.warn({ err: error }, "The Cloud Computer's Connect route is not up yet"),
           })

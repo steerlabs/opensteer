@@ -471,18 +471,16 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
    * address is the Deployment's, so a Home that arrived from a Mac (or from another Cloud
    * Computer) finds its route already committed at the same origin and keeps its generation: every
    * app session, device and agent made before the move goes on working. Only a different origin
-   * (a domain the Account moved) starts a new generation, as on a Mac. Returns the credential for
-   * the connector beside the Host, or null while the Account link is not active yet.
+   * (a domain the Account moved) starts a new generation, as on a Mac. Returns the token for the
+   * connector beside the Host and the link it was given to (`managedConnectLink`), or null while the
+   * Account link is not active yet.
    */
-  async ensureManagedConnect(localOrigin: string) {
+  async ensureManagedConnect(
+    localOrigin: string,
+  ): Promise<{ readonly link: string; readonly tunnelToken: string } | null> {
     if (!this.#managed) throw new Error("Only a Cloud Computer's Home keeps its own Connect route");
-    const link = await this.#database
-      .selectFrom("personalRemoteAccountLink")
-      .selectAll()
-      .where("singletonKey", "=", "opensteer-account")
-      .where("state", "=", "active")
-      .executeTakeFirst();
-    if (!link || link.accountOperation?.kind === "unlink") return null;
+    const link = await managedLink(this.#database);
+    if (!link) return null;
     const credential = await this.#accountClient(link).connectCredential(
       {
         hostInstanceId: this.#authority.hostInstanceId,
@@ -494,6 +492,8 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     let ended: readonly AuthSessionId[] = [];
     const changed = await this.#database.transaction().execute(async (transaction) => {
       await lockRemoteAccess(transaction);
+      const held = await managedLink(transaction);
+      if (!held || managedLinkKey(held) !== managedLinkKey(link)) return "link";
       const current = await transaction
         .selectFrom("personalRemoteAccess")
         .selectAll()
@@ -501,7 +501,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         .forNoKeyUpdate()
         .executeTakeFirstOrThrow();
       if (current.mode === "connect" && current.routeOrigin === credential.routeOrigin)
-        return false;
+        return undefined;
       const generation = Number(current.generation) + 1;
       if (!Number.isSafeInteger(generation))
         throw new OpensteerError({ code: "conflict", message: "Route generation is exhausted" });
@@ -527,8 +527,10 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
         })
         .where("singletonKey", "=", "personal")
         .executeTakeFirstOrThrow();
-      return true;
+      return "route";
     });
+    // The link changed while the Account answered: that answer was for the one before.
+    if (changed === "link") return this.ensureManagedConnect(localOrigin);
     if (changed) {
       this.#identity.announceSessionsEnded(ended);
       this.#connectingSince = this.#now();
@@ -536,7 +538,13 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       this.#routeChanged(credential.routeOrigin);
       await this.#disconnectRunners();
     }
-    return credential;
+    return { link: managedLinkKey(link), tunnelToken: credential.tunnelToken };
+  }
+
+  /** The active Account link as a key that changes with it, or null without one. No request. */
+  async managedConnectLink(): Promise<string | null> {
+    const link = await managedLink(this.#database);
+    return link ? managedLinkKey(link) : null;
   }
 
   /**
@@ -1747,6 +1755,28 @@ async function linkEnded(
       error instanceof PersonalAccountLinkCancelledError
     );
   }
+}
+
+/** The link a Cloud Computer's connector may run for: active, and not on its way out. */
+async function managedLink(database: Kysely<DatabaseSchema>): Promise<AccountLink | undefined> {
+  const link = await database
+    .selectFrom("personalRemoteAccountLink")
+    .selectAll()
+    .where("singletonKey", "=", "opensteer-account")
+    .where("state", "=", "active")
+    .executeTakeFirst();
+  return link?.accountOperation?.kind === "unlink" ? undefined : link;
+}
+
+/** A digest: the credential in it stays in this service. */
+function managedLinkKey(link: AccountLink): string {
+  const { challengeId, grantId, hostCredential, issuer, linkGeneration, subject } = link;
+  return createHash("sha256")
+    .update(
+      JSON.stringify([challengeId, grantId, hostCredential, issuer, linkGeneration, subject]),
+      "utf8",
+    )
+    .digest("base64url");
 }
 
 function accountLinkChanged(): OpensteerError {
