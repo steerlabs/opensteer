@@ -1,6 +1,7 @@
 import { createId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { expect, it } from "vitest";
+import { accountOriginMigrationName } from "./account-origin-migration.js";
 import { createDatabase } from "./connection.js";
 import { withLockOrderMode } from "./lock-order-checker.test-support.js";
 import { migrateToLatest, migrationProvider } from "./migrations.js";
@@ -46,7 +47,12 @@ it("writes on while a newer Home, started beside it, migrates the database", asy
     await sql`drop schema public cascade; create schema public`.execute(database);
     await migrateToLatest(database, {
       getMigrations: async () =>
-        Object.fromEntries(Object.entries(everything).filter(([name]) => name <= released)),
+        Object.fromEntries(
+          // The accounts are made with today's code, which writes the columns of the second one.
+          Object.entries(everything).filter(
+            ([name]) => name <= released || name === accountOriginMigrationName,
+          ),
+        ),
     });
   });
   const newer = createDatabase({

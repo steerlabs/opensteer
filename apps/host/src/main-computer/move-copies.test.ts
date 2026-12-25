@@ -238,11 +238,15 @@ describe("a part that another computer sends through here", () => {
     const { ask, close } = await serving(async () => {
       throw failures.shift()!;
     });
-    for (const status of [409, 503]) {
+    // Only the first is a reason to give up what has arrived, so only it says so.
+    for (const [status, says] of [
+      [409, "start-over"],
+      [503, null],
+    ] as const) {
       const answer = await ask();
       expect(answer.status).toBe(status);
       expect(await answer.text()).toBe("");
-      expect(answer.headers.get(copyAnswerHeader)).toBeNull();
+      expect(answer.headers.get(copyAnswerHeader)).toBe(says);
     }
     await close();
   });

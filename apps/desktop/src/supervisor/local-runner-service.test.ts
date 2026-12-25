@@ -1450,7 +1450,13 @@ describe("LocalRunnerService", () => {
     await mkdir(movedRunner, { recursive: true });
     writeTestIdentity(movedRunner, true);
     const former = readTestIdentity(movedRunner)!;
-    const running = fixture(config, targets);
+    // It was a device of it once before, was the main computer again, and still holds that session.
+    let holdsSession = true;
+    const running = fixture(config, targets, undefined, undefined, {
+      clearDeploymentSession: async () => {
+        holdsSession = false;
+      },
+    });
     try {
       await running.service.continueAsDevice({
         deploymentId: target.deploymentId,
@@ -1470,6 +1476,11 @@ describe("LocalRunnerService", () => {
       expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
         state: "active",
         runnerId: former.runnerId,
+        sessionState: "ready",
+      });
+      // The new Home refuses the first requests, sent before this Mac has a session there.
+      await running.service.sessionLost(target.deploymentId, async () => holdsSession);
+      expect((await running.service.status(target.deploymentId)).membership).toMatchObject({
         sessionState: "ready",
       });
       // Copied, never moved: the copy set aside keeps it too. Asking again changes nothing.

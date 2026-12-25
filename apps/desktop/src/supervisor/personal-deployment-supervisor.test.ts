@@ -5323,7 +5323,7 @@ describe("this Mac's own Opensteer moving", () => {
       archiveId: "arc_1",
       copies: [],
     };
-    const outcomes: (number | Error)[] = [0, new PersonalProcessTimeoutError(600_000), 5, 6, 7, 1];
+    const outcomes: (number | Error)[] = [0, new PersonalProcessTimeoutError(600_000), 8, 6, 7, 1];
     const specs: PersonalProcessSpec[] = [];
     fixture.processes.run = async (spec) => {
       specs.push(spec);
@@ -5353,12 +5353,15 @@ describe("this Mac's own Opensteer moving", () => {
     // This Mac's own Home has no part in it.
     expect(fixture.lifecycle).toEqual([]);
 
-    const left = `${agentHome}.arriving-arc_0192f4a1-1111-4000-8000-000000000001`;
-    for (const folder of [left, agentHome, `${agentHome}.before-hin_1`])
-      await mkdir(folder, { recursive: true });
-    await fixture.supervisor.forgetArriving();
+    // Only this archive's goes: another's may be all that is left of an Opensteer.
+    const archiveId = "arc_0192f4a1-1111-4000-8000-000000000001";
+    const other = "arc_0192f4a1-2222-4000-8000-000000000002";
+    for (const name of ["", `.arriving-${archiveId}`, `.arriving-${other}`, ".before-hin_1"])
+      await mkdir(agentHome + name, { recursive: true });
+    await fixture.supervisor.forgetArriving(archiveId);
     expect((await readdir(path.dirname(agentHome))).sort()).toEqual([
       "Opensteer",
+      `Opensteer.arriving-${other}`,
       "Opensteer.before-hin_1",
     ]);
     await rm(path.dirname(agentHome), { force: true, recursive: true });

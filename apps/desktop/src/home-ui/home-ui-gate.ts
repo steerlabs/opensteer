@@ -27,6 +27,13 @@ export function homeUiSystemUiRequired(input: {
       if (main.move) return true;
       if (main.here === "other-account") return true;
       if (main.here === "unlinked" && (main.elsewhere || main.startNew)) return true;
+      // What this Mac kept of the Opensteer it moved away from is offered on Standard's screen.
+      if (
+        main.startNew?.keptFrom &&
+        main.startNew.deploymentId === selected.id &&
+        selected.statusInfo.status === "offline"
+      )
+        return true;
     } else {
       const errorKeepsWorkspace =
         account.status === "error" &&

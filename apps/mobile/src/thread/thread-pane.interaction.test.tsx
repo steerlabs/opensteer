@@ -64,7 +64,7 @@ import {
 } from "@opensteer/protocol";
 import { act, useState, type ReactElement, type ReactNode, type Ref } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createThreadDraftStore,
   newTaskDraftKey,
@@ -6697,6 +6697,50 @@ it("keeps the task's computer in the title menu and its offline status in the he
   // Opened while it sleeps, the task starts it at once.
   await mount(host, workId, {});
   expect(wake).toHaveBeenCalledTimes(2);
+});
+
+it("starts a computer that fell asleep under another screen as the person comes back", async () => {
+  const initial = snapshotFor({ entries: [], run: null, threadId: workId });
+  const environmentId = initial.threads.find(({ id }) => id === workId)!.environmentId;
+  const host = fakeHost(initial);
+  const wake = vi.fn(async () => ({ ok: true, data: {} }));
+  Object.defineProperty(host.client.rpc, "machines.wakeWorkspace", {
+    configurable: true,
+    value: wake,
+  });
+  const { root, pane } = await mount(host, workId);
+  const show = async (focused: boolean) => {
+    harness.focused = focused;
+    await act(async () => root.render(pane(() => undefined)));
+  };
+  await show(false);
+  await act(async () =>
+    host.move({
+      ...initial,
+      environments: initial.environments.map((env) =>
+        env.id === environmentId
+          ? {
+              ...env,
+              can: { executeTasks: true, wakeWorkspace: true },
+              connected: false,
+              managedWorkspace: true,
+              status: "disconnected",
+            }
+          : env,
+      ),
+    }),
+  );
+  await act(() => harness.appListeners.forEach((listener) => listener("background")));
+  await act(() => harness.appListeners.forEach((listener) => listener("active")));
+  expect(wake).not.toHaveBeenCalled();
+  await show(true);
+  expect(wake.mock.calls).toEqual([[{ environmentId }]]);
+  // An app that only comes to the front again, as after a glance at the lock screen, asks nothing.
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+  onTestFinished(() => clock.mockRestore());
+  await act(() => harness.appListeners.forEach((listener) => listener("background")));
+  await act(() => harness.appListeners.forEach((listener) => listener("active")));
+  expect(wake).toHaveBeenCalledOnce();
 });
 
 it("offers references while an @ is open at the caret", async () => {
