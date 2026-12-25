@@ -66,7 +66,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/ci-setup
       - name: Install Linux build and launch dependencies
         if: matrix.platform == 'linux'
         run: |
@@ -75,9 +74,12 @@ jobs:
             build-essential pkg-config libclang-dev libpipewire-0.3-dev libxkbcommon-dev nasm \
             dbus gnome-keyring xvfb
       # The Windows and Linux computer use driver is Rust (apps/desktop/native/computer-use-rs),
-      # which the package build compiles and stages. Hosted runners carry rustup; the
-      # workspace's own rust-toolchain file, when it has one, names the toolchain.
-      - name: Rust toolchain for the computer use driver
+      # which the package build compiles and stages. It needs nothing ci-setup installs, so it
+      # compiles beside that and the package build finds it done. Hosted runners carry rustup;
+      # the workspace's own rust-toolchain file, when it has one, names the toolchain.
+      - name: Compile the computer use driver
+        id: driver
+        background: true
         shell: bash
         run: |
           workspace=apps/desktop/native/computer-use-rs
@@ -93,6 +95,10 @@ jobs:
             rustup default stable
           fi
           cargo --version
+          cargo build --release --locked -p opensteer-computer-use
+      - uses: ./.github/actions/ci-setup
+      - name: Wait for the computer use driver
+        wait: driver
       - name: Build and package Opensteer
         shell: bash
         env:
