@@ -316,6 +316,13 @@ describe("Cloud Computer website pages", () => {
     expect(linux("running", { ...fields, activeWorkers: 1 })).not.toContain(reason);
     expect(linux("stopped", fields)).not.toContain(reason);
     expect(linux("starting", fields)).not.toContain(reason);
+    // A program is named where the computer knows its name, and only then.
+    const program = { idleBlocker: "program" as const };
+    expect(linux("running", program)).toContain("A program is keeping Linux awake.");
+    expect(linux("running", { ...program, idleProgram: "node" })).toContain(
+      "node is keeping Linux awake. Linux can sleep once it’s done or closed.",
+    );
+    expect(linux("running", { ...fields, idleProgram: "node" })).toContain(reason);
   });
 
   it("distinguishes idle sleep from a manual stop and warns that shutdown stops workers", () => {

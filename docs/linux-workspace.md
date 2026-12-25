@@ -286,8 +286,9 @@ under another account. Running time can incur charges.
 If Linux stays on longer than you expect, check the power settings
 or check the Account website. Supported workspaces can report an open SSH
 connection, a running program or a Docker container. Disconnect any unused
-T3 Code and terminal sessions. Linux sends only a category for this status.
-Command lines, program names and project paths stay on the machine.
+T3 Code and terminal sessions. Linux sends only a category for this status, and
+for a program its plain name, such as `node` or “T3 Code’s terminal”.
+Command lines and project paths stay on the machine.
 If Opensteer cannot confirm Linux is idle, it leaves the machine running.
 Save your work before stopping it manually.
 
