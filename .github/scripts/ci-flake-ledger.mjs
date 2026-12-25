@@ -111,10 +111,14 @@ export function classify(runs, position, reaches, shardOf = () => undefined) {
   };
   // The job that ran the test passed, or every job of its lane when its shard is unknown.
   const passingJobs = (item, test) => {
-    const { lane } = laneOf(test.job);
+    const failed = laneOf(test.job);
     const shard = shardOf(item, test);
+    // A Mac speaks for the failed one if it ran all of its tasks, whatever else it ran.
+    const covers = ({ lane, task }) =>
+      lane === failed.lane ||
+      (task && failed.task?.split(", ").every((name) => task.split(", ").includes(name)));
     const jobs = latest(item).filter((job) =>
-      shard ? job.name === shard : laneOf(job.name).lane === lane,
+      shard ? job.name === shard : covers(laneOf(job.name)),
     );
     return jobs.length > 0 &&
       jobs.every((job) => job.conclusion === "success") &&

@@ -805,14 +805,17 @@ test("tasks of one machine share a job, which runs only the selected ones", asyn
         for (const step of steps)
           if (step.if?.includes(`contains(matrix.tasks, '${name}')`)) {
             assert.match(step.if, /!cancelled\(\) && steps\.ready\.outcome == 'success' && /, name);
-            if (step.name !== "Generate Apple data tool lists")
-              assert.equal(step["timeout-minutes"], `\${{ matrix.limits['${name}'] }}`);
+            assert.equal(step["timeout-minutes"], `\${{ matrix.limits['${name}'] }}`);
           }
       const task = tasks.find((entry) => entry.task === name);
       assert.equal(job.xcode, task.xcode ?? "/Applications/Xcode.app/Contents/Developer", name);
       assert.equal(job.runner, task.runner ?? "macos-15", name);
       for (const input of task.swift) assert.ok(job.swift.split(" ").includes(input), name);
     }
+  // The two that write the plugins' tool lists anew come after the build that reads them.
+  const writes = steps.findIndex((step) => step.name === "Build computer use helper");
+  assert.ok(steps.findIndex((step) => step.name === "Build and test Mac plugins") < writes);
+  assert.ok(writes < steps.findIndex((step) => step.name === "Test computer use"));
   // Check reads the Darwin-only files' inventory from the artifact named after this one task.
   assert.deepEqual(jobs.find((job) => job.darwin).tasks, [darwinTask]);
   const [partly, ...others] = nativeMacMatrix(["passwords-helper"]);

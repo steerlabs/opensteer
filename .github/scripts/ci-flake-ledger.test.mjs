@@ -212,6 +212,24 @@ test("a failed job whose log names no test is listed by its failed step", () => 
   assert.equal(entry.file, null);
   assert.deepEqual(entry.name, ["Typecheck"]);
 });
+test("a Mac that ran every failed task, and others, proves a flake; one that ran some does not", () => {
+  const failed = (tasks) => ({
+    ...job(`native-mac (${tasks})`, "failure"),
+    failures: [{ kind: "swift", file: "VaultTests", name: ["testOpens"] }],
+  });
+  const proven = (failing, passing) =>
+    classify(
+      [
+        ci(1, "b", [failed(failing)]),
+        ci(2, "b", [green(`native-mac (${passing})`)], { event: "schedule" }),
+      ],
+      new Map(),
+      never,
+    ).flakes.length;
+  assert.equal(proven("passwords-tests", "passwords-helper, passwords-tests"), 1);
+  assert.equal(proven("passwords-helper, passwords-tests", "passwords-tests"), 0);
+  assert.equal(proven("passwords-tests", "passwords-helper"), 0);
+});
 test("a Mac whose tasks failed in several steps lists each step beside the tests its log names", () => {
   const named = { kind: "swift", file: "VaultTests", name: ["testOpens"] };
   const mac = job("native-mac (passwords-helper, passwords-tests)", "failure");

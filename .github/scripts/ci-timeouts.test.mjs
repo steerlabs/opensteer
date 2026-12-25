@@ -15,10 +15,16 @@ const limits = [
     .filter(([name]) => name !== "native-mac")
     .map(([name, job]) => [name, job["timeout-minutes"]]),
   ...native.tasks.map(({ task, timeout }) => [`native-mac (${task})`, timeout]),
-  // Tasks that share a machine, as a full run groups them.
-  ...nativeMacMatrix(allNativeMacTasks)
-    .filter(({ tasks }) => tasks.length > 1)
-    .map(({ tasks, timeout }) => [`native-mac (${tasks.join(", ")})`, timeout]),
+  // Tasks that share a machine: as a full run groups them, and every smaller group recorded.
+  ...new Map(
+    [
+      ...nativeMacMatrix(allNativeMacTasks),
+      ...Object.keys(recorded).flatMap((name) => {
+        const [, tasks] = /^native-mac \((.+)\)$/u.exec(name) ?? [];
+        return tasks ? nativeMacMatrix(tasks.split(", ")) : [];
+      }),
+    ].map(({ tasks, timeout }) => [`native-mac (${tasks.join(", ")})`, timeout]),
+  ),
 ];
 
 test("every CI job's time limit is at least twice its recorded p95", () => {

@@ -442,6 +442,17 @@ jobs:
           xcrun --show-sdk-version
           xcrun clang++ --version
           pnpm exec tsx apps/desktop/scripts/prove-release-native.ts
+      # AppleMessagesLiveTests runs the real osascript, which a hosted Mac never allows.
+      - name: Build and test Mac plugins
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.tasks, 'mac-plugins') }}
+        timeout-minutes: ${{ matrix.limits['mac-plugins'] }}
+        run: |
+          pnpm --filter @opensteer/desktop build:plugin-app-guard
+          pnpm build:mac-plugins --out "$RUNNER_TEMP/mac-plugins"
+          swift test --package-path packages/mac-plugin-kit
+          swift test --package-path plugins/apple-messages --filter AppleMessagesTests
+      # After the Mac plugins, which must build from the tool lists as committed: this and
+      # `Test computer use` write them anew.
       - name: Build computer use helper
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.tasks, 'computer-helper') }}
         timeout-minutes: ${{ matrix.limits['computer-helper'] }}
@@ -452,21 +463,12 @@ jobs:
         run: |
           pnpm --filter @opensteer/desktop build:dictation-helper
           swift test --package-path apps/desktop/native/dictation
-      # AppleMessagesLiveTests runs the real osascript, which a hosted Mac never allows.
-      - name: Build and test Mac plugins
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.tasks, 'mac-plugins') }}
-        timeout-minutes: ${{ matrix.limits['mac-plugins'] }}
-        run: |
-          pnpm --filter @opensteer/desktop build:plugin-app-guard
-          pnpm build:mac-plugins --out "$RUNNER_TEMP/mac-plugins"
-          swift test --package-path packages/mac-plugin-kit
-          swift test --package-path plugins/apple-messages --filter AppleMessagesTests
       - name: Build passwords broker
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.tasks, 'passwords-helper') }}
         timeout-minutes: ${{ matrix.limits['passwords-helper'] }}
         run: pnpm --filter @opensteer/desktop build:passwords-broker
       - name: Generate Apple data tool lists
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && (contains(matrix.tasks, 'iphone') || contains(matrix.tasks, 'computer-tests')) }}
+        if: contains(matrix.tasks, 'iphone')
         run: pnpm exec tsx scripts/generate-apple-data-tools.ts
       - name: Test iPhone apps and native wire
         if: contains(matrix.tasks, 'iphone')
@@ -486,7 +488,9 @@ jobs:
       - name: Test computer use
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.tasks, 'computer-tests') }}
         timeout-minutes: ${{ matrix.limits['computer-tests'] }}
-        run: swift test --package-path apps/desktop/native/computer-use
+        run: |
+          pnpm exec tsx scripts/generate-apple-data-tools.ts
+          swift test --package-path apps/desktop/native/computer-use
       - name: Test passwords
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.tasks, 'passwords-tests') }}
         timeout-minutes: ${{ matrix.limits['passwords-tests'] }}
