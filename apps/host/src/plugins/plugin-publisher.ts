@@ -261,6 +261,7 @@ export class PluginPublisher {
         ownerId: owner,
         pluginId,
         nextVersion,
+        ...(command.expectedVersion ? { expectedVersion: command.expectedVersion } : {}),
         ...key,
         name: command.name,
         threadId: execution.threadId,
