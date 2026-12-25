@@ -95,6 +95,8 @@ function world() {
     /** What the old main computer offers to travel ahead; an older one offers nothing. */
     offer: null as TransferCopyOffer | null,
     /** How bringing it goes, one after the other; `done` after that. */
+    /** How long ago the Account saw the old main computer. */
+    unseenForMs: 60_000,
     receives: [] as ("again" | "ended" | "full" | "away" | "wait")[],
     steps: [] as string[],
   };
@@ -104,12 +106,13 @@ function world() {
       throw new Error(`lost the answer after ${step}`);
     }
   };
+  const lastSeenAt = "2026-12-01T10:00:00.000Z";
   const listed = (): ListedOpensteer => ({
     deploymentId,
     name: "Tim’s Opensteer",
     epoch: 3,
     activeHostInstanceId: state.listTorn ? "hin_old" : state.activeHostInstanceId,
-    mainComputer: { kind: "mac", name: "Studio Mac", lastSeenAt: "2026-12-01T10:00:00.000Z" },
+    mainComputer: { kind: "mac", name: "Studio Mac", lastSeenAt },
     leaseExpired: state.leaseEndsAt === null,
     transfer:
       state.transfer?.state === "ready" || state.transfer?.state === "preparing"
@@ -288,7 +291,8 @@ function world() {
         state.steps.push("receive-stopped");
         throw signal.reason;
       },
-      async forgetArrived() {
+      async forgetArrived(archiveId) {
+        expect(archiveId).toBe(state.offer!.archiveId);
         state.steps.push("forget-arrived");
       },
       async adopt(input) {
@@ -330,6 +334,7 @@ function world() {
       },
     },
     device: { runnerFor: async () => "run_this_mac" },
+    now: () => Date.parse(lastSeenAt) + state.unseenForMs,
     opened: (id) => state.opened.push(id),
     startedNew: (id) => state.startedNew.push(id),
     setTimer: (run) => {
@@ -368,6 +373,8 @@ function world() {
     return next;
   };
   const changeHere = () => {
+    // It moves by its own doing: that computer is at work.
+    state.leaseEndsAt = "2026-12-01T11:00:00.000Z";
     state.transfer = {
       transferId: "dtr_change",
       kind: "change",
@@ -473,7 +480,9 @@ describe("a Change aimed at this Mac", () => {
       state.receives = ["again", "again"];
       move.observe(listed());
       await elapse(4);
-      expect(effects(state.steps).slice(0, 4)).toEqual([
+      expect(effects(state.steps).slice(0, 5)).toEqual([
+        "record:copying",
+        // By the name of what it brings, once that was offered.
         "record:copying",
         "receive",
         "receive",
@@ -539,6 +548,35 @@ describe("a Change aimed at this Mac", () => {
       ]);
       expect(move.notice()).toBeNull();
       expect(state.parked).toEqual([]);
+    });
+
+    it.each([
+      ["was not seen for a while", { unseenForMs: 7 * 60_000 }],
+      ["has lost its lease", { leaseEndsAt: null }],
+    ])("keeps what came when the move ends and the old main computer %s", async (_, gone) => {
+      const { move, state, elapse, listed } = preparing();
+      state.receives = ["wait"];
+      move.observe(listed());
+      await elapse(2);
+      Object.assign(state, gone);
+      await move.cancel();
+      await elapse(2);
+      // Over all the same: only the files stay, which may be all there is of them.
+      expect(state.record).toBeNull();
+      expect(state.steps).not.toContain("remove-attempt");
+      expect(state.steps).not.toContain("forget-arrived");
+    });
+
+    it("keeps what came when the Account no longer knows the move", async () => {
+      const { move, state, elapse, listed } = preparing();
+      state.receives = ["wait"];
+      move.observe(listed());
+      await elapse(2);
+      state.transfer = null;
+      move.observe(listed());
+      await elapse(2);
+      expect(state.steps).not.toContain("remove-attempt");
+      expect(state.steps).not.toContain("forget-arrived");
     });
 
     it("says when this Mac has no room, and tries again", async () => {

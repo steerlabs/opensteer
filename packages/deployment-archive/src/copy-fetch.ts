@@ -14,7 +14,10 @@ export const copyAnswerHeader = "x-opensteer-copy";
 export const copyQuery = (position: CopyPosition) =>
   `part=${position.part}&chain=${position.chain}`;
 
-/** The source no longer offers this copy: its move ended, or it was never this target's. */
+/**
+ * Whoever answers at the source's address knows nothing of this copy: its move ended, or it went
+ * through and another Opensteer answers there. It says nothing about what has arrived.
+ */
 export class CopyEndedError extends Error {
   constructor() {
     super("The computer this copy comes from no longer offers it");
@@ -52,6 +55,7 @@ const defaultPause = (failures: number) =>
 /**
  * Brings a copy here until everything of the sealed source is in place. A line that breaks is taken
  * up again where it broke, also in the middle of a part, for as long as the source offers the copy.
+ * Once everything is here it stays done, whoever answers at the source's address after the move.
  */
 export async function receiveCopy(options: ReceiveCopyOptions): Promise<void> {
   const { receiver } = options;
@@ -82,7 +86,12 @@ export async function receiveCopy(options: ReceiveCopyOptions): Promise<void> {
         failures = 0;
       } catch (error) {
         signal.throwIfAborted();
-        if (error instanceof CopyEndedError || error instanceof CopyNoRoomError) throw error;
+        if (error instanceof CopyEndedError) {
+          await settle(0);
+          if (receiver.complete) return;
+          throw error;
+        }
+        if (error instanceof CopyNoRoomError) throw error;
         failures += 1;
         answer = "failed";
       }
@@ -123,7 +132,9 @@ async function fetchPart(
         ...(begun ? { range: `bytes=${begun.bytes}-`, "if-range": `"${begun.digest}"` } : {}),
       },
     });
-    if (response.status === 409) return "start-over";
+    // The source alone says that, and nothing else with it: an Opensteer that has moved away answers
+    // everything with 409, and why.
+    if (response.status === 409 && !response.headers.has("content-type")) return "start-over";
     if (response.status === 404) throw new CopyEndedError();
     const answer = response.headers.get(copyAnswerHeader) as CopyAnswer | null;
     if (response.status === 204 && answer) return answer;

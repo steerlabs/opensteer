@@ -89,6 +89,8 @@ export const MoveRecordSchema = z.strictObject({
   refusedDownloads: z.number().int().min(0).max(100),
   /** The epoch the claim moves from; the adopted Home takes the next one. Set once claimed. */
   fromEpoch: z.number().int().min(1).optional(),
+  /** The archive whose files travel ahead of it, once they were offered: what lies here by its name. */
+  archiveId: z.string().min(1).max(200).optional(),
   /** The Home set aside here when it moved away, by its Host instance: adopted from a copy of it. */
   kept: z.string().min(1).max(200).optional(),
   /**
@@ -196,8 +198,8 @@ export interface MoveAdoptInput {
 export interface MoveHomePort {
   /**
    * Brings over what travels ahead, into `arrivedPath` and beside Agent home, for a while: `done`
-   * has everything of the sealed source, `again` goes on where it stopped, `ended` is offered no
-   * longer and is gone, `full` had no room, `away` found Agent home's disk not connected. Touches
+   * has everything of the sealed source, `again` goes on where it stopped, `ended` is offered by
+   * nobody now and stays as it is, `full` had no room, `away` found Agent home's disk not connected. Touches
    * no Home here; aborting it loses nothing.
    */
   receive(
@@ -205,8 +207,8 @@ export interface MoveHomePort {
     arrivedPath: string,
     signal: AbortSignal,
   ): Promise<"done" | "again" | "ended" | "full" | "away">;
-  /** Removes what travelled ahead of a move that is over and lies beside Agent home. */
-  forgetArrived(): Promise<void>;
+  /** Removes the Agent home that this archive's files brought beside the one here. */
+  forgetArrived(archiveId: string): Promise<void>;
   /**
    * Makes the Home this attempt adopts (made with `hostInstanceId`) and adopts the archive into
    * it, never starting its Host. Any other Home on this Mac is set aside first, never deleted.
@@ -357,12 +359,15 @@ export interface MainComputerMoveOptions {
   readonly startedNew?: (deploymentId: string) => void;
   readonly log?: (event: string, error: unknown) => void;
   readonly setTimer?: (run: () => void, ms: number) => () => void;
+  readonly now?: () => number;
   /** How often a started Home is asked whether it finished. */
   readonly pollMilliseconds?: number;
 }
 
 const firstRetryMilliseconds = 5_000;
 const maxRetryMilliseconds = 5 * 60_000;
+/** A main computer at work is seen at the Account every five minutes at least (its lease). */
+const justSeenMilliseconds = 6 * 60_000;
 /** How many looks in a row for a Change here may find nothing, or fail, before that ends. */
 const maxLooks = 12;
 
@@ -417,6 +422,7 @@ export class MainComputerMove {
   #cancelLook: (() => void) | null = null;
   #looks: ChangeLooks | null = null;
   #abort = new AbortController();
+  readonly #now: () => number;
   /** Ends the copying under way now; it goes on where it stopped. */
   #copying: AbortController | null = null;
   #disposed = false;
@@ -424,6 +430,7 @@ export class MainComputerMove {
   constructor(options: MainComputerMoveOptions) {
     this.#ports = options;
     this.#pollMilliseconds = options.pollMilliseconds ?? 5_000;
+    this.#now = options.now ?? Date.now;
     this.#setTimer =
       options.setTimer ??
       ((run, ms) => {
@@ -986,7 +993,8 @@ export class MainComputerMove {
   }
 
   /** Brings over what travels ahead for as long as the Change is prepared; then fetches the rest. */
-  async #copy(record: MoveRecord): Promise<void> {
+  async #copy(copying: MoveRecord): Promise<void> {
+    let record = copying;
     const open = this.#listedOurs()?.transfer;
     if (open?.transferId === record.transferId && open.state === "ready")
       return this.#advance(record, "fetching");
@@ -1007,6 +1015,8 @@ export class MainComputerMove {
     this.#fence(record);
     this.#problem = null;
     this.#emit();
+    if (offer && record.archiveId !== offer.archiveId)
+      record = await this.#write({ ...record, archiveId: offer.archiveId });
     const outcome = offer && (await this.#receive(record, offer));
     if (outcome === "full")
       return this.#fail(new Error("This Mac has no room for what travels ahead."), "space");
@@ -1207,7 +1217,8 @@ export class MainComputerMove {
    * set aside what this attempt made, and only that, and say so once. The adopted Home is never
    * deleted, only kept aside, and nothing happens while another account is signed in. Once a
    * Home was made, the stop is written down first (`setAside`): from then on it is final, and a
-   * crash anywhere finishes it without asking anyone again.
+   * crash anywhere finishes it without asking anyone again. What it brought here goes only while an
+   * Opensteer that has all of it is certainly at work; else it may be all that is left, and stays.
    */
   async #stop(stopping: MoveRecord): Promise<void> {
     let record = stopping;
@@ -1222,8 +1233,14 @@ export class MainComputerMove {
         this.#ports.home.park(hostInstanceId, record.kept !== undefined),
       );
     }
-    await this.#ports.files.removeAttempt(record.transferId);
-    await this.#ports.home.forgetArrived();
+    if (await this.#livesOnElsewhere(record)) {
+      await this.#ports.files.removeAttempt(record.transferId);
+      if (record.archiveId) await this.#ports.home.forgetArrived(record.archiveId);
+    } else
+      this.#ports.log?.(
+        "desktop.main-computer-move.files-kept",
+        new Error(`What ${record.transferId} brought stays on this computer`),
+      );
     this.#fence(record);
     await this.#ports.files.writeRecord(null);
     this.#record = null;
@@ -1233,6 +1250,28 @@ export class MainComputerMove {
     if (record.step !== "copying") this.#notice = { kind: "move-stopped" };
     this.#emit();
     if (madeHome) await this.#resumeHome(null);
+  }
+
+  /**
+   * Whether the Account says that this very transfer is over and that its Opensteer's main computer,
+   * another than this Mac, has just been seen. That it can't be asked, or doesn't know the transfer,
+   * says nothing.
+   */
+  async #livesOnElsewhere(record: MoveRecord): Promise<boolean> {
+    try {
+      const { state } = await this.#ports.account.transfer(record.transferId);
+      const listed = await this.#ports.account.read();
+      const seen = Date.parse(listed?.mainComputer?.lastSeenAt ?? "");
+      return (
+        (state === "cancelled" || state === "completed") &&
+        listed?.deploymentId === record.deploymentId &&
+        listed.activeHostInstanceId !== record.hostInstanceId &&
+        !listed.leaseExpired &&
+        Math.abs(this.#now() - seen) < justSeenMilliseconds
+      );
+    } catch {
+      return false;
+    }
   }
 
   #setProblem(problem: MoveProblem): void {

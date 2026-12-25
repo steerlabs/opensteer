@@ -2044,7 +2044,7 @@ async function runDesktop(
     }),
     home: {
       receive: (offer, arrivedPath, signal) => personal.receiveArriving(offer, arrivedPath, signal),
-      forgetArrived: () => personal.forgetArriving(),
+      forgetArrived: (archiveId) => personal.forgetArriving(archiveId),
       adopt: async (input) => {
         const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
         const environmentId = input.promoteRunnerId

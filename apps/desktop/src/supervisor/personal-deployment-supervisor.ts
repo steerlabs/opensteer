@@ -59,7 +59,7 @@ import {
 import { RestartPolicy } from "@opensteer/shared/restartPolicy";
 import { throwIfAborted } from "@opensteer/shared/throwIfAborted";
 import type { TransferCopyOffer } from "@opensteer/control-plane-protocol/main-computer-completion";
-import { clearArrivals } from "@opensteer/deployment-archive";
+import { removeArrival } from "@opensteer/deployment-archive";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { randomBytes, randomUUID, timingSafeEqual, type KeyObject } from "node:crypto";
 import { readDeviceSigningIdentity, runnerModules } from "./local-runner-service.js";
@@ -901,9 +901,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     }
   }
 
-  /** Removes what travelled ahead of a move that is over and lies beside Agent home. */
-  async forgetArriving(): Promise<void> {
-    if (this.#shelf) await clearArrivals(this.#shelf.agentHome);
+  /** Removes the Agent home that this archive's files brought beside the one here, and only that. */
+  async forgetArriving(archiveId: string): Promise<void> {
+    if (this.#shelf) await removeArrival(this.#shelf.agentHome, archiveId);
   }
 
   /**
@@ -4424,12 +4424,12 @@ export class PersonalAdoptionArchiveRefusedError extends Error {
 const adoptNeedsUpdateExitCode = 3;
 /** ...and 4 when the archive didn't authenticate. */
 const adoptArchiveRefusedExitCode = 4;
-/** `deployment-transfer receive`: the old main computer offers the copies no longer. */
-const copiesEndedExitCode = 5;
-/** ...and the disk is full. */
+/** `deployment-transfer receive`: the disk is full. */
 const diskFullExitCode = 6;
 /** ...and Agent home has no place now: the disk it is on is not connected. */
 const agentHomeAwayExitCode = 7;
+/** ...and nobody offers the copies at the old main computer's address now. */
+const copiesEndedExitCode = 8;
 /** The longest one adoption may take: the process port's own ceiling for a one-shot. */
 const oneCommandMs = 10 * 60_000;
 
