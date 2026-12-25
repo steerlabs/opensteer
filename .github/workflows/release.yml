@@ -115,6 +115,13 @@ jobs:
     runs-on: macos-26
     environment: release
     timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      agent_phone_receipt: ${{ steps.agent-phone.outputs.receipt_sha256 }}
+      # A rerun leaves the artifacts of earlier attempts, so each attempt names its own.
+      artifact: desktop-${{ needs.preflight.outputs.channel }}-${{ github.run_attempt }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       OPENSTEER_RELEASE_TRACK: ${{ needs.preflight.outputs.channel }}
@@ -133,6 +140,51 @@ jobs:
           ref: ${{ needs.preflight.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      # Beside the installs. A rerun leaves the artifacts of earlier attempts, and lists a job it does
+      # not run again with that job's own times, so this takes the artifact made while the job ran.
+      - name: Fetch the signed Agent Phone
+        id: agent-phone
+        background: true
+        timeout-minutes: 50
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: agent-phone-${{ needs.preflight.outputs.channel }}
+        run: |
+          cd "$RUNNER_TEMP"
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          until
+            job=$(gh api "$run/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] |
+              select(.name == "agent-phone" and .conclusion) | [.conclusion, .started_at, .completed_at] | join(" ")') &&
+              [[ -n "$job" ]]
+          do
+            sleep 10
+          done
+          read -r result started completed <<< "$job"
+          if [[ "$result" != success ]]; then
+            echo "::error::The agent-phone job ended as $result."
+            exit 1
+          fi
+          fetch() {
+            rm -rf agent-phone
+            name=$(gh api --paginate "$run/artifacts?per_page=100" --jq ".artifacts[] | select((.name | startswith(\"$ARTIFACT-\"))
+              and .created_at >= \"$started\" and .created_at <= \"$completed\").name") || return
+            if [[ -z "$name" ]]; then
+              echo "GitHub does not list its artifact."
+              return 1
+            fi
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$name" --dir agent-phone
+          }
+          # The artifact exists now: an error that stays for five minutes is not a delay.
+          tries=0
+          until error=$(fetch 2>&1); do
+            echo "$error"
+            if ((++tries == 20)); then
+              echo "::error::Could not fetch the signed Agent Phone: ${error##*$'\n'}"
+              exit 1
+            fi
+            sleep 15
+          done
+          echo "receipt_sha256=$(sha256sum < agent-phone/desktop/agent-phone-release.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       # As a Mac gets them from the catalog, at the addresses `discover` checked.
       - name: Check Apple's ticket on the Mac plugins this release carries
         run: |
@@ -163,13 +215,16 @@ jobs:
             apps/desktop/native/passkeys-win/go.sum
             apps/desktop/iphone-bridge/third_party/go-ios/go.sum
             apps/desktop/personal-runtime-launcher/go.mod
-      # The machine's own Java 17. setup-java looked one up at adoptium.net and failed with it.
-      - name: Use the machine's Java
+      # apksigner and aapt2 verify the Agent Phone APK the app bundles, with the machine's own
+      # Java 17. setup-java looked one up at adoptium.net and failed with it.
+      - name: Use the machine's Java and Android build tools
         run: |
           "$JAVA_HOME_17_arm64/bin/java" -version
           echo "JAVA_HOME=$JAVA_HOME_17_arm64" >> "$GITHUB_ENV"
           echo "$JAVA_HOME_17_arm64/bin" >> "$GITHUB_PATH"
-      - uses: android-actions/setup-android@035682743ab223ec9c6169af09811dff8247e520
+          if [[ ! -d "$ANDROID_HOME/build-tools/36.0.0" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          fi
       - run: |
           test "$(uname -m)" = arm64
           node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.OPENSTEER_SOURCE_REVISION, process.env.OPENSTEER_RELEASE_VERSION)'
@@ -181,8 +236,6 @@ jobs:
           xcrun clang++ --version
           { xcodebuild -version; xcrun --show-sdk-version; xcrun clang++ --version; swift --version; uname -m; sw_vers; } > "$RUNNER_TEMP/release-toolchain"
           echo "toolchain=$(shasum -a 256 "$RUNNER_TEMP/release-toolchain" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          java -version 2> "$RUNNER_TEMP/release-java"
-          echo "java=$(shasum -a 256 "$RUNNER_TEMP/release-java" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       # No restore prefixes: PR caches and other toolchains cannot supply release products.
       - name: Restore unsigned PostgreSQL distributions
         id: postgres-cache
@@ -237,13 +290,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/native-products/dictation/${{ steps.native-cache.outputs.dictation }}
           key: release-only-native-v2-dictation-${{ steps.native-cache.outputs.dictation }}
-      - name: Cache Gradle dependencies for releases
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/wrapper/dists
-          key: release-only-gradle-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.release-cache.outputs.java }}-${{ hashFiles('apps/agent-phone/**', 'scripts/build-agent-phone.ts') }}
       - name: Checkout launch tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -260,22 +306,23 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/launch-tooling"
           pnpm exec tsx scripts/smoke-desktop-release-python.ts
-      - name: Build signed Agent Phone
+      - name: Wait for the signed Agent Phone
+        wait: agent-phone
+      - name: Stage the signed Agent Phone
         env:
-          KEYSTORE_BASE64: ${{ secrets.OPENSTEER_AGENT_PHONE_KEYSTORE_BASE64 }}
-          OPENSTEER_AGENT_PHONE_KEYSTORE_PASSWORD: ${{ secrets.OPENSTEER_AGENT_PHONE_KEYSTORE_PASSWORD }}
-          OPENSTEER_AGENT_PHONE_KEY_PASSWORD: ${{ secrets.OPENSTEER_AGENT_PHONE_KEYSTORE_PASSWORD }}
-          OPENSTEER_AGENT_PHONE_KEY_ALIAS: ${{ vars.OPENSTEER_AGENT_PHONE_KEY_ALIAS }}
-          OPENSTEER_AGENT_PHONE_KEYSTORE: ${{ runner.temp }}/release-keys/phone.keystore
+          OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256: ${{ steps.agent-phone.outputs.receipt_sha256 }}
         run: |
-          set -euo pipefail
-          umask 077
-          mkdir -p "$RUNNER_TEMP/release-keys"
-          trap 'rm -f "$OPENSTEER_AGENT_PHONE_KEYSTORE"' EXIT
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$OPENSTEER_AGENT_PHONE_KEYSTORE"
-          pnpm build:agent-phone --release
+          desktop=apps/desktop/generated-resources/agent-phone
+          web=apps/web/public/agent-phone
+          mkdir -p "$desktop" "$web"
+          cp -R "$RUNNER_TEMP/agent-phone/desktop/." "$desktop"
+          cp -R "$RUNNER_TEMP/agent-phone/web/." "$web"
+          for copy in "$desktop" "$web"; do
+            node scripts/release-agent-phone.cjs "$copy" "$copy/agent-phone-release.json"
+          done
       - name: Sign, notarize and staple desktop
         env:
+          OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256: ${{ steps.agent-phone.outputs.receipt_sha256 }}
           OPENSTEER_RELEASE_POSTGRES_CACHE_HIT: ${{ steps.postgres-prepare.outputs.ready }}
           CERTIFICATE_BASE64: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
@@ -290,6 +337,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          mkdir "$RUNNER_TEMP/release-keys"
           printf '%s' "$CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/release-keys/certificate.p12"
           printf '%s' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY"
           printf '%s' "$PASSWORDS_PROFILE_BASE64" | base64 --decode > "$OPENSTEER_PASSWORDS_PROVISIONING_PROFILE"
@@ -312,6 +360,8 @@ jobs:
           echo "::add-mask::$identity"
           export OPENSTEER_RELEASE_SIGNING_IDENTITY="$identity" CSC_KEYCHAIN="$keychain"
           pnpm desktop:build-release --out "$RUNNER_TEMP/macos-build"
+          # The receipt the packaged app was verified against. An older source ignores the digest above.
+          echo "$OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256  $RUNNER_TEMP/macos-build/agent-phone-release.json" | shasum -a 256 --check
       - name: Remove signing material before verification
         if: always()
         run: |
@@ -358,7 +408,7 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: desktop-${{ needs.preflight.outputs.channel }}
+          name: desktop-${{ needs.preflight.outputs.channel }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/prepared/
           if-no-files-found: error
       - name: Delete signing material
@@ -368,15 +418,16 @@ jobs:
           trap 'rm -rf "$RUNNER_TEMP/release-keys"' EXIT
           if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
           rm -rf "$RUNNER_TEMP/release-keys"
-  # The signed Agent Phone APK the Windows app bundles, built once on Linux with the same
-  # keystore custody as the Mac build. Its receipt digest travels as a job output, apart from
-  # the artifact, so the Windows build trusts only the bytes this job produced.
+  # The signed Agent Phone APK both apps bundle, built once, by the only job that holds its key.
+  # The app builds start beside it and fetch the artifact, so they cannot read its outputs. They
+  # verify the APK's permanent signer, version and source, and `draft` compares the receipt each
+  # app carries with this job's output, which travels apart from the artifact.
   agent-phone:
     needs: [preflight, discover]
-    if: needs.discover.outputs.skip == 'false' && needs.discover.outputs.reuse == 'false' && needs.preflight.outputs.windows == 'true'
+    if: needs.discover.outputs.skip == 'false' && needs.discover.outputs.reuse == 'false'
     runs-on: ubuntu-latest
     environment: release
-    timeout-minutes: 45
+    timeout-minutes: 20
     permissions:
       contents: read
     outputs:
@@ -443,21 +494,25 @@ jobs:
           echo "receipt_sha256=$(sha256sum "$desktop/agent-phone-release.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: agent-phone-${{ needs.preflight.outputs.channel }}
+          name: agent-phone-${{ needs.preflight.outputs.channel }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/agent-phone/
           if-no-files-found: error
   # The Windows x64 installer: built and signed through Azure Artifact Signing with the
   # release environment's federated identity (no secret), launched as a standard user, then
   # frozen with what proves it. The draft job folds it into the Mac release.
   build-windows:
-    needs: [preflight, discover, agent-phone]
+    needs: [preflight, discover]
     if: needs.discover.outputs.skip == 'false' && needs.discover.outputs.reuse == 'false' && needs.preflight.outputs.windows == 'true'
     runs-on: windows-2025
     environment: release
     timeout-minutes: 150
     permissions:
       contents: read
+      actions: read
       id-token: write
+    outputs:
+      agent_phone_receipt: ${{ steps.agent-phone.outputs.receipt_sha256 }}
+      artifact: desktop-windows-${{ needs.preflight.outputs.channel }}-${{ github.run_attempt }}
     env:
       OPENSTEER_RELEASE_TRACK: ${{ needs.preflight.outputs.channel }}
       OPENSTEER_DESKTOP_TARGET_ARCH: amd64
@@ -498,6 +553,51 @@ jobs:
           ref: ${{ needs.preflight.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      # Beside the installs. A rerun leaves the artifacts of earlier attempts, and lists a job it does
+      # not run again with that job's own times, so this takes the artifact made while the job ran.
+      - name: Fetch the signed Agent Phone
+        id: agent-phone
+        background: true
+        timeout-minutes: 50
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: agent-phone-${{ needs.preflight.outputs.channel }}
+        run: |
+          cd "$RUNNER_TEMP"
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          until
+            job=$(gh api "$run/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '.jobs[] |
+              select(.name == "agent-phone" and .conclusion) | [.conclusion, .started_at, .completed_at] | join(" ")') &&
+              [[ -n "$job" ]]
+          do
+            sleep 10
+          done
+          read -r result started completed <<< "$job"
+          if [[ "$result" != success ]]; then
+            echo "::error::The agent-phone job ended as $result."
+            exit 1
+          fi
+          fetch() {
+            rm -rf agent-phone
+            name=$(gh api --paginate "$run/artifacts?per_page=100" --jq ".artifacts[] | select((.name | startswith(\"$ARTIFACT-\"))
+              and .created_at >= \"$started\" and .created_at <= \"$completed\").name") || return
+            if [[ -z "$name" ]]; then
+              echo "GitHub does not list its artifact."
+              return 1
+            fi
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$name" --dir agent-phone
+          }
+          # The artifact exists now: an error that stays for five minutes is not a delay.
+          tries=0
+          until error=$(fetch 2>&1); do
+            echo "$error"
+            if ((++tries == 20)); then
+              echo "::error::Could not fetch the signed Agent Phone: ${error##*$'\n'}"
+              exit 1
+            fi
+            sleep 15
+          done
+          echo "receipt_sha256=$(sha256sum < agent-phone/desktop/agent-phone-release.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/ci-setup
         with:
           go: "false"
@@ -548,28 +648,6 @@ jobs:
       - run: |
           test "$(node -p process.arch)" = x64
           node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.OPENSTEER_SOURCE_REVISION, process.env.OPENSTEER_RELEASE_VERSION)'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: agent-phone-${{ needs.preflight.outputs.channel }}
-          path: ${{ runner.temp }}/agent-phone
-      # Each copy must carry the receipt the Agent Phone job produced for this source.
-      - name: Stage the signed Agent Phone
-        shell: pwsh
-        env:
-          OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256: ${{ needs.agent-phone.outputs.receipt_sha256 }}
-        run: |
-          $source = Join-Path $env:RUNNER_TEMP agent-phone
-          $targets = [ordered]@{
-            desktop = 'apps\desktop\generated-resources\agent-phone'
-            web = 'apps\web\public\agent-phone'
-          }
-          foreach ($part in $targets.Keys) {
-            $destination = $targets[$part]
-            New-Item -ItemType Directory -Force -Path $destination | Out-Null
-            Copy-Item -Path (Join-Path $source "$part\*") -Destination $destination -Recurse -Force
-            node scripts/release-agent-phone.cjs $destination (Join-Path $destination agent-phone-release.json)
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
       - name: Checkout launch tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -584,6 +662,25 @@ jobs:
           Set-Location $tooling
           pnpm install --frozen-lockfile --prefer-offline
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Wait for the signed Agent Phone
+        wait: agent-phone
+      - name: Stage the signed Agent Phone
+        shell: pwsh
+        env:
+          OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256: ${{ steps.agent-phone.outputs.receipt_sha256 }}
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP agent-phone
+          $targets = [ordered]@{
+            desktop = 'apps\desktop\generated-resources\agent-phone'
+            web = 'apps\web\public\agent-phone'
+          }
+          foreach ($part in $targets.Keys) {
+            $destination = $targets[$part]
+            New-Item -ItemType Directory -Force -Path $destination | Out-Null
+            Copy-Item -Path (Join-Path $source "$part\*") -Destination $destination -Recurse -Force
+            node scripts/release-agent-phone.cjs $destination (Join-Path $destination agent-phone-release.json)
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       # Legacy TrustedSigning + Azure CLI login: kept only so pre-pinned-jar Insiders can still
       # promote to Stable. New checkouts carry windows-signer.json and use direct Entra OIDC.
       - name: Install TrustedSigning module
@@ -659,7 +756,7 @@ jobs:
       - name: Build and sign Windows desktop
         shell: pwsh
         env:
-          OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256: ${{ needs.agent-phone.outputs.receipt_sha256 }}
+          OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256: ${{ steps.agent-phone.outputs.receipt_sha256 }}
         run: |
           pnpm desktop:build-release:windows --out (Join-Path $env:RUNNER_TEMP windows-build)
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -729,7 +826,7 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: desktop-windows-${{ needs.preflight.outputs.channel }}
+          name: desktop-windows-${{ needs.preflight.outputs.channel }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/prepared-windows/
           if-no-files-found: error
       - name: Clear Azure signing session
@@ -849,6 +946,7 @@ jobs:
       VERSION: ${{ needs.preflight.outputs.version }}
     outputs:
       built: ${{ steps.part.outputs.built }}
+      artifact: home-part-${{ github.run_attempt }}
     steps:
       # An Insider is built from its source. A Stable only takes over, with main's tooling, which an
       # older insider's source may lack.
@@ -883,19 +981,31 @@ jobs:
           compression-level: 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: home-part
+          name: home-part-${{ github.run_attempt }}
           path: ${{ runner.temp }}/home-images/home/
           if-no-files-found: ignore
       - id: part
         run: if [[ -f "$RUNNER_TEMP/home-images/home/home.json" ]]; then echo built=true >> "$GITHUB_OUTPUT"; fi
   draft:
-    needs: [preflight, build, build-windows, home-images]
+    needs: [preflight, build, agent-phone, build-windows, home-images]
     # Every release preflight says ships Windows needs its Windows part; a Mac-only one never has one.
     if: ${{ !cancelled() && needs.build.result == 'success' && ((needs.preflight.outputs.windows == 'true' && needs['build-windows'].result == 'success') || (needs.preflight.outputs.windows != 'true' && needs['build-windows'].result == 'skipped')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Check that the apps carry the Agent Phone this release built
+        env:
+          BUILT: ${{ needs.agent-phone.outputs.receipt_sha256 }}
+          MAC: ${{ needs.build.outputs.agent_phone_receipt }}
+          SHIPS_WINDOWS: ${{ needs.preflight.outputs.windows }}
+          WINDOWS: ${{ needs.build-windows.outputs.agent_phone_receipt }}
+        run: |
+          if [[ -z "$BUILT" || "$MAC" != "$BUILT" ]] ||
+            [[ "$SHIPS_WINDOWS" == true && "$WINDOWS" != "$BUILT" ]]; then
+            echo "::error::An app carries another Agent Phone than this release built. Rerun all jobs."
+            exit 1
+          fi
       # Drafting tooling comes from verified main, like publishing: an older source's
       # stricter manifest schema must not refuse fields newer checks record. The tag still
       # targets the manifest's source commit.
@@ -908,12 +1018,12 @@ jobs:
           go: "false"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: desktop-${{ needs.preflight.outputs.channel }}
+          name: ${{ needs.build.outputs.artifact }}
           path: ${{ runner.temp }}/prepared
       - if: needs.preflight.outputs.windows == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: desktop-windows-${{ needs.preflight.outputs.channel }}
+          name: ${{ needs.build-windows.outputs.artifact }}
           path: ${{ runner.temp }}/prepared-windows
       # The checked Mac and Windows parts become one release directory, drafted as before.
       - name: Merge the Mac and Windows release bytes
@@ -926,7 +1036,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: home-part
+          name: ${{ needs.home-images.outputs.artifact }}
           path: ${{ runner.temp }}/home-part
       # The apps go out as they are when this fails.
       - name: Name the Home's images in the release

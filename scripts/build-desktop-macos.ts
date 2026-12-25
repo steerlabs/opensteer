@@ -208,10 +208,17 @@ if (unsigned) {
   const receipt = path.join(out, agentPhoneReceiptName);
   await copyFile(path.join(phone, agentPhoneReceiptName), receipt);
   const digest = await sha256File(receipt);
-  verifyAgentPhoneRelease(phone, receipt, { sourceRevision: sha, version, receiptSha256: digest });
+  const expectedReceiptDigest = env.OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256?.trim();
+  if (expectedReceiptDigest && expectedReceiptDigest !== digest)
+    throw new Error("Agent Phone release receipt digest disagrees with the trusted release input.");
+  verifyAgentPhoneRelease(phone, receipt, {
+    sourceRevision: sha,
+    version,
+    receiptSha256: expectedReceiptDigest || digest,
+  });
   Object.assign(env, {
     OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT: receipt,
-    OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256: digest,
+    OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256: expectedReceiptDigest || digest,
   });
   await desktop("exec", "tsx", "scripts/build-personal-runtime.ts");
   for (const helper of signedMacHelpers) await desktop(helper.command);

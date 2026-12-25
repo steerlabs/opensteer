@@ -517,8 +517,10 @@ test("release native proof and release builds share a toolchain; release caches 
     signStep?.env?.OPENSTEER_RELEASE_POSTGRES_CACHE_HIT,
     "${{ steps.postgres-prepare.outputs.ready }}",
   );
-  const caches = release.jobs.build.steps.filter((step) => step.uses?.startsWith("actions/cache@"));
-  assert.equal(caches.length, 4);
+  const cachesOf = (job) => job.steps.filter((step) => step.uses?.startsWith("actions/cache@"));
+  assert.equal(cachesOf(release.jobs.build).length, 3);
+  // Gradle runs in the Agent Phone's own job.
+  const caches = [...cachesOf(release.jobs.build), ...cachesOf(release.jobs["agent-phone"])];
   const fingerprint = release.jobs.build.steps.find((step) => step.id === "native-cache");
   assert.equal(fingerprint?.env?.OPENSTEER_APPLE_TEAM_ID, "${{ vars.APPLE_TEAM_ID }}");
   const builderBase = parse(readFileSync("apps/desktop/electron-builder.base.yml", "utf8"));

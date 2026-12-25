@@ -85,3 +85,35 @@ it("runs apksigner's jar on Java on Windows, where it is a batch file Node canno
     args: jar,
   });
 });
+
+it.each(["build-desktop-macos.ts", "build-desktop-installer.ts"])(
+  "%s refuses a receipt other than the one its caller names",
+  async (script) => {
+    const source = readFileSync(path.resolve("scripts", script), "utf8");
+    const start = source.indexOf("const digest = await sha256File(receipt);");
+    const end = source.indexOf("Object.assign(env, {", start);
+    expect(start).toBeGreaterThan(0);
+    // The script builds a whole release around these lines, so they run by themselves.
+    const check = new Function(
+      "env, sha256File, verifyAgentPhoneRelease, receipt, phone, sha, version",
+      `return (async () => { ${source.slice(start, end)} })();`,
+    ) as (...args: unknown[]) => Promise<void>;
+    const run = async (expected?: string) => {
+      const verified: unknown[] = [];
+      await check(
+        { OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256: expected },
+        async () => "staged",
+        (_phone: string, _receipt: string, options: unknown) => verified.push(options),
+        "receipt",
+        "phone",
+        "sha",
+        "1.2.3",
+      );
+      return verified;
+    };
+    const verified = [{ sourceRevision: "sha", version: "1.2.3", receiptSha256: "staged" }];
+    expect(await run("staged")).toEqual(verified);
+    expect(await run()).toEqual(verified);
+    await expect(run("another")).rejects.toThrow(/disagrees with the trusted release input/);
+  },
+);

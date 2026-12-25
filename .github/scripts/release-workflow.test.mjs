@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -279,9 +280,6 @@ test("an automatic run and a dispatched insider for the same commit never build 
 test("read-only preflight, secret-free discovery and only stable publication approval", () => {
   assert.deepEqual(workflow.permissions, { contents: "read" });
   assert.doesNotMatch(text, /pull_request_target|OPENSTEER_DESKTOP_UPDATE_/);
-  const agentPhoneBuild = workflow.jobs.build.steps.find(
-    (step) => step.name === "Build signed Agent Phone",
-  );
   // The one local action comes with the checked-out source, and pins what it uses in turn.
   const pinned = /^[\w-]+\/[\w-]+(?:\/[\w-]+)*@[a-f0-9]{40}$/;
   const setup = parseDocument(
@@ -301,7 +299,9 @@ test("read-only preflight, secret-free discovery and only stable publication app
       contents: ["discover", "draft", "publish-insider", "publish-stable"].includes(name)
         ? "write"
         : "read",
-      ...(["preflight", "home-publish"].includes(name) ? { actions: "read" } : {}),
+      ...(["preflight", "build", "build-windows", "home-publish"].includes(name)
+        ? { actions: "read" }
+        : {}),
       // Account and Windows signing federate the run's identity; neither holds a secret.
       ...(["account", "build-windows"].includes(name) ? { "id-token": "write" } : {}),
       ...(name === "home-publish" ? { packages: "write" } : {}),
@@ -321,9 +321,21 @@ test("read-only preflight, secret-free discovery and only stable publication app
       if (step.uses?.startsWith("actions/checkout@"))
         assert.equal(step.with["persist-credentials"], false);
       if (JSON.stringify(step).includes("secrets.") && name !== "build") {
-        // The Linux Agent Phone build holds the keystore exactly as the Mac build does.
+        // One step holds the Agent Phone's key, and removes it as it ends.
         if (name === "agent-phone") {
-          assert.deepEqual(step, agentPhoneBuild);
+          assert.equal(step.name, "Build signed Agent Phone");
+          assert.deepEqual(step.env, {
+            KEYSTORE_BASE64: "${{ secrets.OPENSTEER_AGENT_PHONE_KEYSTORE_BASE64 }}",
+            OPENSTEER_AGENT_PHONE_KEYSTORE_PASSWORD:
+              "${{ secrets.OPENSTEER_AGENT_PHONE_KEYSTORE_PASSWORD }}",
+            OPENSTEER_AGENT_PHONE_KEY_PASSWORD:
+              "${{ secrets.OPENSTEER_AGENT_PHONE_KEYSTORE_PASSWORD }}",
+            OPENSTEER_AGENT_PHONE_KEY_ALIAS: "${{ vars.OPENSTEER_AGENT_PHONE_KEY_ALIAS }}",
+            OPENSTEER_AGENT_PHONE_KEYSTORE: "${{ runner.temp }}/release-keys/phone.keystore",
+          });
+          assert.match(step.run, /umask 077/);
+          assert.match(step.run, /trap 'rm -f "\$OPENSTEER_AGENT_PHONE_KEYSTORE"' EXIT/);
+          assert.match(step.run, /pnpm build:agent-phone --release\n$/);
           continue;
         }
         assert.equal(name, "account");
@@ -335,6 +347,7 @@ test("read-only preflight, secret-free discovery and only stable publication app
       }
       assert.doesNotMatch(step.run ?? "", /\$\{\{\s*(inputs\.|github\.ref)/);
     }
+    if (name !== "agent-phone") assert.doesNotMatch(JSON.stringify(job), /AGENT_PHONE_KEY/, name);
   }
   assert.equal(workflow.jobs.discover.needs, "preflight");
   // A Beta must never reach people before the Account service it may depend on.
@@ -1717,9 +1730,9 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
     "${{ needs.preflight.outputs.windows }}",
   );
   assert.deepEqual(phone.needs, ["preflight", "discover"]);
-  assert.deepEqual(windows.needs, ["preflight", "discover", "agent-phone"]);
+  assert.deepEqual(windows.needs, ["preflight", "discover"]);
   assert.equal(windows["timeout-minutes"], 150);
-  assert.equal(phone["timeout-minutes"], 45);
+  assert.equal(phone["timeout-minutes"], 20);
   for (const job of ["agent-phone", "build-windows"]) {
     const runs = (windowsOutput, skip = "false", reuse = "false") =>
       Boolean(
@@ -1730,9 +1743,11 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
           },
         }),
       );
+    // The Mac app bundles the Agent Phone too, so a Mac-only Stable builds it as well.
+    const macOnly = job === "agent-phone";
     assert.equal(runs("true"), true, job);
-    assert.equal(runs("false"), false, job);
-    assert.equal(runs(undefined), false, job);
+    assert.equal(runs("false"), macOnly, job);
+    assert.equal(runs(undefined), macOnly, job);
     assert.equal(runs("true", "true"), false, job);
     assert.equal(runs("true", "false", "true"), false, job);
   }
@@ -1741,16 +1756,16 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
     [build, workflow.jobs.draft].flatMap((job) => job.steps.flatMap((step) => step.uses ?? [])),
   );
   trusted.add("azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6");
-  // As the Mac build pinned it until it took its machine's own Java.
+  // As the Mac build pinned them until it took its machine's own Java and Android build tools.
   trusted.add("actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1");
+  trusted.add("android-actions/setup-android@035682743ab223ec9c6169af09811dff8247e520");
   for (const job of [phone, windows])
     for (const step of job.steps) if (step.uses) assert.ok(trusted.has(step.uses), step.uses);
   const setupGo = (job) => job.steps.find((step) => step.uses?.startsWith("actions/setup-go@"));
   assert.deepEqual(setupGo(windows).with, setupGo(build).with);
-  const gradle = (job) =>
-    job.steps.find((step) => step.name === "Cache Gradle dependencies for releases");
-  assert.deepEqual(gradle(phone).with, gradle(build).with);
-  assert.equal(gradle(phone).with["restore-keys"], undefined);
+  const gradle = phone.steps.find((step) => step.name === "Cache Gradle dependencies for releases");
+  assert.match(gradle.with.key, /^release-only-gradle-v2-/);
+  assert.equal(gradle.with["restore-keys"], undefined);
   // Job env cannot read the runner context; nothing there or anywhere in Windows is a secret.
   for (const job of [phone, windows])
     for (const [name, value] of Object.entries(job.env ?? {}))
@@ -1793,17 +1808,8 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
   const install = index((step) => step.run?.includes("stampReleaseVersion"));
   assert.match(steps[install].run, /^test "\$\(node -p process\.arch\)" = x64\nnode -e /);
   assert.ok(index((step) => step.uses === "./.github/actions/ci-setup") < install);
-  // The Agent Phone comes from its own job and is verified against that job's receipt digest.
-  const phoneDownload = index(
-    (step) => step.with?.name === "agent-phone-${{ needs.preflight.outputs.channel }}",
-  );
   const staged = named("Stage the signed Agent Phone");
-  assert.ok(install < phoneDownload && phoneDownload < staged);
-  assert.equal(
-    steps[staged].env.OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256,
-    "${{ needs.agent-phone.outputs.receipt_sha256 }}",
-  );
-  assert.match(steps[staged].run, /node scripts\/release-agent-phone\.cjs/);
+  assert.ok(install < staged);
   assert.equal(phone.outputs.receipt_sha256, "${{ steps.stage.outputs.receipt_sha256 }}");
   const phoneStage = phone.steps.find((step) => step.id === "stage");
   assert.match(
@@ -1812,7 +1818,7 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
   );
   const phoneUpload = phone.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
   assert.deepEqual(phoneUpload.with, {
-    name: "agent-phone-${{ needs.preflight.outputs.channel }}",
+    name: "agent-phone-${{ needs.preflight.outputs.channel }}-${{ github.run_attempt }}",
     path: "${{ runner.temp }}/agent-phone/",
     "if-no-files-found": "error",
   });
@@ -1858,7 +1864,7 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
   const signed = named("Build and sign Windows desktop");
   assert.equal(
     steps[signed].env.OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256,
-    "${{ needs.agent-phone.outputs.receipt_sha256 }}",
+    "${{ steps.agent-phone.outputs.receipt_sha256 }}",
   );
   assert.equal(steps[signed].env.OPENSTEER_WINDOWS_SIGNER, undefined);
   for (const legacyStep of [module, steps[login], steps[token]])
@@ -1918,11 +1924,9 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
     /\$feedName = if \(\$env:OPENSTEER_RELEASE_TRACK -eq 'beta'\) \{ 'insider\.yml' \} else \{ 'latest\.yml' \}/,
   );
   assert.match(prepared.run, /--out "\$env:RUNNER_TEMP\\prepared-windows" --launch-check-passed/);
-  const upload = steps.find(
-    (step) => step.with?.name === "desktop-windows-${{ needs.preflight.outputs.channel }}",
-  );
+  const upload = steps.find((step) => step.with?.path === "${{ runner.temp }}/prepared-windows/");
   assert.deepEqual(upload.with, {
-    name: "desktop-windows-${{ needs.preflight.outputs.channel }}",
+    name: windows.outputs.artifact,
     path: "${{ runner.temp }}/prepared-windows/",
     "if-no-files-found": "error",
   });
@@ -1934,9 +1938,256 @@ test("Windows builds in its own signed, launch-checked job only when preflight s
     if (/^(pnpm|node|sdkmanager|az account)\b/m.test(step.run))
       assert.match(step.run, /if \(\$LASTEXITCODE\) \{ exit \$LASTEXITCODE \}/, step.name);
 });
+test("both apps start beside the Agent Phone's build and take what this run built", () => {
+  const { build, "build-windows": windows, "agent-phone": phone, draft } = workflow.jobs;
+  // A job reads only the outputs of jobs it waits for; any other renders empty.
+  for (const [name, job] of Object.entries(workflow.jobs))
+    for (const [, read] of JSON.stringify(job).matchAll(/needs\.([a-z-]+)\./g))
+      assert.ok([job.needs ?? []].flat().includes(read), `${name} reads ${read}`);
+  for (const job of [build, windows]) {
+    assert.ok(!job.needs.includes("agent-phone"));
+    const at = (name) => job.steps.findIndex((step) => step.name === name);
+    const fetched = at("Fetch the signed Agent Phone");
+    const waited = at("Wait for the signed Agent Phone");
+    const staged = at("Stage the signed Agent Phone");
+    const signed = job.steps.findIndex((step) => /^pnpm desktop:build-release/m.test(step.run));
+    assert.equal(job.steps[fetched].background, true);
+    assert.ok(job.steps[fetched]["timeout-minutes"] < job["timeout-minutes"]);
+    assert.equal(job.steps[fetched]["continue-on-error"], undefined);
+    assert.equal(job.steps[waited].wait, job.steps[fetched].id);
+    assert.ok(fetched >= 0 && fetched < waited && waited + 1 === staged && staged < signed);
+    assert.deepEqual(
+      job.steps[fetched],
+      build.steps.find((step) => step.id === "agent-phone"),
+    );
+    // Every later check is against the receipt this job reports to the draft.
+    const digest = "${{ steps.agent-phone.outputs.receipt_sha256 }}";
+    assert.equal(job.outputs.agent_phone_receipt, digest);
+    assert.equal(job.steps[staged].env.OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256, digest);
+    for (const copy of [
+      /apps.desktop.generated-resources.agent-phone/,
+      /apps.web.public.agent-phone/,
+    ])
+      assert.match(job.steps[staged].run, copy);
+    assert.match(job.steps[staged].run, /node scripts\/release-agent-phone\.cjs/);
+  }
+
+  const fetch = build.steps.find((step) => step.id === "agent-phone");
+  assert.equal(fetch.env.ARTIFACT, "agent-phone-${{ needs.preflight.outputs.channel }}");
+  const first = ["2026-12-25T01:21:00Z", "2026-12-25T01:24:00Z"];
+  const second = ["2026-12-25T01:26:10Z", "2026-12-25T01:29:10Z"];
+  // Each poll takes the next answer, an undefined one being a failed request, and each look at the
+  // artifacts the next listing, whose last one stays.
+  const fetching = (answers, listings, { ran = second, failedDownloads = 0 } = {}) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "opensteer-fetch-step-"));
+    try {
+      const lines = (name, values) =>
+        writeFileSync(
+          path.join(dir, name),
+          values.map((value) => `${value === undefined ? "" : JSON.stringify(value)}\n`).join(""),
+        );
+      lines(
+        "polls",
+        answers.map((conclusion) => {
+          if (conclusion === undefined) return undefined;
+          const jobs = [
+            { name: "preflight", conclusion: "success" },
+            { name: "build", conclusion: null },
+          ];
+          if (conclusion !== "unlisted")
+            jobs.push({
+              name: "agent-phone",
+              conclusion,
+              run_attempt: 2,
+              started_at: ran[0],
+              completed_at: conclusion && ran[1],
+            });
+          return { jobs };
+        }),
+      );
+      lines(
+        "listings",
+        listings.map((artifacts) => artifacts && { artifacts }),
+      );
+      writeFileSync(path.join(dir, "failures"), "failure\n".repeat(failedDownloads));
+      for (const name of ["output", "slept"]) writeFileSync(path.join(dir, name), "");
+      const bin = path.join(dir, "bin");
+      mkdirSync(bin);
+      // The step's own commands: Git Bash on Windows has these, and no unzip, jq or shasum.
+      for (const name of ["cut", "rm", "sha256sum"])
+        symlinkSync(
+          execFileSync("bash", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim(),
+          path.join(bin, name),
+        );
+      for (const [name, script] of Object.entries({
+        gh: `next() { value=$(head -1 "$1"); sed 1d "$1" > rest; if [[ -s rest || "$1" == polls ]]; then mv rest "$1"; fi; }
+fail() { echo '{"message":"no"}'; echo "gh: $1" >&2; exit 1; }
+[[ "$2" == download && -e agent-phone ]] && fail "a half-written folder"
+answer() { [[ -n "$value" ]] || fail "Server Error (HTTP 502)"; jq -r "$1" <<< "$value"; }
+cd "${dir}"
+case "$*" in
+  "api repos/o/r/actions/runs/7/attempts/2/jobs"*) next polls; answer "$4" ;;
+  "api --paginate repos/o/r/actions/runs/7/artifacts"*) next listings; answer "$5" ;;
+  "run download 7 --repo o/r --name agent-phone-beta-"[12]" --dir agent-phone")
+    mkdir -p agent-phone/desktop
+    if [[ -s failures ]]; then sed 1d failures > rest; mv rest failures; fail "connection reset"; fi
+    echo "$7" > agent-phone/desktop/agent-phone-release.json ;;
+  *) fail "unexpected: $*" ;;
+esac`,
+        // Ends a loop that would never stop.
+        sleep: `echo "$1" >> "${dir}/slept"; [[ $(wc -l < "${dir}/slept") -lt 40 ]]`,
+      }))
+        writeFileSync(
+          path.join(bin, name),
+          `#!/bin/bash\nPATH="${process.env.PATH}"\n${script}\n`,
+          { mode: 0o755 },
+        );
+      const result = spawnSync("/bin/bash", ["-eo", "pipefail", "-c", fetch.run], {
+        encoding: "utf8",
+        env: {
+          PATH: bin,
+          RUNNER_TEMP: dir,
+          ARTIFACT: "agent-phone-beta",
+          GITHUB_OUTPUT: path.join(dir, "output"),
+          GITHUB_REPOSITORY: "o/r",
+          GITHUB_RUN_ATTEMPT: "2",
+          GITHUB_RUN_ID: "7",
+        },
+      });
+      const left = (name) => readFileSync(path.join(dir, name), "utf8").split("\n").slice(0, -1);
+      return {
+        ...result,
+        output: readFileSync(path.join(dir, "output"), "utf8"),
+        unread: left("polls").length,
+        waited: left("slept").reduce((sum, seconds) => sum + Number(seconds), 0),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const receipt = ({ name }) =>
+    `receipt_sha256=${createHash("sha256").update(`${name}\n`).digest("hex")}\n`;
+  // A full rerun: the first attempt's artifact is there from the start, with the higher ID.
+  const earlier = { id: 90, name: "agent-phone-beta-1", created_at: "2026-12-25T01:23:54Z" };
+  const other = { id: 50, name: "desktop-timings-beta", created_at: "2026-12-25T01:27:00Z" };
+  const current = { id: 20, name: "agent-phone-beta-2", created_at: "2026-12-25T01:29:06Z" };
+  const all = [earlier, other, current];
+  for (const [answers, listings, options] of [
+    [["unlisted", null, undefined, "success"], [all]],
+    [["success"], [all], { failedDownloads: 2 }],
+    // GitHub lists it late: the first attempt's is never taken in its place.
+    [["success"], [undefined, [earlier, other], all]],
+  ]) {
+    const done = fetching(answers, listings, options);
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.equal(done.output, receipt(current));
+    assert.equal(done.unread, 0);
+  }
+  // Rerunning only failed jobs lists the job that succeeded before, with the times it really ran.
+  assert.equal(fetching(["success"], [all], { ran: first }).output, receipt(earlier));
+  for (const conclusion of ["failure", "cancelled"]) {
+    const stopped = fetching([null, conclusion, "success"], [all]);
+    assert.equal(stopped.status, 1, conclusion);
+    assert.match(stopped.stdout, new RegExp(`agent-phone job ended as ${conclusion}`));
+    assert.deepEqual([stopped.output, stopped.unread], ["", 1]);
+  }
+  // An error that stays ends the step in minutes, and is named.
+  for (const [listing, failedDownloads, error] of [
+    [undefined, 0, /^::error::.*HTTP 502/m],
+    [[earlier], 0, /^::error::.*does not list its artifact/m],
+    [all, 99, /^::error::.*connection reset/m],
+  ]) {
+    const stopped = fetching(["success"], [listing], { failedDownloads });
+    assert.equal(stopped.status, 1);
+    assert.match(stopped.stdout, error);
+    assert.equal(stopped.output, "");
+    assert.ok(stopped.waited >= 240 && stopped.waited <= 300, String(stopped.waited));
+  }
+
+  // The receipt reaches the draft apart from the artifact, before anything is drafted.
+  assert.equal(phone.outputs.receipt_sha256, "${{ steps.stage.outputs.receipt_sha256 }}");
+  const check = draft.steps[0];
+  assert.deepEqual(check.env, {
+    BUILT: "${{ needs.agent-phone.outputs.receipt_sha256 }}",
+    MAC: "${{ needs.build.outputs.agent_phone_receipt }}",
+    SHIPS_WINDOWS: "${{ needs.preflight.outputs.windows }}",
+    WINDOWS: "${{ needs.build-windows.outputs.agent_phone_receipt }}",
+  });
+  assert.equal(check.if, undefined);
+  for (const [BUILT, MAC, SHIPS_WINDOWS, WINDOWS, status] of [
+    ["a", "a", "true", "a", 0],
+    ["a", "a", "false", "", 0],
+    ["a", "b", "true", "a", 1],
+    ["a", "a", "true", "b", 1],
+    ["a", "a", "true", "", 1],
+    ["a", "", "false", "", 1],
+    ["", "", "false", "", 1],
+  ])
+    assert.equal(
+      spawnSync("bash", ["-eo", "pipefail", "-c", check.run], {
+        env: { PATH: process.env.PATH, BUILT, MAC, SHIPS_WINDOWS, WINDOWS },
+      }).status,
+      status,
+      JSON.stringify([BUILT, MAC, SHIPS_WINDOWS, WINDOWS]),
+    );
+});
+test("the draft reads each file by the name its own attempt gave it", () => {
+  const { draft } = workflow.jobs;
+  const downloads = draft.steps.filter((step) =>
+    step.uses?.startsWith("actions/download-artifact@"),
+  );
+  // download-artifact takes the highest ID of one name, which can be an earlier attempt's.
+  const makers = downloads.map(
+    (step) => /^\$\{\{ needs\.([a-z-]+)\.outputs\.artifact \}\}$/.exec(step.with.name)?.[1],
+  );
+  assert.deepEqual(makers, ["build", "build-windows", "home-images"]);
+  for (const name of makers) {
+    const { artifact } = workflow.jobs[name].outputs;
+    assert.match(artifact, /-\$\{\{ github\.run_attempt \}\}$/, name);
+    assert.equal(
+      workflow.jobs[name].steps.filter((step) => step.with?.name === artifact).length,
+      1,
+    );
+  }
+});
+test("the packaged Mac app was verified against the receipt this job fetched", () => {
+  const steps = workflow.jobs.build.steps;
+  const signing = steps.find((step) => step.name === "Sign, notarize and staple desktop");
+  const digest = "OPENSTEER_AGENT_PHONE_RELEASE_RECEIPT_SHA256";
+  assert.equal(signing.env[digest], "${{ steps.agent-phone.outputs.receipt_sha256 }}");
+  const checked = signing.run.slice(signing.run.indexOf("pnpm desktop:build-release"));
+  const dir = mkdtempSync(path.join(tmpdir(), "opensteer-receipt-step-"));
+  try {
+    mkdirSync(path.join(dir, "macos-build"));
+    writeFileSync(path.join(dir, "macos-build", "agent-phone-release.json"), "receipt");
+    writeFileSync(path.join(dir, "pnpm"), "#!/bin/sh\n", { mode: 0o755 });
+    for (const [receipt, status] of [
+      ["receipt", 0],
+      ["another", 1],
+    ])
+      assert.equal(
+        spawnSync("bash", ["-euo", "pipefail", "-c", checked], {
+          env: {
+            PATH: `${dir}:${process.env.PATH}`,
+            RUNNER_TEMP: dir,
+            [digest]: createHash("sha256").update(receipt).digest("hex"),
+          },
+        }).status,
+        status,
+      );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", () => {
   const draft = workflow.jobs.draft;
-  assert.deepEqual(draft.needs, ["preflight", "build", "build-windows", "home-images"]);
+  assert.deepEqual(draft.needs, [
+    "preflight",
+    "build",
+    "agent-phone",
+    "build-windows",
+    "home-images",
+  ]);
   const enabled = (windows, build, buildWindows, homeImages = "success") =>
     Boolean(
       runInNewContext(unwrap(draft.if), {
@@ -1971,12 +2222,12 @@ test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", (
   const windowsDownload = steps[merge - 1];
   const macDownload = steps[merge - 2];
   assert.deepEqual(macDownload.with, {
-    name: "desktop-${{ needs.preflight.outputs.channel }}",
+    name: "${{ needs.build.outputs.artifact }}",
     path: "${{ runner.temp }}/prepared",
   });
   assert.equal(macDownload.if, undefined);
   assert.deepEqual(windowsDownload.with, {
-    name: "desktop-windows-${{ needs.preflight.outputs.channel }}",
+    name: "${{ needs.build-windows.outputs.artifact }}",
     path: "${{ runner.temp }}/prepared-windows",
   });
   for (const step of [windowsDownload, steps[merge]])
