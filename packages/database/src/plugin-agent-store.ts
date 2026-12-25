@@ -286,10 +286,8 @@ export class PluginAgentStore {
       for (const request of requests) {
         await scrubRequest(tx, request, title);
         await refreshRequestState(tx, request.id);
-        if (request.originatingThreadId) mutation.purge(`thread:${request.originatingThreadId}`);
-        if (request.originatingNodeId) mutation.fence(`node:${request.originatingNodeId}`);
       }
-      if (requests.length) mutation.fence("shell");
+      if (requests.length) mutation.forgetHistory();
       if (ids.length) {
         // Match the disconnect lock order: requests first, then executions in ID order.
         const completed = await tx
@@ -410,7 +408,10 @@ export class PluginAgentStore {
           .set({
             result: null,
             reason: pluginAccountDisconnected,
-            state: "interrupted",
+            // Work that was open ends here. Finished work keeps how it ended; only its result goes.
+            state: sql<
+              PluginExecutionRecord["state"]
+            >`case when state = any(${liveExecutionStates}::text[]) then 'interrupted' else state end`,
             updatedAt: now,
           })
           .where(
@@ -422,10 +423,8 @@ export class PluginAgentStore {
       const cancelled = new Set(await cancellation?.apply());
       for (const request of requests) {
         if (!cancelled.has(request.id)) await refreshRequestState(tx, request.id);
-        if (request.originatingThreadId) mutation.purge(`thread:${request.originatingThreadId}`);
-        if (request.originatingNodeId) mutation.fence(`node:${request.originatingNodeId}`);
       }
-      if (requests.length) mutation.fence("shell");
+      if (requests.length) mutation.forgetHistory();
       return lockedExecutions.filter(({ state }) =>
         ["running", "waiting", "answered"].includes(state),
       );

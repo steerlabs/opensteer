@@ -9,7 +9,6 @@ import {
   PersonalShellSnapshotSchema,
   type PersonalResumeCursor,
   type PersonalScope,
-  type PersonalSubscriptionId,
   type ScopedClientMessage,
   type ScopedHostMessage,
 } from "@opensteer/protocol/personal-sync";
@@ -448,50 +447,6 @@ export class ScopedPersonalStream {
           this.#reconcile();
         })
         .catch(() => undefined);
-  }
-
-  revokeDetails(affected: readonly PersonalSubscriptionId[]) {
-    const scopes = affected.flatMap((id) =>
-      id === "shell" ? [] : (this.#slots.get(id)?.scope ?? []),
-    );
-    const roots = new Set(
-      scopes.filter(({ kind }) => kind === "thread").map(({ threadId }) => threadId),
-    );
-    for (const detail of this.#details.values()) {
-      if (!scopes.includes(detail.scope) && !roots.has(detail.scope.threadId)) continue;
-      detail.saved = "read";
-      delete detail.unconfirmed;
-      const generation = detail.transcript.getSnapshot().generation;
-      detail.transcript.apply({
-        type: "host.removed",
-        scope: detail.scope,
-        subscriptionId: detail.slot ?? "detail:0",
-        generation,
-        reason: "unavailable",
-      });
-      this.#deactivate(detail);
-      this.#removeCheckpoint(detail.scope);
-    }
-    // A future offline launch must not restore a revoked row from the last shell.
-    if (roots.size && this.#startup) {
-      if (this.#readIdentity()) this.#removeCheckpoint(shellScope);
-      else {
-        // The socket beat the saved read. No viewer is known to narrow the purge to.
-        this.#authority++;
-        this.#lateShell = undefined;
-        this.#purge(undefined);
-      }
-    }
-    for (const threadId of roots) {
-      if (this.#warmCheckpoint?.threadId === threadId) this.#warmCheckpoint = undefined;
-      this.shell.removeTask(threadId);
-      const identity = this.#readIdentity();
-      if (identity && this.cache)
-        this.#enqueue(`thread-cache:${threadId}`, () =>
-          this.cache!.removeThread(identity, threadId),
-        );
-    }
-    return scopes;
   }
 
   /**
