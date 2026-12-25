@@ -35,6 +35,7 @@ import {
   ToolSearchListing,
   ElicitationFailed,
   invocationAccounts,
+  type AppAccounts,
   type OwnerId,
   type PluginEngine,
   type ToolSearchInput,
@@ -157,6 +158,43 @@ export interface EngineHostCallbacks {
 }
 export const accountSelectionDigest = (accounts: unknown) =>
   createHash("sha256").update(canonicalJson(accounts)).digest("hex");
+
+/** The account a tool call names in its input, or undefined when none is named. */
+function requestedAccountIdOf(supplied: unknown): string | undefined {
+  const accountId =
+    supplied && typeof supplied === "object" && "accountId" in supplied
+      ? supplied.accountId
+      : undefined;
+  // One that can be no account's ID still names none, so that nobody is asked about another.
+  return accountId === undefined
+    ? undefined
+    : typeof accountId === "string" && accountId && accountId.length <= 240
+      ? accountId
+      : "unknown";
+}
+
+/**
+ * Confines a multi-account user slot to the single account a call named, so plugin code running
+ * for Account A never receives sealed credentials for Account B. Single-account slots and calls
+ * that do not name a linked account keep their full permitted selection.
+ */
+function narrowAccountSelection(
+  selection: AppAccounts,
+  requestedAccountId: string | undefined,
+): AppAccounts {
+  if (!requestedAccountId || !selection.user) return selection;
+  let narrowed = false;
+  const user: Record<string, readonly AccountId[]> = {};
+  for (const [slot, ids] of Object.entries(selection.user)) {
+    if (ids.length > 1 && ids.includes(requestedAccountId as AccountId)) {
+      user[slot] = [requestedAccountId as AccountId];
+      narrowed = true;
+    } else {
+      user[slot] = ids;
+    }
+  }
+  return narrowed ? { ...selection, user } : selection;
+}
 
 function sameBlocked(left: Blocked, right: Blocked) {
   return left.code === right.code && left.message === right.message && left.next === right.next;
@@ -785,18 +823,7 @@ export function compositeBackend(
       }),
     callTool: (input, options) =>
       Effect.gen(function* () {
-        const supplied = input.input;
-        const accountId =
-          supplied && typeof supplied === "object" && "accountId" in supplied
-            ? supplied.accountId
-            : undefined;
-        // One that can be no account's ID still names none, so that nobody is asked about another.
-        const requestedAccountId =
-          accountId === undefined
-            ? undefined
-            : typeof accountId === "string" && accountId && accountId.length <= 240
-              ? accountId
-              : "unknown";
+        const requestedAccountId = requestedAccountIdOf(input.input);
         let permission = yield* permissionFor("callTool", input.app, input.tool, {
           ...(requestedAccountId ? { requestedAccountId } : {}),
           version: input.version,
@@ -923,11 +950,14 @@ export function compositeBackend(
           if (waiting) return yield* refused(waiting);
           if (!permission.allowed) return yield* Effect.fail(forbidden());
         }
-        const selection = yield* selectionFor(
-          { app: input.app, version: selectedVersion ?? engineVersion },
-          permission,
-          write,
-          input.tool,
+        const selection = narrowAccountSelection(
+          yield* selectionFor(
+            { app: input.app, version: selectedVersion ?? engineVersion },
+            permission,
+            write,
+            input.tool,
+          ),
+          requestedAccountId,
         );
         const userAccounts = Object.values(selection.user ?? {}).flat();
         yield* authorizeTool(
@@ -950,6 +980,7 @@ export function compositeBackend(
           if (write && context.mode === "ask") {
             yield* reviewWrite(target, input.input, options?.elicitation);
             const fresh = yield* permissionFor("callTool", input.app, input.tool, {
+              ...(requestedAccountId ? { requestedAccountId } : {}),
               version: selectedVersion,
               write,
             });
@@ -958,11 +989,14 @@ export function compositeBackend(
               (yield* engine.apps.get({ app: input.app, owner })).activeVersion !==
                 selectedVersion ||
               accountSelectionDigest(
-                yield* selectionFor(
-                  { app: input.app, version: selectedVersion },
-                  fresh,
-                  write,
-                  input.tool,
+                narrowAccountSelection(
+                  yield* selectionFor(
+                    { app: input.app, version: selectedVersion },
+                    fresh,
+                    write,
+                    input.tool,
+                  ),
+                  requestedAccountId,
                 ),
               ) !== target.accountSelection
             )
@@ -1013,12 +1047,15 @@ export function compositeBackend(
             new PluginServiceError("invalid", "The plugin changed after review"),
           );
         // Revalidate the reviewed account selection through the current product adapter too.
-        const current = yield* accounts.accounts(
-          pending.invocation.app,
-          pending.invocation.version,
-          permission.accountAccess?.[app],
-          pending.invocation.kind !== "query",
-          tool,
+        const current = narrowAccountSelection(
+          yield* accounts.accounts(
+            pending.invocation.app,
+            pending.invocation.version,
+            permission.accountAccess?.[app],
+            pending.invocation.kind !== "query",
+            tool,
+          ),
+          requestedAccountIdOf(pending.invocation.input),
         );
         if (JSON.stringify(current) !== JSON.stringify(invocationAccounts(pending.invocation)))
           return yield* Effect.fail(
