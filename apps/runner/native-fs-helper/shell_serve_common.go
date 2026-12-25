@@ -139,7 +139,7 @@ func runShellServe(input io.Reader, output io.Writer) error {
 		session.closeShares()
 		emitter.close()
 	}()
-	session.shares = openShellShares(init.Policy.Shares, emitter)
+	session.shares = openShellShares(shellTransferShares(init.Policy), emitter)
 
 	transport := &shellStdioConn{reader: buffered, writer: output}
 	if closer, ok := input.(io.Closer); ok {

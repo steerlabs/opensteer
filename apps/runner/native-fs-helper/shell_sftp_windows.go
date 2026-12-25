@@ -39,6 +39,31 @@ func openShellShareRoot(value string) (*shellShareRoot, error) {
 	return &shellShareRoot{root}, nil
 }
 
+// The drives a person's files are on. An empty or disconnected one is left out by
+// its kind, since asking for it can wait for the network.
+func shellVolumeRoots() []string {
+	present, err := windows.GetLogicalDrives()
+	if err != nil {
+		return nil
+	}
+	roots := make([]string, 0, 2)
+	for letter := range 26 {
+		if present&(1<<letter) == 0 {
+			continue
+		}
+		root := string(rune('A'+letter)) + ":/"
+		name, err := windows.UTF16PtrFromString(string(rune('A'+letter)) + `:\`)
+		if err != nil {
+			continue
+		}
+		switch windows.GetDriveType(name) {
+		case windows.DRIVE_FIXED, windows.DRIVE_REMOVABLE, windows.DRIVE_RAMDISK:
+			roots = append(roots, root)
+		}
+	}
+	return roots
+}
+
 func (root *shellShareRoot) Close() error { root.close(); return nil }
 
 func shellMissing(err error) bool {
