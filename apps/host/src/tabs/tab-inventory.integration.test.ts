@@ -244,6 +244,7 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("a person's tabs, read
       store: host.store,
       tabs: host.runtime.tabs,
     } as never);
+    const reads = vi.spyOn(host.runtime.tabs, "resourceTabs");
     const own = new AsyncLocalStorage<string[]>();
     const trace = traceQueries((statement) => own.getStore()?.push(statement));
     const refresh = async (readers: number) => {
@@ -261,9 +262,13 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("a person's tabs, read
     };
     try {
       expect(await refresh(1)).toHaveLength(1);
-      expect((await refresh(8)).length).toBeLessThan(8);
+      reads.mockClear();
+      const shared = await refresh(8);
+      expect(reads.mock.calls.length).toBeLessThan(8);
+      expect(shared).toHaveLength(reads.mock.calls.length);
     } finally {
       trace.mockRestore();
+      reads.mockRestore();
     }
   });
 

@@ -419,16 +419,19 @@ export class TabStore {
   /**
    * The same page, and the group each of its tabs is in. The layout is read once, into a map: as a
    * join, a planner that guesses its size wrong makes a large one slower than a read of its own.
+   * What is damaged in it costs a tab its group, never the list.
    */
   async resourceTabsWithGroups(database: TabDatabase, ownerId: UserId, input: ResourceTabPage) {
     const rows = await this.#resourcePage(database, ownerId, input)
       .select(
         sql<TabGroupId | null>`(
-          select jsonb_object_agg(member.id, item->'group'->>'groupId')
+          select jsonb_object_agg(member.id #>> '{}', item->'group'->>'groupId')
           from tab_layouts l
           cross join lateral jsonb_array_elements(l.items) entries(item)
-          cross join lateral jsonb_array_elements_text(item->'group'->'tabIds') member(id)
-          where l.owner_id = ${ownerId}
+          cross join lateral jsonb_array_elements(
+            case when item->>'kind' = 'group' and jsonb_typeof(item->'group'->'tabIds') = 'array'
+              then item->'group'->'tabIds' end) member(id)
+          where l.owner_id = ${ownerId} and jsonb_typeof(member.id) = 'string'
         ) ->> personal_tabs.id`.as("groupId"),
       )
       .execute(databaseOperationOptions());

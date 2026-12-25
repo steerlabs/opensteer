@@ -241,6 +241,46 @@ integration("workspace tabs", () => {
       [b, null],
     ]);
   });
+  it("lists every tab whatever its layout holds, and the groups that can be read", async () => {
+    const { tabs, write, ownerId, database } = await fixture();
+    const ids = Array.from({ length: 4 }, id).sort();
+    const [a, b, c, d] = ids as [TabId, TabId, TabId, TabId];
+    for (const each of ids)
+      await openTab(tabs, write("plugin", { id: each, pluginId: `app_${randomUUID()}` }), each);
+    const work = createId("tabGroup");
+    const group = (tabIds: unknown, groupId = work) => ({
+      kind: "group",
+      group: { groupId, tabIds },
+    });
+    const read = async (items: unknown[]) => {
+      await sql`update tab_layouts set items = ${JSON.stringify(items)}::jsonb
+        where owner_id = ${ownerId}`.execute(database);
+      const page = await tabs.resourceTabsWithGroups(database, ownerId, { limit: 10 });
+      expect(page.rows.map((row) => row.id)).toEqual(ids);
+      const known = await tabs.resourceTabGroups(database, ownerId, ids);
+      const groups = ids.map((tabId) => page.groups.get(tabId)?.groupId);
+      expect(groups).toEqual(ids.map((tabId) => known.get(tabId) ?? null));
+      return groups;
+    };
+    const none = [null, null, null, null];
+    expect(await read([])).toEqual(none);
+    expect(await read([group([])])).toEqual(none);
+    expect(await read([group([b, b])])).toEqual([null, work, null, null]);
+    const other = createId("tabGroup");
+    expect(
+      await read([
+        "no object",
+        null,
+        [d],
+        { kind: "tab", tabId: b, group: { groupId: other, tabIds: [b] } },
+        { kind: "group" },
+        group(null, other),
+        group({ 0: c }, other),
+        group(7, other),
+        group([null, 7, [d], a]),
+      ]),
+    ).toEqual([work, null, null, null]);
+  });
   it("moves whole groups, rejects stale anchors atomically, retains empty groups and dissolves in place", async () => {
     const { tabs, write, ownerId } = await fixture();
     const a = write("plugin", { pluginId: `app_${randomUUID()}` }),
