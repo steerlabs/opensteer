@@ -14,10 +14,15 @@ import {
 import { decodeBasicCredentials, parseAccessTokenAuthorization } from "@better-auth/core/oauth2";
 import { z } from "zod";
 import {
+  companySignInHint,
   ControlPlaneAccountIdSchema,
   HostedOAuthAttemptIdSchema,
 } from "@opensteer/control-plane-protocol";
-import { opensteerDesktopOAuthClientId, opensteerMobileOAuthClientId } from "@opensteer/core";
+import {
+  foldEmail,
+  opensteerDesktopOAuthClientId,
+  opensteerMobileOAuthClientId,
+} from "@opensteer/core";
 import type {
   ConnectOperationCompletion,
   ControlPlaneErrorReason,
@@ -32,12 +37,15 @@ import {
 import {
   controlPlaneAuthPath,
   freshAccountSessionMilliseconds,
+  isRecentAccountAuthentication,
   signInFailedPath,
   type ControlPlaneAuth,
   type ControlPlaneAuthenticator,
 } from "../auth/auth.js";
 import { parseSignInProvider } from "../auth/sign-in-provider.js";
 import { browserAppScope } from "../cloud-computers/browser-app.js";
+import { companyCallbackPath, companySignInErrors } from "../companies/company-sign-in.js";
+import type { CompanyStore } from "../companies/company-store.js";
 import { brandMark, escapeHtml, frame, type BrowserPageFonts } from "@opensteer/shared/browserPage";
 import { parseForm, requireExactOrigin, secureBrowserResponse } from "../portal/browser-http.js";
 import { ControlPlaneError } from "./errors.js";
@@ -45,6 +53,12 @@ import { loadPageFonts } from "../portal/page-fonts.js";
 import {
   accountFrontDoorBody,
   browserPagePolicyWithScript,
+  companyAccountExistsBody,
+  companySignInBody,
+  companySignInProblemBody,
+  companySignInProblems,
+  connectCompanyBody,
+  type CompanySignInProblem,
   consentBody,
   desktopReturnPage,
   errorPageBody,
@@ -91,9 +105,17 @@ const OAuthClientBodySchema = z.object({ client_id: z.string() });
 /** How Google and Apple say that the person chose not to sign in. */
 const declinedAtProvider = new Set(["access_denied", "user_cancelled_authorize"]);
 /** What Better Auth reports when a browser came back to a sign-in that is over or isn't its own. */
-const lapsedSignInErrors = new Set(["state_mismatch", "state_not_found"]);
+const lapsedSignInErrors = new Set(["state_mismatch", "state_not_found", "invalid_state"]);
+const companySignInProblemByError = new Map<string, CompanySignInProblem>([
+  [companySignInErrors.refused, companySignInProblems.refused],
+  [companySignInErrors.companyAccount, companySignInProblems.companyAccount],
+  // The SSO plugin's word for a provider at an address the Account may not call.
+  ["discovery_failed", companySignInProblems.unreachable],
+]);
 const UiFormSchema = z
   .strictObject({
+    /** Signing in the old way once, to connect a company sign-in next. */
+    connect: z.literal("1").optional(),
     oauth_query: z.string().max(maximumOAuthQueryLength).optional(),
     switch_account: z.literal("1").optional(),
     return_to: z.string().min(1).max(262_656).optional(),
@@ -105,6 +127,7 @@ const AppReviewFormSchema = UiFormSchema.safeExtend({
   email: z.string().max(320),
   password: z.string().max(4_096),
 });
+const CompanySignInFormSchema = UiFormSchema.safeExtend({ email: z.string().max(320) });
 const ConsentFormSchema = z.strictObject({
   /** Continue as the account signed in, or sign in as someone else. */
   decision: z.enum(["accept", "switch"]),
@@ -119,6 +142,7 @@ export async function createControlPlaneServer(
     readonly auth: ControlPlaneAuth;
     readonly authenticator: ControlPlaneAuthenticator;
     readonly connectLifecycle: ConnectLifecycleService;
+    readonly companies?: CompanyStore;
     readonly hostedOAuthBroker?: HostedOAuthBrokerService;
     readonly cloudComputers?: CloudComputerRouteOptions;
     readonly mainComputer?: MainComputerRouteDependencies;
@@ -244,6 +268,10 @@ export async function createControlPlaneServer(
       dependencies.appReviewSignIn &&
       authOptions?.plugins?.some((plugin) => plugin.id === "app-review"),
     ),
+    companySignIn: Boolean(
+      dependencies.companies &&
+      authOptions?.plugins?.some((plugin) => plugin.id === "company-sign-in"),
+    ),
   };
   const portal = dependencies.portalSessions
     ? createPortalRouter({
@@ -355,7 +383,14 @@ export async function createControlPlaneServer(
     // signs out at `/sign-out`, which ends the session first.
     if (url.pathname === `${controlPlaneAuthPath}/sign-out`)
       throw new ControlPlaneError("not_found", "Not found");
-    if (url.pathname.startsWith(`${controlPlaneAuthPath}/callback/`)) {
+    // Of the SSO plugin, a browser needs only a company's callback: `/sign-in/company` starts the
+    // sign-in, and the operator's command manages the companies.
+    const companyCallback = url.pathname.startsWith(
+      `${controlPlaneAuthPath}${companyCallbackPath}`,
+    );
+    if (!companyCallback && /\/sso(?:\/|$)/u.test(url.pathname))
+      throw new ControlPlaneError("not_found", "Not found");
+    if (companyCallback || url.pathname.startsWith(`${controlPlaneAuthPath}/callback/`)) {
       void reply.header("cache-control", "no-store");
       if (request.method === "POST") {
         if (!dependencies.appleSignIn || url.pathname !== `${controlPlaneAuthPath}/callback/apple`)
@@ -468,7 +503,9 @@ function registerAccountPages(
     readonly googleSignIn: boolean;
     readonly appleSignIn: boolean;
     readonly appReviewSignIn: boolean;
+    readonly companySignIn: boolean;
     readonly auth: ControlPlaneAuth;
+    readonly companies?: CompanyStore;
     readonly fonts: BrowserPageFonts;
     readonly hostedOAuthBroker?: HostedOAuthBrokerService;
     readonly publicOrigin: URL;
@@ -478,6 +515,7 @@ function registerAccountPages(
 ): void {
   const { auth, fonts, publicOrigin, store } = dependencies;
   const { googleSignIn, appleSignIn, appReviewSignIn } = dependencies;
+  const companies = dependencies.companySignIn ? dependencies.companies : undefined;
   const sendAccountPage = (reply: FastifyReply, title: string, body: string) =>
     sendBrowserPage(reply, { body, fonts, title });
   const sendSignInEndedPage = (reply: FastifyReply, expired = true) =>
@@ -509,10 +547,11 @@ function registerAccountPages(
     return sendAccountPage(reply, "Opensteer account", accountFrontDoorBody());
   });
 
+  /** Where a sign-in goes on to, as another of these pages' own address carries it. */
+  const targetQuery = ({ returnTo, oauthQuery }: SignInTarget) =>
+    returnTo ? new URLSearchParams({ return_to: returnTo.href }).toString() : oauthQuery;
   const unavailable = (reply: FastifyReply, returnTo: URL | null, oauthQuery: string) => {
-    const query = returnTo
-      ? new URLSearchParams({ return_to: returnTo.href }).toString()
-      : oauthQuery;
+    const query = targetQuery({ returnTo, oauthQuery });
     return sendAccountPage(
       reply.code(404),
       "Sign in · Opensteer",
@@ -540,7 +579,9 @@ function registerAccountPages(
     const input = signInRequest(request);
     // An explicit choice goes straight to the provider. A stale choice falls
     // back to the available methods without changing the signed query.
-    const chosen = parseSignInProvider(new URLSearchParams(input.oauthQuery).get("provider"));
+    const asked = new URLSearchParams(input.oauthQuery).get("provider");
+    if (asked === companySignInHint && companies) return sendCompanySignInPage(reply, input);
+    const chosen = parseSignInProvider(asked);
     if (chosen && (chosen === "google" ? googleSignIn : appleSignIn))
       return continueWithProvider(request, reply, { ...input, provider: chosen });
     return sendSignInPage(reply, input);
@@ -567,10 +608,37 @@ function registerAccountPages(
     const parameters = new URL(request.url, publicOrigin).searchParams;
     const error = parameters.get("error") ?? "";
     const oauthQuery = parameters.get("request") ?? "";
+    const word = (value: string) => (/^\w{1,64}$/u.test(value) ? value : "unknown");
+    const detail = parameters.get("error_description");
     request.log.warn(
-      { reason: /^\w{1,64}$/u.test(error) ? error : "unknown" },
+      { reason: word(error), ...(detail ? { detail: word(detail) } : {}) },
       "Account sign-in did not finish",
     );
+    if (companies) {
+      const target = {
+        oauthQuery,
+        returnTo: hostedOAuthLaunchReturnTo(parameters.get("return_to"), publicOrigin),
+      };
+      // The person can do something about these; the app that asked goes on waiting for them.
+      if (error === companySignInErrors.accountExists)
+        return sendAccountPage(
+          // Its forms post back here, which checks their origin: `no-referrer` would send none.
+          reply.header("referrer-policy", "same-origin"),
+          "Sign in · Opensteer",
+          companyAccountExistsBody({
+            googleSignIn,
+            appleSignIn,
+            hiddenFields: `${signInHiddenFields(target.returnTo, oauthQuery)}<input type="hidden" name="connect" value="1">`,
+          }),
+        );
+      const problem = companySignInProblemByError.get(error);
+      if (problem)
+        return sendAccountPage(
+          reply,
+          "Sign in · Opensteer",
+          companySignInProblemBody(problem, `/sign-in/company?${targetQuery(target)}`),
+        );
+    }
     const lapsed = lapsedSignInErrors.has(error);
     const signed =
       !lapsed && (await verifyOAuthQueryParams(oauthQuery, (await auth.$context).secret));
@@ -619,6 +687,7 @@ function registerAccountPages(
       googleSignIn,
       appleSignIn,
       appReviewSignIn,
+      ...(companies ? { companySignInHref: `/sign-in/company?${targetQuery(input)}` } : {}),
       ...(input.returnTo ? { hostedOAuth: true } : {}),
       ...(providerHint ? { providerHint } : {}),
     });
@@ -675,6 +744,7 @@ function registerAccountPages(
           returnTo,
           oauthQuery: form.oauth_query ?? "",
           switchAccount: Boolean(form.switch_account),
+          connect: Boolean(form.connect),
         });
       const { email, password } = AppReviewFormSchema.parse(fields);
       const response = await callAuth(
@@ -710,8 +780,13 @@ function registerAccountPages(
     };
   /** The page for a failed sign-in, which carries the app's request so the app can be told. */
   function signInFailedUrl(oauthQuery: string): string {
-    const url = new URL(signInFailedPath, publicOrigin);
-    url.searchParams.set("request", oauthQuery);
+    return pageCarrying(signInFailedPath, { returnTo: null, oauthQuery });
+  }
+  /** A page that is handed a sign-in's target whole, beside parameters of its own. */
+  function pageCarrying(path: string, { returnTo, oauthQuery }: SignInTarget): string {
+    const url = new URL(path, publicOrigin);
+    if (returnTo) url.searchParams.set("return_to", returnTo.href);
+    else url.searchParams.set("request", oauthQuery);
     return url.toString();
   }
   /**
@@ -726,6 +801,8 @@ function registerAccountPages(
       readonly returnTo: URL | null;
       readonly oauthQuery: string;
       readonly switchAccount?: boolean;
+      /** Go on to connecting a company sign-in; the app's request waits until that is done. */
+      readonly connect?: boolean;
     },
   ) {
     void reply.header("cache-control", "no-store");
@@ -739,9 +816,14 @@ function registerAccountPages(
         ...(input.switchAccount && input.provider === "google"
           ? { additionalParams: { prompt: "select_account" } }
           : {}),
-        callbackURL: input.returnTo?.toString() ?? publicOrigin.origin,
+        callbackURL: input.connect
+          ? pageCarrying("/sign-in/company/connect", input)
+          : (input.returnTo?.toString() ?? publicOrigin.origin),
         ...(input.oauthQuery
-          ? { errorCallbackURL: signInFailedUrl(input.oauthQuery), oauth_query: input.oauthQuery }
+          ? {
+              errorCallbackURL: signInFailedUrl(input.oauthQuery),
+              ...(input.connect ? {} : { oauth_query: input.oauthQuery }),
+            }
           : {}),
       },
       Boolean(input.switchAccount),
@@ -766,15 +848,148 @@ function registerAccountPages(
     /** Parameters of the original request to leave out, such as the provider it chose. */
     without: readonly string[] = [],
   ) {
+    const again = originalAuthorization(oauthQuery, without);
+    return again ? reply.redirect(again, 303) : sendSignInEndedPage(reply);
+  }
+  function originalAuthorization(oauthQuery: string, without: readonly string[]): string | null {
     const original = new URLSearchParams(oauthQuery);
     for (const name of [...signedQueryParameters, ...without]) original.delete(name);
     return original.get("client_id")
-      ? reply.redirect(`${controlPlaneAuthPath}/oauth2/authorize?${original.toString()}`, 303)
-      : sendSignInEndedPage(reply);
+      ? `${controlPlaneAuthPath}/oauth2/authorize?${original.toString()}`
+      : null;
   }
   app.post("/sign-in/google", signInWith("google", googleSignIn));
   app.post("/sign-in/apple", signInWith("apple", appleSignIn));
   app.post("/sign-in/app-review", signInWith("app-review", appReviewSignIn));
+  if (companies) registerCompanySignIn(companies);
+
+  function sendCompanySignInPage(
+    reply: FastifyReply,
+    target: SignInTarget,
+    tried?: { readonly email: string; readonly failure: string },
+  ) {
+    return sendAccountPage(
+      reply,
+      "Company sign-in · Opensteer",
+      companySignInBody({
+        // An app that asked for this very page gets the choice by asking again without it.
+        backHref:
+          originalAuthorization(target.oauthQuery, ["provider"]) ??
+          `/sign-in?${targetQuery(target)}`,
+        hiddenFields: signInHiddenFields(target.returnTo, target.oauthQuery),
+        ...(tried ? { tried } : {}),
+      }),
+    );
+  }
+
+  function registerCompanySignIn(companies: CompanyStore): void {
+    app.get("/sign-in/company", async (request, reply) =>
+      sendCompanySignInPage(reply, signInRequest(request)),
+    );
+    app.post("/sign-in/company", async (request, reply) => {
+      const { email, ...form } = CompanySignInFormSchema.parse(postedForm(request, reply));
+      return continueWithCompany(request, reply, {
+        ...postedTarget(form),
+        email: foldEmail(email),
+      });
+    });
+    app.get("/sign-in/company/connect", async (request, reply) => {
+      requireAccountHost(request);
+      const parameters = new URL(request.url, publicOrigin).searchParams;
+      const target = {
+        oauthQuery: parameters.get("request") ?? "",
+        returnTo: hostedOAuthLaunchReturnTo(parameters.get("return_to"), publicOrigin),
+      };
+      const email = await justSignedIn(request);
+      const company = email ? await companies.forEmail(email) : null;
+      if (!email) return sendCompanySignInPage(reply, target);
+      if (!company) return sendCompanySignInPage(reply, target, { email, failure: noCompany });
+      return sendAccountPage(
+        reply,
+        `Connect ${company.name} · Opensteer`,
+        connectCompanyBody({
+          company: company.name,
+          email,
+          hiddenFields: signInHiddenFields(target.returnTo, target.oauthQuery),
+        }),
+      );
+    });
+    app.post("/sign-in/company/connect", async (request, reply) => {
+      const target = postedTarget(UiFormSchema.parse(postedForm(request, reply)));
+      const email = await justSignedIn(request);
+      return email
+        ? continueWithCompany(request, reply, { ...target, email, connect: true })
+        : sendCompanySignInPage(reply, target);
+    });
+
+    const noCompany =
+      "Company sign-in isn’t set up for this email: check the address, or sign in another way.";
+
+    const postedForm = (request: FastifyRequest, reply: FastifyReply) => {
+      requireAccountHost(request);
+      void reply.header("cache-control", "no-store");
+      requireExactOrigin(request, publicOrigin.origin);
+      return parseForm(request.body);
+    };
+    const postedTarget = (form: z.infer<typeof UiFormSchema>): SignInTarget => ({
+      oauthQuery: form.oauth_query ?? "",
+      returnTo: hostedOAuthLaunchReturnTo(form.return_to, publicOrigin),
+    });
+    /** The Account somebody signed in to a moment ago in this browser. */
+    const justSignedIn = async (request: FastifyRequest): Promise<string | null> => {
+      const current = await auth.api.getSession({ headers: toWebHeaders(request.headers) });
+      return current && isRecentAccountAuthentication(new Date(current.session.createdAt))
+        ? current.user.email
+        : null;
+    };
+    /** On to the company's own sign-in page. What it answers is checked when the browser returns. */
+    const continueWithCompany = async (
+      request: FastifyRequest,
+      reply: FastifyReply,
+      input: SignInTarget & { readonly email: string; readonly connect?: boolean },
+    ) => {
+      const company = await companies.forEmail(input.email);
+      const response = await callAuth(auth, request, publicOrigin, "/sign-in/sso", {
+        // Asked for even when there is none, so that trying addresses meets the same limit.
+        providerId: company?.id ?? "none",
+        loginHint: input.email,
+        callbackURL: input.returnTo?.toString() ?? publicOrigin.origin,
+        errorCallbackURL: pageCarrying(signInFailedPath, input),
+        ...(input.oauthQuery ? { oauth_query: input.oauthQuery } : {}),
+        ...(input.connect ? { connect: true } : {}),
+      });
+      copySetCookies(reply, response);
+      if (input.oauthQuery && (await signedQueryRefused(response)))
+        return restartAuthorization(reply, input.oauthQuery);
+      if (!response.ok) {
+        // An address of the provider the Account can't use, as `check` tells the operator.
+        if (company && response.status !== 429)
+          request.log.warn(
+            {
+              company: company.id,
+              reason: AuthErrorResponseSchema.safeParse(await response.json()).data?.code,
+            },
+            "Account sign-in did not finish",
+          );
+        return sendCompanySignInPage(
+          reply.code(response.status === 429 ? 429 : company ? 502 : 400),
+          input,
+          {
+            email: input.email,
+            failure:
+              response.status === 429
+                ? "Too many attempts. Try again in a minute."
+                : company
+                  ? companySignInProblems.unreachable.detail
+                  : noCompany,
+          },
+        );
+      }
+      const { url } = AuthRedirectResponseSchema.parse(await response.json());
+      if (!url) throw new ControlPlaneError("unauthorized", "Sign-in could not be started");
+      return reply.redirect(url);
+    };
+  }
 
   app.get("/consent", async (request, reply) => {
     requireAccountHost(request);
@@ -849,6 +1064,13 @@ function registerAccountPages(
   });
 }
 
+/** Where a sign-in goes on to: the page that asked for it, or an app's signed request. */
+interface SignInTarget {
+  readonly returnTo: URL | null;
+  readonly oauthQuery: string;
+}
+
+const AuthErrorResponseSchema = z.object({ code: z.string().optional() });
 const AuthRedirectResponseSchema = z.object({ url: z.url().optional() }).passthrough();
 const ConsentRedirectResponseSchema = z
   .object({ redirect: z.literal(true), url: z.string().min(1) })

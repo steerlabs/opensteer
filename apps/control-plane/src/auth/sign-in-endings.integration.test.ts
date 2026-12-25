@@ -1,7 +1,5 @@
-import { createHash } from "node:crypto";
 import {
   opensteerAccountNativeOAuthClients,
-  opensteerAccountOAuthScopes,
   opensteerDesktopClient,
   opensteerMobileClient,
 } from "@opensteer/core";
@@ -17,6 +15,12 @@ import { portalCallbackUri, portalOAuthClientId, portalOAuthScopes } from "../po
 import { createControlPlaneServer } from "../server/server.js";
 import { appAnswer } from "./app-answer.test-support.js";
 import { ControlPlaneAuthenticator, createControlPlaneAuth } from "./auth.js";
+import {
+  appRequest as anyAppRequest,
+  exchangeCode,
+  googleTokenAnswer,
+  TestBrowser as AccountBrowser,
+} from "./test-browser.test-support.js";
 
 const databaseUrl = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
 // It needs the Account's PostgreSQL, which only pnpm test:integration provides.
@@ -366,34 +370,10 @@ integration("How a browser sign-in ends", () => {
     },
   );
 
-  /** One browser: it keeps cookies per site and asks for pages the way a browser does. */
-  class TestBrowser {
-    readonly #cookies = new Map<string, Map<string, string>>();
-    readonly #agent: string;
-
+  /** A browser whose sign-ins go through Google. */
+  class TestBrowser extends AccountBrowser {
     constructor(agent: string = computer) {
-      this.#agent = agent;
-    }
-
-    async open(url: URL) {
-      return this.#request(url, { method: "GET" });
-    }
-
-    /** Presses Continue on the page that asks whether to. */
-    async accept(consent: URL) {
-      return this.post("/consent", { decision: "accept", oauth_query: consent.search.slice(1) });
-    }
-
-    /** Sends a form from one of the Account's own pages. */
-    async post(path: string, fields: Record<string, string>) {
-      return this.#request(new URL(path, publicOrigin), {
-        headers: {
-          "content-type": "application/x-www-form-urlencoded",
-          origin: publicOrigin.origin,
-        },
-        method: "POST",
-        payload: new URLSearchParams(fields).toString(),
-      });
+      super(server, publicOrigin, agent);
     }
 
     /** An app's whole sign-in with Google: what the browser is answered at its end. */
@@ -416,72 +396,13 @@ integration("How a browser sign-in ends", () => {
       callback.searchParams.set("code", crypto.randomUUID());
       return callback;
     }
-
-    async #request(
-      url: URL,
-      request: { method: "GET" | "POST"; headers?: Record<string, string>; payload?: string },
-    ) {
-      const jar = this.#cookies.get(url.host) ?? new Map<string, string>();
-      this.#cookies.set(url.host, jar);
-      const response = await server.inject({
-        ...request,
-        headers: {
-          accept: "text/html,application/xhtml+xml",
-          cookie: [...jar].map(([name, value]) => `${name}=${value}`).join("; "),
-          host: url.host,
-          "sec-fetch-mode": "navigate",
-          "user-agent": this.#agent,
-          ...request.headers,
-        },
-        url: url.pathname + url.search,
-      });
-      for (const cookie of [response.headers["set-cookie"] ?? []].flat()) {
-        const [pair = "", ...attributes] = cookie.split(";");
-        const name = pair.slice(0, pair.indexOf("="));
-        if (attributes.some((attribute) => /^\s*max-age=0$/iu.test(attribute))) jar.delete(name);
-        else jar.set(name, pair.slice(pair.indexOf("=") + 1));
-      }
-      return response;
-    }
   }
 
-  function exchange(client: typeof opensteerDesktopClient, verifier: string, answer: URL) {
-    return server.inject({
-      headers: { "content-type": "application/x-www-form-urlencoded", host: publicOrigin.host },
-      method: "POST",
-      payload: new URLSearchParams({
-        client_id: client.clientId,
-        code: answer.searchParams.get("code") ?? "",
-        code_verifier: verifier,
-        grant_type: "authorization_code",
-        redirect_uri: client.accountCallback,
-        resource: publicOrigin.origin,
-      }).toString(),
-      url: "/api/auth/oauth2/token",
-    });
-  }
+  const exchange = (client: typeof opensteerDesktopClient, verifier: string, answer: URL) =>
+    exchangeCode(server, publicOrigin, client, verifier, answer);
 });
 
-/** What an Opensteer app opens in the browser for "Continue with Google". */
-function appRequest(client: typeof opensteerDesktopClient) {
-  const verifier = `${crypto.randomUUID()}${crypto.randomUUID()}`;
-  const state = createHash("sha256").update(verifier).update("state").digest("base64url");
-  const url = new URL("/api/auth/oauth2/authorize", publicOrigin);
-  url.search = new URLSearchParams({
-    client_id: client.clientId,
-    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-    code_challenge_method: "S256",
-    login_hint: "google",
-    prompt: "login",
-    provider: "google",
-    redirect_uri: client.accountCallback,
-    resource: publicOrigin.origin,
-    response_type: "code",
-    scope: opensteerAccountOAuthScopes.join(" "),
-    state,
-  }).toString();
-  return { state, url, verifier };
-}
+const appRequest = (client: typeof opensteerDesktopClient) => anyAppRequest(publicOrigin, client);
 
 function desktopRequest() {
   return appRequest(opensteerDesktopClient);
@@ -494,24 +415,5 @@ async function answerAsGoogle(
 ): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input);
   expect(`${url.origin}${url.pathname}`).toBe("https://oauth2.googleapis.com/token");
-  const now = Math.floor(Date.now() / 1_000);
-  const claims = {
-    aud: "test-google-client",
-    email,
-    email_verified: true,
-    exp: now + 3_600,
-    iat: now,
-    iss: "https://accounts.google.com",
-    name: "Sam Example",
-    sub: "google-sam",
-    ...says,
-  };
-  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  return Response.json({
-    access_token: "google-access-token",
-    expires_in: 3_600,
-    id_token: `${part({ alg: "RS256", typ: "JWT" })}.${part(claims)}.signature`,
-    scope: "openid email profile",
-    token_type: "Bearer",
-  });
+  return googleTokenAnswer({ email, name: "Sam Example", sub: "google-sam", ...says });
 }

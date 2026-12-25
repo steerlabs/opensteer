@@ -1286,32 +1286,9 @@ export class ControlPlaneStore {
    * order, then the tokens.
    */
   async revokeAccountSessions(accountId: ControlPlaneAccountId): Promise<void> {
-    await this.#database.transaction().execute(async (transaction) => {
-      await requireAccount(transaction, accountId);
-      await transaction
-        .selectFrom("authSessions")
-        .select("id")
-        .where("userId", "=", accountId)
-        .orderBy("id", "asc")
-        // FOR UPDATE: session revocation deletes these rows.
-        .forUpdate()
-        .execute();
-      // Signing every session out has to reach the phones too: a push
-      // registration outliving the credential that made it is the same failure
-      // as a token that outlives its session, and the person cannot see it.
-      await transaction
-        .updateTable("notificationDevices")
-        .set({ disabledAt: new Date(), updatedAt: new Date() })
-        .where("accountId", "=", accountId)
-        .where("disabledAt", "is", null)
-        .execute();
-      // Revoke even offline tokens and tokens without a session binding.
-      await transaction.deleteFrom("oauthAccessTokens").where("userId", "=", accountId).execute();
-      await signOutOfBrowsers(transaction, accountId);
-      await lockRefreshTokens(transaction, accountId);
-      await transaction.deleteFrom("oauthRefreshToken").where("userId", "=", accountId).execute();
-      await transaction.deleteFrom("authSessions").where("userId", "=", accountId).execute();
-    });
+    await this.#database
+      .transaction()
+      .execute((transaction) => endAccountSessions(transaction, accountId));
   }
 
   /**
@@ -1772,6 +1749,37 @@ async function requireAccount(
     .executeTakeFirst();
   if (!account) throw new ControlPlaneError("not_found", "Account was not found");
   return account;
+}
+
+/** Ends every session and grant of one Account; see `revokeAccountSessions`. */
+export async function endAccountSessions(
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  accountId: ControlPlaneAccountId,
+): Promise<void> {
+  await requireAccount(transaction, accountId);
+  await transaction
+    .selectFrom("authSessions")
+    .select("id")
+    .where("userId", "=", accountId)
+    .orderBy("id", "asc")
+    // FOR UPDATE: session revocation deletes these rows.
+    .forUpdate()
+    .execute();
+  // Signing every session out has to reach the phones too: a push
+  // registration outliving the credential that made it is the same failure
+  // as a token that outlives its session, and the person cannot see it.
+  await transaction
+    .updateTable("notificationDevices")
+    .set({ disabledAt: new Date(), updatedAt: new Date() })
+    .where("accountId", "=", accountId)
+    .where("disabledAt", "is", null)
+    .execute();
+  // Revoke even offline tokens and tokens without a session binding.
+  await transaction.deleteFrom("oauthAccessTokens").where("userId", "=", accountId).execute();
+  await signOutOfBrowsers(transaction, accountId);
+  await lockRefreshTokens(transaction, accountId);
+  await transaction.deleteFrom("oauthRefreshToken").where("userId", "=", accountId).execute();
+  await transaction.deleteFrom("authSessions").where("userId", "=", accountId).execute();
 }
 
 /**
