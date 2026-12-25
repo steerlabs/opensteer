@@ -5239,8 +5239,9 @@ describe("this Mac's own Opensteer moving", () => {
         "--agent-home",
         agentHome,
       ],
-      // What opens the copies goes by standard input alone.
-      environment: {},
+      // What opens the copies goes by standard input alone; this computer's own certificates, as a
+      // company's network needs them, count as they do for the Host.
+      environment: { NODE_USE_SYSTEM_CA: "1" },
       stdin: JSON.stringify(offer),
     });
     // This Mac's own Home has no part in it.

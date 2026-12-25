@@ -878,7 +878,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           ],
           component: "host",
           cwd: release.directory,
-          environment: {},
+          environment: desktopNodeTrust({}),
           executable: release.entrypoints.node,
           stdin: JSON.stringify(offer),
         },
