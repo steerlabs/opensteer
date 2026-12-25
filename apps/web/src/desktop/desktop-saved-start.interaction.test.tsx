@@ -623,22 +623,21 @@ describe("a Mac last used on a conversation", () => {
     expect(document.body.textContent).not.toContain("Update your computer");
     const press = (init: KeyboardEventInit) =>
       document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));
-    press({ code: "Slash", key: "?", shiftKey: true });
-    const close = await vi.waitFor(() => {
-      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-      return document.querySelector<HTMLButtonElement>('[role="dialog"] button')!;
-    }, 4_000);
-    close.click();
-    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull(), 4_000);
-    press({ code: "Comma", key: ",", metaKey: true });
-    const back = await vi.waitFor(() => {
-      expect(window.location.pathname).toContain("/settings");
-      const found = button(/^(Back|Close)/u);
-      expect(found).toBeDefined();
-      return found!;
-    }, 4_000);
-    back.click();
-    await vi.waitFor(() => expect(window.location.pathname).toContain("/tasks/"), 4_000);
+    const task = window.location.pathname;
+    for (const [keys, title] of [
+      [{ code: "Slash", key: "?", shiftKey: true }, "Keyboard shortcuts"],
+      [{ code: "Comma", key: ",", metaKey: true }, "General"],
+    ] as const) {
+      press(keys);
+      const dialog = await vi.waitFor(() => {
+        const found = document.querySelector('[role="dialog"]');
+        expect(found?.textContent).toContain(title);
+        return found!;
+      }, 4_000);
+      dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+      await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull(), 4_000);
+      expect(window.location.pathname).toBe(task);
+    }
     await mac.goLive(opened);
     await vi.waitFor(() => expect(button(/^Talk to Opensteer$/u)!.disabled).toBe(false), 4_000);
   });
