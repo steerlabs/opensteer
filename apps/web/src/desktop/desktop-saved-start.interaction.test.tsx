@@ -29,8 +29,14 @@ import {
 import { taskPath } from "../components/workspace/paths.js";
 import { clearLocalDraftsAndSetup } from "../components/places/place-account.js";
 import { forgetSavedState } from "../host/personal-checkpoint-storage.js";
+import { createBrowserHostClient } from "../host/browser-host-client.js";
 import { DesktopApp } from "./desktop-app.js";
 import { desktopPreviewBridge } from "./desktop-preview-bridge.js";
+
+vi.mock("../host/browser-host-client.js", async (original) => {
+  const real = await original<typeof import("../host/browser-host-client.js")>();
+  return { ...real, createBrowserHostClient: vi.fn(real.createBrowserHostClient) };
+});
 
 const origin = "http://127.0.0.1:45000";
 const ada = { available: true, issuer: "https://accounts.opensteer.test", subject: "ada" } as const;
@@ -734,6 +740,38 @@ it.each([
   await vi.waitFor(() => expect(opened.drawn.length).toBeGreaterThan(0));
   expect(saved(opened.drawn, mac.title)).toEqual([]);
   expect(mac.early).toEqual([]);
+});
+
+it.each([
+  [
+    "Opensteer moved to another computer while this Mac was off",
+    {
+      access: "connect",
+      authorityKey: "the-other-host",
+      heldAccount: undefined,
+      onThisComputer: false,
+    },
+  ],
+  ["main can't name the account any more", { heldAccount: null }],
+] as const)("goes live on a client made for what main says by then: %s", async (_, row) => {
+  const mac = desktop();
+  await mac.usedBefore();
+  const opened = await mac.open(mac.at("starting"));
+  await opened.shows(mac.title);
+  const waiting = vi.mocked(createBrowserHostClient).mock.lastCall![0];
+  expect(waiting).toMatchObject({
+    arrival: expect.any(Promise),
+    authorityKey: "this-host",
+    presentation: { route: "same-computer" },
+  });
+  mac.state.up = true;
+  opened.emit(mac.at("connected", row));
+  await opened.shows("Launch plan");
+  const live = vi.mocked(createBrowserHostClient).mock.lastCall![0];
+  expect(live.arrival).toBeUndefined();
+  expect(live.savedCopy).toBe(row.heldAccount);
+  expect(live.authorityKey).toBe("authorityKey" in row ? row.authorityKey : "this-host");
+  expect(live.presentation?.route).toBe("access" in row ? row.access : "same-computer");
 });
 
 it("shows nothing saved again once the Host said this Mac lost access", async () => {

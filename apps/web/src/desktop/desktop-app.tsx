@@ -309,8 +309,8 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   // Admission holds while the identity does, so status changes keep the client,
   // and ends when it moves: a restarted Host can come back as the same identity.
   // Before the first, a client may open on the copy saved for the account signed in. It asks the
-  // Host nothing until main attaches it, goes on as the same client, and keeps that copy until
-  // main names another.
+  // Host nothing until main attaches it, goes on as the same client if main still names that copy
+  // then, and keeps it until main names another.
   const savedCopy = savedCopyOf(selectedConnection);
   const [slot, setSlot] = useState({
     identity: null as string | null,
@@ -319,7 +319,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   });
   const admits = !selected?.onThisComputer || selectedConnection?.status === "connected";
   const moves = slot.identity !== hostTransportIdentity && (admits || slot.identity !== null);
-  const copy = savedCopy ?? slot.copy;
+  const copy = savedCopy ?? (moves ? null : slot.copy);
   if (moves || copy !== slot.copy) {
     const replaced = (moves && slot.identity) || (slot.copy && copy !== slot.copy);
     setSlot({
