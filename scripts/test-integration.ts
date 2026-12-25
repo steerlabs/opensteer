@@ -358,14 +358,6 @@ export async function runIntegrationTests(options: IntegrationTestOptions = {}):
                 "POSTGRES_PASSWORD=opensteer",
                 "--mount",
                 `type=bind,src=${resolve(repositoryRoot, "deploy/compose/init-test-databases.sql")},dst=/docker-entrypoint-initdb.d/10-opensteer-test-databases.sql,readonly`,
-                "--health-cmd",
-                "pg_isready -h 127.0.0.1 -U opensteer -d opensteer",
-                "--health-interval",
-                "250ms",
-                "--health-timeout",
-                "3s",
-                "--health-retries",
-                "80",
                 image,
                 // Files run in parallel and several empty a whole Home schema in one statement,
                 // each object a lock: the default table (64 a transaction) no longer holds them.
@@ -385,16 +377,36 @@ export async function runIntegrationTests(options: IntegrationTestOptions = {}):
       const deadline = performance.now() + 60_000;
       while (true) {
         stop.signal.throwIfAborted();
-        const health = (
-          await run("docker", ["inspect", "--format", "{{.State.Health.Status}}", container], {
-            signal: stop.signal,
-          })
-        ).trim();
-        if (health === "healthy") break;
-        if (health === "unhealthy" || performance.now() >= deadline)
-          throw new Error(
-            `Integration PostgreSQL ${container} did not become healthy (${health}).`,
+        try {
+          // Over TCP: the image's own start-up server listens on its socket only.
+          await run(
+            "docker",
+            [
+              "exec",
+              container,
+              "pg_isready",
+              "-t",
+              "2",
+              "-h",
+              "127.0.0.1",
+              "-U",
+              "opensteer",
+              "-d",
+              "opensteer",
+            ],
+            { signal: stop.signal, timeoutMs: 5_000 },
           );
+          break;
+        } catch (error) {
+          stop.signal.throwIfAborted();
+          const state = ["inspect", "--format", "{{.State.Running}}", container];
+          const running = (await run("docker", state, { signal: stop.signal })).trim() === "true";
+          if (!running || performance.now() >= deadline)
+            throw new Error(
+              `Integration PostgreSQL ${container} ${running ? "did not accept connections in 60 s" : "stopped while starting"}: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            );
+        }
         await delay(100, undefined, { signal: stop.signal });
       }
       const address = z
