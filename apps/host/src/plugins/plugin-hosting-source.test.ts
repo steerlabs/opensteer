@@ -86,7 +86,7 @@ describe("PluginHosting in-place server source sharing", () => {
     });
     const inspected = await hosting.inspect(
       { kind: "person", ownerId },
-      { type: "plugins.hosted.inspect", pluginId, previewVersion: 1 },
+      { type: "plugins.hosted.inspect", idempotencyKey: "inspect", pluginId, previewVersion: 1 },
     );
     expect(collectSources).toHaveBeenCalledWith({ agentHome, folder });
     expect(inspected.preview).toMatchObject({
@@ -110,7 +110,12 @@ describe("PluginHosting in-place server source sharing", () => {
       await expect(
         hosting.inspect(
           { kind: "person", ownerId },
-          { type: "plugins.hosted.inspect", pluginId, previewVersion: 1 },
+          {
+            type: "plugins.hosted.inspect",
+            idempotencyKey: "inspect",
+            pluginId,
+            previewVersion: 1,
+          },
         ),
       ).rejects.toMatchObject({ code: "conflict", reason: "source-required" });
       expect(collectSources).not.toHaveBeenCalled();

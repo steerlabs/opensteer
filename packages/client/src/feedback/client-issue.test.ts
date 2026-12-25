@@ -139,17 +139,17 @@ describe("safe client issues", () => {
     ],
     [
       "source-required",
-      "This app runs from a folder outside Agent home. Publish it from Agent home to share it.",
+      "Only an app whose folder is in Agent home can be shared. Ask an agent to move it there.",
     ],
     [
       "hosted-apps-unavailable",
-      "Sign in to your Opensteer account and check your connection, then try again.",
+      "Sign in to your Opensteer account. If you are signed in, try again later.",
     ],
     [
       "plugin-version-incompatible",
-      "This version isn't compatible with the plugin's linked accounts.",
+      "That version isn't compatible with this plugin's data. The current version is still active.",
     ],
-    ["plugin-version-changed", "This plugin changed. Review it again before continuing."],
+    ["plugin-version-changed", "Another change to this plugin finished first. Try again."],
     ["plugin-oauth-client-secret-required", "Enter the OAuth client secret and try again."],
     ["server-secret-required", "Enter the required server secret and try again."],
   ])("says why a chat was refused by its reason, never the Host's text (%s)", (reason, detail) => {
