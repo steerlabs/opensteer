@@ -20,6 +20,15 @@ export function checkablePaths(directory: string, files: readonly string[]) {
     }
   });
 }
+// `pretest` only builds the Go file helper. Its own suite takes about 30 s and tests nothing
+// else, so it runs here when the helper or its script changed; `pnpm test` always runs it.
+export const nativeHelperCommands = (files: readonly string[]) =>
+  files.some(
+    (file) =>
+      file.startsWith("apps/runner/native-fs-helper/") || file === "apps/runner/package.json",
+  )
+    ? [["--filter", "@opensteer/runner", "test:native-fs"]]
+    : [];
 export const branchPoint = (base: string) => git("merge-base", "HEAD", base).trim();
 /** Files that differ from `commit`: committed, uncommitted, new and deleted ones. */
 export function changedFiles(commit: string): string[] {
@@ -56,7 +65,7 @@ export function changedPlan(base: string) {
       }
     },
   };
-  return localPlan(
+  const plan = localPlan(
     files,
     readGraph(root),
     present,
@@ -64,6 +73,7 @@ export function changedPlan(base: string) {
     process.platform,
     repo,
   );
+  return { ...plan, commands: [...plan.commands, ...nativeHelperCommands(files)] };
 }
 const usage = `Usage: pnpm check:changed [--base REF] [--dry-run] [--integration-runner PATH] [--help]
 
