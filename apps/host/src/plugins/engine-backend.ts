@@ -246,14 +246,14 @@ export interface WriteReviews {
 }
 
 /**
- * How many of a search's words a tool has in its name, its description or its plugin's labels;
- * 1 for every tool of a search without words. A person's need, in the agent's words, rarely has
- * all of them in one tool.
+ * How many of a search's words a tool has in its name, its description or its plugin's labels.
+ * A person's need, in the agent's words, rarely has all of them in one tool. Without words a tool
+ * ranks by its plugin's place in the list.
  */
 function coverage({ query, targets }: Pick<ToolSearchInput, "query" | "targets">) {
   const terms = [...new Set(words(query))];
   return ({ target, tool }: { readonly target: number; readonly tool: Tool }): number => {
-    if (!terms.length) return 1;
+    if (!terms.length) return -target;
     const said = [tool.name, tool.description, ...(targets[target]?.labels ?? [])].join(" ");
     // As it is written too: "listevents" finds listEvents.
     const text = `${said.toLowerCase()} ${words(said).join(" ")}`;
@@ -280,7 +280,7 @@ function mergeRanked<Item>(
 }
 interface Ranked<Item> {
   readonly item: Item;
-  /** How much of the search it answers (see `coverage`). */
+  /** Its rank, the highest first (see `coverage`). */
   readonly covers: number;
 }
 
@@ -604,7 +604,7 @@ export function compositeBackend(
     covers: ReturnType<typeof coverage>,
   ): Ranked<McpSearchPage["items"][number]>[] => {
     // What cannot be used now is only told of to a search that is about it.
-    const all = Math.max(1, new Set(words(input.query)).size);
+    const all = new Set(words(input.query)).size;
     const items = input.targets.flatMap((target, index) => {
       return (providers.get(target.app) ?? [])
         .filter(
@@ -623,10 +623,15 @@ export function compositeBackend(
         })
         .filter(
           ({ item, covers }) =>
-            covers >= (appBlockers.has(target.app) || item.tool.blocked ? all : 1),
+            !all || covers >= (appBlockers.has(target.app) || item.tool.blocked ? all : 1),
         );
     });
-    return items.sort((left, right) => right.covers - left.covers);
+    return items.sort(
+      (left, right) =>
+        right.covers - left.covers ||
+        // Without words, by name within a plugin, as the engine lists its own.
+        (all ? 0 : left.item.tool.name < right.item.tool.name ? -1 : 1),
+    );
   };
   const raw: McpBackend<Error> = {
     listApps: (input) =>

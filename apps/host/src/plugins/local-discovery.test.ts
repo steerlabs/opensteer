@@ -352,7 +352,7 @@ describe("local apps an agent cannot use now", () => {
     });
     const found = await search({ namespace: namespaceOf(offlineMac) });
     expect(found.namespaces[0]).not.toHaveProperty("blocked");
-    const [read, write] = found.items;
+    const [write, read] = found.items;
     expect(read).toMatchObject({ path: `${namespaceOf(offlineMac)}.list_events` });
     expect(read).not.toHaveProperty("blocked");
     expect(write).toMatchObject({
@@ -385,6 +385,23 @@ describe("local apps an agent cannot use now", () => {
       "tools.gmail.search_threads",
     ]);
     expect(await paths({ query })).toEqual([query]);
+  });
+  it("keep the order of plugins and names in a search without words, page by page", async () => {
+    const { search } = fixture({ providers: [offlineMac] });
+    const whole = (await search({})).items.map(({ path }) => path);
+    const mac = `tools[${JSON.stringify(offlineMac.slug)}]`;
+    expect(whole).toEqual([
+      ...gmailTools.map(({ name }) => `tools.gmail.${name}`),
+      `${mac}.create_event`,
+      `${mac}.list_events`,
+    ]);
+    const paged: string[] = [];
+    for (let page: object | null | undefined = { limit: 1 }; page;) {
+      const { items, next } = await search(page);
+      paged.push(...items.map(({ path }) => path));
+      page = next && { ...next, limit: 1 };
+    }
+    expect(paged).toEqual(whole);
   });
   it("find a camelCase name by its letters", async () => {
     const mac = provider("app_device_mac_agenda", "Agenda on Studio Mac", [
@@ -482,9 +499,10 @@ describe("local apps an agent cannot use now", () => {
       result as unknown as { execution: { value: { before: Look; after: Look } } }
     ).execution.value;
     const readOnly = expect.objectContaining({ message: "This plugin is set to Read-only." });
+    // A search without words lists by name; a description answers in the order it was asked.
     expect(before.found.items).toEqual([
-      expect.objectContaining({ path: read, input: expect.any(String) }),
       { path: write, description: "Create a calendar event", blocked: readOnly },
+      expect.objectContaining({ path: read, input: expect.any(String) }),
     ]);
     expect(before.described.items).toEqual([
       expect.objectContaining({ path: read, signature: expect.any(String) }),
@@ -492,11 +510,13 @@ describe("local apps an agent cannot use now", () => {
     ]);
     // Off now: said once on the namespace, and no tool shows its types or its old blocker.
     const off = expect.objectContaining({ message: "This plugin is Off for agents." });
+    const plain = [
+      { path: read, description: "List calendar events" },
+      { path: write, description: "Create a calendar event" },
+    ];
+    expect(after.described.items).toEqual(plain);
+    expect(after.found.items).toEqual(plain.toReversed());
     for (const now of [after.found, after.described]) {
-      expect(now.items).toEqual([
-        { path: read, description: "List calendar events" },
-        { path: write, description: "Create a calendar event" },
-      ]);
       expect(now.namespaces).toEqual([expect.objectContaining({ blocked: off })]);
     }
   });
