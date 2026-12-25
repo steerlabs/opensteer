@@ -2102,7 +2102,8 @@ async function runDesktop(
       runnerFor: async (deploymentId) =>
         localRunner.runnerIdFor(DeploymentIdSchema.parse(deploymentId)),
     },
-    opened: () => {
+    opened: (deploymentId) => {
+      access.movedHere(deploymentId);
       void accountDirectoryRefresh.request("app-focus").catch(() => undefined);
       void settleDeviceBecameMain().catch((error: unknown) =>
         reportNonFatal("desktop.main-computer-move.device-settle-failed", error),
