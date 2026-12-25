@@ -2310,7 +2310,7 @@ public final class HelperRuntime {
     }
   }
 
-  private func refreshLockedUse() {
+  func refreshLockedUse() {
     guard let lockedUse, !lockedUseRefreshInFlight else { return }
     lockedUseRefreshInFlight = true
     let leases = registry.sessions.values.compactMap { session in

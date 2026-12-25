@@ -83,6 +83,8 @@ export class OpencodeServerOwner {
   readonly dataHome: string;
   readonly stateHome: string;
   readonly ledger: OpencodeServerLedger;
+  /** The person's MCP servers signed in to beside this server, which it doesn't notice itself. */
+  readonly mcpServersSignedIn = new Set<string>();
   readonly #idleShutdownMs: number;
   readonly #startServer: (options: OpencodeServerOptions) => Promise<RunningOpencodeServer>;
 

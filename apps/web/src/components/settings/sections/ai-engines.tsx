@@ -7,7 +7,12 @@ import {
   type ExecutionPreferences,
   type HarnessAccentColor,
 } from "@opensteer/core";
-import type { AutomaticModelsView, HostApiCommandInput, MachineSummary } from "@opensteer/protocol";
+import type {
+  AutomaticModelsView,
+  HostApiCommandInput,
+  MachineSummary,
+  McpServer,
+} from "@opensteer/protocol";
 import {
   accountAppearanceRequest,
   accountCreateRequest,
@@ -47,7 +52,7 @@ import {
 } from "@opensteer/client/host";
 import { outcomeWords, runAction } from "../../use-action.js";
 import type { AddHarnessAccount } from "../../account-sign-in-dialog.js";
-import { useShell } from "../../app-shell.js";
+import { useShell, type HarnessSignInOptions } from "../../app-shell.js";
 import { useHereId } from "../../computers/here.js";
 import { Icon } from "../../icon.js";
 import { Popover } from "../../popover.js";
@@ -380,7 +385,7 @@ export function AiEngineSettings({
   readonly machines?: readonly MachineSummary[];
   readonly onAddAccount: ((input: AddHarnessAccount) => void) | null;
   readonly onAuthenticate:
-    ((placement: ThreadPlacementOption, options?: { readonly methodId?: string }) => void) | null;
+    ((placement: ThreadPlacementOption, options?: HarnessSignInOptions) => void) | null;
   readonly onError: (message: string) => void;
   readonly placements: readonly ThreadPlacementOption[];
   /** The person's favorite and hidden models. */
@@ -1076,6 +1081,11 @@ export function AiEngineSettings({
   const signIn = ({ placement }: DescribedAccount, methodId?: string) => {
     if (placement && onAuthenticate) onAuthenticate(placement, ...(methodId ? [{ methodId }] : []));
   };
+  const signInToMcpServer = ({ placement }: DescribedAccount) =>
+    placement && onAuthenticate
+      ? (mcpServer: McpServer, onDone: () => void) =>
+          onAuthenticate(placement, { mcpServer, onDone })
+      : null;
   const backgroundNotes = ({ profile }: DescribedAccount) =>
     notUsedForBackground.includes(profile.id) ? [notUsedForBackgroundWork] : [];
 
@@ -1095,6 +1105,7 @@ export function AiEngineSettings({
           busy={busy}
           client={client}
           computerName={computerName}
+          environment={environment}
           id={rowId}
           key={openedAccount.id}
           notes={backgroundNotes(account)}
@@ -1107,6 +1118,7 @@ export function AiEngineSettings({
           onRemove={() => remove(openedAccount)}
           onRename={(name, onDone) => rename(openedAccount, name, onDone)}
           onSignIn={(methodId) => signIn(account, methodId)}
+          onSignInToMcpServer={signInToMcpServer(account)}
           onSignOut={(slot, onDone) => signOut(openedAccount, slot, onDone)}
           onStep={(kind) => (engine ? stepEngine(engine, kind, rowId) : undefined)}
           onToggleEnabled={() => toggleEnabled(openedAccount)}

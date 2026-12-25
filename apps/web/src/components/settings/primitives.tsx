@@ -3,6 +3,7 @@ import {
   createContext,
   use,
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -166,6 +167,7 @@ export function SettingsDisclosure({
   status,
   attention = false,
   children,
+  onOpen,
 }: {
   readonly id: string;
   readonly icon: IconName;
@@ -173,6 +175,8 @@ export function SettingsDisclosure({
   readonly status?: ReactNode;
   readonly attention?: boolean;
   readonly children: ReactNode;
+  /** It came open, by hand or by a link to it: the moment to read what takes effort to read. */
+  readonly onOpen?: (() => void) | undefined;
 }) {
   const destination = useSettingsDestination(id);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -181,6 +185,10 @@ export function SettingsDisclosure({
   useLayoutEffect(() => {
     if (attention) setExpanded(true);
   }, [attention]);
+
+  useEffect(() => {
+    if (expanded) onOpen?.();
+  }, [expanded]);
 
   useLayoutEffect(() => {
     if (!destination) return;

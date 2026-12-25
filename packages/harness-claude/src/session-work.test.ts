@@ -819,7 +819,7 @@ describe("what Claude asks and says", () => {
     expect(f.replies().filter((reply) => reply.includes("auto mode"))).toHaveLength(1);
   });
 
-  it("tells the person about a blocked turn, a switched model and a server that needs them", async () => {
+  it("tells the person about a blocked turn and a switched model, and says nothing of their servers", async () => {
     const switched: unknown[] = [];
     const f = await harness({ context: { onModelChanged: (change) => switched.push(change) } });
     const running = f.run(input("Hello"));
@@ -853,8 +853,6 @@ describe("what Claude asks and says", () => {
     );
     await running;
     expect(f.replies()).toEqual([
-      expect.stringMatching(/"linear" needs you to sign in/u),
-      expect.stringMatching(/"broken" could not start/u),
       expect.stringMatching(/^Opensteer could not give this agent its tools/u),
       "A hook blocked this message.",
       "Switched to Opus.",

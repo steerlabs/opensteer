@@ -11,6 +11,7 @@ import type {
   RunnerBootId,
   RunnerDescriptor,
 } from "@opensteer/protocol";
+import { confirmedCommandFailure } from "../commands/command-effect.js";
 
 const defaultMaximumLifetimeMs = 15 * 60_000;
 const runnerNudgeTimeoutMs = 30_000;
@@ -22,6 +23,14 @@ type HarnessAuthenticationRequest = Extract<
 >["request"];
 type HarnessAuthenticationStartRequest = Extract<HarnessAuthenticationRequest, { action: "start" }>;
 
+/** What a sign-in is to: the account itself, by one of its methods, or one of its MCP servers. */
+export type HarnessSignInSelection =
+  // No default method. Every caller names one the profile's catalog actually
+  // advertises; a "default" placeholder was a method no driver defines and
+  // would have reached the Runner as an unsatisfiable request.
+  | { readonly connectionSlot?: string; readonly mcpServer?: never; readonly methodId: string }
+  | { readonly connectionSlot?: never; readonly mcpServer: string; readonly methodId?: never };
+
 /** The person's intent and deadline. Only the Runner holds the live challenge. */
 interface HarnessAuthenticationAttempt {
   /** A passive read is evidence only on the boot that accepted this start. */
@@ -30,13 +39,12 @@ interface HarnessAuthenticationAttempt {
   authenticated?: true;
   timer?: ReturnType<typeof setTimeout>;
   readonly stop: AbortController;
-  readonly connectionSlot?: string;
   readonly createdAt: number;
   readonly driverKind: HarnessId;
   readonly environmentId: EnvironmentId;
   readonly hardExpiresAt: number;
   readonly harnessInstanceId: HarnessInstanceId;
-  readonly methodId: string;
+  readonly selection: HarnessSignInSelection;
 }
 
 export interface HarnessAuthenticationTarget {
@@ -117,10 +125,7 @@ export class HarnessAuthenticationCoordinator {
   async ensure(
     target: HarnessAuthenticationTarget,
     signal: AbortSignal,
-    // No default. Every caller names a method the profile's catalog actually
-    // advertises; a "default" placeholder was a method no driver defines and
-    // would have reached the Runner as an unsatisfiable request.
-    selection: { readonly connectionSlot?: string; readonly methodId: string },
+    selection: HarnessSignInSelection,
   ): Promise<HarnessAuthenticationEnvelope> {
     const attempt = this.#ensureAttempt(target, selection);
     const authentication = await this.#ensureOnRunner(attempt, target.harness, signal);
@@ -207,6 +212,14 @@ export class HarnessAuthenticationCoordinator {
       signal,
     );
     if (!authentication) return this.#envelope(target, false, { status: "not-started" });
+    // A Runner answers "failed" for a mistyped answer too, while it still waits for the right one.
+    if (authentication.status === "failed") {
+      const { authentication: now } = await this.read(target, signal);
+      if (now.status === "pending")
+        throw confirmedCommandFailure(
+          new OpensteerError({ code: "bad_request", message: authentication.detail }),
+        );
+    }
     if (attempt) {
       this.#deleteIfTerminal(attempt, authentication);
     } else if (authentication.status === "ready") {
@@ -308,13 +321,20 @@ export class HarnessAuthenticationCoordinator {
     return false;
   }
 
+  /** The MCP server this account is being signed in to, if that is what is under way. */
+  signingInTo(environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId) {
+    return this.#liveAttempt(environmentId, harnessInstanceId)?.selection.mcpServer;
+  }
+
   /** A caller can plan around an attempt without possessing its challenge. */
   activeMethod(environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId) {
     const attempt = this.#liveAttempt(environmentId, harnessInstanceId);
-    return attempt
+    return attempt?.selection.methodId
       ? {
-          methodId: attempt.methodId,
-          ...(attempt.connectionSlot ? { connectionSlot: attempt.connectionSlot } : {}),
+          methodId: attempt.selection.methodId,
+          ...(attempt.selection.connectionSlot
+            ? { connectionSlot: attempt.selection.connectionSlot }
+            : {}),
           expiresAt: new Date(attempt.hardExpiresAt).toISOString(),
         }
       : null;
@@ -341,8 +361,9 @@ export class HarnessAuthenticationCoordinator {
   }
 
   /**
-   * Fires only when an interactive sign-in attempt completes as `ready` (never on
-   * a passive `read()` with no live attempt).
+   * Fires only when an interactive sign-in to the account itself completes as `ready` (never on
+   * a passive `read()` with no live attempt). One to an MCP server changes nothing an account's
+   * waiting work depends on.
    */
   onAuthenticated(
     listener: (environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId) => void,
@@ -364,7 +385,7 @@ export class HarnessAuthenticationCoordinator {
     harness: HarnessAuthenticationTarget["harness"],
     signal: AbortSignal,
   ): Promise<HarnessAuthenticationState | undefined> {
-    const { environmentId, harnessInstanceId, driverKind, connectionSlot, methodId } = attempt;
+    const { environmentId, harnessInstanceId, driverKind, selection } = attempt;
     const runner = this.#runners.identityForEnvironment(environmentId);
     if (!runner) return;
     // Starting an already finished interaction would replace its result with a
@@ -386,7 +407,9 @@ export class HarnessAuthenticationCoordinator {
     if (!state || state.status === "not-started") {
       state = await this.#manage(
         environmentId,
-        { action: "start", harness, methodId, ...(connectionSlot ? { connectionSlot } : {}) },
+        selection.mcpServer === undefined
+          ? { action: "start", harness, ...selection }
+          : { action: "start-mcp-server", harness, mcpServer: selection.mcpServer },
         signal,
       );
       if (!state || !sameBoot()) return;
@@ -456,7 +479,7 @@ export class HarnessAuthenticationCoordinator {
   ): void {
     if (authentication.status !== "ready" && authentication.status !== "failed") return;
     if (!this.#deleteAttempt(attempt)) return;
-    if (authentication.status === "ready") {
+    if (authentication.status === "ready" && attempt.selection.mcpServer === undefined) {
       attempt.authenticated = true;
       this.#notifyAuthenticated(attempt.environmentId, attempt.harnessInstanceId);
     }
@@ -464,13 +487,14 @@ export class HarnessAuthenticationCoordinator {
 
   #ensureAttempt(
     target: HarnessAuthenticationTarget,
-    selection: { readonly connectionSlot?: string; readonly methodId: string },
+    selection: HarnessSignInSelection,
   ): HarnessAuthenticationAttempt {
     const existing = this.#liveAttempt(target.environment.id, target.harness.id);
     if (
       existing &&
-      existing.methodId === selection.methodId &&
-      existing.connectionSlot === selection.connectionSlot
+      existing.selection.methodId === selection.methodId &&
+      existing.selection.connectionSlot === selection.connectionSlot &&
+      existing.selection.mcpServer === selection.mcpServer
     ) {
       return existing;
     }
@@ -479,12 +503,11 @@ export class HarnessAuthenticationCoordinator {
     const attempt: HarnessAuthenticationAttempt = {
       stop: new AbortController(),
       createdAt,
-      ...(selection.connectionSlot ? { connectionSlot: selection.connectionSlot } : {}),
       driverKind: target.harness.driverKind,
       environmentId: target.environment.id,
       hardExpiresAt: createdAt + this.#maximumLifetimeMs,
       harnessInstanceId: target.harness.id,
-      methodId: selection.methodId,
+      selection,
     };
     this.#attempts.set(this.#key(attempt.environmentId, attempt.harnessInstanceId), attempt);
     this.#follow(attempt);

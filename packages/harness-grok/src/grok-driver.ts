@@ -1,4 +1,8 @@
-import { workerEligibility } from "@opensteer/harness";
+import {
+  workerEligibility,
+  type HarnessMcpServers,
+  type HarnessProcessLaunch,
+} from "@opensteer/harness";
 import {
   HarnessIdSchema,
   OpensteerError,
@@ -89,6 +93,7 @@ import {
   grokModelsFromInitializeMetadata,
   parseGrokModelsOutput,
 } from "./model-catalog.js";
+import { listGrokMcpServers, signInToGrokMcpServer } from "./mcp-servers.js";
 
 const grokSourceId = "xai";
 const grokApiKeySetupMethodId = "xai-api-key";
@@ -185,6 +190,25 @@ export class GrokHarnessDriver implements HarnessDriver {
       rpcTimeoutMs: dependencies.rpcTimeoutMs ?? grokRpcTimeoutMs,
       sessionLoadTimeoutMs: dependencies.rpcTimeoutMs ?? grokSessionLoadTimeoutMs,
       spawn: dependencies.spawn ?? spawnSupervised,
+    };
+  }
+
+  readonly mcpServers: HarnessMcpServers = {
+    list: async (context) => listGrokMcpServers(await this.#mcpLaunch(context), context.signal),
+    signIn: async (context, name) =>
+      signInToGrokMcpServer(await this.#mcpLaunch(context), name, context.signal),
+    stateKinds: ["ambient"],
+  };
+
+  async #mcpLaunch(context: HarnessInspectionContext): Promise<HarnessProcessLaunch> {
+    const { values } = await grokProcessEnvironment(context.environment, context.providerState, {
+      includeApiKey: false,
+    });
+    return {
+      args: [],
+      cwd: context.workingDirectory,
+      environment: values,
+      executable: this.#dependencies.executable,
     };
   }
 

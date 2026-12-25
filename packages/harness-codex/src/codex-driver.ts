@@ -160,6 +160,7 @@ import {
   type HarnessInspectionResult,
   type HarnessInput,
   type HarnessLogoutSelection,
+  type HarnessMcpServers,
   type HarnessModelDescriptor,
   type HarnessSession,
   type HarnessSessionContext,
@@ -192,6 +193,12 @@ import {
   type CodexRateLimitsSnapshot,
   type CodexThreadOwner,
 } from "./app-server.js";
+import {
+  codexCanLeaveOutMcpServer,
+  CodexMcpSignIns,
+  listCodexMcpServers,
+  signInToCodexMcpServer,
+} from "./mcp-servers.js";
 import { CodexStdioClient, codexTransportDefaults, type CodexTransport } from "./process.js";
 import {
   optionalString,
@@ -687,6 +694,67 @@ export class CodexHarnessDriver implements HarnessDriver {
     throw new OpensteerError({ code: "bad_request", message: "Unknown Codex setup method" });
   }
 
+  readonly mcpServers: HarnessMcpServers = {
+    stateKinds: ["ambient"],
+    list: async (context, off) => {
+      const { client, close } = await this.#openMcpServers(context);
+      try {
+        return await listCodexMcpServers(client, { off, ownNames: codexOwnMcpServerNames });
+      } finally {
+        await close();
+      }
+    },
+    signIn: async (context, name) => {
+      const signIns = new CodexMcpSignIns();
+      const { client, close, lost } = await this.#openMcpServers(context, signIns);
+      return signInToCodexMcpServer(client, { close, lost, name, signIns });
+    },
+  };
+
+  /** An app-server that holds no conversation: only the person's MCP servers are asked of it. */
+  async #openMcpServers(context: HarnessInspectionContext, signIns?: CodexMcpSignIns) {
+    const lifetime = new AbortController();
+    const abort = () => lifetime.abort(context.signal.reason);
+    if (context.signal.aborted) abort();
+    else context.signal.addEventListener("abort", abort, { once: true });
+    const lost = Promise.withResolvers<never>();
+    lost.promise.catch(() => undefined);
+    let client: CodexStdioClient | undefined;
+    const close = async () => {
+      context.signal.removeEventListener("abort", abort);
+      lifetime.abort(new Error("Codex's MCP servers are no longer needed"));
+      await client?.close().catch(() => undefined);
+    };
+    try {
+      const { launch } = this.#dependencies;
+      const config = CodexHarnessConfigSchema.parse(context.config);
+      client = await CodexStdioClient.start({
+        // The account's ChatGPT apps are no server of the person's, and take longest to list.
+        appServerArgs: [...codexProcessArgs(context.providerState), "-c", "features.apps=false"],
+        cwd: context.workingDirectory,
+        environment: await codexProcessEnvironment(
+          context.environment,
+          context.providerState,
+          codexSourceSelection(config, context.sourceId),
+          { ...context, launch, transport: this.#transport },
+        ),
+        launch,
+        onFailure: (error) => lost.reject(error),
+        onMethodMessage: ({ method, params }) => signIns?.heard(method, params),
+        signal: lifetime.signal,
+        transport: this.#transport,
+      });
+      await initializeCodexClient(client, {
+        capabilities: { experimentalApi: true },
+        clientInfo: { name: "Opensteer", title: "Opensteer", version: "0.0.0" },
+      });
+      return { client, close, lost: lost.promise };
+    } catch (error) {
+      await close();
+      throw error;
+    }
+  }
+
   async logout(
     context: HarnessAuthenticationContext,
     selection: HarnessLogoutSelection = {},
@@ -754,6 +822,13 @@ export class CodexHarnessDriver implements HarnessDriver {
     );
   }
 }
+
+/** Opensteer's own servers and Codex's built-in one for ChatGPT apps, none of them the person's. */
+const codexOwnMcpServerNames: ReadonlySet<string> = new Set([
+  "codex_apps",
+  "opensteer",
+  "opensteer-direct",
+]);
 
 const codexSubscriptionSetupMethod = {
   connectionSlot: "primary",
@@ -1612,7 +1687,6 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   readonly #abortListener: () => void;
   #activeTurn: ActiveTurn | undefined;
   readonly #background = new Map<string, RunningCommand>();
-  readonly #mcpFailures = new Map<string, string>();
   #summary = "auto";
   #server: CodexAppServer | undefined;
   #closed = false;
@@ -3177,20 +3251,6 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
 
   #transcriptFrame(method: string, params: JsonObject): boolean {
     const active = this.#activeTurn;
-    if (method === "mcpServer/startupStatus/updated") {
-      const name = optionalString(params.name);
-      if (!name || codexMcpTools(this.#context.agentTools.tools).has(name)) return true;
-      if (params.status === "failed") {
-        const failure =
-          "MCP server " +
-          name +
-          " failed to start. " +
-          (optionalString(params.error) ?? "Check its configuration and sign-in.");
-        if (active?.started && !active.terminal) this.#notice("mcp_startup", failure, true);
-        else this.#mcpFailures.set(name, failure);
-      } else this.#mcpFailures.delete(name);
-      return true;
-    }
     if (
       !active ||
       active.terminal ||
@@ -4838,8 +4898,6 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     if (active.started) return;
     active.started = true;
     this.#publish(runStartedEvent());
-    for (const failure of this.#mcpFailures.values()) this.#notice("mcp_startup", failure, true);
-    this.#mcpFailures.clear();
   }
 
   #cancelImageGenerations(active: ActiveTurn): void {
@@ -6827,6 +6885,11 @@ async function codexThreadRuntimeConfig(
     // Codex applies these after its exclusions; none is a credential.
     "shell_environment_policy.set": { ...context.commandEnvironment },
   };
+  // Codex refuses a conversation that turns off a server it has no definition of.
+  for (const name of context.mcpServersOff ?? []) {
+    if (name in configuredMcpServers && codexCanLeaveOutMcpServer(name))
+      runtimeConfig[codexMcpConfigPath(name, "enabled")] = false;
+  }
   setOpensteerMcpServers(runtimeConfig, context);
   for (const name of opensteerServers.keys()) {
     if (name in configuredMcpServers) {

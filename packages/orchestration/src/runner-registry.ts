@@ -74,6 +74,7 @@ import {
   type RunnerModuleReadiness,
   type RunnerModuleReadinessReport,
   type HarnessAuthenticationState,
+  type McpServer,
   type ModelServer,
   type HarnessInstanceCatalog,
   type LiveMachineFacts,
@@ -518,6 +519,10 @@ interface PendingBackgroundText {
   readonly reject: (error: unknown) => void;
   readonly resolve: (result: BackgroundTextResult) => void;
 }
+interface PendingMcpServers {
+  readonly reject: (error: unknown) => void;
+  readonly resolve: (servers: readonly McpServer[]) => void;
+}
 interface PendingModelServers {
   readonly reject: (error: unknown) => void;
   readonly resolve: (servers: readonly ModelServer[]) => void;
@@ -573,6 +578,7 @@ interface RunnerConnection {
   >;
   readonly pendingBackgroundText: Map<string, PendingBackgroundText>;
   readonly pendingModelServers: Map<string, PendingModelServers>;
+  readonly pendingMcpServers: Map<string, PendingMcpServers>;
   readonly pendingTriggerPrograms: Map<TriggerOccurrenceId, PendingTriggerProgram>;
   readonly pendingAppSyncs: Map<
     string,
@@ -782,6 +788,9 @@ const sleepAnnouncementHeartbeatClearMs = 5_000;
  * Deployment is unreachable.
  */
 export const interactiveRunnerRequestTimeoutMs = 20_000;
+/** The computer starts every one of the account's servers to answer, and says so itself by then. */
+const mcpServersRequestTimeoutMs = 45_000;
+const mcpServersNeedUpdate = "Update Opensteer on this computer to manage its MCP servers.";
 interface AuxiliaryStream {
   readonly admittedAt: number;
   readonly auxiliaryStreamId: RunnerAuxiliaryStreamId;
@@ -964,6 +973,7 @@ export class RunnerRegistry {
       pendingCatalogs: new Map(),
       pendingHarnessAuthentications: new Map(),
       pendingModelServers: new Map(),
+      pendingMcpServers: new Map(),
       pendingVoice: new Map(),
       pendingBackgroundText: new Map(),
       pendingTriggerPrograms: new Map(),
@@ -2257,8 +2267,14 @@ export class RunnerRegistry {
         retryable: true,
       });
     }
+    if (
+      request.action === "start-mcp-server" &&
+      !connection.identity.capabilities.includes("mcp-servers-v1")
+    ) {
+      throw new OpensteerError({ code: "conflict", message: mcpServersNeedUpdate });
+    }
     const target =
-      request.action === "start" || request.action === "logout" || request.action === "remove"
+      "harness" in request
         ? {
             driverKind: request.harness.driverKind,
             harnessInstanceId: request.harness.id,
@@ -2393,6 +2409,51 @@ export class RunnerRegistry {
       );
     } finally {
       connection.pendingModelServers.delete(requestId);
+    }
+  }
+
+  /**
+   * One account's own MCP servers, as its engine finds them now; with `change`, one is turned on
+   * or off first and nothing is listed.
+   */
+  async mcpServers(
+    environmentId: EnvironmentId,
+    request: Pick<
+      Extract<HostToRunnerMessage, { readonly type: "host.mcp-servers" }>,
+      "change" | "harness"
+    >,
+    signal: AbortSignal,
+  ): Promise<readonly McpServer[]> {
+    const connection = this.#byEnvironment.get(environmentId);
+    if (!connection) {
+      throw new OpensteerError({
+        code: "conflict",
+        message: "This computer is not connected. Reconnect it, then try again.",
+        retryable: true,
+      });
+    }
+    if (!connection.identity.capabilities.includes("mcp-servers-v1")) {
+      throw new OpensteerError({ code: "conflict", message: mcpServersNeedUpdate });
+    }
+    const requestId = CorrelationIdSchema.parse(`mcp-servers:${randomUUID()}`);
+    const pending = deferred<readonly McpServer[]>();
+    connection.pendingMcpServers.set(requestId, pending);
+    try {
+      return await withDeadline(
+        connection.peer
+          .send({
+            ...connection.identity.fence,
+            ...request,
+            requestId,
+            type: "host.mcp-servers",
+          })
+          .then(() => pending.promise),
+        mcpServersRequestTimeoutMs,
+        signal,
+        "This computer didn't answer in time. Try again.",
+      );
+    } finally {
+      connection.pendingMcpServers.delete(requestId);
     }
   }
 
@@ -3885,6 +3946,14 @@ export class RunnerRegistry {
         connection.pendingVoice.get(message.requestId)?.resolve(message.result);
         break;
       }
+      case "runner.mcp-servers": {
+        const pending = connection.pendingMcpServers.get(message.requestId);
+        // A late answer to a request the Host gave up on, as for sign-in above.
+        if (!pending) break;
+        if (message.error === undefined) pending.resolve(message.servers);
+        else pending.reject(new OpensteerError({ code: "conflict", message: message.error }));
+        break;
+      }
       case "runner.model-servers": {
         const pending = connection.pendingModelServers.get(message.requestId);
         // A late answer to a request the Host gave up on, as for sign-in above.
@@ -4409,6 +4478,7 @@ export class RunnerRegistry {
     for (const pending of connection.pendingCatalogs.values()) pending.reject(error);
     for (const pending of connection.pendingHarnessAuthentications.values()) pending.reject(error);
     for (const pending of connection.pendingModelServers.values()) pending.reject(error);
+    for (const pending of connection.pendingMcpServers.values()) pending.reject(error);
     for (const pending of connection.pendingVoice.values()) pending.reject(error);
     for (const pending of connection.pendingBackgroundText.values()) pending.reject(error);
     for (const pending of connection.pendingTriggerPrograms.values()) pending.reject(error);
@@ -4420,6 +4490,7 @@ export class RunnerRegistry {
     connection.pendingCatalogs.clear();
     connection.pendingHarnessAuthentications.clear();
     connection.pendingModelServers.clear();
+    connection.pendingMcpServers.clear();
     connection.pendingVoice.clear();
     connection.pendingBackgroundText.clear();
     connection.pendingTriggerPrograms.clear();

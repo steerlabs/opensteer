@@ -202,6 +202,7 @@ it("makes an explicit stopped-mode decision for every primary work message", () 
     "host.background-work.read",
     "host.background-work.stop",
     "host.discover-model-servers",
+    "host.mcp-servers",
     "host.executions.acked",
     "host.executions.attached",
     "host.executions.renewed",

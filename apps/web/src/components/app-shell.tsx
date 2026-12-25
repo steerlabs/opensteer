@@ -156,6 +156,14 @@ import { addThisMacWish, forgetAddThisMac } from "./places/add-this-mac.js";
 import { feedbackActions } from "@opensteer/client/feedback";
 import { StandingAsks } from "./task-news.js";
 
+export interface HarnessSignInOptions {
+  /** One of the account's MCP servers, signed in to instead of the account. */
+  readonly mcpServer?: { readonly name: string; readonly title: string };
+  readonly methodId?: string;
+  readonly onDone?: () => void;
+  readonly request?: RequestedSignIn;
+}
+
 export interface ShellContext {
   defaultPlacement: ThreadPlacementOption | undefined;
   /**
@@ -188,11 +196,7 @@ export interface ShellContext {
   openPluginConnect: (input: PluginConnectInput) => void;
   addHarnessAccount: ((input: AddHarnessAccount) => void) | null;
   openHarnessAuthentication:
-    | ((
-        placement: ThreadPlacementOption,
-        options?: { readonly methodId?: string; readonly request?: RequestedSignIn },
-      ) => void)
-    | null;
+    ((placement: ThreadPlacementOption, options?: HarnessSignInOptions) => void) | null;
   /** Reads the account again; answers whether it was read, a failure having been shown already. */
   refreshHarnessCatalog: (placement: ThreadPlacementOption) => Promise<boolean>;
   placements: ThreadPlacementOption[];
@@ -384,6 +388,7 @@ export function AppShell({
     readonly continued: boolean;
     readonly flow: AccountSignInFlow;
     readonly onAdded?: ((harnessInstanceId: string) => void) | undefined;
+    readonly onDone?: (() => void) | undefined;
     readonly otherSources?: (() => void) | undefined;
     readonly title: string;
     readonly whereLabel: string;
@@ -648,15 +653,13 @@ export function AppShell({
   // A sign-in that cannot start says so. Dropping the request silently left the
   // reader clicking a control that appeared to do nothing.
   const openHarnessAuthentication = useCallback(
-    (
-      placement: ThreadPlacementOption,
-      options?: { readonly methodId?: string; readonly request?: RequestedSignIn },
-    ) => {
+    (placement: ThreadPlacementOption, options?: HarnessSignInOptions) => {
       if (!harnessAuthenticationEnvironmentIds.has(placement.environmentId)) {
         popUps.failed(`${placement.whereLabel} does not allow signing agents in from here.`);
         return;
       }
-      if (!placement.setupAvailable) {
+      const mcpServer = options?.mcpServer;
+      if (!placement.setupAvailable && !mcpServer) {
         popUps.failed(
           `Sign in isn’t available for ${placement.accountName} on ${placement.whereLabel}: ${placement.detail}`,
         );
@@ -675,12 +678,15 @@ export function AppShell({
             environmentId: placement.environmentId,
             harnessInstanceId: placement.harnessInstanceId,
             kind: "existing",
+            ...(mcpServer ? { mcpServer: mcpServer.name } : {}),
             ...(options?.request ? { request: options.request } : {}),
           },
           ...(methodId ? { selectMethod: () => methodId } : {}),
         }),
-        title:
-          placement.source?.kind === "compatible-endpoint"
+        onDone: options?.onDone,
+        title: mcpServer
+          ? `Sign in to ${mcpServer.title}`
+          : placement.source?.kind === "compatible-endpoint"
             ? `Connect ${placement.accountName}`
             : `Sign in to ${placement.engineName}`,
         whereLabel: placement.whereLabel,
@@ -1202,6 +1208,7 @@ export function AppShell({
                       onDone={(state) => {
                         finishAccountSignIn(state.accountLabel, accountSignIn.added);
                         accountSignIn.onAdded?.(state.harnessInstanceId);
+                        accountSignIn.onDone?.();
                       }}
                       onReturn={() => setAccountSignInAside(false)}
                       title={accountSignIn.title}
@@ -1258,6 +1265,7 @@ export function AppShell({
                     onDone={(state) => {
                       finishAccountSignIn(state.accountLabel, accountSignIn.added);
                       accountSignIn.onAdded?.(state.harnessInstanceId);
+                      accountSignIn.onDone?.();
                     }}
                     onOtherSources={
                       accountSignIn.otherSources

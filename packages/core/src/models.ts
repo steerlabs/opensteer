@@ -191,6 +191,8 @@ export const RunnerCapabilitySchema = z.enum([
   "execution-plane-v2",
   "filesystem",
   "model-server-discovery-v1",
+  // Lists an account's own MCP servers, leaves chosen ones out and signs in to one.
+  "mcp-servers-v1",
   // Executes a voice call as its Run's one execution (`voiceCall` on run.execute).
   "voice-run-v1",
   // Accepts compact screen and request facts on the live call.

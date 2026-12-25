@@ -97,7 +97,10 @@ import {
   awayInstructionsSource,
   formatAgentInstructions,
 } from "../folders/agent-home.js";
-import { prepareHarnessProviderState } from "../harness/harness-provider-state.js";
+import {
+  harnessProfileDirectory,
+  prepareHarnessProviderState,
+} from "../harness/harness-provider-state.js";
 import { createHarnessRegistry } from "../harness/harness-registry.js";
 import { loadAgentSkillBundle } from "../skills/agent-skills.js";
 import {
@@ -4625,6 +4628,168 @@ describe("RunnerRuntime", () => {
       }
     },
   );
+
+  it("starts a task's next message with the MCP servers chosen since, and ends nothing before it", async () => {
+    const registry = new HarnessRegistry();
+    const environmentId = createId("environment");
+    const sessions: FakeHarnessSession[] = [];
+    const driver = new FakeHarnessDriver("mcp-servers-test", () => {
+      const session = Object.assign(new FakeHarnessSession(), {
+        releaseForReuse: async () => true,
+      });
+      vi.spyOn(session, "stop");
+      sessions.push(session);
+      return session;
+    });
+    const recycled = vi.fn();
+    const signedIn = deferred<{ status: "ready" }>();
+    const listed = deferred<void>();
+    const list = vi.fn(async (_context: unknown, off: readonly string[]) => {
+      await listed.promise;
+      return ["natural", "github"].map((name) => ({
+        name,
+        status: off.includes(name) ? ("off" as const) : ("on" as const),
+        title: name,
+      }));
+    });
+    registry.registerDriver({
+      ...catalogDriver(driver.kind),
+      create: async (context) => ({
+        ...(await driver.create(context)),
+        capabilities: { ...driver.capabilities, warmReuse: true },
+        recycle: recycled,
+      }),
+      mcpServers: {
+        stateKinds: ["ambient", "isolated"],
+        list,
+        signIn: async (_context, name) => ({
+          cancel: async () => undefined,
+          challenge: {
+            authorizationUrl: `https://service.example/authorize?server=${name}`,
+            inputPrompt: "Paste the address",
+            kind: "browser-code",
+          },
+          result: signedIn.promise,
+          status: "pending",
+        }),
+      },
+    });
+    const containment = new ExecutionContainment({
+      bootId: "mcp-servers-test",
+      dataDirectory: testPrivateStateRoot,
+      listProcesses: async () => [],
+    });
+    vi.spyOn(containment, "liveRoots").mockResolvedValue(1);
+    const put = vi.spyOn(WarmEnginePool.prototype, "put");
+    const runtime = configuredRuntime({ environmentId, registry, containment });
+    const accountSignedIn = vi.fn();
+    runtime.subscribeHarnessSignIn(accountSignedIn);
+    const first = executeCommand(environmentId, driver.kind);
+    const harness = { ...first.context.harness, id: first.context.harnessInstanceId };
+    let messages = 0;
+    const message = async () => {
+      messages += 1;
+      const next = executeCommand(environmentId, driver.kind);
+      await runtime.handleCommand(
+        {
+          ...next,
+          context: {
+            ...first.context,
+            ...(messages > 1 ? { providerSessionReference: "fake-provider-session" } : {}),
+            runId: next.context.runId,
+          },
+        },
+        { send: async () => undefined },
+      );
+      await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(messages));
+    };
+    const read = {
+      action: "read",
+      driverKind: driver.kind,
+      harnessInstanceId: harness.id,
+    } as const;
+    try {
+      await runtime.reconcileHarnesses([harness]);
+      await message();
+      expect(driver.contexts[0]!.mcpServersOff).toBeUndefined();
+
+      // Turned off between messages: what the task left running goes on until its next one.
+      await runtime.setMcpServer(harness, { enabled: false, name: "natural" });
+      expect(sessions[0]!.stop).not.toHaveBeenCalled();
+      await message();
+      expect(sessions[0]!.stop).toHaveBeenCalledOnce();
+      expect(driver.contexts.map(({ mcpServersOff }) => mcpServersOff)).toEqual([
+        undefined,
+        ["natural"],
+      ]);
+      await message();
+      expect(sessions).toHaveLength(2);
+
+      // Everyone who asks at once gets the one answer, which knows what is off. A choice made
+      // meanwhile doesn't wait for it, and whoever asks after it is told of it.
+      const both = [runtime.listMcpServers(harness), runtime.listMcpServers(harness)];
+      await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+      await runtime.setMcpServer(harness, { enabled: false, name: "github" });
+      const later = runtime.listMcpServers(harness);
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      listed.resolve();
+      expect((await later).map(({ status }) => status)).toEqual(["off", "off"]);
+      await runtime.setMcpServer(harness, { enabled: true, name: "github" });
+      expect(await Promise.all(both)).toEqual([
+        await both[0],
+        [
+          { name: "natural", status: "off", title: "natural" },
+          { name: "github", status: "on", title: "github" },
+        ],
+      ]);
+
+      const start = { action: "start-mcp-server", harness, mcpServer: "github" } as const;
+      expect((await runtime.handleHarnessAuthentication(start)).state).toMatchObject({
+        challenge: { authorizationUrl: expect.stringContaining("server=github") },
+        status: "pending",
+      });
+      signedIn.resolve({ status: "ready" });
+      await vi.waitFor(async () =>
+        expect((await runtime.handleHarnessAuthentication(read)).state.status).toBe("ready"),
+      );
+      expect(recycled).toHaveBeenCalledOnce();
+      expect(sessions[1]!.stop).not.toHaveBeenCalled();
+      // The account itself was not signed in to, so nothing about it is read again.
+      expect(accountSignedIn).not.toHaveBeenCalled();
+      expect(runtime.signInAgeMs(harness.id, driver.kind)).toBeUndefined();
+      await message();
+      expect(sessions).toHaveLength(3);
+      expect(driver.contexts[2]!.mcpServersOff).toEqual(["natural"]);
+    } finally {
+      signedIn.resolve({ status: "ready" });
+      await runtime.close();
+      put.mockRestore();
+    }
+  });
+
+  it("answers for an engine that reports no MCP servers, and forgets an account's choices with it", async () => {
+    const registry = new HarnessRegistry();
+    const environmentId = createId("environment");
+    const kind = HarnessIdSchema.parse("no-mcp-servers-test");
+    registry.registerDriver(catalogDriver(kind));
+    const runtime = configuredRuntime({ environmentId, registry });
+    const harness = harnessDefinition(kind, "Plain", 1);
+    try {
+      await expect(runtime.listMcpServers(harness)).rejects.toThrow(
+        "Plain does not report its MCP servers",
+      );
+      await runtime.setMcpServer(harness, { enabled: false, name: "natural" });
+      const kept = join(
+        harnessProfileDirectory(testPrivateStateRoot, harness.id),
+        "mcp-servers.json",
+      );
+      await expect(stat(kept)).resolves.toBeDefined();
+      await runtime.handleHarnessAuthentication({ action: "remove", harness });
+      await expect(stat(kept)).rejects.toThrow();
+    } finally {
+      await runtime.close();
+    }
+  });
 
   it.each(["proven", "unknown"] as const)(
     "ends a finished Run's work on Stop, with %s proof",
@@ -11452,6 +11617,7 @@ it("invalidates warm engines when the pinned package set changes, regardless of 
     baseEnvironment: {},
     instructions: null,
     machineAccessLaunch: "",
+    mcpServersRevision: 0,
     providerSessionReference: null,
     skills: undefined,
     homeSkillsDigest: "",

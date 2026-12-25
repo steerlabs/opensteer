@@ -280,7 +280,10 @@ import {
   HarnessModelSettingsMapViewSchema,
   HarnessModelSettingsSchema,
   HarnessSourceIdSchema,
+  McpServerNameSchema,
+  McpServerViewSchema,
   ModelServerViewSchema,
+  maxMcpServers,
   maxModelServers,
 } from "./runner.js";
 import {
@@ -1184,6 +1187,23 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     type: z.literal("harness.install"),
   }),
   HarnessSignInProposalSchema.extend({ methodId: z.string().min(1).max(100) }),
+  /** Signs in to one of the account's MCP servers; the rest of the flow is the account's own. */
+  z.strictObject({
+    environmentId: EnvironmentIdSchema,
+    harnessInstanceId: HarnessInstanceIdSchema,
+    idempotencyKey: idempotencyKeySchema,
+    mcpServer: McpServerNameSchema,
+    type: z.literal("harness.mcpServer.signIn"),
+  }),
+  /** Whether the account's engine loads one of the person's own MCP servers in Opensteer. */
+  z.strictObject({
+    enabled: z.boolean(),
+    environmentId: EnvironmentIdSchema,
+    harnessInstanceId: HarnessInstanceIdSchema,
+    idempotencyKey: idempotencyKeySchema,
+    mcpServer: McpServerNameSchema,
+    type: z.literal("harness.mcpServer.set"),
+  }),
   z.strictObject({
     environmentId: EnvironmentIdSchema,
     harnessInstanceId: HarnessInstanceIdSchema,
@@ -1869,6 +1889,8 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ harness: harnessRecordSchema, type: z.literal("harness.default.set") }),
   z.object({ type: z.literal("harness.delete") }),
   harnessAuthenticationEnvelopeSchema.extend({ type: z.literal("harness.authentication.begin") }),
+  harnessAuthenticationEnvelopeSchema.extend({ type: z.literal("harness.mcpServer.signIn") }),
+  z.object({ enabled: z.boolean(), type: z.literal("harness.mcpServer.set") }),
   harnessAuthenticationEnvelopeSchema.extend({ type: z.literal("harness.authentication.submit") }),
   harnessAuthenticationEnvelopeSchema.extend({ type: z.literal("harness.authentication.logout") }),
   harnessAuthenticationEnvelopeSchema.extend({ type: z.literal("harness.authentication.cancel") }),
@@ -2364,6 +2386,19 @@ const hostApiGroup3 = defineRpc({
       environmentId: EnvironmentIdSchema,
     }),
     z.object({ servers: z.array(ModelServerViewSchema).max(maxModelServers) }),
+  ),
+  /**
+   * The person's own MCP servers one account's engine loads, asked of the engine now: it starts
+   * them, so read this when someone looks. Only for an engine whose `harnessDrivers` entry says
+   * `mcpServers`.
+   */
+  "harness.mcpServers.list": declaration(
+    "POST",
+    z.strictObject({
+      environmentId: EnvironmentIdSchema,
+      harnessInstanceId: HarnessInstanceIdSchema,
+    }),
+    z.object({ servers: z.array(McpServerViewSchema).max(maxMcpServers) }),
   ),
   /**
    * A voice call on one of the person's ChatGPT accounts on that computer,
@@ -2885,6 +2920,9 @@ export const hostFeatureCapabilities: Readonly<
   "rpc file.search": "message-execution-v1",
   "rpc file.put": "file-pieces-v1",
   "command harness.extraModels.set": "message-execution-v1",
+  "rpc harness.mcpServers.list": "mcp-servers-v1",
+  "command harness.mcpServer.signIn": "mcp-servers-v1",
+  "command harness.mcpServer.set": "mcp-servers-v1",
 };
 
 export interface HostApiServerContext {

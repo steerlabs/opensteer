@@ -364,6 +364,7 @@ async function opensteerSkills(root: string): Promise<HarnessSkill[]> {
 async function runOnce(input: {
   readonly accessMode: ThreadAccessMode;
   readonly allow: readonly string[];
+  readonly mcpServersOff?: readonly string[];
   readonly script: (setup: Awaited<ReturnType<typeof personalSetup>>) => readonly ToolCall[];
 }) {
   const setup = await personalSetup(input.allow);
@@ -430,6 +431,7 @@ async function runOnce(input: {
     historyWindow: { byteCount: 2, hasEarlier: false, itemCount: 0 },
     instructions: "Instructions from Agent home AGENTS.md marker 2c9d.",
     machineAccessNotice: "No other computers are reachable.",
+    ...(input.mcpServersOff ? { mcpServersOff: input.mcpServersOff } : {}),
     modelSelection: ModelSelectionSchema.parse({
       modelId: "sonnet",
       options: {},
@@ -515,7 +517,10 @@ it("runs the person's own hooks in Full access, from the real project, and keeps
   expect(events.find((e) => e.type === "run.failed")).toBeUndefined();
   expect(await exists(setup.hookMarker)).toBe(true);
   expect(await read(setup.projectHookMarker)).toBe(`${setup.project}|${setup.project}`);
-  const replies = events.filter((e) => e.type === "assistant.message");
+  // Opensteer's own notice is not one: no tools of its answer at this test's address.
+  const replies = events
+    .filter((e) => e.type === "assistant.message")
+    .filter((e) => e.data.phase !== "commentary");
   expect(replies).toHaveLength(2);
   expect(events.filter((e) => e.type === "assistant.message.phase").map((e) => e.data)).toEqual([
     { messageId: replies[0]?.data.messageId, phase: "final_answer" },
@@ -584,6 +589,31 @@ it("starts a Supervised Run with the person's own Claude Code configuration, plu
   expect(servers?.filter(({ name }) => name === "opensteer-local")).toEqual([
     expect.objectContaining({ source: "sdk" }),
   ]);
+}, 240_000);
+
+it("leaves out the MCP servers the person turned off in Opensteer, wherever they are set up", async () => {
+  const { events, init, servers } = await runOnce({
+    accessMode: "full-access",
+    allow: [],
+    mcpServersOff: ["project-server", "gone-from-the-configuration"],
+    script: () => [],
+  });
+  expect(events.find((event) => event.type === "run.failed")).toBeUndefined();
+  for (const names of [
+    init?.mcp_servers.map(({ name }) => name),
+    servers?.map(({ name }) => name),
+  ]) {
+    expect(names).toEqual(
+      expect.arrayContaining(["opensteer", "opensteer-local", "person-server"]),
+    );
+    expect(names).not.toContain("project-server");
+  }
+  // Whatever state the others are in, the conversation is about the work.
+  expect(
+    events
+      .filter((event) => event.type === "assistant.message")
+      .filter(({ data }) => JSON.stringify(data).includes("MCP server")),
+  ).toEqual([]);
 }, 240_000);
 
 it("edits in the task's folder without asking in Auto-accept edits and asks outside it", async () => {

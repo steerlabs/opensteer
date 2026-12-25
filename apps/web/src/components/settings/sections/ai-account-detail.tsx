@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { ExecutionPreferences, HarnessAccentColor } from "@opensteer/core";
-import type { HarnessAuthKind, HarnessObservedConnection } from "@opensteer/protocol";
+import type { HarnessAuthKind, HarnessObservedConnection, McpServer } from "@opensteer/protocol";
 import {
   signInExpired,
   updateRequiredWords,
@@ -19,6 +19,7 @@ import { AccentColorPicker } from "./accent-color-picker.js";
 import { AccountModels, ExtraModels, ModelsCard } from "./ai-account-models.js";
 import { engineNeedsNotice, EngineVersion, type EngineStepKind } from "./ai-engine-version.js";
 import { EngineMark } from "./ai-row.js";
+import { McpServersCard } from "./mcp-servers-card.js";
 import { UsageWindows } from "./ai-usage.js";
 
 type HarnessCatalog = EnvironmentSummary["harnessCatalogs"][number];
@@ -134,6 +135,7 @@ export function AccountDetail({
   busy,
   client,
   computerName,
+  environment,
   id,
   notes,
   onBack,
@@ -145,6 +147,7 @@ export function AccountDetail({
   onRemove,
   onRename,
   onSignIn,
+  onSignInToMcpServer,
   onSignOut,
   onStep,
   onToggleEnabled,
@@ -157,6 +160,7 @@ export function AccountDetail({
   readonly busy: boolean;
   readonly client: HostClient;
   readonly computerName: string;
+  readonly environment: EnvironmentSummary;
   readonly id: string;
   /** What else is true of it, such as being left out of background work. */
   readonly notes: readonly string[];
@@ -169,6 +173,8 @@ export function AccountDetail({
   readonly onRemove: () => void;
   readonly onRename: (name: string, onDone: () => void) => void;
   readonly onSignIn: (methodId?: string) => void;
+  /** Null where nothing can be signed in to from here. */
+  readonly onSignInToMcpServer: ((server: McpServer, onDone: () => void) => void) | null;
   readonly onSignOut: (connectionSlot: string, onDone: () => void) => void;
   readonly onStep: (kind: EngineStepKind) => void;
   readonly onToggleEnabled: () => void;
@@ -436,6 +442,16 @@ export function AccountDetail({
       ) : null}
       {changeable && client.getSnapshot().messageExecutionAvailable ? (
         <ExtraModels account={profile} client={client} />
+      ) : null}
+      {catalog?.status === "ready" ? (
+        <McpServersCard
+          account={profile}
+          client={client}
+          engineName={engineName}
+          environment={environment}
+          onError={onError}
+          onSignIn={onSignInToMcpServer}
+        />
       ) : null}
     </div>
   );

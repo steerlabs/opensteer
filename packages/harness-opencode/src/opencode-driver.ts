@@ -45,7 +45,9 @@ import {
   type HarnessInspectionResult,
   type HarnessLog,
   type HarnessLogoutSelection,
+  type HarnessMcpServers,
   type HarnessModelDescriptor,
+  type HarnessProviderState,
   type HarnessProviderStoreScope,
   type HarnessSession,
   type HarnessSessionContext,
@@ -71,9 +73,18 @@ import {
 } from "./credentials.js";
 import { harnessFailure } from "./failures.js";
 import { OpencodeHarnessSession, type OpencodeSessionMode } from "./opencode-session.js";
+import { listOpencodeMcpServers, signInToOpencodeMcpServer } from "./mcp-servers.js";
 import type { ModelInfo } from "./protocol.js";
-import type { OpencodeTransportSettings } from "./server.js";
-import { OpencodeServerPool, type OpencodeServerLease } from "./server-owner.js";
+import {
+  OpencodeServer,
+  type OpencodeServerOptions,
+  type OpencodeTransportSettings,
+} from "./server.js";
+import {
+  OpencodeServerPool,
+  type OpencodeServerLease,
+  type OpencodeServerOwner,
+} from "./server-owner.js";
 import {
   opencodeApiKeySetupMethodId,
   opencodeCompatibleSourceId,
@@ -168,6 +179,71 @@ export class OpencodeHarnessDriver implements HarnessDriver {
     this.#dependencies = dependencies;
   }
 
+  /** An OpenCode that runs no task, so it reads no folder's own configuration. */
+  #inspectionServer(context: HarnessInspectionContext): OpencodeServerOptions {
+    const configHome = opencodeInspectionConfigHome(context.providerState);
+    return {
+      ...(this.#dependencies.arguments ? { args: this.#dependencies.arguments } : {}),
+      ambient: context.providerState.kind === "ambient",
+      cacheHome: opencodeCacheHome(context.providerState),
+      transport: this.#dependencies.transport,
+      configHome,
+      dataHome: opencodeDataHome(context.providerState),
+      environment: context.environment,
+      executable: this.#dependencies.executable,
+      mode: "inspect",
+      signal: context.signal,
+      stateHome: opencodeStateHome(context.providerState),
+      workingDirectory: configHome,
+    };
+  }
+
+  #serverOwner(state: HarnessProviderState): OpencodeServerOwner {
+    return this.#serverPool.ownerFor({
+      dataHome: opencodeDataHome(state),
+      stateHome: opencodeStateHome(state),
+      ...(this.#dependencies.transport?.idleShutdownMs !== undefined
+        ? { idleShutdownMs: this.#dependencies.transport.idleShutdownMs }
+        : {}),
+    });
+  }
+
+  readonly mcpServers: HarnessMcpServers = {
+    list: async (context, off) => {
+      const { api, close } = await this.#ownServer(context);
+      try {
+        return await listOpencodeMcpServers(api, off, context.signal);
+      } finally {
+        await close();
+      }
+    },
+    signIn: async (context, name) => {
+      const { api, close } = await this.#ownServer(context);
+      const started = await signInToOpencodeMcpServer(api, { close, name, signal: context.signal });
+      if (started.status === "pending") {
+        const { mcpServersSignedIn } = this.#serverOwner(context.providerState);
+        void started.result.then(
+          ({ status }) => status === "ready" && mcpServersSignedIn.add(name),
+        );
+      }
+      return started;
+    },
+    stateKinds: ["ambient"],
+  };
+
+  /**
+   * An OpenCode beside the one an account's tasks share, as the person's own `opencode` is: a
+   * task that starts meanwhile would have to wait for the shared one.
+   */
+  async #ownServer(context: HarnessInspectionContext) {
+    const options = this.#inspectionServer(context);
+    await mkdir(options.configHome, { mode: 0o700, recursive: true });
+    // Its own life, which a sign-in's start is shorter than.
+    const { signal: _starting, ...lasting } = options;
+    const server = await OpencodeServer.start(lasting);
+    return { api: server.api(options.configHome), close: () => server.stop() };
+  }
+
   /** Immediately stops all idle shared OpenCode servers held by this driver. */
   async closeIdle(): Promise<void> {
     await this.#serverPool.closeIdle();
@@ -245,13 +321,7 @@ export class OpencodeHarnessDriver implements HarnessDriver {
     // Only an isolated profile has provider files of its own; nothing else is
     // this driver's to delete.
     if (context.providerState.kind !== "isolated") return;
-    const owner = this.#serverPool.ownerFor({
-      dataHome: opencodeDataHome(context.providerState),
-      stateHome: opencodeStateHome(context.providerState),
-      ...(this.#dependencies.transport?.idleShutdownMs !== undefined
-        ? { idleShutdownMs: this.#dependencies.transport.idleShutdownMs }
-        : {}),
-    });
+    const owner = this.#serverOwner(context.providerState);
     await owner.closeIdle();
     await removeOpencodeProfileCredentials(context.providerState);
   }
@@ -380,16 +450,8 @@ export class OpencodeHarnessDriver implements HarnessDriver {
       }
     }
 
-    const dataHome = opencodeDataHome(context.providerState);
-    const stateHome = opencodeStateHome(context.providerState);
     const inspectConfigHome = opencodeInspectionConfigHome(context.providerState);
-    const owner = this.#serverPool.ownerFor({
-      dataHome,
-      stateHome,
-      ...(this.#dependencies.transport?.idleShutdownMs !== undefined
-        ? { idleShutdownMs: this.#dependencies.transport.idleShutdownMs }
-        : {}),
-    });
+    const owner = this.#serverOwner(context.providerState);
     let lease: OpencodeServerLease | undefined;
     try {
       await mkdir(inspectConfigHome, { mode: 0o700, recursive: true });
@@ -406,20 +468,7 @@ export class OpencodeHarnessDriver implements HarnessDriver {
         mode: "inspect",
         shared: true,
         signal: context.signal,
-        buildOptions: () => ({
-          ...(this.#dependencies.arguments ? { args: this.#dependencies.arguments } : {}),
-          ambient,
-          cacheHome: opencodeCacheHome(context.providerState),
-          transport: this.#dependencies.transport,
-          configHome: inspectConfigHome,
-          dataHome,
-          environment: context.environment,
-          executable: this.#dependencies.executable,
-          mode: "inspect",
-          signal: context.signal,
-          stateHome,
-          workingDirectory: inspectConfigHome,
-        }),
+        buildOptions: () => this.#inspectionServer(context),
       });
       // Query using `inspectConfigHome` as location[directory] so even when reusing a
       // running "run" server, no Workspace `opencode.json` or `AGENTS.md` leaks into inspect.

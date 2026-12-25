@@ -27,6 +27,7 @@ it("invalidates warm reuse for tool inventory, instructions, roots and discovere
     baseEnvironment: {},
     instructions: "Agent home instructions",
     machineAccessLaunch: "",
+    mcpServersRevision: 0,
     providerSessionReference: null,
     skills: undefined,
     homeSkillsDigest: "home:folder",
@@ -72,6 +73,8 @@ it("invalidates warm reuse for tool inventory, instructions, roots and discovere
   expect(warmEngineKey(input)).toBe(before);
   for (const change of [
     { ...input, pluginsDigest: "[available]" },
+    // One of the person's own MCP servers was turned on or off, or signed in to.
+    { ...input, mcpServersRevision: 1 },
     { ...input, baseEnvironment: { MODE: "changed" } },
     { ...input, providerSessionReference: "different-thread" },
     { ...input, context: { ...context, harnessInstanceId: createId("harnessInstance") } },

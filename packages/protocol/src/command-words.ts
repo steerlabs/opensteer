@@ -74,6 +74,8 @@ export const commandTitles: { readonly [K in CommandType]: string } = {
   "harness.enabled.set": "Turn an AI engine account on or off",
   "harness.default.set": "Make an AI engine account the default",
   "harness.authentication.begin": "Sign in to an AI engine account",
+  "harness.mcpServer.signIn": "Sign in to an AI engine's MCP server",
+  "harness.mcpServer.set": "Turn an AI engine's MCP server on or off",
   "harness.authentication.submit": "Enter an AI engine sign-in",
   "harness.authentication.cancel": "Cancel an AI engine sign-in",
   "harness.authentication.browse": "Open an AI engine sign-in page",
