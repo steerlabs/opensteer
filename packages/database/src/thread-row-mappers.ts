@@ -31,6 +31,7 @@ import {
   type ThreadInput,
   type ThreadRunQueueEntry,
   type UserId,
+  type ProviderContextSnapshot,
 } from "@opensteer/core";
 import { sql, type Selectable } from "kysely";
 import type {
@@ -52,6 +53,11 @@ export const threadProviderSessionSelection = sql<ProviderSessionId | null>`(
   select id from provider_sessions
   where thread_id = threads.id and active
 )`.as("providerSessionId");
+/** What `plainReturnHint` answers a task's return hint from, without asking further. */
+export const threadContextSnapshotSelection = sql<ProviderContextSnapshot | null>`(
+  select context_snapshot from provider_sessions
+  where thread_id = threads.id and active
+)`.as("contextSnapshot");
 export const threadContinuationIdentitySelection = sql<Thread["continuationIdentity"]>`(
   select continuation_identity from provider_sessions
   where thread_id = threads.id and active

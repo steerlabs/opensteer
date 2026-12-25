@@ -1,7 +1,7 @@
 import { sql, type Kysely } from "kysely";
 
 export const hostedBrowserLogoutChannel = "hosted_browser_logout";
-export const hostedBrowserLogoutNotifyMigrationName = "0266_hosted_browser_logout_notify";
+export const hostedBrowserLogoutNotifyMigrationName = "0267_hosted_browser_logout_notify";
 
 export async function applyHostedBrowserTabs(db: Kysely<unknown>) {
   await sql`

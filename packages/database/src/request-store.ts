@@ -76,6 +76,7 @@ import { sql, type ExpressionBuilder, type Kysely, type Transaction } from "kyse
 import { assignmentClosedToRequestsMessage, runAssignmentAcceptsWork } from "./assignment-store.js";
 import "./connection.js";
 import { cancelPending } from "./request-cancellation.js";
+import { runAccount } from "./run-attempts.js";
 import { queryConnectionRequestPage } from "./request-agent-response.js";
 import {
   assertRequestRevision,
@@ -190,6 +191,9 @@ const observedActions = [
 export type ObservedAction = (typeof observedActions)[number];
 // Legacy clients could ask to submit a code. The same ready fact settles it.
 const legacySubmit = "harness.authentication.submit";
+
+/** The call of a sign-in a queued Run waits for, ahead of its Run. */
+const waitingCall = "home-auth-wait:";
 
 /**
  * Persistence for the single Request lifecycle. Kind-specific authority
@@ -1175,6 +1179,8 @@ export class RequestStore {
     readonly harnessLabel: string;
     readonly authReason: "signed-out" | "usage-limit";
     readonly sourceRunId?: RunId | null;
+    /** The source Run was not refused: it is queued and waits for this sign-in. Asked only then. */
+    readonly waits?: true;
     readonly detail?: string;
     readonly fallbackHarnesses?: readonly {
       readonly harnessId: string;
@@ -1206,22 +1212,101 @@ export class RequestStore {
       // move settles its asks, and one written after the move would wake the task again later.
       // Read under the task's lock, which the move also takes. The account's refusal stands.
       let moved = false;
+      let { callId } = input;
       if (input.sourceRunId) {
         await lockRequestThreads(transaction, [input.originatingThreadId]);
-        moved = Boolean(
-          await transaction
-            .selectFrom("runs")
-            .innerJoin("threads", "threads.id", "runs.threadId")
-            .select("runs.id")
-            .where("runs.id", "=", input.sourceRunId)
-            .whereRef("threads.harnessInstanceId", "!=", "runs.harnessInstanceId")
-            .executeTakeFirst(),
-        );
+        const run = transaction
+          .selectFrom("runs")
+          .innerJoin("threads", "threads.id", "runs.threadId")
+          .where("runs.id", "=", input.sourceRunId);
+        if (input.waits) {
+          const waiting = await run
+            .innerJoin("harnessCatalogs", (join) =>
+              join.on(
+                sql<string>`harness_catalogs.harness_instance_id`,
+                "=",
+                input.harnessInstanceId,
+              ),
+            )
+            .where("runs.status", "=", "queued")
+            .where(sql<string>`${runAccount}`, "=", input.harnessInstanceId)
+            .where(sql<string>`harness_catalogs.catalog->>'status'`, "=", "authentication-required")
+            // One the person closed stays closed; one that was settled can be news again.
+            .select(({ selectFrom }) =>
+              selectFrom("requests")
+                .select(({ fn }) => fn.countAll<string>().as("count"))
+                .where("originatingHomeKey", "=", `auth:${input.harnessInstanceId}`)
+                .where("callId", "like", `${waitingCall}${input.sourceRunId}:%`)
+                .where("status", "in", ["fulfilled", "cancelled"])
+                .as("settled"),
+            )
+            .executeTakeFirst();
+          moved = !waiting;
+          callId = `${waitingCall}${input.sourceRunId}:${waiting?.settled}`;
+        } else
+          moved = Boolean(
+            await run
+              .select("runs.id")
+              .whereRef("threads.harnessInstanceId", "!=", "runs.harnessInstanceId")
+              .executeTakeFirst(),
+          );
       }
+      const presentation = {
+        kind: "external",
+        subject: { kind: "home.auth", id: input.harnessInstanceId },
+        title,
+        ...(input.detail ? { detail: input.detail } : {}),
+      } as const;
+      const settlement = {
+        mode: "account-link",
+        subjectKind: "home-auth",
+        harnessId: input.harnessId,
+        harnessInstanceId: input.harnessInstanceId,
+        authReason: input.authReason,
+        ...(input.sourceRunId ? { sourceRunId: input.sourceRunId } : {}),
+        ...(input.fallbackHarnesses?.length
+          ? { fallbackHarnesses: [...input.fallbackHarnesses] }
+          : {}),
+        externalAction: {
+          kind: "sign-in-engine",
+          label: `Sign in to ${input.harnessLabel}`,
+          targetId: input.harnessInstanceId,
+        },
+      } as const;
+      // One card: a waiting Run is content with the one a refused Run opened. The other way round,
+      // the waiting one's becomes the refused one's, as if it had been asked now.
+      const became =
+        !moved && !input.waits && input.authReason === "signed-out"
+          ? await transaction
+              .updateTable("requests")
+              .set({
+                callId,
+                createdAt: new Date(),
+                presentation: jsonValue(presentation),
+                settlement: jsonValue(settlement),
+              })
+              .where("originatingThreadId", "=", input.originatingThreadId)
+              .where("originatingHomeKey", "=", `auth:${input.harnessInstanceId}`)
+              .where("status", "=", "pending")
+              .where("callId", "like", `${waitingCall}%`)
+              .where(({ exists, not, selectFrom }) =>
+                not(
+                  exists(
+                    selectFrom("requests as asked")
+                      .select("asked.id")
+                      .where("asked.originatingHomeKey", "=", `auth:${input.harnessInstanceId}`)
+                      .where("asked.callId", "=", callId),
+                  ),
+                ),
+              )
+              .returning("id")
+              .executeTakeFirst()
+          : undefined;
+      if (became) await refreshRequestState(transaction, became.id);
       const result = moved
         ? null
         : await createRequestInTransaction(this.#links, transaction, {
-            callId: input.callId,
+            callId,
             kind: "person.question",
             mode: "durable",
             requiredActor: "owner",
@@ -1229,28 +1314,8 @@ export class RequestStore {
             originatingThreadId: input.originatingThreadId,
             requestedBy: input.requestedBy,
             payload: { kind: "person.question" },
-            presentation: {
-              kind: "external",
-              subject: { kind: "home.auth", id: input.harnessInstanceId },
-              title,
-              ...(input.detail ? { detail: input.detail } : {}),
-            },
-            settlement: {
-              mode: "account-link",
-              subjectKind: "home-auth",
-              harnessId: input.harnessId,
-              harnessInstanceId: input.harnessInstanceId,
-              authReason: input.authReason,
-              ...(input.sourceRunId ? { sourceRunId: input.sourceRunId } : {}),
-              ...(input.fallbackHarnesses?.length
-                ? { fallbackHarnesses: [...input.fallbackHarnesses] }
-                : {}),
-              externalAction: {
-                kind: "sign-in-engine",
-                label: `Sign in to ${input.harnessLabel}`,
-                targetId: input.harnessInstanceId,
-              },
-            },
+            presentation,
+            settlement,
           });
       // Remember a refusal the local catalog has not caught up with yet.
       // Changing engines, stopping a task or dismissing a warning cannot
@@ -1259,9 +1324,10 @@ export class RequestStore {
       let refused = false;
       if (
         input.authReason === "signed-out" &&
+        !input.waits &&
         (!result ||
           (result.request.status === "pending" &&
-            (!result.replayed || result.request.callId !== input.callId)))
+            (!result.replayed || became || result.request.callId !== input.callId)))
       ) {
         const changed = await transaction
           .updateTable("harnessInstances")
@@ -1295,6 +1361,43 @@ export class RequestStore {
       this.#homeAuthAccounts?.add(input.harnessInstanceId);
     }
     return created.result;
+  }
+
+  /**
+   * Closes each sign-in asked for by a Run that no longer waits for it: the Run went on, ended, or
+   * its task went to another account, here or on another computer.
+   */
+  async withdrawEndedWaits(): Promise<void> {
+    if (!this.mayNeedHomeAuth()) return;
+    await commitPersonalMutation(this.#database, async (transaction) => {
+      const asked = transaction
+        .selectFrom("requests")
+        .innerJoin("runs", (join) =>
+          join.on(sql<boolean>`runs.id = requests.settlement->>'sourceRunId'`),
+        )
+        .innerJoin("threads", "threads.id", "runs.threadId")
+        .where("requests.status", "=", "pending")
+        .where("requests.callId", "like", `${waitingCall}%`);
+      const tasks = await asked.select("threads.id").distinct().execute();
+      await lockRequestThreads(
+        transaction,
+        tasks.map(({ id }) => id),
+      );
+      // Claimed but on no computer yet, it can still come back to wait.
+      const ended = await asked
+        .select("requests.id")
+        .where(
+          sql<boolean>`(not (runs.status = 'queued'
+              or runs.status = 'starting' and runs.binding_generation is null)
+            or ${runAccount} <> requests.settlement->>'harnessInstanceId')`,
+        )
+        .execute();
+      await cancelPending(transaction, {
+        reason: "run-ended",
+        requestIds: ended.map(({ id }) => id),
+        resolvedAt: new Date(),
+      });
+    });
   }
 
   /**
@@ -1416,7 +1519,19 @@ export class RequestStore {
           continue;
         }
         const source = parsedSettlement.success ? parsedSettlement.data.sourceRunId : null;
-        if (!(await provesRecovery(row.createdAt, sameTask ? source : null))) {
+        // Asked because the catalog said so, not a refusal: a ready catalog on record now, whenever
+        // that was read, answers it, and one from before the sign-out doesn't.
+        const waits = row.callId.startsWith(waitingCall);
+        const answered =
+          waits && options?.inspectedAt
+            ? await transaction
+                .selectFrom("harnessCatalogs")
+                .select("harnessInstanceId")
+                .where(sql<string>`harness_instance_id`, "=", harnessInstanceId)
+                .where(sql<string>`catalog->>'status'`, "=", "ready")
+                .executeTakeFirst()
+            : await provesRecovery(row.createdAt, sameTask ? source : null);
+        if (!answered) {
           skipped += 1;
           continue;
         }
@@ -1453,7 +1568,22 @@ export class RequestStore {
           .executeTakeFirst();
         if (!resolved) continue;
         const request = requestFromRow(resolved);
-        if (!sameTask) {
+        // A Run that waited goes out by itself. So does what the person wrote after one that was
+        // refused, and that is the way on, as after any failed one. Else the task is told to go on.
+        const goesOn =
+          waits ||
+          sameTask ||
+          (await transaction
+            .selectFrom("runs")
+            .innerJoin("messages", "messages.id", "runs.seedInputId")
+            .select("runs.id")
+            .where("runs.threadId", "=", row.originatingThreadId)
+            .$if(Boolean(source), (query) => query.where("runs.id", "!=", source!))
+            .where("runs.status", "in", nonTerminalRunStatuses)
+            .where(sql<boolean>`messages.author->>'kind' = 'human'`)
+            .limit(1)
+            .executeTakeFirst());
+        if (!goesOn) {
           await enqueueContinuation(transaction, request, now);
         }
         await refreshRequestState(transaction, request.id);

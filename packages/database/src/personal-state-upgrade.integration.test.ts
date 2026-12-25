@@ -281,6 +281,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         onePluginMigrationName,
         "0263_main_computer_stayed",
         "0264_history_indexes",
+        "0265_account_origin",
         retainedChangeBytesMigrationName,
         hostedBrowserLogoutNotifyMigrationName,
       ]);

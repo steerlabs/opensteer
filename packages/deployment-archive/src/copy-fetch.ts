@@ -6,15 +6,18 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import type { CopyPosition, TreeCopyReceiver } from "./copying.js";
 
-/** What the source says when it has no part to give, in `copyAnswerHeader`. */
-export type CopyAnswer = "part" | "last-part" | "making" | "unchanged" | "complete";
+/** What the source says, in `copyAnswerHeader`: that it sends a part, or why there is none. */
+export type CopyAnswer = "part" | "last-part" | "making" | "unchanged" | "complete" | "start-over";
 export const copyAnswerHeader = "x-opensteer-copy";
 
 /** The query that asks for the part after `position`. */
 export const copyQuery = (position: CopyPosition) =>
   `part=${position.part}&chain=${position.chain}`;
 
-/** The source no longer offers this copy: its move ended, or it was never this target's. */
+/**
+ * Whoever answers at the source's address knows nothing of this copy: its move ended, or it went
+ * through and another Opensteer answers there. It says nothing about what has arrived.
+ */
 export class CopyEndedError extends Error {
   constructor() {
     super("The computer this copy comes from no longer offers it");
@@ -52,6 +55,7 @@ const defaultPause = (failures: number) =>
 /**
  * Brings a copy here until everything of the sealed source is in place. A line that breaks is taken
  * up again where it broke, also in the middle of a part, for as long as the source offers the copy.
+ * Once everything is here it stays done, whoever answers at the source's address after the move.
  */
 export async function receiveCopy(options: ReceiveCopyOptions): Promise<void> {
   const { receiver } = options;
@@ -76,13 +80,18 @@ export async function receiveCopy(options: ReceiveCopyOptions): Promise<void> {
     for (let failures = 0; ;) {
       signal.throwIfAborted();
       await settle(partsWaiting);
-      let answer: CopyAnswer | "start-over" | "failed";
+      let answer: CopyAnswer | "failed";
       try {
         answer = await fetchPart(options, signal);
         failures = 0;
       } catch (error) {
         signal.throwIfAborted();
-        if (error instanceof CopyEndedError || error instanceof CopyNoRoomError) throw error;
+        if (error instanceof CopyEndedError) {
+          await settle(0);
+          if (receiver.complete) return;
+          throw error;
+        }
+        if (error instanceof CopyNoRoomError) throw error;
         failures += 1;
         answer = "failed";
       }
@@ -108,7 +117,7 @@ export async function receiveCopy(options: ReceiveCopyOptions): Promise<void> {
 async function fetchPart(
   { url, downloadToken, receiver, fetch: request = fetch }: ReceiveCopyOptions,
   signal: AbortSignal,
-): Promise<CopyAnswer | "start-over"> {
+): Promise<CopyAnswer> {
   const begun = await receiver.begun();
   const silent = new AbortController();
   const timer = setTimeout(() => silent.abort(new Error("The source fell silent")), silentMs);
@@ -123,10 +132,11 @@ async function fetchPart(
         ...(begun ? { range: `bytes=${begun.bytes}-`, "if-range": `"${begun.digest}"` } : {}),
       },
     });
-    if (response.status === 409) return "start-over";
     if (response.status === 404) throw new CopyEndedError();
     const answer = response.headers.get(copyAnswerHeader) as CopyAnswer | null;
-    if (response.status === 204 && answer) return answer;
+    // Only in the source's own words: a bare 409 may come from anybody on the way, and from an
+    // Opensteer that has moved away.
+    if (response.status === (answer === "start-over" ? 409 : 204) && answer) return answer;
     // Somebody on the way, or the source in trouble, says nothing about what has arrived.
     if (![200, 206, 416].includes(response.status))
       throw new Error(`The source answered ${response.status}`);

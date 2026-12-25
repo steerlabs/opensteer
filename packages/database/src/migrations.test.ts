@@ -314,6 +314,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     onePluginMigrationName,
     mainComputerStayedMigrationName,
     "0264_history_indexes",
+    "0265_account_origin",
     retainedChangeBytesMigrationName,
     hostedBrowserLogoutNotifyMigrationName,
   ]);

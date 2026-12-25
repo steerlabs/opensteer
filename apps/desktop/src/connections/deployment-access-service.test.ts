@@ -797,6 +797,52 @@ describe("DeploymentAccessService", () => {
     service.dispose();
   });
 
+  it("opens the place a move brought here, whatever the window's connection to it was", async () => {
+    const elsewhere = deployment({ source: "account" });
+    const other = deployment({ source: "account" });
+    const here = {
+      ...deployment({ id: elsewhere.id, onThisComputer: true, source: "this-device" }),
+      key: "owner:here",
+    };
+    const ready = { ...readyPersonalStatus, deploymentId: here.id };
+    const withoutRoute = { ...here, access: null, key: null };
+    for (const { open, choosesOther = false } of [
+      { open: true },
+      // The computer it moves from was silent before, so this window never got in.
+      { open: false },
+      { open: true, choosesOther: true },
+    ]) {
+      const fixture = fakePorts({
+        deployments: [open ? elsewhere : { ...elsewhere, access: null, key: null }, other],
+        selectedDeploymentId: elsewhere.id,
+      });
+      fixture.currentState.mockResolvedValue(signedInAccount());
+      const service = new DeploymentAccessService(fixture.ports);
+      await service.initialize();
+      if (open) await service.select(elsewhere.id);
+      await settle();
+      const status = () => service.snapshot().deployments.find(({ id }) => id === here.id)?.status;
+      expect(status()).toBe(open ? "connected" : "needs-remote-access");
+
+      // Its Host is set up here, runs, and only then has the place its new route.
+      fixture.replaceCatalog({ deployments: [withoutRoute, other], selectedDeploymentId: here.id });
+      fixture.emitPersonal({ ...ready, canStart: true, state: "stopped", step: null });
+      await settle();
+      fixture.emitPersonal(ready);
+      await settle();
+      fixture.replaceCatalog({ deployments: [here, other], selectedDeploymentId: here.id });
+      if (choosesOther) await service.select(other.id);
+      await settle();
+      const before = fixture.establish.mock.calls.length;
+
+      service.movedHere(here.id);
+      await settle();
+      expect(fixture.establish).toHaveBeenCalledTimes(before + (choosesOther ? 0 : 1));
+      expect(status()).toBe(choosesOther ? "idle" : "connected");
+      service.dispose();
+    }
+  });
+
   it("attaches a restarted local Host once, whatever order its reads and Retry finish in", async () => {
     const owner = deployment({
       attachmentKey: "owner",
@@ -3938,6 +3984,38 @@ describe("the main computer", () => {
     await main.start();
     expect(main.service.snapshot().mainComputer).toMatchObject({ here: "main", startNew: null });
     main.service.dispose();
+  });
+
+  it("offers the way on from what it kept as soon as Opensteer moved away, without being opened again", async () => {
+    const offer = {
+      deploymentId: createId("deployment"),
+      computerName: "Cloud Computer",
+      computerKind: "cloud-computer" as const,
+      lastSeenAt: "2026-12-01T09:00:00.000Z",
+      keptFrom: "2026-12-01T08:00:00.000Z",
+    };
+    const mac = mainComputer({
+      moves: {
+        startNewOffer: () => offer,
+        move: () => null,
+        notice: () => null,
+        subscribe: () => () => undefined,
+      },
+    });
+    await mac.start();
+    const none = { ...personalStatus, deploymentId: null, state: "stopped" as const };
+    // Its record can't be read, or is still there: it stays the main computer.
+    for (const unreadable of [true, false]) {
+      if (unreadable) mac.port.localHome.mockRejectedValueOnce(new Error("Unreadable"));
+      mac.fixture.emitPersonal(none);
+      await settle();
+      expect(mac.service.snapshot().mainComputer).toMatchObject({ here: "main", startNew: null });
+    }
+    mac.port.localHome.mockResolvedValue(null as never);
+    mac.fixture.emitPersonal(none);
+    await settle();
+    expect(mac.service.snapshot().mainComputer).toMatchObject({ here: "none", startNew: offer });
+    mac.service.dispose();
   });
 
   it("sets up a new Opensteer after Start new exactly as on a first Mac, leaving the old one's things", async () => {

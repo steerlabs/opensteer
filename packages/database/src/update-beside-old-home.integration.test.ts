@@ -1,6 +1,7 @@
 import { createId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { expect, it } from "vitest";
+import { accountOriginMigrationName } from "./account-origin-migration.js";
 import { createDatabase } from "./connection.js";
 import { withLockOrderMode } from "./lock-order-checker.test-support.js";
 import {
@@ -51,9 +52,12 @@ it("writes on while a newer Home, started beside it, migrates the database", asy
     await migrateToLatest(database, {
       getMigrations: async () =>
         Object.fromEntries(
+          // This code plays the older Home, and writes the columns of the two named here.
           Object.entries(everything).filter(
-            // This code plays the older Home, and writes this column.
-            ([name]) => name <= released || name === retainedChangeBytesMigrationName,
+            ([name]) =>
+              name <= released ||
+              name === accountOriginMigrationName ||
+              name === retainedChangeBytesMigrationName,
           ),
         ),
     });

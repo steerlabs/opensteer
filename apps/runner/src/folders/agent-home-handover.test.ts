@@ -248,6 +248,12 @@ describe("an Agent home handover", () => {
         await mkdir(agentHome, { recursive: true });
         await writeFile(join(agentHome, "notes.md"), "mine\n");
         await arriving(arrivedBy, "sealed");
+        // What an earlier stay left, whose handover was placed here.
+        const earlier = "ahs_abcdefABCDEF0123456789_-0123456a";
+        const older = `${agentHome}.before-${earlier}`;
+        await mkdir(older);
+        await mkdir(join(dataDirectory, "agent-home-handovers"), { recursive: true });
+        await writeFile(join(dataDirectory, "agent-home-handovers", `${earlier}.placed`), "{}");
         let checks = 0;
         const crash = Object.assign(new AbortController().signal, {
           throwIfAborted: () => {
@@ -261,6 +267,8 @@ describe("an Agent home handover", () => {
         if (first === "placed") break;
         crashes += 1;
         expect(first).toBe("The computer went off");
+        // Nothing older goes before the new one is in its place.
+        expect((await stat(older)).isDirectory()).toBe(true);
         await expect(applyAgentHomeHandover(handover())).resolves.toBe("placed");
         await expectPlaced();
         const aside = `${agentHome}.before-${seedId}`;

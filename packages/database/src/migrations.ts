@@ -221,6 +221,7 @@ export const taskListMigrationName = "0255_task_list";
 import { applyExtraModels, extraModelsMigrationName } from "./extra-models-migration.js";
 export { extraModelsMigrationName };
 import { applyAiSetup, aiSetupMigrationName } from "./ai-setup-migration.js";
+import { accountOriginMigrationName, applyAccountOrigin } from "./account-origin-migration.js";
 import { applyHistoryIndexes, historyIndexesMigrationName } from "./history-indexes-migration.js";
 export { aiSetupMigrationName };
 import { applyHostedName, hostedNameMigrationName } from "./hosted-name-migration.js";
@@ -2030,6 +2031,7 @@ export function migrationProvider(options?: {
               },
               [mainComputerStayedMigrationName]: { up: applyMainComputerStayed },
               [historyIndexesMigrationName]: { up: applyHistoryIndexes },
+              [accountOriginMigrationName]: { up: applyAccountOrigin },
               [retainedChangeBytesMigrationName]: { up: applyRetainedChangeBytes },
               [hostedBrowserLogoutNotifyMigrationName]: { up: applyHostedBrowserLogoutNotify },
             }

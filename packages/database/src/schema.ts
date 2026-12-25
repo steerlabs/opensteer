@@ -752,6 +752,10 @@ interface HarnessInstanceTable {
   sourceId: string;
   /** Models the person says this account runs that its engine does not list. */
   extraModels: Generated<readonly HarnessModelDescriptor[]>;
+  /** The account of a former main computer it took the place of. */
+  cameFrom: HarnessInstanceId | null;
+  /** Who was signed in to that one, for the person alone. */
+  wasSignedInAs: string | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   removedAt: NullableTimestamp;
@@ -2810,6 +2814,8 @@ export type PendingCommandRow = CommandRow & {
   readonly runHarnessInstanceId: HarnessInstanceId | null;
   /** A person sent the message its Run answers. */
   readonly runPersonWaited: boolean | null;
+  /** Its Run fails at once where another waits for somebody to sign in to its AI account. */
+  readonly runCannotWait?: boolean;
 };
 
 export interface PersonalSettingsTable {
