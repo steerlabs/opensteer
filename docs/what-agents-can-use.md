@@ -76,6 +76,17 @@ in the app is Computer Use.
 Giving a connected agent a computer covers only the copies installed there.
 Giving it the plugin covers every copy, within the limits you set for each.
 
+## Your screen
+
+Your agents can see which of your Opensteer apps are open, and the tab and task
+on each. They can put a tab or task on one, beside whatever you have there. They
+can tell that you are writing something, never what. An app holds one back while
+a dialog is open or where it would interrupt your typing, and tells the agent.
+
+An agent you connected with **Everything I've allowed** sees only a tab or task
+it could already read. One with **Selected access** can show you such a tab or
+task and sees nothing else of your screen.
+
 ## Connected agents
 
 A connected agent gets **Everything I've allowed**, or **Selected access**, which

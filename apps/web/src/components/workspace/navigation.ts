@@ -544,10 +544,16 @@ export interface WorkspaceNavigation {
   readonly address: () => Address;
   /** Only for the commit of a person's choice. Never replayed from history. */
   readonly wasChosen: (tabId: string) => boolean;
+  /** An agent showed this tab, until something else is chosen: it leaves the keyboard alone. */
+  readonly shownByAgent: (tabId: string) => boolean;
   /** Tab row, viewfinder, chip: the place only (opens Work from Talk). */
   readonly showPlace: (
     destination: SurfaceDestination,
-    options?: { readonly replace?: boolean; readonly byPerson?: boolean },
+    options?: {
+      readonly replace?: boolean;
+      readonly byPerson?: boolean;
+      readonly byAgent?: boolean;
+    },
   ) => void;
   /** A mark on a tab: that place and that conversation, as one entry. */
   readonly showPlaceWithConversation: (destination: SurfaceDestination, path: string) => void;
@@ -680,6 +686,8 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   useLayoutEffect(() => {
     choice.current = null;
   }, [location]);
+  const agentTab = useRef<TabId | null>(null);
+  const shownByAgent = useCallback((tabId: string) => agentTab.current === tabId, []);
   const choosePlace = useCallback(
     (
       selection: PlaceSelection,
@@ -688,6 +696,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
         readonly replace?: boolean;
         readonly state?: unknown;
         readonly byPerson?: boolean;
+        readonly byAgent?: boolean;
       } = {},
     ) => {
       placeEpoch.current += 1;
@@ -699,6 +708,8 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
       // Changing conversation leaves its message anchor behind; the place keeps everything.
       const params =
         path === current.pathname ? new URLSearchParams(current.search) : placeOnly(current.search);
+      agentTab.current =
+        options.byAgent && selection.kind === "place" ? selection.destination.tabId : null;
       choice.current =
         options.byPerson &&
         selection.kind === "place" &&
@@ -790,6 +801,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   const showPlace = useCallback<WorkspaceNavigation["showPlace"]>(
     (destination, options) =>
       choosePlace({ kind: "place", destination }, undefined, {
+        byAgent: options?.byAgent === true,
         byPerson: options?.byPerson === true,
         replace: options?.replace === true,
       }),
@@ -908,6 +920,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
       address,
       placeOpening: 0,
       wasChosen,
+      shownByAgent,
       pendingPlace,
       beginPlaceOperation,
       conversationHref,
@@ -928,6 +941,7 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
     [
       address,
       wasChosen,
+      shownByAgent,
       pendingPlace,
       beginPlaceOperation,
       conversationHref,

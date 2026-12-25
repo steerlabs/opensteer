@@ -13,6 +13,7 @@ export type { AgentToolHandlers, ToolCall, ToolInput } from "./types.js";
 import type { AgentToolHandlers, ToolCall } from "./types.js";
 import type { PluginToolHandlers } from "./plugins.js";
 import type { CommandTools } from "./commands.js";
+import type { ScreenTools } from "./screens.js";
 
 export function agentToolHandlers(options: {
   readonly administration: AdministrationToolHandlers;
@@ -28,6 +29,8 @@ export function agentToolHandlers(options: {
   readonly plugins?: PluginToolHandlers;
   /** Home commands through the one door; absent on a Home without the door wired. */
   readonly commands?: CommandTools;
+  /** The person's open screens; absent on a Home without sockets to them. */
+  readonly screens?: ScreenTools;
 }): Partial<AgentToolHandlers> {
   const p = options.product,
     d = options.devices,
@@ -37,7 +40,7 @@ export function agentToolHandlers(options: {
       throw refused("conflict", "This Home cannot open a Request for direct work.");
     return options.agentPerson;
   };
-  const commands = options.commands;
+  const { commands, screens } = options;
   const door = () => {
     if (!commands) throw refused("not_found", "Unknown Opensteer tool");
     return commands;
@@ -146,16 +149,17 @@ export function agentToolHandlers(options: {
         ? agentPerson().question({ ...c, caller: c.caller })
         : p.ask_person(c),
     send_to_person: async (c) => await p.send_to_person(c),
-    show_to_person: Object.assign(
-      async (c: ToolCall<"show_to_person">) => await p.show_to_person(c),
-      {
-        targets: async (c: ToolCall<"show_to_person">) =>
-          "taskId" in c.input.target ? [c.input.target.taskId] : [],
-        authorize: async (c: ToolCall<"show_to_person">) => {
-          await p.preparePersonShow(c);
-        },
-      },
-    ),
+    ...(screens
+      ? {
+          show_to_person: Object.assign((c: ToolCall<"show_to_person">) => screens.show(c), {
+            targets: async (c: ToolCall<"show_to_person">) =>
+              "taskId" in c.input.target ? [c.input.target.taskId] : [],
+            authorize: async (c: ToolCall<"show_to_person">) => {
+              await screens.authorize(c);
+            },
+          }),
+        }
+      : {}),
     opensteer_request_list: async (c) =>
       p.opensteer_request_answer({ ...c, input: { ...c.input, action: "list" } }),
     opensteer_request_read: async (c) =>

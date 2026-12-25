@@ -103,7 +103,8 @@ export interface TabServicePort {
   bootstrap(ownerId: UserId, maxBytes: number): Promise<TabBootstrap>;
   requireOpenPage(claims: RunToolScope, tabId: TabId): Promise<PageAgentBinding>;
   authorizeBind(claims: RunToolScope, tabId: TabId): Promise<void>;
-  authorizeShow(claims: RunToolScope, tabId: TabId): Promise<void>;
+  /** The tab, if this agent may show it to the person and it can be shown. */
+  authorizeShow(actor: TabActor, tabId: TabId): Promise<Tab>;
   pluginsChanged(pluginIds: readonly string[]): void;
 }
 export interface PluginTabPort {

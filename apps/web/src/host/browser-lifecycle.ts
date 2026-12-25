@@ -1,9 +1,10 @@
+import { appWindowFocused, observeAppWindowFocus } from "../desktop/window-focus.js";
 import { observePageVisibility, pageVisible } from "../page-visibility.js";
 import type { ClientLifecycle, ClientNetworkState } from "@opensteer/client/host";
 
 /**
- * The browser's account of the two facts the Host client cannot see: whether
- * anybody is looking at this document, and whether this device believes it has
+ * The browser's account of what the Host client cannot see: whether anybody is
+ * looking at this document, or is in it, and whether this device believes it has
  * a network. The Desktop renderer is a browser too, so it uses this as well,
  * adding how long its hidden sockets last.
  *
@@ -23,9 +24,11 @@ export function browserClientLifecycle(
     getSnapshot: () => ({
       network: ignoreNetwork ? "unknown" : networkState(),
       visibility: pageVisible() ? "foreground" : "background",
+      focused: appWindowFocused(),
     }),
     onBackground: (listener) => visibilityListener(false, listener),
     onForeground: (listener) => visibilityListener(true, listener),
+    onFocusChange: observeAppWindowFocus,
     // Page Lifecycle: a frozen page runs no timers, so the client lets go before it is frozen.
     onFreeze: (listener) => documentListener("freeze", listener),
     onResume: (listener) => documentListener("resume", listener),

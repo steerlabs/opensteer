@@ -277,6 +277,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         "plugin_call",
         "plugin_resources",
         "plugin_resume",
+        "show_to_person",
       ].sort(),
     );
     const overview = await agent.client.callTool({ name: "discover", arguments: {} });

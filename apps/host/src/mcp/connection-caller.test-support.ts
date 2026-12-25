@@ -131,6 +131,7 @@ export async function serveMcp(
     readonly agentPerson?: import("./handlers/agent-person.js").AgentPersonTools;
     /** The Home's command tools (opensteer_commands, _command and _state). */
     readonly commands?: import("./handlers/commands.js").CommandTools;
+    readonly screens?: import("./handlers/screens.js").ScreenTools;
     readonly onToolError?: (error: unknown, tool: string) => void;
     /** The person's Macs and phones as the computer-use service reports them. */
     readonly computers?: {
@@ -324,6 +325,7 @@ export async function serveMcp(
       },
       ...(options.plugins ? { plugins: options.plugins } : {}),
       tabs: options.tabHandlers ?? ({} as never),
+      ...(options.screens ? { screens: options.screens } : {}),
       ...(options.browser ? { browser: options.browser } : {}),
       ...(options.agentPerson ? { agentPerson: options.agentPerson } : {}),
       ...(options.commands ? { commands: options.commands } : {}),

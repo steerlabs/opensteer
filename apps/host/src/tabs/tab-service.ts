@@ -2453,8 +2453,7 @@ export class TabService implements TabServicePort {
     await this.#row({ kind: "run", claims }, tabId);
   }
 
-  async authorizeShow(claims: RunToolScope, tabId: TabId): Promise<void> {
-    const actor = { kind: "run", claims } as const;
+  async authorizeShow(actor: TabActor, tabId: TabId): Promise<Tab> {
     const database = this.options.store.database;
     const row = await this.#row(actor, tabId);
     const { tabs } = await this.#projectRows(
@@ -2468,6 +2467,7 @@ export class TabService implements TabServicePort {
     if (!tab) notFound();
     if (tab.state === "unavailable")
       throw new OpensteerError({ code: "conflict", message: tab.unavailableReason! });
+    return tab;
   }
 }
 

@@ -161,7 +161,7 @@ export function connectionStateAreas(
       },
 ): readonly StateArea[] {
   return stateAreas.filter((area) => {
-    if (area === "chats" || area === "view") return false;
+    if (area === "chats") return false;
     if (grant.scope === "everything") return true;
     const given = grant.resources.filter((resource) => !givesNothing(resource));
     if (area === "devices")
@@ -180,7 +180,7 @@ export function connectionStateAreas(
 }
 
 const stateAreaWords: Readonly<Record<StateArea, string>> = {
-  view: "view: the foreground app during a live call.",
+  view: "view: the person's open screens, the one they are most likely on first, each with its tab, task, visible IDs and actions.",
   settings:
     "settings: owner name, model and access defaults, quietTaskDays, idleCompactionPolicy, usageLimitRecovery.autoResume, taskGroups[].id (task-list sections) and skills in Agent home with their switch.",
   ui: "ui: Home source revision and interface builds.",
@@ -266,7 +266,7 @@ export const opensteer_state = defineAgentTool({
   description: [
     stateLead,
     ...stateAreas.map((area) => stateAreaWords[area]),
-    "Use connectionId for its activity and before for the next page. During a live call, view includes visible IDs, atSpeech and the current actions for show_to_person.",
+    "Use connectionId for its activity and before for the next page. During a live call, view is the calling app, with atSpeech.",
   ].join(" "),
   input: stateInput,
   output: z.object({ area: z.string(), view: z.record(z.string(), z.unknown()) }),

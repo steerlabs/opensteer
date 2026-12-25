@@ -34,11 +34,15 @@ export const show_to_person = defineAgentTool({
   name: "show_to_person",
   title: "Show the person",
   description:
-    "Show a tabId or taskId on a device following this task; an asleep tab may wake. A delegation can also send the tabId to its parent task. In a live call, use referenceId for a run, message, request, automation, computer, attachment or connected agent. To navigate locally, use action and revision together from opensteer_state area view. A stale view requires reconsidering the action. Check the returned view. sent-unconfirmed means the outcome is unknown, and already-requested that Opensteer had this request already; neither says the person saw it. no-device-connected means nothing is following this task, so a link is another way to share it.",
-  input: z.strictObject({ target: WorkspaceTargetSchema }),
+    "Put a tabId, a taskId or, by referenceId, a run, message, request, automation, computer, attachment or connected agent on the person's screen, in place of the tab or task there now. When they did not ask to see it, look first at what they are doing. Returns the view it left. opensteer_state area view lists the open screens and what is on each: pass a screenId to choose one, else it goes to the first. action with its revision runs one of that view's own actions; stale means the view changed first. changed and already-visible mean it is there, in view unless foreground is false: then their Opensteer is behind something else. Put a returned link in your reply.",
+  input: z.strictObject({
+    target: WorkspaceTargetSchema,
+    screenId: z.string().min(1).max(64).optional(),
+    ...directInput,
+  }),
   output: PersonShowOutputSchema,
   access: "write",
-  callers: ["run"] as const,
+  callers: ["run", "connection"] as const,
   capability: "tabs",
 });
 

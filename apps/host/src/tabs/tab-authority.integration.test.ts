@@ -711,7 +711,7 @@ integration("production tab authority", () => {
       expect(list.groups).toEqual([]);
       expect(JSON.stringify(list)).not.toContain("denied.test");
       expect(JSON.stringify(list)).not.toContain("Secret mixed group");
-      await expect(t.service.authorizeShow(t.claims, deniedId)).rejects.toMatchObject({
+      await expect(t.service.authorizeShow(t.actor, deniedId)).rejects.toMatchObject({
         code: "not_found",
       });
       expect(await t.service.close(t.actor, [deniedId], "close-denied")).toMatchObject({

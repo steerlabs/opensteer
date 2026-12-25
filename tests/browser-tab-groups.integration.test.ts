@@ -207,7 +207,7 @@ integration("mixed workspace layout", () => {
         group: { tabIds: ids.filter((id) => id !== phoneId) },
       });
       await expect(acquired!(acquisition)).rejects.toMatchObject({ code: "not_found" });
-      await expect(tabs.authorizeShow(claims, phoneId)).rejects.toMatchObject({
+      await expect(tabs.authorizeShow({ kind: "run", claims }, phoneId)).rejects.toMatchObject({
         code: "not_found",
       });
       agentHoldingPhone = false;
