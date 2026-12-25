@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import {
   lockOrderMode,
@@ -406,6 +407,8 @@ type State = {
 const states = new WeakMap<Client, State>();
 const sessionLocks = new WeakMap<Client, Map<string, Held[]>>();
 const queues = new WeakMap<Client, Promise<unknown>>();
+/** How often this client dropped its prepared statements, which the checker's own are among. */
+const deallocations = new WeakMap<Client, number>();
 let statementSequence = 0;
 const nativeQueryKey = Symbol.for("opensteer.integration.native-pg-query");
 const nativeQuery =
@@ -458,8 +461,35 @@ export function takeTransactionConflicts(): readonly {
 }[] {
   return recordedTransactionConflicts.splice(0);
 }
+/** DISCARD ALL or DEALLOCATE [PREPARE] ALL, alone or among the statements of a batch. */
+function dropsPreparedStatements(sql: string): boolean {
+  if (!/deallocate|discard/iu.test(sql)) return false;
+  const words = tokens(sql).map(({ text }) => text);
+  return words.some((word, i) => {
+    if (i > 0 && words[i - 1] !== ";") return false;
+    const what = word === "deallocate" && words[i + 1] === "prepare" ? words[i + 2] : words[i + 1];
+    return (word === "deallocate" || word === "discard") && what === "all";
+  });
+}
 function raw(client: Client, config: string | QueryConfig): Promise<QueryResult<QueryResultRow>> {
-  return Reflect.apply(nativeQuery, client, [config]) as Promise<QueryResult<QueryResultRow>>;
+  const result = Reflect.apply(nativeQuery, client, [config]) as Promise<
+    QueryResult<QueryResultRow>
+  >;
+  // The checker's prepared reads go with the caller's, and then take new names.
+  if (!dropsPreparedStatements(typeof config === "string" ? config : config.text)) return result;
+  return result.finally(() => deallocations.set(client, (deallocations.get(client) ?? 0) + 1));
+}
+/**
+ * The checker's own reads repeat for every tracked statement, so each connection plans them once.
+ * Their text names every relation with its schema: a plan can never stand for another one.
+ */
+function prepared(client: Client, text: string, values: unknown[] = []) {
+  const name = createHash("md5").update(text).digest("hex");
+  return raw(client, {
+    name: `lock_order_${deallocations.get(client) ?? 0}_${name}`,
+    text,
+    values,
+  });
 }
 function report(
   message: string,
@@ -587,30 +617,23 @@ function acquire(
   if (!state.high || rank > databaseLockRank(state.high.resource)) state.high = current;
   if (!previousKey || key > previousKey) state.last.set(resource, key);
 }
-/** Whether each name resolves to a relation, and its primary key, in one round trip. */
+/** Each name's relation now, by its full name (absent when there is none), and its primary key. */
 async function relationCatalog(
   client: Client,
   names: readonly string[],
-): Promise<
-  Map<
-    string,
-    {
-      readonly present: boolean;
-      readonly keys: string[];
-    }
-  >
-> {
-  const result = await raw(client, {
-    text: `select t.name, to_regclass(t.name) is not null as present,
+): Promise<ReadonlyMap<string, { readonly name: string | undefined; readonly keys: string[] }>> {
+  const result = await prepared(
+    client,
+    `select t.name, (select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.oid=to_regclass(t.name)) as relation,
       array(select a.attname::text from pg_index i join pg_attribute a on a.attrelid=i.indrelid and a.attnum=any(i.indkey) where i.indrelid=to_regclass(t.name) and i.indisprimary order by array_position(i.indkey,a.attnum)) as keys
       from unnest($1::text[]) as t(name)`,
-    values: [names],
-  });
+    [names],
+  );
   return new Map(
     result.rows.map((row) => [
       String(row.name),
       {
-        present: Boolean(row.present),
+        name: row.relation === null ? undefined : String(row.relation),
         keys: (row.keys as string[]).map(String),
       },
     ]),
@@ -625,12 +648,29 @@ function keyExpression(table: string, alias: string, keys: readonly string[]): s
     parts.unshift(`to_jsonb(${quote(alias)})->>'plugin_id' is not null`);
   return `jsonb_build_array(${parts.join(",")})::text`;
 }
+const inScope = (namespace: string) =>
+  `${namespace} in (to_regnamespace('public'), pg_my_temp_schema())`;
+const rowVersions = (row: string, from: string) =>
+  `(select concat(count(*), ':', bit_xor(hash_record_extended(row(${row}), 0))) from ${from})`;
+/**
+ * A name for all that `functionCatalog` reads: every version of a catalogue row has its own
+ * transaction ID and place, and a database made from a template keeps them. So two databases, or
+ * one at two times, share a name only while these rows are the same. A session's temporary
+ * functions and tables are among them. Built-in functions have IDs below 16384.
+ */
+const schemaVersion = `concat_ws(' ', pg_postmaster_start_time(),
+  ${rowVersions("p.oid, p.xmin, p.ctid", `pg_proc p where p.oid >= 16384 and ${inScope("p.pronamespace")}`)},
+  ${rowVersions("c.oid, c.xmin, c.ctid", `pg_class c where ${inScope("c.relnamespace")}`)},
+  ${rowVersions("t.oid, t.xmin, t.ctid, c.xmin, c.ctid, p.xmin, p.ctid", "pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_proc p on p.oid=t.tgfoid where not t.tgisinternal")})`;
+const schemaState = `select ${schemaVersion} as version,
+  to_regclass('public.cloud_deployment_operations') is not null as control_plane,
+  exists (select 1 from pg_attribute where attrelid = to_regclass('public.plugins')
+    and attname = 'installed_by' and not attisdropped) as legacy_plugin_tables`;
 /**
  * Installed function bodies (including this session's temporary functions),
- * relations and triggers. Each transaction compares only its digest; the
- * expansion below is recomputed whenever any input changes.
+ * relations and triggers: read, and expanded below, once for each schema.
  */
-const functionCatalog = `select json_build_array(
+const functionCatalog = `select ${schemaVersion} as version, json_build_array(
   coalesce((select json_agg(json_build_array(p.proname, p.prosrc) order by p.oid) from pg_proc p
     join pg_namespace n on n.oid=p.pronamespace join pg_language l on l.oid=p.prolang
     where (n.nspname='public' or n.oid=pg_my_temp_schema()) and l.lanname in ('sql','plpgsql')), '[]'),
@@ -662,12 +702,10 @@ export function locksInOrderFirst(body: string, table: string): boolean {
 /** Expand callees before probing their relations, so a trigger wrapper cannot hide its locks.
  * Snapshots below observe only rows this backend actually locked or changed.
  */
-async function functionLocks(client: Client, fingerprint: string): Promise<FunctionLocks> {
-  const cached = functionLockCache.get(fingerprint);
+async function functionLocks(client: Client, schema: string): Promise<FunctionLocks> {
+  const cached = functionLockCache.get(schema);
   if (cached) return cached;
-  const row = (
-    await raw(client, `select md5(c.catalog) as fingerprint, c.catalog from (${functionCatalog}) c`)
-  ).rows[0]!;
+  const row = (await raw(client, functionCatalog)).rows[0]!;
   const [procedures, relationNames, triggerRows] = JSON.parse(String(row.catalog)) as [
     [string, string][],
     string[],
@@ -810,7 +848,8 @@ async function functionLocks(client: Client, fingerprint: string): Promise<Funct
     orderedTriggerTables,
   };
   if (functionLockCache.size >= 64) functionLockCache.clear();
-  functionLockCache.set(String(row.fingerprint), locks);
+  // Under the version read with it: another session may have changed the schema since.
+  functionLockCache.set(String(row.version), locks);
   return locks;
 }
 function sessionState(client: Client): State {
@@ -1091,21 +1130,14 @@ async function checked(
     const result = await raw(client, config);
     try {
       // Host and Account service schemas live in separate databases; identically
-      // named tables are different resources. Recheck after schema recreation.
-      const catalog = (
-        await raw(
-          client,
-          `select to_regclass('public.cloud_deployment_operations') is not null as control_plane, exists (
-            select 1 from pg_attribute where attrelid = to_regclass('public.plugins')
-              and attname = 'installed_by' and not attisdropped
-          ) as legacy_plugin_tables, md5(c.catalog) as fingerprint from (${functionCatalog}) c`,
-        )
-      ).rows[0]!;
+      // named tables are different resources. Recheck after schema recreation, and
+      // only after BEGIN: another session may commit a change until then.
+      const catalog = (await prepared(client, schemaState)).rows[0]!;
       states.set(client, {
         ...sessionState(client),
         tableNamespace: catalog.control_plane ? "control-plane:" : "",
         legacyPluginTables: Boolean(catalog.legacy_plugin_tables),
-        ...(await functionLocks(client, String(catalog.fingerprint))),
+        ...(await functionLocks(client, String(catalog.version))),
       });
       return result;
     } catch (error) {
@@ -1224,24 +1256,29 @@ async function checked(
           table,
           target,
         });
-  // Use the same relation for the primary key, both snapshots and pgrowlocks.
+  // Asked for each statement: this transaction or another session may have changed a key since.
+  // The same full name then serves the primary key, both snapshots and pgrowlocks.
   const catalog = await relationCatalog(client, [
     ...names.values(),
     ...triggered.map(({ target }) => quote(target)),
   ]);
-  for (const { target } of triggered) if (catalog.get(quote(target))!.present) tables.push(target);
-  const relations = tables.map((table) => names.get(table) ?? quote(table));
-  const keys = relations.map((name) => catalog.get(name)!.keys);
+  for (const { target } of triggered)
+    if (catalog.get(quote(target))!.name !== undefined) tables.push(target);
+  const found = tables.map((table) => catalog.get(names.get(table) ?? quote(table))!);
+  const relations = tables.map(
+    (table, index) => found[index]!.name ?? names.get(table) ?? quote(table),
+  );
+  const keys = found.map((relation) => relation.keys);
   // Every table's snapshot and the transaction ID come from one statement, in
   // that order, so the statement below is bracketed by two round trips.
-  const snapshots = await raw(
+  const snapshots = await prepared(
     client,
     tables
       .map(
         (table, index) =>
           `select ${index} as t, ${keyExpression(table, "r", keys[index]!)} as key, r.xmin::text as xmin from ${relations[index]} r union all `,
       )
-      .join("") + "select -1, pg_current_xact_id()::text, null",
+      .join("") + "select -1, pg_current_xact_id()::xid::text, null",
   );
   // Each table's row keys before the statement, with their xmin.
   const before = tables.map(() => new Map<string, string>());
@@ -1264,23 +1301,18 @@ async function checked(
     ...config,
     text: statement,
   });
-  const observed = await raw(client, {
-    text: tables
+  const keyShare = /for key share/u.test(classification.ts.map((token) => token.text).join(" "));
+  const observed = await prepared(
+    client,
+    tables
       .map((table, index) => {
         const key = keyExpression(table, "r", keys[index]!);
         const relation = relations[index]!;
-        return `select ${index} as t, true as locked, ${key} as key, held.mode as value from public.pgrowlocks($${index + 3}) p join ${relation} r on r.ctid=p.locked_row cross join lateral unnest(p.pids,p.modes) as held(pid,mode) where held.pid=pg_backend_pid() and (held.mode <> 'For Key Share' or $1) union all select ${index}, false, ${key}, r.xmin::text from ${relation} r where r.xmin::text = $2`;
+        return `select ${index} as t, true as locked, ${key} as key, held.mode as value from public.pgrowlocks($${index + 2}) p join ${relation} r on r.ctid=p.locked_row cross join lateral unnest(p.pids,p.modes) as held(pid,mode) where held.pid=pg_backend_pid()${keyShare ? "" : " and held.mode <> 'For Key Share'"} union all select ${index}, false, ${key}, r.xmin::text from ${relation} r where r.xmin = $1::xid`;
       })
       .join(" union all "),
-    values: [
-      classification.ts
-        .map((token) => token.text)
-        .join(" ")
-        .includes("for key share"),
-      xid,
-      ...relations,
-    ],
-  });
+    [xid, ...relations],
+  );
   for (const [index, table] of tables.entries()) {
     const prior = before[index]!;
     const rows = observed.rows.filter((row) => row.t === index);
