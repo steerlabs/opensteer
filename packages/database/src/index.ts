@@ -236,6 +236,7 @@ export type {
   PluginInventoryInstallation,
   PluginInventoryItem,
   PluginInventoryPage,
+  PluginLaunchPackage,
   PluginPageSource,
   PluginParts,
   PluginRecord,

@@ -1862,7 +1862,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version. Choose pageSource when several parts serve a page. Read opensteer:plugins for source paths, PORT, persistent data and connection grants. A version with a page shows a card in this task; one without shows nothing to open. Use tab_open with kind plugin to open a page.",
+    "description": "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version, with the expectedVersion your files were made from. Choose pageSource when several parts serve a page. Read opensteer:plugins for source paths, PORT, persistent data and connection grants. A version with a page shows a card in this task; one without shows nothing to open. Use tab_open with kind plugin to open a page.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2405,6 +2405,12 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "null",
             },
           ],
+        },
+        "expectedVersion": {
+          "description": "The version your files were made from. Refused if another is active by now.",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer",
         },
         "name": {
           "maxLength": 160,

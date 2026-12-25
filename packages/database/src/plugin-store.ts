@@ -30,6 +30,7 @@ import {
   type PluginBindingRequest,
 } from "./agent-connection-store.js";
 import { outsideName } from "@opensteer/shared/outsideName";
+import type { LocalMcpLaunch } from "@opensteer/integration-core";
 import {
   activePersonalMutation,
   commitPersonalMutation,
@@ -182,6 +183,8 @@ export interface PluginCommitReceipt {
 export interface PluginReserveInput {
   readonly ownerId: UserId;
   readonly pluginId?: string;
+  /** The version the new one was made from, where its publisher said. */
+  readonly expectedVersion?: number;
   readonly name: string;
   readonly callerKey: string;
   readonly publishKey: string;
@@ -195,6 +198,14 @@ export interface PluginReserveInput {
   readonly runId?: RunId | null;
   readonly originConnectionId?: string | null;
   readonly admit?: PluginAdmission;
+}
+
+/** A version whose server starts from a stored package. */
+export interface PluginLaunchPackage {
+  readonly pluginId: string;
+  readonly version: number;
+  readonly digest: string;
+  readonly launch: Extract<LocalMcpLaunch, { readonly type: "stdio" | "streamable-http" }>;
 }
 
 export type PluginReservation =
@@ -788,6 +799,12 @@ export class PluginStore {
       if (receipt) return { kind: "replay", receipt };
       if (input.pluginId) {
         const plugin = await lockPlugin(tx, input.ownerId, input.pluginId);
+        const { activeVersion } = plugin;
+        if (input.expectedVersion !== undefined && input.expectedVersion !== activeVersion)
+          throw new OpensteerError({
+            code: "conflict",
+            message: `Version ${activeVersion} is active now, not ${input.expectedVersion}: someone else changed this plugin meanwhile. Bring your change into version ${activeVersion}, so theirs is kept, then publish with expectedVersion ${activeVersion}.`,
+          });
         return { kind: "reserved", pluginId: plugin.id, nextVersion: plugin.latestVersion + 1 };
       }
       if (input.source?.origin === "catalog") await this.#refuseCopy(tx, input, input.source.id);
@@ -1410,6 +1427,36 @@ export class PluginStore {
             || jsonb_build_object('snapshotDigest', ${input.to}::text)
           else server end
         where package_digest = ${input.from} and package_format is null`.execute(tx),
+    );
+  }
+
+  /** The versions whose server starts from a package, with how it starts. */
+  async launchPackages(): Promise<readonly PluginLaunchPackage[]> {
+    const { rows } = await sql<PluginLaunchPackage>`select plugin_id, version,
+        server->'launch' as launch, server->'launch'->>'packageDigest' as digest
+      from plugin_versions
+      where pruned_at is null and server->'launch'->>'packageDigest' is not null
+      order by plugin_id, version`.execute(this.database);
+    return rows;
+  }
+
+  /** Names the package one version's server starts from by `to`, where it was `from`. */
+  async replaceLaunchPackage(input: {
+    readonly pluginId: string;
+    readonly version: number;
+    readonly from: string;
+    readonly to: string;
+    readonly format: string;
+  }) {
+    await commitPersonalMutation(this.database, (tx) =>
+      sql`update plugin_versions set
+        package_format = case when package_digest = ${input.from} then ${input.format} else package_format end,
+        package_digest = case when package_digest = ${input.from} then ${input.to} else package_digest end,
+        server = jsonb_set(server, '{launch,packageDigest}', to_jsonb(${input.to}::text))
+          || case when server ? 'snapshotDigest'
+            then jsonb_build_object('snapshotDigest', ${input.to}::text) else '{}'::jsonb end
+        where plugin_id = ${input.pluginId} and version = ${input.version}
+          and server->'launch'->>'packageDigest' = ${input.from}`.execute(tx),
     );
   }
 

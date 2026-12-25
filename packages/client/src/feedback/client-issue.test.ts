@@ -137,6 +137,21 @@ describe("safe client issues", () => {
       "messages-unreachable",
       "Messages on that Mac couldn’t be reached. Open Opensteer there, then try again.",
     ],
+    [
+      "source-required",
+      "Only an app whose folder is in Agent home can be shared. Ask an agent to move it there.",
+    ],
+    [
+      "hosted-apps-unavailable",
+      "Sign in to your Opensteer account. If you are signed in, try again later.",
+    ],
+    [
+      "plugin-version-incompatible",
+      "That version isn't compatible with this plugin's data. The current version is still active.",
+    ],
+    ["plugin-version-changed", "Another change to this plugin finished first. Try again."],
+    ["plugin-oauth-client-secret-required", "Enter the OAuth client secret and try again."],
+    ["server-secret-required", "Enter the required server secret and try again."],
   ])("says why a chat was refused by its reason, never the Host's text (%s)", (reason, detail) => {
     const error = new HostClientRequestError({
       code: "bad_request",
