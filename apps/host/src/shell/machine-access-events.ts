@@ -38,7 +38,9 @@ export function notifyComputerPresence(
     })),
     type: "host.computer-presence",
   });
-  if (sessions.some(({ actingAppKeys, actingDisplay }) => actingDisplay || actingAppKeys.length > 0))
+  if (
+    sessions.some(({ actingAppKeys, actingDisplay }) => actingDisplay || actingAppKeys.length > 0)
+  )
     revisions.bump("machine");
   else revisions.advance("machine");
 }
