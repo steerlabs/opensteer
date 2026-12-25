@@ -39,6 +39,7 @@ import { lockApp, storedApp } from "./apps.ts";
 import { backgroundAccounts } from "./background-accounts.ts";
 import { makeToolApprovals } from "./tool-approvals.ts";
 import type { makeTools } from "./tools.ts";
+import { alreadyDue } from "./work-loop.ts";
 
 /** Why an enabled schedule skips its occurrences until the owner acts. */
 type Waiting = { readonly reconnectAccount: AccountId } | { readonly accountRequired: string };
@@ -898,10 +899,17 @@ export const makeSchedules = (
           orderBy: ["expiresAt", "asc"],
         }),
       );
+      // An approval the host keeps may be decided by now, which only `tick` asks it.
       const ready = yield* query(() =>
-        db.findFirst("scheduledRuns", { where: (b) => b("status", "=", "ready") }),
+        db.findFirst("scheduledRuns", {
+          where: (b) =>
+            b.or(
+              b("status", "=", "ready"),
+              b.and(b("status", "=", "awaiting-approval"), b("requestId", "is", null)),
+            ),
+        }),
       );
-      if (ready !== null) return yield* now;
+      if (ready !== null) return alreadyDue;
       const dates = [settings?.nextAt, pending?.expiresAt].filter(
         (date): date is Date => date instanceof Date,
       );

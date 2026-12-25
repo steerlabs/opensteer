@@ -23,6 +23,7 @@ import { settleRestoredPluginWork } from "../plugins/engine-storage.js";
 import type { HostConfig } from "@opensteer/config";
 import { OpensteerError, type ComputerFolder, type RunnerId } from "@opensteer/core";
 import {
+  archiveCopyRoots,
   archiveTreeRoots,
   dumpDatabase,
   packArchive,
@@ -53,6 +54,7 @@ import {
   type RestoreFence,
   settleRestoredWork,
   withDatabaseTransaction,
+  messageSearchIndexName,
   migrateToLatest,
   OpensteerStore,
   type DatabaseSchema,
@@ -71,9 +73,14 @@ import { CredentialService, loadCredentialKey } from "../identity/credential-ser
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
 import { homeMigrations } from "../runtime/home-migrations.js";
-import { agentHomeHandoverDirectory, agentHomeHandoverPending } from "./agent-home-handover.js";
+import {
+  agentHomeHandoverDirectory,
+  agentHomeHandoverPending,
+  recordAgentHomeArrival,
+} from "./agent-home-handover.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { archivedTreeDirectories } from "./archived-trees.js";
+import { arrivedHostCopy, type ArrivedHostCopy } from "./arrived-copies.js";
 
 /**
  * The archive needs a newer Opensteer than this one: its database was migrated further, or made
@@ -184,6 +191,8 @@ export async function exportDeployment(
       signal: AbortSignal,
     ) => Promise<AsyncIterable<Uint8Array>>;
     readonly hostVersion?: string;
+    /** The move's copies brought every tree: the archive carries the database and the key. */
+    readonly copied?: boolean;
     /** The archive's id, when the caller seals it and so names it first; a new one otherwise. */
     readonly archiveId?: ArchiveId;
     /**
@@ -280,7 +289,7 @@ export async function exportDeployment(
       },
     };
     const agentHomeTree =
-      remoteAgentHome && !handoverPending
+      remoteAgentHome && !handoverPending && !options.copied
         ? await options.agentHomeTree!(settings!.agentHome, reading.signal)
         : undefined;
     reading.signal.throwIfAborted();
@@ -312,7 +321,10 @@ export async function exportDeployment(
     });
     const manifest: ArchiveManifest = {
       ...described,
-      trees: archiveTreeRoots.filter((root) => root !== "host/ui-builds" || interfaces.length > 0),
+      ...(options.copied ? { copied: true as const } : {}),
+      trees: archiveTreeRoots.filter(
+        (root) => !options.copied && (root !== "host/ui-builds" || interfaces.length > 0),
+      ),
     };
     const trees = manifest.trees.map((root): ArchiveTreeSource | ArchiveTreeStream =>
       root === "agent-home" && agentHomeTree
@@ -349,6 +361,8 @@ export interface DeploymentAdoptOptions {
    * (`OPENSTEER_CREDENTIAL_KEY_PATH=desktop`): the app keeps it, never the Host's data folder.
    */
   readonly credentialKeyOut?: string;
+  /** Where the move's copies brought this Home's own files (`receiveHostCopy`), if they came first. */
+  readonly arrived?: string;
   /**
    * Pending transfer completion for an account-managed move: stored durably so the target
    * Host completes the transfer at the Account before starting any work. Never logged.
@@ -476,6 +490,7 @@ export async function adoptDeployment(
     await assertCredentialKeyFolder(keyPath);
     const known = new Set(Object.keys(await homeMigrations.getMigrations()));
     const localMajor = await serverMajor(database);
+    let arrived: ArrivedHostCopy | undefined;
     const { manifest, credentialKey, directoryModes } = await unpackArchive(
       archive,
       async (manifest) => {
@@ -497,7 +512,7 @@ export async function adoptDeployment(
         // An archive says nothing of custom interfaces when there are none, or when it is from
         // before archives carried them. Then this computer's folder starts empty.
         const missing = archiveTreeRoots.filter(
-          (root) => root !== "host/ui-builds" && !manifest.trees.includes(root),
+          (root) => root !== "host/ui-builds" && !manifest.trees.includes(root) && !manifest.copied,
         );
         if (missing.length > 0)
           throw new OpensteerError({
@@ -512,11 +527,23 @@ export async function adoptDeployment(
             code: "conflict",
             message: "This computer is set up for a different Opensteer than this archive",
           });
+        if (manifest.copied) {
+          if (!config.managedHome?.personalLinux)
+            throw new OpensteerError({
+              code: "conflict",
+              message:
+                "This archive's files went to a Cloud Computer, so it can only be adopted there",
+            });
+          arrived = await arrivedHostCopy(options.arrived, manifest.archiveId);
+        }
         const work = adoptionWorkDirectory(dataDirectory, manifest.archiveId);
+        // Agent home of a move whose copies came first went to its own computer: nothing of it here.
         const trees = Object.fromEntries(
           archiveTreeRoots.map((root) => [
             root,
-            stagingDirectory(directories[root], manifest.archiveId),
+            arrived && root === "agent-home"
+              ? join(work, "no-agent-home")
+              : stagingDirectory(directories[root], manifest.archiveId),
           ]),
         ) as Record<ArchiveTreeRoot, string>;
         const own: NonNullable<typeof cleanup> = { work, treeStaging: [], createdAncestors: [] };
@@ -545,11 +572,12 @@ export async function adoptDeployment(
           cleanup = own;
           await mkdir(work, { recursive: true, mode: 0o700 });
         }
-        for (const root of archiveTreeRoots) {
+        for (const root of arrived ? archiveCopyRoots.host : archiveTreeRoots) {
           const made = await mkdir(directories[root], { recursive: true, mode: 0o700 });
           if (made) own.createdAncestors.push({ leaf: directories[root], firstCreated: made });
           own.treeStaging.push(trees[root]);
-          if (!manifest.trees.includes(root)) await mkdir(trees[root], { mode: 0o700 });
+          if (arrived) await arrived.copyTree(root, trees[root]);
+          else if (!manifest.trees.includes(root)) await mkdir(trees[root], { mode: 0o700 });
         }
         return { databaseDumpPath: join(work, "database.dump"), trees };
       },
@@ -562,19 +590,29 @@ export async function adoptDeployment(
     const work = adoptionWorkDirectory(dataDirectory, manifest.archiveId);
     const placed = indexPlaced(await readPlaced(work));
     const verifiedTrees = new Map<ArchiveTreeRoot, VerifiedTree>();
-    for (const root of archiveTreeRoots) {
+    const roots = arrived ? archiveCopyRoots.host : archiveTreeRoots;
+    for (const root of roots) {
       const target = directories[root];
       const staging = stagingDirectory(target, manifest.archiveId);
       verifiedTrees.set(root, await verifyTargetTree(target, manifest.archiveId, placed, staging));
     }
     const keyAlreadyPlaced = await verifyTargetKey(keyPath, placed, keyFileDigest(credentialKey));
+    const compressions = await sql<{ lz4: boolean }>`
+      select 'lz4' = any(enumvals) as lz4 from pg_settings where name = 'default_toast_compression'
+    `.execute(database);
     await restoreDatabase({
       binDirectory,
       connection: postgresConnection(config.databaseUrl),
       dump: join(work, "database.dump"),
+      // The Host builds it once it runs. A migration still to come may expect it.
+      withoutIndexes:
+        manifest.database.latestMigration === [...known].sort().at(-1)
+          ? [messageSearchIndexName]
+          : [],
+      lz4: compressions.rows[0]?.lz4 === true,
     });
     await rm(join(work, "database.dump"));
-    for (const root of archiveTreeRoots) {
+    for (const root of roots) {
       const target = directories[root];
       const staging = stagingDirectory(target, manifest.archiveId);
       await placeTree(work, target, staging, verifiedTrees.get(root)!);
@@ -605,6 +643,8 @@ export async function adoptDeployment(
       ...restoredKeys,
       ...manifest.source.verificationKeys,
     ]).filter((key) => !restored.has(key.spki));
+    // Written before the adoption counts as done: the Home then knows its Agent home came by itself.
+    if (manifest.copied) await recordAgentHomeArrival(dataDirectory, manifest.archiveId);
     const origin = config.canonicalOrigin.origin;
     // Links name Opensteer's stable address when it has one, which the move does not change.
     const route = await database
@@ -631,6 +671,7 @@ export async function adoptDeployment(
           environmentId,
         },
         ...(options.promoteRunnerId ? { promoteRunnerId: options.promoteRunnerId } : {}),
+        linuxMain: config.managedHome?.personalLinux === true,
         ...(options.completion ? { completion: options.completion } : {}),
         links: { threadUrl: (threadId) => `${linkOrigin}/tasks/${threadId}` },
       },
@@ -638,7 +679,7 @@ export async function adoptDeployment(
     );
     // Apply archived directory modes deepest-first (nested directories first, then tree roots) now
     // that all files are placed and no retry will need to stage inside these folders.
-    for (const entry of directoryModes) {
+    for (const entry of [...directoryModes, ...(arrived?.directoryModes ?? [])]) {
       await setPrivateDirectoryMode(join(directories[entry.root], ...entry.segments), entry.mode);
     }
     cleanup = undefined;
@@ -813,6 +854,7 @@ async function clearPrivateStaging(work: string, treeStaging: readonly string[])
     await rm(staging, { recursive: true, force: true });
   }
   await rm(join(work, "database.dump"), { force: true });
+  await rm(join(work, "database.dump.list"), { force: true });
   await rm(join(work, `${journalName}.next`), { force: true });
 }
 

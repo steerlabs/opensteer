@@ -222,6 +222,7 @@ export function attachPersonalSocket(options: {
     cancelRecheck();
     unregister();
     sync.close("Personal socket closed");
+    options.liveText?.followReaders();
   };
   socket.once("close", close);
   socket.once("error", close);
@@ -269,6 +270,7 @@ export function attachPersonalSocket(options: {
             ...(message.selected ? { selected: { ...message.selected, cursor: undefined } } : {}),
           });
         } else sync.attach(message);
+        options.liveText?.followReaders();
         for (const notice of options.attachedNotices?.(session.user.id) ?? [])
           void sink.send(notice).catch(() => undefined);
         return;
@@ -276,16 +278,18 @@ export function attachPersonalSocket(options: {
       if (!attached) throw new Error("Attach before subscribing");
       switch (message.type) {
         case "client.workspace":
-          realtime.bindWorkspace(sink, message.sessionId);
+          realtime.setAnswers(sink, message.sessionId, message.screen ?? null);
           break;
         case "client.workspace.result":
-          realtime.workspaceResult(sink, message.id, message.result);
+          realtime.answered(sink, message.id, message.result);
           break;
         case "client.subscribe":
           sync.subscribe(message);
+          options.liveText?.followReaders();
           break;
         case "client.unsubscribe":
           sync.unsubscribe(message);
+          options.liveText?.followReaders();
           break;
         case "client.ack":
           sync.ack(message);

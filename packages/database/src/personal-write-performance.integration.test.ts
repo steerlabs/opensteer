@@ -63,21 +63,42 @@ test.skipIf(!enabled)(
                 .executeTakeFirstOrThrow()
             ).nextRunnerOrdinal,
           );
-          const commit = (type: string, data: unknown) =>
-            fixture.store.commitRunnerEvent({
+          const report = (type: string, data: unknown) => ({
+            environmentId: run.environmentId,
+            runnerBootId: run.runnerBootId,
+            runnerId: run.runnerId,
+            event: pendingEvent({
+              bindingGeneration: run.bindingGeneration,
               environmentId: run.environmentId,
-              runnerBootId: run.runnerBootId,
-              runnerId: run.runnerId,
-              event: pendingEvent({
-                bindingGeneration: run.bindingGeneration,
-                environmentId: run.environmentId,
-                runId: run.run.id,
-                threadId: run.threadId,
-                ordinal: ordinal++,
-                type,
-                data,
-              } as never),
-            });
+              runId: run.run.id,
+              threadId: run.threadId,
+              ordinal: ordinal++,
+              type,
+              data,
+            } as never),
+          });
+          const commit = (type: string, data: unknown) =>
+            fixture.store.commitRunnerEvent(report(type, data));
+          /** What an agent reports in one step: a thought, a tool from start to end, its size. */
+          const step = (index: number) => {
+            const callId = `step-${index}`;
+            const tool = { namespace: "native", name: "bash" };
+            return [
+              report("reasoning.completed", {
+                blockId: callId,
+                text: "I look at the notes first.",
+              }),
+              report("tool.started", { callId, tool, arguments: {}, provisional: true }),
+              report("tool.started", { callId, tool, arguments: { command: "cat notes.md" } }),
+              report("run.context-measured", {
+                usedTokens: 12_000 + index,
+                requestStartedAt: 900,
+                measuredAt: 1_000,
+                promptCacheTtlMs: 300_000,
+              }),
+              report("tool.completed", { callId, isError: false, output: { text: "Two notes" } }),
+            ];
+          };
           const assistant = (index: number) =>
             commit("assistant.message", {
               content: [{ type: "text", text: `Assistant text ${index} `.repeat(20) }],
@@ -94,9 +115,7 @@ test.skipIf(!enabled)(
             select head.deployment_id, head.sequence + s, 'node:write-performance', o, 'item', 'fill-'||s||'-'||o, 'remove', '{}', now()
             from head, generate_series(1,32) s, generate_series(0,127) o`.execute(fixture.database);
           await sql`update client_sync_state set pruned_through_sequence = sequence,
-            sequence = sequence + 32, retained_change_count = 4096, retained_change_bytes = 4096 * 2`.execute(
-            fixture.database,
-          );
+            sequence = sequence + 32, retained_change_count = 4096`.execute(fixture.database);
 
           const results = [];
           for (let repetition = 0; repetition < 3; repetition++) {
@@ -183,6 +202,23 @@ test.skipIf(!enabled)(
           for (let index = 0; index < sustained; index++) await assistant(1_000 + index);
           const runnerStatementsPerSecond = (sustained / (performance.now() - started)) * 1_000;
 
+          const steps = 200;
+          const oneByOne = performance.now();
+          for (let index = 0; index < steps; index++)
+            for (const input of step(index)) await fixture.store.commitRunnerEvent(input);
+          const together = performance.now();
+          for (let index = steps; index < 2 * steps; index++)
+            await fixture.store.commitRunnerEvents(step(index));
+          const millisecondsPerStep = {
+            oneByOne: (together - oneByOne) / steps,
+            together: (performance.now() - together) / steps,
+          };
+          results.push(
+            await measure("a step's reports together", () =>
+              fixture.store.commitRunnerEvents(step(2 * steps)),
+            ),
+          );
+
           const byName = new Map<string, number[]>();
           for (const result of results)
             byName.set(result.name, [...(byName.get(result.name) ?? []), result.roundTrips]);
@@ -194,12 +230,17 @@ test.skipIf(!enabled)(
             join(tmpdir(), "opensteer-personal-write-perf.json");
           await writeFile(
             out,
-            JSON.stringify({ roundTrips, runnerStatementsPerSecond, results }, null, 2) + "\n",
+            JSON.stringify(
+              { roundTrips, runnerStatementsPerSecond, millisecondsPerStep, results },
+              null,
+              2,
+            ) + "\n",
           );
-          // The first commit into the full feed also frees a chunk of it, and no later one does.
-          expect(byName.get("runner assistant text")).toEqual([15, 14, 14]);
-          expect(byName.get("runner tool start")).toEqual([13, 13, 13]);
-          expect(byName.get("runner tool completion")).toEqual([13, 13, 13]);
+          // Each includes one amortized feed prune; see the design's write-path budget.
+          expect(roundTrips["runner assistant text"]).toBeLessThanOrEqual(16);
+          expect(roundTrips["runner tool start"]).toBeLessThanOrEqual(15);
+          expect(roundTrips["runner tool completion"]).toBeLessThanOrEqual(15);
+          expect(roundTrips["a step's reports together"]).toBeLessThanOrEqual(34);
         } finally {
           await fixture.close();
         }

@@ -304,6 +304,95 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
     }
   });
 
+  it("hands over a Run's reports that waited as one, each in its place", async () => {
+    const socket = Object.assign(new EventEmitter(), {
+      OPEN: 1,
+      readyState: 1,
+      bufferedAmount: 0,
+      close: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      send: (_data: unknown, cb: () => void) => cb(),
+    });
+    const uuid = crypto.randomUUID();
+    const challengeId = `rch_${uuid}`;
+    const fence = {
+      bootId: `rbt_${uuid}`,
+      connectionId: `rcn_${uuid}`,
+      connectionLeaseId: `rls_${uuid}`,
+      runnerId: createId("runner"),
+      connectionGeneration: 1,
+    };
+    const first = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    type Seen = { readonly type: string; readonly event?: { readonly ordinal: number } };
+    const name = (message: Seen) => String(message.event?.ordinal ?? message.type);
+    const error = vi.fn();
+    attachRunnerSocket(
+      socket as never,
+      {
+        issueChallenge: () => ({
+          challengeId,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          type: "host.challenge",
+        }),
+        authenticate: async () => fence,
+      } as never,
+      {
+        register: async () => true,
+        handle: async (_peer: unknown, message: Seen) => void seen.push(name(message)),
+        handleReports: async (_peer: unknown, messages: readonly Seen[]) => {
+          seen.push(messages.map(name).join("+"));
+          if (seen.length === 1) await first.promise;
+        },
+        disconnect: vi.fn(),
+      } as never,
+      vi.fn(),
+      { error } as never,
+      vi.fn(),
+    );
+    const send = async (message: object) => {
+      socket.emit("message", Buffer.from(JSON.stringify(message)), false);
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    const environmentId = createId("environment");
+    const run = { runId: createId("run"), threadId: createId("thread"), bindingGeneration: 1 };
+    const event = (ordinal: number, type: string, data: object, of = run) =>
+      send({
+        ...fence,
+        type: "runner.event",
+        event: { ...of, environmentId, ordinal, type, data, emittedAt: new Date().toISOString() },
+      });
+    const thought = (ordinal: number, of = run) =>
+      event(ordinal, "reasoning.completed", { blockId: `b${ordinal}`, text: "Hm." }, of);
+    try {
+      await send({
+        type: "runner.authenticate",
+        challengeId,
+        descriptor: {},
+        signature: "s".repeat(86),
+      });
+      await thought(1);
+      await thought(2);
+      await thought(3);
+      await send({ ...fence, type: "runner.run-working", ...run });
+      await thought(4);
+      await thought(5);
+      await event(6, "run.completed", { status: "completed" });
+      // Another Run's report waits for none of this.
+      await thought(1, { ...run, runId: createId("run"), threadId: createId("thread") });
+      expect(seen).toEqual(["1", "1"]);
+      first.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(seen).toEqual(["1", "1", "2+3", "runner.run-working", "4+5", "6"]);
+      expect(error).not.toHaveBeenCalled();
+      expect(socket.close).not.toHaveBeenCalled();
+    } finally {
+      first.resolve();
+      socket.emit("close", 1000);
+    }
+  });
+
   it("takes a Runner's restart from its close when a send fails on its closing socket first", async () => {
     // A Runner restarting just after it connected (Resume, then Stop at once): its socket is
     // already closing when the Host sends, and its restart close comes right after.

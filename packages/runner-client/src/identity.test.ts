@@ -1,9 +1,8 @@
 import { mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { setTimeout as sleep } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createId, HarnessIdSchema, type EnvironmentId } from "@opensteer/core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FileRunnerIdentityStore,
   RunnerDataDirectoryLock,
@@ -362,9 +361,9 @@ describe("Runner data directory lease", () => {
     const lock = await RunnerDataDirectoryLock.acquire(directory, timings);
     const created = (await stat(lockPath(directory))).mtimeMs;
 
-    await sleep(timings.renewalIntervalMs * 4);
-
-    expect((await stat(lockPath(directory))).mtimeMs).toBeGreaterThan(created);
+    await vi.waitFor(async () =>
+      expect((await stat(lockPath(directory))).mtimeMs).toBeGreaterThan(created),
+    );
     await lock.release();
   });
 
@@ -380,9 +379,7 @@ describe("Runner data directory lease", () => {
     await rm(path, { force: true });
     const successor = await RunnerDataDirectoryLock.acquire(directory, timings);
     const successorNonce = (JSON.parse(await readFile(path, "utf8")) as { nonce: string }).nonce;
-    await sleep(timings.renewalIntervalMs * 4);
-
-    expect(lost?.message).toContain("took the Opensteer Runner lock");
+    await vi.waitFor(() => expect(lost?.message).toContain("took the Opensteer Runner lock"));
 
     // Releasing a lock it no longer owns must not evict the successor.
     await owner.release();

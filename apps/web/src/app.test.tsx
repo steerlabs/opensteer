@@ -84,6 +84,9 @@ vi.mock("@opensteer/client/react", async (importOriginal) => ({
   }),
 }));
 
+// The workspace itself needs a browser. That it is on screen is what is under test.
+vi.mock("./app-routes.js", () => ({ AppRoutes: () => <main>The workspace</main> }));
+
 import { App, startHostOidcSignIn } from "./app.js";
 import { MockHostClient } from "@opensteer/client/mock";
 
@@ -381,11 +384,9 @@ describe("App setup continuation", () => {
     expect(onSetupOpened).not.toHaveBeenCalled();
     snapshot = { ...snapshot, personalSettings: client.getSnapshot().personalSettings };
     hooks.beginRender();
-    try {
-      renderToStaticMarkup(<App hostClient={client} onSetupOpened={onSetupOpened} openSetup />);
-    } catch {
-      // The shell itself needs a browser; only the hand-back is under test.
-    }
+    expect(
+      renderToStaticMarkup(<App hostClient={client} onSetupOpened={onSetupOpened} openSetup />),
+    ).toContain("The workspace");
     await runEffectsTwice();
     expect(onSetupOpened).toHaveBeenCalled();
   });
@@ -398,14 +399,9 @@ describe("App on the shell", () => {
     const onSetupOpened = vi.fn();
     const render = () => {
       hooks.beginRender();
-      try {
-        return renderToStaticMarkup(
-          <App hostClient={client} onSetupOpened={onSetupOpened} openSetup />,
-        );
-      } catch {
-        // The shell itself needs a browser; that it was reached is what is under test.
-        return "workspace";
-      }
+      return renderToStaticMarkup(
+        <App hostClient={client} onSetupOpened={onSetupOpened} openSetup />,
+      );
     };
     // Authenticated, settings not read yet: the app the setup continues into can draw.
     snapshot = {
@@ -414,13 +410,13 @@ describe("App on the shell", () => {
       personalSettings: null,
       loadedResources: [],
     };
-    expect(render()).not.toContain("Preparing your agent’s home");
+    expect(render()).toContain("The workspace");
     await runEffectsTwice();
     expect(onSetupOpened).toHaveBeenCalled();
     // Read, and the Host has not written them yet, as on a Cloud Computer whose own computer is
     // still starting: what is on screen stays there.
     snapshot = { ...snapshot, loadedResources: ["settings"] };
-    expect(render()).toBe("workspace");
+    expect(render()).toContain("The workspace");
   });
 });
 
@@ -473,9 +469,7 @@ function installWindow(
   if (marker !== undefined) values.set("opensteer.oidc.auto-attempt", marker);
   const local = new Map(Object.entries(kept));
   const assign = vi.fn();
-  // The standard interface: a custom one marks the page.
-  vi.stubGlobal("document", { documentElement: { dataset: {} } });
-  vi.stubGlobal("window", {
+  const view = {
     localStorage: {
       getItem: (key: string) => local.get(key) ?? null,
       removeItem: (key: string) => local.delete(key),
@@ -495,6 +489,9 @@ function installWindow(
       removeItem: (key: string) => values.delete(key),
       setItem: (key: string, value: string) => values.set(key, value),
     },
-  });
+  };
+  vi.stubGlobal("window", view);
+  // The standard interface: a custom one marks the page.
+  vi.stubGlobal("document", { defaultView: view, documentElement: { dataset: {} } });
   return { assign, local, values };
 }

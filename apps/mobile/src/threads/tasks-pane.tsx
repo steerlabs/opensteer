@@ -236,9 +236,19 @@ export function TasksPane(props: {
     append("Done", list.done.filter(shown), "done");
   }
   const hits = useTaskSearch(hostClient, doneOnly ? "" : query);
-  if (hits.length) {
-    rows.push({ key: "messages", kind: "section", title: "Messages" });
-    for (const hit of hits) rows.push({ ...hit, kind: "message", key: hit.messageId });
+  // The list's own tasks are found above; by name the Home also finds the ones not loaded.
+  const listed = new Set(
+    [...(read?.entries ?? []), ...(snapshot.doneTasks[mainDoneTasks]?.entries ?? [])].map(
+      ({ thread }) => thread.id,
+    ),
+  );
+  for (const [title, found] of [
+    ["Earlier tasks", hits.filter((hit) => hit.byTitle && !listed.has(hit.threadId))],
+    ["Messages", hits.filter((hit) => !hit.byTitle)],
+  ] as const) {
+    if (found.length === 0) continue;
+    rows.push({ key: `section:${title}`, kind: "section", title });
+    for (const hit of found) rows.push({ ...hit, kind: "message", key: hit.messageId });
   }
   if (rows.length === 0) {
     // A Host that has not sent its task list has said nothing, so "none" is

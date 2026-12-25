@@ -181,7 +181,7 @@ export function agentCommandRegistry(families: AgentCommandFamilies): CommandReg
         automations.execute(agent, command as TriggerCommand, authority),
       );
     if (owner && isOwnerCommandType(type))
-      return agentHandler(async (agent, command) => {
+      return agentHandler(async (agent, command, authority) => {
         const run = owner();
         const named = ownerCommand(command);
         if (!run || !named)
@@ -190,6 +190,7 @@ export function agentCommandRegistry(families: AgentCommandFamilies): CommandReg
           agent.userId,
           named,
           (command as { readonly idempotencyKey: string }).idempotencyKey,
+          authority,
         );
       }, true);
     return personOnly as CommandRegistry[CommandType];

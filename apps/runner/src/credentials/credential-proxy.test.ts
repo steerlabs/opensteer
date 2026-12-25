@@ -571,6 +571,22 @@ describe("credential proxy", () => {
     }
   });
 
+  it("hands on a call the Home refused before starting it, in the Home's own words", async () => {
+    const refusal = '{"error":{"code":-32000,"message":"This one was not started"},"id":null}';
+    const host = await upstream((_request, response) => {
+      response.writeHead(429, { "content-type": "application/json" });
+      response.end(refusal);
+    });
+    const proxy = await proxyFor(host.origin, { current: "host-token" });
+    const response = await fetch(proxy.urls["agent-tools"], {
+      body: '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pay","arguments":{}}}',
+      headers: { authorization: `Bearer ${proxy.secret}`, "content-type": "application/json" },
+      method: "POST",
+    });
+    expect(response.status).toBe(429);
+    expect(await response.text()).toBe(refusal);
+  });
+
   it("translates HTTP 421 at the loopback boundary so built-in fetch never replays a POST", async () => {
     let receipts = 0;
     const host = await upstream((_request, response) => {

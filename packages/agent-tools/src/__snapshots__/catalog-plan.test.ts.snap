@@ -13,7 +13,7 @@ opensteer_task_* tools drive tasks run by the person's own agents; their taskId 
 Page logins and cards come from saved_login_request and card_request; Opensteer fills them into the page without returning them.
 ask_person is for help or a decision, never for secrets.
 opensteer_commands lists what you can change. For a pending opensteer_command, use opensteer_request_read with requestId and optional waitMs.
-To show the person a plugin page you published, run opensteer_command with tab.open and target { kind: "plugin", pluginId }.",
+To open a plugin page you published, run opensteer_command with tab.open and target { kind: "plugin", pluginId }. show_to_person puts its tabId on screen.",
   "ordinary": "You are the person's agent in Opensteer.
 
 After your reply, only work your tools run in the background can go on, and its result starts your next turn. A process detached with nohup or & ends with the reply. Automations can run later. Delegated tasks can keep running and use a different computer or model. The parent task receives their final replies automatically and talks to the person.
@@ -120,7 +120,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "See what is set up in Opensteer now, limited to what you may see. view: the foreground app during a live call. settings: owner name, model and access defaults, quietTaskDays, idleCompactionPolicy, usageLimitRecovery.autoResume, taskGroups[].id (task-list sections) and skills in Agent home with their switch. ui: Home source revision and interface builds. connections: connected agents (other AI apps the person connected) and what each may use. devices: devices and what each allows. access: devices, apps, folders and plugin rules you may see. chats: chat accounts/chats. engines: AI accounts, connections, sign-in methods and each connected computer’s drivers, sources, install and update status. Pass modelPage with harnessInstanceId and optional offset for native model IDs. sessions: signed-in devices and session IDs. browser-sources: paired Chrome sources and connectivity. remote-access: mode, reachability and current operation. requests: what waits for the person and the results of recent approvals and declines. activity: agent actions. problems: what is going wrong with this Home. usage: tokens each task used in the last day and week, helpers included, under the model it ran with; dollars only where the engine states them. Use connectionId for its activity and before for the next page. During a live call, view includes visible IDs, atSpeech and the current actions for show_to_person.",
+    "description": "See what is set up in Opensteer now, limited to what you may see. view: the person's open screens, the one they are most likely on first, each with its tab, task, visible IDs and actions. settings: owner name, model and access defaults, quietTaskDays, idleCompactionPolicy, usageLimitRecovery.autoResume, taskGroups[].id (task-list sections) and skills in Agent home with their switch. ui: Home source revision and interface builds. connections: connected agents (other AI apps the person connected) and what each may use. devices: devices and what each allows. access: devices, apps, folders and plugin rules you may see. chats: chat accounts/chats. engines: AI accounts, connections, sign-in methods and each connected computer’s drivers, sources, install and update status. Pass modelPage with harnessInstanceId and optional offset for native model IDs. sessions: signed-in devices and session IDs. browser-sources: paired Chrome sources and connectivity. remote-access: mode, reachability and current operation. requests: what waits for the person and the results of recent approvals and declines. activity: agent actions. problems: what is going wrong with this Home. usage: tokens each task used in the last day and week, helpers included, under the model it ran with; dollars only where the engine states them. Use connectionId for its activity and before for the next page. During a live call, view is the calling app, with atSpeech.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3477,7 +3477,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Start a delegated task, or continue a finished one with taskId. It knows only message and places, so give it the goal, the context and what done means, and never secrets. Questions and results arrive here mid-reply when your engine allows it, otherwise on your next turn. A stopped child tells you it stopped. Keep delegationId for status, wait or cancel. A child returns its final reply once it has no pending work, or an error if it fails. It works on one delegation at a time and receives Agent home's AGENTS.md wherever it runs, but finds Agent home's skills and files only on the Home computer, and over ssh elsewhere. Mode async returns once admitted; mode wait waits up to timeoutMs. Change a task's active work with opensteer_task_send instead. In writing, cite returned items by their \`link\`, verbatim.",
+    "description": "Start a delegated task, or continue a finished one with taskId. It is for work with an end: to look after something overnight or longer, create an automation with ownTask instead (opensteer:automations), for a child that waits for events either ends and misses them or keeps its computer running all the time. It knows only message and places, so give it the goal, the context and what done means, and never secrets. Questions and results arrive here mid-reply when your engine allows it, otherwise on your next turn. A stopped child tells you it stopped. Keep delegationId for status, wait or cancel. A child returns its final reply once it has no pending work, or an error if it fails. It works on one delegation at a time and receives Agent home's AGENTS.md wherever it runs, but finds Agent home's skills and files only on the Home computer, and over ssh elsewhere. Mode async returns once admitted; mode wait waits up to timeoutMs. Change a task's active work with opensteer_task_send instead. In writing, cite returned items by their \`link\`, verbatim.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3990,12 +3990,30 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
     "access": "write",
     "callers": [
       "run",
+      "connection",
     ],
-    "description": "Show a tabId or taskId on a device following this task; an asleep tab may wake. A delegation can also send the tabId to its parent task. In a live call, use referenceId for a run, message, request, automation, computer, attachment or connected agent. To navigate locally, use action and revision together from opensteer_state area view. A stale view requires reconsidering the action. Check the returned view. sent-unconfirmed means the outcome is unknown, and already-requested that Opensteer had this request already; neither says the person saw it. no-device-connected means nothing is following this task, so a link is another way to share it.",
+    "description": "Put a tabId, a taskId or, by referenceId, a run, message, request, automation, computer, attachment or connected agent on the person's screen, in place of the tab or task there now. When they did not ask to see it, look first at what they are doing. Returns the view it left. opensteer_state area view lists the open screens and what is on each: pass a screenId to choose one, else it goes to the first. action with its revision runs one of that view's own actions; stale means the view changed first. changed and already-visible mean it is there, in view unless foreground is false: then their Opensteer is behind something else. Put a returned link in your reply.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
+        "operationKey": {
+          "description": "Connected agents only.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string",
+        },
+        "reason": {
+          "description": "Connected agents only; shown if approval is asked.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string",
+        },
+        "screenId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string",
+        },
         "target": {
           "anyOf": [
             {

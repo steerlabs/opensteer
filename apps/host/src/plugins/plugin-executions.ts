@@ -72,6 +72,7 @@ import { sql, type Transaction } from "kysely";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { answeredMcpError } from "./parts/server-mcp.js";
 import { serverInstallation } from "./server-provider.js";
+import { KeptSuggestions } from "./kept-suggestions.js";
 import { pluginCallAnswer, pluginCallReceipt } from "./plugin-call-result.js";
 import type { PluginCallResult } from "@opensteer/protocol";
 
@@ -144,6 +145,7 @@ export class PluginExecutions {
   #reports: Promise<void> = Promise.resolve();
   #retentionTimer?: ReturnType<typeof setInterval>;
   #retention: Promise<void> | undefined;
+  readonly #suggestions = new KeptSuggestions();
   readonly options: {
     service: PluginService;
     store: OpensteerStore;
@@ -173,6 +175,11 @@ export class PluginExecutions {
   }
   settled(): Promise<void> {
     return this.#reports;
+  }
+
+  /** A plugin said its data changed, or a call that may change it starts. */
+  dataMayChange(pluginId: string) {
+    this.#suggestions.changed(pluginId);
   }
 
   async callOwner(
@@ -301,6 +308,17 @@ export class PluginExecutions {
       if (!stands) throw missing();
       signal?.throwIfAborted();
     };
+    const suggestions = invocation ? undefined : this.#suggestions.read(userId, target, input);
+    // Such as a dismissal, which the engine may have to start for.
+    if (!suggestions) this.dataMayChange(input.pluginId);
+    if (suggestions?.answer) {
+      const { answer } = await this.options.authority.unattendedTool(userId, input.pluginId, {
+        name: input.tool,
+        readOnly: true,
+      });
+      // Only where the plugin could answer even a call nobody watches; the engine decides any other.
+      if (answer === "allow") return { version, result: suggestions.answer };
+    }
     const tool = await this.#resolveOwnerTool(
       userId,
       input,
@@ -352,7 +370,9 @@ export class PluginExecutions {
               reason: (engine.reason ?? "The plugin read ended.").slice(0, 4_000),
             },
           };
-        return { version, result: pluginCallAnswer(engine.result) };
+        const result = pluginCallAnswer(engine.result);
+        suggestions?.keep(result);
+        return { version, result };
       } finally {
         this.options.authority.endOwnerCall(transientId);
       }

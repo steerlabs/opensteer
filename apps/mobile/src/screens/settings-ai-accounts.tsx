@@ -8,7 +8,6 @@ import {
   aiEngineActions,
   automaticUpdatesRequest,
   automaticUpdatesView,
-  cloudAiOffline,
   currentConnectionUsage,
   engineGroups,
   engineInstallRequest,
@@ -25,7 +24,12 @@ import {
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import { useExtraModels, useHostSelector, useUnreadableResources } from "@opensteer/client/react";
+import {
+  useCloudAiAway,
+  useExtraModels,
+  useHostSelector,
+  useUnreadableResources,
+} from "@opensteer/client/react";
 import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import {
   isModelFavorite,
@@ -547,6 +551,7 @@ export function useAiAccounts(
     requestedEnvironmentId: requestedEnvironment,
   });
   const environment = computers.selected?.environment ?? null;
+  const cloudAway = useCloudAiAway(host, environment);
   const computerName = computers.selected?.name ?? "";
   const engines = environment
     ? engineGroups(
@@ -807,9 +812,12 @@ export function useAiAccounts(
             link: { label: "Try again", onPress: accountsRead.retry },
           }
         : (line ??
-          (environment?.kind === "main" && environment.managedWorkspace && !environment.connected
-            ? { text: cloudAiOffline }
-            : null)),
+          (cloudAway && {
+            text: cloudAway.text,
+            ...(cloudAway.action
+              ? { link: { label: cloudAway.action.label, onPress: cloudAway.action.run } }
+              : {}),
+          })),
       // Held accounts stay with their controls, so whatever is too large can be removed.
       groups: (accountsRead.unreadable && !accountsRead.held ? [] : groups).map(
         ({ accounts, engine, status }) => ({

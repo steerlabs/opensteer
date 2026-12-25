@@ -18,7 +18,7 @@ import {
   reachableRequestPage,
 } from "../request-result.js";
 import { continuationRequired } from "../request-hold.js";
-import { readUntilSettled } from "../request-wait.js";
+import { readUntilSettled, whileWaiting } from "../request-wait.js";
 import { requestPendingGuidance } from "@opensteer/shared/requestGuidance";
 import {
   savedLoginAgentResult,
@@ -26,7 +26,6 @@ import {
   chromeCookiesAgentResult,
 } from "../../browser/agent-request-results.js";
 import type { TabServicePort } from "../../tabs/ports.js";
-import { liveWorkspace } from "./workspace.js";
 type DelegationCall = ToolCall<"opensteer_task_delegate"> & {
   input: ToolCall<"opensteer_task_delegate">["input"] & {
     create?: true;
@@ -56,10 +55,18 @@ import { productToolOutput } from "../tool-output.js";
 import { stripRefs } from "@opensteer/shared/stripRefs";
 import { isDeepStrictEqual } from "node:util";
 import { assertTaskFolderAccess, ThreadService } from "../../threads/thread-service.js";
-import { ThreadWaitService } from "../../threads/thread-wait.js";
+import {
+  threadWaitEnding,
+  ThreadWaitService,
+  type ThreadWaitSnapshot,
+} from "../../threads/thread-wait.js";
 import { questionFields } from "./agent-person.js";
 import type { TaskQuestionNotices } from "../../threads/task-question-notices.js";
-import { readThreadWaitSnapshot } from "@opensteer/database";
+import {
+  lastPersonMessageInRun,
+  readThreadWaitSnapshot,
+  threadWaitStillQuiet,
+} from "@opensteer/database";
 import {
   admitExecution,
   admitExecutionComputer,
@@ -73,20 +80,15 @@ import {
 } from "@opensteer/database";
 import { assertThreadCaller } from "@opensteer/database";
 import type { RealtimeHub } from "@opensteer/orchestration";
-import {
-  AgentThreadStartSchema,
-  WorkspaceTargetSchema,
-  type HostApiCommand,
-  type PersonShowMessage,
-} from "@opensteer/protocol";
+import { AgentThreadStartSchema, type HostApiCommand } from "@opensteer/protocol";
 import type { CommandAuthority } from "../../commands/dispatch.js";
 import type { Command } from "@opensteer/protocol/command-table";
 import { CommandTools } from "./commands.js";
 import {
   catalogDefaultModelSelection,
+  chosenOn,
   isPlaceContentPart,
   zeroSequence,
-  taskLineageMaxDepth,
   OpensteerError,
   hiddenTarget,
   refused,
@@ -115,7 +117,6 @@ import {
   type BrowserUsageCredit,
   type OpensteerStore,
   type RequestOriginInput,
-  type ThreadCallerAuthority,
 } from "@opensteer/database";
 import { MANAGED_MEMORY_WAKE_SKIPPED, TriggerScriptEventSchema } from "@opensteer/triggers";
 import type { CommandService } from "@opensteer/orchestration";
@@ -140,6 +141,7 @@ import {
   taskTargetId,
   type AgentCaller,
   callerTaskList,
+  connectionAuthorityForLineage,
 } from "../agent-caller.js";
 import type { ToolCall } from "./types.js";
 import {
@@ -297,12 +299,8 @@ export class ProductToolHandlers {
 
   readonly #deploymentId: DeploymentId;
   readonly #threads: ThreadService;
-  readonly #realtime: Pick<RealtimeHub, "observe" | "observeScopes" | "sendToUsers"> &
-    Partial<Pick<RealtimeHub, "workspace">>;
-  readonly #tabs: Pick<TabServicePort, "authorizeShow" | "get"> | undefined;
-  readonly #personShow:
-    | ((userId: RunToolScope["requestedBy"], message: PersonShowMessage) => Promise<number>)
-    | undefined;
+  readonly #realtime: Pick<RealtimeHub, "observe" | "observeScopes" | "sendToUsers">;
+  readonly #tabs: Pick<TabServicePort, "get"> | undefined;
   readonly #supportsLoginFill: (scope: RunToolScope) => boolean;
   readonly #browserSources: Pick<BrowserSourceService, "agentCopyChromeCookies">;
   readonly #savedLogins: Pick<SavedLoginService, "useSavedLogin" | "useCard">;
@@ -335,11 +333,9 @@ export class ProductToolHandlers {
   constructor(options: {
     readonly deploymentId: DeploymentId;
     readonly threads: ThreadService;
-    readonly realtime: Pick<RealtimeHub, "observe" | "observeScopes" | "sendToUsers"> &
-      Partial<Pick<RealtimeHub, "workspace">>;
+    readonly realtime: Pick<RealtimeHub, "observe" | "observeScopes" | "sendToUsers">;
     readonly computerUse?: Pick<ComputerUseService, "sessionsForRunner" | "authorizeDisplay">;
-    readonly personShow?: (userId: UserId, message: PersonShowMessage) => Promise<number>;
-    readonly tabs?: Pick<TabServicePort, "authorizeShow" | "get">;
+    readonly tabs?: Pick<TabServicePort, "get">;
     readonly supportsLoginFill?: (scope: RunToolScope) => boolean;
     readonly browserSources: Pick<BrowserSourceService, "agentCopyChromeCookies">;
     readonly savedLogins: Pick<SavedLoginService, "useSavedLogin" | "useCard">;
@@ -375,7 +371,6 @@ export class ProductToolHandlers {
     this.#memoryPasses = options.memoryPasses;
     this.#realtime = options.realtime;
     this.#tabs = options.tabs;
-    this.#personShow = options.personShow;
     this.#supportsLoginFill = options.supportsLoginFill ?? (() => false);
     this.#browserSources = options.browserSources;
     this.#savedLogins = options.savedLogins;
@@ -424,75 +419,6 @@ export class ProductToolHandlers {
       }),
     }));
   }
-  async preparePersonShow({ caller, input }: ToolCall<"show_to_person">) {
-    const target = WorkspaceTargetSchema.parse(input.target);
-    const run = requireRun(caller);
-    const claims = run.claims;
-    if ("action" in target || "referenceId" in target) {
-      if (run.thread.purpose !== "voice" || run.agentConnection)
-        throw badRequest("Only a live call can navigate its foreground app.");
-      return target;
-    }
-    if (!this.#personShow) throw badRequest("Showing tabs is unavailable on this Host.");
-    if ("tabId" in target) {
-      if (!this.#tabs) throw badRequest("Tabs are unavailable on this Host.");
-      await this.#tabs.authorizeShow(claims, target.tabId);
-    } else if (
-      !(await this.#store.readTask(callerReader(caller), target.taskId, claims.requestedBy))
-    )
-      throw hiddenTarget("Task not found.", "not_found");
-    return target;
-  }
-
-  async show_to_person(call: ToolCall<"show_to_person">) {
-    const { caller, input, operationKey } = call;
-    const claims = requireRun(caller).claims;
-    const requestId = operationId(caller, operationKey, "show_to_person");
-    const target = await this.preparePersonShow(call);
-    if (!this.#personShow) throw badRequest("Showing places is unavailable on this Host.");
-    const admission = await this.#store.admitRunToolCall(
-      runAdmission(caller, "show_to_person", input, requestId),
-    );
-    if (!admission.wasDuplicate && "tabId" in target)
-      await this.#tabs!.authorizeShow(claims, target.tabId);
-    if (admission.wasDuplicate) return { status: "already-requested" };
-    const result = await liveWorkspace(
-      this.#store.database,
-      this.#realtime,
-      caller,
-      call.signal,
-      target,
-    );
-    if (result) return { ...result, connectedDevices: 1 };
-    if (
-      requireRun(caller).thread.purpose === "voice" ||
-      "action" in target ||
-      "referenceId" in target
-    )
-      return { status: "unavailable", connectedDevices: 0 };
-    // A device showing a task above this one shows this Run's work too. The frame holds the
-    // nearest `taskLineageMaxDepth`: work done for two tasks at once can have more above it.
-    const above = await this.#store.delegationAbove(claims.threadId);
-    const connectedDevices = await this.#personShow(claims.requestedBy, {
-      type: "host.show",
-      threadId: claims.threadId,
-      runId: claims.runId,
-      ...(above?.threadIds.length
-        ? { aboveThreadIds: above.threadIds.slice(0, taskLineageMaxDepth) }
-        : {}),
-      ...(above?.runIds.length ? { aboveRunIds: above.runIds.slice(0, taskLineageMaxDepth) } : {}),
-      target,
-    });
-    return {
-      connectedDevices,
-      status: connectedDevices > 0 ? "sent-unconfirmed" : "no-device-connected",
-      next:
-        connectedDevices > 0
-          ? "Sent. Display is unconfirmed."
-          : "No device is following this task.",
-    };
-  }
-
   async send_to_person({ caller, input, operationKey }: ToolCall<"send_to_person">) {
     const requestId = operationId(caller, operationKey, "send_to_person");
     if (caller.kind === "program") {
@@ -2232,7 +2158,7 @@ export class ProductToolHandlers {
       if (assignment) throw conflict("task already has an open delegation");
     }
     const preferences = await this.#store.getExecutionPreferences(caller.userId);
-    const preferred = preferences.history.find((entry) => entry.environmentId === environmentId);
+    const preferred = chosenOn(preferences.history, environmentId);
     const named = existing?.harnessInstanceId ?? input.aiAccountId ?? preferred?.harnessInstanceId;
     const automatic = named
       ? null
@@ -2406,6 +2332,16 @@ export class ProductToolHandlers {
     },
   ) {
     const { caller, input } = call;
+    const lastSaid =
+      caller.kind === "run"
+        ? () =>
+            lastPersonMessageInRun(this.#store.database, {
+              threadId: caller.thread.id,
+              runId: caller.claims.runId,
+            })
+        : undefined;
+    // Before every other read: a message that arrives during those ends the wait as well.
+    const heard = await lastSaid?.();
     // A caller waiting on the conversation of a task it assigned is waiting on that task: the
     // result it is handed must not also return to it by itself.
     const own = input.taskId ? await this.#assignedTask(caller, input.taskId) : undefined;
@@ -2429,15 +2365,31 @@ export class ProductToolHandlers {
     try {
       let runId: import("@opensteer/core").RunId | undefined;
       let afterSequence: import("@opensteer/core").Sequence | undefined;
+      const anchorId = caller.kind === "connection" ? undefined : callerThread(caller).id;
+      // What was read last, if it told nothing; and whether anything but the watched task has
+      // changed since: the caller's own task (its Run's end, the person's word), its access.
+      let quiet:
+        { readonly environmentId: EnvironmentId; readonly read: ThreadWaitSnapshot } | undefined;
+      let more = true;
       const wait = new ThreadWaitService({
         subscribe: (wake) => {
-          const anchorId = caller.kind === "connection" ? undefined : callerThread(caller).id;
           const unobserve = this.#realtime.observeScopes(
             [`thread:${threadId}`, ...(anchorId ? [`thread:${anchorId}`] : []), "authority"],
-            wake,
+            (scopes) => {
+              if (
+                scopes.has("deployment") ||
+                scopes.has("authority") ||
+                !anchorId ||
+                scopes.has(`thread:${anchorId}`)
+              )
+                more = true;
+              wake();
+            },
           );
           const unobserveNotices = this.#realtime.observe((change) => {
-            if (caller.kind === "program" && change.type === "host.triggers-changed") wake();
+            if (caller.kind !== "program" || change.type !== "host.triggers-changed") return;
+            more = true;
+            wake();
           });
           return () => {
             unobserve();
@@ -2446,6 +2398,23 @@ export class ProductToolHandlers {
         },
         read: ({ signal, expiresAt }) =>
           withDatabaseOperationSignal(signal, expiresAt, async () => {
+            if (
+              quiet?.read.run &&
+              !more &&
+              (await threadWaitStillQuiet(this.#store.database, {
+                threadId,
+                run: quiet.read.run,
+                until: assignment
+                  ? { assignmentId: assignment.id }
+                  : input.afterMessageId
+                    ? { afterMessageId: input.afterMessageId }
+                    : { afterSequence: afterSequence ?? zeroSequence },
+              }))
+            )
+              return { ...quiet.read, connected: this.#takesWork(quiet.environmentId) };
+            // Before the reads: what changes during them is read again.
+            more = false;
+            quiet = undefined;
             await call.checkLive?.();
             const thread = await this.#store.readTask(
               callerReader(caller),
@@ -2487,33 +2456,46 @@ export class ProductToolHandlers {
                     .where("bridgeAccountId", "is", null)
                     .executeTakeFirst()
                 : undefined;
+            const said = await lastSaid?.();
             await call.checkLive?.();
-            return {
+            const read = {
               ...snapshot,
+              personSpoke: said !== heard,
               ...(task ? { settled: task.status !== "open", messages: [] } : {}),
               ...(connection ? { authorityExpiresAt: connection.expiresAt.getTime() } : {}),
               connected: this.#takesWork(thread.environmentId),
               messages: assignment ? [] : await this.#readableMessages(caller, snapshot.messages),
             };
+            // Work for a connected agent is read in full, so that a narrowed grant ends its wait at
+            // once; so is a delegation between two Runs, which the next one is to be read for.
+            if (
+              anchorId &&
+              !connectionAuthority &&
+              snapshot.runHoldsCompletion &&
+              threadWaitEnding(read) === null
+            )
+              quiet = { environmentId: thread.environmentId, read };
+            return read;
           }),
       });
       const finishWait =
         caller.kind === "run" ? this.#questionNotices?.wait(caller.thread.id, threadId) : undefined;
-      const result = await wait
-        .wait({
+      const result = await whileWaiting(
+        call.waiting,
+        wait.wait({
           timeoutMs: input.timeoutMs,
           ...(call.signal ? { signal: call.signal } : {}),
-        })
-        .then(
-          (result) => {
-            finishWait?.(result.pendingRequest?.id);
-            return result;
-          },
-          (error: unknown) => {
-            finishWait?.();
-            throw error;
-          },
-        );
+        }),
+      ).then(
+        (result) => {
+          finishWait?.(result.pendingRequest?.id);
+          return result;
+        },
+        (error: unknown) => {
+          finishWait?.();
+          throw error;
+        },
+      );
       await call.checkLive?.();
       const target = await this.#store.readTask(callerReader(caller), threadId, caller.userId);
       if (!target) throw hiddenTarget("task is unavailable");
@@ -2573,25 +2555,31 @@ export class ProductToolHandlers {
           ? {
               next: "A Request is pending in Opensteer. Read it with opensteer_request_read using pendingRequest.id.",
             }
-          : result.status === "timed_out"
+          : result.personSpoke && result.status === "running"
             ? {
-                next: [
-                  "The wait timed out. It did not stop the work.",
-                  ...(this.#isEnvironmentConnected(target.environmentId)
-                    ? []
-                    : ["The computer was asleep. It was asked to wake and is not connected yet."]),
-                  ...(waitId && caller.kind === "run"
-                    ? [
-                        "With nothing else to do, end your reply: the result comes back to you by itself.",
-                      ]
-                    : []),
-                  // By name: after a delegation that waited, "again" could start the work twice.
-                  `To keep waiting, call ${input.delegationId ? "opensteer_delegation_wait" : "opensteer_task_wait"}.`,
-                ].join(" "),
+                next: "The person wrote to this task. You read it next. The work you waited for goes on, and its result reaches you by itself.",
               }
-            : assignment && task
-              ? { next: "The delegated reply, when collected here, is in task.result." }
-              : {}),
+            : result.status === "timed_out"
+              ? {
+                  next: [
+                    "The wait timed out. It did not stop the work.",
+                    ...(this.#isEnvironmentConnected(target.environmentId)
+                      ? []
+                      : [
+                          "The computer was asleep. It was asked to wake and is not connected yet.",
+                        ]),
+                    ...(waitId && caller.kind === "run"
+                      ? [
+                          "With nothing else to do, end your reply: the result comes back to you by itself.",
+                        ]
+                      : []),
+                    // By name: after a delegation that waited, "again" could start the work twice.
+                    `To keep waiting, call ${input.delegationId ? "opensteer_delegation_wait" : "opensteer_task_wait"}.`,
+                  ].join(" "),
+                }
+              : assignment && task
+                ? { next: "The delegated reply, when collected here, is in task.result." }
+                : {}),
         hasMore: result.hasMore === true || items.length < result.messages.length,
       };
     } finally {
@@ -2683,17 +2671,3 @@ function lineageOption(caller: AgentCaller): { readonly lineageConnectionId?: st
  * task only as its caller.
  */
 export type AgentToolStore = Omit<OpensteerStore, "getThreadForOwner">;
-
-/** Connection authority for any caller in a connected agent's lineage; undefined for native work. */
-function connectionAuthorityForLineage(
-  caller: AgentCaller,
-): Extract<ThreadCallerAuthority, { kind: "connection" }> | undefined {
-  const lineage = callerLineage(caller);
-  if (!lineage) return undefined;
-  return {
-    kind: "connection",
-    userId: caller.userId,
-    connectionId: lineage.agentConnectionId,
-    accessMode: caller.accessMode,
-  };
-}

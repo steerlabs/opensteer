@@ -14,6 +14,7 @@ import {
   type ResolvedEngineInstall,
   type ResolvedEngineInstallation,
 } from "./engine-installation.js";
+import { engineQuestion } from "./process-supervisor.js";
 import { meetsMinimumVersion } from "./installed-engine.js";
 import { profileHarnessProviderStoreScope } from "./types.js";
 import type {
@@ -565,13 +566,14 @@ export class HarnessRegistry {
       sourceId: definition.sourceId,
       workingDirectory,
     };
+    const question = { ...context, environment: { ...environment, ...engineQuestion } };
     const preparing = { detail: `Preparing ${definition.name}…`, status: "preparing" } as const;
     const preparation = await this.#prepareDefinition(definition, driver, context);
     if (preparation?.status === "pending") return preparing;
     // A completed repair schedules another inspection for each affected account.
     // Surface a persistent failure there instead of starting a reinstall loop.
     const checkingRepair = preparation?.repairChecks?.has(definition.id);
-    let result = await driver.inspect(context);
+    let result = await driver.inspect(question);
     if (checkingRepair) preparation?.repairChecks?.delete(definition.id);
     if (
       preparation &&
@@ -581,7 +583,7 @@ export class HarnessRegistry {
     ) {
       const repair = await this.#prepareDefinition(definition, driver, context, preparation);
       if (repair?.status === "pending") return preparing;
-      if (repair?.status === "ready") result = await driver.inspect(context);
+      if (repair?.status === "ready") result = await driver.inspect(question);
     }
     // Sign-in may belong to the person's CLI or cloud identity. Only a
     // managed setup method promises an authentication action from this driver.

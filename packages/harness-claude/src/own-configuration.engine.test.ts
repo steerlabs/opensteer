@@ -355,7 +355,7 @@ async function opensteerSkills(root: string): Promise<HarnessSkill[]> {
     await mkdir(skill.path, { recursive: true });
     await writeFile(
       join(skill.path, "SKILL.md"),
-      `---\nname: ${skill.localName}\ndescription: A skill Opensteer selected.\n---\nBody.\n`,
+      `---\nname: ${skill.localName}\ndescription: A skill Opensteer selected.\n---\nBody of ${skill.fullName}.\n`,
     );
   }
   return skills;
@@ -535,6 +535,8 @@ it("starts a Supervised Run with the person's own Claude Code configuration, plu
         },
         name: "Bash",
       },
+      { input: { skill: "steer-pack:steer-namespaced" }, name: "Skill" },
+      { input: { skill: "steer-loose" }, name: "Skill" },
     ],
   });
   expect(events.find((event) => event.type === "run.failed")).toBeUndefined();
@@ -562,6 +564,9 @@ it("starts a Supervised Run with the person's own Claude Code configuration, plu
   expect(init?.skills).toEqual(
     expect.arrayContaining(["person-skill", "steer-pack:steer-namespaced", "steer-loose"]),
   );
+  // Claude Code's own loader finds them by those names.
+  expect(sent).toContain("Body of steer-pack:steer-namespaced.");
+  expect(sent).toContain("Body of steer-loose.");
   expect(init?.slash_commands).toEqual(expect.arrayContaining(["person-command"]));
   expect(init?.agents ?? []).toContain("person-agent");
   expect(init?.plugins.map(({ name }) => name)).toEqual(

@@ -13,7 +13,13 @@ describe("what a narrow bar keeps", () => {
   });
 
   it("keeps a Mac app's Keyboard in the bar of an ordinary phone, and in More on a small one", () => {
-    expect([390, 402, null].map(keyboardFits)).toEqual([true, true, true]);
-    expect([320, 375].map(keyboardFits)).toEqual([false, false]);
+    const fits = (width: number | null) => keyboardFits(width, false);
+    expect([390, 402, null].map(fits)).toEqual([true, true, true]);
+    expect([320, 375].map(fits)).toEqual([false, false]);
+  });
+
+  it("keeps it in the bar beside iPhone Duo's rail, which holds the way out, chat and Tabs", () => {
+    expect(keyboardFits(382, false)).toBe(false);
+    expect(keyboardFits(382, true)).toBe(true);
   });
 });

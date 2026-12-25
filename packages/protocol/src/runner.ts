@@ -559,6 +559,8 @@ export const messagePhaseCapability = "message-phase-v1";
 export const runPlacementCapability = "run-placement-v1";
 export const runWorkingCapability = "run-working-v1";
 export const taskTitleCapability = "task-title-v1";
+/** The Runner sends a Run's live text only while the Host says somebody reads it. */
+export const liveReadersCapability = "live-readers-v1";
 export const runEventsUpdateReason = "Update Opensteer on the Host and this computer to run tasks.";
 export const PendingAgentEventV2Schema = z
   .discriminatedUnion("type", [
@@ -581,6 +583,24 @@ export function runTakesEvent(status: Run["status"], type: PendingAgentEvent["ty
   if (type === "run.failed" || type === "run.interrupted" || type === "run.context-measured")
     return status === "starting" || status === "running" || status === "waiting";
   return status === "running" || status === "waiting";
+}
+
+const reportsTogether: ReadonlySet<PendingAgentEvent["type"]> = new Set([
+  "assistant.message",
+  "node.message",
+  "reasoning.completed",
+  "run.context-measured",
+  "run.usage",
+  "tool.completed",
+  "tool.started",
+] as const);
+
+/**
+ * Whether an event only says what the Run did: recording it starts, ends and asks nothing, so the
+ * Host may write it in one commit with the reports of the same Run that wait beside it.
+ */
+export function reportsWithOthers(type: PendingAgentEvent["type"]): boolean {
+  return reportsTogether.has(type);
 }
 
 /**
@@ -1854,6 +1874,13 @@ export const RunnerBrowserModuleSchema = z
      */
     stateImport: z.literal(true).optional(),
     /**
+     * The browser this Runner serves answers a Host-originated `state.export`
+     * for a live context. Absent on an older Runner, which is never sent the frame.
+     */
+    stateExport: z.literal(true).optional(),
+    /** The browser this Runner serves answers `state.storage`. Absent: it carries cookies only. */
+    siteStorage: z.literal(true).optional(),
+    /**
      * The browser this Runner serves stages page-bound files through
      * `Opensteer.stageFile` and accepts file inputs and drag data inside each
      * session's staged folder. Absent on an older Runner.
@@ -1953,6 +1980,13 @@ export type RunnerBrowserModule = z.infer<typeof RunnerBrowserModuleSchema>;
 
 export const RunnerMessagingModuleSchema = z.object({
   capabilities: z.array(ChannelRuntimeCapabilitySchema).min(1).max(64),
+  /** Takes `host.deliveries.available`, so it need not keep asking for work. */
+  deliveryWake: z
+    .number()
+    .int()
+    .positive()
+    .transform((version) => (version === 1 ? (1 as const) : undefined))
+    .optional(),
 });
 export type RunnerMessagingModule = z.infer<typeof RunnerMessagingModuleSchema>;
 
@@ -2867,6 +2901,15 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     threadId: ThreadIdSchema,
   }),
   z.strictObject({ ...fencedMessageBase, type: z.literal("host.live.resync"), runId: RunIdSchema }),
+  /**
+   * The Runs whose live text somebody reads now; the newest says all of it. Sent only to a Runner
+   * advertising `live-readers-v1`, which sends every Run's until the first one on a connection.
+   */
+  z.strictObject({
+    ...fencedMessageBase,
+    type: z.literal("host.live.readers"),
+    runIds: z.array(RunIdSchema).max(1_000),
+  }),
   HostBackgroundTextSchema,
   RunnerChallengeSchema,
   HostAppsSyncSchema,

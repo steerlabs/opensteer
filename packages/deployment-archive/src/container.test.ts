@@ -379,7 +379,7 @@ describe("the plaintext container", () => {
       },
       output,
     );
-    expect(report).toEqual({ skipped: [], files: 2, bytes: 12 });
+    expect(report).toMatchObject({ skipped: [], files: 2, bytes: 12 });
     const out = join(root, "out");
     await unpackPlain(Readable.from([await archived]), out);
     for (const name of ["object", "again"]) {

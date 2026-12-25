@@ -194,6 +194,22 @@ async function presentMainRunner(transaction: Transaction<DatabaseSchema>) {
     .where("revokedAt", "is", null)
     .executeTakeFirst(databaseOperationOptions());
 }
+
+/** Where the Deployment's main computer runs its work; undefined until there is one. */
+export async function mainRunnerEnvironment(
+  database: Kysely<DatabaseSchema>,
+): Promise<EnvironmentId | undefined> {
+  const row = await database
+    .selectFrom("executionEnvironments")
+    .innerJoin("runners", "runners.id", "executionEnvironments.runnerId")
+    .select("executionEnvironments.id")
+    .where("runners.ownerKind", "=", "deployment")
+    .where("runners.ownerUserId", "is", null)
+    .where("runners.kind", "=", "main")
+    .where("runners.revokedAt", "is", null)
+    .executeTakeFirst();
+  return row?.id;
+}
 async function lockMainRunnerEnrollment(transaction: Transaction<DatabaseSchema>): Promise<void> {
   const lockKey = "deployment-main-runner-enrollment";
   await sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`.execute(
@@ -207,8 +223,13 @@ export const managedWorkspaceEnrollmentPrefix = "managed-workspace-";
 async function bindRunnerEnvironments(
   transaction: Transaction<DatabaseSchema>,
   descriptor: RunnerDescriptor,
-  name: string,
 ): Promise<void> {
+  // A computer and its place have one name, also when it enrolls again after its person named it.
+  const { name } = await transaction
+    .selectFrom("runners")
+    .select("name")
+    .where("id", "=", descriptor.runnerId)
+    .executeTakeFirstOrThrow(databaseOperationOptions());
   const assigned = await transaction
     .selectFrom("executionEnvironments")
     .select("id")
@@ -414,7 +435,7 @@ async function activateRunnerConnection(
   // refuses an agents module the enrollment never granted — and until now it
   // simply had no environment to name.
   if (bound.length === 0 && advertised.length > 0) {
-    await bindRunnerEnvironments(transaction, descriptor, existing.name);
+    await bindRunnerEnvironments(transaction, descriptor);
     // A new place tasks can run.
     await commitPersonalMutation(transaction, async (_tx, mutation) => {
       mutation.bumpResource("environment");
@@ -2478,7 +2499,7 @@ export async function enrollRunnerConnection(
         policy,
       });
     }
-    await bindRunnerEnvironments(transaction, input.descriptor, name);
+    await bindRunnerEnvironments(transaction, input.descriptor);
     const connection = await activateRunnerConnection(transaction, input.descriptor);
     mutation.bumpResource("machine");
     mutation.bumpResource("environment");

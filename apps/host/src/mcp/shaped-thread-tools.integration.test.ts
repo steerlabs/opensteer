@@ -12,6 +12,7 @@ import {
 import { personalBrowserRepository } from "@opensteer/database/test-support/store";
 import { personalTestExecution } from "./personal-execution.test-support.js";
 import { randomUUID } from "node:crypto";
+import { Client as PgClient } from "pg";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import { expect, vi } from "vitest";
@@ -38,7 +39,6 @@ import {
   opensteer_task_send,
   opensteer_task_list,
   opensteer_task_configure,
-  show_to_person,
   opensteer_task_queue,
   opensteer_task_delegate,
   opensteer_task_update,
@@ -77,11 +77,7 @@ import {
   type StoreFixture,
 } from "@opensteer/database/test-support/store";
 import { CommandService, KeyedAdmissionQueue, RealtimeHub } from "@opensteer/orchestration";
-import {
-  createBrowserSessionId,
-  type PendingAgentEvent,
-  type PersonShowMessage,
-} from "@opensteer/protocol";
+import { createBrowserSessionId, type PendingAgentEvent } from "@opensteer/protocol";
 import { BrowserService } from "../browser/browser-service.js";
 import { ThreadService } from "../threads/thread-service.js";
 import { ThreadWaitService } from "../threads/thread-wait.js";
@@ -94,7 +90,6 @@ import { openRequestResponse, sealRequestResponse } from "../identity/request-re
 type Fixture = Awaited<ReturnType<StoreFixture["startRunFixture"]>>;
 function setup(storeFixture: StoreFixture, f: Fixture) {
   const { store } = storeFixture;
-  const frames: PersonShowMessage[] = [];
   const realtime = new RealtimeHub();
   const detach = storeFixture.observePersonalCommits((head, scopes) => realtime.wake(head, scopes));
   onTestFinished(detach);
@@ -159,14 +154,6 @@ function setup(storeFixture: StoreFixture, f: Fixture) {
         if (!row) throw new OpensteerError({ code: "not_found", message: "Tab not found" });
         return {} as import("@opensteer/core").Tab;
       },
-      authorizeShow: async (claims, id) => {
-        if (!(await new TabStore(store.database).get(claims.requestedBy, id)))
-          throw new OpensteerError({ code: "not_found", message: "Tab not found" });
-      },
-    },
-    personShow: async (_userId, frame) => {
-      frames.push(frame);
-      return 1;
     },
     isEnvironmentConnected: () => true,
     takesWork: () => true,
@@ -204,19 +191,11 @@ function setup(storeFixture: StoreFixture, f: Fixture) {
       input: opensteer_task_read.input.parse(input),
       operationKey: randomUUID(),
     });
-  const show = (target: unknown, actor: RunCaller = caller) =>
-    product.show_to_person({
-      caller: actor,
-      input: show_to_person.input.parse({ target }),
-      operationKey: randomUUID(),
-    });
   return {
     product,
     threads,
     caller,
     read,
-    show,
-    frames,
     browser,
     computerUse,
     commands,
@@ -1467,13 +1446,16 @@ describeStore("shaped agent task tools", (it) => {
     storeFixture,
   }) => {
     const s = await waitingTask(storeFixture, "wait-own-thread");
+    const waiting: boolean[] = [];
     const pending = s.product.opensteer_task_wait({
       caller: s.caller,
       input: opensteer_task_wait.input.parse({ taskId: s.task.threadId, timeoutMs: 2_000 }),
       operationKey: randomUUID(),
       checkLive: s.checkLive,
+      waiting: (is) => waiting.push(is),
     });
     await s.afterRead(pending);
+    expect(waiting).toEqual([true]);
     await s.settle();
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);
     await s.wake();
@@ -1481,9 +1463,199 @@ describeStore("shaped agent task tools", (it) => {
       status: "settled",
       task: { result: "42", status: "completed" },
     });
+    expect(waiting).toEqual([true, false]);
     expect(await s.returns()).toEqual([]);
     await storeFixture.store.drainAssignmentReturn(s.assignmentId);
   });
+
+  it("ends a Run's wait when the person writes to it, and leaves the result to return by itself", async ({
+    storeFixture,
+  }) => {
+    const s = await waitingTask(storeFixture, "wait-person-writes");
+    const pending = s.wait(60_000);
+    await s.afterRead(pending);
+    const sent = await storeFixture.store.enqueueThreadInput({
+      threadId: s.f.thread.id,
+      requestedBy: s.f.userId,
+      source: { kind: "human" },
+      content: [{ type: "text", text: "One change" }],
+      policy: "steer",
+      idempotencyKey: "wait-person-writes",
+    });
+    // Its Runner has taken the message: the engine reads it once its open calls have ended.
+    await storeFixture.database
+      .updateTable("threadInputs")
+      .set({ state: "delivered", runId: s.f.run.id, deliveredAt: new Date() })
+      .where("messageId", "=", sent.message.id)
+      .execute();
+    await s.wake();
+    const ended = await withTimeout(pending, 5_000, {
+      signal: AbortSignal.timeout(5_000),
+      timeoutError: () => new Error("The wait outlived the person's message"),
+    });
+    expect(ended).toMatchObject({ status: "running", next: expect.stringContaining("person") });
+    await s.settle();
+    await storeFixture.store.drainAssignmentReturn(s.assignmentId);
+    expect(await s.returns()).toHaveLength(1);
+    // The next wait does not end for a message the Run has read by then.
+    expect(await s.wait(1)).not.toMatchObject({ next: expect.stringContaining("person") });
+  });
+
+  it("ends a Run's wait for a message that arrives before its first look at the work", async ({
+    storeFixture,
+  }) => {
+    const s = await waitingTask(storeFixture, "wait-person-first");
+    // The first liveness check comes right before the first snapshot.
+    s.checkLive.mockImplementationOnce(async () => {
+      const sent = await storeFixture.store.enqueueThreadInput({
+        threadId: s.f.thread.id,
+        requestedBy: s.f.userId,
+        source: { kind: "human" },
+        content: [{ type: "text", text: "One change" }],
+        policy: "steer",
+        idempotencyKey: "wait-person-first",
+      });
+      await storeFixture.database
+        .updateTable("threadInputs")
+        .set({ state: "delivered", runId: s.f.run.id, deliveredAt: new Date() })
+        .where("messageId", "=", sent.message.id)
+        .execute();
+    });
+    const ended = await withTimeout(s.wait(60_000), 10_000, {
+      signal: AbortSignal.timeout(10_000),
+      timeoutError: () => new Error("The wait slept through the person's message"),
+    });
+    expect(ended).toMatchObject({ status: "running", next: expect.stringContaining("person") });
+  });
+
+  for (const watched of ["delegation", "task"] as const)
+    it(`asks one question at a report of the ${watched} it waits for, and hears all else in full`, async ({
+      storeFixture,
+    }) => {
+      const s = await waitingTask(storeFixture, `wait-quiet-${watched}`);
+      const binding = await s.startWorker();
+      const seed = await storeFixture.database
+        .selectFrom("messages")
+        .select("id")
+        .where("threadId", "=", s.task.threadId)
+        .orderBy("createdAt", "asc")
+        .executeTakeFirstOrThrow();
+      let statements = 0;
+      const query = PgClient.prototype.query;
+      const counting = vi.spyOn(PgClient.prototype, "query").mockImplementation(function (
+        this: PgClient,
+        ...args: unknown[]
+      ) {
+        statements++;
+        return Reflect.apply(query, this, args);
+      } as never);
+      try {
+        const pending = s.product.opensteer_task_wait({
+          caller: s.caller,
+          input:
+            watched === "delegation"
+              ? opensteer_delegation_wait.input.parse({
+                  delegationId: s.assignmentId,
+                  timeoutMs: 20_000,
+                })
+              : opensteer_task_wait.input.parse({
+                  taskId: s.task.threadId,
+                  afterMessageId: seed.id,
+                  timeoutMs: 20_000,
+                }),
+          operationKey: randomUUID(),
+          checkLive: s.checkLive,
+        });
+        await s.afterRead(pending);
+        /** Until nothing more was asked for a tenth of a second. */
+        const settled = async () => {
+          let last = -1;
+          await vi.waitUntil(
+            () => {
+              const quiet = last === statements;
+              last = statements;
+              return quiet;
+            },
+            { interval: 100, timeout: 5_000 },
+          );
+        };
+        await settled();
+        const theirs = new Set([`thread:${s.task.threadId}`]);
+        for (let report = 0; report < 3; report++) {
+          const before = statements;
+          s.realtime.wake("0", theirs);
+          await settled();
+          expect(statements - before).toBe(1);
+        }
+        // A watched Run that moved on is read in full, so that a wait that runs out tells it as it is.
+        await storeFixture.database
+          .updateTable("runs")
+          .set({ status: "waiting" })
+          .where("id", "=", s.task.runId!)
+          .execute();
+        await settled();
+        const moved = statements;
+        s.realtime.wake("0", theirs);
+        await settled();
+        expect(statements - moved).toBeGreaterThan(5);
+        await storeFixture.database
+          .updateTable("runs")
+          .set({ status: "running" })
+          .where("id", "=", s.task.runId!)
+          .execute();
+        s.realtime.wake("0", theirs);
+        await settled();
+        // Its own task's news is read in full: there the person's word and its Run's end are.
+        const before = statements;
+        s.realtime.wake("0", new Set([`thread:${s.f.thread.id}`]));
+        await settled();
+        expect(statements - before).toBeGreaterThan(5);
+        // What it waits for ends the wait at the report that brings it.
+        if (watched === "delegation") {
+          await s.settle();
+          s.realtime.wake("0", theirs);
+          expect(await pending).toMatchObject({ status: "settled", task: { result: "42" } });
+        } else {
+          await storeFixture.store.commitRunnerEvent({
+            environmentId: s.f.environmentId,
+            runnerBootId: s.f.runnerBootId,
+            runnerId: s.f.runnerId,
+            event: pendingEvent({
+              bindingGeneration: binding.bindingGeneration,
+              data: {
+                content: [{ text: "Half way", type: "text" }],
+                messageId: createId("message"),
+                phase: "commentary",
+              },
+              environmentId: s.f.environmentId,
+              ordinal: 1,
+              runId: s.task.runId!,
+              threadId: s.task.threadId,
+              type: "assistant.message",
+            }),
+          });
+          // A report changes the watched task alone, so the waiting one is not read for it.
+          const changed = await storeFixture.database
+            .selectFrom("clientChanges")
+            .select("scopeKey")
+            .where("sequence", "=", (eb) =>
+              eb
+                .selectFrom("clientChanges as latest")
+                .select((latest) => latest.fn.max("latest.sequence").as("sequence")),
+            )
+            .execute();
+          const scopes = changed.map(({ scopeKey }) => scopeKey);
+          expect(scopes).toContain(`thread:${s.task.threadId}`);
+          expect(scopes).not.toContain(`thread:${s.f.thread.id}`);
+          s.realtime.wake("0", theirs);
+          const heard = await pending;
+          expect(heard.status).toBe("running");
+          expect(JSON.stringify(heard.items)).toContain("Half way");
+        }
+      } finally {
+        counting.mockRestore();
+      }
+    });
 
   it("holds its task's return while a Run watches that task's messages", async ({
     storeFixture,
@@ -2290,10 +2462,17 @@ describeStore("shaped agent task tools", (it) => {
     modes.mockReturnValue(ThreadAccessModeSchema.options);
     await start("full-access");
     expect((await preferences()).accessMode).toBe("full-access");
+    // A task carries its AI whether the person picked it or not; a later message only a pick.
+    expect((await preferences()).history).toEqual([
+      { ...selection, environmentId: f.environmentId },
+    ]);
     modes.mockReturnValue(["approval-required"]);
     expect((await start("approval-required")).thread.accessMode).toBe("approval-required");
     await send();
-    expect(await preferences()).toMatchObject({ accessMode: "full-access", history: [selection] });
+    expect(await preferences()).toMatchObject({
+      accessMode: "full-access",
+      history: [{ ...selection, picked: true }],
+    });
     modes.mockReturnValue(ThreadAccessModeSchema.options);
     expect((await start()).thread.accessMode).toBe("full-access");
     await send();
@@ -2683,11 +2862,6 @@ describeStore("shaped agent task tools", (it) => {
       },
       { kind: "browser", sessionId, surfaceId: tabId },
     );
-    await s.show({ tabId });
-    expect(s.frames.at(-1)).toMatchObject({
-      runId: f.run.id,
-      target: { tabId },
-    });
     const next = await s.product.opensteer_task_delegate({
       caller: s.caller,
       input: opensteer_task_delegate.input.parse({
@@ -3430,28 +3604,6 @@ describeStore("person tools from delegated work", (it) => {
       assignerThreadId: f.thread.id,
       open: true,
     });
-  });
-
-  it("shows to devices on any task above the Run: its parents and the delegator of a task at the top", async ({
-    storeFixture,
-  }) => {
-    const { f, s, delegate, worker } = await delegation(storeFixture, "show-above");
-    const inside = await delegate(s.caller, "Check the page");
-    const insideCaller = await worker(inside);
-    const deeper = await delegate(insideCaller, "Check the form");
-    const deeperCaller = await worker(deeper);
-    const top = await delegate(s.caller, "Pay the bill", true);
-    const topCaller = await worker(top);
-    const above = async (caller: RunCaller) => {
-      await s.show({ taskId: caller.thread.id }, caller);
-      const frame = s.frames.at(-1)!;
-      expect(frame).toMatchObject({ threadId: caller.thread.id, runId: caller.claims.runId });
-      return frame.aboveThreadIds;
-    };
-    expect(await above(s.caller)).toBeUndefined();
-    expect(await above(insideCaller)).toEqual([f.thread.id]);
-    expect(await above(deeperCaller)).toEqual([inside.threadId, f.thread.id]);
-    expect(await above(topCaller)).toEqual([f.thread.id]);
   });
 
   it("lets a Run inside the delegator message the person in its own task and ask them there", async ({

@@ -64,7 +64,7 @@ import { createIphoneSetupPort, type IphoneSetupPort } from "./iphone-setup.js";
 import { clearRunPageViews } from "./run-page-memory.js";
 import { clearRunPlacePictures } from "./run-place-picture.js";
 import { ReferenceStore } from "../references/store.js";
-import { TranscriptFileController } from "./transcript-files.js";
+import { sleepingFileComputer, TranscriptFileController } from "./transcript-files.js";
 import { AssetUrlStore, type AssetRoute } from "./asset-urls.js";
 import {
   isSettledInputMutationError,
@@ -76,7 +76,7 @@ import { catalogModelDisplayName } from "./model-catalog.js";
 import type { NodeDetailSubscription, NodeDetailSnapshot } from "./node-detail.js";
 import { BrowserCursorStore } from "./browser-cursor.js";
 import type { AgentConnectionId, AgentLive } from "@opensteer/core";
-import type { PersonShowMessage, PluginEngineStateView } from "@opensteer/protocol";
+import type { PluginEngineStateView } from "@opensteer/protocol";
 import { sharedDisplayStreams } from "../integrations/phone-display-stream.js";
 import { BrowserPasskeys, type BrowserPasskeyPort } from "./browser-passkeys.js";
 import { BrowserEditingStore } from "./browser-editing.js";
@@ -144,6 +144,7 @@ import {
   type BrowserTabStillResult,
   type HostApiCommand,
   type HostApiCommandInput,
+  FilePutInputSchema,
   FileSearchInputSchema,
   fileSearchQueryMax,
   type HostApiCommandOutput,
@@ -936,7 +937,6 @@ export class HttpHostClient {
   readonly #pluginEngineListeners = new Set<(engine: PluginEngineStateView) => void>();
   readonly #personalRemoteAccessListeners = new Set<() => void>();
   readonly #connectionsListeners = new Set<() => void>();
-  readonly #personShowListeners = new Set<(message: PersonShowMessage) => void>();
   readonly #lifecycleListeners = new Set<
     (event: "background" | "foreground" | "network") => void
   >();
@@ -984,6 +984,7 @@ export class HttpHostClient {
   readonly #lifecycleDisposers: (() => void)[] = [];
   #network: ClientNetworkState;
   #visibility: ClientVisibility;
+  #focused: boolean;
   /**
    * The person cannot see this client and has not for `browserViewerGraceMs`: it is no longer a
    * browser viewer. Set only by the grace's timer; cleared the moment it is seen again.
@@ -1168,6 +1169,7 @@ export class HttpHostClient {
     );
     this.transcriptFiles = new TranscriptFileController({
       images: { store: this.assetUrls, deploymentId: () => this.#snapshot.deploymentId },
+      sleepingComputer: (threadId) => sleepingFileComputer(this.#snapshot, threadId),
       rpc: {
         openFile: async (input, signal) =>
           unwrapRpcResult(await this.rpc["file.open"](input, signal ? { signal } : undefined)),
@@ -1247,6 +1249,16 @@ export class HttpHostClient {
         platform.onNetworkChange((state, path) => {
           if (state === "offline" || path !== "same")
             this.#resetHandshakeDiagnostic(path === "reachable" && state !== "offline");
+        }),
+      );
+    this.#focused = lifecycle?.focused ?? true;
+    if (platform?.onFocusChange)
+      this.#lifecycleDisposers.push(
+        platform.onFocusChange(() => {
+          const focused = platform.getSnapshot().focused ?? true;
+          if (focused === this.#focused) return;
+          this.#focused = focused;
+          this.#publishScreen("window");
         }),
       );
     if (platform?.onFreeze) this.#lifecycleDisposers.push(platform.onFreeze(() => this.#frozen()));
@@ -2580,7 +2592,10 @@ export class HttpHostClient {
       // subsequent reattachments revalidate in case the Host upgraded across the gap.
       if (!this.#verifiedForAttach) {
         if (reattached) this.#reverifyCapabilities();
-        else void this.#refreshCapabilities().catch(() => undefined);
+        else
+          void this.#refreshCapabilities()
+            .then(() => this.#confirmScreens())
+            .catch(() => undefined);
       }
       this.#resources.resume();
       // Once for each time the Home is back, so a Home that refuses it is not asked in a loop.
@@ -3784,76 +3799,111 @@ export class HttpHostClient {
     for (const listener of this.#personalRemoteAccessListeners) listener();
   }
 
-  #workspace: {
-    sessionId: string;
-    handler: (request: WorkspaceRequest, signal: AbortSignal) => Promise<WorkspaceResult>;
-  } | null = null;
-  readonly #workspaceReads = new Set<AbortController>();
+  #answer: Parameters<NonNullable<HostClient["bindScreen"]>>[0] | null = null;
+  #call: string | null = null;
+  /** The system suspended the app: it cannot answer until it runs again. */
+  #suspended = false;
+  readonly #answering = new Map<AbortController, string | undefined>();
 
-  #abortWorkspaceReads() {
-    for (const read of this.#workspaceReads) read.abort();
-    this.#workspaceReads.clear();
+  /** With a call, only what that call's agent asked for. */
+  #stopAnswering(callId?: string) {
+    for (const [read, asked] of this.#answering)
+      if (callId === undefined || asked === callId) read.abort();
   }
 
   get workspaceAvailable() {
     return this.#capabilities?.includes("workspace-v1") === true;
   }
 
-  #publishWorkspace() {
-    if (!this.#capabilities?.includes("workspace-v1")) return;
+  /**
+   * This socket's Home reads screens. Remembered capabilities may be another version's, and a Home
+   * that was rolled back refuses the field and the socket with it, so it says so itself first.
+   */
+  get #homeReadsScreens() {
+    return this.#capabilitiesCurrent && this.#capabilities?.includes("screens-v1") === true;
+  }
+
+  #confirming = false;
+  /** What authorized a first attach may be remembered too: a window asks its Home, once a socket. */
+  #confirmScreens() {
+    if (this.#capabilitiesCurrent || this.#confirming || !this.#answer || !this.#stream.ready)
+      return;
+    this.#confirming = true;
+    void this.#refreshCapabilities({ revalidate: true })
+      .catch(() => undefined)
+      .finally(() => (this.#confirming = false));
+  }
+
+  /** Tells the Home, whole, what this socket answers for. One from before screens hears of calls. */
+  #publishScreen(changed: "window" | "call") {
+    this.#confirmScreens();
+    const screens = this.#homeReadsScreens;
+    if (!screens && (changed === "window" || !this.workspaceAvailable)) return;
+    const { app, device } = this.#origin ?? {};
+    const foreground = this.#visibility === "foreground";
     try {
       this.#stream.sendWorkspace({
         type: "client.workspace",
-        sessionId: this.#workspace?.sessionId ?? null,
+        sessionId: this.#suspended ? null : this.#call,
+        ...(screens && this.#answer && !this.#suspended
+          ? { screen: { app, device, foreground, focused: foreground && this.#focused } }
+          : {}),
       });
     } catch {
       // A closing socket loses its binding. Attach publishes the current one again.
     }
   }
 
-  bindWorkspace(
-    sessionId: string,
-    handler: (request: WorkspaceRequest, signal: AbortSignal) => Promise<WorkspaceResult>,
-  ) {
-    this.#abortWorkspaceReads();
-    const binding = { sessionId, handler };
-    this.#workspace = binding;
-    this.#publishWorkspace();
+  bindScreen(answer: Parameters<NonNullable<HostClient["bindScreen"]>>[0]) {
+    this.#stopAnswering();
+    this.#answer = answer;
+    this.#publishScreen("window");
     return () => {
-      if (this.#workspace !== binding) return;
-      this.#abortWorkspaceReads();
-      this.#workspace = null;
-      this.#publishWorkspace();
+      if (this.#answer !== answer) return;
+      this.#stopAnswering();
+      this.#answer = null;
+      this.#publishScreen("window");
+    };
+  }
+
+  holdCall(sessionId: string) {
+    this.#call = sessionId;
+    this.#publishScreen("call");
+    return () => {
+      if (this.#call !== sessionId) return;
+      // What the call's agent asked for last must not arrive after the person hung up.
+      this.#stopAnswering(sessionId);
+      this.#call = null;
+      this.#publishScreen("call");
     };
   }
 
   async #handleWorkspace(request: WorkspaceRequest) {
-    const binding = this.#workspace;
-    if (!binding) return;
+    // A Home from before screens asks for the call it holds alone, and does not name it.
+    const callId = request.callId ?? (this.#homeReadsScreens ? undefined : (this.#call ?? "ended"));
     const read = new AbortController();
-    this.#workspaceReads.add(read);
+    this.#answering.set(read, callId);
     const timeout = setTimeout(() => read.abort(), 3_500);
     let result: WorkspaceResult = { status: "unavailable" };
     try {
-      if (this.#visibility === "foreground" && this.#snapshot.session === "authenticated")
-        result = WorkspaceResultSchema.parse(await binding.handler(request, read.signal));
+      if (
+        this.#answer &&
+        !this.#suspended &&
+        this.#snapshot.session === "authenticated" &&
+        (callId === undefined || callId === this.#call)
+      )
+        result = WorkspaceResultSchema.parse(await this.#answer(request, read.signal));
     } catch {
       // Never forward the device exception, which can contain private UI state.
     } finally {
       clearTimeout(timeout);
-      this.#workspaceReads.delete(read);
+      this.#answering.delete(read);
     }
-    if (this.#workspace !== binding || read.signal.aborted) return;
     try {
       this.#stream.sendWorkspace({ type: "client.workspace.result", id: request.id, result });
     } catch {
       // No replay. The caller will receive an unconfirmed result.
     }
-  }
-
-  subscribePersonShow(listener: (message: PersonShowMessage) => void): () => void {
-    this.#personShowListeners.add(listener);
-    return () => this.#personShowListeners.delete(listener);
   }
 
   #mergeVisits(
@@ -3903,6 +3953,8 @@ export class HttpHostClient {
   readonly setAccess = setAccess.bind(this);
   readonly modelAccessAvailable = () => this.#capabilities?.includes("model-access-v1") === true;
   #verifiedForAttach = false;
+  /** The capabilities are what this socket's Home says, not what an earlier one was known by. */
+  #capabilitiesCurrent = false;
   readonly automaticModelsAvailable = () =>
     this.#capabilities?.includes("automatic-models-v1") === true;
   readonly browserTargetControlAvailable = (): Promise<boolean | null> =>
@@ -4354,6 +4406,13 @@ export class HttpHostClient {
     if (!this.#flags.snapshot.messageExecutionAvailable)
       return { status: "update-required" as const };
     return unwrapRpcResult(await this.rpc["file.search"](input, { signal }));
+  }
+
+  async putFile(...[piece, body, signal]: Parameters<HostClient["putFile"]>) {
+    const result = await this.rpc["file.put"](FilePutInputSchema.parse(piece), { body, signal });
+    if (!result.ok && result.error.reason === "unsupported")
+      return { status: "update-required" as const };
+    return unwrapRpcResult(result);
   }
 
   async continueOnMainComputer(threadId: string): Promise<void> {
@@ -5430,6 +5489,7 @@ export class HttpHostClient {
     if (!this.#readCapabilities || this.#disposed) return;
     const generation = this.#viewerGeneration;
     const read = ++this.#capabilityReadGeneration;
+    const socket = this.#socket;
     const capabilities = await this.#readCapabilities(options);
     if (
       generation !== this.#viewerGeneration ||
@@ -5441,11 +5501,15 @@ export class HttpHostClient {
       this.#capabilities === null ||
       capabilities.length !== this.#capabilities.length ||
       capabilities.some((capability) => !this.#capabilities?.includes(capability));
+    const confirmed =
+      options?.revalidate === true && !this.#capabilitiesCurrent && socket === this.#socket;
+    if (confirmed) this.#capabilitiesCurrent = true;
+    if (changed) {
+      this.#capabilities = [...capabilities];
+      this.#flags = capabilityFlags(this.#capabilities);
+    }
+    if (changed || confirmed) this.#publishScreen(this.#call ? "call" : "window");
     if (!changed) return;
-    const workspaceAvailable = this.#capabilities?.includes("workspace-v1");
-    this.#capabilities = [...capabilities];
-    this.#flags = capabilityFlags(this.#capabilities);
-    if (this.#workspace && !workspaceAvailable) this.#publishWorkspace();
     this.#update(this.#snapshot);
     this.#targetedControl.capabilitiesChanged();
     this.#targetedWatch.capabilitiesChanged();
@@ -5466,7 +5530,6 @@ export class HttpHostClient {
     else if (old.network === "offline") this.#resetHandshakeDiagnostic(true);
     else if (state.phase === "blocked") this.#handshakeDiagnostic?.controller.abort();
     if (state.visibility === "background" && old.visibility !== "background") {
-      this.#abortWorkspaceReads();
       this.#backgroundShellGeneration = this.#stream.shell.getSnapshot().generation;
       this.#stream.setBackground(true);
       this.#resources.abort();
@@ -5503,8 +5566,10 @@ export class HttpHostClient {
         connectionInterrupted: state.showInterruption,
       });
     }
-    if (state.visibility !== old.visibility)
+    if (state.visibility !== old.visibility) {
+      this.#publishScreen("window");
       for (const listener of this.#lifecycleListeners) listener(state.visibility);
+    }
     if (state.network !== old.network || state.pathRevision !== old.pathRevision)
       for (const listener of this.#lifecycleListeners) listener("network");
   }
@@ -5540,6 +5605,9 @@ export class HttpHostClient {
    * sockets answering the Home. So the client lets go now, and is unseen until it is seen again.
    */
   #frozen(): void {
+    this.#suspended = true;
+    this.#stopAnswering();
+    this.#publishScreen("window");
     if (this.#unseenTimer) clearTimeout(this.#unseenTimer);
     this.#unseenTimer = null;
     this.#unseen = true;
@@ -5548,6 +5616,8 @@ export class HttpHostClient {
 
   /** Running again: seen or not as the platform says now; a hidden page stays unseen. */
   #resumed(lifecycle: ClientLifecycle): void {
+    this.#suspended = false;
+    this.#publishScreen("window");
     if (lifecycle.getSnapshot().visibility === "foreground") this.#seen(true);
   }
 
@@ -5883,11 +5953,12 @@ export class HttpHostClient {
           // Where agents work is told again on this socket as it attaches: nothing older is kept.
           this.#dropLiveWork();
           this.#verifiedForAttach = verifiedRetry;
+          this.#capabilitiesCurrent = verifiedRetry || !this.#readCapabilities;
           this.#stream.attach(
             (message) => socket.send(JSON.stringify(message)),
             this.#currentApiVersion?.(),
           );
-          if (this.#workspace) this.#publishWorkspace();
+          this.#publishScreen(this.#call ? "call" : "window");
         } catch {
           failed();
         }
@@ -6016,7 +6087,7 @@ export class HttpHostClient {
     this.#probe?.abort();
     const socket = this.#socket;
     this.#socket = null;
-    this.#abortWorkspaceReads();
+    this.#stopAnswering();
     this.#quietLiveWork();
     this.#stream.disconnect();
     this.#resources.abort();
@@ -6083,8 +6154,9 @@ export class HttpHostClient {
         void this.#handleWorkspace(message);
         break;
       case "host.show":
+        // A Home from before screens asks every app, and reads no answer.
         if (this.#visibility === "foreground" && this.#snapshot.session === "authenticated")
-          for (const listener of this.#personShowListeners) listener(message);
+          void this.#answer?.({ target: message.target }, new AbortController().signal);
         break;
       case "host.notification":
         this.#deliverNotification(message.notification, {
@@ -6507,6 +6579,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       tabPinsAvailable: available.has("tab-pins-v1"),
       tabCloseGenerationAvailable: available.has("tab-close-generation-v1"),
       browserProfileManageAvailable: available.has("browser-profile-manage-v1"),
+      browserSignInCopyAvailable: available.has("browser-sign-in-copy-v1"),
       searchSuggestionsAvailable: available.has("browser-search-suggestions-v1"),
       voiceAvailable: available.has("voice-run-v1"),
       ownerViewWindowsAvailable: available.has("ownerViewWindows"),

@@ -5,10 +5,12 @@ import {
   HostLeaseRequestSchema,
   HostTransferBeginResponseSchema,
   MainComputerKindSchema,
+  TransferCopyNameSchema,
   TransferDownloadTokenSchema,
   TransferIdSchema,
   TransferKindSchema,
   TransferStateSchema,
+  transferCopyNames,
   hostTransferPath,
 } from "./main-computer.js";
 
@@ -143,6 +145,33 @@ export const TransferClaimSchema = z.strictObject({
 export type TransferClaim = z.infer<typeof TransferClaimSchema>;
 
 /**
+ * What brings a transfer's copies over while its source is still at work. Nothing is claimed with
+ * it: it moves files, never the Opensteer.
+ */
+export const TransferCopyOfferSchema = z.strictObject({
+  transferId: TransferIdSchema,
+  deploymentId: DeploymentIdSchema,
+  archiveId: z.string().min(1).max(128),
+  /** With Agent home: its full name on the computer it comes from. */
+  from: z.string().min(1).max(4_096).optional(),
+  /** Each copy meant for the asker, with what opens that copy alone (`transferCopySecrets`). */
+  copies: z
+    .array(
+      z.strictObject({
+        name: TransferCopyNameSchema,
+        /** `transferCopyDownloadPath` at the Deployment's own address. */
+        url: z.url(),
+        /** The key every part of it is sealed with. */
+        dataKey: Base64KeySchema,
+        downloadToken: TransferDownloadTokenSchema,
+      }),
+    )
+    .min(1)
+    .max(transferCopyNames.length),
+});
+export type TransferCopyOffer = z.infer<typeof TransferCopyOfferSchema>;
+
+/**
  * A Cloud Computer waiting to adopt this account's Opensteer asks here, with its managed Home's
  * OIDC client credentials (HTTP Basic, as its other `/v1/cloud-computers/:id/*` calls), whether a
  * transfer is ready for it, and claims it when one is. `claim` is null while none is ready.
@@ -152,6 +181,8 @@ export const cloudComputerTransferClaimPath = (computerId: string) =>
 export const CloudComputerTransferClaimRequestSchema = z.strictObject({
   /** Absent on older adopters (from before direct source downloads): the Account refuses cleanly. */
   archive: z.literal("source").optional(),
+  /** This computer brings copies over: the answer may carry an offer of them. */
+  copies: z.literal(true).optional(),
 });
 export type CloudComputerTransferClaimRequest = z.infer<
   typeof CloudComputerTransferClaimRequestSchema
@@ -162,6 +193,15 @@ export const CloudComputerTransferClaimResponseSchema = z.strictObject({
 export type CloudComputerTransferClaimResponse = z.infer<
   typeof CloudComputerTransferClaimResponseSchema
 >;
+/**
+ * The answer to an asker that brings copies (`copies`), and to nobody else: a computer from before
+ * them refuses the whole answer over a field it does not know.
+ */
+export const CloudComputerTransferCopyingClaimResponseSchema =
+  CloudComputerTransferClaimResponseSchema.extend({
+    /** Only while there is nothing to claim yet. */
+    copy: TransferCopyOfferSchema.optional(),
+  });
 
 /**
  * An adopted Cloud Computer whose local Host is still waiting reconciles the transfer with the

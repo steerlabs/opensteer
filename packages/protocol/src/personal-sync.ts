@@ -31,7 +31,7 @@ import {
 } from "@opensteer/core";
 import { z } from "zod";
 import { VoiceSessionIdSchema } from "./voice.js";
-import { WorkspaceResultSchema } from "./workspace.js";
+import { ScreenSchema, WorkspaceResultSchema } from "./workspace.js";
 import {
   AuthenticatedUserViewSchema,
   PersonalCapabilitiesViewSchema,
@@ -187,10 +187,14 @@ export const ScopedClientMessageSchema = z.discriminatedUnion("type", [
     subscriptionId: detailId,
     anchorItemId: TranscriptItemIdSchema.optional(),
   }),
-  /** Negotiated by workspace-v1. Binding dies with the socket and is renewed on reconnect. */
+  /**
+   * What this socket answers `host.workspace` for, whole each time: the live call it holds and,
+   * by screens-v1, its window. It dies with the socket and is told again on reconnect.
+   */
   z.strictObject({
     type: z.literal("client.workspace"),
     sessionId: VoiceSessionIdSchema.nullable(),
+    screen: ScreenSchema.optional(),
   }),
   z.strictObject({
     type: z.literal("client.workspace.result"),
@@ -452,6 +456,8 @@ export const MainComputerStatusSchema = z.object({
   state: z.enum(["ok", "waiting-to-confirm", "moving", "moved"]),
   /** Only a fresh owner confirmation for this restore can release its pause. */
   restoreId: z.string().uuid().optional(),
+  /** How old the backup is, to five minutes. Only with `restoreId`, on a Home of an Account. */
+  restoredFrom: z.iso.datetime().optional(),
   /**
    * Waiting because the account refused this computer's date and time: the person should check
    * them. Only with `waiting-to-confirm`; absent otherwise and from older Homes.
@@ -468,7 +474,12 @@ export const MainComputerStatusSchema = z.object({
   change: z
     .discriminatedUnion("step", [
       z.object({ step: z.literal("preparing") }),
-      z.object({ step: z.literal("backing-up"), fraction: z.number().min(0).max(1) }),
+      z.object({
+        step: z.literal("backing-up"),
+        fraction: z.number().min(0).max(1),
+        /** The files travel first while agents go on working; absent once they pause. */
+        whileWorking: z.literal(true).optional(),
+      }),
       z.object({ step: z.literal("waiting-for-other-computer") }),
       /** Stopped by the person; it stays here once the Account confirms. */
       z.object({ step: z.literal("stopping") }),

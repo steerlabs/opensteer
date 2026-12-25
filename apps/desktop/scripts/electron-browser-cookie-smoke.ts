@@ -1,13 +1,17 @@
 import { type BrowserCookie, browserCookieToCdp } from "@opensteer/browser-profile/cookies";
-import { LocalProfileStore } from "@opensteer/browser-runtime-core";
+import { LocalProfileStore, type CdpSession } from "@opensteer/browser-runtime-core";
+import { runSiteStorageScenario } from "@opensteer/browser-runtime-core/test-support/site-storage";
 import { runStateImportScenario } from "@opensteer/browser-runtime-core/test-support/state-import";
 import { LocalProfileBindingSchema, createBrowserSessionId } from "@opensteer/protocol";
 import { app } from "electron";
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { z } from "zod";
 import { configureDesktopApplicationPaths } from "../src/app/application-paths.js";
 import { ElectronBrowserLauncher } from "../src/browser/electron-browser-launcher.js";
 import { acquireElectronLocalProfile } from "../src/browser/electron-local-profile.js";
@@ -112,6 +116,71 @@ const cookies: BrowserCookie[] = [
     value: "session",
   },
 ];
+/**
+ * Only Chromium's own cookie events save these: nothing here asks for a save. A session cookie's
+ * change that goes unnoticed signs somebody out at the next start.
+ */
+async function everySessionCookieChangeIsSaved(cdp: CdpSession, mirrorFile: string) {
+  const sequence = async () =>
+    z.object({ sequence: z.number() }).parse(JSON.parse(await readFile(mirrorFile, "utf8")))
+      .sequence;
+  const sessionJar = async () => {
+    const { cookies: jar } = await cdp.send<{ cookies: Array<{ session: boolean }> }>(
+      "Network.getAllCookies",
+    );
+    return JSON.stringify(jar.filter((cookie) => cookie.session));
+  };
+  const later = { expires };
+  const session = {};
+  const past = { expires: 1 };
+  type Step = readonly [string, "saved" | "ignored", Record<string, unknown> | "delete"];
+  const steps: readonly Step[] = [
+    ["is set", "saved", { value: "one", ...session }],
+    ["is set to the same again", "ignored", { value: "one", ...session }],
+    ["changes value", "saved", { value: "two", ...session }],
+    ["changes an attribute only", "saved", { value: "two", ...session, httpOnly: true }],
+    ["becomes persistent with its value", "saved", { value: "two", ...later, httpOnly: true }],
+    ["is persistent and changes", "ignored", { value: "three", ...later }],
+    ["becomes a session cookie with its value", "saved", { value: "three", ...session }],
+    ["becomes persistent with another value", "saved", { value: "four", ...later }],
+    ["becomes a session cookie with another value", "saved", { value: "five", ...session }],
+    ["is replaced by an expired one", "saved", { value: "five", ...past }],
+    ["is set after it expired", "saved", { value: "six", ...session }],
+    ["is deleted", "saved", "delete"],
+    ["is set as persistent", "ignored", { value: "seven", ...later }],
+    ["is deleted while persistent", "ignored", "delete"],
+  ];
+  const partitionKey = { topLevelSite: "https://example.test", hasCrossSiteAncestor: true };
+  for (const [kind, where] of [
+    ["A cookie", { url: "https://changes.test/" }],
+    ["A partitioned cookie", { url: "https://changes.test/", partitionKey }],
+  ] as const)
+    for (const [change, expected, cookie] of steps) {
+      const name = `${kind} that ${change}`;
+      const [saved, before] = await Promise.all([sequence(), sessionJar()]);
+      if (cookie === "delete") await cdp.send("Network.deleteCookies", { name: "sid", ...where });
+      else
+        await cdp.send("Network.setCookie", {
+          name: "sid",
+          secure: true,
+          sameSite: "None",
+          ...cookie,
+          ...where,
+        });
+      const changed = (await sessionJar()) !== before;
+      assert.equal(changed, expected === "saved", `${name}: unexpected cookie jar`);
+      // A noticed change waits 200 ms before the jar is read; one ignored gets twice that to show.
+      const deadline = performance.now() + (changed ? 5_000 : 400);
+      while ((await sequence()) === saved && performance.now() < deadline) await delay(20);
+      assert.equal(
+        await sequence(),
+        saved + (changed ? 1 : 0),
+        `${name} was ${changed ? "not saved" : "saved for nothing"}`,
+      );
+    }
+  process.stdout.write(`${JSON.stringify({ event: "session-cookie-changes.passed" })}\n`);
+}
+
 async function main() {
   let failed = false;
   try {
@@ -168,6 +237,10 @@ async function main() {
       await reopened.profile!.admit();
       await reopened.context.createPage();
       await assertCookies(reopened, cookies);
+      await everySessionCookieChangeIsSaved(
+        await (await reopened.context.createPage()).cdp(),
+        path.join(path.dirname(directory), "session-cookies.v1.json"),
+      );
       await reopened.close();
     } finally {
       launcher.close();
@@ -197,6 +270,18 @@ async function main() {
       );
     } finally {
       importer.close();
+    }
+    const storageRoot = path.join(root, "storage");
+    const carrier = new ElectronBrowserLauncher({
+      downloads: smokeDesktopDownloads(),
+      localProfileRoot: storageRoot,
+      pagePolicyPreloadPath: path.join(import.meta.dirname, "browser-page-preload.cjs"),
+    });
+    try {
+      const options = { launcher: carrier, nativeRoot: storageRoot };
+      process.stdout.write(JSON.stringify(await runSiteStorageScenario(options)) + "\n");
+    } finally {
+      carrier.close();
     }
   } catch (error) {
     failed = true;

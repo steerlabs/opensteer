@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   chmod,
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -13,14 +14,20 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Readable } from "node:stream";
-import { packTree, unpackTree } from "@opensteer/deployment-archive";
+import {
+  TreeCopyReceiver,
+  TreeCopySender,
+  packTree,
+  unpackTree,
+} from "@opensteer/deployment-archive";
 import { agentHomePackPartBytes, type AgentHomeSeedId } from "@opensteer/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AgentHomeHandoverError,
   AgentHomePacker,
+  agentHomeArrival,
   applyAgentHomeHandover,
   type AgentHomePackRequest,
 } from "./agent-home-handover.js";
@@ -62,6 +69,34 @@ function fetchOnce(tree: Buffer) {
   return vi.fn(async () => Readable.from([tree]));
 }
 
+/** What a move's copy brought beside Agent home; all of it only under a seal. */
+async function arriving(archiveId: string, seal: string | null) {
+  const arrival = agentHomeArrival(agentHome, archiveId);
+  const ids = {
+    archiveId,
+    deploymentId: "dep_01234567-89ab-4cde-8f01-23456789abcd",
+    name: "agent-home",
+    dataKey: Buffer.alloc(32, 7),
+  };
+  const sender = await TreeCopySender.open({
+    ...ids,
+    trees: [{ root: "agent-home", directory: source, withoutInstalled: true }],
+    stateDirectory: await mkdtemp(join(root, "sending-")),
+    restMs: () => 0,
+  });
+  await mkdir(arrival.folder);
+  const receiver = await TreeCopyReceiver.open({ ...ids, ...arrival });
+  for (;;) {
+    const next = await sender.next(receiver.position, { seal });
+    if (next.kind !== "part") break;
+    await copyFile(next.file, receiver.arriving(next.digest));
+    await receiver.hold(next.digest);
+    await receiver.apply();
+  }
+  await sender.close();
+  return arrival;
+}
+
 describe("an Agent home handover", () => {
   it("places the Host's copy into an empty Agent home once, keeping modes", async () => {
     const fetch = fetchOnce(await sourceTree());
@@ -84,8 +119,60 @@ describe("an Agent home handover", () => {
     expect(await readFile(join(agentHome, "AGENTS.md"), "utf8")).toBe("edited on Linux\n");
   });
 
-  it("never places anything into an Agent home that already holds files", async () => {
+  it("sets an Agent home that is already here aside, and keeps only the last one", async () => {
+    const place = async (seed: AgentHomeSeedId) =>
+      applyAgentHomeHandover({
+        agentHome,
+        dataDirectory,
+        seedId: seed,
+        fetch: fetchOnce(await sourceTree()),
+        signal: AbortSignal.timeout(10_000),
+      });
+    await writeFile(join(agentHome, "AGENTS.md"), "from the first stay\n");
     await writeFile(join(agentHome, "notes.md"), "mine\n");
+    await expect(place(seedId)).resolves.toBe("placed");
+    expect((await readdir(agentHome)).sort()).toEqual(["AGENTS.md", "CLAUDE.md", "memory"]);
+    expect(await readFile(join(agentHome, "AGENTS.md"), "utf8")).toBe("be kind\n");
+    const beside = join(root, "linux");
+    expect((await readdir(beside)).sort()).toEqual(["workspace", `workspace.before-${seedId}`]);
+    const aside = join(beside, `workspace.before-${seedId}`);
+    expect(await readFile(join(aside, "AGENTS.md"), "utf8")).toBe("from the first stay\n");
+    expect(await readFile(join(aside, "notes.md"), "utf8")).toBe("mine\n");
+
+    // Back once more. Folders of the person's own that only look alike are left alone.
+    const own = [
+      "workspace.before-ahs_ZYXWVUzyxwvu0123456789-_9876543b",
+      "workspace.before-ahs_notes",
+      "workspace.before-the-holidays",
+    ];
+    for (const name of own) await mkdir(join(beside, name));
+    const next = "ahs_abcdefABCDEF0123456789_-0123456a" as AgentHomeSeedId;
+    await expect(place(next)).resolves.toBe("placed");
+    expect((await readdir(beside)).sort()).toEqual(
+      ["workspace", `workspace.before-${next}`, ...own].sort(),
+    );
+  });
+
+  it("keeps what is in Agent home when the copy never comes", async () => {
+    await writeFile(join(agentHome, "notes.md"), "mine\n");
+    const input = { agentHome, dataDirectory, seedId, signal: AbortSignal.timeout(10_000) };
+    const lost = vi.fn(async () => {
+      throw new Error("The connection was lost");
+    });
+    for (let attempt = 0; attempt < 2; attempt += 1)
+      await expect(applyAgentHomeHandover({ ...input, fetch: lost })).rejects.toThrow("lost");
+    const aside = `${agentHome}.before-${seedId}`;
+    expect(await readFile(join(aside, "notes.md"), "utf8")).toBe("mine\n");
+    // Somebody wrote here meanwhile: that is never deleted nor mixed with the copy.
+    await writeFile(join(agentHome, "later.md"), "also mine\n");
+    await expect(
+      applyAgentHomeHandover({ ...input, fetch: fetchOnce(await sourceTree()) }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(await readdir(agentHome)).toEqual(["later.md"]);
+  });
+
+  it("clears away what a copy brought that the move did without in the end", async () => {
+    const { folder } = await arriving("arc_0192f4a1-1111-4000-8000-000000000001", null);
     const fetch = fetchOnce(await sourceTree());
     await expect(
       applyAgentHomeHandover({
@@ -95,9 +182,93 @@ describe("an Agent home handover", () => {
         fetch,
         signal: AbortSignal.timeout(10_000),
       }),
-    ).rejects.toMatchObject({ code: "conflict" });
-    expect(fetch).not.toHaveBeenCalled();
-    expect(await readdir(agentHome)).toEqual(["notes.md"]);
+    ).resolves.toBe("placed");
+    expect(await readdir(join(root, "linux"))).toEqual(["workspace"]);
+    expect(folder.startsWith(join(root, "linux"))).toBe(true);
+    expect(await readFile(join(agentHome, "AGENTS.md"), "utf8")).toBe("be kind\n");
+  });
+
+  describe("that a move's copy brought here before", () => {
+    const arrivedBy = "arc_0192f4a1-1111-4000-8000-000000000001";
+    const handover = (signal = AbortSignal.timeout(10_000), seed = seedId, by = arrivedBy) => ({
+      agentHome,
+      dataDirectory,
+      seedId: seed,
+      arrivedBy: by,
+      signal,
+      fetch: async () => {
+        throw new Error("There is nothing to fetch");
+      },
+    });
+    const beside = () => readdir(join(root, "linux")).then((names) => names.sort());
+    /** The new Agent home, and the first stay's beside it. */
+    async function expectPlaced(seed = seedId) {
+      expect((await readdir(agentHome)).sort()).toEqual(["AGENTS.md", "CLAUDE.md", "memory"]);
+      expect(await readFile(join(agentHome, "AGENTS.md"), "utf8")).toBe("be kind\n");
+      expect((await stat(join(agentHome, "memory"))).mode & 0o777).toBe(0o750);
+      expect(await beside()).toEqual(["workspace", `workspace.before-${seed}`]);
+    }
+
+    it("goes into place, and an Agent home from an earlier stay is set aside", async () => {
+      await writeFile(join(agentHome, "AGENTS.md"), "from the first stay\n");
+      await writeFile(join(agentHome, "notes.md"), "mine\n");
+      await arriving(arrivedBy, "sealed");
+      await expect(applyAgentHomeHandover(handover())).resolves.toBe("placed");
+      await expectPlaced();
+      const aside = `${agentHome}.before-${seedId}`;
+      expect(await readFile(join(aside, "AGENTS.md"), "utf8")).toBe("from the first stay\n");
+      expect(await readFile(join(aside, "notes.md"), "utf8")).toBe("mine\n");
+      await expect(applyAgentHomeHandover(handover())).resolves.toBe("already-placed");
+
+      // Back once more: only the last one is kept.
+      const next = "ahs_abcdefABCDEF0123456789_-0123456a" as AgentHomeSeedId;
+      const again = "arc_0192f4a1-2222-4000-8000-000000000002";
+      await arriving(again, "sealed");
+      await expect(
+        applyAgentHomeHandover(handover(AbortSignal.timeout(10_000), next, again)),
+      ).resolves.toBe("placed");
+      await expectPlaced(next);
+    });
+
+    it("touches nothing here until all of it has arrived", async () => {
+      await writeFile(join(agentHome, "notes.md"), "mine\n");
+      const { folder } = await arriving(arrivedBy, null);
+      await expect(applyAgentHomeHandover(handover())).rejects.toMatchObject({
+        code: "unavailable",
+      });
+      expect(await readdir(agentHome)).toEqual(["notes.md"]);
+      expect(await beside()).toEqual(["workspace", basename(folder)]);
+    });
+
+    it("goes on after a crash at any step, and loses neither the old nor the new", async () => {
+      let crashes = 0;
+      for (let step = 1; ; step += 1) {
+        await rm(join(root, "linux"), { recursive: true });
+        await rm(dataDirectory, { recursive: true });
+        await mkdir(agentHome, { recursive: true });
+        await writeFile(join(agentHome, "notes.md"), "mine\n");
+        await arriving(arrivedBy, "sealed");
+        let checks = 0;
+        const crash = Object.assign(new AbortController().signal, {
+          throwIfAborted: () => {
+            checks += 1;
+            if (checks === step) throw new Error("The computer went off");
+          },
+        });
+        const first = await applyAgentHomeHandover(handover(crash)).catch(
+          (error: unknown) => (error as Error).message,
+        );
+        if (first === "placed") break;
+        crashes += 1;
+        expect(first).toBe("The computer went off");
+        await expect(applyAgentHomeHandover(handover())).resolves.toBe("placed");
+        await expectPlaced();
+        const aside = `${agentHome}.before-${seedId}`;
+        expect(await readFile(join(aside, "notes.md"), "utf8")).toBe("mine\n");
+      }
+      // Before anything, after the setting aside, before the journal, and before each entry.
+      expect(crashes).toBe(6);
+    });
   });
 
   it("starts an interrupted fetch over and leaves nothing of a refused tree", async () => {

@@ -26,6 +26,7 @@ import {
   findRoute,
   heldThread,
   listItemRows,
+  rememberFreePick,
   sameTaskListSource,
   taskList,
   type HostSnapshot,
@@ -460,6 +461,7 @@ function PointComposer({
         body.trim(),
         threadId ? { threadId } : { selection: selection!, accessMode: execution.accessMode },
       );
+      if (!threadId) rememberFreePick(hostClient, selection!);
       if (
         draft.current !== active ||
         clientScopeKey(hostClient.connection.getSnapshot().scope) !== clientScopeKey(session.scope)

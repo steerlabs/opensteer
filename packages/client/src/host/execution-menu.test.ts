@@ -70,6 +70,28 @@ describe("execution menu", () => {
     expect(menu.blocked).toBeNull();
   });
 
+  it("says at a free model's name what may become of what one writes", () => {
+    const starter = placement({
+      driverKind: "opencode",
+      engineName: "OpenCode",
+      id: "opencode",
+      models: [
+        model("big-pickle", "Big Pickle", undefined, "opencode"),
+        model("hy4-flash-free", "Hy4.1 flash Free", "Quick", "opencode"),
+      ],
+    });
+    const menu = executionMenu({
+      browsing: null,
+      history: [],
+      placements: [starter],
+      selection: null,
+    });
+    expect(menu.models.map((row) => row.description)).toEqual([
+      "Free, from OpenCode. What you write may be used to improve it.",
+      "Quick · Free, from OpenCode.",
+    ]);
+  });
+
   it("looks at another AI without touching the choice in force, and shows no settings there", () => {
     const menu = executionMenu({
       browsing: "claude",

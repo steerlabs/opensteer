@@ -46,6 +46,7 @@ function isProvider(value: unknown): value is WorkspaceProvider {
     (!("checkPersonalLinuxCapacity" in value) ||
       typeof value.checkPersonalLinuxCapacity === "function") &&
     (!("setupPersonalLinux" in value) || typeof value.setupPersonalLinux === "function") &&
+    (!("arrivePersonalLinux" in value) || typeof value.arrivePersonalLinux === "function") &&
     (!("verifyPermit" in value) || typeof value.verifyPermit === "function") &&
     (!("wake" in value) || typeof value.wake === "function") &&
     (!("sshWake" in value) || typeof value.sshWake === "function") &&
@@ -73,6 +74,9 @@ function withSafeRegistration(provider: WorkspaceProvider): WorkspaceProvider {
       : {}),
     ...(provider.setupPersonalLinux
       ? { setupPersonalLinux: provider.setupPersonalLinux.bind(provider) }
+      : {}),
+    ...(provider.arrivePersonalLinux
+      ? { arrivePersonalLinux: provider.arrivePersonalLinux.bind(provider) }
       : {}),
     ...(provider.verifyPermit ? { verifyPermit: provider.verifyPermit.bind(provider) } : {}),
     ...(provider.wake ? { wake: provider.wake.bind(provider) } : {}),
@@ -108,10 +112,15 @@ export function workspaceDependencies(
 
   const origin = config.publicOrigin.origin;
   return {
-    workspaces: async (database) => {
+    workspaces: async (database, arrivingAgentHome) => {
       const extension = await loadVersionOne(load);
       try {
-        const opening = extension.open({ database, origin, ControlPlaneError });
+        const opening = extension.open({
+          database,
+          origin,
+          ControlPlaneError,
+          ...(arrivingAgentHome ? { arrivingAgentHome } : {}),
+        });
         if (isPromise(opening)) {
           const provider = await opening;
           if (isProvider(provider)) return withSafeRegistration(provider);

@@ -101,7 +101,7 @@ async function journey() {
     close() {},
   });
   const live: PersonalLiveText = new PersonalLiveText(
-    { publishLive: socket.offerLive.bind(socket) },
+    { publishLive: socket.offerLive.bind(socket), watchedScopes: () => socket.watchedScopes() },
     () => {},
   );
   live.track(runId, { attemptId, bindingGeneration: 1, threadId });

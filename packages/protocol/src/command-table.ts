@@ -1621,6 +1621,18 @@ export const commandTable: CommandTable = {
     governsKinds: ["chrome"],
     governs: (c) => resource("chrome", c.sourceId),
   },
+  "browser.sign-in.copy": {
+    family: "browser",
+    scope: "task",
+    faces: two({ class: "widen-self", readWrite: true }, { class: "approve" }),
+    face: (c) => (c.from.startsWith("bsr_") ? 1 : 0),
+    governsKinds: ["browser-profile", "chrome"],
+    governs: (c) =>
+      c.from.startsWith("bsr_")
+        ? { ...resource("chrome", c.from), ids: [c.to] }
+        : { ...resource("browser-profile", c.to), ids: sorted([c.from, c.to]) },
+    after: () => "Some sites will ask you to sign in again.",
+  },
   "browser.sign-in.respond": {
     family: "browser",
     scope: "task",

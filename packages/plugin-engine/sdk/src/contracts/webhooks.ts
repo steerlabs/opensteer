@@ -272,6 +272,8 @@ export interface WebhookSourceDispatcher {
    * another pass now instead of at its next wake.
    */
   readonly tick: (limit: number) => Effect.Effect<boolean, StorageError>;
+  /** When saved intent, a retry or an expired lease is next due; null when every source is ready. */
+  readonly nextWake: Effect.Effect<Date | null, StorageError>;
 }
 
 /**

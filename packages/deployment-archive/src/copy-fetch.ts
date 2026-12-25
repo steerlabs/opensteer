@@ -1,0 +1,175 @@
+import { createWriteStream } from "node:fs";
+import { statfs } from "node:fs/promises";
+import { dirname } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import type { CopyPosition, TreeCopyReceiver } from "./copying.js";
+
+/** What the source says when it has no part to give, in `copyAnswerHeader`. */
+export type CopyAnswer = "part" | "last-part" | "making" | "unchanged" | "complete";
+export const copyAnswerHeader = "x-opensteer-copy";
+
+/** The query that asks for the part after `position`. */
+export const copyQuery = (position: CopyPosition) =>
+  `part=${position.part}&chain=${position.chain}`;
+
+/** The source no longer offers this copy: its move ended, or it was never this target's. */
+export class CopyEndedError extends Error {
+  constructor() {
+    super("The computer this copy comes from no longer offers it");
+    this.name = "CopyEndedError";
+  }
+}
+
+/** The disk has no room for the next part and what is in it. */
+export class CopyNoRoomError extends Error {
+  constructor() {
+    super("This computer's disk is full");
+    this.name = "CopyNoRoomError";
+  }
+}
+
+/** Parts that may wait to be applied while the next one travels. */
+const partsWaiting = 2;
+/** A connection that brings nothing for this long is given up and taken up again. */
+const silentMs = 60_000;
+
+export interface ReceiveCopyOptions {
+  /** Where the source serves this copy (`transferCopyPath`). */
+  readonly url: string;
+  readonly downloadToken: string;
+  readonly receiver: TreeCopyReceiver;
+  readonly signal?: AbortSignal;
+  readonly fetch?: typeof fetch;
+  /** How long to wait after an answer without a part, and after the n-th failure in a row. */
+  readonly pauseMs?: (failures: number) => number;
+}
+
+const defaultPause = (failures: number) =>
+  failures === 0 ? 2_000 : Math.min(30_000, 1_000 * 2 ** Math.min(failures, 5));
+
+/**
+ * Brings a copy here until everything of the sealed source is in place. A line that breaks is taken
+ * up again where it broke, also in the middle of a part, for as long as the source offers the copy.
+ */
+export async function receiveCopy(options: ReceiveCopyOptions): Promise<void> {
+  const { receiver } = options;
+  const pause = options.pauseMs ?? defaultPause;
+  const signal = options.signal ?? new AbortController().signal;
+  let applying: Promise<void> = Promise.resolve();
+  let applyFailure: { readonly error: unknown } | undefined;
+  const settle = async (waiting: number) => {
+    while (receiver.waiting > waiting && !applyFailure) await applying;
+    if (applyFailure) throw applyFailure.error;
+  };
+  const apply = () => {
+    applying = applying.then(async () => {
+      if (!applyFailure)
+        await receiver.apply().catch((error: unknown) => {
+          applyFailure = { error };
+        });
+    });
+  };
+  for (let waiting = receiver.waiting; waiting > 0; waiting -= 1) apply();
+  try {
+    for (let failures = 0; ;) {
+      signal.throwIfAborted();
+      await settle(partsWaiting);
+      let answer: CopyAnswer | "start-over" | "failed";
+      try {
+        answer = await fetchPart(options, signal);
+        failures = 0;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof CopyEndedError || error instanceof CopyNoRoomError) throw error;
+        failures += 1;
+        answer = "failed";
+      }
+      if (answer === "part" || answer === "last-part") {
+        apply();
+        // The source hears that it is done only once all of it is in place here.
+        if (answer === "last-part") await settle(0);
+      } else if (answer === "start-over") {
+        await settle(0);
+        await receiver.startOver();
+      } else if (answer === "complete") {
+        await settle(0);
+        if (receiver.complete) return;
+        throw new Error("The copy ended without its last part");
+      } else if (answer !== "making") await delay(pause(failures), undefined, { signal });
+    }
+  } finally {
+    await applying;
+  }
+}
+
+/** Brings the next part here whole and as the source has it; anything else is no answer. */
+async function fetchPart(
+  { url, downloadToken, receiver, fetch: request = fetch }: ReceiveCopyOptions,
+  signal: AbortSignal,
+): Promise<CopyAnswer | "start-over"> {
+  const begun = await receiver.begun();
+  const silent = new AbortController();
+  const timer = setTimeout(() => silent.abort(new Error("The source fell silent")), silentMs);
+  try {
+    const response = await request(`${url}?${copyQuery(receiver.position)}`, {
+      redirect: "manual",
+      signal: AbortSignal.any([signal, silent.signal]),
+      headers: {
+        authorization: `Bearer ${downloadToken}`,
+        "accept-encoding": "identity",
+        // Only of the very file it began with: a part sealed again comes whole.
+        ...(begun ? { range: `bytes=${begun.bytes}-`, "if-range": `"${begun.digest}"` } : {}),
+      },
+    });
+    if (response.status === 409) return "start-over";
+    if (response.status === 404) throw new CopyEndedError();
+    const answer = response.headers.get(copyAnswerHeader) as CopyAnswer | null;
+    if (response.status === 204 && answer) return answer;
+    // Somebody on the way, or the source in trouble, says nothing about what has arrived.
+    if (![200, 206, 416].includes(response.status))
+      throw new Error(`The source answered ${response.status}`);
+    const digest = /^"([0-9a-f]{64})"$/u.exec(response.headers.get("etag") ?? "")?.[1];
+    const length = Number(response.headers.get("content-length") ?? 0);
+    const resumes = response.status === 206 && begun !== null && begun.digest === digest;
+    const from = resumes ? begun.bytes : 0;
+    const total = from + length;
+    if (
+      (response.status !== 200 && !resumes) ||
+      (resumes &&
+        response.headers.get("content-range") !== `bytes ${from}-${total - 1}/${total}`) ||
+      (answer !== "part" && answer !== "last-part") ||
+      digest === undefined ||
+      !Number.isSafeInteger(length) ||
+      length < 1 ||
+      !response.body
+    ) {
+      await receiver.dropBegun();
+      throw new Error(`The source gave no part it could be asked for (${response.status})`);
+    }
+    if (!resumes) await receiver.dropBegun();
+    const file = receiver.arriving(digest);
+    const room = await statfs(dirname(file));
+    if (room.bavail * room.bsize < length * 3) throw new CopyNoRoomError();
+    let received = from;
+    await pipeline(
+      Readable.fromWeb(response.body as never),
+      async function* (chunks: AsyncIterable<Buffer>) {
+        for await (const chunk of chunks) {
+          timer.refresh();
+          received += chunk.byteLength;
+          if (received > total) throw new Error("The part is longer than the source said");
+          yield chunk;
+        }
+      },
+      createWriteStream(file, { flags: resumes ? "a" : "wx", mode: 0o600 }),
+    );
+    if (received !== total) throw new Error("The part was cut short");
+    if (!(await receiver.hold(digest))) throw new Error("The part arrived altered");
+    return answer;
+  } finally {
+    clearTimeout(timer);
+    silent.abort();
+  }
+}

@@ -4,7 +4,7 @@ import { useSafeAreaFrame } from "react-native-safe-area-context";
 import { deriveCenteredColumnMargin } from "../layout.js";
 import { space } from "../theme.js";
 import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-layout.js";
-import { useContentInsets } from "../ui/pane.js";
+import { useContentInsets, usePaneClearance } from "../ui/pane.js";
 import { useLayout } from "../ui/screen.js";
 import { bottomBarHeight, bottomBarRim } from "./bottom-bar-metrics.js";
 
@@ -48,7 +48,12 @@ export function useBottomBar(): BottomBar {
   const duoBottomBarInset = useDuoBottomBarInset();
   const { width } = useSafeAreaFrame();
   const { readingWidth } = useLayout();
-  const bottom = deriveComposerBottomInset(insets.bottom, duoBottomBarInset);
+  // UIKit's own bar inset knows the home indicator, not what else is over this pane: with iPhone
+  // Duo on its side, what it reserves in a corner can stand at the foot of the rail's own column.
+  const bottom = Math.max(
+    deriveComposerBottomInset(insets.bottom, duoBottomBarInset),
+    usePaneClearance().bottom,
+  );
   const left = gutter + insets.left;
   const right = gutter + insets.right;
   const usableWidth = Math.max(0, width - insets.left - insets.right);

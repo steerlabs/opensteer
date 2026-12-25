@@ -26,7 +26,6 @@ import {
 import {
   PluginAccountReadinessSchema,
   PluginResourceCategorySchema,
-  pluginIconsMaxRefs,
 } from "@opensteer/protocol/plugins";
 import {
   PluginOAuthClientChoiceSchema,
@@ -305,19 +304,6 @@ export const operations = {
   health: {
     input: z.strictObject({}),
     output: z.strictObject({ pid: z.number().int(), rss: z.number(), startupMs: z.number() }),
-  },
-  /**
-   * Images for refs the owner's plugins declare, and for the catalog's, whose addresses the Host
-   * gives by ref; a ref with none is left out.
-   */
-  icons: {
-    input: z.strictObject({
-      refs: z.array(id).min(1).max(pluginIconsMaxRefs),
-      catalog: z.record(id, id).optional(),
-    }),
-    output: z.strictObject({
-      icons: z.array(z.strictObject({ ref: id, image: z.string() })).max(pluginIconsMaxRefs),
-    }),
   },
   list: { input: z.strictObject({}), output: z.array(PluginSummarySchema) },
   installed: {

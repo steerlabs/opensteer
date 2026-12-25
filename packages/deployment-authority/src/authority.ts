@@ -179,6 +179,7 @@ export const HostCapabilitySchema = z.enum([
   "browser-passkeys-v1",
   "browser-control-retarget-v1",
   "browser-search-suggestions-v1",
+  "browser-sign-in-copy-v1",
   "hosted-browser-v1",
   "hosted-browser-exit-v1",
   /** This Host runs its own OAuth authorization server for native clients. */
@@ -220,9 +221,12 @@ export const HostCapabilitySchema = z.enum([
   /** No longer advertised: no app a Home still serves reads it. Older Homes and saved lists carry it. */
   "tool-output-detail-v1",
   "place-events-v1",
+  /** No longer advertised: agents show things through `screens-v1`. Saved lists carry it. */
   "person-show-v1",
   /** The foreground client can lend an agent its workspace over its attached socket. */
   "workspace-v1",
+  /** Every open app window answers agents (`client.workspace` takes `screen`), in a call or not. */
+  "screens-v1",
   /**
    * The Host moves quiet tasks to Done (`Thread.doneReason`), lists Done
    * tasks newest Done first (`tasks.list` `done`), keeps each person's
@@ -283,6 +287,7 @@ export const HostCapabilitySchema = z.enum([
    */
   "message-execution-v1",
   "automation-reschedule-v1",
+  "file-pieces-v1",
   /**
    * Tasks and automations follow the main computer when it changes: `mainComputer.change.preview`
    * says how many, and `thread.continueOnMainComputer` takes one along that stayed.

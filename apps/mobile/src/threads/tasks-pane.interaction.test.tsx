@@ -63,6 +63,10 @@ vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   SectionLabel: ({ children }: { children?: ReactNode }) => <h2>{children}</h2>,
 }));
+vi.mock(
+  "../../modules/context-menu/index.js",
+  () => import("../../test-support/context-menu-mock.js"),
+);
 vi.mock("../ui/placeholder.js", () => ({ PlaceholderRows: () => null }));
 vi.mock("../ui/connection-live.js", () => ({ refreshNow: vi.fn(), useShowsLive: () => true }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaFrame: () => ({ width: 390 }) }));

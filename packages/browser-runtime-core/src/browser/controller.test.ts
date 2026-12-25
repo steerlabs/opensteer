@@ -3188,21 +3188,26 @@ describe("BrowserController", () => {
         (message) => message.type === "browser.dialog.changed" && message.surfaceId === followed.id,
       );
     expect(dialogChanges()).toEqual([
+      expect.objectContaining({ dialog: null }),
       expect.objectContaining({
         dialog: expect.objectContaining({ message: "Background dialog" }),
       }),
     ]);
     // Subscribing again starts the viewer from the page's dialog as it is now.
     await controller.handle({ type: "stream.subscribe", surfaceId: followed.id });
-    expect(dialogChanges()).toHaveLength(2);
-    expect(dialogChanges()[1]).toMatchObject({
+    expect(dialogChanges()).toHaveLength(3);
+    expect(dialogChanges()[2]).toMatchObject({
       dialog: expect.objectContaining({ message: "Background dialog" }),
     });
     await controller.handle({ type: "stream.unsubscribe", surfaceId: followed.id });
     expect(controller.sleepProtection(followed.id)).toBeNull();
     pages[8]!.cdpSession.emit("Page.javascriptDialogClosed", { result: true });
     await flushMicrotasks();
-    expect(dialogChanges()).toHaveLength(2);
+    expect(dialogChanges()).toHaveLength(3);
+    // The dialog went while nobody followed its page: a viewer who comes back hears so.
+    await controller.handle({ type: "stream.subscribe", surfaceId: followed.id });
+    expect(dialogChanges()).toHaveLength(4);
+    expect(dialogChanges()[3]).toMatchObject({ dialog: null });
     await controller.close();
     await ledger.close();
   });
@@ -7797,6 +7802,185 @@ describe("BrowserController", () => {
       } finally {
         await controller.close();
         await ledger.close();
+      }
+    });
+
+    it("exports parsed cookies on state.export, skips opaque partitions, and refuses view-only attachments", async () => {
+      const controller = new BrowserController({
+        cdpRouter,
+        claims: validClaims(),
+        files,
+        ledger,
+        replaceSiteCookies,
+        readCookies: async () => [
+          {
+            domain: ".github.com",
+            expires: -1,
+            httpOnly: true,
+            name: "user_session",
+            path: "/",
+            sameSite: "Lax",
+            secure: true,
+            value: "tok-1",
+          },
+          {
+            domain: "opaque.example",
+            expires: -1,
+            httpOnly: false,
+            name: "skip_me",
+            partitionKeyOpaque: true,
+            path: "/",
+            secure: true,
+            value: "opaque",
+          },
+        ],
+        platform: "darwin",
+        signIns: noSignIns(),
+        sink,
+      });
+      await controller.start();
+      try {
+        const opId = crypto.randomUUID();
+        await controller.handle({ type: "state.export", operationId: opId });
+        expect(sink.messages.find((m) => m.type === "state.export.result")).toEqual({
+          type: "state.export.result",
+          operationId: opId,
+          error: null,
+          cookies: [
+            {
+              domain: ".github.com",
+              expires: -1,
+              hostOnly: false,
+              httpOnly: true,
+              name: "user_session",
+              path: "/",
+              sameSite: "Lax",
+              secure: true,
+              value: "tok-1",
+            },
+          ],
+        });
+      } finally {
+        await controller.close();
+      }
+    });
+
+    it("refuses state.export on a view-only session", async () => {
+      const controller = new BrowserController({
+        cdpRouter,
+        claims: validClaims({ access: "read" }),
+        files,
+        ledger,
+        replaceSiteCookies,
+        readCookies: async () => [],
+        platform: "darwin",
+        signIns: noSignIns(),
+        sink,
+      });
+      await controller.start();
+      try {
+        const opId = crypto.randomUUID();
+        await controller.handle({ type: "state.export", operationId: opId });
+        expect(sink.messages.find((m) => m.type === "state.export.result")).toEqual({
+          type: "state.export.result",
+          operationId: opId,
+          error: {
+            code: "forbidden",
+            message: "Browser state transfer requires read-write access.",
+            retryable: false,
+            unsent: true,
+          },
+        });
+      } finally {
+        await controller.close();
+      }
+    });
+
+    it("paginates state.export across site-aligned chunks under 1 MiB and skips oversized sites without failing jars above 6 MiB", async () => {
+      const payload = "v".repeat(32 * 1_024);
+      const bigJar: Array<Record<string, unknown>> = [];
+      // 22 normal sites x 10 cookies x 32 KiB ~= 7 MiB total (exceeds old 6 MiB dead-end and 1 MiB frame cap).
+      for (let s = 0; s < 22; s++) {
+        const domain = `site-${String(s).padStart(2, "0")}.example`;
+        for (let c = 0; c < 10; c++) {
+          bigJar.push({
+            domain,
+            expires: -1,
+            httpOnly: true,
+            name: `k_${c}`,
+            path: "/",
+            sameSite: "Lax",
+            secure: true,
+            value: payload,
+          });
+        }
+      }
+      // 1 monster site (~1.2 MiB > 960 KiB per-site limit) must be skipped, not abort the rest.
+      for (let c = 0; c < 40; c++) {
+        bigJar.push({
+          domain: "monster.example",
+          expires: -1,
+          httpOnly: true,
+          name: `big_${c}`,
+          path: "/",
+          sameSite: "Lax",
+          secure: true,
+          value: payload,
+        });
+      }
+
+      const controller = new BrowserController({
+        cdpRouter,
+        claims: validClaims(),
+        files,
+        ledger,
+        replaceSiteCookies,
+        readCookies: async () => bigJar,
+        platform: "darwin",
+        signIns: noSignIns(),
+        sink,
+      });
+      await controller.start();
+      try {
+        const collectedCookies: unknown[] = [];
+        const collectedSkipped: unknown[] = [];
+        let afterSite: string | undefined;
+        let chunks = 0;
+        for (;;) {
+          const opId = crypto.randomUUID();
+          await controller.handle({
+            type: "state.export",
+            operationId: opId,
+            ...(afterSite ? { afterSite } : {}),
+          } as never);
+          const reply = sink.messages.find(
+            (m) => m.type === "state.export.result" && m.operationId === opId,
+          ) as
+            | {
+                error: unknown;
+                cookies?: unknown[];
+                skipped?: unknown[];
+                nextAfterSite?: string;
+              }
+            | undefined;
+          expect(reply).toBeDefined();
+          expect(reply?.error).toBeNull();
+          expect(Buffer.byteLength(JSON.stringify(reply))).toBeLessThan(1 * 1_024 * 1_024);
+          collectedCookies.push(...(reply?.cookies ?? []));
+          collectedSkipped.push(...(reply?.skipped ?? []));
+          chunks++;
+          if (!reply?.nextAfterSite) break;
+          if (afterSite) expect(reply.nextAfterSite > afterSite).toBe(true);
+          afterSite = reply.nextAfterSite;
+          expect(chunks).toBeLessThan(50);
+        }
+        expect(chunks).toBeGreaterThanOrEqual(8);
+        expect(collectedCookies).toHaveLength(220);
+        expect(collectedSkipped).toEqual([
+          { site: "https://monster.example", reason: "too-large" },
+        ]);
+      } finally {
+        await controller.close();
       }
     });
   });

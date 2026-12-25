@@ -9,6 +9,7 @@ import {
 import {
   createToolImageStore,
   killedSupervisedProcesses,
+  protocolLogDirectory,
   withGeneratedImageReplies,
   withStoredImages,
 } from "@opensteer/harness";
@@ -25,6 +26,7 @@ import { isOpensteerPersonalContextSkill } from "@opensteer/agent-tools";
 import { systemClock, type Clock } from "@opensteer/shared/clock";
 import {
   AutomaticEngineUpdates,
+  previousVersionPlan,
   runEngineMaintenance,
   verifyEngineUpdate,
 } from "../harness/engine-maintenance.js";
@@ -42,7 +44,11 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { randomUUID } from "node:crypto";
 import { RunMeasurements } from "../workers/run-measurements.js";
 import { LocalGroups } from "../workers/run-memory.js";
-import { sharedComputerNotice } from "../workers/shared-computer-notice.js";
+import {
+  pccRunTakesFolder,
+  sharedComputerEnvironment,
+  sharedComputerNotice,
+} from "../workers/shared-computer-notice.js";
 import {
   WorkerPlacement,
   pccPrivateRoot,
@@ -217,6 +223,7 @@ import {
 import { AttachmentCache } from "../attachments/attachment-cache.js";
 import { LiveProgressBuffer } from "./live-progress.js";
 import { RunJournal, RunJournalError } from "./run-journal.js";
+import { HeldForReaders } from "./held-for-readers.js";
 import { RunStart } from "./run-start.js";
 
 /** A Run's fresh capability tokens, or null once its grant has ended. */
@@ -341,6 +348,8 @@ export interface RunnerRuntimeOptions {
   readonly projectContinuationIdentity: ProviderContinuationIdentityProjector;
   /** This computer can get a new key and keep its engines' stores, as a restored one does. */
   readonly storesOutliveKey?: boolean;
+  /** Keep the engines current from the beginning, until the person turns that off. */
+  readonly automaticEngineUpdates?: boolean | undefined;
   readonly scriptExecutor?: Pick<AutomationScriptExecutor, "execute">;
   readonly agentHome: AgentHomeAccess;
   readonly watchSupervisor?: Pick<
@@ -382,6 +391,7 @@ interface HarnessAuthenticationEntry {
 interface RunReports {
   readonly events: RunJournal;
   readonly start: RunStart;
+  readonly held: HeldForReaders;
   readonly queue: MutationQueue;
   sessionBound: Extract<RunnerOperationalReport, { readonly type: "runner.session-bound" }> | null;
   /** Pre-start prompt-dispatched signal, cleared once a durable event supersedes it. */
@@ -707,6 +717,7 @@ export class RunnerRuntime {
   readonly #engineKilled: (scope: string) => boolean;
   readonly #maxConcurrentTriggerPrograms: number;
   readonly #maxJournalMemoryBytes: number | undefined;
+  #liveReaders: ReadonlySet<RunId> | null = null;
   readonly #maxInFlightUnackedEvents: number;
   readonly #maxInFlightUnackedBytes: number;
   readonly #maxConnectionInFlightEvents: number;
@@ -1030,7 +1041,10 @@ export class RunnerRuntime {
     this.#journalShutdownDrainMs = options.journalShutdownDrainMs ?? 5_000;
     this.#machineAccess = options.machineAccess;
     this.#privateStateDirectory = resolve(options.privateStateDirectory);
-    this.#automaticUpdates = new AutomaticEngineUpdates(this.#privateStateDirectory);
+    this.#automaticUpdates = new AutomaticEngineUpdates(
+      this.#privateStateDirectory,
+      options.automaticEngineUpdates,
+    );
     this.#voice = new VoiceCalls(join(this.#privateStateDirectory, "voice"));
     this.#modelServerHome = options.modelServerHome;
     this.#projectContinuationIdentity = options.projectContinuationIdentity;
@@ -1163,6 +1177,12 @@ export class RunnerRuntime {
       this.#runs.size === 0 &&
       (this.#lastRunAt === undefined || performance.now() - this.#lastRunAt >= 5 * 60_000)
     );
+  }
+
+  /** How long no Run has been here. */
+  runsQuietMs(): number {
+    if (this.#runs.size > 0) return 0;
+    return this.#lastRunAt === undefined ? Infinity : performance.now() - this.#lastRunAt;
   }
 
   /** Containment execution IDs of idle warm or shared engines this boot owns. */
@@ -2976,7 +2996,9 @@ export class RunnerRuntime {
   ): Promise<void> {
     let outcome: HarnessInstallation;
     let observed = previous;
+    let answered = false;
     try {
+      answered = automatic && (await this.#engineAnswers(driverKind));
       await this.#warm.evict((engine) => {
         const definition = this.#harnesses.state(engine.harnessInstanceId)?.definition;
         return (
@@ -3042,6 +3064,18 @@ export class RunnerRuntime {
         this.#driverInstallationFacts.set(driverKind, observed);
       }
       const verified = verifyEngineUpdate(previous, plan, refreshed && observed);
+      // Nobody is there to see that a version prints its number and then doesn't start.
+      const back = answered && previousVersionPlan(plan, previous.version);
+      if (back && !(await this.#engineAnswers(driverKind))) {
+        await this.#installationQueues.run(plan.serializationKey, () =>
+          runEngineMaintenance("update", back, this.#installationLifetime.signal),
+        );
+        await this.#harnesses.invalidateDriver(driverKind);
+        observed = previous;
+        throw new Error(
+          `Version ${verified.version} did not start, so ${previous.version} is back.`,
+        );
+      }
       outcome =
         verified.version === previous.version
           ? verified
@@ -3061,6 +3095,21 @@ export class RunnerRuntime {
       this.#driverMaintenance.delete(driverKind);
       void this.#engineChecks?.lookAhead();
     }
+  }
+
+  /** Whether the engine starts for any of its accounts here, signed in or not. */
+  async #engineAnswers(driverKind: HarnessId): Promise<boolean> {
+    const definitions = this.#harnesses
+      .listInstances()
+      .flatMap(({ definition }) =>
+        definition.driverKind === driverKind &&
+        this.#harnesses.installationAffects(driverKind, definition.stateKind)
+          ? [definition]
+          : [],
+      );
+    const catalogs = await this.inspectHarnesses(definitions, this.#installationLifetime.signal);
+    // An engine that ends at its start is an "error" there, one that isn't there "unavailable".
+    return catalogs.some(({ status }) => status !== "error" && status !== "unavailable");
   }
 
   async #startHarnessInstall(
@@ -4037,6 +4086,34 @@ export class RunnerRuntime {
     await delivery.connection.send(report, { waitForDelivery: true });
   }
 
+  /** The Runs whose live text somebody reads; null while the Host has not said, for all of them. */
+  setLiveReaders(runIds: ReadonlySet<RunId> | null): void {
+    this.#liveReaders = runIds;
+    for (const [runId, active] of this.#runs) {
+      const read = this.#liveRead(runId);
+      active.live.setRead(read);
+      if (read) void this.#releaseHeld(active);
+    }
+  }
+
+  /** Records what was kept back while nobody read the Run. */
+  async #releaseHeld(active: ActiveRun): Promise<void> {
+    const { journal } = active;
+    try {
+      await journal.queue.run(async () => {
+        if (journal.discarded || journal.terminal) return;
+        for (const event of journal.held.release()) await this.#recordEvent(active, event);
+      });
+    } catch (error) {
+      this.#logJournalError(active, error);
+    }
+    void this.#pumpJournal(active);
+  }
+
+  #liveRead(runId: RunId): boolean {
+    return this.#liveReaders?.has(runId) ?? true;
+  }
+
   resynchronizeLive(runId: RunId): void {
     this.#runs.get(runId)?.live.resynchronize();
   }
@@ -4690,6 +4767,7 @@ export class RunnerRuntime {
         runWorking: null,
         sessionBound: null,
         start: new RunStart(),
+        held: new HeldForReaders(),
         terminal: null,
       },
       leaseCorrelated: false,
@@ -4714,6 +4792,7 @@ export class RunnerRuntime {
       toolDeltaBytes: new Map(),
       toolNodeIds: new Map(),
     };
+    active.live.setRead(this.#liveRead(context.runId));
     this.#startJournalDelivery(active, this.#connection);
     this.#watchLeases();
     // The Host dispatches a Run's next attempt only once it has committed the
@@ -5505,7 +5584,7 @@ export class RunnerRuntime {
         initialContext: context.initialContext,
         harnessInstanceId: context.harnessInstanceId,
         instructions: instructions ?? undefined,
-        protocolLogDirectory: join(this.#dataDirectory, "protocol-logs"),
+        protocolLogDirectory: protocolLogDirectory(this.#dataDirectory),
         // Setup that was skipped or failed leaves nothing reachable, and the
         // model is told so, with the reason, rather than left with an earlier
         // Run's inventory.
@@ -5540,7 +5619,10 @@ export class RunnerRuntime {
           // Codex reads only in this mode, and elsewhere each command waits for the person.
           this.#workers &&
             context.accessMode !== "approval-required" &&
-            sharedComputerNotice(!worker && this.#workers.enabled()),
+            sharedComputerNotice(
+              !worker && this.#workers.enabled(),
+              !worker && pccRunTakesFolder(),
+            ),
           pluginNotice,
         ]
           .filter(Boolean)
@@ -6428,8 +6510,10 @@ export class RunnerRuntime {
       outcome.type === "run.failed" || outcome.type === "run.retry"
         ? this.#runRedactionContext(active)
         : undefined;
-    for (const event of active.journal.start.admit(fittedDurableEvent(outcome, redaction)))
-      await this.#recordEvent(active, event);
+    const { held, start } = active.journal;
+    const read = this.#liveRead(active.command.context.runId);
+    for (const event of start.admit(fittedDurableEvent(outcome, redaction)))
+      for (const recorded of held.admit(event, read)) await this.#recordEvent(active, recorded);
   }
 
   async #recordEvent(active: ActiveRun, event: HarnessDurableEvent): Promise<void> {
@@ -6943,7 +7027,10 @@ export class RunnerRuntime {
       ...(catalogEntry?.userEnvironmentVariables ?? []),
       ...(catalogEntry?.secretEnvironmentVariables ?? []),
     ]);
-    return harnessProcessEnvironment(process.env, engineVariables, process.platform);
+    return {
+      ...(this.#workers ? sharedComputerEnvironment(driverKind) : {}),
+      ...harnessProcessEnvironment(process.env, engineVariables, process.platform),
+    };
   }
 }
 

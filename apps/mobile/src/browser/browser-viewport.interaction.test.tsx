@@ -4,8 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  pageTopInset,
   pageViewport,
+  placeTopInset,
   restedBrowserViewport,
   useBrowserViewportFollow,
   useDesktopSite,
@@ -103,16 +103,19 @@ it.each(["left", "right"] as const)(
       reservedRegions: [],
       safeArea: { top: 0, bottom: 34, left: 0, right: 0, [side]: 84 },
     } as const;
-    expect(pageTopInset(frame, 24, 0, window)).toBe(0);
-    expect(pageTopInset(frame, 24, 14, window)).toBe(14);
+    expect(placeTopInset(frame, 24, 0, window)).toBe(0);
+    expect(placeTopInset(frame, 24, 14, window)).toBe(14);
     expect(
-      pageTopInset(frame, 24, 0, { ...window, safeArea: { ...window.safeArea, top: 18 } }),
+      placeTopInset(frame, 24, 0, { ...window, safeArea: { ...window.safeArea, top: 18 } }),
     ).toBe(18);
-    expect(pageTopInset({ ...frame, height: 340 }, 24, 0, window)).toBe(24);
-    expect(pageTopInset({ ...frame, width: 320 }, 24, 0, window)).toBe(24);
-    expect(pageTopInset({ ...frame, y: 8 }, 24, 0, window)).toBe(24);
-    expect(pageTopInset(frame, 24, 0, { ...window, verticalBarEdge: "none" })).toBe(24);
-    expect(pageTopInset(frame, 24, 0, null)).toBe(24);
+    // The keyboard shortens the pane from its foot, and is seen to lift it for a frame as it
+    // comes up: its top stands where it stood.
+    expect(placeTopInset({ ...frame, height: 374 }, 24, 0, window)).toBe(0);
+    expect(placeTopInset({ ...frame, height: 374, y: -152 }, 24, 0, window)).toBe(0);
+    expect(placeTopInset({ ...frame, width: 320 }, 24, 0, window)).toBe(24);
+    expect(placeTopInset({ ...frame, y: 8 }, 24, 0, window)).toBe(24);
+    expect(placeTopInset(frame, 24, 0, { ...window, verticalBarEdge: "none" })).toBe(24);
+    expect(placeTopInset(frame, 24, 0, null)).toBe(24);
   },
 );
 

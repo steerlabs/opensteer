@@ -587,6 +587,8 @@ export const LinuxWorkspaceSchema = z.object({
     .max(64)
     .refine((workers) => workers.length === new Set(workers.map((worker) => worker.id)).size)
     .optional(),
+  /** What the temporary computers have cost since midnight in the owner's time zone. */
+  workersTodayUsd: z.number().nonnegative().optional(),
   // Owners can still revoke access when the provider ceiling drops to zero.
   workerAccess: z
     .object({

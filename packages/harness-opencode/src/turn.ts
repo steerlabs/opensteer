@@ -1,6 +1,7 @@
 import {
   createId,
   createToolOutput,
+  freeModelUnreachable,
   RunUsageSchema,
   type ExecutionNodeId,
   type OpensteerError,
@@ -19,6 +20,7 @@ import {
 } from "@opensteer/harness";
 import { isRecord } from "@opensteer/shared/isRecord";
 import { randomUUID } from "node:crypto";
+import { freeModelRefused } from "./failures.js";
 import type {
   HistoryMessage,
   OpencodeEvent,
@@ -28,6 +30,12 @@ import type {
   ToolContent,
 } from "./protocol.js";
 import { opencodeToolIdentity, opencodeToolInput } from "./tools.js";
+
+/**
+ * How often a free model may refuse a turn that has shown nothing yet. OpenCode goes on for about
+ * 80 seconds; this is about eight, and there is nothing to lose by asking the person again.
+ */
+const freeModelRefusals = 4;
 
 export type TurnOutcome =
   { status: "completed" | "interrupted" } | { status: "failed"; error: OpensteerError };
@@ -93,6 +101,9 @@ export class OpencodeTurn {
   readonly #imageReports = new Map<string, { text: string; state: unknown }>();
   readonly #retryAttempts = new Map<string, number>();
   readonly #publish: (event: HarnessEvent) => void;
+  readonly #onFreeModelUnreachable: (() => void) | undefined;
+  /** The person has seen something of this turn: words, thoughts or a tool at work. */
+  #shown = false;
   #compactionReason: "manual" | "automatic" | undefined;
   started = false;
   admitted = false;
@@ -114,6 +125,7 @@ export class OpencodeTurn {
   readonly root: string;
   readonly run: HarnessRunInput;
   readonly startedAt: number;
+  readonly freeModel: boolean;
   private readonly imageStore: ToolImageStore | undefined;
 
   constructor(
@@ -122,12 +134,20 @@ export class OpencodeTurn {
     startedAt: number,
     imageStore: ToolImageStore | undefined,
     publish: (event: HarnessEvent) => void,
-    retryOptions: Omit<ConstructorParameters<typeof ProviderRetryTracker>[0], "publish">,
+    {
+      onFreeModelUnreachable,
+      ...retryOptions
+    }: Omit<ConstructorParameters<typeof ProviderRetryTracker>[0], "publish"> & {
+      /** Given when the turn runs on a free model: nothing answers there, so end it now. */
+      readonly onFreeModelUnreachable?: () => void;
+    },
   ) {
     this.root = root;
     this.run = run;
     this.startedAt = startedAt;
     this.imageStore = imageStore;
+    this.freeModel = onFreeModelUnreachable !== undefined;
+    this.#onFreeModelUnreachable = onFreeModelUnreachable;
 
     this.promptId = `msg_os_${run.runId}_${randomUUID()}`;
     this.#publish = publish;
@@ -499,6 +519,7 @@ export class OpencodeTurn {
 
   #emitDelta(kind: BlockKind, data: BlockEvent, text: string): void {
     if (!text) return;
+    this.#shown = true;
     this.retry.recover(data.sessionID);
     if (data.sessionID !== this.root) return;
     if (kind === "text") this.#publish({ type: "assistant.delta", data: { text } });
@@ -516,6 +537,7 @@ export class OpencodeTurn {
   startTool(id: string, input: Record<string, unknown>): void {
     const call = this.calls.get(id);
     if (!call || call.status !== "streaming") return;
+    this.#shown = true;
     call.status = "running";
     call.input = opencodeToolInput(call.name, input);
     this.retry.recover(call.sessionId);
@@ -697,13 +719,16 @@ export class OpencodeTurn {
   ): void {
     if ((this.#retryAttempts.get(messageId) ?? 0) >= retry.attempt) return;
     this.#retryAttempts.set(messageId, retry.attempt);
+    const refused = freeModelRefused(retry.error, this.freeModel);
     this.retry.noteRetry({
       source: sessionId,
       attempt: retry.attempt,
       retryDelayMs: Math.max(0, retry.at - Date.now()),
-      message: retry.error.message,
+      message: refused ? freeModelUnreachable.title : retry.error.message,
       code: retry.error.type,
     });
+    if (refused && !this.#shown && retry.attempt >= freeModelRefusals)
+      this.#onFreeModelUnreachable?.();
   }
 
   backfillMessage(sessionID: string, message: HistoryMessage): void {

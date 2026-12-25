@@ -120,6 +120,24 @@ it("keeps the first-run account prompt when there are no accounts", async () => 
   );
 });
 
+it("says that a Cloud Computer is starting, not that an account is missing", async () => {
+  await mount("/", {
+    mock: { world: "first-run" },
+    hostClient: (source) => {
+      const { identityConfig, ...snapshot } = source.getSnapshot();
+      vi.spyOn(source, "getSnapshot").mockReturnValue({
+        ...snapshot,
+        harnesses: [],
+        identityConfig: { ...identityConfig!, homeKind: "cloud-computer" },
+        machines: [],
+      });
+      return source;
+    },
+  });
+  expect(document.body.textContent).toContain("Your Cloud Computer is starting");
+  expect(document.querySelector(".tasks-home__hero .hero__subtitle")).toBeNull();
+});
+
 it("names a drafted folder by its name, and starts there on Send with nothing more to answer", async () => {
   await mount("/?folder=/Users/person/Clients/acme");
   const create = watchStarts();

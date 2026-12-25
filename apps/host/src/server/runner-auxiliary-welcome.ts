@@ -43,6 +43,9 @@ export function runnerAuxiliaryWelcome(
     ...(module === "browser" && stream.identity.modules.browser?.passkeys === 1 && passkeys
       ? { passkeys: 1 }
       : {}),
+    ...(module === "messaging" && stream.identity.modules.messaging?.deliveryWake === 1
+      ? { deliveryWake: 1 }
+      : {}),
     heartbeatIntervalMs: 15_000,
     serverTime: new Date().toISOString(),
     streamLeaseExpiresAt: stream.streamLeaseExpiresAt,

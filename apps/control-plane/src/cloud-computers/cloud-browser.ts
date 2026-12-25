@@ -864,13 +864,46 @@ export class CloudBrowsers {
   async shutdown() {
     await this.#operations.finish(true);
   }
+  /**
+   * Every second, in every replica: a sign-out committed through another one, or a grant that just
+   * ran out, tells nobody here, and must close its connections within that second.
+   */
   async poll(report: () => void) {
     const queue: BrowserJob[] = [];
     const now = this.options.now();
     await this.#endSignIns(now);
-    await this.#jobs(queue, now);
-    await this.devices?.jobs(queue);
+    if (await this.#owed(now)) {
+      await this.#jobs(queue, now);
+      await this.devices?.jobs(queue);
+    }
     this.#operations.schedule(queue, report);
+  }
+  /** Whether any read for jobs would find one: the same conditions, in one statement. */
+  async #owed(now: Date) {
+    const { owed } = await this.db
+      .selectNoFrom((eb) =>
+        eb
+          .or([
+            eb.exists(this.#closing(this.db, now).select("browser")),
+            eb.exists(this.#ending(this.db, now).select("s.browser")),
+            ...(this.devices?.owed().map((work) => eb.exists(work)) ?? []),
+          ])
+          .as("owed"),
+      )
+      .executeTakeFirstOrThrow();
+    return owed;
+  }
+  /** Browsers to close. */
+  #closing(db: Db, now: Date) {
+    return db.selectFrom("cloudComputerBrowsers").where("closeDueAt", "<=", now);
+  }
+  /** Ended sign-ins the browser service is still to be told of. */
+  #ending(db: Db, now: Date) {
+    return db
+      .selectFrom("cloudBrowserSignIns as s")
+      .innerJoin("cloudComputerBrowsers as b", "b.browser", "s.browser")
+      .where("b.state", "in", ["open", "first"])
+      .where("s.endDueAt", "<=", now);
   }
   /** Ends the sign-ins that ran out or lost their grant. One browser at a time: its sign-ins in key
    * order, then the browser, whose stop number they take. What a sign-out holds, it ends itself. */
@@ -918,10 +951,8 @@ export class CloudBrowsers {
   }
   async #jobs(queue: BrowserJob[], now: Date) {
     const retry = () => new Date(+this.options.now() + 1000);
-    const jobs = await this.db
-      .selectFrom("cloudComputerBrowsers")
+    const jobs = await this.#closing(this.db, now)
       .selectAll()
-      .where("closeDueAt", "<=", now)
       .orderBy("closeDueAt")
       .limit(16)
       .execute();
@@ -992,12 +1023,8 @@ export class CloudBrowsers {
           }),
       });
     }
-    const ends = await this.db
-      .selectFrom("cloudBrowserSignIns as s")
-      .innerJoin("cloudComputerBrowsers as b", "b.browser", "s.browser")
+    const ends = await this.#ending(this.db, now)
       .selectAll("s")
-      .where("b.state", "in", ["open", "first"])
-      .where("s.endDueAt", "<=", now)
       // An unresponsive browser with many revoked sessions gets one
       // position in each round, never the whole scan.
       .orderBy(sql`row_number() over (partition by s.browser order by s.end_due_at)`)

@@ -8,13 +8,6 @@ export type ShowTarget =
   | { readonly kind: "thread"; readonly threadId: string }
   | { readonly kind: "tab"; readonly tabId: TabId };
 
-/** The route naming the conversation here: the one on screen, or beneath the places over it. */
-export function conversationRoute() {
-  const route = navigationRef.getCurrentRoute();
-  if (route?.name !== "WorkspaceBrowser") return route;
-  return navigationRef.getRootState()?.routes.findLast(({ name }) => name !== "WorkspaceBrowser");
-}
-
 export function show(deploymentId: string | null, target: ShowTarget): boolean {
   if (!deploymentId || !navigationRef.isReady()) return false;
   const route = navigationRef.getCurrentRoute();

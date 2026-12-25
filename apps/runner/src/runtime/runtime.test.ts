@@ -2524,6 +2524,93 @@ describe("RunnerRuntime", () => {
     }
   });
 
+  it("puts the previous version back when an automatic update leaves an engine that does not start", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "engine-does-not-start-"));
+    const versionFile = join(directory, "version");
+    await writeFile(versionFile, "1.0.0");
+    const driverKind = HarnessIdSchema.parse("installed-broken-update");
+    const registry = new HarnessRegistry();
+    registry.registerDriver(catalogDriver(driverKind), { status: "configured" });
+    await registry.upsertInstance({
+      config: {},
+      driverKind,
+      id: createId("harnessInstance"),
+      name: "Test engine",
+      runtimeRevision: 1,
+      sourceId: "test",
+      stateKind: "ambient",
+    });
+    vi.spyOn(registry, "installationAffects").mockReturnValue(true);
+    // The new version still prints what it is, and does nothing else.
+    vi.spyOn(registry, "inspectDefinition").mockImplementation(async () => {
+      if ((await readFile(versionFile, "utf8")) === "2.0.0")
+        throw new Error("The engine exited with code 132");
+      return { status: "authentication-required", detail: "Sign in", setupMethods: [] };
+    });
+    vi.spyOn(registry, "driverInstallation").mockImplementation(async () => {
+      const version = await readFile(versionFile, "utf8");
+      return {
+        descriptor: {
+          version,
+          scope: "all",
+          latestVersion: "2.0.0",
+          update: version === "2.0.0" ? "current" : "available",
+        },
+        plan: {
+          args: [
+            "-e",
+            "require('node:fs').writeFileSync(process.argv[1], process.argv[2].split('@')[1])",
+            versionFile,
+            "engine@2.0.0",
+          ],
+          executable: process.execPath,
+          environment: {},
+          serializationKey: "npm",
+          installationKey: "npm:broken-update",
+          targetVersion: "2.0.0",
+        },
+      };
+    });
+    const environmentId = createId("environment");
+    const messages: RunnerOperationalReport[] = [];
+    const sink: RunnerMessageSink = { send: async (message) => void messages.push(message) };
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const runtime = configuredRuntime({
+      automaticEngineUpdates: true,
+      environmentId,
+      registry,
+      privateStateDirectory: directory,
+    });
+    try {
+      await runtime.attach(
+        { ...testConnectionFence, leaseMs: 60_000, results: [], type: "host.executions.attached" },
+        sink,
+      );
+      const outcome = () =>
+        messages
+          .flatMap((message) =>
+            message.type === "runner.harness-installation" ? [message.installation] : [],
+          )
+          .at(-1);
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      await vi.waitFor(() => expect(outcome()).toMatchObject({ automaticUpdates: true }));
+      vi.setSystemTime(Date.now() + 24 * 60 * 60_000);
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      await vi.waitFor(() => expect(outcome()).toMatchObject({ update: "failed" }), {
+        timeout: 5_000,
+      });
+      expect(outcome()).toMatchObject({
+        version: "1.0.0",
+        detail: "Version 2.0.0 did not start, so 1.0.0 is back.",
+      });
+      expect(await readFile(versionFile, "utf8")).toBe("1.0.0");
+    } finally {
+      vi.useRealTimers();
+      await runtime.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("reports a preference changed mid-update on that engine without touching its progress", async () => {
     const directory = await mkdtemp(join(tmpdir(), "engine-preference-updating-"));
     const finish = join(directory, "finish");
@@ -6538,14 +6625,18 @@ describe("RunnerRuntime", () => {
         expect(f.runtime.onlyLooked()).toBe(false);
         await f.runtime.handleCommand(triggerCommand(f.environmentId), f.sink);
         expect(f.runtime.onlyLooked()).toBe(true);
+        expect(f.runtime.runsQuietMs()).toBe(Infinity);
         await f.runtime.handleCommand(execute, f.sink);
         expect(f.runtime.onlyLooked()).toBe(false);
+        expect(f.runtime.runsQuietMs()).toBe(0);
         await f.runtime.handleCommand(stopOf(execute), f.sink);
         await waitUntil(() => f.runtime.activeRunIds().length === 0);
         // The person may still be reading what it did.
         expect(f.runtime.onlyLooked()).toBe(false);
         const ended = performance.now();
+        expect(f.runtime.runsQuietMs()).toBeLessThan(30_000);
         now.mockReturnValue(ended + 5 * 60_000);
+        expect(f.runtime.runsQuietMs()).toBeGreaterThanOrEqual(5 * 60_000);
         expect(f.runtime.onlyLooked()).toBe(false);
         await f.runtime.handleCommand(triggerCommand(f.environmentId), f.sink);
         expect(f.runtime.onlyLooked()).toBe(true);
@@ -11164,6 +11255,7 @@ function runtimeWithLeaseGrants(
 
 type JournalRuntimeOptions = Pick<
   RunnerRuntimeOptions,
+  | "automaticEngineUpdates"
   | "backgroundActivityCheckpointMs"
   | "journalShutdownDrainMs"
   | "maxInFlightUnackedEvents"
@@ -11202,6 +11294,7 @@ function configuredRuntime(
       ...(input.attachmentCache ? { attachmentCache: input.attachmentCache } : {}),
       ...(input.hostTransport ? { hostTransport: input.hostTransport } : {}),
       ...(input.pluginSync ? { pluginSync: input.pluginSync } : {}),
+      automaticEngineUpdates: input.automaticEngineUpdates,
       nativeFsHelperBinary: testNativeFsHelperBinary,
       nodeExecutable: process.execPath,
       agentSkills: testAgentSkills,

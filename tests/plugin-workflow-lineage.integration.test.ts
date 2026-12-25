@@ -48,7 +48,11 @@ import {
   type PluginOwnerApiOptions,
 } from "../apps/host/src/plugins/plugin-owner-api.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
-import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
+import {
+  EngineHome,
+  lookForDueWork,
+  runScheduleNow,
+} from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import type { PluginAuthorization } from "../apps/host/src/plugins/engine-protocol.js";
 import { personActor } from "../apps/host/src/commands/actor.js";
 import { CommandRequestService } from "../apps/host/src/commands/requests.js";
@@ -588,6 +592,7 @@ test.each(["ask", "refuse"] as const)(
     await sql`update plugin_engine.plugin_engine_schedules set next_at=now() at time zone 'UTC' where app=${plugin} and name='begin'`.execute(
       database,
     );
+    await lookForDueWork(service);
     await vi.waitFor(
       async () => {
         const { rows } = await sql<{
@@ -734,9 +739,7 @@ test("a schedule and a workflow use only their starter's writable accounts", asy
     enabled: true,
   });
   if (enabled.status === "pending") await approve(enabled.requestId);
-  await sql`UPDATE plugin_engine.plugin_engine_schedules SET next_at = (now() AT TIME ZONE 'UTC') WHERE app = ${plugin} AND name = 'begin'`.execute(
-    database,
-  );
+  await runScheduleNow(service, plugin, "begin");
   const scheduled = await onlyRun();
   expect(await settled(scheduled)).toMatchObject({ status: "complete", output: [personalAccount] });
   const started = await send(caller, startCommand());
@@ -808,9 +811,7 @@ test("a run a schedule's firing starts follows the schedule's enabler", async ()
       requestedBy: personal.userId,
       accessMode: "approval-required",
     });
-  await sql`UPDATE plugin_engine.plugin_engine_schedules SET next_at = (now() AT TIME ZONE 'UTC') WHERE app = ${plugin} AND name = 'begin'`.execute(
-    database,
-  );
+  await runScheduleNow(service, plugin, "begin");
   const runId = await onlyRun();
   expect(
     await database
@@ -876,9 +877,7 @@ test("a schedule's firing reads its enabler's task as it stands now: narrowed, t
     requestedBy: personal.userId,
     accessMode: "approval-required",
   });
-  await sql`UPDATE plugin_engine.plugin_engine_schedules SET next_at = (now() AT TIME ZONE 'UTC') WHERE app = ${plugin} AND name = 'begin'`.execute(
-    database,
-  );
+  await runScheduleNow(service, plugin, "begin");
   await vi.waitFor(
     async () =>
       expect(await openRequests()).toEqual([expect.objectContaining({ kind: "plugin.approval" })]),

@@ -1,4 +1,9 @@
-import { OpensteerError, harnessUsageLimitFailureCode } from "@opensteer/core";
+import {
+  freeModelUnreachable,
+  freeModelUsedUp,
+  OpensteerError,
+  harnessUsageLimitFailureCode,
+} from "@opensteer/core";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { redactNetworkCredentials } from "@opensteer/shared/safeMessage";
 import { isRecord } from "@opensteer/shared/isRecord";
@@ -153,14 +158,36 @@ export function parseUsageLimitResetAt(responseBody: string | undefined): string
   }
 }
 
+/**
+ * Nothing answered at the address of one of OpenCode's free models. OpenCode's words for it are
+ * the network's; with a person's own provider they may name an address only the person can mend.
+ */
+export function freeModelRefused(error: StructuredError | undefined, freeModel: boolean): boolean {
+  return freeModel && error?.type === "provider.transport";
+}
+
+export function freeModelUnreachableFailure(): OpensteerError {
+  return new OpensteerError({
+    code: "harness_error",
+    message: `${freeModelUnreachable.title}. ${freeModelUnreachable.detail}`,
+    // The words already say to try again; the screen would say it a second time.
+    retryable: false,
+  });
+}
+
 export function providerFailure(
   error: StructuredError | undefined,
   secrets: readonly string[],
+  freeModel = false,
 ): OpensteerError {
+  if (freeModelRefused(error, freeModel)) return freeModelUnreachableFailure();
   const anthropicLimit = parseAnthropicUsageLimit(error?.message);
+  // OpenCode's own words offer its subscription, which nobody here has heard of.
+  const freeLimit = error?.type === "provider.free-limit";
   const limited = Boolean(
     error &&
-    (error.status === 429 ||
+    (freeLimit ||
+      error.status === 429 ||
       error.type === "provider.rate-limit" ||
       (error.type === "provider.quota" && error.status !== 402) ||
       anthropicLimit !== undefined),
@@ -168,7 +195,9 @@ export function providerFailure(
   const resetAt = anthropicLimit?.resetAt ?? parseUsageLimitResetAt(error?.response?.body);
   return new OpensteerError({
     code: "harness_error",
-    message: redactOpencode(error?.message ?? "OpenCode execution failed", secrets),
+    message: freeLimit
+      ? `${freeModelUsedUp.title}. ${freeModelUsedUp.signIn}`
+      : redactOpencode(error?.message ?? "OpenCode execution failed", secrets),
     ...(limited
       ? {
           details: {

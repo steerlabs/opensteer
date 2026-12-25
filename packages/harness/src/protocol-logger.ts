@@ -1,5 +1,5 @@
 import { redactNetworkCredentials } from "@opensteer/shared/safeMessage";
-import { appendFile, mkdir, rename, stat, unlink } from "node:fs/promises";
+import { appendFile, lstat, mkdir, readdir, rename, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 
 export type ProtocolLogDirection = "in" | "out" | "meta" | "stderr";
@@ -30,8 +30,14 @@ export interface ProviderProtocolLoggerOptions {
 const defaultMaxBytes = 2 * 1_024 * 1_024;
 const defaultMaxBackups = 2;
 const defaultMaxEntryChars = 8 * 1_024;
-const maxQueuedWrites = 512;
+const maxQueuedLines = 512;
+/** Opening the file costs far more than a line does, so a stream's lines are written together. */
+const appendIntervalMs = 1_000;
+const fullBufferBytes = 64 * 1_024;
+/** Leaves the rest of the queue for lines that arrive while these are written. */
+const fullBufferLines = maxQueuedLines / 2;
 
+const errorEventPattern = /error|fail/iu;
 const sensitiveKeyPattern =
   /(?:api[_-]?key|auth(?:orization)?|bearer|cookie|credential|password|passwd|private[_-]?key|refresh[_-]?token|secret|session[_-]?token|token)/iu;
 const secretValuePattern =
@@ -148,10 +154,152 @@ function serializeEntry(
   return `${line}\n`;
 }
 
+/** Where a Runner keeps these logs, and nothing else. */
+export function protocolLogDirectory(dataDirectory: string): string {
+  return path.join(dataDirectory, "protocol-logs");
+}
+
+// T3 Code keeps its engine logs by the same two numbers.
+const maxLogAgeMs = 14 * 24 * 60 * 60 * 1_000;
+const maxLogsBytes = 512 * 1_024 * 1_024;
+/** A log written to this recently belongs to a session at work and stays, whatever its size. */
+const atWorkMs = 60 * 60 * 1_000;
+/** The names `createProviderProtocolLogger` gives, with the number of an archive. */
+const logFileName = /^(events\.[\w-][\w.-]*\.[\w-][\w.-]*\.log)(?:\.[1-9]\d*)?$/u;
+
+/**
+ * Removes the logs nobody wrote to for 14 days, then the oldest until all of them take 512 MiB. A
+ * log goes with its archives. Only regular files with a log's own name, directly in the directory,
+ * are ever looked at: no other file, no link and nothing behind one.
+ */
+export async function pruneProtocolLogs(directory: string, now = Date.now()): Promise<void> {
+  const root = await lstat(directory).catch(() => undefined);
+  if (!root?.isDirectory()) return;
+  const logs = new Map<string, { files: string[]; bytes: number; writtenAt: number }>();
+  let total = 0;
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const name = entry.isFile() ? logFileName.exec(entry.name)?.[1] : undefined;
+    if (!name) continue;
+    const file = path.join(directory, entry.name);
+    const found = await lstat(file).catch(() => undefined);
+    if (!found?.isFile()) continue;
+    const log = logs.get(name) ?? { files: [], bytes: 0, writtenAt: 0 };
+    log.files.push(file);
+    log.bytes += found.size;
+    log.writtenAt = Math.max(log.writtenAt, found.mtimeMs);
+    logs.set(name, log);
+    total += found.size;
+  }
+  for (const log of [...logs.values()].sort((left, right) => left.writtenAt - right.writtenAt)) {
+    const age = now - log.writtenAt;
+    if (age < atWorkMs || (age <= maxLogAgeMs && total <= maxLogsBytes)) return;
+    for (const file of log.files) await unlink(file).catch(() => undefined);
+    total -= log.bytes;
+  }
+}
+
+/**
+ * The queues of the log files that have lines to write. A task's next session can log while its last
+ * one is still closing: with a queue each, their lines would change places and both would rotate the
+ * file at once.
+ */
+const logFileQueues = new Map<string, ReturnType<typeof createLogFileQueue>>();
+
+function createLogFileQueue(filePath: string, maxBytes: number, maxBackups: number) {
+  let dirReady = false;
+  /** Lines accepted and not yet written: those waiting and those being written. */
+  let queued = 0;
+  let waiting: { readonly text: string; readonly bytes: number }[] = [];
+  let waitingBytes = 0;
+  let timer: NodeJS.Timeout | undefined;
+  let approxBytes = -1;
+  let tail: Promise<void> = Promise.resolve();
+
+  const rotate = async (): Promise<void> => {
+    // Shift backups: .(maxBackups - 1) -> .maxBackups, ..., active -> .1
+    for (let index = maxBackups; index >= 1; index -= 1) {
+      const target = `${filePath}.${index}`;
+      const source = index === 1 ? filePath : `${filePath}.${index - 1}`;
+      if (index === maxBackups) {
+        await unlink(target).catch(() => undefined);
+      }
+      await rename(source, target).catch(() => undefined);
+    }
+    approxBytes = 0;
+  };
+
+  const append = async (lines: typeof waiting): Promise<void> => {
+    if (!dirReady) {
+      await mkdir(path.dirname(filePath), { recursive: true });
+      dirReady = true;
+    }
+    if (approxBytes < 0) {
+      approxBytes = await stat(filePath).then(
+        ({ size }) => size,
+        () => 0,
+      );
+    }
+    let text = "";
+    let bytes = 0;
+    const write = async () => {
+      if (!text) return;
+      await appendFile(filePath, text, { encoding: "utf8", mode: 0o600 });
+      approxBytes += bytes;
+      text = "";
+      bytes = 0;
+    };
+    for (const line of lines) {
+      if (approxBytes + bytes + line.bytes > maxBytes) {
+        await write();
+        await rotate();
+      }
+      text += line.text;
+      bytes += line.bytes;
+    }
+    await write();
+  };
+
+  /** Writes what waits, after any write under way. */
+  const flush = (): void => {
+    clearTimeout(timer);
+    timer = undefined;
+    if (waiting.length === 0) return;
+    const lines = waiting;
+    waiting = [];
+    waitingBytes = 0;
+    tail = tail.then(async () => {
+      await append(lines).catch(() => undefined);
+      queued -= lines.length;
+      if (queued === 0) logFileQueues.delete(filePath);
+    });
+  };
+
+  return {
+    /** `explains`: what tells why an engine failed goes at once, and not down with the lines before. */
+    add(line: () => string, explains: boolean): void {
+      if (queued >= maxQueuedLines) return;
+      const text = line();
+      const bytes = Buffer.byteLength(text, "utf8");
+      if (explains) flush();
+      waiting.push({ text, bytes });
+      waitingBytes += bytes;
+      queued += 1;
+      if (explains || waitingBytes >= fullBufferBytes || waiting.length >= fullBufferLines) flush();
+      // Holds the process until it is written, as a write under way does.
+      else timer ??= setTimeout(flush, appendIntervalMs);
+    },
+    async drain(): Promise<void> {
+      flush();
+      await tail;
+    },
+  };
+}
+
 /**
  * Creates a rotating, redacted per-session NDJSON protocol event logger
  * (`events.<driver>.<session>.log`). Non-blocking and fault-tolerant: disk
- * failures never throw into the active provider session. Returns
+ * failures never throw into the active provider session. Streamed frames reach
+ * the file within a second; what the engine says as it fails, at once. Returns
  * `noopProtocolLogger` when no directory is configured.
  */
 export function createProviderProtocolLogger(
@@ -169,51 +317,19 @@ export function createProviderProtocolLogger(
   const secrets = options.secrets ?? [];
 
   let closed = false;
-  let dirReady = false;
-  let queued = 0;
-  let approxBytes = -1;
-  let tail: Promise<void> = Promise.resolve();
-
-  const rotateIfNeeded = async (nextChunkBytes: number): Promise<void> => {
-    if (approxBytes < 0) {
-      try {
-        approxBytes = (await stat(filePath)).size;
-      } catch {
-        approxBytes = 0;
-      }
-    }
-    if (approxBytes + nextChunkBytes <= maxBytes) return;
-    // Shift backups: .(maxBackups - 1) -> .maxBackups, ..., active -> .1
-    for (let index = maxBackups; index >= 1; index -= 1) {
-      const target = `${filePath}.${index}`;
-      const source = index === 1 ? filePath : `${filePath}.${index - 1}`;
-      if (index === maxBackups) {
-        await unlink(target).catch(() => undefined);
-      }
-      await rename(source, target).catch(() => undefined);
-    }
-    approxBytes = 0;
-  };
 
   const enqueue = (dir: ProtocolLogDirection, event: string, data?: unknown): void => {
-    if (closed || queued >= maxQueuedWrites) return;
-    const line = serializeEntry(dir, driver, sessionKey, event, data, maxEntryChars, secrets);
-    const lineBytes = Buffer.byteLength(line, "utf8");
-    queued += 1;
-    tail = tail
-      .then(async () => {
-        if (!dirReady) {
-          await mkdir(directory, { recursive: true });
-          dirReady = true;
-        }
-        await rotateIfNeeded(lineBytes);
-        await appendFile(filePath, line, { encoding: "utf8", mode: 0o600 });
-        approxBytes += lineBytes;
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        queued -= 1;
-      });
+    if (closed) return;
+    let queue = logFileQueues.get(filePath);
+    if (!queue) {
+      queue = createLogFileQueue(filePath, maxBytes, maxBackups);
+      logFileQueues.set(filePath, queue);
+    }
+    queue.add(
+      () => serializeEntry(dir, driver, sessionKey, event, data, maxEntryChars, secrets),
+      // Only traffic streams. Stderr, errors and the adapter's own notes (exits, timeouts) are rare.
+      dir === "stderr" || dir === "meta" || errorEventPattern.test(event),
+    );
   };
 
   return {
@@ -234,7 +350,7 @@ export function createProviderProtocolLogger(
     },
     async close() {
       closed = true;
-      await tail;
+      await logFileQueues.get(filePath)?.drain();
     },
   };
 }

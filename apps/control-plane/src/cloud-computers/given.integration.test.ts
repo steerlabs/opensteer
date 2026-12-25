@@ -146,6 +146,27 @@ integration("a Cloud Computer an operator gives, with nothing for sale", () => {
     ).resolves.toEqual([]);
   });
 
+  it("makes the next Home of a computer Opensteer comes back to from the release given out now", async () => {
+    const person = await f.createAccount();
+    const { id } = await operator("give", person.id);
+    const home = () =>
+      database
+        .selectFrom("cloudComputers")
+        .select(["generation", "release"])
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow();
+    const { generation, release } = await home();
+    // It was made with an earlier release, Opensteer has left it, and it has ended since.
+    await operator("take-back", id);
+    await database
+      .updateTable("cloudComputers")
+      .set({ release: JSON.stringify({ ...release, version: "1.0.0" }), leftAt: f.now })
+      .where("id", "=", id)
+      .execute();
+    expect(await operator("give", person.id)).toEqual({ id, given: true });
+    expect(await home()).toEqual({ generation: generation + 1, release });
+  });
+
   it("ends by the operator's word, waits 30 days, comes back when given again, or is deleted", async () => {
     const person = await f.createAccount();
     const { id } = await operator("give", person.id);

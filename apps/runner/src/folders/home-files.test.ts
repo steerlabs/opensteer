@@ -4,11 +4,13 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   realpath,
   rename,
   rm,
   symlink,
   truncate,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -72,7 +74,192 @@ function memoryTransfers(): {
   };
 }
 
+/** The real helper, run through a script that counts its starts and first does what `before` says. */
+async function countedHelper(root: string, before = "") {
+  const binary = join(root, "counted-helper");
+  const log = join(root, "starts");
+  await writeFile(log, "");
+  await writeFile(binary, `#!/bin/sh\necho >> "${log}"\n${before}\nexec "${helperBinary}"\n`, {
+    mode: 0o700,
+  });
+  const starts = async () => (await readFile(log, "utf8")).length;
+  return { binary, starts };
+}
+
+// The native helper's tests hold it to the same values, recorded from a released Runner: a cursor or
+// revision that names a root must outlive an update, and a rollback.
+it("names a root and its folder as it always has", async () => {
+  const rows = JSON.parse(
+    await readFile(
+      new URL("../../native-fs-helper/testdata/root-scopes.json", import.meta.url),
+      "utf8",
+    ),
+  ) as {
+    readonly name: string;
+    readonly root: string;
+    readonly identity: Parameters<typeof homeFileRootScope>[1];
+    readonly scope: string;
+  }[];
+  expect(rows.length).toBeGreaterThan(0);
+  for (const { name, root, identity, scope } of rows)
+    expect([name, homeFileRootScope(root, identity)]).toEqual([name, scope]);
+});
+
 describe("HomeFilesHandler", () => {
+  it.skipIf(process.platform === "win32")(
+    "agrees with the helper on the scope of a folder with any name",
+    async () => {
+      const home = join(
+        await realpath(await mkdtemp(join(tmpdir(), "runner-home-files-name-"))),
+        'a "b" \\c\\u2028 \u0001\n<d>&e\u2028f \u{1F680} Schl\u00fcssel',
+      );
+      await mkdir(home);
+      const handler = new HomeFilesHandler({
+        agentHomePath: home,
+        dataDirectory: home,
+        helperBinary,
+      });
+      const signal = AbortSignal.timeout(15_000);
+      const list = {
+        ...fence,
+        type: "host.home-files.list" as const,
+        requestId: randomUUID(),
+        limit: 5,
+        offset: 0,
+        pathSegmentsBase64: [],
+      };
+      try {
+        const first = await handler.handle(list, signal);
+        if (first.kind !== "list") throw new Error("expected list");
+        await expect(
+          handler.handle({ ...list, expectedRootScope: first.rootScope }, signal),
+        ).resolves.toMatchObject({ rootScope: first.rootScope });
+      } finally {
+        await rm(join(home, ".."), { force: true, recursive: true });
+      }
+    },
+  );
+
+  it("starts the helper once for each file operation", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "runner-home-files-starts-")));
+    const home = join(root, "home");
+    await mkdir(home);
+    await writeFile(join(home, "note.txt"), "hello");
+    const { binary, starts } = await countedHelper(root);
+    const handler = new HomeFilesHandler({
+      agentHomePath: home,
+      dataDirectory: root,
+      helperBinary: binary,
+      transfers: memoryTransfers().client,
+    });
+    const signal = AbortSignal.timeout(15_000);
+    const pathSegmentsBase64 = [Buffer.from("note.txt").toString("base64url")];
+    const base = () => ({ ...fence, requestId: randomUUID() });
+    try {
+      const listed = await handler.handle(
+        { ...base(), type: "host.home-files.list", limit: 5, offset: 0, pathSegmentsBase64: [] },
+        signal,
+      );
+      if (listed.kind !== "list") throw new Error("expected list");
+      expect(await starts()).toBe(1);
+      const expectedRootScope = listed.rootScope;
+      const range = { expectedRootScope, maxBytes: 5, offset: 0, pathSegmentsBase64 };
+      await handler.handle({ ...base(), ...range, type: "host.home-files.read" }, signal);
+      expect(await starts()).toBe(2);
+      await handler.handle(
+        { ...base(), type: "host.home-files.resolve", path: "note.txt", allowRelative: true },
+        signal,
+      );
+      expect(await starts()).toBe(3);
+      await handler.handle(
+        {
+          ...base(),
+          expectedRootScope,
+          pathSegmentsBase64,
+          transfer: { id: randomUUID(), token: "t".repeat(43) },
+          type: "host.home-files.download",
+        },
+        signal,
+      );
+      expect(await starts()).toBe(4);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it.each(
+    (["list", "read", "download"] as const).flatMap((operation) =>
+      ["the same name", "nothing"].map((holds) => [operation, holds] as const),
+    ),
+  )(
+    "refuses to %s in a folder that is in the root's place only while the helper opens it (it holds %s)",
+    async (operation, holds) => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), "runner-home-files-swap-")));
+      const [home, mine, theirs, swap] = ["home", "mine", "theirs", "swap"].map((name) =>
+        join(root, name),
+      ) as [string, string, string, string];
+      const back = join(root, "back");
+      await mkdir(join(home, "folder"), { recursive: true });
+      await writeFile(join(home, "folder", "note.txt"), "mine");
+      await mkdir(theirs);
+      if (holds === "the same name") {
+        await mkdir(join(theirs, "folder"));
+        await writeFile(join(theirs, "folder", "note.txt"), "theirs");
+      }
+      // Any later look at the path finds the right folder again.
+      const { binary, starts } = await countedHelper(
+        root,
+        `if [ -e "${swap}" ]; then /bin/mv "${swap}" "${back}"; /bin/mv "${home}" "${mine}"; /bin/mv "${theirs}" "${home}"
+elif [ -e "${back}" ]; then /bin/rm "${back}"; /bin/mv "${home}" "${theirs}"; /bin/mv "${mine}" "${home}"; fi`,
+      );
+      const transfers = memoryTransfers();
+      const handler = new HomeFilesHandler({
+        agentHomePath: home,
+        dataDirectory: root,
+        helperBinary: binary,
+        transfers: transfers.client,
+      });
+      const signal = AbortSignal.timeout(15_000);
+      const folder = [Buffer.from("folder").toString("base64url")];
+      const file = [...folder, Buffer.from("note.txt").toString("base64url")];
+      const base = { ...fence, requestId: randomUUID() };
+      const requests = {
+        list: {
+          ...base,
+          type: "host.home-files.list",
+          limit: 5,
+          offset: 0,
+          pathSegmentsBase64: folder,
+        },
+        read: {
+          ...base,
+          type: "host.home-files.read",
+          maxBytes: 9,
+          offset: 0,
+          pathSegmentsBase64: file,
+        },
+        download: {
+          ...base,
+          type: "host.home-files.download",
+          pathSegmentsBase64: file,
+          transfer: { id: randomUUID(), token: "t".repeat(43) },
+        },
+      } as const;
+      try {
+        const first = await handler.handle(requests.list, signal);
+        if (first.kind !== "list") throw new Error("expected list");
+        await writeFile(swap, "");
+        await expect(
+          handler.handle({ ...requests[operation], expectedRootScope: first.rootScope }, signal),
+        ).rejects.toMatchObject({ code: "revision_mismatch" });
+        expect(await starts()).toBe(2);
+        expect(transfers.uploaded.size).toBe(0);
+      } finally {
+        await rm(root, { force: true, recursive: true });
+      }
+    },
+  );
+
   it("reopens a task folder on its computer without creating directories or following an escape", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "runner-task-files-")));
     const home = join(root, "home"),
@@ -170,6 +357,120 @@ describe("HomeFilesHandler", () => {
       ).rejects.toMatchObject({ code: "revision_mismatch" });
     } finally {
       await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("takes a file in pieces, goes on after a break and never replaces another file", async () => {
+    const base = await realpath(await mkdtemp(join(tmpdir(), "brought-files-")));
+    const agentHome = join(base, "home");
+    await mkdir(join(agentHome, "project"), { recursive: true });
+    const { client, downloads } = memoryTransfers();
+    const make = () =>
+      new HomeFilesHandler({
+        agentHomePath: agentHome,
+        dataDirectory: join(base, "runner"),
+        helperBinary,
+        transfers: client,
+      });
+    const file = Buffer.from("0123456789abcdef");
+    const uploadId = randomUUID();
+    const piece = async (offset: number, end: number, options: object = {}, handler = make()) => {
+      const transfer = { id: randomUUID(), token: "t".repeat(32) };
+      downloads.set(transfer.id, file.subarray(offset, end));
+      return handler.handle(
+        {
+          ...fence,
+          name: "film.mov",
+          offset,
+          requestId: randomUUID(),
+          root: { kind: "task", workspace: "home", folder: "project" },
+          sizeBytes: file.byteLength,
+          type: "host.home-files.put",
+          uploadId,
+          ...(end > offset ? { transfer } : {}),
+          ...options,
+        },
+        new AbortController().signal,
+      );
+    };
+    const uploads = join(agentHome, "project/Uploads");
+    try {
+      expect(await piece(0, 0)).toEqual({ kind: "put", path: null, received: 0 });
+      expect(await piece(0, 6)).toEqual({ kind: "put", path: null, received: 6 });
+      // The same piece again, its answer lost, and one from further on: neither is taken.
+      expect(await piece(0, 6)).toMatchObject({ received: 6 });
+      expect(await piece(9, 12)).toMatchObject({ received: 6 });
+      // A Runner started since goes on where the file ends; two at once take turns.
+      const handler = make();
+      const twice = [piece(6, 11, {}, handler), piece(6, 11, {}, handler)];
+      expect(await Promise.all(twice)).toMatchObject([{ received: 11 }, { received: 11 }]);
+      await expect(piece(11, 16, { sizeBytes: 12 })).rejects.toMatchObject({ code: "bad_request" });
+      await expect(readdir(uploads)).rejects.toThrow();
+      const whole = { kind: "put", path: "Uploads/film.mov", received: 16 };
+      expect(await piece(11, 16)).toEqual(whole);
+      expect(await piece(11, 16)).toEqual(whole);
+      expect(await readFile(join(uploads, "film.mov"))).toEqual(file);
+      expect(await piece(0, 16, { uploadId: randomUUID() })).toMatchObject({
+        path: "Uploads/film 2.mov",
+      });
+      expect((await readdir(uploads)).toSorted()).toEqual(["film 2.mov", "film.mov"]);
+      // Brought again after it was moved away or changed, it is not said to be there: it comes again.
+      await rm(join(uploads, "film.mov"));
+      expect(await piece(0, 0)).toEqual({ kind: "put", path: null, received: 0 });
+      expect(await piece(0, 16)).toEqual(whole);
+      await writeFile(join(uploads, "film.mov"), "0123456789ABCDEF");
+      const later = Date.now() / 1_000 + 5;
+      await utimes(join(uploads, "film.mov"), later, later);
+      expect(await piece(0, 0)).toMatchObject({ path: null, received: 0 });
+      expect(await piece(0, 6)).toMatchObject({ received: 6 });
+      await expect(piece(0, 0, { sizeBytes: 5 })).rejects.toMatchObject({ code: "bad_request" });
+      // A link where the folder belongs leads nowhere.
+      await rm(uploads, { recursive: true });
+      await mkdir(join(base, "elsewhere"));
+      await symlink(join(base, "elsewhere"), uploads);
+      await expect(piece(0, 16, { uploadId: randomUUID() })).rejects.toBeInstanceOf(HomeFilesError);
+      expect(await readdir(join(base, "elsewhere"))).toEqual([]);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it("says that the disk is full, and goes on once there is room", async () => {
+    const base = await realpath(await mkdtemp(join(tmpdir(), "brought-full-")));
+    let full = true;
+    const handler = new HomeFilesHandler({
+      agentHomePath: base,
+      dataDirectory: join(base, "runner"),
+      helperBinary,
+      transfers: {
+        ...memoryTransfers().client,
+        download: async () => {
+          if (full) throw Object.assign(new Error("write"), { code: "ENOSPC" });
+          return Buffer.from("whole");
+        },
+      },
+    });
+    const uploadId = randomUUID();
+    const put = () =>
+      handler.handle(
+        {
+          ...fence,
+          name: "a.bin",
+          offset: 0,
+          requestId: randomUUID(),
+          sizeBytes: 5,
+          transfer: { id: randomUUID(), token: "t".repeat(32) },
+          type: "host.home-files.put",
+          uploadId,
+        },
+        new AbortController().signal,
+      );
+    try {
+      await expect(put()).rejects.toMatchObject({ code: "disk_full" });
+      full = false;
+      expect(await put()).toMatchObject({ path: "Uploads/a.bin", received: 5 });
+    } finally {
+      await rm(base, { recursive: true, force: true });
     }
   });
 

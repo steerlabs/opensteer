@@ -127,6 +127,30 @@ describe("selectionForExecutionComputer", () => {
     ).toEqual(["a", "claude-haiku-5"]);
   });
 
+  it("leaves the free model it started on by itself once the person has their own account", () => {
+    const free = ModelSelectionSchema.parse({
+      modelId: "big-pickle",
+      options: {},
+      providerId: "opencode",
+    });
+    const starter = placement("starter", ["big-pickle"], {
+      defaultAccount: true,
+      modelSelection: free,
+      models: [{ ...free, displayName: "Big Pickle", isDefault: true, options: [] }],
+    });
+    // Added beside its engine's default account, as the web's "Add account" does.
+    const own = placement("own", ["claude-opus-6"]);
+    const last = { environmentId: "mac", harnessInstanceId: "starter", modelSelection: free };
+    const next = (entry: typeof last & { picked?: true }, ...placements: TaskPlacement[]) =>
+      selectionForExecutionComputer({ environmentId: "mac", history: [entry], placements })
+        ?.harnessInstanceId;
+    expect(next(last, starter)).toBe("starter");
+    expect(next(last, own, starter)).toBe("own");
+    expect(next(last, starter, own)).toBe("own");
+    // Picked, it stays.
+    expect(next({ ...last, picked: true }, own, starter)).toBe("starter");
+  });
+
   it("falls back where no account there has it", () => {
     expect(start(wanted("claude-opus-9"))).toEqual(["a", "claude-haiku-5"]);
     expect(start(wanted("claude-opus-6", "codex"))).toEqual(["a", "claude-haiku-5"]);

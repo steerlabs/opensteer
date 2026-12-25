@@ -6,6 +6,7 @@ import { basename, isAbsolute, join, normalize, relative, sep } from "node:path"
 import { fileURLToPath } from "node:url";
 import {
   decodeHomeFileExportBundle,
+  filePieceMaxBytes,
   homeFilesExportManifestMaxBytes,
   homeFilesExportMaxBytes,
   homeFilesMaxBytes,
@@ -39,8 +40,11 @@ import {
   resolveTaskFolder,
 } from "./agent-home.js";
 import { AgentHomeHandoverError, AgentHomePacker } from "./agent-home-handover.js";
+import { BroughtFiles, diskFull } from "./brought-files.js";
 import { FileSearch } from "./file-search.js";
 
+/** Where a file a person brings to a task goes, in the folder the task works in. */
+const broughtFolder = "Uploads";
 const outputImageFilenamePattern = /^[a-f0-9]{64}\.(png|jpg|jpeg|gif|webp|avif|svg)$/u;
 
 export class HomeFilesError extends Error {
@@ -60,6 +64,10 @@ export type HomeFileOperationRequest = Exclude<
   { readonly type: "host.home-files.cancel" }
 >;
 
+/**
+ * Names a root and the folder found there to the Host, which keeps it in cursors and revisions: it
+ * must stay as it is. The native helper computes the same.
+ */
 export function homeFileRootScope(root: string, identity: NativeDirectoryIdentity): string {
   return createHash("sha256")
     .update(JSON.stringify([root, identity]))
@@ -232,6 +240,7 @@ export class HomeFilesHandler {
   readonly #transfers: HomeFilesTransferClient | undefined;
   readonly #packer: AgentHomePacker;
   readonly #search = new FileSearch();
+  readonly #brought: BroughtFiles;
   #agentHomePath: string | undefined;
 
   constructor(options: {
@@ -256,6 +265,7 @@ export class HomeFilesHandler {
       timeoutMilliseconds: 60_000,
     });
     this.#packer = new AgentHomePacker({ dataDirectory: options.dataDirectory });
+    this.#brought = new BroughtFiles(join(options.dataDirectory, "brought-files"));
   }
 
   /** Ends a copy of Agent home still being read, with the connection that asked for it. */
@@ -296,6 +306,8 @@ export class HomeFilesHandler {
           return await this.#download(request, signal);
         case "host.home-files.write":
           return await this.#write(request, signal);
+        case "host.home-files.put":
+          return await this.#put(request, signal);
         case "host.home-files.instructions":
           return await this.#instructions(signal);
         case "host.home-files.interface":
@@ -348,7 +360,7 @@ export class HomeFilesHandler {
     }
   }
 
-  async #pinRoot(rootKind: HomeFileRootKind, signal: AbortSignal) {
+  async #root(rootKind: HomeFileRootKind, signal: AbortSignal): Promise<string> {
     let root =
       rootKind === "output-images"
         ? join(this.#dataDirectory, "images")
@@ -370,9 +382,14 @@ export class HomeFilesHandler {
     if (!root) {
       throw new HomeFilesError("unavailable", "Agent home is not ready on this computer");
     }
+    return root;
+  }
+
+  /** Names a root before several operations, or one that reads no file, are done in it. */
+  async #pinRoot(rootKind: HomeFileRootKind, signal: AbortSignal) {
+    const root = await this.#root(rootKind, signal);
     const expectedRootIdentity = await this.#helper.directoryIdentity({ root, path: "." }, signal);
-    const rootScope = homeFileRootScope(root, expectedRootIdentity);
-    return { root, expectedRootIdentity, rootScope };
+    return { root, expectedRootIdentity, rootScope: homeFileRootScope(root, expectedRootIdentity) };
   }
 
   #assertOutputImageSegment(rootKind: HomeFileRootKind, segments: readonly string[]): void {
@@ -390,16 +407,11 @@ export class HomeFilesHandler {
     request: Extract<HomeFileOperationRequest, { readonly type: "host.home-files.list" }>,
     signal: AbortSignal,
   ): Promise<Extract<RunnerHomeFileData, { readonly kind: "list" }>> {
-    const { root, expectedRootIdentity, rootScope } = await this.#pinRoot(
-      request.root ?? "agent-home",
-      signal,
-    );
-    if (request.expectedRootScope && request.expectedRootScope !== rootScope)
-      throw new HomeFilesError("revision_mismatch", "Root identity no longer matches");
+    const root = await this.#root(request.root ?? "agent-home", signal);
     const listing = await this.#helper.filesList(
       {
         root,
-        expectedRootIdentity,
+        ...(request.expectedRootScope ? { expectedRootScope: request.expectedRootScope } : {}),
         pathSegmentsBase64: request.pathSegmentsBase64,
         limit: request.limit,
         offset: request.offset,
@@ -436,7 +448,7 @@ export class HomeFilesHandler {
         hasMore,
         nextOffset,
       },
-      rootScope,
+      rootScope: homeFileRootScope(root, listing.rootIdentity),
     };
   }
 
@@ -446,14 +458,11 @@ export class HomeFilesHandler {
   ): Promise<Extract<RunnerHomeFileData, { readonly kind: "read" }>> {
     const rootKind = request.root ?? "agent-home";
     this.#assertOutputImageSegment(rootKind, request.pathSegmentsBase64);
-    const { root, expectedRootIdentity, rootScope } = await this.#pinRoot(rootKind, signal);
-    if (request.expectedRootScope && request.expectedRootScope !== rootScope) {
-      throw new HomeFilesError("revision_mismatch", "Root identity no longer matches");
-    }
+    const root = await this.#root(rootKind, signal);
     const result = await this.#helper.filesReadRange(
       {
         root,
-        expectedRootIdentity,
+        ...(request.expectedRootScope ? { expectedRootScope: request.expectedRootScope } : {}),
         pathSegmentsBase64: request.pathSegmentsBase64,
         offset: request.offset,
         maxBytes: request.maxBytes,
@@ -470,7 +479,7 @@ export class HomeFilesHandler {
       eof: result.eof,
       metadata: result.metadata,
       offset: result.offset,
-      rootScope,
+      rootScope: homeFileRootScope(root, result.rootIdentity),
     };
   }
 
@@ -478,10 +487,7 @@ export class HomeFilesHandler {
     request: Extract<HomeFileOperationRequest, { readonly type: "host.home-files.resolve" }>,
     signal: AbortSignal,
   ): Promise<Extract<RunnerHomeFileData, { readonly kind: "resolve" }>> {
-    const { root, expectedRootIdentity, rootScope } = await this.#pinRoot(
-      request.root ?? "agent-home",
-      signal,
-    );
+    const root = await this.#root(request.root ?? "agent-home", signal);
     const allowRelative = request.allowRelative === true;
     const allowTilde = request.allowTilde === true;
     let value = request.path;
@@ -568,13 +574,7 @@ export class HomeFilesHandler {
     const segments = rawParts.map((part) => Buffer.from(part).toString("base64url"));
     const key = encodeRootedFileKey(segments);
     const probe = await this.#helper.filesReadRange(
-      {
-        root,
-        expectedRootIdentity,
-        pathSegmentsBase64: segments,
-        offset: 0,
-        maxBytes: 1,
-      },
+      { root, pathSegmentsBase64: segments, offset: 0, maxBytes: 1 },
       signal,
     );
     return {
@@ -582,7 +582,7 @@ export class HomeFilesHandler {
       key,
       metadata: probe.metadata,
       name: basename(candidate),
-      rootScope,
+      rootScope: homeFileRootScope(root, probe.rootIdentity),
     };
   }
 
@@ -608,10 +608,7 @@ export class HomeFilesHandler {
     }
     const rootKind = request.root ?? "agent-home";
     this.#assertOutputImageSegment(rootKind, request.pathSegmentsBase64);
-    const { root, expectedRootIdentity, rootScope } = await this.#pinRoot(rootKind, signal);
-    if (request.expectedRootScope && request.expectedRootScope !== rootScope) {
-      throw new HomeFilesError("revision_mismatch", "Root identity no longer matches");
-    }
+    const root = await this.#root(rootKind, signal);
     const purposeLimit =
       request.purpose === "ui-build"
         ? uiBuildMaximumBytes
@@ -622,10 +619,10 @@ export class HomeFilesHandler {
     const download = await this.#helper.filesDownload(
       {
         root,
-        expectedRootIdentity,
+        ...(request.expectedRootScope ? { expectedRootScope: request.expectedRootScope } : {}),
         pathSegmentsBase64: request.pathSegmentsBase64,
-        offset: 0,
-        length: 0,
+        offset: request.range?.offset ?? 0,
+        length: request.range?.length ?? 0,
         ...(request.expectedFileRevision
           ? { expectedFileRevision: request.expectedFileRevision }
           : {}),
@@ -656,10 +653,51 @@ export class HomeFilesHandler {
         kind: "download",
         length: download.length,
         metadata: download.metadata,
-        rootScope,
+        rootScope: homeFileRootScope(root, download.rootIdentity),
       };
     } finally {
       download.stream.destroy();
+    }
+  }
+
+  async #put(
+    request: Extract<HomeFileOperationRequest, { readonly type: "host.home-files.put" }>,
+    signal: AbortSignal,
+  ): Promise<Extract<RunnerHomeFileData, { readonly kind: "put" }>> {
+    const { transfer } = request;
+    const transfers = this.#transfers;
+    if (transfer && !transfers)
+      throw new HomeFilesError("unavailable", "File transfer transport is unavailable");
+    const { root, expectedRootIdentity } = await this.#pinRoot(
+      request.root ?? "agent-home",
+      signal,
+    );
+    try {
+      const { received, name } = await this.#brought.put({
+        folder: async () => {
+          const folder = { root, path: broughtFolder, expectedRootIdentity };
+          await this.#helper.createDirectory(folder, signal).catch((error: unknown) => {
+            if (!(error instanceof NativeFsHelperError && error.code === "already-exists"))
+              throw error;
+          });
+          // Pinned and never through a link, whoever made it.
+          await this.#helper.directoryIdentity({ root, path: broughtFolder }, signal);
+          return join(root, broughtFolder);
+        },
+        name: attachmentFileName(request.name),
+        offset: request.offset,
+        read: transfer
+          ? () => transfers!.download(transfer, filePieceMaxBytes, signal, request)
+          : null,
+        sizeBytes: request.sizeBytes,
+        uploadId: request.uploadId,
+      });
+      return { kind: "put", path: name === null ? null : `${broughtFolder}/${name}`, received };
+    } catch (error) {
+      if (diskFull(error))
+        throw new HomeFilesError("disk_full", "There is no room for this file on this computer.");
+      if (error instanceof RangeError) throw new HomeFilesError("bad_request", error.message);
+      throw error;
     }
   }
 

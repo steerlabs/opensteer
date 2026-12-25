@@ -1371,6 +1371,98 @@ integration("notification decision boundary", () => {
         expect(views.filter((view) => view.messageId === routine.id)).toEqual([]);
       }
     });
+    it.for([
+      ["another helper still works", false],
+      ["it was the last helper", true],
+    ] as const)(
+      "a reply to a helper's result alerts the person only once no helper is left (%s)",
+      async ([, last], { storeFixture }) => {
+        const {
+          createFixture,
+          store,
+          database,
+          startRequestRun,
+          finishRequestRun,
+          text,
+          appendCompletedReply,
+          decideCommitted,
+          observedViews,
+        } = storeFixture;
+        const fixture = await createFixture("helpers-at-work");
+        await store.recordHarnessCatalogs({
+          catalogs: [
+            HarnessInstanceCatalogSchema.parse({
+              continuationIdentity: {
+                continuationKey: "runner:v1:gloDaTsWIkNBQ7kNDmrhYJ4LgXV9NgDqGfcuVjZ08-Y",
+                driverKind: HarnessIdSchema.parse("native"),
+              },
+              driverKind: "native",
+              harnessInstanceId: fixture.harnessInstance.id,
+              models: [
+                {
+                  displayName: "GPT-5.6 Sol",
+                  isDefault: true,
+                  modelId: modelSelection.modelId,
+                  options: [],
+                  providerId: modelSelection.providerId,
+                },
+              ],
+              status: "ready",
+            }),
+          ],
+          environmentId: fixture.environmentId,
+          expectedRevisions: new Map([
+            [fixture.harnessInstance.id, fixture.harnessInstance.runtimeRevision],
+          ]),
+        });
+        await startRequestRun(fixture);
+        const [first, second] = await Promise.all(
+          ["first", "second"].map((name) =>
+            store.delegateThread({
+              accessMode: "auto",
+              createdBy: fixture.ownerId,
+              environmentId: fixture.environmentId,
+              harnessInstanceId: fixture.harnessInstance.id,
+              idempotencyKey: `helpers-at-work-${name}`,
+              modelSelection,
+              origin: { kind: "run", parentRunId: fixture.runId, parentThreadId: fixture.threadId },
+              task: text("Port one file"),
+              title: `Port the ${name}`,
+            }),
+          ),
+        );
+        await finishRequestRun(fixture);
+        const result = await store.enqueueThreadInput({
+          content: text("Task completed"),
+          idempotencyKey: randomUUID(),
+          policy: "queue",
+          requestedBy: fixture.ownerId,
+          threadId: fixture.threadId,
+          source: {
+            kind: "platform",
+            cause: "assignment-result",
+            referenceId: first!.assignment.id,
+            sourceRunId: first!.run.id,
+          },
+        });
+        await database
+          .updateTable("delegations")
+          .set({ status: "completed", resultStatus: "delivered", finishedAt: new Date() })
+          .where(
+            "childThreadId",
+            "in",
+            [first!, ...(last ? [second!] : [])].map(({ thread }) => thread.id),
+          )
+          .execute();
+        const next = { ...fixture, runId: result.run!.id };
+        await startRequestRun(next);
+        const reply = await appendCompletedReply(next, text("One more is back."));
+        await decideCommitted(next);
+        const alerts = (await observedViews()).map((view) => view.messageId);
+        expect(alerts.includes(reply.id)).toBe(last);
+      },
+    );
+
     it("alerts only for the Voice relay of delegated work, never the task's own reply or failure", async ({
       storeFixture,
     }) => {

@@ -9,6 +9,7 @@ import type {
   LocalProfileBinding,
 } from "@opensteer/protocol/browser";
 import type { PageEndReason } from "./page-ownership.js";
+import type { SiteStorage } from "./site-storage.js";
 import type { PageSize, PersonViewport } from "./surface-ledger.js";
 import type { ViewportCapture, ViewportCaptureRequest } from "./viewport-capture.js";
 
@@ -570,6 +571,10 @@ export interface LaunchedBrowser {
     cookies: readonly BrowserCookie[],
     deadline: AbortSignal,
   ): Promise<void>;
+  /** Reads the live context's raw CDP cookies without modifying or closing anything. */
+  readCookies?(deadline: AbortSignal): Promise<readonly unknown[]>;
+  /** What sites keep beside cookies, one address at a time; only a profile has it. */
+  readonly siteStorage?: SiteStorage | undefined;
 }
 
 /** Engine support for profiles stored natively on this computer. */

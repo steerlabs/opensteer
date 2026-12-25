@@ -98,7 +98,6 @@ export async function publishThreadSummaryValues(
       "ps.id as providerSessionId",
       "ps.continuationIdentity as continuationIdentity",
       "ps.contextSnapshot",
-      sql<boolean>`ps.context_snapshot is not null`.as("hasContextSnapshot"),
       threadPendingRequestsSelection,
       threadStartedByOtherSelection,
       threadVisitSelection,
@@ -107,7 +106,7 @@ export async function publishThreadSummaryValues(
     .select(threadProviderRetry.as("retry"))
     // Schemas before 0250 have no queued execution choice.
     .select((schema === "current" ? queuedExecutions : sql<null>`null`).as("queuedExecutions"))
-    .where("threads.id", "in", [...work.keys()])
+    .where(sql<boolean>`threads.id = any(${[...work.keys()]}::text[])`)
     .orderBy("threads.id")
     .execute();
   const threads = await taskPageThreadsFromRows(

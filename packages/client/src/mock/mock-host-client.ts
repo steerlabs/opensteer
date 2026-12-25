@@ -39,7 +39,12 @@ import {
   mockInputQueue,
 } from "./mock-scoped-personal.js";
 import type { ThreadViewSource, ThreadViewState } from "../host/scoped-thread-reader.js";
-import { FileSearchInputSchema, type FoundFile, type PluginChange } from "@opensteer/protocol";
+import {
+  FilePutInputSchema,
+  FileSearchInputSchema,
+  type FoundFile,
+  type PluginChange,
+} from "@opensteer/protocol";
 import type { FileSearchPlace } from "../host/client.js";
 import { nameConnectionFromHost } from "../host/host-connection.js";
 import { disposeMessageOutbox } from "../host/message-outbox.js";
@@ -102,7 +107,7 @@ import type { IdReference } from "../references/links.js";
 import { parseReferenceHref, type ReferenceId } from "@opensteer/core";
 import { AssetUrlStore } from "../host/asset-urls.js";
 import { ReferenceStore } from "../references/store.js";
-import { TranscriptFileController } from "../host/transcript-files.js";
+import { sleepingFileComputer, TranscriptFileController } from "../host/transcript-files.js";
 import { openWaitingMessageEditor } from "../host/waiting-message-editor.js";
 import { hostsDeployment } from "../computers/computers.js";
 import { isPhoneMachine } from "../computers/devices-screen.js";
@@ -218,7 +223,7 @@ import {
   type HomeSetupState,
   type HomeSuggestion,
 } from "../host/home-suggestions.js";
-import type { PersonShowMessage } from "@opensteer/protocol";
+import type { WorkspaceResult, WorkspaceTarget } from "@opensteer/protocol";
 import { RunPlaceStore } from "../host/run-place.js";
 import { compareTaskOrder } from "../host/task-entries.js";
 import { sharedDisplayStreams } from "../integrations/phone-display-stream.js";
@@ -790,6 +795,8 @@ const mockClaudeCommands = [
   { kind: "skill", name: "pdf", description: "Read, fill in, merge and create PDF files" },
 ];
 /** The one folder every task of this mock works in. */
+/** How much of each file brought in pieces is there, by its upload. */
+const mockBroughtFiles = new Map<string, number>();
 const mockFolder: readonly FoundFile[] = [
   { kind: "directory", path: "docs" },
   { kind: "directory", path: "src" },
@@ -2365,6 +2372,15 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         return rpcSuccess({ status: "unavailable" as const });
       }
     },
+    "file.put": async ({ name, offset, sizeBytes, uploadId }, { binaryBody }) => {
+      const there = mockBroughtFiles.get(uploadId) ?? 0;
+      let bytes = 0;
+      for await (const chunk of binaryBody ?? []) bytes += chunk.byteLength;
+      const received = offset === there ? there + bytes : there;
+      mockBroughtFiles.set(uploadId, received);
+      const path = received === sizeBytes ? `Uploads/${name}` : null;
+      return rpcSuccess({ status: "ok" as const, path, received });
+    },
     "file.search": async ({ place, query }) => {
       const { environments, threads } = client.getSnapshot();
       const environmentId =
@@ -3255,7 +3271,7 @@ async function executeMockCommand(
         ...(command.title ? {} : { generateTitle: true }),
         title: command.title ?? provisionalThreadTitle(body || (file?.name ?? "")),
       });
-      if (command.execution) client.rememberTaskChoice(selection, accessMode);
+      if (command.execution) client.rememberTaskChoice(selection, accessMode, false);
       const { running: _running, ...result } = await client.sendMessage({
         body,
         clientSendKey: command.idempotencyKey,
@@ -3477,7 +3493,7 @@ async function executeMockCommand(
             ...(command.defaultModel === undefined ? {} : { defaultModel: command.defaultModel }),
             ...(command.favorite ? { favorite: command.favorite } : {}),
             ...(command.hiddenModel ? { hiddenModel: command.hiddenModel } : {}),
-            ...(command.selection ? { selection: command.selection } : {}),
+            ...(command.selection ? { picked: true, selection: command.selection } : {}),
           }),
           type: command.type,
         }),
@@ -3908,6 +3924,15 @@ async function executeMockCommand(
         hostApi["commands.dispatch"].success.parse({ type: command.type, profile }),
       );
     }
+    case "browser.sign-in.copy": {
+      return rpcSuccess(
+        hostApi["commands.dispatch"].success.parse({
+          copied: 0,
+          skipped: [],
+          type: command.type,
+        }),
+      );
+    }
     case "computer.view.close":
     case "computer.view.renew":
       if (!client.computerViews) return unsupportedMockRpc();
@@ -4248,6 +4273,7 @@ export const mockMainComputerScenes = [
   "cloud-ready",
   "cloud-put-off",
   "moving",
+  "moving-copying",
   "moving-packing",
   "moving-waiting",
   "stopping",
@@ -4278,6 +4304,12 @@ export function mockMainComputerStatus(
       };
     case "moving":
       return { ...ok, state: "moving", change: { step: "preparing" }, target: to };
+    case "moving-copying":
+      return {
+        ...ok,
+        change: { step: "backing-up", fraction: 0.4, whileWorking: true },
+        target: to,
+      };
     case "moving-packing":
       return {
         ...ok,
@@ -4425,19 +4457,18 @@ export class MockHostClient implements HostClient {
   subscribePluginEngine(listener: (engine: PluginEngineStateView) => void): () => void {
     return this.#state.enginePlugins.subscribeEngine(listener);
   }
-  readonly #personShowListeners = new Set<(message: PersonShowMessage) => void>();
-  subscribePersonShow(listener: (message: PersonShowMessage) => void): () => void {
-    this.#personShowListeners.add(listener);
-    return () => this.#personShowListeners.delete(listener);
+  #answer: Parameters<NonNullable<HostClient["bindScreen"]>>[0] | null = null;
+  bindScreen(answer: Parameters<NonNullable<HostClient["bindScreen"]>>[0]) {
+    this.#answer = answer;
+    return () => {
+      if (this.#answer === answer) this.#answer = null;
+    };
   }
-  /** A transient Host delivery for local demos, with the same lifecycle filter. */
-  receivePersonShow(message: PersonShowMessage): void {
-    if (
-      this.getSnapshot().session !== "authenticated" ||
-      this.#lifecycle?.getSnapshot().visibility === "background"
-    )
-      return;
-    for (const listener of this.#personShowListeners) listener(message);
+  /** What an agent gets from this window: what is on it, or where `target` took it. */
+  async askScreen(target?: WorkspaceTarget): Promise<WorkspaceResult> {
+    if (!this.#answer || this.getSnapshot().session !== "authenticated")
+      return { status: "unavailable" };
+    return this.#answer(target ? { target } : {}, new AbortController().signal);
   }
   readonly automaticModelsAvailable: () => boolean;
   readonly getAccess = getAccess.bind(this);
@@ -4615,6 +4646,7 @@ export class MockHostClient implements HostClient {
     );
     this.transcriptFiles = new TranscriptFileController({
       images: { store: this.assetUrls, deploymentId: () => this.#state.getSnapshot().deploymentId },
+      sleepingComputer: (threadId) => sleepingFileComputer(this.#state.getSnapshot(), threadId),
       rpc: {
         openFile: async (input, signal) =>
           unwrapRpcResult(await this.rpc["file.open"](input, signal ? { signal } : undefined)),
@@ -5897,6 +5929,12 @@ export class MockHostClient implements HostClient {
     return new Map(output.map(({ id, text }) => [id, text]));
   }
 
+  async putFile(...[piece, body, signal]: Parameters<HostClient["putFile"]>) {
+    return unwrapRpcResult(
+      await this.rpc["file.put"](FilePutInputSchema.parse(piece), { body, signal }),
+    );
+  }
+
   async searchFiles(place: FileSearchPlace, query: string, signal: AbortSignal) {
     return unwrapRpcResult(
       await this.rpc["file.search"](FileSearchInputSchema.parse({ place, query }), { signal }),
@@ -6237,7 +6275,7 @@ export class MockHostClient implements HostClient {
     this.references.dispose();
     this.transcriptFiles.dispose();
     this.assetUrls.dispose();
-    this.#personShowListeners.clear();
+    this.#answer = null;
     this.browserHistory.dispose();
     this.#computerViews.clear();
     this.#worldSubscription();
@@ -13840,6 +13878,7 @@ class MockHostState {
   rememberTaskChoice(
     task: Pick<ThreadSummary, "environmentId" | "harnessInstanceId" | "modelSelection">,
     accessMode?: ThreadAccessMode,
+    picked = true,
   ): void {
     const { environments, executionPreferences, harnesses } = this.snapshot;
     const placement = placementForSelection(threadPlacementOptions(environments, harnesses), task);
@@ -13847,6 +13886,7 @@ class MockHostState {
     const forced = placement !== null && engineAccessMode(preferred, placement) !== preferred;
     this.rememberExecution({
       ...(accessMode && !forced ? { accessMode } : {}),
+      picked,
       selection: ExecutionSelectionSchema.parse({
         environmentId: task.environmentId,
         harnessInstanceId: task.harnessInstanceId,
@@ -16984,6 +17024,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     tabReopenAvailable: true,
     tabPinsAvailable: true,
     browserProfileManageAvailable: true,
+    browserSignInCopyAvailable: true,
     searchSuggestionsAvailable: true,
     ownerViewWindowsAvailable: true,
     voiceAvailable: true,

@@ -2,18 +2,24 @@ import { ThreadIdSchema } from "@opensteer/core";
 import {
   FileSourceSchema,
   FileResourceSchema,
+  filePieceMaxBytes,
+  transcriptFileContentMaxBytes,
   TranscriptFileOpenSchema,
   TranscriptFileContentSchema,
   type FileSource,
+  type FileRange,
   type FileResource,
   type TranscriptFileOpen,
   type TranscriptFileContent,
 } from "@opensteer/protocol";
 import type { ReferenceReadPorts } from "../references/contracts.js";
 import type { AssetUrlStore } from "./asset-urls.js";
+import type { HostSnapshot } from "./client.js";
+import { environmentWakesForTask } from "./thread-placement.js";
 import {
   classifyClientFailure,
   clientEndpointUnavailable,
+  hostUnanswered,
   isMissingClientResource,
 } from "../connections/operation-error.js";
 
@@ -41,6 +47,10 @@ interface Operation<T> {
   users: number;
 }
 const textCacheLimit = 4 * 1024 * 1024;
+/** How long a lost piece of a download waits before each next try: about a minute in all. */
+const pieceWaitsMs = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
+/** How long the Home waits for a computer it wakes. One request ends well before that. */
+const wakingMs = 3 * 60_000;
 function cancelled() {
   const error = new Error("File view ended");
   error.name = "AbortError";
@@ -50,6 +60,16 @@ function cancelled() {
 export interface TranscriptFileImages {
   readonly store: Pick<AssetUrlStore, "seed">;
   readonly deploymentId: () => string | null;
+}
+
+/** The name of a task's computer while it sleeps or wakes: opening a file there starts it. */
+export function sleepingFileComputer(
+  { environments, threads }: Pick<HostSnapshot, "environments" | "threads">,
+  threadId: string | null,
+): string | null {
+  const thread = threads.find(({ id }) => id === threadId);
+  const environment = environments.find(({ id }) => id === thread?.environmentId);
+  return environment && environmentWakesForTask(environment) ? environment.name : null;
 }
 
 export class TranscriptFileController {
@@ -62,6 +82,7 @@ export class TranscriptFileController {
   >();
   readonly #ownerSignal: AbortSignal | undefined;
   readonly #images: TranscriptFileImages | undefined;
+  readonly #sleepingComputer: (threadId: string | null) => string | null;
   #bytes = 0;
   #generation = 0;
   #disposed = false;
@@ -70,14 +91,39 @@ export class TranscriptFileController {
     readonly ownerSignal?: AbortSignal;
     /** Where an image's preview, minted by the open itself, is kept for the viewer to show. */
     readonly images?: TranscriptFileImages;
+    /** `sleepingFileComputer`, of the snapshot as it is now. */
+    readonly sleepingComputer?: (threadId: string | null) => string | null;
   }) {
     this.#ports = options.rpc;
     this.#images = options.images;
+    this.#sleepingComputer = options.sleepingComputer ?? (() => null);
     this.#ownerSignal = options.ownerSignal;
     if (this.#ownerSignal?.aborted) this.dispose();
     else this.#ownerSignal?.addEventListener("abort", this.#retire, { once: true });
   }
   readonly #retire = () => this.dispose();
+  sleepingComputer(threadId: string | null): string | null {
+    return this.#sleepingComputer(threadId);
+  }
+  /** Asks again while the computer wakes: the Home goes on waking it when a request ends. */
+  async #onceAwake<T>(
+    threadId: string | null,
+    signal: AbortSignal,
+    read: () => Promise<T>,
+  ): Promise<T> {
+    const until = Date.now() + wakingMs;
+    let sleeping = false;
+    for (;;) {
+      sleeping ||= this.#sleepingComputer(threadId) !== null;
+      try {
+        return await read();
+      } catch (error) {
+        const failure = classifyClientFailure(error);
+        const waited = hostUnanswered(failure) && failure.reason.endsWith("timed-out");
+        if (!sleeping || !waited || signal.aborted || Date.now() >= until) throw error;
+      }
+    }
+  }
   open(
     threadId: string | null,
     source: FileSource,
@@ -91,7 +137,9 @@ export class TranscriptFileController {
     return this.#share(this.#opens, key, signal, async (controller, generation) => {
       try {
         const value = TranscriptFileOpenSchema.parse(
-          await this.#ports.openFile(input, controller.signal),
+          await this.#onceAwake(input.threadId, controller.signal, () =>
+            this.#ports.openFile(input, controller.signal),
+          ),
         );
         this.#assertCurrent(controller, generation);
         this.#forget(key);
@@ -138,16 +186,20 @@ export class TranscriptFileController {
     threadId: string | null,
     resource: FileResource,
     signal?: AbortSignal,
+    range?: FileRange,
   ): Promise<TranscriptFileDownload> {
     const input = {
       threadId: threadId === null ? null : ThreadIdSchema.parse(threadId),
       resource: FileResourceSchema.parse(resource),
+      ...(range ? { range } : {}),
     };
-    const key = JSON.stringify([input.threadId, input.resource]);
+    const key = JSON.stringify([input.threadId, input.resource, range]);
     return this.#share(this.#downloads, key, signal, async (controller, generation) => {
       try {
         const content = TranscriptFileContentSchema.parse(
-          await this.#ports.readFile(input, controller.signal),
+          await this.#onceAwake(input.threadId, controller.signal, () =>
+            this.#ports.readFile(input, controller.signal),
+          ),
         );
         this.#assertCurrent(controller, generation);
         return { status: "ok", ...content };
@@ -165,6 +217,42 @@ export class TranscriptFileController {
         return { status: clientEndpointUnavailable(failure) ? "unreachable" : "failed" };
       }
     });
+  }
+  /** The original of a file of any size, in pieces; one the line lost is asked for again. */
+  async whole(
+    threadId: string | null,
+    file: { readonly resource: FileResource; readonly sizeBytes: number },
+    onProgress: (share: number) => void,
+    signal?: AbortSignal,
+  ): Promise<
+    | { readonly status: "ok"; readonly bytes: Blob }
+    | Exclude<TranscriptFileDownload, { readonly status: "ok" }>
+  > {
+    const { resource, sizeBytes } = file;
+    const inPieces = sizeBytes > transcriptFileContentMaxBytes;
+    const parts: Blob[] = [];
+    let waits = 0;
+    for (let offset = 0; offset < sizeBytes || parts.length === 0;) {
+      const part = await this.download(
+        threadId,
+        resource,
+        signal,
+        inPieces ? { length: Math.min(filePieceMaxBytes, sizeBytes - offset), offset } : undefined,
+      );
+      if (part.status === "unreachable" && inPieces && waits < pieceWaitsMs.length) {
+        await new Promise((resolve) => setTimeout(resolve, pieceWaitsMs[waits]));
+        waits++;
+        continue;
+      }
+      if (part.status !== "ok") return part;
+      if (part.bytes.byteLength === 0 && offset < sizeBytes) return { status: "failed" };
+      waits = 0;
+      // A Blob each, which the browser may keep on the disk, not one array of the whole file.
+      parts.push(new Blob([part.bytes as Uint8Array<ArrayBuffer>]));
+      offset += part.bytes.byteLength;
+      if (inPieces) onProgress(offset / sizeBytes);
+    }
+    return { status: "ok", bytes: new Blob(parts) };
   }
   /** A file's original bytes when only its source is known, as a copy or save of it needs. */
   async original(

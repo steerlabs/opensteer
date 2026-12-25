@@ -42,9 +42,35 @@ describe("MessagingRelayHub", () => {
     hub.detach(peer, "transport-disconnected");
     expect(changed).toEqual([runnerId, runnerId]);
   });
+
+  it("announces a delivery only to a connected computer that takes the announcement", () => {
+    const hub = new MessagingRelayHub();
+    const send = vi.fn(async () => {
+      throw new Error("The socket closed");
+    });
+    const peer = { close: () => undefined, id: "messaging-peer", send };
+    const expiresAt = new Date(Date.now() + 30_000).toISOString();
+    const older = stream(expiresAt);
+    const { runnerId } = older.identity;
+    hub.deliveriesAvailable(runnerId);
+    hub.attach(peer, older);
+    hub.deliveriesAvailable(runnerId);
+    expect(send).not.toHaveBeenCalled();
+    hub.detach(peer, "transport-disconnected");
+    hub.attach(peer, stream(expiresAt, { deliveryWake: 1 }));
+    // Its socket failing is not the caller's concern: the computer asks as it connects again.
+    hub.deliveriesAvailable(runnerId);
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      ...older.fence,
+      type: "host.deliveries.available",
+    });
+  });
 });
 
-function stream(streamLeaseExpiresAt: string): RunnerAuxiliaryStream {
+function stream(
+  streamLeaseExpiresAt: string,
+  offered: { readonly deliveryWake?: 1 } = {},
+): RunnerAuxiliaryStream {
   const runnerId = RunnerIdSchema.parse("rnr_11111111-1111-4111-8111-111111111111");
   const bootId = RunnerBootIdSchema.parse("rbt_11111111-1111-4111-8111-111111111111");
   const connectionId = RunnerConnectionIdSchema.parse("rcn_11111111-1111-4111-8111-111111111111");
@@ -75,6 +101,7 @@ function stream(streamLeaseExpiresAt: string): RunnerAuxiliaryStream {
       fence,
       modules: {
         messaging: {
+          ...offered,
           capabilities: [
             {
               manifest: slackChannelProviderManifest,

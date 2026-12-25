@@ -444,7 +444,13 @@ vi.mock("react-native-reanimated", () => {
   const transition = { duration: () => undefined };
   return {
     default: { View },
-    Easing: { inOut: () => undefined, sin: () => undefined, linear: () => undefined },
+    Easing: {
+      cubic: () => undefined,
+      inOut: () => undefined,
+      linear: () => undefined,
+      out: () => undefined,
+      sin: () => undefined,
+    },
     cancelAnimation: () => undefined,
     withRepeat: (value: number) => value,
     LayoutAnimationConfig: ({ children }: { children?: ReactNode }) => <>{children}</>,

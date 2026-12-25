@@ -30,9 +30,13 @@ export function pageBarRoom(width: number | null): {
 }
 
 /**
- * Whether a Mac app's Keyboard stands in its bar `width` wide, beside Back, chat, Tabs and More:
- * narrower, it waits in More, so the app's name keeps room to be read.
+ * Whether a Mac app's Keyboard stands in its bar `width` wide, beside Back, chat, Tabs and More, or
+ * beside More alone where iPhone Duo's column holds the others (`rail`): narrower, it waits in
+ * More, so the app's name keeps room to be read.
  */
-export function keyboardFits(width: number | null): boolean {
-  return width === null || width - 2 * space[12] - 4 * space[8] - 5 * touchTarget >= appLeast;
+export function keyboardFits(width: number | null, rail: boolean): boolean {
+  const [controls, gaps] = rail ? [2, 2] : [5, 4];
+  return (
+    width === null || width - 2 * space[12] - gaps * space[8] - controls * touchTarget >= appLeast
+  );
 }

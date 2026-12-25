@@ -18,7 +18,12 @@ import type { FastifyInstance } from "fastify";
 /** Writes this Home's plaintext archive to `output` (`exportDeployment`). */
 export type ExportArchive = (
   output: Writable,
-  options: { readonly quiesced: boolean; readonly archiveId: string },
+  options: {
+    readonly quiesced: boolean;
+    readonly archiveId: string;
+    /** The move's copies brought the files: the archive carries what is left. */
+    readonly copied?: boolean;
+  },
 ) => Promise<{ readonly manifest: ArchiveManifest }>;
 
 /**
@@ -31,9 +36,14 @@ const archiveFileName = "archive";
 /** The Account names transfers `dtr_<uuid>`; anything else is never a path here. */
 const safeTransferId = /^[A-Za-z0-9_-]{1,128}$/u;
 
-export function transferArchiveFile(dataDirectory: string, transferId: string): string {
+/** Everything one move keeps on the computer it moves from. */
+export function transferFolder(dataDirectory: string, transferId: string): string {
   if (!safeTransferId.test(transferId)) throw new Error("This move's id cannot name a file");
-  return join(dataDirectory, transferArchivesFolder, transferId, archiveFileName);
+  return join(dataDirectory, transferArchivesFolder, transferId);
+}
+
+export function transferArchiveFile(dataDirectory: string, transferId: string): string {
+  return join(transferFolder(dataDirectory, transferId), archiveFileName);
 }
 
 /** What only this one move's archive opens and downloads with, made by this computer. */
@@ -65,6 +75,7 @@ export async function writeTransferArchive(input: {
   readonly deploymentId: string;
   readonly archiveId: string;
   readonly dataKey: Buffer;
+  readonly copied?: boolean;
   readonly exportArchive: ExportArchive;
   readonly onProgress?: (bytes: number) => void;
   readonly signal?: AbortSignal;
@@ -75,10 +86,12 @@ export async function writeTransferArchive(input: {
   const root = join(folder, "..");
   await mkdir(root, { recursive: true, mode: 0o700 });
   await setPrivateDirectoryMode(root);
-  // Whatever an interrupted write left goes: this write starts over.
-  await rm(folder, { recursive: true, force: true });
-  await mkdir(folder, { mode: 0o700 });
+  await mkdir(folder, { recursive: true, mode: 0o700 });
   await setPrivateDirectoryMode(folder);
+  // Whatever an interrupted write left goes: this write starts over. The move's copies stay.
+  for (const name of await readdir(folder))
+    if (name === archiveFileName || name.startsWith(`.${archiveFileName}.`))
+      await rm(join(folder, name), { force: true });
   input.signal?.throwIfAborted();
   const partial = join(folder, `.${archiveFileName}.${randomUUID()}.partial`);
   const output = createWriteStream(partial, { flags: "wx", mode: 0o600 });
@@ -97,7 +110,11 @@ export async function writeTransferArchive(input: {
   input.signal?.addEventListener("abort", stop, { once: true });
   try {
     const exported = input
-      .exportArchive(seal, { quiesced: true, archiveId: input.archiveId })
+      .exportArchive(seal, {
+        quiesced: true,
+        archiveId: input.archiveId,
+        ...(input.copied ? { copied: true } : {}),
+      })
       .catch((error: unknown) => {
         seal.destroy(error instanceof Error ? error : new Error(String(error)));
         throw error;
@@ -230,12 +247,13 @@ export function servedTransferArchive(
   };
 }
 
-function sameToken(given: string, expected: string): boolean {
+/** Whether a presented download token is this move's, compared in constant time. */
+export function sameToken(given: string, expected: string): boolean {
   const digest = (value: string) => createHash("sha256").update(value, "utf8").digest();
   return timingSafeEqual(digest(given), digest(expected));
 }
 
-const notFound = { error: { code: "not_found", message: "Not found.", retryable: false } };
+export const notFound = { error: { code: "not_found", message: "Not found.", retryable: false } };
 
 /**
  * The move's sealed archive, for the computer it moves to (`transferArchiveDownloadPath`). That

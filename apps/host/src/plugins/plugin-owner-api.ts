@@ -369,7 +369,7 @@ export class PluginOwnerApi {
       "plugins.icons.get": async ({ refs }, context) => {
         await this.#owner(context);
         const catalog = await this.#options.catalog.icons(refs);
-        return rpcSuccess(await this.#call(service.icons({ refs, catalog }, owner)));
+        return rpcSuccess(await this.#call(service.icons({ refs, catalog })));
       },
       "plugins.accounts.list": async (_input, context) => {
         await this.#owner(context);

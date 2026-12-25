@@ -48,6 +48,7 @@ import { PluginOwnerApi } from "../apps/host/src/plugins/plugin-owner-api.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import { PluginCatalog } from "../apps/host/src/plugins/plugin-catalog.js";
 import { CatalogFeed } from "@opensteer/plugin-engine-catalog/feed";
+import { RealtimeHub } from "../packages/orchestration/src/index.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
 import { AgentWorkService } from "../apps/host/src/agent-work/agent-work-service.js";
 import { PluginExecutions } from "../apps/host/src/plugins/plugin-executions.js";
@@ -105,6 +106,8 @@ export let plugin: string;
 export let homeFiles: AgentHomeFiles;
 export let home: EngineHome;
 export const events = new EventEmitter();
+/** Tells what each commit changed, as a Home does. */
+export const realtime = new RealtimeHub();
 export const errors: unknown[] = [];
 const enginePhases: string[] = [];
 export let effects = 0;
@@ -623,7 +626,7 @@ export function usePluginAgentHome() {
     await ownTestDatabaseProducer(clone.url, async () => ({ close: () => wired.service.close() }));
     wired.executions = createPluginExecutions(wired.service);
     installPersonalMutationHooks(database, {
-      wake: () => {},
+      wake: (notice) => realtime.wake(notice.head, notice.changedScopes),
       suspend: () => ({ committed() {}, rolledBack() {} }),
       onFailure: (error) => errors.push(error),
       react: (reaction) => {

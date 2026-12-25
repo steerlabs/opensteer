@@ -11,7 +11,7 @@ type createdDirectoryResult struct {
 }
 
 func executeCreateDirectory(root *filesystemRoot, input request) (createdDirectoryResult, error) {
-	if err := assertExpectedFilesRoot(root, input.ExpectedRootIdentity); err != nil {
+	if err := assertExpectedFilesRoot(root, input); err != nil {
 		return createdDirectoryResult{}, err
 	}
 	parts, display, err := relativeParts(input.Path, false)
@@ -35,7 +35,7 @@ func executeCreateDirectory(root *filesystemRoot, input request) (createdDirecto
 }
 
 func executeWriteBinary(root *filesystemRoot, input request) (writeResult, error) {
-	if err := assertExpectedFilesRoot(root, input.ExpectedRootIdentity); err != nil {
+	if err := assertExpectedFilesRoot(root, input); err != nil {
 		return writeResult{}, err
 	}
 	content, err := base64.StdEncoding.DecodeString(input.Content)

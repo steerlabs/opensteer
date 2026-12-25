@@ -25,9 +25,11 @@ import {
 import {
   isConstraintViolation,
   isTransactionConflict,
+  namingFrequentStatements,
   withDatabaseTransaction,
 } from "./connection.js";
 import { databaseOperation, withoutDatabaseOperationSignal } from "./operation-budget.js";
+import { aPersonWaits, personFirst } from "./person-first.js";
 import {
   inheritExecutionClock,
   isOfflineSettlement,
@@ -144,6 +146,8 @@ export type PersonalCommitReaction =
   | { readonly type: "continuationsChanged" }
   | { readonly type: "automationFailuresChanged" }
   | { readonly type: "deadlinesChanged" }
+  /** A chat has something new to be sent. */
+  | { readonly type: "channelDeliveriesChanged" }
   | { readonly type: "usageLimitRecoveryChanged" }
   /** Something a task left running was ordered to end. */
   | { readonly type: "backgroundWorkStopped" }
@@ -232,13 +236,15 @@ interface PersonalMutationHooks {
  * The others wait in this process, before they take a connection: the pool stays free for all that
  * needs no row, such as opening a task or its list.
  *
- * What a Run reports gives way: with many agents at work hundreds of its writes wait, and a
- * person's message is not to stand behind them all. Every other turn is still a report's.
+ * What the person waits for goes first (`personFirst`): at nine o'clock a hundred automations may
+ * start in one second, each with several writes. Of the rest, what a Run reports gives way: with
+ * many agents at work hundreds of its writes wait. Every other turn is still a report's.
  */
 const writesAtTheRow = 2;
 interface WriteLine {
   atTheRow: number;
   reportsTurn: boolean;
+  readonly persons: PromiseWithResolvers<void>[];
   readonly reports: PromiseWithResolvers<void>[];
   readonly others: PromiseWithResolvers<void>[];
 }
@@ -251,8 +257,11 @@ async function inLine<Result>(
 ): Promise<Result> {
   let line = lines.get(database);
   if (!line)
-    lines.set(database, (line = { atTheRow: 0, reportsTurn: false, reports: [], others: [] }));
-  const waiting = report ? line.reports : line.others;
+    lines.set(
+      database,
+      (line = { atTheRow: 0, reportsTurn: false, persons: [], reports: [], others: [] }),
+    );
+  const waiting = report ? line.reports : aPersonWaits() ? line.persons : line.others;
   if (line.atTheRow < writesAtTheRow) line.atTheRow += 1;
   else {
     const turn = Promise.withResolvers<void>();
@@ -275,11 +284,14 @@ async function inLine<Result>(
   try {
     return await write();
   } finally {
-    const [first, second] = line.reportsTurn
-      ? [line.reports, line.others]
-      : [line.others, line.reports];
-    line.reportsTurn = !line.reportsTurn;
-    const next = first.shift() ?? second.shift();
+    let next = line.persons.shift();
+    if (!next) {
+      const [first, second] = line.reportsTurn
+        ? [line.reports, line.others]
+        : [line.others, line.reports];
+      line.reportsTurn = !line.reportsTurn;
+      next = first.shift() ?? second.shift();
+    }
     if (next) next.resolve();
     else line.atTheRow -= 1;
   }
@@ -403,6 +415,7 @@ class Mutation {
   readonly #scopes = new Map<PersonalScopeKey, Map<string, Change>>();
   readonly #scopeByteTotals = new Map<PersonalScopeKey, number>();
   readonly #resetScopes = new Set<PersonalScopeKey>();
+  readonly #derivedScopes = new Set<PersonalScopeKey>();
   readonly #reactions = new Set<() => void | Promise<unknown>>();
   readonly #ownerReactions: PersonalCommitReaction[] = [];
   readonly #transcript = new Map<
@@ -444,6 +457,7 @@ class Mutation {
       this.#privacyPurge ||
       this.#pendingRequestsChanged ||
       this.#scopeChanges > 0 ||
+      this.#derivedScopes.size > 0 ||
       this.resourceKinds.size > 0
     );
   }
@@ -578,6 +592,14 @@ class Mutation {
     this.resourceKinds.add(kind);
   }
 
+  /**
+   * A value this scope shows changed, and its readers derive it in their own cut: they are woken,
+   * and nothing is written to the feed. `resumedThreadValue` knows which such values moved.
+   */
+  derivedChanged(scope: PersonalScopeKey) {
+    this.#derivedScopes.add(scope);
+  }
+
   readonly changedTabs = new Set<string>();
   /** These catalog tabs changed in this commit. */
   changeTabs(tabIds: Iterable<string>) {
@@ -611,7 +633,9 @@ class Mutation {
   }
   react(reaction: PersonalCommitReaction) {
     if (
-      (reaction.type === "executionCommandsChanged" || reaction.type === "deadlinesChanged") &&
+      (reaction.type === "executionCommandsChanged" ||
+        reaction.type === "deadlinesChanged" ||
+        reaction.type === "channelDeliveriesChanged") &&
       this.#ownerReactions.some(({ type }) => type === reaction.type)
     )
       return;
@@ -670,9 +694,16 @@ class Mutation {
     return this.#transcript.get(id)?.placement;
   }
 
-  stageTranscript(id: string, placement: TranscriptPlacement | undefined, write: ProjectionWrite) {
+  /** `whole`: the write carries all an earlier one of this commit would leave, so it stands alone. */
+  stageTranscript(
+    id: string,
+    placement: TranscriptPlacement | undefined,
+    write: ProjectionWrite,
+    whole = false,
+  ) {
     const staged = this.#transcript.get(id) ?? { writes: [] };
     if (placement) staged.placement = placement;
+    if (whole) staged.writes.length = 0;
     staged.writes.push(write);
     this.#transcript.set(id, staged);
   }
@@ -701,7 +732,7 @@ class Mutation {
     const at = new Date(Math.max(state.now.getTime(), state.lastCommitAt.getTime()));
     let floor = state.prunedThroughSequence;
     let count = state.retainedChangeCount;
-    // The schemas repaired by 0153 and 0156 predate the byte total, which 0264 counts afterwards.
+    // The schemas repaired by 0153 and 0156 predate the byte total, which 0265 counts afterwards.
     let bytes = schema === "current" ? state.retainedChangeBytes : 0;
     for (const write of this.#receipts) await write(head);
     for (const id of [...this.#attention.keys()].sort()) await this.#attention.get(id)!.write();
@@ -814,6 +845,7 @@ class Mutation {
       changedTabs: this.changedTabs,
       changedScopes: new Set([
         ...this.#scopes.keys(),
+        ...this.#derivedScopes,
         ...[...this.changedTabs].map((id) => `tab:${id}`),
         ...(this.#pendingRequestsChanged ? ["requests"] : []),
         ...(Object.values(this.#counters).some(Boolean) || this.#pendingRequestsChanged
@@ -859,6 +891,7 @@ export type PersonalMutation = Pick<
   | "afterProjectionWrites"
   | "touchThread"
   | "deferSummary"
+  | "derivedChanged"
   | "ownWorkChanged"
   | "subtreeWorkChanged"
   | "deferQueue"
@@ -982,7 +1015,9 @@ export async function commitPersonalMutation<Result>(
     inheritExecutionClock(database, tx);
     const state = await lockMutationState(tx);
     if (!state?.ready) throw new Error("Personal current state is unready");
-    const committed = await writePersonalMutation(tx, new Mutation(state), action);
+    const write = () => writePersonalMutation(tx, new Mutation(state), action);
+    // A kept plan can turn out outdated, which only running the write again cures.
+    const committed = await (mode === "non-retrying" ? write() : namingFrequentStatements(write));
     const { mutation } = committed;
     if (mutation.authorityScopes.size) {
       if (!listener?.suspend) throw new Error("Personal authority mutation has no dispatch fence");
@@ -1011,7 +1046,8 @@ export async function commitPersonalMutation<Result>(
       : withDatabaseTransaction(database, actionUnderFence, undefined, rollback),
   );
   if (suspended) notify(listener, "authority", () => suspended?.committed());
-  committed.mutation.publish(listener, committed.notice);
+  // What a commit sets off is no longer what the person waits for.
+  personFirst(false, () => committed.mutation.publish(listener, committed.notice));
   return committed.result;
 }
 

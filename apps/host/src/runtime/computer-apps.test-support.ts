@@ -368,7 +368,7 @@ export async function attachMessaging(
   primary: PrimaryConnection,
   module: MessagingModule,
 ) {
-  const { fence, socket } = await openAuxiliaryStream(hostPort, primary, "messaging");
+  const { fence, socket, welcome } = await openAuxiliaryStream(hostPort, primary, "messaging");
   socket.on("message", (raw: WebSocket.RawData, isBinary: boolean) => {
     const frame = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer);
     if (!isBinary) {
@@ -383,6 +383,7 @@ export async function attachMessaging(
     });
   });
   await module.attach({
+    ...(welcome.deliveryWake === 1 ? { deliveryWake: 1 } : {}),
     browserAttachPublicKeys: undefined,
     fence,
     send: (frame, binary) =>

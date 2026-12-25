@@ -47,6 +47,7 @@ function workspace(...stack: ReturnType<typeof route>[]): MobileWorkspace {
     drafts: { readDraft },
     items: new Map(),
     sidebar: null,
+    typing: false,
   };
 }
 function act(input: MobileWorkspace, action: string) {
@@ -264,6 +265,21 @@ describe("the phone workspace", () => {
     expect(act(workspace(route("PluginConnect")), "back")).toBe(false);
     expect(navigation.dispatch).not.toHaveBeenCalled();
     expect(navigation.goBack).not.toHaveBeenCalled();
+  });
+
+  it("takes no one from a message they are typing, and holds back for nothing else", () => {
+    const show = { kind: "reference", destination: { kind: "tab", tabId } } as const;
+    const typing = { ...workspace(task), typing: true };
+    readDraft.mockReturnValue({ text: "half a thought" } as never);
+    expect(navigateWorkspace(typing, show)).toBe(false);
+    expect(act(typing, "settings")).toBe(false);
+    expect(navigation.dispatch).not.toHaveBeenCalled();
+    // A message left with the keyboard put away is a draft like any other.
+    expect(navigateWorkspace({ ...typing, typing: false }, show)).toBe(true);
+    // The keyboard is up over an empty composer.
+    readDraft.mockReturnValue(null);
+    expect(navigateWorkspace({ ...workspace(task), typing: true }, show)).toBe(true);
+    expect(navigation.dispatch).toHaveBeenCalledTimes(2);
   });
 
   it("opens product references through the same destinations as a link", () => {

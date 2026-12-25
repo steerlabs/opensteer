@@ -796,7 +796,7 @@ private actor BlockingLockedUseRuntime: LockedUseRuntimeServing {
     recoveries += 1
     return recoverySucceeds && expectedConsole == console
   }
-  func refresh() async {}
+  func refresh() async -> Bool { true }
 
   func end(sessionID: String, lease: LockedUseLease) async throws {
     ending = true

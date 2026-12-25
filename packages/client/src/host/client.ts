@@ -5,7 +5,7 @@ import type { ClientCommandInput } from "./device-commands.js";
 import type { IphoneScreenAttachInput } from "./device-commands.js";
 import type { TabsClient } from "./tabs-contract.js";
 import type { AgentConnectionId, AnsweredQuestion } from "@opensteer/core";
-import type { PersonShowMessage, PluginEngineStateView } from "@opensteer/protocol";
+import type { PluginEngineStateView } from "@opensteer/protocol";
 import type { DesktopUpdates } from "../connections/desktop-updates-contract.js";
 import type { ChannelAccount, IntegrationConnection } from "@opensteer/channel-core";
 import type {
@@ -63,6 +63,8 @@ import type {
   ComputerViewTarget,
   DeviceConnectedNotice,
   DurableWindow,
+  FilePutAnswer,
+  FilePutInput,
   FileSearchAnswer,
   HarnessAuthenticationState,
   HarnessInstanceCatalogView,
@@ -1145,6 +1147,8 @@ export interface HostSnapshot {
   tabCloseGenerationAvailable?: boolean;
   /** The Host serves `browser-profile-manage-v1`: a person can rename and delete profiles. */
   browserProfileManageAvailable?: boolean;
+  /** The Host serves `browser-sign-in-copy-v1`: a person can copy sign-ins between browsers. */
+  browserSignInCopyAvailable?: boolean;
   searchSuggestionsAvailable?: boolean;
   ownerViewWindowsAvailable?: boolean;
   /** The Host advertises voice-run-v1: a call's agent runs as a Run with Opensteer's tools. */
@@ -1442,13 +1446,17 @@ export interface HostClient extends TabsClient {
   subscribePersonalRemoteAccess(listener: () => void): () => void;
   /** Told when this person approves or revokes a connected agent on any device. */
   subscribeConnectionsChanged(listener: () => void): () => void;
-  subscribePersonShow(listener: (message: PersonShowMessage) => void): () => void;
-  /** Only the client that holds the session can serve its live workspace. */
+  /** The Home reads this app's window live, so a call's agent can see and change what is on it. */
   readonly workspaceAvailable?: boolean;
-  bindWorkspace?(
-    sessionId: string,
-    handler: (request: WorkspaceRequest, signal: AbortSignal) => Promise<WorkspaceResult>,
+  /** Answers agents for what is on this window until released (`AppScreen`). One at a time. */
+  bindScreen?(
+    answer: (
+      request: Pick<WorkspaceRequest, "target">,
+      signal: AbortSignal,
+    ) => Promise<WorkspaceResult>,
   ): () => void;
+  /** This window holds that live call until released: the call's agent reads and changes it alone. */
+  holdCall?(sessionId: string): () => void;
   visitThread(threadId: string, visitedAt: string): Promise<void>;
   /** Sets shared Done or reopens the task. */
   setTaskDone(threadId: string, done: boolean): Promise<void>;
@@ -1718,6 +1726,12 @@ export interface HostClient extends TabsClient {
     query: string,
     signal: AbortSignal,
   ): Promise<FileSearchAnswer>;
+  /** One piece of a file for a task's folder; `bringFile` sends a whole one. */
+  putFile(
+    piece: Omit<FilePutInput, "place"> & { readonly place: FileSearchPlace },
+    bytes: Blob,
+    signal: AbortSignal,
+  ): Promise<FilePutAnswer>;
   sendBrowserCommand(sessionId: string, command: BrowserCommand): void;
   stopMachineAccessSession(sessionId: string): Promise<boolean>;
   /**

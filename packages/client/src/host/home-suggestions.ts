@@ -27,9 +27,9 @@ export const homeSetupStarter: TaskStarter & {
   readonly home: true;
 } = {
   id: "home-setup",
-  title: "Set up my Home",
+  title: "Set up Opensteer",
   detail: "Connect tools, set preferences, and tailor Opensteer",
-  text: "Set up my Home. Load opensteer:home-setup and follow it.",
+  text: "Set up Opensteer. Load opensteer:home-setup and follow it.",
   featured: true,
   home: true,
 };
@@ -37,8 +37,8 @@ export const homeSetupStarter: TaskStarter & {
 /** The same way in for someone who began and did not finish: nothing else leads back to it. */
 export const unfinishedHomeSetupStarter: typeof homeSetupStarter = {
   ...homeSetupStarter,
-  title: "Finish setting up my Home",
-  text: "Finish setting up my Home. Load opensteer:home-setup and follow it.",
+  title: "Finish setting up Opensteer",
+  text: "Finish setting up Opensteer. Load opensteer:home-setup and follow it.",
 };
 
 function record(raw: unknown): Record<string, unknown> | undefined {

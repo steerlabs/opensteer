@@ -470,6 +470,17 @@ export const BrowserSessionStateSchema = z.strictObject({
 });
 export type BrowserSessionState = z.infer<typeof BrowserSessionStateSchema>;
 
+/** An address as `location.origin` says it: one site keeps its storage apart for each. */
+const BrowserStorageOriginSchema = z
+  .string()
+  .max(300)
+  .refine((value) => /^https?:/u.test(value) && URL.parse(value)?.origin === value);
+const BrowserStorageWriteSchema = z.strictObject({
+  part: z.string().max(1_000_000),
+  size: z.number().int().nonnegative().max(96_000_000),
+});
+const BrowserStorageReadSchema = BrowserStorageWriteSchema.extend({ partial: z.boolean() });
+
 const BaselineBrowserClientMessageSchema = z
   .discriminatedUnion("type", [
     z.strictObject({ ...browserBase, type: z.literal("tabs.resync") }),
@@ -815,6 +826,32 @@ const BaselineBrowserClientMessageSchema = z
       operationId: z.uuid(),
       site: BrowserSiteSchema,
       type: z.literal("state.import"),
+    }),
+    /**
+     * Host-only; the Host never relays it from a viewer or an agent. Exports the
+     * browser context's cookie jar in site-aligned chunks under the frame limit
+     * without modifying or closing anything.
+     */
+    z.strictObject({
+      ...browserBase,
+      afterSite: BrowserSiteSchema.optional(),
+      operationId: z.uuid(),
+      sites: z.array(BrowserSiteSchema).min(1).max(2_000).optional(),
+      type: z.literal("state.export"),
+    }),
+    /**
+     * Host-only; the Host never relays it from a viewer or an agent. One part of what a site
+     * address keeps in localStorage and IndexedDB: read, or with `write` written, which empties
+     * the address first and happens only with the last part. `origin: null` lets go of what waits.
+     * Sent only to a Runtime that advertised `siteStorage`.
+     */
+    z.strictObject({
+      ...browserBase,
+      offset: z.number().int().nonnegative(),
+      operationId: z.uuid(),
+      origin: BrowserStorageOriginSchema.nullable(),
+      type: z.literal("state.storage"),
+      write: BrowserStorageWriteSchema.optional(),
     }),
     /**
      * Host-only. Asks a Runtime that advertised `signIn` what Opensteer
@@ -1186,6 +1223,31 @@ const BaselineBrowserServerMessageSchema = z.discriminatedUnion("type", [
     error: ProtocolErrorSchema.nullable(),
     operationId: z.uuid(),
     type: z.literal("state.import.result"),
+  }),
+  z.strictObject({
+    ...browserBase,
+    cookies: z.array(BrowserCookieSchema).max(20_000).optional(),
+    error: ProtocolErrorSchema.nullable(),
+    nextAfterSite: BrowserSiteSchema.optional(),
+    operationId: z.uuid(),
+    skipped: z
+      .array(
+        z.strictObject({
+          reason: z.literal("too-large"),
+          site: BrowserSiteSchema,
+        }),
+      )
+      .max(2_000)
+      .optional(),
+    type: z.literal("state.export.result"),
+  }),
+  z.strictObject({
+    ...browserBase,
+    error: ProtocolErrorSchema.nullable(),
+    operationId: z.uuid(),
+    read: BrowserStorageReadSchema.optional(),
+    type: z.literal("state.storage.result"),
+    written: z.enum(["more", "written", "open", "unknown"]).optional(),
   }),
   z.strictObject({
     ...browserBase,

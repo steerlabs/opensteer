@@ -1,5 +1,10 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createId, OpensteerError } from "@opensteer/core";
+import {
+  filePieceMaxBytes,
+  transcriptFileContentMaxBytes,
+  type TranscriptFileContentInput,
+} from "@opensteer/protocol";
 import type {
   FileSource,
   TranscriptFileOpen,
@@ -8,13 +13,45 @@ import type {
 } from "@opensteer/protocol";
 import { AssetUrlStore } from "./asset-urls.js";
 import { HostClientRequestError } from "./client.js";
-import { TranscriptFileController } from "./transcript-files.js";
+import { sleepingFileComputer, TranscriptFileController } from "./transcript-files.js";
 
 const controllers: TranscriptFileController[] = [];
 afterEach(() => {
   for (const controller of controllers) controller.dispose();
   controllers.length = 0;
 });
+it("brings a large file in pieces, and asks again for one the line lost", async () => {
+  vi.useFakeTimers();
+  try {
+    const size = transcriptFileContentMaxBytes + 5;
+    const { controller, readFile } = setup();
+    let lost = 1;
+    readFile.mockImplementation(async ({ range }: TranscriptFileContentInput) => {
+      if (range!.offset === filePieceMaxBytes && lost-- > 0) throw unreachable();
+      const bytes = new Uint8Array(range!.length).fill(range!.offset / filePieceMaxBytes);
+      return { bytes, metadata: { ...pieceMetadata, sizeBytes: range!.length } };
+    });
+    const shares: number[] = [];
+    const file = { resource: { kind: "home", key: "k", revision: "1" }, sizeBytes: size } as const;
+    const whole = controller.whole(null, file, (share) => shares.push(share));
+    await vi.advanceTimersByTimeAsync(1_000);
+    const result = await whole;
+    if (result.status !== "ok") throw new Error(result.status);
+    expect(result.bytes.size).toBe(size);
+    const last = new Uint8Array(await result.bytes.slice(-5).arrayBuffer());
+    expect([...last]).toEqual([4, 4, 4, 4, 4]);
+    expect(readFile).toHaveBeenCalledTimes(6);
+    expect(shares.at(-1)).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+const pieceMetadata = {
+  contentType: "application/octet-stream",
+  etag: "revision",
+  modifiedAt: null,
+  truncated: false,
+} as const;
 const source: FileSource = { kind: "path", path: "/home/report.txt" };
 function text(text = "Report", revision = "1"): TranscriptFileOpen {
   return {
@@ -41,16 +78,18 @@ function setup() {
     async (_input: TranscriptFileOpenInput, _signal?: AbortSignal): Promise<TranscriptFileOpen> =>
       text(),
   );
-  const readFile = vi.fn(async (): Promise<TranscriptFileContent> => ({
-    bytes: new Uint8Array([1, 2, 3]),
-    metadata: {
-      contentType: "application/octet-stream",
-      etag: "revision",
-      modifiedAt: null,
-      sizeBytes: 3,
-      truncated: false,
-    },
-  }));
+  const readFile = vi.fn(
+    async (_input: TranscriptFileContentInput): Promise<TranscriptFileContent> => ({
+      bytes: new Uint8Array([1, 2, 3]),
+      metadata: {
+        contentType: "application/octet-stream",
+        etag: "revision",
+        modifiedAt: null,
+        sizeBytes: 3,
+        truncated: false,
+      },
+    }),
+  );
   const owner = new AbortController();
   const controller = new TranscriptFileController({
     rpc: { openFile, readFile },
@@ -89,6 +128,99 @@ it("distinguishes unreachable cached content, infrastructure failure, authoritat
   expect(await controller.open(null, source)).toEqual({ status: "unavailable" });
   openFile.mockRejectedValueOnce(new OpensteerError({ code: "unauthorized", message: "Sign in" }));
   await expect(controller.open(null, source)).rejects.toMatchObject({ code: "unauthorized" });
+});
+/** What the client throws when it stops waiting for one request. */
+function timedOut() {
+  return new HostClientRequestError({
+    code: "timeout",
+    message: "The Host did not answer in time.",
+    reason: "transport-timed-out",
+    retryable: true,
+    status: 504,
+  });
+}
+it("asks again while the file's computer wakes, and only then", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  let sleeping: string | null = "Ubuntu";
+  let wokenAt = 60_000;
+  const began = Date.now();
+  /** The Home holds the request while the computer wakes; the app gives up on it after 45 s. */
+  const held = async <T>(answer: T) => {
+    const left = began + wokenAt - Date.now();
+    await vi.advanceTimersByTimeAsync(Math.max(0, Math.min(45_000, left)));
+    if (left > 45_000) throw timedOut();
+    sleeping = null;
+    return answer;
+  };
+  const openFile = vi.fn(() => held(text()));
+  const bytes = new Uint8Array([1]);
+  const metadata = {
+    contentType: "text/plain",
+    etag: "1",
+    modifiedAt: null,
+    sizeBytes: 1,
+    truncated: false as const,
+  };
+  const readFile = vi.fn(() => held({ bytes, metadata }));
+  const controller = new TranscriptFileController({
+    rpc: { openFile, readFile },
+    sleepingComputer: () => sleeping,
+  });
+  controllers.push(controller);
+  expect(await controller.open(null, source)).toMatchObject({ status: "ok" });
+  expect(openFile).toHaveBeenCalledTimes(2);
+
+  // Its bytes as well, once it sleeps again.
+  sleeping = "Ubuntu";
+  wokenAt = Date.now() - began + 60_000;
+  const resource = { kind: "home" as const, key: "opaque", revision: "1" };
+  expect(await controller.download(null, resource)).toMatchObject({ status: "ok" });
+  expect(readFile).toHaveBeenCalledTimes(2);
+
+  // One that never comes ends with the Home's own wait for it.
+  sleeping = "Ubuntu";
+  wokenAt = Number.POSITIVE_INFINITY;
+  openFile.mockClear();
+  expect(await controller.open(createId("thread"), source)).toMatchObject({
+    status: "unreachable",
+  });
+  expect(openFile).toHaveBeenCalledTimes(4);
+
+  // With the computer awake a request without an answer is a dead path, said at once.
+  sleeping = null;
+  openFile.mockClear();
+  expect(await controller.open(createId("thread"), source)).toMatchObject({
+    status: "unreachable",
+  });
+  expect(openFile).toHaveBeenCalledTimes(1);
+
+  // Asleep, a Home that cannot be reached at all is said at once too.
+  sleeping = "Ubuntu";
+  openFile.mockClear();
+  openFile.mockRejectedValueOnce(unreachable());
+  expect(await controller.open(createId("thread"), source)).toMatchObject({
+    status: "unreachable",
+  });
+  expect(openFile).toHaveBeenCalledTimes(1);
+});
+it("names the computer of a task only while it sleeps", () => {
+  const environment = (overrides: object) =>
+    ({ id: "linux", name: "Ubuntu", connected: false, ...overrides }) as never;
+  const named = (overrides: object, threadId: string | null = "one") =>
+    sleepingFileComputer(
+      {
+        environments: [environment(overrides)],
+        threads: [{ id: "one", environmentId: "linux" } as never],
+      },
+      threadId,
+    );
+  const can = { executeTasks: true, wakeWorkspace: true };
+  expect(named({ can })).toBe("Ubuntu");
+  expect(named({ can, connected: true })).toBeNull();
+  expect(named({ can: { executeTasks: true } })).toBeNull();
+  expect(named({ can }, "another")).toBeNull();
+  expect(named({ can }, null)).toBeNull();
 });
 it("cancels one view without cancelling a shared read, and the last view discards late bytes", async () => {
   const { controller, openFile } = setup();

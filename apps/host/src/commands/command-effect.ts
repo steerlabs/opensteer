@@ -13,9 +13,41 @@ import {
 } from "@opensteer/protocol/command-table";
 import { outsideProse } from "@opensteer/protocol/command-review";
 import { HarnessInstallStateSchema, PluginCommandResultSchema } from "@opensteer/protocol";
-import { BrowserSignInOutcomeSchema } from "@opensteer/protocol/browser-sources";
+import {
+  BrowserSignInCopyResultSchema,
+  BrowserSignInOutcomeSchema,
+} from "@opensteer/protocol/browser-sources";
 import { isRecord } from "@opensteer/shared/isRecord";
 import type { Kysely } from "kysely";
+
+const storageWords = {
+  unknown: "Look at these before you copy them again, nobody knows how far they came",
+  open: "Already open, site storage left alone",
+  "may-ask-again": "May ask you to sign in again",
+} as const;
+
+/** One site nobody knows of leaves the copy unknown; the words then say of every site what is known. */
+function signInCopyReceipt(output: ResultRecord): Receipt | undefined {
+  const result = BrowserSignInCopyResultSchema.safeParse(output).data;
+  if (!result) return undefined;
+  const { copied, skipped, storage = [] } = result;
+  if (!storage.some(({ reason }) => reason === "unknown"))
+    return { status: "done", result: { ...result, storage } };
+  const say = (words: string, sites: readonly { site: string }[]) =>
+    sites.length ? ` ${words}: ${sites.map(({ site }) => site).join(", ")}.` : "";
+  const message =
+    `${copied} ${copied === 1 ? "site" : "sites"} copied.` +
+    Object.entries(storageWords)
+      .map(([why, words]) =>
+        say(
+          words,
+          storage.filter(({ reason }) => reason === why),
+        ),
+      )
+      .join("") +
+    say("Not copied", skipped);
+  return incomplete("unconfirmed", message.slice(0, 2_000));
+}
 
 /** Where a command's attempt is recorded and settled. */
 export interface CommandAttempts {
@@ -42,7 +74,13 @@ export type CommandEffectOutcome<T> =
   /** The handler confirmed it did not take effect, or it refused before effect. */
   | { readonly status: "failed"; readonly error: unknown; readonly receipt?: FailedReceipt }
   /** It may have happened: never failed, never completed, never retried by the Home. */
-  | { readonly status: "unknown"; readonly error: unknown; readonly receipt?: IncompleteReceipt };
+  | {
+      readonly status: "unknown";
+      readonly error: unknown;
+      readonly receipt?: IncompleteReceipt;
+      /** What the handler did answer. An agent hears the receipt's words only. */
+      readonly output?: T;
+    };
 export type CommandEffectStatus = CommandEffectOutcome<unknown>["status"];
 
 type DoneReceipt = Extract<CommandRequestOutcome, { status: "done" }>;
@@ -147,6 +185,10 @@ export const commandResultReceipts: Partial<
       ? failed("The access rule changed before this command ran.", { type, outcome })
       : undefined,
   "browser.session.sign-in": chromeSignInReceipt,
+  "browser.sign-in.copy": {
+    capture: signInCopyReceipt,
+    replay: (output) => BrowserSignInCopyResultSchema.safeParse(output).data,
+  },
   "browser.sign-in.respond": chromeSignInReceipt,
   "browser.password-sign-in.respond": ({ type, status }) => {
     switch (status) {
@@ -343,7 +385,7 @@ export async function runCommandEffect<T>(input: {
   }
   if (receipt?.status === "unknown") {
     await settle("unknown", receipt);
-    return { status: "unknown", receipt, error: new Error(receipt.progress.message) };
+    return { status: "unknown", receipt, error: new Error(receipt.progress.message), output };
   }
   await settle("done", receipt);
   return { status: "done", output, ...(receipt ? { receipt } : {}) };

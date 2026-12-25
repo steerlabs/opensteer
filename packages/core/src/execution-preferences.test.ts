@@ -3,6 +3,7 @@ import {
   emptyExecutionPreferences,
   modelAccessCovers,
   AllowedModelsSchema,
+  chosenOn,
   ExecutionPreferencesViewSchema,
   ExecutionPreferencesSchema,
   executionHistoryLimit,
@@ -63,6 +64,32 @@ describe("rememberExecutionChoice", () => {
       cursorAccount,
       codexAccount,
     ]);
+  });
+
+  it("counts a free model as a choice only once the person picked it", () => {
+    const free = (modelId: string): ExecutionSelection => ({
+      ...selection(modelId),
+      modelSelection: ModelSelectionSchema.parse({ modelId, options: {}, providerId: "opencode" }),
+    });
+    const chosen = (preferences: typeof emptyExecutionPreferences) =>
+      chosenOn(preferences.history, mainEnvironment)?.modelSelection.modelId;
+    const own = rememberExecutionChoice(emptyExecutionPreferences, {
+      selection: selection("gpt-5.6-sol"),
+    });
+    const started = rememberExecutionChoice(own, { selection: free("big-pickle") });
+    // Where the last task ran is still known, and so is the choice before it.
+    expect(started.history[0]?.modelSelection.modelId).toBe("big-pickle");
+    expect(chosen(started)).toBe("gpt-5.6-sol");
+    const picked = rememberExecutionChoice(started, {
+      picked: true,
+      selection: free("big-pickle"),
+    });
+    expect(chosen(picked)).toBe("big-pickle");
+    // Starting the next task on it does not take the pick back.
+    const again = rememberExecutionChoice(picked, { selection: free("big-pickle") });
+    expect(chosen(again)).toBe("big-pickle");
+    expect(ExecutionPreferencesSchema.parse(again)).toEqual(again);
+    expect(ExecutionPreferencesViewSchema.parse(again)).toEqual(again);
   });
 
   it("trims the history to the limit, dropping the oldest", () => {

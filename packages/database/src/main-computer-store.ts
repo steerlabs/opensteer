@@ -48,7 +48,7 @@ export function mainComputerStanding(
 
 /** The steps of a move this Home started, as recorded so a restart resumes it. */
 export type MainComputerChangeStep =
-  "beginning" | "sealing" | "backing-up" | "attaching" | "waiting" | "cancelling";
+  "beginning" | "copying" | "sealing" | "backing-up" | "attaching" | "waiting" | "cancelling";
 
 /**
  * What the apps read about the main computer; undefined on a Home the Account does not manage. It
@@ -76,6 +76,10 @@ export function mainComputerStatus(
   return {
     state,
     ...(row.restoreId ? { restoreId: row.restoreId } : {}),
+    // No renewal is recorded until the owner resumes it, so this is still the copy's own.
+    ...(row.restoreId && row.leaseRenewedAt
+      ? { restoredFrom: row.leaseRenewedAt.toISOString() }
+      : {}),
     ...(state === "waiting-to-confirm" && row.clockWrongAt !== null ? { clockWrong: true } : {}),
     ...(state === "waiting-to-confirm" && row.leaseTakenAt != null
       ? { startedElsewhere: true }
@@ -89,11 +93,12 @@ export function mainComputerStatus(
         ? { step: "waiting-for-other-computer" }
         : change.step === "cancelling"
           ? { step: "stopping" }
-          : change.step === "backing-up" || change.step === "attaching"
+          : change.step === "copying" || change.step === "backing-up" || change.step === "attaching"
             ? {
                 step: "backing-up",
                 fraction:
                   change.step === "attaching" ? 1 : Math.min(Math.max(change.fraction ?? 0, 0), 1),
+                ...(change.step === "copying" ? { whileWorking: true as const } : {}),
               }
             : { step: "preparing" },
     target: change?.step ? target : null,

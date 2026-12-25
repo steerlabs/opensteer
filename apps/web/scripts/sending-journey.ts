@@ -111,7 +111,8 @@ try {
       await shoot("picked-while-running");
       await field(page).focus();
       await page.keyboard.press("ControlOrMeta+Enter");
-      await page.getByText("Then book the cheapest one").waitFor();
+      // The message box holds the words too until it empties, a moment later.
+      await page.locator(".queued__item", { hasText: "Then book the cheapest one" }).waitFor();
       await page.waitForFunction(() => document.querySelectorAll(".queued__item").length === 2);
       await shoot("waiting-with-its-ai");
       const rows = await page.locator(".queued__item").allInnerTexts();

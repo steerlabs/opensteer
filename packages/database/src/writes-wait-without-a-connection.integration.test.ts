@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { createDatabase } from "./connection.js";
 import { withDatabaseOperationSignal } from "./operation-budget.js";
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
+import { personFirst } from "./person-first.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { cloneTestDatabase, ownTestDatabaseProducer } from "./test-database.test-support.js";
 
@@ -70,12 +71,30 @@ it("reads while more Personal writes wait for their row than the pool has connec
         return 100;
       }),
     );
+    // Thirty automations start, and then the person sends something themselves.
+    const automations = Array.from({ length: 30 }, (_, index) => 200 + index);
+    for (const index of [...automations, 300])
+      writes.push(
+        personFirst(index === 300, () =>
+          commitPersonalMutation(database, async () => {
+            order.push(index);
+            return index;
+          }),
+        ),
+      );
     release.resolve();
     const reports = Array.from({ length: 20 }, (_, index) => index);
-    expect(await Promise.all(writes)).toEqual([...reports, 100]);
+    expect(await Promise.all(writes)).toEqual([...reports, 100, ...automations, 300]);
+    // Only the two that were at the row already are before it.
+    expect(order.indexOf(300)).toBeLessThanOrEqual(3);
     // Each is made once. Two are at the row at a time, so one may pass its neighbour there; reports
     // of one Run never do, because its lane hands over the next only after the commit.
-    expect(order.toSorted((left, right) => left - right)).toEqual([...reports, 100]);
+    expect(order.toSorted((left, right) => left - right)).toEqual([
+      ...reports,
+      100,
+      ...automations,
+      300,
+    ]);
     // Behind all the reports it would come last.
     expect(order.indexOf(100)).toBeLessThan(10);
   } finally {

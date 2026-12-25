@@ -4,10 +4,10 @@ import {
   acknowledgeDesktopTelemetryNotice,
   recordDesktopTelemetry,
 } from "../../desktop/telemetry-store.js";
+import { CloudAiAway } from "../settings/sections/cloud-ai-away.js";
 import { SetupTelemetryControl } from "../settings/sections/desktop-telemetry.js";
 import {
   executionSelectionForPlacement,
-  cloudAiOffline,
   cloudAiSignIn,
   lastExecutionSelection,
   mutationIdempotencyKey,
@@ -331,15 +331,11 @@ export function SetupAiStep({
               />
             ) : null}
           </div>
-          {offline ? (
+          {offline && main?.managedWorkspace ? (
+            <CloudAiAway className="setup-frame__note" client={hostClient} environment={main} />
+          ) : offline ? (
             <p className="setup-frame__note" role="status">
-              {main?.managedWorkspace ? (
-                cloudAiOffline
-              ) : (
-                <>
-                  <span aria-hidden className="spinner" /> Reconnecting to this computer…
-                </>
-              )}
+              <span aria-hidden className="spinner" /> Reconnecting to this computer…
             </p>
           ) : rows.length === 0 && others.length === 0 ? (
             <p className="setup-frame__note">

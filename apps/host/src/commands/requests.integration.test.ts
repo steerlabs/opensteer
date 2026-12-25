@@ -5,6 +5,7 @@ import type { AccessChange } from "@opensteer/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
+import { RealtimeHub } from "@opensteer/orchestration";
 import {
   agentWorkIdleMs,
   createId,
@@ -53,6 +54,7 @@ import {
   type HostApiServerContext,
 } from "@opensteer/protocol";
 import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import { expect, vi } from "vitest";
 import { commandContinuation } from "../agents/continuation-service.js";
 import type { AgentCaller } from "../mcp/agent-caller.js";
@@ -231,7 +233,8 @@ describeStore("command Requests at the Home", (it) => {
   }
 
   async function accessFixture(storeFixture: StoreFixture) {
-    const { f, run, database, store, service, registry, approve } = await setup(storeFixture);
+    const { f, run, database, store, service, registry, approve, commandStore } =
+      await setup(storeFixture);
     const runner = await database
       .selectFrom("executionEnvironments")
       .select("runnerId")
@@ -272,7 +275,9 @@ describeStore("command Requests at the Home", (it) => {
       },
     });
     await set({ ...target, rule: "ask" });
-    const access = new AccessAsk(database, () => service);
+    const realtime = new RealtimeHub();
+    storeFixture.observePersonalCommits((head, scopes) => realtime.wake(head, scopes));
+    const access = new AccessAsk(database, () => service, undefined, undefined, realtime);
     const caller = {
       ...run,
       thread: { id: f.threadId },
@@ -280,7 +285,7 @@ describeStore("command Requests at the Home", (it) => {
     } as AgentCaller;
     const ask = (callKey: string) =>
       access.ask(caller, target, { callKey, reason: "Find a free hour" });
-    return { access, caller, ask, approve, target, set, store, service, f };
+    return { access, caller, ask, approve, target, set, store, service, commandStore, f };
   }
 
   it("asks through the command door and applies just Calendar from the phone", async ({
@@ -328,6 +333,96 @@ describeStore("command Requests at the Home", (it) => {
     expect(await approve(proposal!.requestId, {})).toMatchObject({ status: "done" });
     expect(await ask("next")).toBeNull();
   });
+
+  // Allowed after the agent was disconnected, it closes: its approval had already begun, so the
+  // Request was no longer among those that wait on the person.
+  it.for(["allowed", "declined", "allowed too late"] as const)(
+    "keeps a connected agent's call waiting until the person has %s it",
+    async (answer, { storeFixture }) => {
+      const { access, approve, target, store, service, commandStore, f } =
+        await accessFixture(storeFixture);
+      const { database } = storeFixture;
+      const connections = new AgentConnectionStore(database);
+      const { id: connectionId } = await connections.create({
+        userId: f.userId,
+        label: "Claude Code",
+        clientName: "Fixture",
+        accessMode: "full-access",
+        resource: "https://home.test/mcp",
+        expiresAt: new Date(Date.now() + 60 * 60_000),
+        grant: { scope: "everything" },
+      });
+      await connections.connect(connectionId, { accessHash: randomUUID() });
+      const caller = {
+        kind: "connection",
+        key: `connection:${connectionId}`,
+        connectionId,
+        userId: f.userId,
+        accessMode: "full-access",
+        grant: { scope: "everything" },
+        grantRevision: 1,
+      } as AgentCaller;
+      const abort = new AbortController();
+      const call = access.ask(caller, target, {
+        callKey: "held",
+        hold: true,
+        reason: "Find a free hour",
+        signal: abort.signal,
+      });
+      void call.catch(() => undefined);
+      try {
+        const { id } = await vi.waitFor(
+          () =>
+            database
+              .selectFrom("requests")
+              .select("id")
+              .where("originatingConnectionId", "=", connectionId)
+              .executeTakeFirstOrThrow(),
+          { timeout: 10_000 },
+        );
+        if (answer === "allowed") await approve(id, {});
+        else if (answer === "allowed too late") {
+          const begin = commandStore.beginApproval.bind(commandStore);
+          commandStore.beginApproval = async (input) => {
+            const begun = await begin(input);
+            await connections.revoke(f.userId, connectionId);
+            return begun;
+          };
+          // Asked of the closing commit itself: the approval's own signal, a moment earlier, can
+          // cover for it in the call below.
+          const told = new Set<string>();
+          const close = commandStore.closeRefusedApproval.bind(commandStore);
+          commandStore.closeRefusedApproval = async (requestId) => {
+            const stop = storeFixture.observePersonalCommits((_head, scopes) => {
+              for (const scope of scopes) told.add(scope);
+            });
+            await close(requestId).finally(stop);
+          };
+          await expect(approve(id, {})).rejects.toMatchObject({ reason: "proposer-gone" });
+          expect([...told]).toContain("requests");
+        } else
+          await service.decline({
+            requestId: id,
+            expectedRevision: (await store.requests.revision(id))!,
+            resolvedBy: f.userId,
+            response: { kind: "external", value: { decision: "declined" } },
+          });
+        // Before it would read again by itself: the answer's own commit ends the wait.
+        const result = await withTimeout(call, 10_000, {
+          timeoutError: () => new Error("The answer never reached the waiting call"),
+        });
+        if (answer === "allowed") expect(result).toBeNull();
+        else
+          expect(result).toMatchObject({
+            requestId: id,
+            status: answer === "declined" ? "declined" : "cancelled",
+          });
+      } finally {
+        abort.abort();
+        await Promise.allSettled([call]);
+      }
+    },
+  );
 
   it("carries on when Settings allowed it while it was being asked", async ({ storeFixture }) => {
     const { ask, target, set, service } = await accessFixture(storeFixture);

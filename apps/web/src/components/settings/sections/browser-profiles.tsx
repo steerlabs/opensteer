@@ -3,6 +3,8 @@ import { useUnreadableResources } from "@opensteer/client/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
 import {
+  browserSignInCopyDefaults,
+  browserSignInCopyResultWords,
   profileHomeChoice,
   profileRoomRefusal,
   browserProfileDeleteConsequence,
@@ -10,9 +12,11 @@ import {
   browserProfileSettingsRows,
   engineSignInSettingsRows,
   mutationIdempotencyKey,
+  unwrapRpcResult,
   type BrowserProfileSettingsRow,
   type ProfileHomeChoice,
 } from "@opensteer/client/host";
+import type { BrowserSourceSummary } from "@opensteer/protocol/browser-sources";
 import { act, failureWords } from "../../use-action.js";
 import { SettingsUnreadable } from "../primitives.js";
 import { useShell } from "../../app-shell.js";
@@ -66,10 +70,18 @@ export function BrowserProfilesSection() {
                 </p>
               </div>
             ) : (
-              rows.map((row) => <BrowserProfileRow key={row.profile.id} row={row} />)
+              rows.map((row) => (
+                <BrowserProfileRow allRows={rows} hereId={hereId} key={row.profile.id} row={row} />
+              ))
             )}
             {engineRows.map((row) => (
-              <BrowserProfileRow engineSignIn key={row.profile.id} row={row} />
+              <BrowserProfileRow
+                allRows={rows}
+                engineSignIn
+                hereId={hereId}
+                key={row.profile.id}
+                row={row}
+              />
             ))}
             {deletions.map((deletion) => (
               <div className="settings-item" key={deletion.profileId}>
@@ -207,11 +219,15 @@ function NewProfileForm({
 /* ---- One profile ---- */
 
 function BrowserProfileRow({
+  allRows,
   engineSignIn = false,
+  hereId,
   row,
 }: {
+  readonly allRows: readonly BrowserProfileSettingsRow[];
   /** What a device keeps from signing its AI engines in: erased here, never browsed with or named. */
   readonly engineSignIn?: boolean;
+  readonly hereId: string | null;
   readonly row: BrowserProfileSettingsRow;
 }) {
   const { hostClient, snapshot } = useShell();
@@ -221,7 +237,9 @@ function BrowserProfileRow({
   const removal = engineSignIn ? "Erase sign-in" : "Delete profile";
   // An older Host can list, create and share profiles but not rename or delete them.
   const manageable = snapshot.browserProfileManageAvailable === true;
-  const [mode, setMode] = useState<"view" | "rename" | "delete">("view");
+  const canCopy = !engineSignIn && snapshot.browserSignInCopyAvailable === true;
+  const showActions = engineSignIn ? manageable : manageable || canCopy;
+  const [mode, setMode] = useState<"view" | "rename" | "delete" | "copy">("view");
   const [menuOpen, setMenuOpen] = useState(false);
   const [draft, setDraft] = useState(profile.name);
   const [pending, setPending] = useState<string | null>(null);
@@ -336,7 +354,7 @@ function BrowserProfileRow({
             ) : row.unopened ? (
               <span className="browser-profile-settings__device">Not opened yet</span>
             ) : null}
-            {manageable ? (
+            {showActions ? (
               <span className="card__row-actions">
                 <button
                   {...(engineSignIn
@@ -366,33 +384,60 @@ function BrowserProfileRow({
           onClose={() => setMenuOpen(false)}
           returnFocusTo={menuRef.current}
         >
-          <div className="picker__section">
-            <button
-              className="picker__row"
-              onClick={() => choose("rename")}
-              role="menuitem"
-              type="button"
-            >
-              <span className="picker__check picker__check--icon">
-                <Icon name="pencil" />
-              </span>
-              <span className="picker__label">Rename</span>
-            </button>
-          </div>
-          <div className="picker__section">
-            <button
-              className="picker__row picker__row--danger"
-              onClick={() => choose("delete")}
-              role="menuitem"
-              type="button"
-            >
-              <span className="picker__check picker__check--icon">
-                <Icon name="trash" />
-              </span>
-              <span className="picker__label">Delete profile</span>
-            </button>
-          </div>
+          {manageable || canCopy ? (
+            <div className="picker__section">
+              {manageable ? (
+                <button
+                  className="picker__row"
+                  onClick={() => choose("rename")}
+                  role="menuitem"
+                  type="button"
+                >
+                  <span className="picker__check picker__check--icon">
+                    <Icon name="pencil" />
+                  </span>
+                  <span className="picker__label">Rename</span>
+                </button>
+              ) : null}
+              {canCopy ? (
+                <button
+                  className="picker__row"
+                  onClick={() => choose("copy")}
+                  role="menuitem"
+                  type="button"
+                >
+                  <span className="picker__check picker__check--icon">
+                    <Icon name="copy" />
+                  </span>
+                  <span className="picker__label">Copy sign-ins…</span>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {manageable ? (
+            <div className="picker__section">
+              <button
+                className="picker__row picker__row--danger"
+                onClick={() => choose("delete")}
+                role="menuitem"
+                type="button"
+              >
+                <span className="picker__check picker__check--icon">
+                  <Icon name="trash" />
+                </span>
+                <span className="picker__label">Delete profile</span>
+              </button>
+            </div>
+          ) : null}
         </Popover>
+      ) : null}
+      {mode === "copy" ? (
+        <CopySignInsForm
+          allRows={allRows}
+          hereId={hereId}
+          onClose={close}
+          rowProfileId={profile.id}
+        />
       ) : null}
       {mode === "delete" ? (
         <div
@@ -419,5 +464,203 @@ function BrowserProfileRow({
       ) : null}
       {error ? <InlineFailure>{error}</InlineFailure> : null}
     </div>
+  );
+}
+
+function CopySignInsForm({
+  allRows,
+  hereId,
+  onClose,
+  rowProfileId,
+}: {
+  readonly allRows: readonly BrowserProfileSettingsRow[];
+  readonly hereId: string | null;
+  readonly onClose: () => void;
+  readonly rowProfileId: string;
+}) {
+  const { hostClient, snapshot } = useShell();
+  const [chromeSources, setChromeSources] = useState<readonly BrowserSourceSummary[]>([]);
+  const [chosenFrom, setChosenFrom] = useState<string | null>(null);
+  const [chosenTo, setChosenTo] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<{
+    readonly summary: string;
+    readonly note: string | null;
+  } | null>(null);
+  const fromRef = useRef<HTMLSelectElement>(null);
+
+  useEffect(() => {
+    fromRef.current?.focus();
+    let active = true;
+    void hostClient.rpc["browser.sources.get"]({})
+      .then((reply) => {
+        if (!active) return;
+        setChromeSources(unwrapRpcResult(reply).sources);
+      })
+      .catch(() => {
+        // Connected Chromes are optional sources; profile-to-profile transfer still works.
+      });
+    return () => {
+      active = false;
+    };
+  }, [hostClient]);
+
+  const defaults = browserSignInCopyDefaults(
+    allRows,
+    snapshot,
+    hereId,
+    rowProfileId,
+    chromeSources,
+  );
+  const validFromIds = new Set([
+    ...allRows.map((entry) => entry.profile.id),
+    ...chromeSources.filter((source) => source.connected).map((source) => source.id),
+  ]);
+  const validToIds = new Set(allRows.map((entry) => entry.profile.id));
+
+  // Keep an explicit user selection instead of silently redirecting it if a profile disappears.
+  const from = chosenFrom ?? defaults?.from ?? "";
+  const fallbackTo =
+    defaults?.to && defaults.to !== from
+      ? defaults.to
+      : (allRows.find((entry) => entry.profile.id !== from)?.profile.id ?? "");
+  const to = chosenTo ?? fallbackTo;
+  const canSubmit = !pending && validFromIds.has(from) && validToIds.has(to) && from !== to;
+
+  const profileOptionLabel = (entry: BrowserProfileSettingsRow) =>
+    entry.device ? `${entry.profile.name} (${entry.device.name})` : entry.profile.name;
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canSubmit) return;
+    setPending(true);
+    setError(null);
+    setOutcome(null);
+    const targetName = allRows.find((entry) => entry.profile.id === to)?.profile.name;
+    void act(
+      hostClient,
+      {
+        label: "copy sign-ins",
+        done: "copied",
+        happened: "the sign-ins were copied",
+      },
+      () =>
+        hostClient.dispatch({
+          from: from as never,
+          idempotencyKey: mutationIdempotencyKey(`browser-sign-in-copy:${from}:${to}`),
+          to: to as never,
+          type: "browser.sign-in.copy",
+        }),
+    )
+      .then((result) => {
+        if (result && result.type === "browser.sign-in.copy") {
+          setOutcome(browserSignInCopyResultWords(result, targetName));
+        } else {
+          setError("Couldn’t confirm the sign-ins were copied.");
+        }
+      })
+      .catch((reason: unknown) => setError(failureWords(reason)))
+      .finally(() => setPending(false));
+  };
+
+  if (!defaults && !chosenFrom && !chosenTo) {
+    return (
+      <div aria-label="Copy sign-ins" className="browser-profile-settings__copy" role="group">
+        <p className="card__row-detail">
+          Connect Chrome or create another browser profile to copy sign-ins.
+        </p>
+        <div className="settings-item__confirm-actions">
+          <button className="btn btn--small" onClick={onClose} type="button">
+            Close
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form
+      aria-label="Copy sign-ins"
+      className="browser-profile-settings__copy"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          onClose();
+        }
+      }}
+      onSubmit={submit}
+    >
+      <div className="browser-profile-settings__copy-fields">
+        <label className="browser-profile-settings__copy-field">
+          <span>From</span>
+          <select
+            aria-label="Copy sign-ins from"
+            disabled={pending}
+            onChange={(event) => {
+              const nextFrom = event.target.value;
+              setChosenFrom(nextFrom);
+              setOutcome(null);
+              setError(null);
+              if (nextFrom === to) {
+                const other = allRows.find((entry) => entry.profile.id !== nextFrom);
+                if (other) setChosenTo(other.profile.id);
+              }
+            }}
+            ref={fromRef}
+            value={from}
+          >
+            {allRows.map((entry) => (
+              <option key={entry.profile.id} value={entry.profile.id}>
+                {profileOptionLabel(entry)}
+              </option>
+            ))}
+            {chromeSources.map((source) => (
+              <option disabled={!source.connected} key={source.id} value={source.id}>
+                {source.connected ? `Chrome — ${source.name}` : `Chrome — ${source.name} (offline)`}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="browser-profile-settings__copy-field">
+          <span>To</span>
+          <select
+            aria-label="Copy sign-ins to"
+            disabled={pending}
+            onChange={(event) => {
+              setChosenTo(event.target.value);
+              setOutcome(null);
+              setError(null);
+            }}
+            value={to}
+          >
+            {allRows.map((entry) => (
+              <option
+                disabled={entry.profile.id === from}
+                key={entry.profile.id}
+                value={entry.profile.id}
+              >
+                {profileOptionLabel(entry)}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="settings-item__confirm-actions">
+        <button className="btn btn--small" onClick={onClose} type="button">
+          {outcome ? "Done" : pending ? "Close" : "Cancel"}
+        </button>
+        <button className="btn btn--small btn--primary" disabled={!canSubmit} type="submit">
+          {pending ? "Copying…" : "Copy"}
+        </button>
+      </div>
+      {outcome ? (
+        <div className="browser-profile-settings__copy-status" role="status">
+          <p>{outcome.summary}</p>
+          {outcome.note ? <p className="card__row-detail">{outcome.note}</p> : null}
+        </div>
+      ) : null}
+      {error ? <InlineFailure>{error}</InlineFailure> : null}
+    </form>
   );
 }

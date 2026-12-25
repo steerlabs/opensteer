@@ -22,8 +22,11 @@ import {
   engineActiveVersions,
   engineDemand,
   engineInventoryEmpty,
+  enginePluginIcons,
   type EngineInventory,
 } from "./engine-storage.js";
+import { pluginIconSources } from "./plugin-icons.js";
+import type { homePluginIcons } from "./plugin-icon-reader.js";
 import {
   engineProcessGroupGone,
   engineProcessMachineId,
@@ -251,6 +254,7 @@ export class PluginService {
   #wakeTimer: ReturnType<typeof setTimeout> | undefined;
   #idleStop: { child: ChildProcess; dueInMs: number | null } | undefined;
   #stopping: Promise<void> | undefined;
+  #readIcons: Promise<ReturnType<typeof homePluginIcons>> | undefined;
   #streams = 0;
   #activity = 0;
   #lastActivity = Date.now();
@@ -892,7 +896,11 @@ export class PluginService {
   ) {
     const controller = new AbortController();
     this.#callbacks.set(message.id, controller);
-    this.#touch();
+    // What `installedIfReady` may list: a request that starts no engine keeps none running either.
+    const looksOnly =
+      message.operation === "authorize" &&
+      callbackOperations.authorize.input.safeParse(message.input).data?.operation === "installed";
+    if (!looksOnly) this.#touch();
     try {
       let result: unknown;
       if (message.operation === "oauthConfiguration")
@@ -986,7 +994,7 @@ export class PluginService {
       });
     } finally {
       this.#callbacks.delete(message.id);
-      this.#touch();
+      if (!looksOnly) this.#touch();
     }
   }
   async request<K extends PluginOperation>(
@@ -1103,7 +1111,7 @@ export class PluginService {
   ): Promise<PluginOutput<K>> {
     signal?.throwIfAborted();
     const parsedInput = operations[operation].input.parse(input);
-    this.#touch();
+    if (!readyOnly) this.#touch();
     const child = readyOnly
       ? this.#state.status === "ready" && !this.#stopping
         ? this.#child
@@ -1154,7 +1162,9 @@ export class PluginService {
         signal?.removeEventListener("abort", abort);
         reject(error);
       }
-    }).finally(() => this.#touch());
+    }).finally(() => {
+      if (!readyOnly) this.#touch();
+    });
     checkPluginOutputSize(operation, result);
     const parsed = operations[operation].output.parse(result) as PluginOutput<K>;
     const execution = z.object({ id: z.string(), drained: z.literal(true) }).safeParse(parsed).data;
@@ -1239,7 +1249,30 @@ export class PluginService {
     return this.#executionChildren.has(id) || this.#devices.owns(id);
   }
   readonly health = this.#method("health");
-  readonly icons = this.#method("icons");
+  /**
+   * Images for refs the owner's plugins declare, and for the catalog's, whose addresses come by
+   * ref; a ref with none is left out. The Home reads them itself: showing a list of plugins starts
+   * no engine.
+   */
+  async icons({
+    refs,
+    catalog,
+  }: {
+    refs: readonly string[];
+    catalog?: Readonly<Record<string, string>>;
+  }): Promise<{ icons: { ref: string; image: string }[] }> {
+    const sources = pluginIconSources(
+      refs,
+      await enginePluginIcons(this.#options.databaseUrl, this.#options.owner),
+      "plugin",
+    );
+    for (const [ref, src] of Object.entries(catalog ?? {}))
+      sources.set(ref, { src, origin: "catalog" });
+    this.#readIcons ??= import("./plugin-icon-reader.js").then((reader) =>
+      reader.homePluginIcons(),
+    );
+    return { icons: await (await this.#readIcons)(sources) };
+  }
   readonly list = this.#method("list", "apps");
   readonly installed = this.#method("installed", "apps");
   /** An inventory may use account status from a running engine without waking it. */

@@ -39,8 +39,10 @@ it("resumes pending work after downtime, saves one result and skips an undone re
       const rebuild = vi.fn(
         async () => null as null | { kind: "interface"; path: string; merged: string },
       );
+      let restorePending = true;
       const service = () =>
         new UiBuildService({
+          restorePending: () => restorePending,
           database,
           dataDirectory: host.config.dataDirectory,
           files: host.host.files,
@@ -54,6 +56,11 @@ it("resumes pending work after downtime, saves one result and skips an undone re
       expect(rebuild).not.toHaveBeenCalled();
       await build(join(home, "before"), base, custom);
       const source = await publish(host, "before");
+      // A restored Home rebuilds nothing before its owner's Resume, and notes no job either.
+      await first.wake();
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(await database.selectFrom("uiReleaseJobs").selectAll().execute()).toEqual([]);
+      restorePending = false;
       await first.wake();
       expect(rebuild).toHaveBeenCalledWith(custom, release, expect.any(AbortSignal));
       await first.close();

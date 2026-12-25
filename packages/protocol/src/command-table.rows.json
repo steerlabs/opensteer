@@ -3743,6 +3743,40 @@
       }
     },
     {
+      "type": "browser.sign-in.copy",
+      "family": "browser",
+      "governs": "copy sign-ins from a profile or paired Chrome into a profile ← `from`,`to`,`sites`",
+      "faces": [
+        {
+          "when": "`from` is a browser profile (`bpr_…`)",
+          "class": "widen-self",
+          "answers": {
+            "a": "now",
+            "b": "ask",
+            "c": "now",
+            "d": "now",
+            "b:auto": "now"
+          }
+        },
+        {
+          "when": "`from` is a paired Chrome (`bsr_…`)",
+          "class": "approve",
+          "answers": {
+            "a": "ask",
+            "b": "ask",
+            "c": "ask",
+            "d": "ask"
+          }
+        }
+      ],
+      "note": "same rule as direct browser work: now in Full access and Auto when holding both profiles, ask below; paired Chrome asks once for the whole copy",
+      "effect": {
+        "where": "outside",
+        "why": "browser-source-registration.ts:106: copies cookies between browsers",
+        "ongoing": false
+      }
+    },
+    {
       "type": "browser.sign-in.respond",
       "family": "browser",
       "governs": "a sign-in Request ← `requestId`; allow approve / decline narrow",
@@ -4712,6 +4746,7 @@
     "thread.create groupId": "same class; omitted: the task is in no group (thread-service.ts create)",
     "thread.create generateTitle": "same class; omitted: the title as given (schema only)",
     "thread.sendMessage taskModel": "Same class. Retired: accepted from 0.1.942 apps and ignored.",
-    "thread.execution.update continuation": "same class; omitted: the task goes on by itself. From a released app on the same account it is Start fresh (thread-store.ts updateThreadExecutionSelection)"
+    "thread.execution.update continuation": "same class; omitted: the task goes on by itself. From a released app on the same account it is Start fresh (thread-store.ts updateThreadExecutionSelection)",
+    "browser.sign-in.copy sites": "same class; omitted: copy all sites from the source browser (browser-source-service.ts)"
   }
 }

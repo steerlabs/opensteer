@@ -9,7 +9,7 @@ import { basename, dirname, join, normalize, resolve, sep } from "node:path";
 import { hostCommandPlatform, resolveCommand } from "@opensteer/shared/command";
 import { mergeEnvironment, selectEnvironment } from "@opensteer/shared/userEnvironment";
 import { meetsMinimumVersion } from "./installed-engine.js";
-import { spawnSupervised } from "./process-supervisor.js";
+import { engineQuestion, spawnSupervised } from "./process-supervisor.js";
 
 export type EnginePackageManager = "bun" | "homebrew" | "npm" | "pnpm" | "volta" | "yarn";
 
@@ -663,10 +663,11 @@ export class EngineInstallationResolver {
   #runInspection(
     executable: string,
     args: readonly string[],
-    environment: Readonly<Record<string, string>>,
+    selected: Readonly<Record<string, string>>,
     callerSignal?: AbortSignal,
   ): Promise<CommandResult> {
     if (callerSignal?.aborted) return Promise.reject(callerSignal.reason);
+    const environment = { ...selected, ...engineQuestion };
     const timeout = AbortSignal.timeout(this.#inspectionTimeoutMs);
     const signal = callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout;
     if (signal.aborted) return Promise.reject(signal.reason);

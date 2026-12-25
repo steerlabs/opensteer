@@ -114,6 +114,7 @@ import {
   shellTaskMarksMigrationName,
   taskApprovalReceiptsMigrationName,
 } from "./personal-state-schema.js";
+import { restoreReadThrough } from "./deployment-adoption.js";
 import { agentGrantsMigrationName } from "./agent-grants-migration.js";
 import { agentConnectionTokensMigrationName } from "./agent-connection-tokens-migration.js";
 import { agentConnectionCredentialsMigrationName } from "./agent-connection-credentials-migration.js";
@@ -312,6 +313,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     hostedNameMigrationName,
     onePluginMigrationName,
     mainComputerStayedMigrationName,
+    "0264_history_indexes",
     retainedChangeBytesMigrationName,
     hostedBrowserLogoutNotifyMigrationName,
   ]);
@@ -319,6 +321,13 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
   expect(new Set(names).size).toBe(names.length);
   expect(names).toEqual(names.toSorted());
   expect(personalTeamBaselineName).toBe("0002_personal_team_baseline");
+});
+
+it("has no migration that the settling of a restored Home was not read against", async () => {
+  const names = Object.keys(await migrationProvider().getMigrations()).toSorted();
+  expect(names.at(-1), "Read restoreReadThrough in deployment-adoption.ts, then raise it").toBe(
+    restoreReadThrough,
+  );
 });
 
 it("keeps post-0025 migrations compatible with a running previous Host unless marked contract", async () => {

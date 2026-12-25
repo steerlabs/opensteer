@@ -1,4 +1,9 @@
-import type { HarnessAccentColor, ModelPreferenceEntry, ThreadAccessMode } from "@opensteer/core";
+import {
+  freeModelLine,
+  type HarnessAccentColor,
+  type ModelPreferenceEntry,
+  type ThreadAccessMode,
+} from "@opensteer/core";
 import type {
   HarnessCatalogCompleteness,
   HarnessSubProvider,
@@ -351,7 +356,7 @@ export function executionMenu(input: ExecutionMenuInput): ExecutionMenu {
   ): ExecutionMenuModel => ({
     ...pickable(route),
     checked: overrides?.checked ?? isCurrent(route),
-    description,
+    description: [description, freeModelLine(route.model)].filter(Boolean).join(" · ") || null,
     isDefault: route.model.isDefault === true,
     isDefaultAlias: overrides?.isDefaultAlias === true,
     isFavorite: matchesModelPreference(route, favoriteEntries),

@@ -77,31 +77,38 @@ export interface RunnerStatementContext {
   readonly threadAdmitted: boolean;
 }
 
+/**
+ * Reports of one Run written in one commit. The first is admitted against the rows it locks; the
+ * rest are admitted against the same rows, which stay locked, and all receipts are written once.
+ */
+export interface ReportsInOneCommit {
+  admitted?: RunnerStatementContext;
+  readonly receipts: Receipt[];
+}
+
 function isTerminal(status: string) {
   return !nonTerminalRunStatuses.some((current) => current === status);
 }
 
 /**
- * Advances the Run's ordinal and keeps a receipt only while the Run can still change. Ending a
+ * Advances the Run's ordinal and keeps receipts only while the Run can still change. Ending a
  * Run deletes its receipts (finalizeRunOutcome owns that); the Run keeps its last statement's
  * digest so a replay to it can still be proven.
  */
-async function recordReceipt(
+export async function recordReceipts(
   tx: Tx,
   mutation: PersonalMutation,
-  receipt: Receipt,
+  receipts: readonly Receipt[],
   unlessFinishing: boolean,
-  backgroundDeadlineAt?: Date,
 ) {
+  const [first] = receipts;
+  const last = receipts.at(-1);
+  if (!first || !last) return true;
   const advanced = await tx
     .updateTable("runs")
-    .set({
-      nextRunnerOrdinal: receipt.ordinal + 1,
-      lastRunnerDigest: receipt.reportedDigest,
-      ...(backgroundDeadlineAt ? { backgroundDeadlineAt } : {}),
-    })
-    .where("id", "=", receipt.runId)
-    .where("nextRunnerOrdinal", "=", receipt.ordinal)
+    .set({ nextRunnerOrdinal: last.ordinal + 1, lastRunnerDigest: last.reportedDigest })
+    .where("id", "=", first.runId)
+    .where("nextRunnerOrdinal", "=", first.ordinal)
     .$if(unlessFinishing, (query) => query.where("finishIntent", "is", null))
     .returning("status")
     .executeTakeFirst();
@@ -110,7 +117,7 @@ async function recordReceipt(
   mutation.receipt(async (committedHead) => {
     await tx
       .insertInto("runnerEventReceipts")
-      .values({ ...receipt, committedHead })
+      .values(receipts.map((receipt) => ({ ...receipt, committedHead })))
       .execute();
   });
   return true;
@@ -157,21 +164,65 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
     statement: Statement,
     authority: Authority,
     context: RunnerStatementContext,
-  ) => Promise<
-    | Exclude<Disposition, "terminal-noop">
-    /** Applied, and the Run's background work has until then to report again. */
-    | { readonly backgroundDeadlineAt: Date }
-  >,
+  ) => Promise<Exclude<Disposition, "terminal-noop">>,
   options?: {
     readonly now: number;
     readonly allowExpiredLease: boolean;
     readonly verifiedContainment?: boolean | undefined;
     readonly onRunLoaded?: (run: RunnerStatementContext["run"]) => void;
+    readonly together?: ReportsInOneCommit | undefined;
   },
 ): Promise<
   { readonly throughOrdinal: number; readonly replayed: boolean } | { readonly finishing: true }
 > {
   const statement = storableJson(input);
+  const together = options?.together;
+  const applyWith = async (context: RunnerStatementContext, digest: Buffer, lateStop: boolean) => {
+    const { run, attempt } = context;
+    const receipt: Receipt = {
+      runId: run.id,
+      ordinal: statement.ordinal,
+      runnerId: statement.runnerId,
+      runnerBootId: statement.runnerBootId,
+      bindingGeneration: statement.bindingGeneration,
+      reportedDigest: digest,
+      disposition:
+        isTerminal(run.status) && !lateStop
+          ? "terminal-noop"
+          : await apply(
+              digest,
+              statement,
+              { kind: attempt.status, attemptId: attempt.id },
+              context,
+            ),
+    };
+    if (together) {
+      together.receipts.push(receipt);
+      together.admitted = {
+        ...context,
+        run: { ...run, nextRunnerOrdinal: statement.ordinal + 1, lastRunnerDigest: digest },
+      };
+    }
+    return receipt;
+  };
+  const admitted = together?.admitted;
+  if (admitted) {
+    // What this commit has recorded so far is not in the Run's row yet, so only the very next
+    // report can be told apart from a repeated or a changed one. Any other is taken alone.
+    if (
+      isTerminal(admitted.run.status) ||
+      statement.ordinal !== admitted.run.nextRunnerOrdinal ||
+      statement.runId !== admitted.run.id ||
+      statement.threadId !== admitted.run.threadId ||
+      statement.environmentId !== admitted.run.environmentId ||
+      statement.bindingGeneration !== admitted.attempt.bindingGeneration ||
+      statement.runnerId !== admitted.attempt.runnerId ||
+      statement.runnerBootId !== admitted.attempt.runnerBootId
+    )
+      throw new Error("A report recorded with others must follow the one before it");
+    await applyWith(admitted, reportedDigest(statement), false);
+    return { throughOrdinal: statement.ordinal, replayed: false };
+  }
   const queryBoundAfterLock = (run: RunRow) =>
     tx
       .selectFrom("runAttempts")
@@ -574,21 +625,8 @@ export async function acceptPersonalRunnerStatement<Statement extends RunnerStat
     threadAdmitted: Boolean(threadAdmitted),
   };
 
-  const applied =
-    terminal && !lateStopProof
-      ? "terminal-noop"
-      : await apply(digest, statement, { kind: attempt.status, attemptId: attempt.id }, context);
-  const receipt: Receipt = {
-    runId: run.id,
-    ordinal: statement.ordinal,
-    runnerId: statement.runnerId,
-    runnerBootId: statement.runnerBootId,
-    bindingGeneration: statement.bindingGeneration,
-    reportedDigest: digest,
-    disposition: typeof applied === "string" ? applied : "applied",
-  };
-  const deadline = typeof applied === "string" ? undefined : applied.backgroundDeadlineAt;
-  if (!(await recordReceipt(tx, mutation, receipt, true, deadline))) {
+  const receipt = await applyWith(context, digest, lateStopProof);
+  if (!together && !(await recordReceipts(tx, mutation, [receipt], true))) {
     const { finishIntent } = await tx
       .selectFrom("runs")
       .select("finishIntent")
@@ -622,18 +660,20 @@ export async function recordFinishedRunnerStatement(
   )
     throw new Error("Runner finish receipt requires the frozen terminal Run");
   const { ordinal, runnerId, runnerBootId, digest } = intent.statement;
-  const recorded = await recordReceipt(
+  const recorded = await recordReceipts(
     tx,
     mutation,
-    {
-      runId,
-      ordinal,
-      runnerId,
-      runnerBootId,
-      bindingGeneration: intent.bindingGeneration,
-      reportedDigest: Buffer.from(digest, "hex"),
-      disposition: "applied",
-    },
+    [
+      {
+        runId,
+        ordinal,
+        runnerId,
+        runnerBootId,
+        bindingGeneration: intent.bindingGeneration,
+        reportedDigest: Buffer.from(digest, "hex"),
+        disposition: "applied",
+      },
+    ],
     false,
   );
   if (!recorded) throw new Error("Runner ordinal changed before receipt");

@@ -88,6 +88,7 @@ it("keeps unsupported commands out of discovery and refuses them before parsing"
         "browser.source.rename",
         "browser.source.revoke",
         "browser.session.sign-in",
+        "browser.sign-in.copy",
       ]);
       const unknown = { type: "no.such.command" };
       const missing = await call(client, "opensteer_commands", unknown);
@@ -2038,6 +2039,13 @@ const doorRoutes = new Map<string, DoorRoute>([
     {
       kind: "not a Home command",
       why: "the bytes of an attachment the person is writing; the message that carries it is a command",
+    },
+  ],
+  [
+    "POST /v1/rpc/file.put",
+    {
+      kind: "not a Home command",
+      why: "the bytes of a file the signed-in person brings to a task’s folder, under the rule that opens files there; it writes on that task’s computer, never over a file that is there, and no row of the Home’s",
     },
   ],
   [

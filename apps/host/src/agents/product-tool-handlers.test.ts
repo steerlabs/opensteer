@@ -1081,7 +1081,6 @@ describe("Product tool handlers", () => {
   });
 });
 function makeService(options: {
-  personShow?: ConstructorParameters<typeof ProductToolsTestClient>[0]["personShow"];
   browserSources?: ConstructorParameters<typeof ProductToolsTestClient>[0]["browserSources"];
   savedLogins?: ConstructorParameters<typeof ProductToolsTestClient>[0]["savedLogins"];
   needAsk?: ConstructorParameters<typeof ProductToolsTestClient>[0]["needAsk"];
@@ -1098,7 +1097,6 @@ function makeService(options: {
       | "requestAccess"
     >
   >;
-  threadsAbove?: readonly Thread["id"][];
   runnerCapabilities?: readonly string[];
   commands: {
     publishPersonMessage?: ReturnType<typeof vi.fn>;
@@ -1283,11 +1281,6 @@ function makeService(options: {
     getAssignmentForOwner: async () => ({
       resultText: null,
     }),
-    delegationAbove: vi.fn(async () => ({
-      threadIds: [...(options.threadsAbove ?? [])],
-      runIds: [],
-      depth: options.threadsAbove?.length ?? 0,
-    })),
     agentThreadLineage: vi.fn(async (threadId: Thread["id"]) => lineageIds(threadId)),
     agentThreadPageForOwner,
     runnerCapabilities: async () => options.runnerCapabilities ?? [],
@@ -1516,11 +1509,6 @@ function makeService(options: {
     listEnvironmentsForUser,
     store,
     service: new ProductToolsTestClient({
-      ...(options.personShow
-        ? {
-            personShow: options.personShow,
-          }
-        : {}),
       browserSources: options.browserSources ?? {
         agentCopyChromeCookies: unexpectedBrowserRequest,
       },
@@ -1843,76 +1831,24 @@ it("omits client-only addressing from agent thread history", async () => {
   if (response.type !== "thread.read.result") throw new Error("Wrong response");
   expect(response.items[0]).not.toHaveProperty("addressedToUserId");
 });
-it.each(["person.message", "person.show"] as const)(
-  "lets a Run working a delegation reach the person with %s",
-  async (type) => {
-    const publishPersonMessage = vi.fn(async () => ({
-      message: message(currentThreadId, null, "Hello"),
-      wasDuplicate: false,
-    }));
-    const personShow = vi.fn(async () => 1);
-    const fixture = makeService({
-      personShow,
-      threadsAbove: [targetThreadId],
-      commands: {
-        publishPersonMessage,
-        delegateThread: vi.fn(),
-        enqueueThreadInput: vi.fn(),
-      },
-      messages: [],
-      threads: [thread(currentThreadId, nativeHarnessId, "Worker", null, {})],
-    });
-    await fixture.service.handle("run-token", {
-      type,
-      requestId: crypto.randomUUID(),
-      ...(type === "person.message"
-        ? { message: "Hello" }
-        : { target: { taskId: currentThreadId } }),
-    });
-    if (type === "person.message") expect(publishPersonMessage).toHaveBeenCalledOnce();
-    else
-      // A device showing the delegating task shows this Run's work too.
-      expect(personShow).toHaveBeenCalledWith(
-        ownerId,
-        expect.objectContaining({ threadId: currentThreadId, aboveThreadIds: [targetThreadId] }),
-      );
-  },
-);
-
-it("allows a task to show its Thread to the person", async () => {
-  const personShow = vi.fn(async () => 1);
+it("lets a Run working a delegation message the person", async () => {
+  const publishPersonMessage = vi.fn(async () => ({
+    message: message(currentThreadId, null, "Hello"),
+    wasDuplicate: false,
+  }));
   const fixture = makeService({
-    personShow,
     commands: {
+      publishPersonMessage,
       delegateThread: vi.fn(),
       enqueueThreadInput: vi.fn(),
     },
     messages: [],
-    threads: [thread(currentThreadId, nativeHarnessId, "Current", null, {})],
+    threads: [thread(currentThreadId, nativeHarnessId, "Worker", null, {})],
   });
-  await expect(
-    fixture.service.handle("run-token", {
-      type: "person.show",
-      requestId: crypto.randomUUID(),
-      target: {
-        taskId: currentThreadId,
-      },
-    }),
-  ).resolves.toMatchObject({
-    type: "person.show.result",
-    status: "sent-unconfirmed",
-    connectedDevices: 1,
+  await fixture.service.handle("run-token", {
+    type: "person.message",
+    requestId: crypto.randomUUID(),
+    message: "Hello",
   });
-  expect(personShow).toHaveBeenCalledWith(
-    ownerId,
-    expect.not.objectContaining({ aboveThreadIds: expect.anything() }),
-  );
-  expect(personShow).toHaveBeenCalledWith(
-    ownerId,
-    expect.objectContaining({
-      target: {
-        taskId: currentThreadId,
-      },
-    }),
-  );
+  expect(publishPersonMessage).toHaveBeenCalledOnce();
 });

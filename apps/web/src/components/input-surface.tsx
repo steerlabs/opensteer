@@ -189,7 +189,9 @@ export function InputSurface({
   // message and staged file belongs to; until both are known nothing is sent.
   const outbox = hostMessageOutbox(hostClient);
   const attachmentTarget =
-    deploymentId && draftKey ? { client: hostClient, scope: draftKey, deploymentId } : null;
+    deploymentId && draftKey
+      ? { client: hostClient, scope: draftKey, deploymentId, place: { threadId } }
+      : null;
 
   // The stable shell leaves out a row's return hint and the Host's quiet-task capability: these
   // are read live, and only these, so the task's own activity does not redraw the composer.

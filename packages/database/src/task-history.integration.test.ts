@@ -105,6 +105,28 @@ describeStore("task history", (it) => {
       .executeTakeFirstOrThrow();
     expect(claimed.providerSessionId).not.toBe(original.providerSessionId);
   });
+  it("finds a task by its name, at its newest message, for its owner alone", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.startRunFixture("named");
+    await f.database
+      .updateTable("threads")
+      .set({ title: "Compare the Printer 100%_offers" })
+      .where("id", "=", task.threadId)
+      .execute();
+    const named = async (query: string, owner = task.userId) =>
+      (await searchTaskMessages(f.database, owner, query)).filter((hit) => hit.byTitle);
+    const [hit, ...more] = await named("printer comp");
+    expect(more).toEqual([]);
+    expect(hit).toMatchObject({
+      threadId: task.threadId,
+      title: "Compare the Printer 100%_offers",
+      excerpt: expect.stringContaining("Fixture"),
+    });
+    expect(await named("0%_off")).toHaveLength(1);
+    expect(await named("printer garden")).toEqual([]);
+    await expect(named("printer", createId("user"))).rejects.toThrow();
+  });
   it("refuses to fork a task that a chat or another agent takes part in", async ({
     storeFixture: f,
   }) => {

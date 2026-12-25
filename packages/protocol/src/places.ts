@@ -23,6 +23,11 @@ export const ThreadPlaceChangedSchema = z.object({
   reference: z.lazy(() => ThreadPlaceReferenceSchema),
 });
 
+/**
+ * How a Home asks an app from before `screens-v1` to show something: every such app hears it, acts
+ * if it shows the Run's work, and answers nothing. An app still acts on it from a Home that old.
+ * Delete both sides with the last API that has no screens (docs/releases.md).
+ */
 export const PersonShowMessageSchema = z.object({
   type: z.literal("host.show"),
   threadId: ThreadIdSchema,

@@ -6,6 +6,7 @@ import type {
   LinuxWorkspaceChangeRequest,
   WorkspacePermit,
 } from "@opensteer/control-plane-protocol";
+import type { TransferCopyOffer } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type { FastifyInstance } from "fastify";
 import type { Transaction } from "kysely";
 import type { createControlPlaneDatabase } from "../database/database.js";
@@ -21,6 +22,11 @@ export interface WorkspaceExtensionV1 {
     readonly database: ReturnType<typeof createControlPlaneDatabase>;
     readonly origin: string;
     readonly ControlPlaneError: typeof ControlPlaneError;
+    /**
+     * What a computer's Linux machine brings Agent home over with while a move to it is prepared;
+     * null at any other time. Absent from an Account from before copies.
+     */
+    readonly arrivingAgentHome?: (id: CloudComputerId) => Promise<TransferCopyOffer | null>;
   }): Promise<WorkspaceProvider>;
 }
 
@@ -35,6 +41,15 @@ export interface WorkspaceProvider {
   /** Called under Account's Home lock, after a supported, claimed Host reports.
    * Return false on temporary capacity exhaustion. No provider I/O in this transaction. */
   setupPersonalLinux?(
+    tx: Transaction<ControlPlaneDatabaseSchema>,
+    id: CloudComputerId,
+  ): Promise<boolean>;
+  /**
+   * As `setupPersonalLinux`, for a computer an Opensteer is still on its way to: its machine brings
+   * Agent home over (`arrivingAgentHome`) and joins once the Opensteer is there. One that went to
+   * sleep because an earlier move ended starts again. Called under the same lock.
+   */
+  arrivePersonalLinux?(
     tx: Transaction<ControlPlaneDatabaseSchema>,
     id: CloudComputerId,
   ): Promise<boolean>;

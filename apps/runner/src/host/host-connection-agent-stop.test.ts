@@ -216,6 +216,7 @@ it("makes an explicit stopped-mode decision for every primary work message", () 
     "host.home-files.resolve",
     "host.home-files.search",
     "host.inspect-harnesses",
+    "host.live.readers",
     "host.reconcile-harnesses",
     "host.runs.revoked",
     "host.thread.stop.recheck",

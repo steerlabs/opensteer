@@ -1,8 +1,10 @@
 import {
   backgroundModelWants,
+  catalogDefaultModelSelection,
   DEFAULT_THREAD_ACCESS_MODE,
   excludedBackgroundAccounts,
   ExecutionPreferencesSchema,
+  isPersonsChoice,
   modelEffortLabel,
   resolveModelCandidates,
   type AgentHomeSettings,
@@ -213,18 +215,25 @@ export interface AutomaticModelResolution extends AuthorizedModelAccounts {
   readonly candidates: readonly ResolvedModelCandidate[];
   readonly skipped: readonly SkippedModelCandidate[];
 }
+/** A task's own model, or one the person chose. One Opensteer began on by itself is picked anew. */
+function currentChoice(
+  original: OriginalModelSelection & { readonly picked?: boolean | undefined },
+  { accounts }: AuthorizedModelAccounts,
+): OriginalModelSelection | undefined {
+  if (original.fromPastRun || isPersonsChoice(original)) return original;
+  const account = accounts.find((entry) => entry.harnessInstanceId === original.harnessInstanceId);
+  const modelSelection = catalogDefaultModelSelection(account?.catalog ?? null);
+  return modelSelection ? { ...original, modelSelection } : undefined;
+}
 function resolveWithin(
   settings: AgentHomeSettings,
   snapshot: AuthorizedModelAccounts,
   request: Omit<AutomaticModelRequest, "userId">,
 ): AutomaticModelResolution {
+  const original = request.original && currentChoice(request.original, snapshot);
   const resolved = resolveModelCandidates({
     wants: request.wants(settings),
-    ...(request.original
-      ? {
-          original: request.original,
-        }
-      : {}),
+    ...(original ? { original } : {}),
     accounts: snapshot.accounts,
     excludedAccounts: excludedBackgroundAccounts(settings),
     canRun: request.canRun,

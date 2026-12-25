@@ -50,6 +50,8 @@ export interface ShelfMediaInput<Source = unknown> {
   /** A picture this device can draw of it, if it is one; without one an image is a file. */
   readonly preview?: string | null | undefined;
   readonly transfer: ShelfTransfer;
+  /** How much of it is there, from 0 to 1, where that is known. */
+  readonly progress?: number | null | undefined;
   /** Why it failed, in words. */
   readonly error?: string | null | undefined;
   /** False when the Host refused the file itself, so trying again cannot help. */
@@ -270,7 +272,9 @@ function mediaPiece<Source>(input: ShelfMediaInput<Source>): ShelfMediaPiece<Sou
 function mediaDetail(input: ShelfMediaInput): string {
   switch (input.transfer) {
     case "uploading":
-      return "Uploading…";
+      return typeof input.progress === "number"
+        ? `Uploading ${Math.floor(input.progress * 100)}%`
+        : "Uploading…";
     case "checking":
       return "Checking…";
     case "paused":

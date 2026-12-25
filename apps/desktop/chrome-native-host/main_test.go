@@ -163,9 +163,11 @@ func TestRunHostRefusesACallerThatIsNotABrowser(t *testing.T) {
 func TestRunHostSendsNothingToAnUnprovenSocketServer(t *testing.T) {
 	ln, sockPath := hostTestListener(t)
 	defer ln.Close()
+	accepted := make(chan struct{})
 	received := make(chan int, 1)
 	go func() {
 		conn, err := ln.Accept()
+		close(accepted)
 		if err != nil {
 			received <- -1
 			return
@@ -185,7 +187,9 @@ func TestRunHostSendsNothingToAnUnprovenSocketServer(t *testing.T) {
 		func() (string, error) { return sockPath, nil },
 		hostTrust{
 			caller: func() error { return nil },
-			server: func(net.Conn) error { return errors.New("impostor") },
+			// The host hangs up on an impostor at once. A Windows pipe listener never hands out a
+			// connection that ended before it was taken: Accept would wait for another one.
+			server: func(net.Conn) error { <-accepted; return errors.New("impostor") },
 		},
 	)
 	if err != nil {

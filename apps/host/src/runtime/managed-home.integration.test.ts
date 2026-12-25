@@ -1299,15 +1299,25 @@ it("takes another Linux machine in the place of its main computer, and hears the
     const runnerId = createId("runner");
     const one = await connectPrimary(port, descriptor(runnerId), { token: first.token });
     sockets.push(one.socket);
+    const names = () =>
+      Promise.all(
+        (["runners", "executionEnvironments"] as const).map(async (table) => {
+          const row = host.store.database.selectFrom(table).select("name");
+          return (await row.where("kind", "=", "main").executeTakeFirstOrThrow()).name;
+        }),
+      );
     // Called what its person knows it as, on every screen and by agents.
-    for (const table of ["runners", "executionEnvironments"] as const)
-      expect(
-        await host.store.database
-          .selectFrom(table)
-          .select("name")
-          .where("kind", "=", "main")
-          .execute(),
-      ).toEqual([{ name: "Cloud Computer" }]);
+    expect(await names()).toEqual(["Cloud Computer", "Cloud Computer"]);
+    await host.store.database
+      .updateTable("runners")
+      .set({ name: "Ada's computer" })
+      .where("kind", "=", "main")
+      .execute();
+    await host.store.database
+      .updateTable("executionEnvironments")
+      .set({ name: "Ada's computer" })
+      .where("kind", "=", "main")
+      .execute();
 
     permit = newPermit();
     const second = await join();
@@ -1319,6 +1329,8 @@ it("takes another Linux machine in the place of its main computer, and hears the
     sockets.push(two.socket);
     await gone;
     expect(two.fence.runnerId).toBe(runnerId);
+    // It is the same computer, so it keeps the name its person gave it.
+    expect(await names()).toEqual(["Ada's computer", "Ada's computer"]);
     // The first machine's key speaks for nobody any more, whoever holds it.
     const refused = new WebSocket(`ws://127.0.0.1:${port}/internal/v1/runners`);
     const ended = closed(refused);

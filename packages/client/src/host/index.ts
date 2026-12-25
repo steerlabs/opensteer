@@ -71,7 +71,6 @@ export { compareTaskOrder } from "./task-entries.js";
 export * from "./icon-art.js";
 export * from "./thread-unread.js";
 export * from "./places.js";
-export * from "./person-show.js";
 export * from "./place-agents.js";
 export * from "./task-marks.js";
 export * from "./place-activity.js";
@@ -185,6 +184,7 @@ export * from "./asset-urls.js";
 
 export * from "./composer-references.js";
 export * from "./composer-commands.js";
+export * from "./brought-file.js";
 export * from "./file-mentions.js";
 export * from "./file-diff.js";
 export * from "./task-list-view.js";

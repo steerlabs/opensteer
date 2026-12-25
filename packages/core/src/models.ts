@@ -154,6 +154,7 @@ export const RunnerCapabilitySchema = z.enum([
   "interface-update-v1",
   "task-files-v1",
   "file-search-v1",
+  "file-pieces-v1",
   // Reports computer power transitions (such as going to sleep) on the primary connection.
   "runner-power-state-v1",
   // Says it was asked to stop (update, quit, restart) before it starts stopping.
@@ -218,6 +219,8 @@ export const RunnerCapabilitySchema = z.enum([
   "message-phase-v1",
   // Reports when a starting Run finished engine startup and dispatched its prompt (`runner.run-working`).
   "run-working-v1",
+  // Keeps a Run's live text to itself while the Host says nobody reads it (`host.live.readers`).
+  "live-readers-v1",
   "run-placement-v1",
   // Reads the task's title on a Run's context.
   "task-title-v1",

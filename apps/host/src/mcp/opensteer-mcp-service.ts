@@ -47,6 +47,7 @@ import {
   type AgentConnectionId,
   type AgentGrant,
   type AgentOperationTarget,
+  type RunId,
   type Thread,
   type UserId,
   requestHoldLimitMs,
@@ -117,7 +118,13 @@ import {
   toolSearchDefinition,
 } from "./tool-exposure.js";
 import type { RealtimeHub } from "@opensteer/orchestration";
-import type { AgentToolHandlers, RequestDelivery, ToolCall } from "./handlers/types.js";
+import { whileWaiting } from "./request-wait.js";
+import type {
+  AgentToolHandlers,
+  ObserveWaiting,
+  RequestDelivery,
+  ToolCall,
+} from "./handlers/types.js";
 import type { ObserveCommandEffect } from "../commands/dispatch.js";
 
 /**
@@ -167,7 +174,14 @@ function parseToolInput(tool: AgentTool, caller: AgentCaller, value: unknown) {
   return (caller.kind === "connection" ? connectionCallInput(tool) : tool.input).parse(value);
 }
 
+/**
+ * How many sessions are held between requests at most; and a request that has none is refused
+ * while this many are being answered. A call on a held session is never refused: a working agent
+ * always gets its next call.
+ */
 const maximumSessions = 256;
+/** Calls that only wait beside those. One costs about 50 KB, 350 KB where no session is held. */
+const maximumWaiting = 512;
 /** Slots only the person's own Runs and programs may take: connected agents stop short of them. */
 const reservedForRuns = 32;
 /** Concurrent in-flight HTTP requests allowed per connected agent (idle sessions hold zero memory). */
@@ -197,6 +211,8 @@ interface McpCall {
   readonly stop: AbortController;
   operationKey?: string;
   commandEffect?: Parameters<ObserveCommandEffect>;
+  /** It only waits now, for a task or for the person: no work and no database connection. */
+  waiting?: boolean;
   ended?: Promise<AgentAccessChange>;
 }
 
@@ -322,10 +338,14 @@ interface McpSession {
   /** The session id a one-request session serves, which this Host does not hold. */
   readonly detachedId: string | null;
   lastSeenAt: number;
+  /** Its Run has ended: it goes with the last answer it still owes. */
+  runEnded?: true;
 }
 export class OpensteerMcpService {
   readonly #sessions = new Map<string, McpSession>();
   readonly #activeSessions = new Set<McpSession>();
+  /** Sessions being set up that will be held. */
+  #opening = 0;
   /** Sessions whose authority ended, closing once the calls they were answering have answered. */
   readonly #retiring = new Set<McpSession>();
   /** The call each open response answers (`McpCall`). */
@@ -467,7 +487,10 @@ export class OpensteerMcpService {
     let createdSession = false;
     // Connected-agent MCP is stateless: idle sessions never hold memory or timers, and only
     // in-flight HTTP calls occupy active capacity so multi-thread clients never hit session caps.
-    const ephemeralConnectionInit = !sessionId && authorization.kind === "connection";
+    // A Run is served the same way while as many sessions are held as the Host keeps: none that
+    // holds one is pushed out.
+    let ephemeralInit = false;
+    let opened = () => {};
 
     if (sessionId) {
       let existing = this.#sessions.get(sessionId);
@@ -513,8 +536,19 @@ export class OpensteerMcpService {
         return;
       }
       if (!this.#reserve(authorization)) {
-        sendJsonRpcError(response, 503, "The Host has reached its MCP session limit");
+        refuseWhileFull(response, authorization);
         return;
+      }
+      // With the reservation, before anything waits: starts at the same moment count each other.
+      ephemeralInit =
+        authorization.kind === "connection" ||
+        this.#sessions.size + this.#opening >= maximumSessions;
+      if (!ephemeralInit) {
+        this.#opening += 1;
+        opened = () => {
+          this.#opening -= 1;
+          opened = () => {};
+        };
       }
       try {
         try {
@@ -522,7 +556,7 @@ export class OpensteerMcpService {
             ...authorization,
             connectionOrigin: parsedConnectionOrigin,
             token,
-            ...(ephemeralConnectionInit ? { ephemeral: true } : {}),
+            ...(ephemeralInit ? { ephemeral: true } : {}),
           });
         } finally {
           // From here the session itself holds the slot: one initialization counts once.
@@ -533,19 +567,25 @@ export class OpensteerMcpService {
         // advertising authority that already changed.
         const current = await this.options.callers.authenticate(token).catch(() => null);
         if (!current || sessionAuthority(current) !== session.authority) {
+          opened();
           await this.#closeSession(session, current ? "changed" : undefined);
           sendJsonRpcError(response, 401, "Agent tools authorization is invalid or expired");
           return;
         }
       } catch (error) {
+        opened();
         sendJsonRpcError(response, 500, safeMessage(error, safeMessageOptions));
         return;
       }
     }
 
-    void responseLifetime(session, response, ended);
+    const completed = responseLifetime(session, response, ended).then(() => {
+      if (session.runEnded && !answering(session)) this.#letGo(session);
+    });
     try {
       await session.transport.handleRequest(request, response, body);
+      // As in #serveDetached: a stream outlives handleRequest.
+      if (ephemeralInit && session.streams) await completed;
     } catch (error) {
       if (createdSession) {
         const initializedId = session.transport.sessionId;
@@ -557,7 +597,8 @@ export class OpensteerMcpService {
         sendJsonRpcError(response, 500, safeMessage(error, safeMessageOptions));
       }
     } finally {
-      if (ephemeralConnectionInit) {
+      opened();
+      if (ephemeralInit) {
         this.#activeSessions.delete(session);
         await session.server.close().catch(() => undefined);
       }
@@ -609,7 +650,7 @@ export class OpensteerMcpService {
       return;
     }
     if (!this.#reserve(input)) {
-      sendJsonRpcError(response, 503, "The Host has reached its MCP session limit");
+      refuseWhileFull(response, input);
       return;
     }
     let session: McpSession | undefined;
@@ -768,6 +809,7 @@ export class OpensteerMcpService {
                   observeCommandEffect: (...effect: Parameters<ObserveCommandEffect>) => {
                     call.commandEffect = effect;
                   },
+                  waiting: (waiting: boolean) => (call.waiting = waiting),
                 }
               : {}),
             signal:
@@ -996,7 +1038,12 @@ export class OpensteerMcpService {
                 {
                   toModel: true,
                   operationKey,
-                  ...(call ? { keyed: (key: string) => (call.operationKey = key) } : {}),
+                  ...(call
+                    ? {
+                        keyed: (key: string) => (call.operationKey = key),
+                        waiting: (waiting: boolean) => (call.waiting = waiting),
+                      }
+                    : {}),
                   signal:
                     disconnected instanceof AbortSignal
                       ? AbortSignal.any([extra.signal, disconnected])
@@ -1074,6 +1121,7 @@ export class OpensteerMcpService {
       /** Told the key of the operation this call runs, once it is known. */
       readonly keyed?: (key: string) => void;
       readonly observeCommandEffect?: ObserveCommandEffect;
+      readonly waiting?: ObserveWaiting;
       /** `false`: return `pending` at once rather than wait for the person's answer. */
       readonly hold?: false;
       /** Refuse a tool that does more than read, as within a surface that only reads. */
@@ -1188,6 +1236,7 @@ export class OpensteerMcpService {
             ...(identity.observeCommandEffect
               ? { observeCommandEffect: identity.observeCommandEffect }
               : {}),
+            ...(identity.waiting ? { waiting: identity.waiting } : {}),
             ...(pluginHome ? { resolveCaller } : {}),
             ...(identity.hold === false ? { hold: false as const } : {}),
             ...(identity.readOnly ? { readOnly: true as const } : {}),
@@ -1230,17 +1279,21 @@ export class OpensteerMcpService {
         };
       }
       if (pluginHold && result.status === "pending" && typeof result.executionId === "string") {
-        const held = await pluginHold.service.hold({
-          caller: pluginHold.caller,
-          record: result,
-          admittedAt,
-          steersAtAdmission: pluginHold.steersAtAdmission,
-          signal,
-          limitMs:
-            (identity.longRequestHold ?? (await this.options.longRequestHold?.(pluginHold.caller)))
-              ? requestHoldLimitMs
-              : shortRequestHoldMs,
-        });
+        const held = await whileWaiting(
+          identity.waiting,
+          pluginHold.service.hold({
+            caller: pluginHold.caller,
+            record: result,
+            admittedAt,
+            steersAtAdmission: pluginHold.steersAtAdmission,
+            signal,
+            limitMs:
+              (identity.longRequestHold ??
+              (await this.options.longRequestHold?.(pluginHold.caller)))
+                ? requestHoldLimitMs
+                : shortRequestHoldMs,
+          }),
+        );
         return present(withoutUnofferedGuidance(held, tools, name));
       }
       if (
@@ -1249,19 +1302,22 @@ export class OpensteerMcpService {
         result.onPending !== "notify" &&
         result.onPending !== "return"
       ) {
-        const held = await hold.service.wait({
-          caller: hold.caller,
-          result,
-          tool: name,
-          tools,
-          admittedAt,
-          steersAtAdmission: hold.steersAtAdmission,
-          signal,
-          limitMs:
-            (identity.longRequestHold ?? (await this.options.longRequestHold?.(hold.caller)))
-              ? requestHoldLimitMs
-              : shortRequestHoldMs,
-        });
+        const held = await whileWaiting(
+          identity.waiting,
+          hold.service.wait({
+            caller: hold.caller,
+            result,
+            tool: name,
+            tools,
+            admittedAt,
+            steersAtAdmission: hold.steersAtAdmission,
+            signal,
+            limitMs:
+              (identity.longRequestHold ?? (await this.options.longRequestHold?.(hold.caller)))
+                ? requestHoldLimitMs
+                : shortRequestHoldMs,
+          }),
+        );
         if (held) return present(withoutUnofferedGuidance(held.record, tools, name));
       }
       if (name === "discover" && "error" in result) {
@@ -1324,6 +1380,7 @@ export class OpensteerMcpService {
       /** Told the key of the operation this call runs, once it is known. */
       readonly keyed?: (key: string) => void;
       readonly observeCommandEffect?: ObserveCommandEffect;
+      readonly waiting?: ObserveWaiting;
       /** `false`: return `pending` at once rather than wait for the person's answer. */
       readonly hold?: false;
       /** Refuse a tool that does more than read, as within a surface that only reads. */
@@ -1576,6 +1633,7 @@ export class OpensteerMcpService {
         ...(identity.observeCommandEffect
           ? { observeCommandEffect: identity.observeCommandEffect }
           : {}),
+        ...(identity.waiting ? { waiting: identity.waiting } : {}),
         ...(identity.hold === false ? { hold: false as const } : {}),
       };
       // A registry key fixes both schemas and the handler. Parsing above supplies
@@ -1765,14 +1823,21 @@ export class OpensteerMcpService {
     );
   }
   /**
-   * One slot for a request about to hold a session, taken synchronously, so the bound is atomic.
+   * One slot for a request that has no held session, taken synchronously, so the bound is atomic.
+   * What is being answered or set up counts, on held sessions too; a session held between requests
+   * does not, nor does the stream an engine listens on, nor a call that only waits: in a team
+   * whose members wait for each other, the ones they wait for must still get in.
    * Connected agents share every slot but the Runs' reserve, each up to its own bound, and the
    * last `maximumConnectionInFlight` of the shared ones only while holding fewer than
    * `lastSharedSlotsShare`.
    */
   #reserve(caller: AgentCaller): boolean {
     const reserved = [...this.#reservations.values()].reduce((sum, count) => sum + count, 0);
-    const count = this.#activeSessions.size + reserved;
+    const between = (session: McpSession) =>
+      !answering(session) && this.#sessions.get(session.transport.sessionId ?? "") === session;
+    const busy = [...this.#activeSessions].filter((s) => !between(s));
+    const waiting = Math.min(busy.filter((s) => this.#onlyWaits(s)).length, maximumWaiting);
+    const count = busy.length - waiting + reserved;
     const own =
       [...this.#activeSessions].filter((s) => s.key === caller.key).length +
       (this.#reservations.get(caller.key) ?? 0);
@@ -1787,6 +1852,26 @@ export class OpensteerMcpService {
       return false;
     this.#reservations.set(caller.key, (this.#reservations.get(caller.key) ?? 0) + 1);
     return true;
+  }
+  /**
+   * A Run ended, and an engine seldom says goodbye: its sessions are held no longer. One still
+   * answering a call, or being set up, goes with its last answer.
+   */
+  endRun(runId: RunId): void {
+    for (const session of this.#activeSessions) {
+      if (session.kind !== "run" || session.key !== `run:${runId}`) continue;
+      session.runEnded = true;
+      if (!answering(session)) this.#letGo(session);
+    }
+  }
+  /** Ends a held session; one that serves a single request ends with it. */
+  #letGo(session: McpSession): void {
+    if (this.#sessions.get(session.transport.sessionId ?? "") === session)
+      void this.#closeSession(session, "ended");
+  }
+  #onlyWaits(session: McpSession): boolean {
+    const calls = [...session.responses].filter((response) => response.req?.method === "POST");
+    return calls.length > 0 && calls.every((response) => this.#calls.get(response)?.waiting);
   }
   #release(key: string) {
     const reservation = this.#reservations.get(key);
@@ -2071,6 +2156,11 @@ function coveredServerAccess(grant: AgentGrant | undefined) {
       : undefined;
 }
 
+/** Whether a session has a call to answer. The stream an engine listens on carries no answer. */
+function answering(session: McpSession): boolean {
+  return [...session.responses].some((response) => response.req?.method === "POST");
+}
+
 function responseEnded(response: ServerResponse): Promise<void> {
   return new Promise((resolve) => {
     const ended = () => {
@@ -2109,6 +2199,18 @@ function assertRequestOrigin(request: IncomingMessage, allowed: URL): void {
 function singleHeader(value: string | readonly string[] | undefined): string | undefined {
   if (typeof value === "string" || value === undefined) return value;
   return value.length === 1 ? value[0] : undefined;
+}
+
+/**
+ * Every slot is taken and nothing was started. A Run's proxy reads a 503 as a gateway that failed
+ * with the outcome unknown; under 429 the engine is told what happened, in these words.
+ */
+function refuseWhileFull(response: ServerResponse, caller: AgentCaller): void {
+  sendJsonRpcError(
+    response,
+    caller.kind === "connection" ? 503 : 429,
+    `Opensteer is answering ${maximumSessions} calls, as many as it can at once. This one was not started; try it again in a moment.`,
+  );
 }
 
 function sendJsonRpcError(response: ServerResponse, status: number, message: string): void {

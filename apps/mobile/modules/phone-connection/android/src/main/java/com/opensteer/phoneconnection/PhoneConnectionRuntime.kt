@@ -16,6 +16,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.ScheduledFuture
 
 interface PhoneBrowserEndpoint {
+    /** This Android's own web view is too old to be a browser an agent may share; only an update helps. */
+    val webViewOutdated: Boolean
     fun qualification(deploymentId: String, runnerId: String): JsonObject
     fun fence(epoch: Int, reason: String = "fenced"): Boolean
     fun detachAgent(epoch: Int, attachmentId: String)
@@ -115,7 +117,9 @@ class PhoneConnectionRuntime private constructor(context: Context) {
     }
     fun epoch(): Int = admission.epoch
     @Synchronized fun prepare(deploymentId: String): JsonObject {
-        Wire.requireThat(endpoint != null, "unsupported")
+        val browser = endpoint ?: throw Refused("unsupported")
+        // Before anything is minted: this phone would never connect, and could not say why.
+        Wire.requireThat(!browser.webViewOutdated, "webview-outdated")
         identity = storage.prepare(deploymentId)
         configureTransport()
         val current = identity!!

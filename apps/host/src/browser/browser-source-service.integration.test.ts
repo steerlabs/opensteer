@@ -3694,6 +3694,41 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     }
   });
 
+  it("runs its heartbeat only while a source is connected", async () => {
+    service.close();
+    await passwordDeadlines.close();
+    await passwords.close();
+    await browser.close();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      startServices(personal.deploymentId);
+      const idle = vi.getTimerCount();
+      const { ownerId } = await scene();
+      const first = await pairChrome(ownerId, "Chrome on Mac");
+      const second = await pairChrome(ownerId, "Chrome on Laptop");
+      expect(vi.getTimerCount()).toBe(idle);
+      const one = await connectChrome(first);
+      const two = await connectChrome(second);
+      expect(vi.getTimerCount()).toBe(idle + 1);
+      await service.revokeSource({ ownerId, sourceId: first.sourceId });
+      await one.closed;
+      // The other is still checked, and a source revoked behind the Host's back still ends.
+      await vi.advanceTimersByTimeAsync(15_000);
+      await waitFor(() => two.received.some(({ type }) => type === "ping"));
+      await service.revokeSource({ ownerId, sourceId: second.sourceId });
+      await two.closed;
+      await waitFor(() => vi.getTimerCount() === idle);
+      // The next one starts it again.
+      const third = await connectChrome(await pairChrome(ownerId, "Chrome again"));
+      expect(vi.getTimerCount()).toBe(idle + 1);
+      service.close();
+      expect(vi.getTimerCount()).toBe(idle);
+      await third.closed;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("caps simultaneous unauthenticated connections", async () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected socket server port");

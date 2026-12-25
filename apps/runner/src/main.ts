@@ -72,7 +72,11 @@ import {
 } from "./computer-apps/prepare.js";
 import { prepareMessagingModule, type PreparedMessagingModule } from "./messaging/prepare.js";
 import { shutdownSignals } from "@opensteer/shared/processControl";
-import { signInRenewalsUnderWay } from "@opensteer/harness";
+import {
+  protocolLogDirectory,
+  pruneProtocolLogs,
+  signInRenewalsUnderWay,
+} from "@opensteer/harness";
 
 import type { PhoneScreenDriver } from "./computer-apps/phone-screen-driver.js";
 import { cgroupMemoryKills } from "./runtime/memory-kills.js";
@@ -431,7 +435,10 @@ export async function runRunnerDaemon(
           running.idleForUpdate() &&
           (!workspace ||
             (runtime?.activeWatchActivationIds().length === 0 &&
-              runtime.executionLeaseRunIds().length === 0)),
+              runtime.executionLeaseRunIds().length === 0 &&
+              // The computer counts its quiet from the last look that found it busy, and looks
+              // every 15 seconds. It never saw a shorter answer, and fell asleep between two.
+              runtime.runsQuietMs() >= 30_000)),
         earlierBoots === "proven",
         workspace,
         workspace
@@ -441,6 +448,9 @@ export async function runRunnerDaemon(
               containment.serviceCgroupOnlyContains(runtime.parkedEngineScopes())
           : undefined,
         () => runtime?.onlyLooked() === true,
+        workspace
+          ? { sleep: () => running.sleep(), wake: () => running.wakeFromSleep() }
+          : undefined,
       );
       await options.onStarted(desktopControl.ready);
     }
@@ -633,8 +643,16 @@ async function startAgentsRunner(input: {
       ? join(homedir(), "projects")
       : config.dataDirectory;
     const agentHome = new AgentHomeManager(identity.runnerId, workspaceParent);
+    const pruneLogs = () =>
+      void pruneProtocolLogs(protocolLogDirectory(config.dataDirectory)).catch((error: unknown) =>
+        logger.error("Engine log pruning failed", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    pruneLogs();
     pluginPruner = setInterval(
       () => {
+        pruneLogs();
         void prunePluginCache(resolve(config.dataDirectory, "private", "harness-state")).catch(
           (error: unknown) =>
             logger.error("Plugin cache pruning failed", {
@@ -681,6 +699,8 @@ async function startAgentsRunner(input: {
       privateStateDirectory,
       projectContinuationIdentity: providerContinuationIdentityProjector(identity.privateKey),
       storesOutliveKey: isLinuxWorkspace(config, applicationConfig),
+      // Nobody sits at a Cloud Computer to update its tools.
+      automaticEngineUpdates: isLinuxWorkspace(config, applicationConfig),
       agentHome,
     });
     const startedMessaging = messagingModule;

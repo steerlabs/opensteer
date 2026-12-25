@@ -5,13 +5,13 @@ import {
   taskWorkIsIdle,
 } from "@opensteer/core";
 import type { DatabaseSchema } from "./schema.js";
-import type { Thread, ThreadId, TaskWork, UserId } from "@opensteer/core";
+import type { ProviderContextSnapshot, Thread, ThreadId, TaskWork, UserId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { z } from "zod";
 import { personalShellSettledTasks } from "@opensteer/protocol/personal-sync";
 import type { PersonalMutationTransaction } from "./personal-mutation.js";
 import { authorizedSyncState, withPersonalSyncRead } from "./personal-sync-store.js";
-import { compactionReturnHints } from "./compaction-eligibility.js";
+import { compactionReturnHints, plainReturnHint } from "./compaction-eligibility.js";
 import { sidebarTaskSql } from "./sidebar-task.js";
 import {
   threadContinuationIdentitySelection,
@@ -332,19 +332,31 @@ export function taskPageThreadSelections() {
 export async function taskPageThreadsFromRows(
   tx: PersonalMutationTransaction,
   rows: readonly (Parameters<typeof threadsFromRows>[0][number] & {
-    readonly hasContextSnapshot?: boolean;
+    /** Of the active session, when the reader has it: most tasks need no further read then. */
+    readonly contextSnapshot?: ProviderContextSnapshot | null;
   })[],
 ) {
-  const returnHints = await compactionReturnHints(
+  const hints = new Map(
+    rows.map((row) => [
+      row.id,
+      row.contextSnapshot === undefined
+        ? undefined
+        : plainReturnHint(row, {
+            id: row.providerSessionId,
+            contextSnapshot: row.contextSnapshot,
+          }),
+    ]),
+  );
+  const asked = await compactionReturnHints(
     tx,
     rows
-      .filter((row) => row.providerSessionId !== null && row.hasContextSnapshot !== false)
+      .filter((row) => row.providerSessionId !== null && hints.get(row.id) === undefined)
       .map((row) => row.id),
   );
   return new Map(
     threadsFromRows(rows).map((thread) => [
       thread.id,
-      { ...thread, returnHint: returnHints.get(thread.id) ?? null },
+      { ...thread, returnHint: hints.get(thread.id) ?? asked.get(thread.id) ?? null },
     ]),
   );
 }

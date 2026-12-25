@@ -6,7 +6,10 @@ import { AgentDirectoryStore } from "../agent-directory/store.js";
 import { CloudComputerClaims } from "../cloud-computers/claim.js";
 import { cloudComputerPortalPath } from "../cloud-computers/portal-pages.js";
 import { CloudComputerStore } from "../cloud-computers/store.js";
-import type { WorkspaceProvider } from "../cloud-computers/workspace-provider.js";
+import type {
+  WorkspaceExtensionV1,
+  WorkspaceProvider,
+} from "../cloud-computers/workspace-provider.js";
 import { CloudComputerIdSchema } from "@opensteer/control-plane-protocol";
 import { CloudComputerStripe } from "../cloud-computers/stripe.js";
 import { appleClientSecret } from "../auth/apple-sign-in.js";
@@ -63,6 +66,7 @@ const operationResultCleanupIntervalMilliseconds = 5 * 60 * 1_000;
 export interface ControlPlaneDependencies {
   readonly workspaces?: (
     database: ReturnType<typeof createControlPlaneDatabase>,
+    arrivingAgentHome?: Parameters<WorkspaceExtensionV1["open"]>[0]["arrivingAgentHome"],
   ) => WorkspaceProvider | Promise<WorkspaceProvider>;
   readonly connectProvider?: ConnectResourceProvider;
   readonly hostedAppsBridge?: HostedAppsPublishingBridge;
@@ -83,8 +87,14 @@ export async function startControlPlane(
   try {
     await migrateControlPlaneToLatest(database);
     const cloud = config.cloudComputers;
+    let transfers: DeploymentTransferService | undefined;
     const workspaces =
-      cloud && dependencies.workspaces ? await dependencies.workspaces(database) : undefined;
+      cloud && dependencies.workspaces
+        ? await dependencies.workspaces(
+            database,
+            async (id) => (await transfers?.copyOffer(id, ["agent-home"])) ?? null,
+          )
+        : undefined;
     const appleSignIn = config.appleSignIn;
     const auth = createControlPlaneAuth(database, {
       ...config,
@@ -226,11 +236,18 @@ export async function startControlPlane(
       operationKey: config.adoptionOperationKey,
       issuer: config.publicOrigin,
       ...(cloudComputers && cloudCipher
-        ? { cloudComputers: cloudComputerTransfers(() => runBilling(), cloudCipher) }
+        ? {
+            cloudComputers: cloudComputerTransfers(
+              () => runBilling(),
+              cloudCipher,
+              (id) => cloudComputers.prepareCopies(id),
+            ),
+          }
         : {}),
       settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
       ...(freshBoot ? { freshBoot } : {}),
     });
+    transfers = deploymentTransfers;
     const server = await createControlPlaneServer(
       {
         accountCookieStage: config.accountCookieStage ?? "prepare",

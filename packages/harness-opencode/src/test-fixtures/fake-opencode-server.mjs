@@ -467,6 +467,32 @@ function runPrompt(id, item) {
     }, 25);
     return;
   }
+  if (scenario === "model-unreachable" || scenario === "model-lost") {
+    // What OpenCode 2 sends while nothing answers at a provider's address, only quicker.
+    const refused = {
+      type: "provider.transport",
+      message: "ECONNREFUSED: Unable to connect. Is the computer able to access the url?",
+    };
+    const patience = 8;
+    if (scenario === "model-lost") say("Half an ans", { id });
+    let attempt = 0;
+    const refuse = () => {
+      if (!running.has(id)) return;
+      attempt += 1;
+      if (attempt > patience) return end("failed", { failureOverride: refused }, id);
+      capture({ kind: "refused", attempt });
+      emit("session.retry.scheduled", {
+        sessionID: id,
+        assistantMessageID: "msg_refused",
+        attempt,
+        at: Date.now() + 15,
+        error: refused,
+      });
+      setTimeout(refuse, 15);
+    };
+    refuse();
+    return;
+  }
   if (scenario === "anthropic-usage-limit") {
     end(
       "failed",
@@ -706,6 +732,17 @@ async function handle(request, response) {
           limit: { context: 8192, output: 1024 },
         })),
       );
+    }
+    if (scenario.startsWith("unread-free") || scenario.startsWith("model-")) {
+      const free = [{ input: 0, output: 0, cache: { read: 0, write: 0 } }];
+      return wrapped(response, [
+        { ...model, name: "Union Alpha", cost: free },
+        ...(scenario === "unread-free-only"
+          ? []
+          : [{ ...model, id: "hy4-flash-free", name: "Hy4.1 flash Free", cost: free }]),
+        // Of a provider the person set up themselves, whose names are its own.
+        ...(scenario.startsWith("model-") ? [{ providerID: "gateway", id: "llama-free" }] : []),
+      ]);
     }
     const configModel = existsSync(configPath)
       ? JSON.parse(readFileSync(configPath, "utf8")).model?.split("/")[1]

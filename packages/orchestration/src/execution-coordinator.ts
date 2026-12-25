@@ -1,4 +1,5 @@
 import { isResendableControlCommand } from "@opensteer/database/command-delivery";
+import { personFirst } from "@opensteer/database/person-first";
 import type { CommandId, EnvironmentId, RunId, ThreadId, TriggerId } from "@opensteer/core";
 import { OpensteerError } from "@opensteer/core";
 import type {
@@ -273,9 +274,11 @@ export class ExecutionCoordinator {
         continue;
       }
       const bytes = Buffer.byteLength(JSON.stringify(command.payload), "utf8");
+      // What a person waits for is listed first and taken even into a full queue.
       if (
-        this.#queue.length >= this.#maxQueuedCommands ||
-        this.#queuedBytes + bytes > this.#maxQueuedBytes
+        !command.runPersonWaited &&
+        (this.#queue.length >= this.#maxQueuedCommands ||
+          this.#queuedBytes + bytes > this.#maxQueuedBytes)
       ) {
         break;
       }
@@ -300,7 +303,7 @@ export class ExecutionCoordinator {
       this.#activeControls < this.#maxConcurrentControls ||
       this.#activeTriggerPrograms < this.#maxConcurrentTriggerPrograms
     ) {
-      const index = this.#queue.findIndex(({ command }) => {
+      const mayStart = ({ command }: QueueEntry): boolean => {
         if (command.threadId === null) return false;
         if (!this.#poolHasRoom(command)) return false;
         // A retry lists its command again before its own dispatch settles.
@@ -324,7 +327,12 @@ export class ExecutionCoordinator {
         }
         if ((this.#dispatchBackoff.get(command.id)?.nextEligibleAt ?? 0) > now) return false;
         return this.#dispatcher.isAvailable(command);
-      });
+      };
+      // A person's own start never stands behind those of the automations that woke before it.
+      const persons = this.#queue.findIndex(
+        (entry) => entry.command.runPersonWaited === true && mayStart(entry),
+      );
+      const index = persons < 0 ? this.#queue.findIndex(mayStart) : persons;
       if (index < 0) return;
       const [entry] = this.#queue.splice(index, 1);
       if (!entry || !entry.command.threadId) return;
@@ -351,7 +359,9 @@ export class ExecutionCoordinator {
       this.#dispatchingIds.add(entry.command.id);
       const startedAtWake = this.#wakeGeneration;
       let outcome: ExecuteOutcome = { kind: "done" };
-      void this.#execute(entry.command, signal)
+      void personFirst(entry.command.runPersonWaited === true, () =>
+        this.#execute(entry.command, signal),
+      )
         .then(
           (result) => {
             outcome = result;

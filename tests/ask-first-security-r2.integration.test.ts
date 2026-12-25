@@ -39,7 +39,10 @@ import { callMcpTool } from "../apps/host/src/mcp/call-tool.test-support.js";
 import { chooseAccess } from "../apps/host/src/mcp/device-things.test-support.js";
 import { programAsksFirst } from "../apps/host/src/plugins/plugin-decision.js";
 import { pluginNotListed } from "../apps/host/src/plugins/target-blocked.js";
-import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
+import {
+  EngineHome,
+  lookForDueWork,
+} from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { connectPluginMac } from "../apps/host/src/runtime/plugin-mac.test-support.js";
 import { connectAgent } from "../apps/host/src/runtime/connected-agent.test-support.js";
 import { testRpcData } from "../apps/host/src/server/test-host-api-request.js";
@@ -914,6 +917,7 @@ export default defineApp({ user: { accounts: { service } }, events: { received }
       await sql`UPDATE plugin_engine.plugin_engine_schedules SET next_at = (now() AT TIME ZONE 'UTC') - interval '5 seconds' WHERE app = ${pluginId} AND name = 'tick'`.execute(
         db,
       );
+      await lookForDueWork(svc);
       // It has had its turn once the engine set the next one.
       await waitForValue(async () => {
         const { rows } = await sql<{ later: boolean }>`

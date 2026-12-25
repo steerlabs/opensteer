@@ -848,6 +848,19 @@ const sharedCommandResults = z.discriminatedUnion("type", [
     type: z.literal("harness.update"),
     installation: z.object({ update: z.literal("updating") }),
   }),
+  z.object({
+    type: z.literal("browser.sign-in.copy"),
+    copied: z.number().int().nonnegative(),
+    skipped: z.array(
+      z.object({
+        site: BrowserSiteSchema,
+        reason: z.string().min(1).max(64),
+      }),
+    ),
+    storage: z
+      .array(z.object({ site: BrowserSiteSchema, reason: z.string().min(1).max(64) }))
+      .default([]),
+  }),
 ]);
 
 export function approvedCommandResult(type: string, result: unknown) {

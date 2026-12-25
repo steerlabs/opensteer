@@ -178,6 +178,7 @@ async function mount(
     },
     snapshot: {
       ...(options.deploymentId ? { deploymentId: options.deploymentId } : {}),
+      environments: [],
       machines: [],
       identityConfig: {
         portalOrigin:
@@ -254,26 +255,6 @@ async function openWorkspace(
       });
     },
   };
-}
-
-const runningWorker = {
-  id: "d1fd792c-152d-442b-85d3-a8919a8e03d4",
-  startedAt: "2026-12-12T01:00:00.000Z",
-  state: "running",
-} as const;
-const startingWorker = {
-  id: "1b3948df-3cd1-4515-b80a-602216f75e2a",
-  startedAt: "2026-12-12T01:01:00.000Z",
-  state: "starting",
-} as const;
-const parallelWorkers = {
-  activeWorkers: 2,
-  workerAccess: { limit: 3, revision: 6 },
-  workers: [runningWorker, startingWorker],
-};
-
-function stopWorkerButton(page: HTMLElement, id: string) {
-  return page.querySelector<HTMLButtonElement>(`[aria-label="Stop worker ${id}"]`)!;
 }
 
 describe("Opensteer Cloud Computer on desktop", () => {
@@ -765,7 +746,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
         desktopBridge: unopened,
         hostClient: host,
         deploymentAccess: { account: { status } },
-        snapshot: { machines: [] },
+        snapshot: { environments: [], machines: [] },
       } as unknown as ShellContext;
       await act(async () =>
         root!.render(
@@ -793,7 +774,8 @@ describe("Opensteer Cloud Computer on desktop", () => {
   it("scopes Settings, search and directory recovery to the desktop owner", async () => {
     // The desktop root observes the Places bridge. Settings gets the separate window bridge.
     const { page, bridge, read, acted } = await openWorkspace({
-      workerAccess: { limit: 0, revision: 1 },
+      activeWorkers: 1,
+      workerAccess: { limit: 1, revision: 1 },
     });
     const windowBridge = bridgeFor(scene("none"), false);
     const account = cloudComputerAccountFor(bridge as unknown as DesktopPlaces["bridge"]);
@@ -817,7 +799,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
           account: owner,
           deployments: issuer === first ? [{ id: cloudDeployment }] : [],
         },
-        snapshot: { machines: [] },
+        snapshot: { environments: [], machines: [] },
       } as unknown as ShellContext;
       const places = { bridge, snapshot: { account: owner } } as unknown as DesktopPlaces;
       return (
@@ -841,8 +823,10 @@ describe("Opensteer Cloud Computer on desktop", () => {
     await render(first, true);
     expect(page.textContent).toContain(mockCloudComputerAddress);
     // An approval belongs to the current owner, even when the settings match.
-    await act(async () => button(page, "Allow workers").click());
-    const stale = button(page, "Allow access");
+    await act(async () =>
+      page.querySelector<HTMLButtonElement>('#linux-workers [role="switch"]')!.click(),
+    );
+    const stale = button(page, "Turn off");
     await render(first, true, "next-owner");
     expect(stale.isConnected).toBe(false);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -871,215 +855,63 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(page.textContent).not.toContain("Your Cloud Computer is ready");
   });
 
-  it("makes workers opt-in and sends only the confirmed limit and duration", async () => {
-    const { page, acted, read } = await openWorkspace(
-      { workerAccess: { limit: 0, revision: 6 } },
-      true,
-    );
-    expect(page.textContent).toContain("Off.");
-    const search = page.querySelector<HTMLInputElement>("input[type=search]")!;
-    await enterText(search, "workers");
-    expect(page.querySelector("nav a")?.getAttribute("href")).toBe(
-      `${cloudComputerPath}#linux-workers`,
-    );
-    expect(read).toHaveBeenCalledOnce();
-    await act(async () => button(page, "Allow workers").click());
-    const dialog = document.querySelector('[role="dialog"]')!;
-    const choices = [...dialog.querySelectorAll("select")];
-    expect(dialog.querySelector('[role="switch"]')).toBeNull();
-    expect(choices.map((select) => select.value)).toEqual(["1", "8"]);
-    expect([...choices[0]!.options].map((option) => option.value)).toEqual(["1", "2", "3", "4"]);
-    await act(async () => {
-      choices[0]!.value = "2";
-      choices[0]!.dispatchEvent(new Event("change", { bubbles: true }));
+  const extraComputers = (page: HTMLElement) =>
+    page.querySelector<HTMLInputElement>('#linux-workers input[role="switch"]')!;
+
+  it("turns extra computers on and off with one switch and shows what they cost today", async () => {
+    const { page, acted, update } = await openWorkspace({
+      workerAccess: { limit: 0, revision: 6 },
+      workersTodayUsd: 0.418,
     });
-    await act(async () => {
-      choices[1]!.value = "1";
-      choices[1]!.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(dialog.textContent).toContain("up to 2 workers at a time for 1 hour");
-    expect(dialog.textContent).toContain("files and sign-ins");
-    expect(dialog.textContent).toContain("spending");
-    expect(acted).not.toHaveBeenCalled();
-    await act(async () => button(page, "Allow access").click());
-    expect(acted).toHaveBeenCalledExactlyOnceWith({
+    expect(page.textContent).toContain("Tests and builds take turns on this computer.");
+    expect(page.textContent).toContain("Today: $0.42.");
+    expect(extraComputers(page).checked).toBe(false);
+    await act(async () => extraComputers(page).click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(acted).toHaveBeenLastCalledWith({
       action: "workspace",
       id: mockCloudComputerId,
       request: {
         revision: 8,
-        change: { kind: "allow-workers", accessRevision: 6, limit: 2, durationHours: 1 },
+        change: { kind: "allow-workers", accessRevision: 6, limit: 4, durationHours: null },
       },
     });
+    await update({ workerAccess: { limit: 4, revision: 7 } });
+    expect(extraComputers(page).checked).toBe(true);
+    await act(async () => extraComputers(page).click());
+    expect(acted).toHaveBeenLastCalledWith({
+      action: "workspace",
+      id: mockCloudComputerId,
+      request: { revision: 8, change: { kind: "stop-workers", accessRevision: 7 } },
+    });
   });
 
-  it("discards worker reviews when limits change or access expires between refreshes", async () => {
-    vi.useFakeTimers();
-    const expiresAt = new Date(Date.now() + 1_000).toISOString();
-    const access = { revision: 6, limit: 2, expiresAt };
-    const { page, acted, update } = await openWorkspace({ workerAccess: access }, false, true);
-    await act(async () => button(page, "Change limits").click());
-    await update({ workerAccess: { ...access, revision: 7 } });
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    await act(async () => button(page, "Change limits").click());
-    const stale = button(page, "Update limits");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_001);
-    });
-    expect(stale.isConnected).toBe(false);
-    await act(async () => stale.click());
-    expect(acted).not.toHaveBeenCalled();
-  });
-
-  it("keeps worker shutdown available when new admissions close and dismisses stale changes", async () => {
-    const { page, update, acted } = await openWorkspace({
-      workerAccess: { limit: 3, revision: 1 },
-      activeWorkers: 2,
-    });
-    expect(page.textContent).toContain("Up to 3 at a time");
-    expect(page.querySelector("#linux-active-workers")).toBeNull();
-    expect(button(page, "Stop Linux").disabled).toBe(false);
-    await act(async () => button(page, "Change limits").click());
-    const dropdown = document.querySelector<HTMLSelectElement>(
-      '[aria-label="Maximum workers at once"]',
-    )!;
-    expect([...dropdown.options].map((option) => option.value)).toEqual(["2", "3", "4"]);
-    await update({ workerAccess: { limit: 4, revision: 2 } });
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    await update({ workerLimit: 0, state: "failed" });
-    expect(page.textContent).toContain("New workers are unavailable.");
-    await act(async () => button(page, "Turn off workers").click());
+  it("asks only when turning them off would lose the work of running commands", async () => {
+    const working = { workerAccess: { limit: 4, revision: 2 }, activeWorkers: 2 };
+    const { page, acted, update } = await openWorkspace(working);
+    expect(page.textContent).toContain("2 at work now.");
+    await act(async () => extraComputers(page).click());
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      "erases all running workers",
+      "results of those commands are lost",
     );
+    await act(async () => button(page, "Cancel").click());
     expect(acted).not.toHaveBeenCalled();
+    // The question goes when its reason does, and a changed permission closes it.
+    await act(async () => extraComputers(page).click());
+    await update({ activeWorkers: 0 });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await update(working);
+    await act(async () => extraComputers(page).click());
+    await update({ workerAccess: { limit: 4, revision: 3 } });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    // Off stays possible when the Account has no more to give and Linux has failed.
+    await update({ workerLimit: 0, state: "failed" });
+    await act(async () => extraComputers(page).click());
     await act(async () => button(page, "Turn off").click());
     expect(acted).toHaveBeenCalledExactlyOnceWith({
       action: "workspace",
       id: mockCloudComputerId,
-      request: { revision: 8, change: { kind: "stop-workers", accessRevision: 2 } },
-    });
-  });
-
-  it("shows the full worker ID and stops only that worker while Linux is stopping", async () => {
-    const { page, update, acted } = await openWorkspace({
-      ...parallelWorkers,
-      state: "stopping",
-      workerLimit: 0,
-    });
-    const toggle = button(page, "Active workers");
-    const panel = document.getElementById(toggle.getAttribute("aria-controls")!)!;
-    expect(panel.hidden).toBe(true);
-    await act(async () => toggle.click());
-    expect(panel.hidden).toBe(false);
-    const stop = stopWorkerButton(page, startingWorker.id);
-    expect(panel.textContent).toContain("Worker 1b3948df");
-    expect(panel.textContent).toContain("Starting");
-    await act(async () => stop.click());
-    const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.textContent).toContain(startingWorker.id);
-    expect(dialog.textContent).not.toContain(runningWorker.id);
-    await act(async () => button(page, "Cancel").click());
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    await act(async () => stop.click());
-    await update({ workers: [startingWorker, runningWorker] });
-    expect(acted).not.toHaveBeenCalled();
-    await act(async () => button(page, "Stop worker").click());
-    expect(acted).toHaveBeenCalledExactlyOnceWith({
-      action: "workspace",
-      id: mockCloudComputerId,
-      request: {
-        revision: 8,
-        change: { kind: "stop-worker", accessRevision: 6, workerId: startingWorker.id },
-      },
-    });
-  });
-
-  it("dismisses a stop when the worker ID, access, workspace or owner changes", async () => {
-    const { page, update, acted } = await openWorkspace(parallelWorkers);
-    const open = async () => {
-      const toggle = button(page, "Active workers");
-      if (toggle.getAttribute("aria-expanded") === "false") await act(async () => toggle.click());
-      await act(async () => stopWorkerButton(page, runningWorker.id).click());
-      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(runningWorker.id);
-    };
-    await open();
-    const replacement = { ...runningWorker, id: "d1fd792c-152d-442b-85d3-a8919a8e03d5" };
-    await update({ workers: [replacement, startingWorker] });
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(stopWorkerButton(page, replacement.id)).toBeTruthy();
-    await update({ workers: parallelWorkers.workers });
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    await open();
-    await update({ workerAccess: { limit: 3, revision: 7 } });
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    await open();
-    await update({ revision: 9 });
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    await open();
-    await update({}, CloudComputerIdSchema.parse("cc_00000000-0000-4000-8000-0000000000c2"));
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    await open();
-    await update({ workerAccess: undefined });
-    expect(page.querySelector("#linux-active-workers")).toBeNull();
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(acted).not.toHaveBeenCalled();
-  });
-
-  it("blocks additional stops while a worker change is pending and reports refusals", async () => {
-    const { page, acted } = await openWorkspace(parallelWorkers);
-    const waiting = Promise.withResolvers<Awaited<ReturnType<typeof acted>>>();
-    acted.mockReturnValueOnce(waiting.promise);
-    await act(async () => button(page, "Active workers").click());
-    await act(async () => stopWorkerButton(page, runningWorker.id).click());
-    await act(async () => button(page, "Stop worker").click());
-    expect(stopWorkerButton(page, runningWorker.id).disabled).toBe(true);
-    expect(stopWorkerButton(page, startingWorker.id).disabled).toBe(true);
-    expect(button(page, "Turn off workers").disabled).toBe(true);
-    await act(async () => stopWorkerButton(page, startingWorker.id).click());
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    await act(async () =>
-      waiting.resolve({
-        ok: false,
-        failure: { kind: "refused", message: "Worker already ended." },
-      }),
-    );
-    expect(page.querySelector('[role="alert"]')?.textContent).toBe("Worker already ended.");
-    expect(stopWorkerButton(page, startingWorker.id).disabled).toBe(false);
-    expect(acted).toHaveBeenCalledOnce();
-  });
-
-  it("shows expiry, permits ongoing access only by explicit choice and never authorizes on cancel", async () => {
-    const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
-    const { page, acted, update } = await openWorkspace({
-      workerAccess: { revision: 9, limit: 1, expiresAt },
-    });
-    expect(page.textContent).toContain("Up to 1 at a time until");
-    await act(async () => button(page, "Change limits").click());
-    await act(async () => button(page, "Cancel").click());
-    await update({
-      workerAccess: { revision: 9, limit: 0, expiresAt },
-    });
-    expect(page.textContent).toContain("Off.");
-    await act(async () => button(page, "Allow workers").click());
-    const duration = document.querySelector<HTMLSelectElement>(
-      '[aria-label="Worker access duration"]',
-    )!;
-    await act(async () => {
-      duration.value = "always";
-      duration.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      "until you turn workers off",
-    );
-    expect(acted).not.toHaveBeenCalled();
-    await act(async () => button(page, "Allow access").click());
-    expect(acted).toHaveBeenCalledExactlyOnceWith({
-      action: "workspace",
-      id: mockCloudComputerId,
-      request: {
-        revision: 8,
-        change: { kind: "allow-workers", accessRevision: 9, limit: 1, durationHours: null },
-      },
+      request: { revision: 8, change: { kind: "stop-workers", accessRevision: 3 } },
     });
   });
 
@@ -1474,9 +1306,10 @@ describe("Opensteer Cloud Computer on desktop", () => {
       state: "failed",
       activeWorkers: 1,
       workerLimit: 0,
+      workerAccess: { limit: 4, revision: 2 },
     });
     expect(page.textContent).toContain("may still be running");
-    expect(page.textContent).toContain("1 in use. New workers are unavailable.");
+    expect(page.textContent).toContain("1 at work now.");
     expect(button(page, "Start Linux").disabled).toBe(false);
     expect(button(page, "Stop Linux").disabled).toBe(false);
     expect(page.querySelector<HTMLInputElement>('input[role="switch"]')?.disabled).toBe(true);

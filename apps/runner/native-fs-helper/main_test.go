@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -151,6 +152,9 @@ func TestFilesOperationsUseIdentityBoundOpaqueSegmentsAndRevisions(t *testing.T)
 		t.Fatal(err)
 	}
 	first := firstValue.(filesListResult)
+	if first.RootIdentity != expected {
+		t.Fatalf("Files page named another root: %#v", first.RootIdentity)
+	}
 	if len(first.Entries) != 1 || !first.HasMore || first.NextOffset != 1 || first.DirectoryRevision == "" {
 		t.Fatalf("unexpected first Files page: %#v", first)
 	}
@@ -235,6 +239,76 @@ func TestFilesOperationsUseIdentityBoundOpaqueSegmentsAndRevisions(t *testing.T)
 	})
 	if !hasHelperCode(err, "root-replaced") {
 		t.Fatalf("wrong root identity was accepted: %v", err)
+	}
+}
+
+// The Runner's tests hold homeFileRootScope to the same values, recorded from a released Runner.
+func TestRootScopeMatchesTheRecordedValues(t *testing.T) {
+	recorded, err := os.ReadFile(filepath.Join("testdata", "root-scopes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Identity directoryIdentityResult
+		Name     string
+		Root     string
+		Scope    string
+	}
+	if err := json.Unmarshal(recorded, &rows); err != nil || len(rows) == 0 {
+		t.Fatalf("no recorded values: %v", err)
+	}
+	for _, row := range rows {
+		if actual := rootScope(row.Root, row.Identity); actual != row.Scope {
+			t.Errorf("%s: %s, recorded %s", row.Name, actual, row.Scope)
+		}
+	}
+}
+
+func TestFilesOperationsNameTheRootTheyOpened(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "a.txt"), []byte("text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expected := expectedRootIdentity(t, workspace)
+	segments := []string{base64.RawURLEncoding.EncodeToString([]byte("a.txt"))}
+	listed, err := executeTest(request{Limit: 1, Operation: "files-list", Root: workspace})
+	if err != nil || listed.(filesListResult).RootIdentity != expected {
+		t.Fatalf("unexpected list root: %#v, %v", listed, err)
+	}
+	read, err := executeTest(request{MaxBytes: 4, Operation: "files-read-range", PathSegmentsBase64: segments, Root: workspace})
+	if err != nil || read.(filesReadRangeResult).RootIdentity != expected {
+		t.Fatalf("unexpected read root: %#v, %v", read, err)
+	}
+	downloaded, err := executeTest(request{Operation: "files-download", PathSegmentsBase64: segments, Root: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	download := downloaded.(*filesDownloadResult)
+	defer download.file.Close()
+	if download.metadata.RootIdentity != expected {
+		t.Fatalf("unexpected download root: %#v", download.metadata.RootIdentity)
+	}
+	missing := []string{base64.RawURLEncoding.EncodeToString([]byte("missing"))}
+	for _, read := range []request{
+		{Limit: 1, Operation: "files-list", PathSegmentsBase64: missing},
+		{MaxBytes: 4, Operation: "files-read-range", PathSegmentsBase64: missing},
+		{Operation: "files-download", PathSegmentsBase64: missing},
+	} {
+		read.Root = workspace
+		read.ExpectedRootScope = rootScope(workspace, expected)
+		if _, err := executeTest(read); err == nil || hasHelperCode(err, "root-replaced") {
+			t.Fatalf("%s refused the expected root: %v", read.Operation, err)
+		}
+		// Another folder is refused before what it holds, or lacks, is looked at.
+		read.ExpectedRootScope = rootScope(filepath.Dir(workspace), expected)
+		if _, err := executeTest(read); !hasHelperCode(err, "root-replaced") {
+			t.Fatalf("%s looked into a root of another scope: %v", read.Operation, err)
+		}
+	}
+	for _, operation := range []string{"create-directory", "write-binary"} {
+		if _, err := executeTest(request{Operation: operation, Path: "new", Root: workspace}); !hasHelperCode(err, "invalid-request") {
+			t.Fatalf("%s without an expected root was accepted: %v", operation, err)
+		}
 	}
 }
 

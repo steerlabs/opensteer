@@ -1,4 +1,5 @@
 import {
+  cloudComputerStarting,
   computerGlyph,
   hostsDeployment,
   mainComputerChangeCommand,
@@ -229,8 +230,20 @@ export function MainComputerHoldStatus({ hold }: { readonly hold: MainComputerHo
  * until the person answered, that their Cloud Computer is ready.
  */
 export function MainComputerHeldNotice() {
+  const { snapshot } = useShell();
   const hold = useMainComputerHold();
-  return hold ? <HeldNotice hold={hold} /> : <CloudComputerReadyNotice />;
+  if (hold?.held) return <HeldNotice hold={hold} />;
+  if (cloudComputerStarting(snapshot))
+    return (
+      <ComposerNotice
+        about="computer"
+        detail={mainComputerWords("starting.detail")}
+        icon={<span className="spinner" />}
+        title={mainComputerWords("starting.title")}
+        tone="waiting"
+      />
+    );
+  return <CloudComputerReadyNotice />;
 }
 
 function HeldNotice({ hold }: { readonly hold: MainComputerHoldView }) {

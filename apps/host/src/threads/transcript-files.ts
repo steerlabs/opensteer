@@ -1,12 +1,15 @@
 import { isPlayableMedia, visualMediaType } from "@opensteer/shared/transcriptMedia";
 import { TextDecoder } from "node:util";
 import {
+  filePieceMaxBytes,
   rpcSuccess,
   TranscriptFileContentSchema,
   fileOpenResponse,
   transcriptFileContentMaxBytes,
   transcriptFilePreviewMaxBytes,
   type HostApiServerContext,
+  type FilePutAnswer,
+  type FilePutInput,
   type FileSearchAnswer,
   type FileSearchInput,
   type TranscriptFileOpenInput,
@@ -31,10 +34,20 @@ async function onceAwake<T>(read: () => Promise<T>): Promise<T> {
   });
 }
 
+/** Why a task's folder cannot be reached, where that is what went wrong. */
+function folderAway(
+  error: OpensteerError,
+): "asleep" | "offline" | "unavailable" | "update-required" | null {
+  if (error.code === "runner_offline")
+    return error.reason === "device-asleep" ? "asleep" : "offline";
+  if (error.reason === "unsupported-runner") return "update-required";
+  return error.code === "not_found" || error.code === "folder_unavailable" ? "unavailable" : null;
+}
+
 export class TranscriptFiles {
   readonly access: TranscriptFileAccess;
   readonly assets: AssetService;
-  /** For what the person opens: it starts a sleeping computer. Looking and searching do not. */
+  /** For what the person opens or brings: it starts a sleeping computer. Searching does not. */
   readonly #opening: TranscriptFileAccess;
   constructor(access: TranscriptFileAccess, assets: AssetService, opening = access) {
     this.access = access;
@@ -104,13 +117,27 @@ export class TranscriptFiles {
       return found ? { status: "ok", ...found } : { status: "unavailable" };
     } catch (e) {
       signal.throwIfAborted();
+      const status = e instanceof OpensteerError && folderAway(e);
+      if (!status) throw e;
+      return { status };
+    }
+  }
+  async put(
+    input: FilePutInput,
+    bytes: Uint8Array,
+    actor: FileActor,
+    signal: AbortSignal,
+  ): Promise<FilePutAnswer> {
+    try {
+      const receipt = await onceAwake(() => this.#opening.put(input, bytes, actor.userId, signal));
+      return receipt ? { status: "ok", ...receipt } : { status: "unavailable" };
+    } catch (e) {
+      signal.throwIfAborted();
       if (!(e instanceof OpensteerError)) throw e;
-      if (e.code === "runner_offline")
-        return { status: e.reason === "device-asleep" ? "asleep" : "offline" };
-      if (e.reason === "unsupported-runner") return { status: "update-required" };
-      if (e.code === "not_found" || e.code === "folder_unavailable")
-        return { status: "unavailable" };
-      throw e;
+      if (e.reason === "disk-full") return { status: "disk-full" };
+      const status = folderAway(e);
+      if (!status) throw e;
+      return { status };
     }
   }
   async content(input: TranscriptFileContentInput, actor: FileActor, signal?: AbortSignal) {
@@ -118,14 +145,18 @@ export class TranscriptFiles {
       this.#opening.read(
         input.resource,
         { userId: actor.userId, threadId: input.threadId },
-        { maxBytes: transcriptFileContentMaxBytes, full: true },
+        {
+          maxBytes: transcriptFileContentMaxBytes,
+          full: true,
+          ...(input.range ? { range: input.range } : {}),
+        },
         signal,
       ),
     );
     if (result.metadata.truncated) throw fileUnavailable();
     return TranscriptFileContentSchema.parse({
       bytes: result.bytes,
-      metadata: { ...result.metadata, truncated: false },
+      metadata: { ...result.metadata, sizeBytes: result.bytes.byteLength, truncated: false },
     });
   }
 }
@@ -143,6 +174,18 @@ export function createTranscriptFileHandlers(files: TranscriptFiles | undefined)
       if (!files) throw fileUnavailable();
       return rpcSuccess(
         await files.search(input, { userId: s.user.id, sessionId: s.id }, context.signal),
+      );
+    },
+    "file.put": async (input: FilePutInput, context: HostApiServerContext) => {
+      const s = requireSession(context);
+      if (!files || !context.binaryBody) throw fileUnavailable();
+      const pieces: Uint8Array[] = [];
+      for await (const bytes of context.binaryBody) pieces.push(bytes);
+      const bytes = Buffer.concat(pieces);
+      if (bytes.byteLength > filePieceMaxBytes)
+        throw new OpensteerError({ code: "bad_request", message: "This piece is too large." });
+      return rpcSuccess(
+        await files.put(input, bytes, { userId: s.user.id, sessionId: s.id }, context.signal),
       );
     },
     "file.content": async (input: TranscriptFileContentInput, context: HostApiServerContext) => {

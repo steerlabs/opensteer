@@ -91,6 +91,7 @@ export const sweep: Record<string, (ids: readonly Value[]) => Args[]> = {
   opensteer_command: () => [{}, { command: { type: "x" } }],
   opensteer_state: () => stateAreas.map((area) => ({ area })),
   opensteer_request_read: () => [{ waitMs: 0 }],
+  show_to_person: (ids) => [{}, ...ids.map((tabId) => ({ target: { tabId } }))],
   opensteer_plugin_catalog: () => [
     {},
     { search: "Calendar" },

@@ -17,9 +17,11 @@ interface ViewportSize {
 /**
  * With navigation on the side, UIKit can still add a header inset to its
  * child controller. Only the window and physical obstructions cover the top
- * of a full-window page. A smaller pane still owns its own safe area.
+ * of a place across the whole window, however far the keyboard shortens it
+ * from its foot, or lifts it for a frame as it comes up. A narrower or lower
+ * pane still owns its own safe area.
  */
-export function pageTopInset(
+export function placeTopInset(
   pane: ViewportSize & { readonly x: number; readonly y: number },
   paneTop: number,
   clearance: number,
@@ -28,9 +30,8 @@ export function pageTopInset(
   return window &&
     window.verticalBarEdge !== "none" &&
     pane.x === 0 &&
-    pane.y === 0 &&
-    pane.width === window.width &&
-    pane.height === window.height
+    pane.y <= 0 &&
+    pane.width === window.width
     ? Math.max(window.safeArea.top, clearance)
     : paneTop;
 }
