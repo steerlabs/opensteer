@@ -1005,10 +1005,8 @@ export async function recordHarnessCatalogs(
         ...(exhaustedUsage ? { exhaustedUsage } : {}),
       });
     }
-    if (semanticChange) {
-      mutation.bumpResource("harness-catalog");
-      mutation.bumpResource("environment");
-    }
+    // Apps join catalogs to environments themselves, so the environments did not change.
+    if (semanticChange) mutation.bumpResource("harness-catalog");
     // The caller learns exactly what this transaction stored.
     return currentCatalogs;
   });
@@ -1123,10 +1121,7 @@ export async function discardHarnessCatalog(
       .where("environmentId", "=", environmentId)
       .where("harnessInstanceId", "=", harnessInstanceId)
       .executeTakeFirst();
-    if (deleted.numDeletedRows > 0) {
-      mutation.bumpResource("harness-catalog");
-      mutation.bumpResource("environment");
-    }
+    if (deleted.numDeletedRows > 0) mutation.bumpResource("harness-catalog");
   });
 }
 
