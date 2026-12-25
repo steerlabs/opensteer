@@ -417,7 +417,14 @@ function AddPhone({
               value={link}
             />
             <div className="add-device__qr-text">
-              <span>{deviceWords("add.phone.address")}</span>
+              <a
+                className="btn btn--small btn--primary"
+                href={link}
+                rel="noopener noreferrer"
+                target="_blank"
+              >
+                {deviceWords("add.phone.address")}
+              </a>
               <CopyAddress address={link} />
               {waiting}
             </div>
