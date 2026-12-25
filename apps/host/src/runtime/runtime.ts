@@ -6237,6 +6237,7 @@ export async function createHostRuntime(
           }),
           completionIssuer: mainComputerAccountIssuer,
           onTransferCompleted: () => {
+            managedConnector?.linked();
             questions?.now();
             void ownerProfile.refresh().catch(reportOwnerProfileError);
           },

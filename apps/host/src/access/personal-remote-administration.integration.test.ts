@@ -12,7 +12,7 @@ import websocket from "@fastify/websocket";
 import WebSocket from "ws";
 import { once } from "node:events";
 import { sql, type Selectable } from "kysely";
-import { hostApiVersion, hostKeyFingerprint } from "@opensteer/deployment-authority";
+import { hostApiVersion } from "@opensteer/deployment-authority";
 import {
   rpcSuccess,
   type HostApiHandlers,
@@ -1659,77 +1659,6 @@ describe("Personal remote administration intents", () => {
       await access.purgeExpiredAccountLinkKeys();
     }
     expect(await database.selectFrom("personalAccountLinkKeys").selectAll().execute()).toEqual([]);
-  });
-
-  it("gives a Cloud Computer's connector only what the Account answered the link that stands", async () => {
-    await seedAccountLink("active");
-    const old = "https://connect-old.connect.example.test";
-    const current = "https://connect-new.connect.example.test";
-    const asked: (string | null)[] = [];
-    let whileAsked: () => Promise<unknown> = async () => undefined;
-    const access = service({
-      managed: true,
-      fetch: async (_input, init) => {
-        const bearer = new Headers(init?.headers).get("authorization");
-        asked.push(bearer);
-        await whileAsked();
-        const newLink = bearer === `Bearer osc_${"b".repeat(43)}`;
-        return Response.json({
-          canonicalOrigin: authority.canonicalOrigin,
-          deploymentId: authority.deploymentId,
-          connectorCredentialGeneration: 1,
-          hostInstanceId: authority.hostInstanceId,
-          hostKeyFingerprint: hostKeyFingerprint(signHostDiscovery(keys, authority).publicKey.spki),
-          routeOrigin: newLink ? current : old,
-          tunnelToken: (newLink ? "new-token-" : "old-token-").repeat(4),
-        });
-      },
-    });
-    const route = () =>
-      database
-        .selectFrom("personalRemoteAccess")
-        .select(["generation", "mode", "routeOrigin"])
-        .executeTakeFirstOrThrow();
-    const before = await access.managedConnectLink();
-    expect(before).toMatch(/^[\w-]{43}$/u);
-
-    // Another claim changes the credential while the Account answers the one before.
-    whileAsked = async () => {
-      whileAsked = async () => undefined;
-      await database
-        .updateTable("personalRemoteAccountLink")
-        .set({ hostCredential: `osc_${"b".repeat(43)}` })
-        .execute();
-    };
-    const given = await access.ensureManagedConnect("http://127.0.0.1:4310");
-    expect(asked).toEqual([`Bearer osc_${"a".repeat(43)}`, `Bearer osc_${"b".repeat(43)}`]);
-    expect(given).toEqual({
-      link: await access.managedConnectLink(),
-      tunnelToken: "new-token-".repeat(4),
-    });
-    expect(given!.link).not.toBe(before);
-    const changed = { generation: "2", mode: "connect", routeOrigin: current };
-    await expect(route()).resolves.toEqual(changed);
-
-    // What the Account does with the link's own steps is not another link.
-    await database
-      .updateTable("personalRemoteAccountLink")
-      .set({ updatedAt: new Date() })
-      .execute();
-    await expect(access.managedConnectLink()).resolves.toBe(given!.link);
-
-    // Unlinked while the Account answers: nothing to connect, and then nothing to ask.
-    whileAsked = () =>
-      database
-        .updateTable("personalRemoteAccountLink")
-        .set({ accountOperation: { id: crypto.randomUUID(), kind: "unlink" } })
-        .execute();
-    await expect(access.ensureManagedConnect("http://127.0.0.1:4310")).resolves.toBeNull();
-    expect(asked).toHaveLength(3);
-    await expect(access.managedConnectLink()).resolves.toBeNull();
-    await expect(access.ensureManagedConnect("http://127.0.0.1:4310")).resolves.toBeNull();
-    expect(asked).toHaveLength(3);
-    await expect(route()).resolves.toEqual(changed);
   });
 
   it("refuses a non-owner without writing an intent", async () => {

@@ -3,7 +3,6 @@ import { EventEmitter, once } from "node:events";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountUnreachable } from "./account-directory-client.js";
 import { ManagedConnector, type ConnectorEnding } from "./managed-connector.js";
@@ -27,6 +26,7 @@ async function connector(answer: { tunnelToken: string } | null) {
     ensureManagedConnect: vi.fn(async () => credential),
     managedConnectLink: vi.fn(async () => credential && credential.link),
     publishManagedProjection: vi.fn(async () => undefined),
+    underManagedConnectLink: vi.fn(async (_link: string, start: () => void) => start()),
   };
   const subject = new ManagedConnector({
     directory,
@@ -109,17 +109,15 @@ describe("ManagedConnector", () => {
   });
 });
 
-/** Stands in for cloudflared under a fake clock: what each start does, and when it ends. */
+/** Stands in for cloudflared under a fake clock: when it is ready, and when it ends. */
 interface Life {
   readonly readyMs?: number;
   readonly endsMs?: number;
   readonly code?: number;
-  readonly says?: string;
 }
 
 class FakeConnector extends EventEmitter {
-  readonly stderr = new PassThrough();
-  readonly startedAt = Date.now();
+  readonly startedAt = performance.now();
   readonly life: Life;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
@@ -134,7 +132,7 @@ class FakeConnector extends EventEmitter {
 
   get ready(): boolean {
     const { readyMs } = this.life;
-    return this.running && readyMs !== undefined && Date.now() - this.startedAt >= readyMs;
+    return this.running && readyMs !== undefined && performance.now() - this.startedAt >= readyMs;
   }
 
   get running(): boolean {
@@ -151,22 +149,17 @@ class FakeConnector extends EventEmitter {
     this.exitCode = code;
     this.signalCode = signal;
     this.emit("exit", code, signal);
-    this.stderr.once("end", () => this.emit("close", code, signal)).resume();
-    this.stderr.end(this.life.says);
   }
 }
 
 const minute = 60_000;
-const refused =
-  'ERR Register tunnel error from server side error="Failed to get tunnel" ip=192.0.2.7';
 
 async function underFakeClock(life: (start: number) => Life) {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
   const directory = await mkdtemp(join(tmpdir(), "opensteer-connector-"));
   directories.push(directory);
-  const began = Date.now();
-  const clock = () => Date.now() - began;
+  const began = performance.now();
+  const clock = () => performance.now() - began;
   const connectors: FakeConnector[] = [];
   const setUps: number[] = [];
   const reports: { readonly at: number; readonly state: string; readonly running: boolean }[] = [];
@@ -192,6 +185,9 @@ async function underFakeClock(life: (start: number) => Life) {
       publishManagedProjection: async (state) => {
         const running = connectors.at(-1)?.running ?? false;
         reports.push({ at: clock(), state, running });
+      },
+      underManagedConnectLink: async (link, start) => {
+        if (link === account.link) start();
       },
     },
     fetch: async () => new Response(null, { status: connectors.at(-1)?.ready ? 200 : 503 }),
@@ -228,13 +224,12 @@ const minutes = (times: readonly number[]) => times.map((at) => Math.round(at / 
 describe("a connector that keeps ending", () => {
   afterEach(() => {
     vi.useRealTimers();
-    vi.restoreAllMocks();
   });
 
   it.each([
-    ["ends at once", { endsMs: 100, code: 1 }],
-    ["is ready for a moment and ends", { readyMs: 1_000, endsMs: 5_000, code: 1 }],
-    ["never gets ready and ends", { endsMs: 80_000, code: 1, says: refused }],
+    ["ends at once", { endsMs: 100 }],
+    ["is ready for a moment and ends", { readyMs: 1_000, endsMs: 5_000 }],
+    ["never gets ready and ends", { endsMs: 80_000 }],
   ])("is started again after longer and longer pauses when it %s", async (_, life: Life) => {
     const home = await underFakeClock(() => life);
     home.subject.start();
@@ -254,11 +249,22 @@ describe("a connector that keeps ending", () => {
     expect(home.reports.at(-1)?.state).toBe("offline");
     // One line for six hours of the same.
     expect(home.endings).toHaveLength(1);
-    expect(home.endings[0]).toMatchObject({ code: 1, signal: null, starts: 1 });
     expect(home.errors).toEqual([]);
   });
 
-  it("waits one, two, four and then five minutes, and counts only one that stays up as recovered", async () => {
+  it("waits one, two, four and then five minutes, whatever is done to the computer's clock", async () => {
+    const home = await underFakeClock(() => ({ endsMs: 0 }));
+    home.subject.start();
+    await home.until(4 * minute);
+    vi.setSystemTime(Date.now() - 24 * 60 * minute);
+    await home.until(14 * minute);
+    vi.setSystemTime(Date.now() + 48 * 60 * minute);
+    await home.until(23 * minute);
+    await home.close();
+    expect(minutes(home.setUps)).toEqual([0, 1, 3, 7, 12, 17, 22]);
+  });
+
+  it("counts only one that stays ready for five minutes as recovered", async () => {
     // The sixth start is ready for four minutes, the eighth for ten.
     const home = await underFakeClock((start) =>
       start === 5
@@ -268,36 +274,57 @@ describe("a connector that keeps ending", () => {
           : { endsMs: 0 },
     );
     home.subject.start();
+    await home.until(18.5 * minute);
+    // Checks made by hand, one upon the other, are no minutes.
+    for (let check = 0; check < 10; check += 1) await home.subject.tick();
     await home.until(44 * minute);
     await home.close();
     expect(minutes(home.setUps)).toEqual([0, 1, 3, 7, 12, 17, 22, 27, 38, 39, 41]);
   });
 
-  it("says why it ended once, again when the reason changes, and then rarely", async () => {
+  it.each([
+    [
+      "is cut off after it did all of it",
+      new AccountUnreachable(
+        new TypeError("fetch failed", { cause: new Error("other side closed") }),
+      ),
+    ],
+    ["breaks off in the middle", new TypeError("terminated")],
+    [
+      "comes too late",
+      new AccountUnreachable(new DOMException("The operation was aborted", "TimeoutError")),
+    ],
+    ["is a refusal", new Error("HTTP 503")],
+  ])("pauses the same when the Account's answer %s", async (_, failure) => {
+    const home = await underFakeClock(() => ({ readyMs: 0 }));
+    home.account.answer = async () => Promise.reject(failure);
+    home.subject.start();
+    await home.until(23 * minute);
+    expect(minutes(home.setUps)).toEqual([0, 1, 3, 7, 12, 17, 22]);
+    expect(home.connectors).toEqual([]);
+    // In the pauses the Account hears that the Home is offline, and then an answer gets through.
+    expect(new Set(home.reports.map(({ state }) => state))).toEqual(new Set(["offline"]));
+    home.account.answer = async () => undefined;
+    await home.until(27.5 * minute);
+    expect(home.reports.at(-1)).toMatchObject({ state: "ready", running: true });
+    await home.close();
+  });
+
+  it("tells how it ended once, again when that changes, and then rarely", async () => {
+    // A refused token, then no network, then a tunnel Cloudflare refuses: the last two exit with 1.
     const home = await underFakeClock((start) =>
-      start < 3
-        ? { endsMs: 0, code: 255, says: "Provided Tunnel token is not valid.\nsecret-output" }
-        : { endsMs: 0, code: 1, says: refused },
+      start < 3 ? { endsMs: 90, code: 255 } : { endsMs: start < 6 ? 1_000 : 80_000 },
     );
     home.subject.start();
     await home.until(7 * 60 * minute);
     await home.close();
-    const { at: _at, ...line } = home.endings[0]!;
-    expect(line).toEqual({
-      reason: "token-unusable",
-      code: 255,
-      signal: null,
-      livedMs: 0,
-      wasReady: false,
-      starts: 1,
-    });
-    expect(home.endings.map(({ reason }) => reason)).toEqual([
-      "token-unusable",
-      "tunnel-refused",
-      "tunnel-refused",
+    expect(home.endings.map(({ at: _at, ...ending }) => ending)).toEqual([
+      { code: 255, signal: null, livedMs: 90, wasReady: false },
+      { code: 1, signal: null, livedMs: 1_000, wasReady: false },
+      { code: 1, signal: null, livedMs: 80_000, wasReady: false },
+      { code: 1, signal: null, livedMs: 80_000, wasReady: false },
     ]);
-    expect(home.endings[2]!.at - home.endings[1]!.at).toBeGreaterThanOrEqual(6 * 60 * minute);
-    expect(JSON.stringify(home.endings)).not.toMatch(/token-for|secret-output|192\.0\.2\.7/u);
+    expect(home.endings[3]!.at - home.endings[2]!.at).toBeGreaterThanOrEqual(6 * 60 * minute);
   });
 
   it("starts at once when the link changes, in a pause and while the one before waits", async () => {
@@ -363,22 +390,6 @@ describe("a connector that keeps ending", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("asks an Account it cannot reach every minute, and pauses for one that answers or is slow", async () => {
-    const asked = async (failure: Error) => {
-      const home = await underFakeClock(() => ({ readyMs: 0 }));
-      home.account.answer = async () => Promise.reject(failure);
-      home.subject.start();
-      await home.until(30 * minute + 1);
-      await home.close();
-      vi.useRealTimers();
-      return home.setUps.length;
-    };
-    expect(await asked(new AccountUnreachable(new TypeError("fetch failed")))).toBe(31);
-    expect(await asked(new Error("HTTP 503"))).toBe(8);
-    const slow = new DOMException("The operation was aborted due to timeout", "TimeoutError");
-    expect(await asked(new AccountUnreachable(slow))).toBe(8);
-  });
-
   it("never reports one ready that ended while it was asked", async () => {
     const { children, remoteAccess, subject } = await connector({ tunnelToken: "tunnel-token" });
     answers.mockImplementationOnce(async () => {
@@ -392,48 +403,47 @@ describe("a connector that keeps ending", () => {
     await subject.close();
   });
 
-  it("tells a missing program, a signal and what the program said apart", async () => {
-    const reasons = async (binary: string, script: string) => {
+  it("tells a missing program, a signal and an exit apart, and passes on nothing they print", async () => {
+    const printed = vi.spyOn(process.stderr, "write");
+    const ending = async (binaryPath: string, script: string) => {
       const directory = await mkdtemp(join(tmpdir(), "opensteer-connector-"));
       directories.push(directory);
       const onEnded = vi.fn<(ending: ConnectorEnding) => void>();
+      const stdio: unknown[] = [];
       const subject = new ManagedConnector({
         directory,
         localOrigin: "http://127.0.0.1:4100",
-        binaryPath: binary,
+        binaryPath,
         onEnded,
         onError: () => undefined,
         remoteAccess: {
           managedConnectLink: async () => "link",
           ensureManagedConnect: async () => ({ link: "link", tunnelToken: "tunnel-token" }),
           publishManagedProjection: async () => undefined,
+          underManagedConnectLink: async (_link, start) => start(),
         },
         fetch: async () => new Response(null, { status: 503 }),
-        spawn: ((program: string, _args: readonly string[], options: SpawnOptions) =>
-          spawn(program, ["-e", script], options)) as typeof spawn,
+        spawn: ((program: string, _args: readonly string[], options: SpawnOptions) => {
+          stdio.push(options.stdio);
+          return spawn(program, ["-e", script], options);
+        }) as typeof spawn,
       });
-      vi.spyOn(process.stderr, "write").mockReturnValue(true);
       await subject.tick();
       await vi.waitFor(() => expect(onEnded).toHaveBeenCalledOnce());
       await subject.close();
+      expect(stdio).toEqual(["ignore"]);
       return onEnded.mock.calls[0]![0];
     };
     const node = process.execPath;
-    const [missing, killed, port, resolver] = await Promise.all([
-      reasons("/nowhere/cloudflared", ""),
-      reasons(node, "process.kill(process.pid, 'SIGKILL')"),
-      reasons(
-        node,
-        "console.error('Error opening metrics server listener: in use'); process.exit(1)",
-      ),
-      reasons(
-        node,
-        "console.error('ERR edge discovery: error looking up Cloudflare edge IPs: the DNS query failed'); process.exit(1)",
-      ),
+    const [missing, killed, exited] = await Promise.all([
+      ending("/nowhere/cloudflared", ""),
+      ending(node, "process.kill(process.pid, 'SIGKILL')"),
+      ending(node, "console.error('secret-output'); process.exit(3)"),
     ]);
-    expect(missing).toMatchObject({ reason: "not-started", code: "ENOENT", signal: null });
-    expect(killed).toMatchObject({ reason: "unknown", code: null, signal: "SIGKILL" });
-    expect(port).toMatchObject({ reason: "port-taken", code: 1, wasReady: false });
-    expect(resolver).toMatchObject({ reason: "cloudflare-not-found", code: 1 });
+    expect(missing).toMatchObject({ code: "ENOENT", signal: null, wasReady: false });
+    expect(killed).toMatchObject({ code: null, signal: "SIGKILL", wasReady: false });
+    expect(exited).toMatchObject({ code: 3, signal: null, wasReady: false });
+    expect(JSON.stringify([missing, killed, exited, printed.mock.calls])).not.toContain("secret");
+    printed.mockRestore();
   });
 });
