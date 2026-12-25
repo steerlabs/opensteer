@@ -461,6 +461,22 @@ export class TabStore {
     `.execute(database);
     return new Map(result.rows.map(({ tabId, groupId }) => [tabId, groupId]));
   }
+  /** `resourceTabGroups` for a whole page: a group is read once, not compared with each tab. */
+  async resourcePageGroups(database: TabDatabase, ownerId: UserId, ids: readonly TabId[]) {
+    const groups = new Map<TabId, TabGroupId>();
+    if (!ids.length) return groups;
+    const page = new Set(ids);
+    const { rows } = await sql<{ groupId: TabGroupId; tabIds: TabId[] | null }>`
+      select item->'group'->>'groupId' as group_id, item->'group'->'tabIds' as tab_ids
+      from tab_layouts l
+      cross join lateral jsonb_array_elements(l.items) entries(item)
+      where l.owner_id = ${ownerId} and item->>'kind' = 'group'
+        and item->'group'->'tabIds' <> '[]'
+    `.execute(database);
+    for (const { groupId, tabIds } of rows)
+      if (Array.isArray(tabIds)) for (const id of tabIds) if (page.has(id)) groups.set(id, groupId);
+    return groups;
+  }
   #parse(row: StoredTab): TabRecord {
     return {
       ...row,
