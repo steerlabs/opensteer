@@ -84,7 +84,7 @@ export function useFileWakeNotice(
   opening: boolean,
 ): string | null {
   const read = () => (opening ? client.transcriptFiles.sleepingComputer(threadId) : null);
-  const name = useSyncExternalStore(client.subscribe, read, read);
+  const waking = useSyncExternalStore(client.subscribe, read, read);
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     if (!opening) return;
@@ -94,7 +94,7 @@ export function useFileWakeNotice(
       setSlow(false);
     };
   }, [opening]);
-  return slow && name !== null ? `Waking ${name}. The file opens once it connects.` : null;
+  return slow && waking !== null ? `${waking} The file opens once it connects.` : null;
 }
 
 interface WakeAttempt {

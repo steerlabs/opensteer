@@ -68,7 +68,7 @@ export interface MainComputerChangePorts {
   /** The files that travel before the Home seals (`move-copies.ts`); absent, all go in the archive. */
   readonly copies?: Pick<
     MoveCopies,
-    "agentHome" | "asked" | "caughtUp" | "completed" | "sentBytes" | "totalBytes"
+    "agentHome" | "asked" | "begin" | "caughtUp" | "completed" | "fraction" | "reach"
   >;
   readonly deploymentId: DeploymentId;
   readonly hostInstanceId: HostInstanceId;
@@ -137,9 +137,8 @@ export function offeredMoveCopies(
   const change = row.change as StoredChange | null;
   if (
     change?.transferId !== transferId ||
-    change.target.kind !== "cloud-computer" ||
-    change.step === "beginning" ||
     change.step === "cancelling" ||
+    !(change.step === "copying" || change.copied) ||
     !change.archiveId ||
     !change.dataKey ||
     !change.downloadToken
@@ -156,8 +155,9 @@ export function offeredMoveCopies(
 
 const progressEveryMs = 1_000;
 /**
- * How long each of the target's computers has to ask for its first part. One is only made once the
- * copies are offered; nobody waits for it, so there is plenty.
+ * How long each of a Cloud Computer's machines has to ask for its first part. One is only made once
+ * the copies are offered; nobody waits for it, so there is plenty. A Mac has all the time there is:
+ * it may sleep, or its person has yet to sign in there.
  */
 const firstPartsAskedMs = 15 * 60_000;
 /**
@@ -197,6 +197,16 @@ function archiveRefusalLasts(error: unknown): boolean {
     error instanceof MainComputerAccountError &&
     error.refusal === "main-computer-transfer-not-ready"
   );
+}
+
+/** Why the move ended, as the person reads it in this Home's log. */
+function copiesNeverFetched() {
+  return new OpensteerError({
+    code: "conflict",
+    message:
+      "Your Cloud Computer never fetched Opensteer's files, so Opensteer stays here. Start the move again.",
+    retryable: false,
+  });
 }
 
 /** Why the move ended, as the person reads it in this Home's log. */
@@ -544,7 +554,7 @@ export class MainComputerChange {
           });
           throw error;
         }
-        const copies = this.#ports.copies && change.target.kind === "cloud-computer";
+        const copies = await this.#ports.copies?.reach(change.target, signal);
         await this.#transition(change, {
           step: copies ? "copying" : "sealing",
           transferId: begun.transferId,
@@ -571,8 +581,14 @@ export class MainComputerChange {
           await this.#transition(change, { step: "sealing", copied: false });
           return;
         }
-        const copied = await this.#untilCopied(change, signal);
-        await this.#transition(change, { step: "sealing", fraction: 0, copied });
+        if (!(await this.#untilCopied(change, signal))) {
+          // Nothing paused yet, and nothing does: all of it in the archive would keep the agents
+          // waiting for as long as it travels, for a computer that may not work at all.
+          this.#ports.onError?.(copiesNeverFetched());
+          await this.#endAfterFailure(change, "write-failed");
+          return;
+        }
+        await this.#transition(change, { step: "sealing", fraction: 0, copied: true });
         return;
       }
       case "sealing":
@@ -600,9 +616,20 @@ export class MainComputerChange {
         const writing = new AbortController();
         const stopWriting = () => writing.abort(signal.reason);
         signal.addEventListener("abort", stopWriting, { once: true });
-        // The last of the copies and the database travel side by side.
+        // The last of the copies and the database travel side by side. If the copies take too long,
+        // everybody goes on working at once: the database is not waited for either.
+        let tooLong = false;
         const copied = change.copied ? this.#untilCompleted(writing.signal) : Promise.resolve(true);
-        copied.catch(() => undefined);
+        copied.then(
+          (completed) => {
+            tooLong = !completed;
+            if (tooLong) writing.abort(new Error("The last of the files took too long"));
+          },
+          () => undefined,
+        );
+        // Written down first: a restart in between unseals, and never writes unsealed.
+        const goOn = () =>
+          this.#transition(change, { step: "copying", fraction: 0, writeAttempts: 0 });
         try {
           written = await this.#ports.archive.write({
             transferId: change.transferId!,
@@ -620,14 +647,11 @@ export class MainComputerChange {
             },
             signal: writing.signal,
           });
-          if (!(await copied)) {
-            // Written down first: a restart in between unseals, and never writes unsealed.
-            await this.#transition(change, { step: "copying", fraction: 0, writeAttempts: 0 });
-            return;
-          }
+          if (!(await copied)) return await goOn();
         } catch (error) {
           writing.abort(error);
           if (signal.aborted) throw error;
+          if (tooLong) return await goOn();
           const failure =
             writeFailureLasts(error) ??
             (attempts >= writeAttemptsBeforeEnding ? ("write-failed" as const) : null);
@@ -690,18 +714,23 @@ export class MainComputerChange {
 
   /**
    * Waits until the target's computers have all but a little of the files, however long that takes.
-   * False when one of them never asks: this target takes everything in the archive.
+   * False when a Cloud Computer's never asked for any of them: it does not work.
    */
   async #untilCopied(change: StoredChange, signal: AbortSignal): Promise<boolean> {
     const copies = this.#ports.copies!;
+    copies.begin();
     const since = this.#now();
-    const total = await copies.totalBytes().catch(() => null);
+    const late = () =>
+      change.target.kind === "cloud-computer" &&
+      // One that has files of this move did ask, before this Home last started.
+      change.fraction === 0 &&
+      this.#now() - since > firstPartsAskedMs;
     let reported = change.fraction;
     for (;;) {
       signal.throwIfAborted();
       if (copies.caughtUp) return true;
-      if (!copies.asked && this.#now() - since > firstPartsAskedMs) return false;
-      const fraction = total ? Math.min(copies.sentBytes / total, 0.99) : 0;
+      if (!copies.asked && late()) return false;
+      const fraction = Math.min(copies.fraction ?? reported, 0.99);
       if (Math.abs(fraction - reported) >= 0.01) {
         reported = fraction;
         await this.#transition(change, { fraction });
@@ -768,9 +797,9 @@ export class MainComputerChange {
         }
       }
     }
-    await this.#exclusive(async () => {
+    const ended = await this.#exclusive(async () => {
       const current = await this.#read();
-      if (!current || current.step !== "cancelling") return;
+      if (!current || current.step !== "cancelling") return false;
       if (transferId) await this.#ports.seal.unseal(transferId);
       if (change.transferId && change.transferId !== transferId)
         await this.#ports.seal.unseal(change.transferId);
@@ -780,6 +809,11 @@ export class MainComputerChange {
       );
       for (const id of new Set([transferId, change.transferId]))
         if (id) await this.#ports.archive.remove(id).catch(() => undefined);
+      return true;
     });
+    // The Cloud Computer waits for Opensteer again. Only the lease's answer says so, and the next
+    // renewal is minutes away.
+    if (ended && change.target.kind === "cloud-computer")
+      void this.#ports.renewLease().catch(() => undefined);
   }
 }

@@ -94,6 +94,25 @@ describe("tolerant readers", () => {
     expect(readClientMessage(frame(hello))).toEqual(hello);
   });
 
+  it("reads v5 partialPermissions on source.export.result while keeping wire-4 strict", () => {
+    const exported = {
+      type: "source.export.result",
+      operationId,
+      result: {
+        status: "exported",
+        snapshot: { cookies: [], origins: [] },
+        partialPermissions: true,
+      },
+    };
+    expect(readClientMessage(frame(exported))).toEqual(exported);
+    const noState = {
+      type: "source.export.result",
+      operationId,
+      result: { status: "no-state", partialPermissions: true },
+    };
+    expect(readClientMessage(frame(noState))).toEqual(noState);
+  });
+
   it("reads an unknown status as unsupported", () => {
     expect(
       readClientMessage(frame({ type: "source.inspect.result", operationId, status: "later" })),

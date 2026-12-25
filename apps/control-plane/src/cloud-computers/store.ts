@@ -3403,10 +3403,12 @@ export class CloudComputerStore {
     authorization: string | undefined,
     input: WorkspaceWake,
   ) {
-    return this.#db.transaction().execute(async (tx) => {
+    await this.#db.transaction().execute(async (tx) => {
       await this.#workspaceHome(tx, id, authorization, input);
       await this.#options.workspaces?.wake?.(tx, id, input.requestId);
     });
+    const { startsAnew } = (await this.#options.workspaces?.views([id]))?.get(id) ?? {};
+    return { startsAnew };
   }
 
   async sshWake(id: CloudComputerId, input: LinuxSshWakeRequest) {

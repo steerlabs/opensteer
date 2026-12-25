@@ -291,32 +291,41 @@ describe("WaitingInputs", () => {
     ]);
   });
 
-  it("keeps one image read when a queued message is taken before download finishes", async () => {
+  it("loads a photo from one address when its queued message is taken before it is there", async () => {
     const client = new HttpHostClient({ baseUrl: "http://127.0.0.1" });
-    const bytes = {
+    const snapshot = {
+      ...client.getSnapshot(),
+      agentImagesAvailable: true,
+      deploymentId: createId("deployment"),
+      session: "authenticated" as const,
+    };
+    vi.spyOn(client, "getSnapshot").mockReturnValue(snapshot);
+    const minted = {
       ok: true as const,
       data: {
-        bytes: new Uint8Array([1]),
-        metadata: {
-          contentType: "image/png",
-          etag: "image",
-          modifiedAt: null,
-          sizeBytes: 1,
-          truncated: false as const,
-        },
+        assets: [
+          {
+            status: "ok" as const,
+            url: "/media/token/photo.png",
+            expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+            revision: "r1",
+            mediaType: "image/webp" as const,
+            width: 1,
+            height: 1,
+          },
+        ],
       },
     };
-    let complete!: (value: typeof bytes) => void;
-    const rpc = vi.fn<(typeof client.rpc)["attachment.content"]>(
+    let complete!: (value: typeof minted) => void;
+    const rpc = vi.fn<(typeof client.rpc)["asset.urls"]>(
       () =>
         new Promise((resolve) => {
           complete = resolve;
         }),
     );
-    Object.defineProperty(client.rpc, "attachment.content", { value: rpc });
+    Object.defineProperty(client.rpc, "asset.urls", { value: rpc });
+    const read = vi.spyOn(client.assetUrls, "imageResult");
     vi.stubGlobal("IntersectionObserver", undefined);
-    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:preview");
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
     try {
       const inputs = inputsOf([
         item(
@@ -326,7 +335,7 @@ describe("WaitingInputs", () => {
           {
             content: [
               {
-                artifactId: "image",
+                artifactId: createId("attachment"),
                 mediaType: "image/png",
                 name: "photo.png",
                 sizeBytes: 1,
@@ -341,19 +350,24 @@ describe("WaitingInputs", () => {
           {render(client, inputs)}
         </TranscriptHostClientContext>,
       );
+      await act(async () => undefined);
       expect(rpc).toHaveBeenCalledTimes(1);
-      act(() =>
+      await act(async () =>
         root?.render(
           <TranscriptHostClientContext value={client}>
             <TranscriptMessage message={inputs[0]!.entry} reveal={null} viewerUserId="me" />
           </TranscriptHostClientContext>,
         ),
       );
-      expect(rpc).toHaveBeenCalledTimes(1);
-      expect(rpc.mock.calls[0]![1]!.signal!.aborted).toBe(false);
-      await act(async () => complete(bytes));
-      expect(container.querySelector('img[src="blob:preview"]')).not.toBeNull();
-      expect(rpc).toHaveBeenCalledTimes(1);
+      // The row that went dropped its question; the bubble asks the same one.
+      expect(rpc.mock.calls.map(([, options]) => options?.signal?.aborted)).toEqual([true, false]);
+      expect(rpc.mock.calls[1]![0]).toEqual(rpc.mock.calls[0]![0]);
+      await act(async () => {
+        complete(minted);
+        await read.mock.results.at(-1)!.value;
+      });
+      expect(container.querySelector("img")?.getAttribute("src")).toMatch(/media\/token\/photo/u);
+      expect(rpc).toHaveBeenCalledTimes(2);
     } finally {
       act(() => root?.unmount());
       root = null;

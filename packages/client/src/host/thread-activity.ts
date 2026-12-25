@@ -16,6 +16,7 @@ import type {
 import {
   accountGettingReady,
   environmentWakesForTask,
+  wakingWords,
   threadAccountPreparing,
 } from "./thread-placement.js";
 
@@ -175,7 +176,7 @@ export function threadStartWait(
     return environmentWakesForTask(environment)
       ? {
           kind: "computer-waking",
-          label: `Waking ${environment.name}. This starts once it connects.`,
+          label: `${wakingWords(environment)} This starts once it connects.`,
         }
       : { kind: "computer-offline", label: `${environment.name} is offline` };
   // The person stopped agents on the computer this task runs on.

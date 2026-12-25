@@ -2108,7 +2108,9 @@ describe("the main computer's entry screens", () => {
     );
     expect(mac.text()).toContain("This computer needs at least 2.4 GB free to finish.");
     await mac.emit(moving({ kind: "change", step: "starting", until: null, problem: "start" }));
-    expect(mac.text()).toContain("Opensteer couldn’t start on this computer. It keeps trying.");
+    expect(mac.text()).toContain(
+      "Opensteer can’t be set up on this computer yet, and keeps trying.",
+    );
     await mac.emit(moving({ kind: "change", step: "fetching", until: null, problem: "download" }));
     expect(mac.text()).toContain(
       "Opensteer didn’t arrive intact, even after downloading it again.",

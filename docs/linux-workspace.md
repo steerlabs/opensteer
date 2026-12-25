@@ -12,7 +12,7 @@ on your Cloud Computer from any of your devices. If you have several computers,
 choose **Cloud Computer** for work you want to continue while your laptop is
 asleep. You return to the same personal computer each time. Your projects,
 installed apps and settings stay on disk when Linux stops.
-You can [allow workers](#workers) to run more tasks at once.
+Heavy commands run on [extra computers](#extra-computers-for-heavy-work).
 
 The checkout page shows the time zone for new memory schedules. Opensteer
 uses your browser’s named zone when available and defaults to UTC. A new
@@ -36,7 +36,7 @@ desktop app.
   manual shutdown. Running time can incur charges.
 - To keep it off, save your work and choose **Shut down**. If it’s asleep,
   wake it first to save open work. Shutting down discards unsaved work,
-  stops and erases any running workers, and disables automatic wake until
+  ends any extra computers, and disables automatic wake until
   you start the computer again. You can still open Opensteer and use your
   other devices.
 
@@ -226,7 +226,7 @@ awake.
 
 Closing a laptop leaves Opensteer online. Run long terminal commands in
 `tmux` or a service so closing SSH doesn't end them. An open terminal, active
-agent, running worker or background program can keep Linux awake. Use
+agent, extra computer or background program can keep Linux awake. Use
 **Keep computer running** (**Keep Linux running** on an optional workspace)
 for a service that must remain available, including system services running
 under another account. Running time can incur charges.
@@ -322,24 +322,31 @@ Stopping preserves files on disk. It doesn't preserve processes in memory.
 Deleting the Cloud Computer also deletes its Linux disk. Moving Opensteer to another
 computer keeps it for 30 days.
 
-## Workers
+## Extra computers for heavy work
 
-A worker is a temporary machine. It uses this computer’s files and sign-ins
-directly, just like a program running here. It is not isolated. Edits on
-either machine are visible to both immediately. Releasing a worker erases
-the worker. Changes to your files remain.
+A test suite, a large build or a type check can use every processor. Agents
+send such a command away with `pcc run -- <command>`. It gets a temporary
+computer of its own and works on a copy of the project, with its installed
+packages. When it ends, the files it changed in the project come back, or none
+of them if something went wrong. Other files, such as those in `/tmp`, stay
+there and are erased. The command can read the rest of your home, but cannot
+reach servers or databases running on your computer. You can use the same
+command yourself.
 
-When Opensteer runs a Claude Code or Codex conversation on a worker, the agent
-there gets no sign-in of its own: it reaches your account through this
-computer, and only this computer renews the sign-in. Programs that read the
-sign-in files directly, such as another agent you start on the worker, share
-your sign-in with this computer.
+One temporary computer stays for up to five minutes, so that your next command
+starts at once. The others are erased as soon as their command has ended.
 
-Workers are off by default. In **Settings → Account → Cloud Computer**, choose
-**Allow workers**. Choose how many can run at once and for how long, then
-confirm the spending permission. Apps and agents share this limit. Workers
-can incur charges after you disconnect.
+On a new Cloud Computer this is on. Turn it off or on in **Settings → Account →
+Cloud Computer** with **Extra computers for heavy work**. While it is off,
+heavy commands take turns on your computer. You pay for the time each temporary
+computer runs, and the same line shows what today's have cost.
 
-Open **Active workers** and choose **Stop** to stop one worker.
-**Turn off workers** stops them all and prevents new ones. When permission
-ends or you shut down the computer, running workers stop. Unsaved work is lost.
+Turning it off, or shutting down your computer, ends the commands still running
+there. Your files stay as they are, and the results of those commands are lost.
+
+A temporary computer belongs to you alone but is not isolated from you: a
+command there can read your files and sign-ins like a program running here.
+When your computer is full, Opensteer can also run a whole Claude Code or Codex
+conversation on one. The agent there works directly in your home and gets no
+sign-in of its own: it reaches your account through your computer, and only
+your computer renews the sign-in.

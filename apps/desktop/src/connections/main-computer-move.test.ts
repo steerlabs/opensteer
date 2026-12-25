@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type {
   AccountTransferClaimRequest,
   TransferClaim,
+  TransferCopyOffer,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import {
   MainComputerMove,
@@ -88,6 +89,10 @@ function world() {
     refuseArchive: 0,
     noSpace: false,
     startFails: false,
+    /** What the old main computer offers to travel ahead; an older one offers nothing. */
+    offer: null as TransferCopyOffer | null,
+    /** How bringing it goes, one after the other; `done` after that. */
+    receives: [] as ("again" | "ended" | "full" | "away" | "wait")[],
     steps: [] as string[],
   };
   const crash = (step: NonNullable<typeof state.crashAfter>) => {
@@ -151,6 +156,14 @@ function world() {
           state: transfer.state,
           completedHostInstanceId: (transfer.completedHostInstanceId ?? null) as never,
         };
+      },
+      async copy(transferId, body) {
+        if (state.unreachable) throw new TypeError("fetch failed");
+        expect(body).toEqual({ claimantKey: state.record!.claimantKey, deviceId: "run_this_mac" });
+        if (!state.offer || state.transfer?.state !== "preparing") return null;
+        if (state.notFresh) throw new AccountError(403, "recent_sign_in_required");
+        expect(state.offer.transferId).toBe(transferId);
+        return state.offer;
       },
       async claim(transferId, body) {
         if (state.unreachable) throw new TypeError("fetch failed");
@@ -227,6 +240,13 @@ function world() {
         state.steps.push("download");
         crash("download");
       },
+      async removeDownload(transferId) {
+        for (const name of ["data-key", "completion-token"])
+          state.secrets.delete(`${transferId}/${name}`);
+        state.archives.delete(transferId);
+        state.steps.push("remove-download");
+        crash("remove-attempt");
+      },
       async removeAttempt(transferId) {
         for (const key of Array.from(state.secrets.keys()))
           if (key.startsWith(`${transferId}/`)) state.secrets.delete(key);
@@ -236,6 +256,21 @@ function world() {
       },
     },
     home: {
+      async receive(offer, arrivedPath, signal) {
+        expect(offer).toBe(state.offer);
+        expect(arrivedPath).toBe(`/private/move/${offer.transferId}/arrived`);
+        state.steps.push("receive");
+        const outcome = state.receives.shift() ?? "done";
+        if (outcome !== "wait") return outcome;
+        await new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+        state.steps.push("receive-stopped");
+        throw signal.reason;
+      },
+      async forgetArrived() {
+        state.steps.push("forget-arrived");
+      },
       async adopt(input) {
         state.adoptBegun += 1;
         if (state.gates.adopt) await state.gates.adopt;
@@ -384,12 +419,139 @@ describe("a Change aimed at this Mac", () => {
     expect(state.steps).toEqual([]);
     changeHere();
     state.transfer!.state = "preparing";
-    await elapse(3);
-    expect(state.steps).toEqual([]);
+    await elapse(6);
+    // An older Opensteer offers nothing ahead: nothing is claimed, and nobody here is told.
+    expect(state.steps.filter((step) => step !== "transfer")).toEqual(["record:copying"]);
+    expect(move.view()).toBeNull();
     state.transfer!.state = "ready";
     await elapse(12);
     expect(state.steps).toContain("claim");
     expect(state.opened).toEqual([deploymentId]);
+  });
+
+  describe("whose files travel ahead", () => {
+    const offer = {
+      transferId: "dtr_change",
+      deploymentId,
+      archiveId: "arc_1",
+      copies: [],
+    } as unknown as TransferCopyOffer;
+    const preparing = () => {
+      const made = world();
+      made.changeHere();
+      made.state.transfer!.state = "preparing";
+      made.state.offer = offer;
+      return made;
+    };
+    const effects = (steps: readonly string[]) => steps.filter((step) => step !== "transfer");
+
+    it("brings them here quietly, for as long as it takes, and then adopts with them", async () => {
+      const { move, state, elapse, listed } = preparing();
+      state.receives = ["again", "again"];
+      move.observe(listed());
+      await elapse(4);
+      expect(effects(state.steps).slice(0, 4)).toEqual([
+        "record:copying",
+        "receive",
+        "receive",
+        "receive",
+      ]);
+      // Everybody works on: no screen, no claim, and this Mac's own Home is as it was.
+      expect(move.view()).toBeNull();
+      expect(move.active).toBe(false);
+      expect(state.claims).toBe(0);
+      expect(state.homes[0]!.setAside).toBe(false);
+
+      state.transfer!.state = "ready";
+      await elapse(12);
+      expect(state.adopted[0]!.arrivedPath).toBe("/private/move/dtr_change/arrived");
+      // One key for both: the Account asks for no second sign-in then.
+      expect(state.claimants.size).toBe(1);
+      expect(state.opened).toEqual([deploymentId]);
+      // Agent home may still wait beside its place for the Runner: only an ended move clears it.
+      expect(state.steps).not.toContain("forget-arrived");
+    });
+
+    it("asks for a sign-in before anything pauses, and goes on after it", async () => {
+      const { move, state, elapse, listed } = preparing();
+      state.notFresh = true;
+      move.observe(listed());
+      await elapse(2);
+      expect(move.view()).toMatchObject({ step: "fetching", problem: "sign-in" });
+      expect(state.steps).not.toContain("receive");
+      state.notFresh = false;
+      move.signedIn();
+      await elapse(2);
+      expect(state.steps).toContain("receive");
+      expect(move.view()).toBeNull();
+    });
+
+    it("lets a sign-out stop it at once, and goes on where it was", async () => {
+      const { move, state, elapse, listed } = preparing();
+      state.receives = ["wait"];
+      move.observe(listed());
+      await elapse(2);
+      const release = await move.suspend();
+      expect(state.steps.at(-1)).toBe("receive-stopped");
+      expect(state.record?.step).toBe("copying");
+      release();
+      await elapse(2);
+      expect(state.steps.lastIndexOf("receive")).toBeGreaterThan(
+        state.steps.indexOf("receive-stopped"),
+      );
+      expect(move.view()).toBeNull();
+    });
+
+    it("ends with the Change, and leaves nothing behind", async () => {
+      const { move, state, elapse, listed } = preparing();
+      state.receives = ["wait"];
+      move.observe(listed());
+      await elapse(2);
+      await move.cancel();
+      await elapse(2);
+      expect(effects(state.steps).slice(-3)).toEqual([
+        "remove-attempt",
+        "forget-arrived",
+        "record:none",
+      ]);
+      expect(move.notice()).toBeNull();
+      expect(state.parked).toEqual([]);
+    });
+
+    it("says when this Mac has no room, and tries again", async () => {
+      const { move, state, elapse, listed } = preparing();
+      state.receives = ["full"];
+      move.observe(listed());
+      await elapse(1);
+      expect(move.view()).toMatchObject({ problem: "space" });
+      await elapse(3);
+      expect(move.view()).toBeNull();
+      expect(state.steps.filter((step) => step === "receive").length).toBeGreaterThan(1);
+    });
+
+    it("waits for the disk Agent home is on, before anything pauses", async () => {
+      const { move, state, elapse, listed } = preparing();
+      state.receives = ["away"];
+      move.observe(listed());
+      await elapse(1);
+      expect(move.view()).toMatchObject({ problem: "start" });
+      expect(state.steps).not.toContain("claim");
+      await elapse(3);
+      expect(move.view()).toBeNull();
+      expect(state.steps.filter((step) => step === "receive").length).toBeGreaterThan(1);
+    });
+
+    it("keeps them when the archive after them has to be downloaded again", async () => {
+      const { move, state, elapse, listed } = preparing();
+      state.refuseArchive = 1;
+      move.observe(listed());
+      await elapse(2);
+      state.transfer!.state = "ready";
+      await elapse(16);
+      expect(state.steps).toContain("remove-download");
+      expect(state.steps.indexOf("remove-attempt")).toBe(state.steps.lastIndexOf("remove-attempt"));
+      expect(state.opened).toEqual([deploymentId]);
+    });
   });
 
   it("ends its looking when a Change never comes, is cancelled, or the Account stays away", async () => {
@@ -406,8 +568,10 @@ describe("a Change aimed at this Mac", () => {
     await elapse(3);
     expect(scheduled()).toBe(1);
     state.transfer!.state = "cancelled";
-    await elapse(1);
+    await elapse(2);
     expect(scheduled()).toBe(0);
+    expect(state.record).toBeNull();
+    expect(move.notice()).toBeNull();
 
     state.unreachable = true;
     move.expectChange();
@@ -840,6 +1004,39 @@ describe("a move that can't finish by itself", () => {
     state.startFails = false;
     await settle();
     expect(state.opened).toEqual([deploymentId]);
+  });
+});
+
+describe("Opensteer moved away from here", () => {
+  it("names the computer it runs on now, never this Mac from a list read before the move", () => {
+    const { move, state, listed } = world();
+    const here = state.activeHostInstanceId;
+    move.observe(listed());
+    move.movedAway(here);
+    expect(move.notice()).toEqual({ kind: "moved-away", computerName: null });
+    // Still the old list: read again, it says nothing new.
+    move.observe(listed());
+    expect(move.notice()).toEqual({ kind: "moved-away", computerName: null });
+
+    const changed = vi.fn();
+    move.subscribe(changed);
+    state.activeHostInstanceId = "hin_cloud";
+    move.observe({
+      ...listed(),
+      mainComputer: {
+        kind: "cloud-computer",
+        name: "Cloud Computer",
+        lastSeenAt: "2026-12-01T10:05:00.000Z",
+      },
+    });
+    expect(move.notice()).toEqual({ kind: "moved-away", computerName: "Cloud Computer" });
+    expect(changed).toHaveBeenCalled();
+    // A list that can't be read any more takes nothing back.
+    move.observe(null);
+    expect(move.notice()).toEqual({ kind: "moved-away", computerName: "Cloud Computer" });
+    move.dismissNotice();
+    move.observe(listed());
+    expect(move.notice()).toBeNull();
   });
 });
 

@@ -25,6 +25,8 @@ import {
   TransferClaimSchema,
   accountDeploymentAbandonPath,
   accountTransferClaimPath,
+  accountTransferCopyPath,
+  AccountTransferCopyResponseSchema,
   accountTransferPath,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
 import type {
@@ -2014,6 +2016,10 @@ async function runDesktop(
             method: "GET",
           }),
         ),
+      copy: async (transferId, body) =>
+        AccountTransferCopyResponseSchema.parse(
+          await accountPost(accountTransferCopyPath(transferId), body),
+        ).copy,
       claim: async (transferId, body) =>
         TransferClaimSchema.parse(await accountPost(accountTransferClaimPath(transferId), body)),
       cancel: async (transferId) => {
@@ -2031,6 +2037,8 @@ async function runDesktop(
       fetch: serviceNetwork.fetch.bind(serviceNetwork),
     }),
     home: {
+      receive: (offer, arrivedPath, signal) => personal.receiveArriving(offer, arrivedPath, signal),
+      forgetArrived: () => personal.forgetArriving(),
       adopt: async (input) => {
         const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
         const environmentId = input.promoteRunnerId
@@ -2098,7 +2106,6 @@ async function runDesktop(
     log: reportNonFatal,
   });
   shutdown.signal.addEventListener("abort", () => mainComputerMove.dispose(), { once: true });
-  let lastListed: ListedOpensteer | null = null;
   /**
    * The old main computer is an ordinary device of that Opensteer now, with its own key: this Mac
    * carries on as that device, never added again. The shelf wrote the handoff down before the
@@ -2120,9 +2127,10 @@ async function runDesktop(
   }) => {
     if (mainComputerMove.active) return;
     await personal.retireMoved(home);
-    mainComputerMove.movedAway(lastListed?.mainComputer?.name ?? null);
+    mainComputerMove.movedAway(home.hostInstanceId);
     await finishHandoff();
-    await accountDirectoryRefresh.request("app-focus").catch(() => undefined);
+    // Not throttled: the list read before the move still names this Mac.
+    await accountDirectoryRefresh.refreshNow("app-focus").catch(() => undefined);
   };
   /** A Change made this Mac the main computer of an Opensteer it was a device of. */
   const settleDeviceBecameMain = async () => {
@@ -2144,7 +2152,6 @@ async function runDesktop(
   };
   observeMainComputers = (facts) => {
     const listed = listedOf(facts[0]);
-    lastListed = listed;
     mainComputerMove.observe(listed);
     // A Mac that was off while Opensteer moved learns it here: the account pins another Host
     // for this Mac's own Opensteer. Its Host is not asked: it may not be running.

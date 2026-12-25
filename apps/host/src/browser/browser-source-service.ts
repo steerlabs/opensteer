@@ -705,6 +705,13 @@ export class BrowserSourceService {
       skippedSites.add(site);
       skipped.push({ site, reason });
     };
+    const limitedAccess: string[] = [];
+    const limitedSites = new Set<string>();
+    const noteLimited = (site: string) => {
+      if (limitedSites.has(site)) return;
+      limitedSites.add(site);
+      limitedAccess.push(site);
+    };
     const visited: string[] = [];
     const entries: {
       readonly site: string;
@@ -808,10 +815,12 @@ export class BrowserSourceService {
           const exported = await this.#exportChromeSite(source, site, peer);
           if (exported.status === "exported") {
             if (exported.peer !== peer) break;
+            if (exported.partialPermissions) noteLimited(site);
             entries.push({ site, cookies: exported.cookies });
           } else if (this.#connections.get(peer.sourceId) !== peer || !peer.ready) {
             break;
           } else {
+            if (exported.partialPermissions) noteLimited(site);
             skip(site, exported.problem);
           }
         }
@@ -860,7 +869,7 @@ export class BrowserSourceService {
         throw error;
       }
       if (input.from.startsWith("bsr_") || !this.#browser.carryProfileStorage)
-        return { copied, skipped };
+        return { copied, skipped, ...(limitedAccess.length > 0 ? { limitedAccess } : {}) };
       // Between two profiles of ours, what a site keeps beside cookies follows its cookies.
       const sites = storageSites(entries, visited);
       for (const { site, reason } of skipped) if (reason !== "no-state") sites.delete(site);
@@ -881,7 +890,8 @@ export class BrowserSourceService {
         ),
       };
     };
-    if (entries.length + visited.length === 0) return { copied: 0, skipped };
+    if (entries.length + visited.length === 0)
+      return { copied: 0, skipped, ...(limitedAccess.length > 0 ? { limitedAccess } : {}) };
     return this.#browser.holdProfile
       ? this.#browser.holdProfile(input.ownerId, input.to, write)
       : write();
@@ -1598,8 +1608,13 @@ export class BrowserSourceService {
         readonly status: "exported";
         readonly peer: SourceSocket;
         readonly cookies: readonly import("@opensteer/browser-profile/cookies").BrowserCookie[];
+        readonly partialPermissions?: true;
       }
-    | { readonly status: "problem"; readonly problem: BrowserSignInProblem }
+    | {
+        readonly status: "problem";
+        readonly problem: BrowserSignInProblem;
+        readonly partialPermissions?: true;
+      }
   > {
     const peer = this.#connections.get(source.id);
     if (!peer?.ready || (expectedPeer && peer !== expectedPeer))
@@ -1612,13 +1627,18 @@ export class BrowserSourceService {
     }
     if (reply.type !== "source.export.result")
       return { status: "problem", problem: "chrome-offline" };
+    const partialPermissions =
+      "partialPermissions" in reply.result && reply.result.partialPermissions === true
+        ? ({ partialPermissions: true } as const)
+        : {};
     if (reply.result.status !== "exported")
-      return { status: "problem", problem: reply.result.status };
+      return { status: "problem", problem: reply.result.status, ...partialPermissions };
     try {
       return {
         status: "exported",
         peer,
         cookies: validateBrowserSourceSnapshot(site, reply.result.snapshot).cookies,
+        ...partialPermissions,
       };
     } catch {
       // One site Chrome and the Host scope differently fails alone; the connection stays.

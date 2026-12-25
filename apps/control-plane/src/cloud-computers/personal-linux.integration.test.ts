@@ -17,6 +17,8 @@ import {
 } from "@opensteer/control-plane-protocol/main-computer";
 import { transferCopySecrets } from "@opensteer/control-plane-protocol/transfer-copy-secrets";
 import {
+  accountTransferClaimPath,
+  accountTransferCopyPath,
   CloudComputerTransferClaimResponseSchema,
   cloudComputerTransferClaimPath,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
@@ -395,6 +397,106 @@ integration("a small Home and a personal Linux main computer", () => {
       await move.cancel();
       expect(await move.ask()).toEqual({ claim: null });
       expect(await f.transfers.copyOffer(move.id, ["agent-home"])).toBeNull();
+    });
+
+    it("gives a Mac both copies after a recent sign-in, which then stands for its claim too", async () => {
+      const owner = await f.createAccount();
+      const { host, credential } = await insertMacDeployment(f.database, owner.id);
+      await publishConnectRoute(f.database, host.deploymentId, stable(host.deploymentId));
+      const asHost = (url: string, payload: object) =>
+        f.http({
+          method: "POST",
+          url,
+          headers: { authorization: `Bearer ${credential}` },
+          payload,
+        });
+      const begun = await asHost(hostTransfersPath, {
+        deploymentId: host.deploymentId,
+        hostInstanceId: host.hostInstanceId,
+        epoch: 1,
+        target: { kind: "device", deviceId: "device-studio-mac", name: "Studio Mac" },
+        archive: "source",
+      });
+      expect(begun.statusCode, begun.body).toBe(200);
+      const { transferId } = begun.json() as { transferId: string };
+      const body = { claimantKey: "k".repeat(43), deviceId: "device-studio-mac" };
+      const copy = (change: object = {}, as = owner) =>
+        f.requestAs(as, "POST", accountTransferCopyPath(transferId), { ...body, ...change });
+      const claim = (change: object = {}) =>
+        f.requestAs(owner, "POST", accountTransferClaimPath(transferId), {
+          ...body,
+          archive: "source",
+          ...change,
+        });
+      const signedInLongAgo = () =>
+        f.database
+          .updateTable("authSessions")
+          .set({ createdAt: new Date(Date.now() - 3 * 60 * 60_000) })
+          .where("userId", "=", owner.id)
+          .execute();
+
+      // Nothing is offered yet: nobody is asked to sign in for that.
+      const signedIn = await f.database
+        .selectFrom("authSessions")
+        .select("createdAt")
+        .where("userId", "=", owner.id)
+        .executeTakeFirstOrThrow();
+      await signedInLongAgo();
+      expect((await copy()).json()).toEqual({ copy: null });
+      await f.database
+        .updateTable("authSessions")
+        .set(signedIn)
+        .where("userId", "=", owner.id)
+        .execute();
+      const { manifest, ...archive } = sourceArchive();
+      const { dataKey, downloadToken } = archive;
+      const offer = {
+        archiveId: manifest.archiveId,
+        dataKey,
+        downloadToken,
+        agentHome: "/home/o/O",
+      };
+      expect((await asHost(hostTransferCopyPath(transferId), offer)).statusCode).toBe(200);
+      expect(arrive).not.toHaveBeenCalled();
+      const url = `${stable(host.deploymentId)}/maintenance/v1/transfers/${transferId}/copies/`;
+      const expected = {
+        copy: {
+          transferId,
+          deploymentId: host.deploymentId,
+          archiveId: manifest.archiveId,
+          from: "/home/o/O",
+          copies: (["host", "agent-home"] as const).map((name) => ({
+            name,
+            url: url + name,
+            ...transferCopySecrets(offer, name),
+          })),
+        },
+      };
+      expect((await copy({ deviceId: "another-mac" })).statusCode).toBe(409);
+      expect((await copy({}, await f.createAccount())).statusCode).toBe(404);
+      expect((await copy()).json()).toEqual(expected);
+
+      // Hours later that sign-in still stands for the Mac that has the key, and for nobody else.
+      await signedInLongAgo();
+      expect((await copy()).json()).toEqual(expected);
+      expect((await copy({ claimantKey: "x".repeat(43) })).json()).toMatchObject({
+        error: { code: "recent_sign_in_required" },
+      });
+      // It ends when a transfer has to end, even where nothing has swept this one away yet.
+      const now = f.now;
+      f.now = new Date(now.getTime() + 9 * 24 * 60 * 60_000);
+      expect((await copy()).json()).toMatchObject({ error: { code: "recent_sign_in_required" } });
+      f.now = now;
+      // The Home says its offer again after a restart: the Mac needs no other sign-in for that.
+      expect((await asHost(hostTransferCopyPath(transferId), offer)).statusCode).toBe(200);
+      expect((await copy()).json()).toEqual(expected);
+      const attached = await asHost(hostTransferArchivePath(transferId), { ...archive, manifest });
+      expect(attached.statusCode, attached.body).toBe(200);
+      expect((await copy()).json()).toEqual({ copy: null });
+      expect((await claim({ claimantKey: "x".repeat(43) })).json()).toMatchObject({
+        error: { code: "recent_sign_in_required" },
+      });
+      expect((await claim()).json()).toMatchObject({ transferId, archive: { dataKey } });
     });
 
     it("ends a move nobody finished, so its Linux computer does not run on for it", async () => {

@@ -132,6 +132,9 @@ describe("Cloud Computer website pages", () => {
       expect(html).not.toContain("Cloud Computer is ready");
       expect(html).not.toContain(">Running<");
     }
+    const anew = words(cloudWords("cloud.personal.startsAnew"));
+    expect(linux("starting", { startsAnew: true }, true)).toContain(anew);
+    expect(linux("starting", {}, true)).not.toContain(anew);
     const sleeping = linux("stopped", { autoWake: true }, true);
     expect(sleeping).toContain(">Wake computer</button>");
     const shutdown = /<details[^>]*><summary[^>]*>Shut down<\/summary>(.*?)<\/details>/su.exec(

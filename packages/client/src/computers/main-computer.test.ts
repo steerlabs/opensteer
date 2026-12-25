@@ -257,7 +257,7 @@ describe("Change main computer", () => {
         },
       }),
     ).toEqual([
-      "Agents pause and running tasks stop while Opensteer moves. Keep both computers on until it’s done.",
+      "Your files go first, while you work. Then agents pause and running tasks stop until Opensteer has moved. Keep both computers on until it’s done.",
       "Moving along: 12 tasks and 1 automation. Each task goes on with its messages so far.",
       "Staying on Studio Mac: 2 tasks, for the files in /Users/sam/code and /Users/sam/site there.",
       "Studio Mac becomes one of your devices and keeps its own saved passwords and cards.",
@@ -309,7 +309,7 @@ describe("Opensteer held while moving onto this computer", () => {
       "This computer is out of space. Free up space and this continues by itself.",
     );
     expect(moveHereProblemLine("start")).toBe(
-      "Opensteer couldn’t start on this computer. It keeps trying. If this doesn’t clear up, restart this computer.",
+      "Opensteer can’t be set up on this computer yet, and keeps trying. If its folder is on another disk, connect that disk. If this doesn’t clear up, restart this computer.",
     );
     expect(moveHereProblemLine("account")).toBe(
       "Can’t reach the computer Opensteer is moving from, or your account. Keep that computer on and awake. Opensteer keeps trying.",

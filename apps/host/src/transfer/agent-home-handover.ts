@@ -54,7 +54,8 @@ export async function recordAgentHomeArrival(
   await syncDirectory(resolve(dataDirectory));
 }
 
-async function agentHomeArrival(dataDirectory: string): Promise<string | null> {
+/** The archive whose copy brought Agent home, until the main computer has it in place; else null. */
+export async function arrivedAgentHome(dataDirectory: string): Promise<string | null> {
   const text = await readFile(agentHomeArrivalFile(dataDirectory), "utf8").catch(
     (error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
@@ -113,7 +114,8 @@ export type AgentHomeHandoverState =
 const offerLifetimeMs = 60 * 60_000;
 
 /**
- * The Host's half of moving Agent home onto a main computer on another machine. The welcome
+ * The Host's half of moving Agent home onto a main computer on another machine, or onto this one when
+ * a move's copy brought it beside its place. The welcome
  * offers the waiting copy to the deployment's main Runner with a token; that Runner fetches it,
  * places it into its empty Agent home and reports Agent home naming the handover. Only then is
  * Agent home bound to that computer, and only then does the copy here go.
@@ -147,7 +149,7 @@ export class AgentHomeHandover {
 
   async state(): Promise<AgentHomeHandoverState> {
     if (!(await agentHomeHandoverPending(this.#database))) return { kind: "none" };
-    const arrivedBy = await agentHomeArrival(this.#dataDirectory);
+    const arrivedBy = await arrivedAgentHome(this.#dataDirectory);
     if (arrivedBy === null && !(await isDirectory(this.directory))) return { kind: "missing" };
     const deployment = await this.#database
       .selectFrom("deployments")

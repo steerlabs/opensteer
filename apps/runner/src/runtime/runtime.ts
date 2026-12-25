@@ -185,6 +185,7 @@ import { syncMemoryPassPrompts } from "../settings/memory-pass-prompts.js";
 import { BrowserCdpRelay } from "../browser/browser-cdp-relay.js";
 import { CredentialProxy } from "../credentials/credential-proxy.js";
 import { RunCredentials } from "../credentials/run-credentials.js";
+import { EngineStarts } from "./engine-starts.js";
 import {
   ExecutionContainment,
   executionScopeVariable,
@@ -230,7 +231,7 @@ import {
 import { AttachmentCache } from "../attachments/attachment-cache.js";
 import { LiveProgressBuffer } from "./live-progress.js";
 import { RunJournal, RunJournalError } from "./run-journal.js";
-import { HeldForReaders } from "./held-for-readers.js";
+import { HeldForReaders, thoughtHoldMs, type RecordedEvent } from "./held-for-readers.js";
 import { RunStart } from "./run-start.js";
 
 /** A Run's fresh capability tokens, or null once its grant has ended. */
@@ -332,6 +333,8 @@ export interface RunnerRuntimeOptions {
    * this containment scope. By default, the supervised processes' own record.
    */
   readonly engineKilled?: (scope: string) => boolean;
+  /** AI engines this computer starts at the same moment. By default one per processor. */
+  readonly enginesStartingAtOnce?: number;
   /**
    * The person stopped agents on this computer. While true, new Runs and
    * Trigger programs are refused as not ready, so the Home keeps them queued.
@@ -506,6 +509,10 @@ interface ActiveRun {
   interruptionCause?: "lease-lost";
   /** When this Runner admitted the Run. */
   readonly admittedAt: number;
+  /** Gives back this Run's place among the engines that are starting (`EngineStarts`). */
+  engineUp?: () => void;
+  /** Runs while a finished thought waits for what follows it (`HeldForReaders`). */
+  thoughtTimer?: NodeJS.Timeout;
   shutdown?: boolean;
   readonly abort: AbortController;
   readonly command: Extract<RunnerCommand, { readonly type: "run.execute" }>;
@@ -629,6 +636,7 @@ const liveFlushIntervalMs = 50;
 const settledJournalRetentionMs = 24 * 60 * 60_000;
 const maxSettledJournalBytes = 64 * 1_024 * 1_024;
 const maxJournalReadFailures = 3;
+const heldReportMs = 250;
 const journalReadRetryMs = 50;
 const liveMaxPendingBytes = 32 * 1_024;
 const liveMaxInFlightBytes = 256 * 1_024;
@@ -643,6 +651,10 @@ const runtimeTaskStopWaitMs = 30_000;
  * much longer once the Runner says that it is finishing one.
  */
 const signInRenewalStopWaitMs = 45_000;
+/** Automation scripts that begin closer together than this leave no time to sleep in between. */
+const closeLooksMs = 5 * 60_000;
+/** About ten minutes of trying; an engine that cannot say its version by then is not just slow. */
+const maxInstallationReads = 15;
 export const runnerFinishingSignInMs = signInRenewalStopWaitMs + 5_000;
 /** How long a stopped Run's engine gets to wind down before the Runner ends its processes. */
 const executionStopGraceMs = 3_000;
@@ -698,6 +710,11 @@ export class RunnerRuntime {
     { readonly generation: number; readonly controller: AbortController }
   >();
   readonly #driverInstallationInspections = new Set<Promise<void>>();
+  /** Engines whose version could not be read: how often in a row, and the next try. */
+  readonly #driverInstallationRetries = new Map<
+    HarnessId,
+    { readonly failures: number; readonly timer: NodeJS.Timeout }
+  >();
   readonly #foregroundInstallationProbes = new Set<Promise<void>>();
   readonly #driverInstallationOperations = new Map<HarnessId, HarnessInstallation>();
   readonly #driverInstallOperations = new Map<HarnessId, HarnessInstallState>();
@@ -727,6 +744,7 @@ export class RunnerRuntime {
   readonly #memoryKills: MemoryKills | undefined;
   readonly #engineKilled: (scope: string) => boolean;
   readonly #maxConcurrentTriggerPrograms: number;
+  readonly #engineStarts: EngineStarts;
   readonly #maxJournalMemoryBytes: number | undefined;
   #liveReaders: ReadonlySet<RunId> | null = null;
   readonly #maxInFlightUnackedEvents: number;
@@ -812,6 +830,9 @@ export class RunnerRuntime {
   readonly #threads = new Map<ThreadId, RunId>();
   readonly #triggerPrograms = new Map<TriggerOccurrenceId, ActiveTriggerProgram>();
   #ranScripts = false;
+  /** When an automation script last began here, and until when the next one is expected. */
+  #lookedAt = -Infinity;
+  #nextLookBy = -Infinity;
   /** When a Run last ended here, on the process's own clock. */
   #lastRunAt: number | undefined;
   readonly #bootId: string;
@@ -1036,6 +1057,7 @@ export class RunnerRuntime {
       : undefined;
     this.#memoryKills = options.memoryKills;
     this.#engineKilled = options.engineKilled ?? engineKilledBySignal;
+    this.#engineStarts = new EngineStarts(options.enginesStartingAtOnce);
     this.#maxConcurrentTriggerPrograms = boundedPositiveInteger(
       options.maxConcurrentTriggerPrograms ?? defaultRunnerMaxConcurrentTriggerPrograms,
       1,
@@ -1188,6 +1210,16 @@ export class RunnerRuntime {
       this.#runs.size === 0 &&
       (this.#lastRunAt === undefined || performance.now() - this.#lastRunAt >= 5 * 60_000)
     );
+  }
+
+  /**
+   * Automations that look more often than every five minutes: the next look is due before a sleep
+   * would pay. By the wall clock, because the process's own stands still while the computer sleeps.
+   */
+  expectsLook(): boolean {
+    const left = this.#nextLookBy - Date.now();
+    // More than any two looks can be apart: the clock was set back.
+    return left > 0 && left <= closeLooksMs + 30_000;
   }
 
   /** How long no Run has been here. */
@@ -1574,6 +1606,7 @@ export class RunnerRuntime {
       active.controller.abort(new Error("Superseded by newer driver installation check"));
       this.#activeDriverInstallationInspections.delete(kind);
     }
+    clearTimeout(this.#driverInstallationRetries.get(kind)?.timer);
     const controller = new AbortController();
     const signal = AbortSignal.any([this.#installationLifetime.signal, controller.signal]);
     const entry = { controller, generation };
@@ -1581,8 +1614,14 @@ export class RunnerRuntime {
     const inspection = this.#harnesses
       // The launcher can stay unchanged when its underlying package is updated.
       .driverInstallation(kind, signal, scheduled ? "refresh" : "cached")
+      .catch((error: unknown) => {
+        if (!signal.aborted) this.#retryDriverInstallation(kind, scheduled, error);
+        throw error;
+      })
       .then(async (resolved) => {
-        if (!resolved || signal.aborted) return;
+        if (signal.aborted) return;
+        this.#driverInstallationRetries.delete(kind);
+        if (!resolved) return;
         const { descriptor, due } = await this.#installationSnapshot(kind, resolved);
         if (
           this.#installationLifetime.signal.aborted ||
@@ -1616,6 +1655,31 @@ export class RunnerRuntime {
         }
       });
     this.#driverInstallationInspections.add(inspection);
+  }
+
+  /**
+   * A computer that is busy, as after a start or a sleep, misses the deadline for reading a
+   * version. Nobody else asks again before the next regular look, half an hour later.
+   */
+  #retryDriverInstallation(kind: HarnessId, scheduled: boolean, error: unknown): void {
+    const failures = (this.#driverInstallationRetries.get(kind)?.failures ?? 0) + 1;
+    const retryInMs =
+      failures < maxInstallationReads ? Math.min(1_000 * 2 ** (failures - 1), 60_000) : undefined;
+    this.#logger?.error("AI engine version could not be read", {
+      detail: safeMessage(error, this.#safeMessageOptions),
+      driverKind: kind,
+      ...(retryInMs === undefined ? {} : { retryInMs }),
+    });
+    if (retryInMs === undefined) {
+      this.#driverInstallationRetries.delete(kind);
+      return;
+    }
+    const timer = setTimeout(
+      () => this.#refreshDriverInstallation(kind, undefined, scheduled),
+      retryInMs,
+    );
+    timer.unref();
+    this.#driverInstallationRetries.set(kind, { failures, timer });
   }
 
   async #publishDriverInstallation(
@@ -4188,18 +4252,32 @@ export class RunnerRuntime {
     }
   }
 
-  /** Records what was kept back while nobody read the Run. */
-  async #releaseHeld(active: ActiveRun): Promise<void> {
+  /**
+   * This computer is about to sleep or its Runner to stop: what is held of every Run goes to the
+   * Home first. A Home that is slow to take it holds nobody up.
+   */
+  async reportHeld(): Promise<void> {
+    await settlesWithin(
+      [...this.#runs.values()].map((active) => this.#releaseHeld(active)),
+      heldReportMs,
+    );
+  }
+
+  /** Records what was kept back while nobody read the Run, or of it only what `take` names. */
+  async #releaseHeld(
+    active: ActiveRun,
+    take: (held: HeldForReaders) => readonly RecordedEvent[] = (held) => held.release(),
+  ): Promise<void> {
     const { journal } = active;
     try {
       await journal.queue.run(async () => {
         if (journal.discarded || journal.terminal) return;
-        for (const event of journal.held.release()) await this.#recordEvent(active, event);
+        for (const { event, at } of take(journal.held)) await this.#recordEvent(active, event, at);
       });
     } catch (error) {
       this.#logJournalError(active, error);
     }
-    void this.#pumpJournal(active);
+    await this.#pumpJournal(active);
   }
 
   #liveRead(runId: RunId): boolean {
@@ -4944,6 +5022,14 @@ export class RunnerRuntime {
     };
     this.#triggerPrograms.set(command.context.occurrenceId, active);
     this.#ranScripts = true;
+    const began = Date.now();
+    const gap = began - this.#lookedAt;
+    if (gap > 0 && gap < closeLooksMs) {
+      // Another automation may have begun a moment ago, and the one before it is still expected.
+      const expected = this.expectsLook() ? this.#nextLookBy : 0;
+      this.#nextLookBy = Math.max(expected, began + gap + 30_000);
+    }
+    this.#lookedAt = began;
     active.task = new Promise<void>((resolvePromise) => {
       setImmediate(() => {
         void this.#executeTriggerProgram(active).then(resolvePromise, () => resolvePromise());
@@ -5078,15 +5164,18 @@ export class RunnerRuntime {
 
   /**
    * A Trigger or Watch program's launch, marked with its execution's scope so
-   * nothing it starts outlives it.
+   * nothing it starts outlives it. It is small and may wake a whole team: with an agent's share it
+   * would wait behind the agents it has just woken.
    */
   async #planProgramLaunch(executionId: string): Promise<HarnessProcessLaunchWrapper> {
-    return this.#containment.wrap(executionId, (input) => input);
+    return this.#containment.wrap(executionId, (input) => input, true);
   }
 
   async #execute(active: ActiveRun): Promise<void> {
     const { command } = active;
     const { context } = command;
+    /** A person wrote what this Run answers and waits for it; not an agent or a schedule. */
+    const asked = command.inputs.some(({ author }) => author.kind === "human");
     let workspace: AgentHomeWorkspace | undefined;
     let browserCdpRelay: BrowserCdpRelay | undefined;
     let credentialProxy: CredentialProxy | undefined;
@@ -5167,6 +5256,10 @@ export class RunnerRuntime {
         active.abort.abort(new Error("The Run's execution lease ran out without the Host"));
       }
       signal.throwIfAborted();
+      // Before anything is prepared: a hundred Runs preparing at once keep this Runner from the one
+      // a person waits for, which never stands in this line. A warm engine has nothing to start.
+      if (!asked && !this.#warm.has(context.threadId))
+        active.engineUp = await this.#engineStarts.turn(signal);
       const baseEnvironment = await step("Preparing engine environment", () =>
         this.#harnessEnvironment(context.harness.driverKind),
       );
@@ -5589,6 +5682,7 @@ export class RunnerRuntime {
         this.#containment.wrap(
           active.containmentScope,
           launch?.wrapProcessLaunch ?? ((input) => input),
+          asked,
         );
       if (measurements && this.#workers && !worker) {
         const group = this.#containment.groupDirectory(
@@ -5873,6 +5967,7 @@ export class RunnerRuntime {
           runId: context.runId,
           signal: executionStop.signal,
           onWorking: () => {
+            active.engineUp?.();
             measurements?.mark("promptDispatched");
             this.#markRunWorking(active);
           },
@@ -5929,6 +6024,7 @@ export class RunnerRuntime {
                 cause instanceof OpensteerError ? cause.retryable : false,
               );
     } finally {
+      active.engineUp?.();
       let termination: TerminationProof = "proven";
       let engineStopping: Promise<void> | undefined;
       let engineLastResort: (() => Promise<void>) | undefined;
@@ -6608,15 +6704,30 @@ export class RunnerRuntime {
     const { held, start } = active.journal;
     const read = this.#liveRead(active.command.context.runId);
     for (const event of start.admit(fittedDurableEvent(outcome, redaction)))
-      for (const recorded of held.admit(event, read)) await this.#recordEvent(active, recorded);
+      for (const recorded of held.admit(event, read))
+        await this.#recordEvent(active, recorded.event, recorded.at);
+    if (!held.thinks) {
+      clearTimeout(active.thoughtTimer);
+      delete active.thoughtTimer;
+    } else if (!active.thoughtTimer) {
+      active.thoughtTimer = setTimeout(() => {
+        delete active.thoughtTimer;
+        void this.#releaseHeld(active, (waiting) => waiting.releaseThoughts());
+      }, thoughtHoldMs);
+      active.thoughtTimer.unref();
+    }
   }
 
-  async #recordEvent(active: ActiveRun, event: HarnessDurableEvent): Promise<void> {
+  async #recordEvent(
+    active: ActiveRun,
+    event: HarnessDurableEvent,
+    at = new Date(),
+  ): Promise<void> {
     const { context } = active.command;
     const pending = PendingAgentEventV2Schema.parse({
       bindingGeneration: context.bindingGeneration,
       data: event.data,
-      emittedAt: new Date().toISOString(),
+      emittedAt: at.toISOString(),
       environmentId: context.environmentId,
       ordinal: active.journal.events.nextOrdinal,
       runId: context.runId,
@@ -6633,7 +6744,10 @@ export class RunnerRuntime {
     }
     active.lastDurableActivityAt = this.#executionNow();
     if (event.type === "run.phase") active.inBackground = event.data.phase === "background";
-    if (event.type === "run.started" || terminal) active.journal.runWorking = null;
+    if (event.type === "run.started" || terminal) {
+      active.engineUp?.();
+      active.journal.runWorking = null;
+    }
     if (terminal) {
       active.journal.terminal = pending;
       this.#alignRunEndReceipt(active);

@@ -742,6 +742,8 @@ interface RunnerSleep {
   readonly generation: number;
   /** The Home can wake it: it is asleep for as long as nothing does. */
   readonly wakeable: boolean;
+  /** There was no room to wake it, so it comes back without what was open. */
+  readonly startsAnew?: true;
   /** What it said of its tasks and engines when it was last connected. */
   readonly agents: RunnerDescriptor["modules"]["agents"];
   /** What this Runner process had confirmed. It holds if the same one comes back. */
@@ -1247,6 +1249,17 @@ export class RunnerRegistry {
     );
     for (const { runnerId } of off) this.#asleep.delete(runnerId);
     return off;
+  }
+
+  /** The computer the Home wakes comes back without what was open. Whether that is news. */
+  wakeStartsAnew(): boolean {
+    const known = [...this.#asleep].filter(([, sleep]) => sleep.wakeable && !sleep.startsAnew);
+    for (const [runnerId, sleep] of known)
+      this.#asleep.set(runnerId, { ...sleep, startsAnew: true });
+    return known.length > 0;
+  }
+  startsAnew(runnerId: RunnerId): boolean {
+    return this.wakesForWork(runnerId) && this.#asleep.get(runnerId)?.startsAnew === true;
   }
 
   /**

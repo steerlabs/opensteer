@@ -29,6 +29,8 @@ const holdMs = 40_000;
 // The clock this counts on stands still while the computer sleeps. A hypervisor can take over a
 // minute to freeze it, and a computer that never slept has to work again.
 const sleepMs = 180_000;
+/** Grows by as long as the computer slept: this process's own clock stands still meanwhile. */
+const wallAhead = () => Date.now() - performance.now();
 
 export async function startDesktopRunnerControl(
   idle: () => boolean,
@@ -45,7 +47,7 @@ export async function startDesktopRunnerControl(
   const release = () => {
     until = 0;
     if (!sleeping) return;
-    clearTimeout(sleeping);
+    clearInterval(sleeping);
     sleeping = undefined;
     power?.wake();
   };
@@ -77,8 +79,13 @@ export async function startDesktopRunnerControl(
     // Only under a hold: nothing runs here, and nothing new is taken until the wake.
     if (power && request.url === "/sleep" && held()) {
       until = performance.now() + sleepMs;
-      clearTimeout(sleeping);
-      sleeping = setTimeout(release, sleepMs);
+      clearInterval(sleeping);
+      const before = wallAhead();
+      // Whoever asked for the sleep releases it after the wake, but asks the Account first, on a
+      // network that is only coming back. The Runner sees by itself that it slept.
+      sleeping = setInterval(() => {
+        if (!held() || wallAhead() - before > 2_000) release();
+      }, 250);
       sleeping.unref();
       void power.sleep().then(
         () => response.writeHead(204).end(),
@@ -105,7 +112,7 @@ export async function startDesktopRunnerControl(
     ready: { port: address.port, token, earlierBootsContained },
     held,
     close: () => {
-      clearTimeout(sleeping);
+      clearInterval(sleeping);
       server.close();
       server.closeAllConnections();
     },

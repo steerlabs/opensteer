@@ -534,6 +534,23 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
       expect(existsSync(join(home, "boot/arrived"))).toBe(false);
     });
 
+    it("goes on trying however often receiving has failed", async () => {
+      const program = [
+        "import importlib.util, json, sys, time, types",
+        `spec = importlib.util.spec_from_file_location("adopt", ${JSON.stringify(adoptScript)})`,
+        "module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)",
+        "adopter = object.__new__(module.AdoptionController)",
+        "adopter.receiving = types.SimpleNamespace(poll=lambda: 6)",
+        "adopter.receiving_transfer = None; adopter.max_backoff = 30.0",
+        // A disk that was full for about 17 hours.
+        "adopter.receive_failures = 2000; adopter.next_receive = 0.0",
+        "adopter._receive(None)",
+        "print(json.dumps(adopter.receive_failures))",
+      ].join("\n");
+      const { stdout } = await execFileAsync("python3", ["-I", "-c", program]);
+      expect(stdout.trim().split("\n").at(-1)).toBe("2001");
+    });
+
     it("stops receiving when the move is given up, and keeps waiting for another", async () => {
       const work = makeTempDir("adopt-files-ended-");
       const home = join(work, "home");

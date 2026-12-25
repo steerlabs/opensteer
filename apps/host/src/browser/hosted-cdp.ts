@@ -10,6 +10,7 @@ import { readsBrowserCommand } from "../browser-use/reads-browser-command.js";
 import { pinnedTabRefusal } from "../tabs/pinned-tabs.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
 import { z } from "zod";
 import {
@@ -30,7 +31,7 @@ import {
   type TabId,
   type TabOpenedBy,
 } from "@opensteer/core";
-import { HostedHintSchema } from "@opensteer/protocol";
+import { HostedHintSchema, hostedIdentity } from "@opensteer/protocol";
 import { browserNotOpened, isBrowserNotOpened } from "./browser-not-opened.js";
 import type { HostedCatalog, GuestTarget } from "./hosted-catalog.js";
 import { RawCdpRequestSchema, type StandardCdpTransport } from "./standard-cdp-transport.js";
@@ -154,6 +155,10 @@ export class HostedCdp {
   #opening: Promise<void> | undefined;
   #socket: WebSocket | undefined;
   #inventory: z.infer<typeof inventory>["tabs"] = [];
+  /** Targets Chrome has said are gone, until the browser's own list has been seen without them. */
+  readonly #destroyed = new Set<string>();
+  /** The tab of each target that has left the list without a word of why, until Chrome says it. */
+  readonly #left = new Map<string, string>();
   #stopObserving: (() => void) | undefined;
   #refreshing: Promise<void> = Promise.resolve();
   #context: string | undefined;
@@ -179,6 +184,8 @@ export class HostedCdp {
     this.#staged.clear();
     this.#events.clear();
     this.#inventory = [];
+    this.#destroyed.clear();
+    this.#left.clear();
     this.#owners.clear();
     this.#standard = undefined;
     const router = this.#router;
@@ -251,7 +258,9 @@ export class HostedCdp {
       pending.departure.unref();
     }
   }
-  #refresh(destroyed?: string) {
+  /** Looks at the browser's own list. A tab counts as closed only once Chrome has said that its
+   * target is gone, and the list no longer has it, in whichever order the two come. */
+  #refresh() {
     const socket = this.#socket;
     const next = this.#refreshing.then(async () => {
       if (!socket || socket !== this.#socket) throw lost();
@@ -259,9 +268,16 @@ export class HostedCdp {
       const tabs = all.tabs.filter((t) => t.contextId === "");
       if (socket !== this.#socket) throw lost();
       const previous = this.#inventory;
-      const closed = previous
-        .filter((p) => !p.popup && p.targetId === destroyed && !tabs.some((t) => t.id === p.id))
-        .map((t) => t.id);
+      for (const { targetId, id, popup } of previous)
+        if (!popup && !tabs.some((t) => t.targetId === targetId)) this.#left.set(targetId, id);
+      const closed: string[] = [];
+      for (const targetId of this.#destroyed) {
+        if (tabs.some((t) => t.targetId === targetId)) continue;
+        const id = this.#left.get(targetId);
+        if (id !== undefined && !tabs.some((t) => t.id === id)) closed.push(id);
+        this.#left.delete(targetId);
+        this.#destroyed.delete(targetId);
+      }
       const owners = new Map<string, TabOpenedBy>();
       for (const t of tabs) {
         const actor = this.#owners.get(t.targetId);
@@ -318,13 +334,14 @@ export class HostedCdp {
   async #send(method: string, params?: CdpParameters, sessionId?: string, attachedTarget?: string) {
     const socket = this.#socket;
     const catalog = this.#options.catalog;
-    if (
-      catalog &&
-      !this.#context &&
-      (method === "Target.closeTarget" || isPageCloseCommand(method, params))
-    ) {
-      const target = method === "Target.closeTarget" ? params?.targetId : attachedTarget;
-      const tab = this.#inventory.find((row) => row.targetId === target);
+    const closing =
+      !this.#context && (method === "Target.closeTarget" || isPageCloseCommand(method, params))
+        ? method === "Target.closeTarget"
+          ? params?.targetId
+          : attachedTarget
+        : undefined;
+    if (catalog && closing !== undefined) {
+      const tab = this.#inventory.find((row) => row.targetId === closing);
       if (tab && (await catalog.tabs.isPinned(catalog.ownerId, catalog.id(tab.id))))
         throw pinnedTabRefusal("close");
     }
@@ -347,6 +364,9 @@ export class HostedCdp {
     // A page reply stands even if the socket closed in the same turn. A channel
     // belongs to its socket, and opening a Home tab still needs the catalog.
     if (method === "Target.attachToTarget" && this.#socket !== socket) throw lost();
+    // An agent's script may end with its close. The Home has to hear of it while the connection
+    // stands, or the tab stays in the person's list. A page that asks before it closes stays open.
+    if (closing !== undefined) await this.#leaves(closing);
     if (method === "Target.createTarget" && !this.#context) {
       const target = asTarget.safeParse(value);
       if (!target.success || this.#socket !== socket) throw unconfirmed();
@@ -354,6 +374,23 @@ export class HostedCdp {
       await this.#confirmTabChange();
     }
     return value;
+  }
+  /** Chrome can say that a target is gone while the browser's list still has its tab, and nothing
+   * more may come of it. So the list is looked at until it has lost the tab. */
+  async #lookGone(targetId: string) {
+    this.#destroyed.add(targetId);
+    await this.#refresh();
+    for (const until = Date.now() + 1_500; this.#destroyed.has(targetId) && Date.now() < until;) {
+      await delay(50, undefined, { ref: false });
+      if (this.#destroyed.has(targetId)) await this.#refresh();
+    }
+  }
+  async #leaves(targetId: unknown) {
+    for (const until = Date.now() + 1_500; Date.now() < until; await delay(25)) {
+      const listed = this.#inventory.some((tab) => tab.targetId === targetId);
+      if (!this.#socket || (!listed && !this.#left.has(targetId as string))) break;
+    }
+    await this.#refreshing;
   }
   async #confirmTabChange() {
     try {
@@ -461,7 +498,8 @@ export class HostedCdp {
             }
             if (destroyed) parents.delete(id);
           } else if (!options.isolated && (created || changed || destroyed)) {
-            void this.#refresh(destroyed ? id : undefined).catch(() => this.#disconnect(socket));
+            const look = destroyed ? this.#lookGone(id) : this.#refresh();
+            void look.catch(() => this.#disconnect(socket));
           }
         }
         this.#events.get(msg.sessionId ?? "")?.(msg.method, msg.params ?? {});
@@ -711,16 +749,25 @@ export class HostedCdp {
     if (!tab) throw unconfirmed();
     return tab.id;
   }
-  async closeTab(id: TabId) {
+  #has(id: TabId) {
+    const guestId = hostedIdentity(id)?.id;
+    return this.#inventory.some((tab) => tab.id === guestId);
+  }
+  /** Whether the browser itself still has this tab, by the list it gives now. */
+  async has(id: TabId) {
     await this.open();
+    return this.#has(id);
+  }
+  /** Closes the tab. One the browser no longer has is closed, whatever the Home still lists. */
+  async closeTab(id: TabId) {
+    if (!(await this.has(id))) return;
     const targetId = await this.#target(id);
     const answer = await this.request({ method: "Target.closeTarget", parameters: { targetId } });
     const closed = z.object({ success: z.boolean() }).safeParse(answer);
     if (!closed.success) throw unconfirmed();
     if (!closed.data.success) throw lost();
     await this.#confirmTabChange();
-    if (this.#inventory.some((tab) => this.#options.catalog!.id(tab.id) === id))
-      throw unconfirmed();
+    if (this.#has(id)) throw unconfirmed();
   }
   /**
    * Replaces one site's cookies in the person's context and flushes the jar on

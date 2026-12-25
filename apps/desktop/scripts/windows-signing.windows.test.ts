@@ -23,7 +23,11 @@ const { verifySignature } = desktopRequire(
 const repositoryRoot = path.resolve(import.meta.dirname, "../../..");
 const roots: string[] = [];
 afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+  await Promise.all(
+    roots
+      .splice(0)
+      .map((root) => rm(root, { force: true, maxRetries: 10, recursive: true, retryDelay: 100 })),
+  );
 });
 
 describe("Windows Authenticode verification (real PowerShell 5.1)", () => {

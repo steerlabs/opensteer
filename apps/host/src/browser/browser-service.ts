@@ -4236,16 +4236,22 @@ export class BrowserService {
     },
     hasHostedPages: () => !!this.hosted,
     confirmHostedClose: async (actor, row) => {
-      const catalog = this.hosted?.ofTab(row)?.catalog;
-      if (!catalog || row.pageBinding?.sessionId !== catalog.sessionId)
+      const hosted = this.hosted?.ofTab(row);
+      if (!hosted || row.pageBinding?.sessionId !== hosted.catalog.sessionId)
         throw new BrowserCdpConnectionEnded("This browser page has changed.");
+      const { catalog } = hosted;
       const agent =
         actor.kind === "run"
           ? { ownerId: actor.claims.requestedBy, agentBindingId: "run:" + actor.claims.runId }
           : actor.kind === "browser-binding"
             ? actor.authority
             : null;
-      if (!agent) throw new BrowserCdpConnectionEnded("Close this page in the cloud browser.");
+      if (!agent) {
+        // An open page may ask the person before it leaves, so it closes in its own browser. One
+        // the browser no longer has can only be closed here.
+        if ((await this.#withHostedCdp(hosted, (cdp) => cdp.has(row.id))) === false) return;
+        throw new BrowserCdpConnectionEnded("Close this page in the cloud browser.");
+      }
       let facts: StandardCdpAuthority | undefined;
       const record = await this.#hostedHold(agent, catalog.sessionId, (f) => {
         facts = f;
@@ -4253,7 +4259,6 @@ export class BrowserService {
       // A separate close request commits through TabService after confirmation.
       const cdp = new HostedCdp({
         ...this.#hostedOptions(agent, record, facts),
-        seed: row.id,
         onEvent: () => {},
         targets: async (tabs) => catalog.targets(tabs),
       });
@@ -8095,7 +8100,8 @@ export class BrowserService {
       let jar: readonly BrowserCookie[];
       if (hosted) {
         const read = await this.#withHostedCdp(hosted, (cdp) => cdp.readCookies());
-        if (typeof read === "string") throw profileTransferError(read);
+        if (typeof read === "string")
+          throw profileTransferError(read === "runtime-outdated" ? "cloud-browser-outdated" : read);
         jar = read;
       } else {
         jar = await this.#withProfileBroker(ownerId, profileId, async (broker) => {
@@ -8158,8 +8164,14 @@ export class BrowserService {
     const hosted = this.hosted?.ofProfile(profileId);
     if (hosted) {
       const applied = await this.#applyHostedSitesCookies(hosted, entries);
-      if (typeof applied === "string") throw profileTransferError(applied);
-      if (applied.status !== "applied") throw profileTransferError(applied.status);
+      if (typeof applied === "string")
+        throw profileTransferError(
+          applied === "runtime-outdated" ? "cloud-browser-outdated" : applied,
+        );
+      if (applied.status !== "applied")
+        throw profileTransferError(
+          applied.status === "runtime-outdated" ? "cloud-browser-outdated" : applied.status,
+        );
       return { copied: applied.copied, skipped: applied.skipped };
     }
     const maxMacSiteBytes = 960 * 1_024;
@@ -8295,6 +8307,8 @@ export class BrowserService {
         return "runtime-outdated";
       if (!stillOpen()) return "session-closed";
       throw error;
+    } finally {
+      cdp.close();
     }
   }
 
@@ -10443,15 +10457,23 @@ export class BrowserService {
   }
 }
 
-function profileTransferError(status: "runtime-outdated" | "session-closed"): OpensteerError {
+function profileTransferError(
+  status: "cloud-browser-outdated" | "runtime-outdated" | "session-closed",
+): OpensteerError {
   return raisedBeforeEffect(
-    status === "runtime-outdated"
+    status === "cloud-browser-outdated"
       ? new OpensteerError({
           code: "conflict",
-          reason: "runtime-outdated",
-          message: "Update Opensteer on that computer to copy sign-ins.",
+          reason: "cloud-browser-outdated",
+          message: "This cloud browser needs an update before it can copy sign-ins.",
         })
-      : new OpensteerError({ code: "runner_offline", message: "That browser is unavailable." }),
+      : status === "runtime-outdated"
+        ? new OpensteerError({
+            code: "conflict",
+            reason: "runtime-outdated",
+            message: "Update Opensteer on that computer to copy sign-ins.",
+          })
+        : new OpensteerError({ code: "runner_offline", message: "That browser is unavailable." }),
   );
 }
 

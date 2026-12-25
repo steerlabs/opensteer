@@ -5,6 +5,7 @@ import {
   cloudComputerDeleteConfirmation,
   cloudComputerReadinessDeadline,
   managedWorkspaceWakePath,
+  workspaceStartsAnewHeader,
   type CloudComputerId,
   type LinuxWorkspace,
 } from "@opensteer/control-plane-protocol";
@@ -156,8 +157,17 @@ integration("optional Linux workspaces", () => {
     expect((await request()).statusCode).toBe(503);
     expect(wake).not.toHaveBeenCalled();
     expect((await report((await getDesired(id))!)).json()).toEqual({ recorded: true });
-    expect((await request()).statusCode).toBe(204);
+    const accepted = await request();
+    expect(accepted.statusCode).toBe(204);
+    expect(accepted.headers).not.toHaveProperty(workspaceStartsAnewHeader);
     expect(wake).toHaveBeenCalledExactlyOnceWith(expect.anything(), id, requestId);
+    // Asked again: there was no room to wake it.
+    views.mockResolvedValueOnce(
+      new Map([[id, { ...state, state: "starting" as const, startsAnew: true as const }]]),
+    );
+    const anew = await request();
+    expect(anew.statusCode).toBe(204);
+    expect(anew.headers[workspaceStartsAnewHeader]).toBe("1");
   });
   it("forwards worker changes only for the owner and exposes the provider’s worker list", async () => {
     const { id, account, path } = await ready();
