@@ -88,8 +88,9 @@ export const optInIntegrationBenchmarks = [
   "packages/database/src/personal-write-performance.integration.test.ts",
 ];
 // These need the integration lane's time, not its database: they write and verify a package
-// of the most files one may hold, over 10,000 real files each, run the real pinned engines, or
-// wait for real processes to finish (a sign-in renewal, a worker's cleanup over SSH).
+// of the most files one may hold, over 10,000 real files each, run the real pinned engines, start
+// a plugin engine on a database of its own, or wait for real processes to finish (a sign-in
+// renewal, a worker's cleanup over SSH).
 export const fileBoundIntegrationTests = [
   "apps/host/src/plugins/folder-plugin-package.integration.test.ts",
   "apps/runner/src/runtime/sign-in-renewal.integration.test.ts",
@@ -98,6 +99,7 @@ export const fileBoundIntegrationTests = [
   "packages/agent-plugins/src/loader.integration.test.ts",
   "packages/harness-claude/src/worker-check.integration.test.ts",
   "packages/harness-codex/src/worker-check.integration.test.ts",
+  "packages/plugin-engine/sdk/src/implementation/idle-engine.integration.test.ts",
 ];
 // Real Windows behaviour (the supervisor's Job, cmd, junctions, a non-administrator token).
 // Only the native-windows lane runs them, through vitest.windows.config.ts.

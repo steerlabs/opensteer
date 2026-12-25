@@ -157,6 +157,29 @@ it("doesn't start before this Mac's Host has answered, and comes on by itself th
   starting(null);
   expect(mic().disabled).toBe(false);
 });
+it("offers Stop only once this Mac's Host has answered, and says why until then", async () => {
+  const t = await setup();
+  const stop = vi.fn(async () => {});
+  const starting = (words: string | null) =>
+    act(() =>
+      root!.render(
+        <HostToComeContext value={words}>
+          <Composer onSend={t.send} onStop={stop} placeholder="Reply…" running />
+        </HostToComeContext>,
+      ),
+    );
+  starting("Connecting to Workshop…");
+  const button = () =>
+    t.node.querySelector<HTMLButtonElement>('[title="Connecting to Workshop…"], [title="Stop"]')!;
+  expect(button().title).toBe("Connecting to Workshop…");
+  expect(button().disabled).toBe(true);
+  await act(async () => pressKey(composerField(t.node), "Escape"));
+  expect(stop).not.toHaveBeenCalled();
+  starting(null);
+  expect(button().title).toBe("Stop");
+  await act(async () => pressKey(composerField(t.node), "Escape"));
+  expect(stop).toHaveBeenCalledOnce();
+});
 it("disables another composer and leaves on hide", async () => {
   const t = await setup();
   t.render(false, true);

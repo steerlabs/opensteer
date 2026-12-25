@@ -58,7 +58,7 @@ export function ChromeSection() {
   useEffect(() => {
     if (isReconnecting || !visible) return;
     void load();
-    const timer = window.setInterval(load, refreshEveryMs);
+    const timer = window.setInterval(() => void load(), refreshEveryMs);
     return () => window.clearInterval(timer);
   }, [load, isReconnecting, visible]);
 

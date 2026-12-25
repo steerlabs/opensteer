@@ -458,7 +458,7 @@ export function Composer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const appliedRestore = useRef<ComposerRestore | null>(null);
   const blockedById = useId();
-  // Sending, and dictating, come on by themselves once the Host answers; the words stay.
+  // Sending, Stop and dictating come on by themselves once the Host answers; the words stay.
   const hostToCome = use(HostToComeContext);
   const sendBlocked = blocked ?? hostToCome;
   // While the main computer is asleep Stop can't reach it: it says so instead of failing.
@@ -709,14 +709,14 @@ export function Composer({
   };
 
   const stop = useCallback(async () => {
-    if (!onStop || stopping || disabled || readOnly) return;
+    if (!onStop || stopping || disabled || readOnly || hostToCome !== null) return;
     setRequestingStop(true);
     try {
       await onStop();
     } finally {
       setRequestingStop(false);
     }
-  }, [onStop, stopping, disabled, readOnly]);
+  }, [onStop, stopping, disabled, readOnly, hostToCome]);
 
   const resumable =
     onResume !== undefined &&
@@ -1052,9 +1052,9 @@ export function Composer({
       {view.phase === "idle" ? microphone : null}
       {showStop ? (
         <StopButton
-          disabled={stopping || disabled || readOnly || away !== null}
+          disabled={stopping || disabled || readOnly || away !== null || hostToCome !== null}
           label={stopLabel}
-          reason={away ? `${away.title}. ${away.detail}` : null}
+          reason={hostToCome ?? (away ? `${away.title}. ${away.detail}` : null)}
           onStop={() => void stop()}
           returnFocusTo={fieldRef}
         />
