@@ -48,15 +48,19 @@ it("says which of the wire's fields did not read, and none of what the frame hel
 });
 
 it("says where in this app a frame that read well failed, without the error's words", async () => {
+  const words =
+    "private words\n    at private words (app://opensteer/assets/private-DQlB0Nxi.js:1:2)";
+  const broken = new TypeError(words);
+  broken.stack = `TypeError: ${words}\n    at apply (app://opensteer/assets/app-DQlB0Nxi.js:3:4)`;
   const record = await reported(
     { type: "host.browser-history-changed", profileId: createId("browserProfile") },
-    new TypeError("private words of the error"),
+    broken,
   );
   expect(record).toMatchObject({
     category: "apply",
     envelopeType: "host.browser-history-changed",
+    errorFrames: ["app-DQlB0Nxi.js:3:4"],
     errorName: "TypeError",
   });
-  expect(record.errorFrames!.length).toBeGreaterThan(0);
-  expect(JSON.stringify(record)).not.toContain("private words");
+  expect(JSON.stringify(record)).not.toContain("private");
 });
