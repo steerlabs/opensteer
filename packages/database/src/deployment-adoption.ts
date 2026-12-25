@@ -1331,6 +1331,15 @@ function formerMainComputerPolicy(policy: StoredDevicePolicy): StoredDevicePolic
 }
 
 /**
+ * One of the owner's computers keeps what its files were open to when it becomes the main one:
+ * written out, so it never reads as a computer nobody decided about (`rebindPersonalAgentHome`).
+ */
+function ownFilesRule(policy: StoredDevicePolicy): StoredDevicePolicy {
+  const rules = deviceRules(policy);
+  return { ...policy, rules: { ...rules, files: rules.files ?? rules.preset } };
+}
+
+/**
  * What a computer that was off for agents gets as the main one, which is never off: each Allow saved
  * beneath No access is forgotten, for its plugins too (`completeDeploymentAdoption`), so what is on it asks
  * first until the person allows it. What was refused or limited there stays so, and files and
@@ -1598,6 +1607,7 @@ async function rebindMainComputer(
         forceRevision: true,
         ...(to.kind === "local" ? { policy: formerMainComputerPolicy(device.accessPolicy) } : {}),
         ...(off ? await newMainComputerAccess(transaction, device) : {}),
+        ...(to.kind === "main" && !off ? { policy: ownFilesRule(device.accessPolicy) } : {}),
       });
     }
   }
