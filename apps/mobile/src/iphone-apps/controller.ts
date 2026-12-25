@@ -80,6 +80,7 @@ export class IphoneAppsController {
   /** The session bound to this phone's runner, per Deployment, as the Host last confirmed. */
   readonly #bound = new Map<string, string>();
   #binding: string | null = null;
+  #linkedElsewhere: string | null = null;
   #bindingAttempts = 0;
   #signInRequired = false;
   #bindingRetry: ReturnType<typeof setTimeout> | null = null;
@@ -547,7 +548,8 @@ export class IphoneAppsController {
     if (bound && (snapshot.sessionId === undefined || snapshot.sessionId === bound)) return;
     if (bound && snapshot.sessionId !== undefined) this.#bound.delete(host.deploymentId);
     const at = `${this.#hostGeneration}:${enrollment.runnerId}:${snapshot.sessionId ?? ""}`;
-    if (this.#binding === at) return;
+    if (this.#binding === at || this.#linkedElsewhere === at) return;
+    this.#linkedElsewhere = null;
     if (this.#bindingRetry !== null) clearTimeout(this.#bindingRetry);
     this.#bindingRetry = null;
     this.#binding = at;
@@ -563,7 +565,10 @@ export class IphoneAppsController {
         return;
       }
       // A session already bound elsewhere is refused by the Host; never ask.
-      if (own.deviceId) return;
+      if (own.deviceId) {
+        if (this.#binding === at) this.#linkedElsewhere = at;
+        return;
+      }
       const signed = await this.#bridge.signSessionBinding({
         deploymentId: host.deploymentId,
         sessionId: own.id,
@@ -583,6 +588,7 @@ export class IphoneAppsController {
           !this.#disposed &&
           fence.current() &&
           !this.#bound.has(host.deploymentId) &&
+          this.#linkedElsewhere !== at &&
           this.#bindingAttempts < 3
         ) {
           this.#bindingRetry = setTimeout(() => {
@@ -647,6 +653,7 @@ export class IphoneAppsController {
     if (signInRequired && !this.#signInRequired && snapshot.enrollment !== null) {
       this.#bound.delete(snapshot.enrollment.deploymentId);
       this.#binding = null;
+      this.#linkedElsewhere = null;
       this.#bindingAttempts = 0;
     }
     this.#signInRequired = signInRequired;
