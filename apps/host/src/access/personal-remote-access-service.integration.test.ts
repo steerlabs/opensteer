@@ -1202,6 +1202,92 @@ describe("PersonalRemoteAccessService", () => {
     expect(await restartedService.remoteOrigins()).toEqual([rehomedOrigin]);
   });
 
+  describe("a report of whether the Home can be reached", () => {
+    const routeOrigin = "https://home.connect.opensteer.test";
+    function linkedHome(answer: (state: string) => Promise<void> | void, managed = false) {
+      const sent: string[] = [];
+      const database = ownerAuthority(
+        projectionDatabase("https://accounts.opensteer.test", `osc_${"h".repeat(43)}`, {
+          generation: 2,
+          mode: "connect",
+          routeOrigin,
+        }),
+      );
+      const service = new PersonalRemoteAccessService({
+        authority,
+        database: database as never,
+        fetch: async (_input, init) => {
+          const { accessRoute, generation, origin, state } = JSON.parse(String(init?.body)) as {
+            readonly accessRoute: unknown;
+            readonly generation: number;
+            readonly origin: string;
+            readonly state: string;
+          };
+          sent.push(state);
+          await answer(state);
+          return Response.json({ accessRoute, generation, lastSeenAt: null, origin, state });
+        },
+        grantVerifier: { issuer: "https://accounts.opensteer.test" } as never,
+        identity: fakeIdentity(),
+        keys: generateKeyPairSync("ed25519"),
+        managed,
+      });
+      const report = async (state: "ready" | "offline") =>
+        service.publishConnectProjection(ownerSession(), {
+          expectedAccessRoute: (await service.status()).route,
+          schemaVersion: 2,
+          state,
+        });
+      return { report, sent, service };
+    }
+
+    it("gets through although an older one was lost", async () => {
+      let online = true;
+      const { report, sent } = linkedHome(() => {
+        if (!online) throw new TypeError("fetch failed");
+      });
+      await report("ready");
+      online = false;
+      await expect(report("offline")).rejects.toThrow();
+      online = true;
+      await report("ready");
+      expect(sent).toEqual(["ready", "offline", "ready"]);
+      // The other way round as well: a lost "ready" holds up no "offline".
+      online = false;
+      await expect(report("ready")).rejects.toThrow();
+      online = true;
+      await report("offline");
+      expect(sent).toEqual(["ready", "offline", "ready", "ready", "offline"]);
+    });
+
+    it("of a Cloud Computer gets through although the Account refuses an older one for good", async () => {
+      let refused = true;
+      const { sent, service } = linkedHome(() => {
+        if (refused) throw new TypeError("this address is not taken any more");
+      }, true);
+      await expect(service.publishManagedProjection("offline")).rejects.toThrow();
+      // Nothing else the Home owes its Account waits for that report either.
+      await expect(service.publishManagedProjection("ready")).rejects.toThrow();
+      refused = false;
+      await service.publishManagedProjection("ready");
+      expect(sent).toEqual(["offline", "ready", "ready"]);
+    });
+
+    it("never overtakes one that is still on its way", async () => {
+      const slow = Promise.withResolvers<void>();
+      const { report, sent } = linkedHome((state) =>
+        state === "offline" ? slow.promise : undefined,
+      );
+      const offline = report("offline");
+      await vi.waitFor(() => expect(sent).toEqual(["offline"]));
+      await expect(report("ready")).rejects.toMatchObject({ code: "conflict" });
+      slow.resolve();
+      await offline;
+      await report("ready");
+      expect(sent).toEqual(["offline", "ready"]);
+    });
+  });
+
   it("transitions stale-ready and never-published Connect reach to down", async () => {
     const keys = generateKeyPairSync("ed25519");
     const pinnedAuthority = authority;

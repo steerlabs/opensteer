@@ -90,6 +90,11 @@ type AccountOperationInput = AccountOperation extends infer Operation
     : never
   : never;
 
+/** Says whether this Home can be reached right now. It changes nothing, so only the newest counts. */
+function isReachReport(operation: AccountOperationInput): boolean {
+  return operation.kind === "projection" && operation.projection.state !== "disabled";
+}
+
 const sessionGrantReplayRetentionMilliseconds = 10 * 60 * 1_000;
 const maximumSessionExchangesPerAccount = 30;
 const maximumSessionExchangesPerIp = 60;
@@ -1409,14 +1414,19 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     // The caller has acquired the access/link locks and the shared session
     // fence. Commit the exact external step before releasing that authority.
     if (link.accountOperation) {
-      const { id: _id, ...pending } = link.accountOperation;
+      const { id: pendingId, ...pending } = link.accountOperation;
       if (isDeepStrictEqual(pending, input)) return link;
       // Unlink may cancel an activation whose response was lost, and turning Connect
       // off or unlinking may replace a projection the Account will never accept.
+      // A newer report replaces one that never got through. One still on its way is not
+      // overtaken, or the older report could reach the Account last.
       // A replaced step's finalizer is fenced by its id, so it cannot land later.
       const replaces =
         (input.kind === "unlink" && pending.kind === "activate") ||
-        ((input.kind === "unlink" || input.kind === "revoke") && pending.kind === "projection");
+        ((input.kind === "unlink" || input.kind === "revoke") && pending.kind === "projection") ||
+        (input.kind === "projection" &&
+          isReachReport(pending) &&
+          !this.#accountOperations.has(pendingId));
       if (!replaces)
         throw new OpensteerError({
           code: "conflict",
@@ -1439,8 +1449,13 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
       .selectAll()
       .where("singletonKey", "=", "opensteer-account")
       .executeTakeFirst();
-    if (cancellingActivation && linked?.accountOperation?.kind === "activate") return;
-    if (linked?.accountOperation) await this.#executeAccountOperation(linked);
+    if (!linked?.accountOperation) return;
+    const pending = linked.accountOperation;
+    if (cancellingActivation && pending.kind === "activate") return;
+    // Nothing waits for an old report: the next one says how it is now. Its address may even be
+    // one the Account no longer takes.
+    if (isReachReport(pending) && !this.#accountOperations.has(pending.id)) return;
+    await this.#executeAccountOperation(linked);
   }
 
   async #executeAccountOperation(
