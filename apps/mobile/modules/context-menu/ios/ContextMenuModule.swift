@@ -18,9 +18,8 @@ public final class ContextMenuModule: Module {
       ]
       let letter = initial as NSString
       let text = letter.size(withAttributes: attributes)
-      let format = UIGraphicsImageRendererFormat()
-      format.scale = 1 // Image(uiImage:) reads the PNG at one point per pixel.
-      let renderer = UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22), format: format)
+      // Render at display scale. MenuMark sets the size in points after the PNG round trip.
+      let renderer = UIGraphicsImageRenderer(size: CGSize(width: 22, height: 22))
       let data = renderer.pngData { context in
         fill.setFill()
         context.cgContext.fillEllipse(in: context.format.bounds)

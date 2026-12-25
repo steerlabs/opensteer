@@ -1,5 +1,5 @@
 import { Button, Host, Image, Menu, RNHostView, Section, Text, Toggle } from "@expo/ui/swift-ui";
-import { disabled, menuOrder } from "@expo/ui/swift-ui/modifiers";
+import { disabled, frame, menuOrder, resizable } from "@expo/ui/swift-ui/modifiers";
 import { memo, type ReactNode } from "react";
 import { ContextMenu, menuImages } from "../../modules/context-menu/index.js";
 import type { ProfileMark } from "../ui/profile-disc.js";
@@ -83,7 +83,9 @@ function menuItems({ options, onSelect, title }: MenuViewProps): ReactNode {
 
 const MenuMark = memo(function MenuMark({ initial, tint }: ProfileMark) {
   const uri = menuImages?.profileMark?.(initial, tint);
-  return uri ? <Image uiImage={uri} /> : null;
+  return uri ? (
+    <Image uiImage={uri} modifiers={[resizable(), frame({ width: 22, height: 22 })]} />
+  ) : null;
 });
 
 function menuItem(
