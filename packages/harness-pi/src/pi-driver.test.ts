@@ -1776,6 +1776,36 @@ describe("Pi resume", () => {
     await fixture.adapter.close();
   });
 
+  it("preserves and resumes an ambient Pi session stored under $PI_CODING_AGENT_DIR/sessions across stop/eviction", async () => {
+    const fixture = await setup();
+    const personAgentDir = await temporaryDirectory();
+    const sessionsDir = join(personAgentDir, "sessions");
+    await mkdir(sessionsDir, { recursive: true });
+    const ambientContext: HarnessSessionContext = {
+      ...fixture.context,
+      environment: {
+        ...fixture.context.environment,
+        FAKE_PI_SESSION_DIR: sessionsDir,
+        PI_CODING_AGENT_DIR: personAgentDir,
+      },
+      providerState: testProviderState(personAgentDir, "ambient"),
+    };
+
+    const first = await fixture.adapter.startSession(ambientContext);
+    await first.execute(fixture.turn("Remember ambient history"));
+    const reference = first.providerSessionReference;
+    expect(reference.startsWith(sessionsDir)).toBe(true);
+    await first.stop();
+
+    const resumed = await fixture.adapter.resumeSession(reference, ambientContext);
+    expect(resumed.providerSessionReference).toBe(reference);
+    const observer = observe(resumed.events);
+    await resumed.execute(fixture.turn("Continue ambient history"));
+    expect(normalizedTypes(observer.events)[0]).toBe("run.started");
+    await resumed.stop();
+    await fixture.adapter.close();
+  });
+
   it("fails rather than forking when the recorded session is gone", async () => {
     const fixture = await setup();
     await expect(
