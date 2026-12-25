@@ -213,11 +213,18 @@ describe("what a company's rules say", () => {
         accounts: { ai: { ...account, region: "eu", models: { m: { speed: 1 } } } },
         plugins: { jira: { mcp: "https://mcp.acme.com", color: "red" } },
       },
-      { "notes.txt": "x", "themes/blue.json": "{}", "plugins/other/index.ts": "x" },
+      {
+        "notes.txt": "x",
+        "automations/standup/automation.md": "x",
+        "automations/report/automation.md": "x",
+        "skills/plain.md": "x",
+        "plugins/other/index.ts": "x",
+      },
     );
     expect(read.accounts.get("ai")!.models).toEqual({ m: {} });
-    // Only a word that stands for itself is named: it may be a limit, or one of ours misspelled.
-    expect(read.later).toEqual(["theme"]);
+    // Only what stands for itself is named: it may be a limit, a kind of thing a company gives, or
+    // one of ours misspelled. A folder is named once, whatever is in it.
+    expect(read.later).toEqual(["theme", "notes.txt", "automations/", "skills/plain.md"]);
   });
 
   it("applies the limits it knows, and tells those it doesn't", () => {

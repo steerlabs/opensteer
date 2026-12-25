@@ -120,6 +120,8 @@ export type BrowserSignInProblem = z.infer<typeof BrowserSignInProblemSchema>;
 /** What a sign-in copy answers. It holds sites and reasons only, never a value of one. */
 export const BrowserSignInCopyResultSchema = z.object({
   copied: z.number().int().nonnegative(),
+  /** Sites where Chrome's "On specific sites" access may have hidden some cookies. */
+  limitedAccess: z.array(BrowserSiteSchema).optional(),
   skipped: z.array(z.object({ reason: BrowserSignInProblemSchema, site: BrowserSiteSchema })),
   /** Sites whose localStorage and IndexedDB did not come along whole. */
   storage: z

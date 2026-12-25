@@ -45,7 +45,7 @@ async function openAddDevice(
   client = new MockHostClient({ latencyMs: 0 });
   await client.load();
   if (options.refused)
-    client.mockCompany("limited", { limits: { access: null, refused: options.refused } });
+    client.mockCompany("limited", { limits: { says: [], refused: options.refused } });
   const snapshot = client.getSnapshot();
   shell = {
     hostClient: client,

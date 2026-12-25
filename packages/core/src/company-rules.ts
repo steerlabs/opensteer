@@ -108,7 +108,10 @@ export interface CompanyRules {
   readonly accounts: ReadonlyMap<string, CompanyAccount>;
   readonly plugins: ReadonlyMap<string, CompanyPlugin>;
   readonly limits: CompanyLimits;
-  /** What only a later version can apply, or IT misspelled, by its name in `settings.json`. */
+  /**
+   * What only a later version can apply, or IT misspelled: a word by its name in `settings.json`,
+   * files by the folder they are in (`automations/`).
+   */
   readonly later: readonly string[];
   /** How long work goes on without a good answer. Null: for good. */
   readonly offlineHours: number | null;
@@ -268,7 +271,11 @@ export function parseCompanyRules(bundle: CompanyBundle): CompanyParse {
     return { ok: false, problem: `There are ${folders.skills.size} skills. At most 64 fit.` };
 
   const { unknown, ...limits } = limitsOf(settings.limits);
-  const later = [...Object.keys(read.settings as object).filter(isNews), ...unknown];
+  const later = [
+    ...Object.keys(read.settings as object).filter(isNews),
+    ...unknown,
+    ...folders.unknown,
+  ];
   const plugins = new Map<string, CompanyPlugin>();
   for (const [name, { read: entry, left, field }] of Object.entries(settings.plugins)) {
     const files = folders.plugins.get(name);
@@ -477,19 +484,24 @@ function readSettings({
   }
 }
 
-/** Each skill's and each plugin's own files. Anything else a newer server adds is ignored. */
+/** Each skill's and each plugin's own files, and once each kind of file that is neither. */
 function foldersOf(files: CompanyBundle["files"]) {
   const folders = {
     skills: new Map<string, Map<string, string>>(),
     plugins: new Map<string, Map<string, string>>(),
   };
+  const unknown = new Set<string>();
   for (const [path, content] of Object.entries(files)) {
     const [, kind, name, rest] = /^(skills|plugins)\/([^/]+)\/(.+)$/su.exec(path) ?? [];
-    if (!kind || !name || !rest) continue;
+    if (!kind || !name || !rest) {
+      if (path !== "settings.json" && path !== "AGENTS.md")
+        unknown.add(/^(?!(?:skills|plugins)\/)[^/]+\//u.exec(path)?.[0] ?? path);
+      continue;
+    }
     const all = folders[kind as keyof typeof folders];
     all.set(name, (all.get(name) ?? new Map<string, string>()).set(rest, content));
   }
-  return folders;
+  return { ...folders, unknown };
 }
 
 const typeWords: Readonly<Record<string, string>> = {

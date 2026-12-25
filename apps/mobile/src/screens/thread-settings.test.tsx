@@ -9,7 +9,6 @@ import {
   accountGettingReady,
   connectionModeDescriptions,
   executionComputers,
-  selectionForExecutionComputer,
   showTaskComputerLabel,
   threadPlacementOptions,
   executionAccounts,
@@ -1154,11 +1153,7 @@ describe("Expo engine/account/model journeys", () => {
       },
     };
     expect(
-      selectionForExecutionComputer({
-        environmentId: macBookEnv.id,
-        history: withHistory.executionPreferences.history,
-        placements: threadPlacementOptions(withHistory.environments, withHistory.harnesses),
-      }),
+      newTaskExecution({ ...withHistory, chosenEnvironmentId: macBookEnv.id }, undefined).selection,
     ).toMatchObject({
       environmentId: macBookEnv.id,
       harnessInstanceId: macBookClaude.id,

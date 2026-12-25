@@ -185,7 +185,7 @@ it.for<readonly [string, () => Promise<TestCompanyServer>]>([
         status: "active",
         name: "Acme",
         person: { email: ann },
-        limits: { access: "auto" },
+        limits: { says: ["Agents get “Auto” access at most."] },
         canLeave: true,
         problem: null,
       });

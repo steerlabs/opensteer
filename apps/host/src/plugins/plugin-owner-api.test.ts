@@ -363,6 +363,7 @@ function setup(
     get: vi.fn(async (id: string) => listed(id, "Google Calendar")),
     icons: vi.fn(async (refs: readonly string[]) => ({ [refs[0]!]: "https://c.example/i.svg" })),
   };
+  const updater = { update: vi.fn(async () => ({ version: 3 })) };
   const hosting = {
     detail: vi.fn(async () => ({ share: null, hosted: null })),
     grantAccess: vi.fn(),
@@ -377,11 +378,6 @@ function setup(
     install: vi.fn(async () => ({ status: "installed" as const, pluginId: "new", version: 1 })),
     activate: vi.fn(async () => undefined),
     remove: vi.fn(async () => undefined),
-  };
-  const updater = {
-    update: vi.fn(async () => ({ version: 3 })),
-    install: publisher.install,
-    wake: vi.fn(),
   };
   const server = {
     install: vi.fn(async () => ({ version: 2 })),

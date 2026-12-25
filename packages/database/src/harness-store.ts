@@ -45,7 +45,7 @@ import {
 import { type Kysely, type Transaction, sql } from "kysely";
 import { type DatabaseSchema } from "./schema.js";
 import { assertRaisedWithinCeiling } from "./access-ceiling.js";
-import { choicesWithinLimits, companyOf } from "./company.js";
+import { choicesWithinLimits, companyOf, wholeCompanyOf } from "./company.js";
 import { executionEnvironmentAdmitted } from "./resource-access.js";
 import {
   lockCommandIdempotency,
@@ -1006,7 +1006,7 @@ export async function recordHarnessCatalogs(
       const harness = harnessesById.get(catalog.harnessInstanceId);
       // The engine passes on what the company's gateway answered, which may repeat the key.
       if (harness?.providedBy) {
-        const given = companyOf(transaction).current?.rules?.accounts.get(harness.providedBy);
+        const given = wholeCompanyOf(transaction).current?.rules?.accounts.get(harness.providedBy);
         const name = given?.name ?? "This AI account";
         catalog =
           catalog.status === "ready" && input.retention?.get(catalog.harnessInstanceId)?.retained
@@ -1223,7 +1223,7 @@ function modelAccess(
   database: Kysely<DatabaseSchema>,
   allowed: AllowedModels | null,
 ): AccountModelAccess {
-  const company = companyOf(database);
+  const company = wholeCompanyOf(database);
   return ({ providedBy }) => ({
     account: company.account(providedBy),
     allowed,
@@ -1431,7 +1431,9 @@ export async function readHarnessCatalogModelPage(
   ).rows.map((row) => ({ ...projectedCatalog(tx, row), providedBy: row.providedBy }));
   // A page holds a part of a catalog, and which model an account with a company's list starts on
   // is read from the whole.
-  const listed = page.filter(({ providedBy }) => companyOf(tx).account(providedBy ?? null).models);
+  const listed = page.filter(
+    ({ providedBy }) => wholeCompanyOf(tx).account(providedBy ?? null).models,
+  );
   const whole = listed.length
     ? await listHarnessCatalogs(
         tx,

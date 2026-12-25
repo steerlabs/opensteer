@@ -391,6 +391,21 @@
       }
     },
     {
+      "name": "a kind of file nobody knows",
+      "home": "accept",
+      "at": "automations/",
+      "why": "Something that only a later version gives. The rest counts, and a Home tells this server with opensteer-outdated, once for the whole folder.",
+      "files": {
+        "AGENTS.md": "## From Acme\n\nBe kind.\n",
+        "automations/report/automation.md": "Every Friday.\n",
+        "automations/standup/automation.md": "Every day.\n"
+      },
+      "means": {
+        "instructions": true,
+        "later": ["automations/"]
+      }
+    },
+    {
       "name": "news for a Home that is older than it",
       "home": "accept",
       "server": "refuse",
@@ -1147,6 +1162,17 @@
       "files": {
         "skills/calls/SKILL.md": "---\nname: calls\ndescription: How we call customers back.\n---\nBe kind.\n",
         "skills/calls/aux.md": "x"
+      }
+    },
+    {
+      "name": "a file name that is too long for Linux",
+      "home": "either",
+      "server": "refuse",
+      "at": "skills/calls/ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé.md",
+      "why": "It has 257 bytes, and Linux has room for 255. Windows and a Mac count characters, which are never more.",
+      "files": {
+        "skills/calls/SKILL.md": "---\nname: calls\ndescription: How we call customers back.\n---\nBe kind.\n",
+        "skills/calls/ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé.md": "x"
       }
     },
     {

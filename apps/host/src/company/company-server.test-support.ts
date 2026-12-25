@@ -40,8 +40,7 @@ interface Computer {
 }
 
 /**
- * The wire of `enterprise-platform/server` (branch `feat/company-v2`, `src/platform/join.ts` and
- * `check-in.ts`), in memory and with nobody to ask who the person is. It answers exactly as that
+ * The wire of the company server (its `src/platform/join.ts` and `check-in.ts`), in memory and with nobody to ask who the person is. It answers exactly as that
  * server does, and `company.contract.integration.test.ts` runs the same story against the real one.
  */
 export async function copiedCompanyServer(): Promise<
@@ -66,7 +65,6 @@ export async function copiedCompanyServer(): Promise<
   let computers: Computer[] = [];
   const codes = new Map<string, { email: string; challenge: string; key?: string }>();
   const directory = structuredClone(people) as Record<string, (typeof people)[string]>;
-  let ruleless = false;
   let port = 0;
   let server: ReturnType<typeof createServer> | undefined;
 
@@ -123,7 +121,6 @@ export async function copiedCompanyServer(): Promise<
     const computer =
       hash === undefined ? "unknown" : holder(hash, body.newKey as string | undefined);
     if (typeof computer === "string") return [401, { code: computer }];
-    if (ruleless) return [503, { code: "no-rules", error: "The files don't fit together." }];
     const current = revision();
     const person = directory[computer.email];
     if (body.refused === current) return [200, { person }];
@@ -197,7 +194,6 @@ export async function copiedCompanyServer(): Promise<
       return () => void (computers = structuredClone(kept));
     },
     rules: async (settings, more = {}) => {
-      ruleless = false;
       files = { ...more, "settings.json": JSON.stringify(settings) };
     },
     secret: async (email, name, value) => {

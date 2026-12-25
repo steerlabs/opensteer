@@ -931,7 +931,7 @@ describe("NewTaskPane Home suggestions", () => {
         ...snapshot,
         company: {
           ...mockCompanyState("joined")!,
-          limits: { access: null, refused: Object.fromEntries(kinds.map((kind) => [kind, "No."])) },
+          limits: { says: [], refused: Object.fromEntries(kinds.map((kind) => [kind, "No."])) },
         },
         harnesses: [],
       });
@@ -1268,10 +1268,13 @@ it("starts a sleeping Cloud Computer with the first words, and sends the task at
   expect(wake).not.toHaveBeenCalled();
   const saved = () =>
     drafts.readSavedDraft(deploymentId, snapshot.user!.id, newTaskDraftKey(homeDraftId));
+  // A tap into the box does, and the words that follow do not ask again.
+  await act(async () => harness.composerProps!.onEditorFocus!());
+  expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
   await act(async () => harness.composerProps!.onChangeText("Run the tests"));
   await vi.waitFor(async () => expect((await saved())?.text).toBe("Run the tests"));
   expect(container.textContent).toContain(
-    "Your Cloud Computer is asleep. It wakes as you write, which can incur charges.",
+    "Your Cloud Computer is asleep. It wakes when you start a task, which can incur charges.",
   );
   expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
   await act(async () => harness.composerProps!.onChangeText("Run the tests"));

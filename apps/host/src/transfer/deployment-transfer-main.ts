@@ -17,11 +17,11 @@ import {
   exportDeployment,
   prepareRestoredDeployment,
 } from "./deployment-transfer.js";
-import { receiveHostCopy } from "./arrived-copies.js";
+import { receiveCopies, receiveHostCopy } from "./arrived-copies.js";
 
 const usage = `Usage, with the Host's own configuration in the environment:
   deployment-transfer restored [--epoch <n> --host-credential-file <0600-file>]
-  deployment-transfer receive --into <folder>
+  deployment-transfer receive --into <folder> [--agent-home <dir>]
   deployment-transfer export --output <file|-> [--quiesced] [--agent-home <dir>]
   deployment-transfer adopt --input <file|->
       (--data-key-file <file> | --unauthenticated-plain-archive)
@@ -33,7 +33,8 @@ restored readies a database that came back from a backup, before its Host starts
 Computer's takes the epoch and credential its Account gave it. Repeat it until it exits 0.
 receive brings the Home's own files of a move into a folder here while the person still works on the
 old computer. It reads the offer of the move's copies as JSON from stdin, and goes on where it stopped
-when it is run again. adopt then takes them from there: --arrived.
+when it is run again. adopt then takes them from there: --arrived. With --agent-home it brings Agent
+home too, beside that folder, where the main computer's Runner puts it in place after adopt.
 export writes this Home's plaintext archive. adopt runs before the Host first starts on this
 computer, into its empty database and folders, and takes only an archive written after its Home
 was sealed for a move. It takes a sealed archive and the file holding its data key (32 bytes,
@@ -43,7 +44,8 @@ line.
 Exit 3: the archive needs a newer Opensteer ("Update Opensteer on this computer").
 Exit 4: the archive did not authenticate under its key, or is not an archive: nothing was placed,
 and a fresh download of it may go through.
-Exit 5: the old computer no longer offers the copies; what arrived is gone. Exit 6: the disk is full.`;
+Exit 5: the old computer no longer offers the copies; what arrived is gone. Exit 6: the disk is full.
+Exit 7: Agent home has no place here now, as when the disk it is on is not connected.`;
 
 async function readSecretFile(path: string, name: string): Promise<string> {
   const handle = await open(path, fsConstants.O_RDONLY | noFollowFlag());
@@ -159,9 +161,9 @@ export async function deploymentTransferMain(
     return 0;
   }
   if (command === "receive") {
-    const { into } = parseArgs({
+    const { into, "agent-home": agentHome } = parseArgs({
       args: rest,
-      options: { into: { type: "string" } },
+      options: { into: { type: "string" }, "agent-home": { type: "string" } },
       strict: true,
     }).values;
     if (!into) {
@@ -171,7 +173,9 @@ export async function deploymentTransferMain(
     const offer = TransferCopyOfferSchema.parse(JSON.parse(await text(process.stdin)));
     const stop = new AbortController();
     process.once("SIGTERM", () => stop.abort(new Error("Stopped")));
-    return receiveHostCopy(into, offer, stop.signal);
+    return agentHome
+      ? receiveCopies(into, agentHome, offer, stop.signal)
+      : receiveHostCopy(into, offer, stop.signal);
   }
   const { values } = parseArgs({
     args: rest,

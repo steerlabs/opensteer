@@ -27,7 +27,6 @@ import { PluginCatalogue } from "./plugin-catalogue.js";
 import type { PluginOwnerApi, PluginOwnerApiOptions } from "./plugin-owner-api.js";
 import { PluginCatalog } from "./plugin-catalog.js";
 import { PluginPublisher, type PluginPublisherOptions } from "./plugin-publisher.js";
-import { PluginUpdater, type PluginUpdaterOptions } from "./plugin-updater.js";
 import { testRpcData } from "../server/test-host-api-request.js";
 
 export interface PublishingHost {
@@ -311,43 +310,15 @@ export function sandboxHome(
     new CatalogFeed({ url: input.catalogUrl ?? "http://127.0.0.1:9/index.json" }),
     [],
   );
-  const publisher = new PluginPublisher({
-    database: input.database,
-    plugins,
-    pages: {
-      prepare: async () => {
-        throw new Error("No publish here has static pages");
-      },
-      collectGarbage: async () => {},
+  const updater = {
+    update: async () => {
+      throw new Error("No plugin here is updated");
     },
-    sandbox: new SandboxPart({ service: input.service }),
-    server: {
-      remove: async () => {},
-      deliverDataRemovals: async () => {},
-    } as unknown as PluginPublisherOptions["server"],
-    hosting: { endVisits: () => {}, removed: async () => {} },
-    catalog,
-    computers: async () => [],
-    agentHome: input.agentHome,
-    deviceRunner: async () => undefined,
-    revoked: input.revoked ?? (() => {}),
-    ...(input.cancelPlugin ? { cancelPlugin: input.cancelPlugin } : {}),
-    changed: input.changed ?? (() => {}),
-    onError: (error) => {
-      throw error;
-    },
-  });
+  };
   return {
     plugins,
     catalog,
-    publisher,
-    // The real one, for what it installs. No plugin here is updated.
-    updater: new PluginUpdater({
-      catalog,
-      plugins,
-      publisher,
-      directory: "",
-    } as unknown as PluginUpdaterOptions),
+    updater,
     access: async (owner: UserId, pluginId: string) =>
       (await pluginAccessView(input.database, owner, null, undefined, pluginId))[0],
     catalogue: new PluginCatalogue({
@@ -356,6 +327,32 @@ export function sandboxHome(
       hosting: { detail: async () => ({ share: null, hosted: null }) },
       settings: new PluginAgentStore(input.database),
       accounts: (ids) => pluginAccountRecords(input.database, ids),
+    }),
+    publisher: new PluginPublisher({
+      database: input.database,
+      plugins,
+      pages: {
+        prepare: async () => {
+          throw new Error("No publish here has static pages");
+        },
+        collectGarbage: async () => {},
+      },
+      sandbox: new SandboxPart({ service: input.service }),
+      server: {
+        remove: async () => {},
+        deliverDataRemovals: async () => {},
+      } as unknown as PluginPublisherOptions["server"],
+      hosting: { endVisits: () => {}, removed: async () => {} },
+      catalog,
+      computers: async () => [],
+      agentHome: input.agentHome,
+      deviceRunner: async () => undefined,
+      revoked: input.revoked ?? (() => {}),
+      ...(input.cancelPlugin ? { cancelPlugin: input.cancelPlugin } : {}),
+      changed: input.changed ?? (() => {}),
+      onError: (error) => {
+        throw error;
+      },
     }),
     hosting: {} as PluginOwnerApiOptions["hosting"],
     server: {} as PluginOwnerApiOptions["server"],

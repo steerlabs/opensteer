@@ -2,7 +2,7 @@ import { lockPluginChannels, endPluginChannels } from "./channel-deliveries.js";
 import { lockGrantHolders, endGrantResource } from "./grant-end.js";
 import { isDeepStrictEqual } from "node:util";
 import { commandNotFoundMessage, pluginUnavailable } from "./resource-access.js";
-import { companyOf } from "./company.js";
+import { wholeCompanyOf } from "./company.js";
 import {
   assertPluginSourceAllowed,
   companyPluginStanding,
@@ -792,7 +792,7 @@ export class PluginStore {
    * While the company is suspended nothing changes hands. Returns the plugins whose owner changed.
    */
   async followCompany(owner: UserId): Promise<string[]> {
-    const { current } = companyOf(this.database);
+    const { current } = wholeCompanyOf(this.database);
     if (!current || current.suspended) return [];
     const rules = current.rules?.plugins;
     const keys = new Map(

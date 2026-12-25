@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
-import { companyOf } from "@opensteer/database";
+import { wholeCompanyOf } from "@opensteer/database";
 import { personalWebBuildId } from "@opensteer/protocol";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
@@ -288,7 +288,7 @@ it("leads a company's plugin to its private origins and never to the Home itself
     expect(await reach(`${origin}/crm/heard/plugin`), origin).toBe(refused);
   // As for a name that only turns out to lead here, which the rules cannot show.
   const { database } = home.parts();
-  const entry = companyOf(database).current!.rules!.plugins.get("probe")!;
+  const entry = wholeCompanyOf(database).current!.rules!.plugins.get("probe")!;
   await expect(
     (boots.mock.contexts.at(-1) as PluginPublisher).install(
       { owner: home.host.ownerId, signal: new AbortController().signal, company: true },

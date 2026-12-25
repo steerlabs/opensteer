@@ -33,6 +33,9 @@ const mockCompanyPluginId = "plg_linear";
 
 type State = CompanyState;
 const notAllowed = notAllowedBy({ by: "Acme" });
+/** The one limit of the mock company on what agents may do by themselves. */
+const upToAuto = "Agents get “Auto” access at most.";
+const onlyAccounts = "Only AI accounts from Acme can be used.";
 
 /** The state every scene starts from: joined, healthy, with a little of everything. */
 function joined(patch: Partial<State> = {}): State {
@@ -42,6 +45,7 @@ function joined(patch: Partial<State> = {}): State {
     name: "Acme",
     supportUrl: "https://help.acme.example",
     status: "active",
+    joined: true,
     locked: false,
     canLeave: true,
     person: { name: "Alex Rivera", email: "alex@acme.example" },
@@ -49,7 +53,7 @@ function joined(patch: Partial<State> = {}): State {
     lastAnswerAt: minutesAgo(1),
     freshUntil: hoursAhead(24),
     revision: "r41",
-    limits: { access: "auto", refused: { accounts: notAllowed } },
+    limits: { says: [upToAuto, onlyAccounts], refused: { accounts: notAllowed } },
     provides: {
       instructions: true,
       skills: ["release-notes", "security-review"],
@@ -71,7 +75,7 @@ function joined(patch: Partial<State> = {}): State {
 }
 
 const nothing: State["provides"] = { instructions: false, skills: [], accounts: [], plugins: [] };
-const noLimits: State["limits"] = { access: null, refused: {} };
+const noLimits: State["limits"] = { says: [], refused: {} };
 
 /** Every standing the contract has, as a Home says it. */
 export function mockCompanyState(scene: MockCompanyScene): State | null {
@@ -83,7 +87,13 @@ export function mockCompanyState(scene: MockCompanyScene): State | null {
     case "limited":
       return joined({
         limits: {
-          access: "auto",
+          says: [
+            upToAuto,
+            onlyAccounts,
+            "Only plugins from Acme can be used.",
+            "Agents from outside Opensteer can’t connect.",
+            "Other computers and phones can’t be added.",
+          ],
           refused: {
             accounts: notAllowed,
             plugins: notAllowed,
@@ -169,6 +179,7 @@ export function mockCompanyState(scene: MockCompanyScene): State | null {
     case "ended":
       return joined({
         status: "ended",
+        joined: false,
         canLeave: true,
         problem: companyHomeSays.ended("Acme"),
         freshUntil: null,
@@ -206,6 +217,7 @@ export function mockCompanyState(scene: MockCompanyScene): State | null {
       return joined({
         problem: companyHomeSays.unjoined("Acme"),
         status: "not-joined",
+        joined: false,
         locked: true,
         canLeave: false,
         person: null,
@@ -219,6 +231,7 @@ export function mockCompanyState(scene: MockCompanyScene): State | null {
     case "locked-ended":
       return joined({
         status: "ended",
+        joined: false,
         locked: true,
         canLeave: false,
         problem: companyHomeSays.stopped("Acme"),
@@ -284,10 +297,7 @@ export class MockCompany {
 
   /** A locked computer waiting for its company answers nothing else. */
   get gated(): boolean {
-    return (
-      this.#state?.locked === true &&
-      (this.#state.status === "not-joined" || this.#state.status === "ended")
-    );
+    return this.#state?.locked === true && !this.#state.joined;
   }
 
   scene(scene: MockCompanyScene, change: Partial<State> = {}): void {
@@ -503,7 +513,10 @@ export class MockCompany {
             const whole = this.#engines.get(driver) ?? (driver as RunnerHarnessDriver);
             const within = driverWithinCeiling(
               whole,
-              state && { access: state.limits.access, by: state.name },
+              state && {
+                access: state.limits.says.includes(upToAuto) ? "auto" : null,
+                by: state.name,
+              },
             );
             if (within !== whole) this.#engines.set(within, whole);
             return within;

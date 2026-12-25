@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import { parseRunnerConfig, type RunnerConfig } from "@opensteer/config";
 import {
   createId,
@@ -144,6 +144,7 @@ describe("AgentsWorkSession", () => {
         setHostMessagePhaseEvents: () => undefined,
         setHostRunWorking: () => undefined,
         setLiveReaders: () => undefined,
+        reportHeld: async () => undefined,
         setHostBackgroundWork: () => undefined,
         setHostRunPlacement: () => undefined,
         subscribeHarnessPreparation: () => () => undefined,
@@ -267,6 +268,7 @@ describe("AgentsWorkSession", () => {
       setHostMessagePhaseEvents: () => undefined,
       setHostRunWorking: () => undefined,
       setLiveReaders: () => undefined,
+      reportHeld: async () => undefined,
       setHostBackgroundWork: () => undefined,
       subscribeHarnessSignIn: (listener: (id: HarnessInstanceId) => void) => {
         onSignIn = listener;
@@ -382,6 +384,7 @@ describe("AgentsWorkSession", () => {
       setHostMessagePhaseEvents: () => undefined,
       setHostRunWorking: () => undefined,
       setLiveReaders: () => undefined,
+      reportHeld: async () => undefined,
       setHostBackgroundWork: () => undefined,
       setHostRunPlacement: () => undefined,
       subscribeHarnessPreparation: () => () => undefined,
@@ -3326,6 +3329,76 @@ describe("ReconnectingHostConnection engine rechecks", () => {
     }
   });
 
+  it("counts a file somebody opens there, and not the building of an interface", async () => {
+    const host = await fakeAgentsHost({ acceptsHomeFiles: true });
+    const runner = engineRecheckRunner(host.url, () => true);
+    const asked = vi.spyOn(runner.runtime, "asked");
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    try {
+      await host.until(() => host.attaches.length === 1, "first attach");
+      const revision = "a".repeat(40);
+      const build = { type: "host.home-files.interface", custom: revision, release: revision };
+      host.send(1, { ...build, requestId: randomUUID() });
+      const read = { type: "host.home-files.resolve", path: "~/notes.md", allowTilde: true };
+      host.send(1, { ...read, requestId: randomUUID() });
+      await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+      expect(asked).toHaveBeenCalledOnce();
+    } finally {
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
+  it("knocks after a wake until one connection comes through, and goes over that one", async () => {
+    const host = await fakeAgentsHost();
+    const runner = engineRecheckRunner(host.url, () => true);
+    const abort = new AbortController();
+    const running = runner.connection.run(abort.signal);
+    const real = net.connect;
+    const knocks = vi.spyOn(net, "connect");
+    try {
+      await host.until(() => host.attaches.length === 1, "first attach");
+      await runner.connection.sleep();
+      const wake = performance.now();
+      // Nothing comes back, not even a refusal. Then one is let through, and it shuts once more.
+      const silent = () => Object.assign(new net.Socket(), { connecting: true });
+      let through = 0;
+      knocks.mockImplementation(((...input: Parameters<typeof real>) =>
+        performance.now() - wake < 700 || (through += 1) > 1
+          ? silent()
+          : real(...input)) as typeof real);
+      runner.connection.wakeFromSleep();
+      await host.until(() => host.attaches.length === 2, "attach after the wake");
+      const took = performance.now() - wake;
+      expect(took).toBeGreaterThan(700);
+      expect(took).toBeLessThan(1_200);
+      expect(knocks.mock.calls.length).toBeGreaterThan(3);
+      expect(runner.errors).toEqual([]);
+      // Asleep again before it came through, it stays away.
+      await runner.connection.sleep();
+      knocks.mockImplementation(silent);
+      runner.connection.wakeFromSleep();
+      await vi.waitFor(() => expect(knocks.mock.lastCall).toBeDefined());
+      knocks.mockClear();
+      await vi.waitFor(() => expect(knocks).toHaveBeenCalled(), { timeout: 700 });
+      await runner.connection.sleep();
+      knocks.mockClear();
+      await expect(
+        vi.waitFor(() => expect(knocks).toHaveBeenCalled(), { timeout: 700 }),
+      ).rejects.toThrow();
+      expect(host.hellos).toHaveLength(2);
+    } finally {
+      knocks.mockRestore();
+      abort.abort();
+      await running;
+      await runner.runtime.close();
+      await host.close();
+    }
+  });
+
   it("goes to sleep while it is still connecting", async () => {
     const host = await fakeAgentsHost();
     const runner = engineRecheckRunner(host.url, () => true);
@@ -3670,6 +3743,7 @@ async function fakeAgentsHost(
         readonly legacyAgentHome?: string;
         readonly usageWindowProviderIds?: true;
         readonly catalogSignInAge?: true;
+        readonly acceptsHomeFiles?: true;
       },
 ) {
   const legacyAgentHome = typeof arg === "string" ? arg : arg?.legacyAgentHome;
@@ -3782,6 +3856,7 @@ async function fakeAgentsHost(
             ...(agentHome ? { agentHome: { computerId: fence.runnerId, path: agentHome } } : {}),
             connectionLeaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
             environmentIds: runnerEnvironmentIds(message.descriptor),
+            ...(options.acceptsHomeFiles ? { acceptsHomeFiles: true } : {}),
             heartbeatIntervalMs: 1_000,
             serverTime: new Date().toISOString(),
             type: "host.welcome",

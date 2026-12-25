@@ -98,7 +98,7 @@ it("offers none while the company takes no other device", async () => {
 
 it("offers a phone alone while the company takes no other computer", async () => {
   const refused = { computers: "Not allowed by Acme." };
-  client.mockCompany("limited", { limits: { access: null, refused } });
+  client.mockCompany("limited", { limits: { says: [], refused } });
   await mount({ machines: [home], sessions: [computerSession] });
   expect(cardTitles()).toEqual(["Add your phone"]);
 });

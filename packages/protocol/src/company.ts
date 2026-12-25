@@ -23,13 +23,13 @@ export function companyLinkServer(search: URLSearchParams): string | null {
   return server && more.length === 0 && companyServerOrigin(server) === server ? server : null;
 }
 
-/** The desktop app's link to that page, `<applicationId>:/company?server=<origin>`: IT's own page makes it. */
+/**
+ * The desktop app's link to that page, `<applicationId>:/company?server=<origin>`: IT's own page
+ * makes it. A later one may say more in it, which this version does not use.
+ */
 export function parseCompanyDeepLink(value: string, applicationId: string): string | null {
   const url = value.includes("#") ? null : URL.parse(value);
-  return url?.protocol === `${applicationId}:` &&
-    !url.host &&
-    url.pathname === "/company" &&
-    url.searchParams.size === 1
+  return url?.protocol === `${applicationId}:` && !url.host && url.pathname === "/company"
     ? companyLinkServer(url.searchParams)
     : null;
 }
@@ -44,6 +44,13 @@ export type GivenByCompany = z.infer<typeof GivenByCompanySchema>;
 /** Every `problem` is a finished sentence for the person. */
 const problem = z.string().min(1).max(2_000);
 const name = z.string().min(1).max(200);
+/**
+ * A word the Home says where things stand with, plain text on the wire: a newer Home may say one
+ * this version doesn't know. An app shows that one neutrally, with the Home's `problem`, and keeps
+ * everything else it read.
+ */
+const word = <Known extends string>(): z.ZodType<Known | (string & {})> =>
+  z.string().min(1).max(64);
 
 /**
  * How things stand between this Home and its company:
@@ -57,26 +64,36 @@ const name = z.string().min(1).max(200);
  *
  * `waiting`, `untrusted` and, on a locked computer, `not-joined` and `ended` hold new work.
  */
-const CompanyStatusSchema = z.enum([
+export const companyStatuses = [
   "not-joined",
   "active",
   "waiting",
   "join-again",
   "ended",
   "untrusted",
-]);
+] as const;
+export type CompanyStatus = (typeof companyStatuses)[number];
+export const companyAccountStates = ["ready", "waiting", "error", "off"] as const;
+export type CompanyAccountState = (typeof companyAccountStates)[number];
+export const companyPluginStates = ["installed", "offered", "waiting", "error"] as const;
+export type CompanyPluginState = (typeof companyPluginStates)[number];
 
 /**
  * The Home's `company` area. There is none without a company and without a lock: then the
  * `settings` resource leaves `company` out and `company.get` answers null for it.
  */
 export const CompanyStateSchema = z.object({
-  source: z.enum(["server", "folder"]),
+  source: word<"server" | "folder">(),
   /** The origin of the company's server; null for rules IT put on the computer. */
   server: z.string().nullable(),
   name,
   supportUrl: z.string().nullable(),
-  status: CompanyStatusSchema,
+  status: word<CompanyStatus>(),
+  /**
+   * This Home is in the company, whatever `status` says of it now: it joined and was not ended, or
+   * IT put the rules on the computer.
+   */
+  joined: z.boolean(),
   /** IT tied this computer to the company. */
   locked: z.boolean(),
   canLeave: z.boolean(),
@@ -88,7 +105,8 @@ export const CompanyStateSchema = z.object({
   freshUntil: z.iso.datetime().nullable(),
   revision: z.string().nullable(),
   limits: z.object({
-    access: ThreadAccessModeSchema.nullable(),
+    /** Each limit there is, as a finished sentence. None without a limit. */
+    says: z.array(z.string().min(1).max(2_000)),
     /** Why this Home takes no more of the person's own, for each kind it is so of. */
     refused: z.object({
       accounts: problem.optional(),
@@ -109,7 +127,7 @@ export const CompanyStateSchema = z.object({
         /** The AI account it became, once there is one. */
         id: z.string().optional(),
         name,
-        state: z.enum(["ready", "waiting", "error", "off"]),
+        state: word<CompanyAccountState>(),
         problem: problem.optional(),
       }),
     ),
@@ -120,7 +138,7 @@ export const CompanyStateSchema = z.object({
         id: z.string().optional(),
         name,
         required: z.boolean(),
-        state: z.enum(["installed", "offered", "waiting", "error"]),
+        state: word<CompanyPluginState>(),
         problem: problem.optional(),
       }),
     ),
@@ -138,7 +156,7 @@ export type CompanyRefusable = keyof CompanyState["limits"]["refused"];
  */
 const CompanyJoiningSchema = z.object({
   server: z.string(),
-  state: z.enum(["waiting", "failed"]),
+  state: word<"waiting" | "failed">(),
   problem: problem.nullable(),
 });
 export type CompanyJoining = z.infer<typeof CompanyJoiningSchema>;

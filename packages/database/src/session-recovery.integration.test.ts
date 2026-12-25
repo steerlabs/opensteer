@@ -1,7 +1,9 @@
 import { createId, harnessSessionBrokenFailureCode } from "@opensteer/core";
 import { expect } from "vitest";
-import { jsonValue } from "./store-primitives.js";
+import { jsonValue, threadPathLinks } from "./store-primitives.js";
 import { migrationProvider } from "./migrations.js";
+import { commitPersonalMutation } from "./personal-mutation.js";
+import { recoverLostRunTransaction } from "./run-recovery.js";
 import {
   describeStore,
   pendingEvent,
@@ -665,6 +667,193 @@ describeStore("Broken provider session recovery", (it) => {
       .where("id", "=", turn2.run.id)
       .executeTakeFirstOrThrow();
     expect(terminalRun.status).toBe("failed");
+  });
+
+  it("starts anew with the lost message where a power loss took the conversation as well, once", async ({
+    storeFixture,
+  }) => {
+    const { store, database, createRunFixture, enqueueHumanTrigger } = storeFixture;
+    const { userId, thread, runnerId, environmentId } = await createRunFixture("power-loss");
+    await database
+      .updateTable("runners")
+      .set({ capabilities: jsonValue(["earlier-boots-contained-v1"]) })
+      .where("id", "=", runnerId)
+      .execute();
+    const send = (text: string) =>
+      enqueueHumanTrigger({
+        threadId: thread.id,
+        requestedBy: userId,
+        content: [{ type: "text", text }],
+        idempotencyKey: `power-loss-${text}`,
+      });
+    let turn = await send("Who is Alex?");
+    /** Claims the Run's waiting command, as its computer would on this boot. */
+    const attempt = async (boot: string) => {
+      const command = await database
+        .selectFrom("commands")
+        .select("id")
+        .where("runId", "=", turn.run.id)
+        .where("type", "=", "run.execute")
+        .where("status", "=", "pending")
+        .executeTakeFirstOrThrow();
+      await store.claimCommand(command.id, boot);
+      const { firstOrdinal, initialContext, inputs } = await store.loadRunDispatchContext(
+        command.id,
+      );
+      const binding = await store.acquireExecutionBinding({
+        bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+        continuationIdentity: testContinuationIdentity,
+        harnessInstanceId: thread.harnessInstanceId,
+        leaseTokenHash: boot,
+        runnerBootId: boot,
+        runnerId,
+        runId: turn.run.id,
+        threadId: thread.id,
+      });
+      let ordinal = firstOrdinal;
+      const report = (type: string, data: object) =>
+        store.commitRunnerEvent({
+          environmentId,
+          runnerId,
+          runnerBootId: boot,
+          event: pendingEvent({
+            bindingGeneration: binding.bindingGeneration,
+            environmentId,
+            ordinal: ordinal++,
+            runId: turn.run.id,
+            threadId: thread.id,
+            type,
+            data,
+          } as never),
+        });
+      return {
+        ...binding,
+        initialContext,
+        inputs: JSON.stringify(inputs),
+        report,
+        missing: () =>
+          report("run.failed", {
+            code: harnessSessionBrokenFailureCode,
+            message: "Claude Code could not find this conversation to resume.",
+            retryable: true,
+            status: "failed",
+          }),
+        say: async (text: string) => {
+          const messageId = createId("message");
+          await report("assistant.message", { content: [{ text, type: "text" }], messageId });
+          return messageId;
+        },
+      };
+    };
+    const run = () =>
+      database
+        .selectFrom("runs")
+        .select(["status", "providerSessionId"])
+        .where("id", "=", turn.run.id)
+        .executeTakeFirstOrThrow();
+    const lose = () =>
+      commitPersonalMutation(database, (tx) =>
+        recoverLostRunTransaction(tx, {
+          failure: {
+            code: "runner_restarted",
+            message: "The Runner restarted before the Run reached a terminal event",
+            retryable: false,
+            status: "failed",
+          },
+          links: threadPathLinks,
+          mayStillRun: false,
+          now: new Date(),
+          runId: turn.run.id,
+        }),
+      );
+
+    // Handed to a computer that was already dead: nothing had begun, and it begins once more.
+    await attempt("dead-on-arrival");
+    await lose();
+    expect(await run()).toMatchObject({ status: "queued" });
+    const first = await attempt("first");
+    expect(first.inputs).toMatch(/heard nothing from you.*Who is Alex/u);
+    await store.bindProviderSession({
+      bindingGeneration: first.bindingGeneration,
+      harnessInstanceId: thread.harnessInstanceId,
+      providerSessionId: first.providerSessionId,
+      providerSessionReference: "written-nowhere",
+      runId: turn.run.id,
+      runnerBootId: "first",
+      runnerId,
+      threadId: thread.id,
+    });
+    await first.report("run.started", { status: "running" });
+    await first.say("Alex is a customer.");
+    const withdrawn = await first.say("Alex is nobody.");
+    await first.report("run.completed", { status: "completed" });
+    await database
+      .updateTable("messages")
+      .set({ published: false })
+      .where("id", "=", withdrawn)
+      .execute();
+
+    turn = await send("Answer the customer");
+    const lost = await attempt("before-the-loss");
+    await lost.report("run.started", { status: "running" });
+    await lost.say("I look for the address.");
+    // The person's answers go to a call whose computer is already gone.
+    const ask = async (title: string, secret: boolean, answer?: string | null) => {
+      const { request } = await store.requests.create({
+        callId: title,
+        kind: "person.question",
+        mode: "durable",
+        originatingRunId: turn.run.id,
+        originatingThreadId: thread.id,
+        requestedBy: userId,
+        requiredActor: "requester",
+        payload: { kind: "person.question" },
+        presentation: {
+          kind: "form",
+          title,
+          fields: [{ id: "it", prompt: `${title}?`, custom: true, multiSelect: false, secret }],
+        },
+      });
+      if (answer === undefined) return;
+      await store.requests.answerPersonQuestion({
+        requestId: request.id,
+        resolvedBy: userId,
+        expectedRevision: (await store.requests.revision(request.id))!,
+        response:
+          answer === null
+            ? { kind: "external", value: { decision: "declined" } }
+            : { kind: "form", answers: { it: [answer] } },
+      });
+    };
+    await ask("Which address", false, "Harbour Street 4");
+    await ask("Which password", true, "hunter2");
+    await ask("Which key", true, null);
+    await ask("Which colour", false);
+    await lose();
+
+    // The engine finds no conversation. The same Run goes on in a new one, and reads the note.
+    const resumed = await attempt("after-the-loss");
+    expect(resumed.providerSessionReference).toBe("written-nowhere");
+    expect(resumed.initialContext).toBeNull();
+    await resumed.missing();
+    expect(await run()).toMatchObject({ status: "queued" });
+    expect((await run()).providerSessionId).not.toBe(lost.providerSessionId);
+    const anew = await attempt("anew");
+    expect(anew.providerSessionReference).toBeNull();
+    expect(anew.inputs).toMatch(
+      /turn was cut off.*work before this one with: Alex is a customer\..*Answer the customer/u,
+    );
+    expect(anew.inputs).toContain("'Which address' was answered: Which address? Harbour Street 4");
+    expect(anew.inputs).toMatch(/'Which password' was answered with a secret/u);
+    expect(anew.inputs).toContain("'Which key' was dismissed without an answer.");
+    expect(anew.inputs).not.toMatch(/hunter2|'Which colour' was/u);
+    const history = JSON.stringify(anew.initialContext?.messages);
+    expect(history).toContain("Who is Alex?");
+    expect(history).toContain("Alex is a customer.");
+
+    // It has nothing left to lose, so it is not tried again.
+    await anew.missing();
+    expect(await run()).toMatchObject({ status: "failed" });
   });
 
   it("0131 migration rotates idle pre-overhaul (personal_context=true, person_lineage=false) sessions while preserving own and non-personal sessions", async ({

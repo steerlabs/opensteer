@@ -259,6 +259,21 @@ describe("a company as the catalog's second source", () => {
     await expect(catalog.get("company:gone")).rejects.toMatchObject({ code: "not_found" });
   });
 
+  it("measures a plugin that is here against what gives it now", async () => {
+    const all = index([app("mail"), app("chat")]);
+    const { catalog } = setup(all, all, acme({ plugins }));
+    const newest = await catalog.newestOf();
+    const installed = { version: 1, digest: "one" };
+    const ours = { origin: "catalog", id: "mail", installed } as const;
+    // The company's is under the name it gave it, and the person's own of the same kind is not.
+    expect(newest({ ...ours, company: { key: "mail" } })?.name).toBe("Acme Mail");
+    expect(newest(ours)?.name).toBe("Mail");
+    expect(newest({ origin: "company", id: "crm", installed })?.name).toBe("Acme CRM");
+    // What it gives no more is measured as ours, or against nothing.
+    expect(newest({ ...ours, company: { key: "was" } })?.name).toBe("Mail");
+    expect(newest({ origin: "company", id: "was", installed })).toBeUndefined();
+  });
+
   it("gives what is the company's without the catalog, and says which that is", async () => {
     const { catalog, read } = setup(undefined, undefined, acme({ plugins }));
     const page = await catalog.list({});

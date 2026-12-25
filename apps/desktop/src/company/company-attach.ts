@@ -75,11 +75,7 @@ export class CompanyAttachRule {
     // An Opensteer from before companies has none.
     const old = !answer.ok && answer.error.reason === unsupportedHostFeature.reason;
     const company = old ? null : hostApiData(answer).company;
-    if (
-      company?.server !== lock.server ||
-      company.status === "not-joined" ||
-      company.status === "ended"
-    )
+    if (!company?.joined || company.server !== lock.server)
       throw new CompanyAttachRefusal(
         `This computer belongs to the company at ${new URL(lock.server).host}, so it can only use an Opensteer that joined it.`,
         "company-attach",

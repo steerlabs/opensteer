@@ -16,6 +16,7 @@ import type {
 import {
   accountGettingReady,
   environmentWakesForTask,
+  wakingWords,
   threadAccountPreparing,
 } from "./thread-placement.js";
 
@@ -141,13 +142,14 @@ export type ThreadStartWaitKind =
   | "computer-offline"
   | "computer-waking"
   | "agents-stopped"
+  | "files-arriving"
   | "tasks-off"
   | "account-preparing";
 
 /**
  * Why a task's next Run waits, for the web and the phone alike. What holds it now comes before
- * what held it last: an unconfirmed stop, then the computer offline or its agents stopped, then
- * its account.
+ * what held it last: an unconfirmed stop, then the computer offline, its agents stopped or their
+ * files still on the way, then its account.
  */
 export function threadStartWait(
   input: ThreadStopTargetInput & {
@@ -175,7 +177,7 @@ export function threadStartWait(
     return environmentWakesForTask(environment)
       ? {
           kind: "computer-waking",
-          label: `Waking ${environment.name}. This starts once it connects.`,
+          label: `${wakingWords(environment)} This starts once it connects.`,
         }
       : { kind: "computer-offline", label: `${environment.name} is offline` };
   // The person stopped agents on the computer this task runs on.
@@ -183,6 +185,12 @@ export function threadStartWait(
     return {
       kind: "agents-stopped",
       label: `Waiting: agents are stopped on ${environment.name}. This starts when they’re resumed there.`,
+    };
+  // Opensteer moved here a moment ago. Without a word, agents would only seem mute.
+  if (environment?.filesArriving)
+    return {
+      kind: "files-arriving",
+      label: `Waiting: ${environment.name} is still taking over your agents’ files. This starts by itself. If it takes more than a few minutes, shut the computer down and start it again in Settings.`,
     };
   // Connected, and its "Run tasks here" is off. A computer that lost its tools can't run any
   // either, and says so on each of its engines.

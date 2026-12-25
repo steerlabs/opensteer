@@ -8,7 +8,7 @@ import {
   testRunnerDescriptor,
   type StoreFixture,
 } from "@opensteer/database/test-support/store";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { FollowingWork } from "./following-work.js";
 
 /** A Home whose main computer was another one before, with an AI account of each owner on both. */
@@ -50,7 +50,6 @@ async function movedHome(f: StoreFixture, suffix: string) {
     { secrets: { ai: "sk-acme" } },
   );
   const { driverKind, sourceId } = own.harnessInstance;
-  const turnOff = (id: HarnessInstanceId) => f.store.updateHarnessInstance({ id, enabled: false });
   const add = async (environmentId: typeof former, providedBy?: string) => {
     const row = await f.store.createHarnessInstance({
       config: {},
@@ -77,7 +76,7 @@ async function movedHome(f: StoreFixture, suffix: string) {
         .where("id", "=", threadId)
         .execute(),
     );
-    await turnOff(harnessInstance.id);
+    await f.store.updateHarnessInstance({ id: harnessInstance.id, enabled: false });
     if (picked)
       await f.store.enqueueThreadInput({
         requestedBy: own.userId,
@@ -96,8 +95,8 @@ async function movedHome(f: StoreFixture, suffix: string) {
       .select(["environmentId", "harnessInstanceId", "followsMainComputer"])
       .where("id", "=", threadId)
       .executeTakeFirstOrThrow();
-    expect(followsMainComputer).toBe(false);
-    return environmentId === own.environmentId ? harnessInstanceId : "stayed";
+    if (followsMainComputer) expect(environmentId).toBe(former);
+    return followsMainComputer ? "waits" : harnessInstanceId;
   };
   /** All that a move of a task changes, its waiting messages and what is queued of them included. */
   const everything = async (threadId: ThreadId) => {
@@ -109,10 +108,18 @@ async function movedHome(f: StoreFixture, suffix: string) {
         .execute();
     return Promise.all([rows("threads"), rows("runs"), rows("threadInputs"), rows("commands")]);
   };
+  /** The accounts here now, each with whose it is. */
+  const accounts = async () =>
+    (await f.store.listHarnessInstances({ environmentIds: [own.environmentId] })).map(
+      ({ id, providedBy }) => [id, providedBy],
+    );
   const errors: unknown[] = [];
+  const added = vi.fn();
   const work = new FollowingWork({
     store: f.store,
     connectedBoot: () => null,
+    accountsKnown: () => true,
+    onAccountAdded: added,
     companyAccounts: async () => undefined,
     onError: (error) => errors.push(error),
   });
@@ -121,7 +128,7 @@ async function movedHome(f: StoreFixture, suffix: string) {
     await work.idle();
     expect(errors).toEqual([]);
   };
-  return { ...own, add, at, everything, here, place, task, there, turnOff, work };
+  return { ...own, accounts, add, added, at, everything, here, place, task, there, work };
 }
 
 describeStore("The work that follows a main computer, under a company", (it) => {
@@ -138,89 +145,52 @@ describeStore("The work that follows a main computer, under a company", (it) => 
     expect(await home.at(company)).toBe(home.here.company);
   });
 
-  it("leaves a task that only the other owner's account could take, until the person says so", async ({
+  it("adds one like the person's own where there is none, and never takes the company's for it", async ({
     storeFixture: f,
     onTestFinished,
   }) => {
-    const home = await movedHome(f, "follow-crossing");
+    const home = await movedHome(f, "follow-own");
     onTestFinished(() => home.work.close());
-    await home.turnOff(home.here.own);
-    const own = await home.task("own", home.there.own);
-    const picked = await home.task("picked", home.there.company, home.there.own);
-    const company = await home.task("company", home.there.company);
+    // Of the same engine and provider only the company's is here.
+    await f.store.removeHarnessInstance(home.environmentId, home.here.own);
+    const task = await home.task("own", home.there.own);
     await home.place();
-    expect(await home.at(own)).toBe("stayed");
-    // One message in it was meant for the person's own account.
-    expect(await home.at(picked)).toBe("stayed");
-    expect(await home.at(company)).toBe(home.here.company);
+    const on = await home.at(task);
+    expect(on).not.toBe(home.here.company);
+    expect(await home.accounts()).toContainEqual([on, null]);
+    expect(home.added).toHaveBeenCalledExactlyOnceWith(home.environmentId);
   });
 
-  it("says which account of the other owner a chat goes on with, and moves nothing before that is named", async ({
+  it("waits for the company where its account is not here, and makes none in its place", async ({
     storeFixture: f,
     onTestFinished,
   }) => {
-    const home = await movedHome(f, "follow-told");
+    const home = await movedHome(f, "follow-company");
     onTestFinished(() => home.work.close());
     const { here, there, userId, work } = home;
-    await home.turnOff(here.own);
-    const task = await home.task("own", there.own, there.own);
-    const before = await home.everything(task);
-    expect(before.every((rows) => rows.length > 0)).toBe(true);
-    const refused = async (account: HarnessInstanceId, named?: HarnessInstanceId) => {
-      await expect(work.continueTask(userId, task, named)).rejects.toMatchObject({
-        code: "conflict",
-        reason: "company-account-changes",
-        account,
-        message:
-          "This chat and its waiting messages would go on with Acme AI, your company's account.",
-      });
-      expect(await home.everything(task)).toEqual(before);
-    };
-    await refused(here.company);
-    await refused(here.company, there.own);
-    // The company set its account up again meanwhile: the one that was read of is not this one.
     await removeProvidedAccount(f.database, home.environmentId, here.company);
-    const next = await home.add(home.environmentId, "ai");
-    await refused(next, here.company);
+    const company = await home.task("company", there.company);
+    // One message in it was meant for the company's account.
+    const picked = await home.task("picked", there.own, there.company);
+    const before = await home.accounts();
+    const all = async () => [await home.everything(company), await home.everything(picked)];
+    const left = await all();
+    await home.place();
+    for (const task of [company, picked])
+      await expect(work.continueTask(userId, task)).rejects.toMatchObject({
+        code: "conflict",
+        message: "Your main computer has no AI account that can run this task yet.",
+      });
+    expect([await home.at(company), await home.at(picked)]).toEqual(["waits", "waits"]);
+    expect(await all()).toEqual(left);
+    expect(await home.accounts()).toEqual(before);
+    expect(home.added).not.toHaveBeenCalled();
 
-    await work.continueTask(userId, task, next);
-    expect(await home.at(task)).toBe(next);
-    const [, [run], [input], commands] = await home.everything(task);
-    expect(run).toMatchObject({ environmentId: home.environmentId, harnessInstanceId: next });
-    for (const command of commands)
-      expect(command).toMatchObject({ environmentId: home.environmentId });
-    expect(input).toMatchObject({ execution: { harnessInstanceId: next } });
-  });
-
-  it("says it as well of the company's chat that the person's own account would take", async ({
-    storeFixture: f,
-    onTestFinished,
-  }) => {
-    const home = await movedHome(f, "follow-back");
-    onTestFinished(() => home.work.close());
-    await home.turnOff(home.here.company);
-    const task = await home.task("company", home.there.company);
-    const go = (named?: HarnessInstanceId) => home.work.continueTask(home.userId, task, named);
-    await expect(go()).rejects.toMatchObject({
-      account: home.here.own,
-      message: `This chat would go on with your own account, ${home.harnessInstance.name}.`,
-    });
-    await go(home.here.own);
-    expect(await home.at(task)).toBe(home.here.own);
-  });
-
-  it("asks nothing where the owner stays the same, nor without a company", async ({
-    storeFixture: f,
-    onTestFinished,
-  }) => {
-    const home = await movedHome(f, "follow-same");
-    onTestFinished(() => home.work.close());
-    const company = await home.task("company", home.there.company);
-    await home.work.continueTask(home.userId, company);
-    expect(await home.at(company)).toBe(home.here.company);
-    putCompanyInForce(f.database, null);
-    const own = await home.task("own", home.there.own, home.there.own);
-    await home.work.continueTask(home.userId, own);
-    expect(await home.at(own)).toBe(home.here.own);
+    // The company gives it to this computer: they go on with it.
+    const given = await home.add(home.environmentId, "ai");
+    await home.place();
+    expect([await home.at(company), await home.at(picked)]).toEqual([given, here.own]);
+    const [, , [input]] = await home.everything(picked);
+    expect(input).toMatchObject({ execution: { harnessInstanceId: given } });
   });
 });

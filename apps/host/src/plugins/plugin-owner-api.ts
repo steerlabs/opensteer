@@ -38,6 +38,7 @@ import {
   type PluginStore,
 } from "@opensteer/database";
 import { requireSession } from "../server/rpc-context.js";
+import type { CompanyPlugins } from "../company/company-plugins.js";
 import { companyCatalogId } from "./company-release.js";
 import {
   ConsentSchema,
@@ -48,7 +49,7 @@ import {
 import type { PluginService, PluginServiceState } from "./plugin-service.js";
 import { assertCallerStanding, type CommandAuthority } from "../commands/dispatch.js";
 import type { CommandProposal } from "../commands/actor.js";
-import { hostError } from "./parts/sandbox-part.js";
+import { hostError, installFailure } from "./parts/sandbox-part.js";
 import {
   accountReview,
   skillsPage,
@@ -121,7 +122,9 @@ export interface PluginOwnerApiOptions {
   >;
   /** What the person can install, and what updates a plugin that came from there. */
   readonly catalog: Pick<PluginCatalog, "list" | "get" | "icons">;
-  readonly updater: Pick<PluginUpdater, "install" | "update" | "wake">;
+  readonly updater: Pick<PluginUpdater, "update">;
+  /** Installs and updates what a company gives, and hears what became of it. */
+  readonly company?: Pick<CompanyPlugins, "install" | "update" | "wake">;
   /** Changes of one plugin wait for each other, the Home's own updates included. */
   readonly changes?: KeyedMutationQueue;
   /** Who a page is shared with, and its cloud copy. */
@@ -600,12 +603,17 @@ export class PluginOwnerApi {
         );
       }
       case "plugins.install": {
-        const result = await this.#options.updater.install(context, command).catch(hostError);
+        const { company } = this.#options;
+        const given = await company?.install(context, command).catch(hostError);
+        const result = given ?? (await publisher.install(context, command).catch(hostError));
         return {
           type: command.type,
           result:
             result.status === "build-error"
-              ? result
+              ? {
+                  status: result.status,
+                  message: "message" in result ? result.message : installFailure(result.error),
+                }
               : {
                   status: "installed",
                   pluginId: result.pluginId,
@@ -618,7 +626,8 @@ export class PluginOwnerApi {
       case "plugins.update":
         return {
           type: command.type,
-          ...(await this.#options.updater.update(context, command).catch(hostError)),
+          ...((await this.#options.company?.update(context, command).catch(hostError)) ??
+            (await this.#options.updater.update(context, command).catch(hostError))),
         };
       case "plugins.version.activate":
         await publisher.activate(context, command).catch(hostError);
@@ -626,7 +635,7 @@ export class PluginOwnerApi {
       case "plugins.remove":
         await publisher.remove(context, command).catch(hostError);
         // What the company only offered is offered again.
-        if (companyOf(this.#options.plugins.database).current) this.#options.updater.wake();
+        this.#options.company?.wake();
         return { type: command.type };
       case "plugins.rename":
         // The name is the plugin's own record; its tab's title follows in the same transaction.

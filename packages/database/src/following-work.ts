@@ -1,11 +1,11 @@
 import {
   isAbsoluteThreadFolder,
-  ModelSelectionSchema,
+  ExecutionPreferencesSchema,
   nonTerminalRunStatuses,
   OpensteerError,
+  sameExecutionChoice,
   type EnvironmentId,
   type HarnessInstanceId,
-  type ModelSelection,
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
@@ -83,7 +83,7 @@ function folderInAgentHome(folder: string | null, agentHome: string): string | n
   return inside === null ? undefined : inside || null;
 }
 
-/** An account of the former main computer that following tasks run on. */
+/** An account of the former main computer that following tasks, or the person's choices, name. */
 export interface FollowedAccount {
   readonly harnessInstanceId: HarnessInstanceId;
   readonly driverKind: string;
@@ -92,9 +92,16 @@ export interface FollowedAccount {
   readonly providedBy: string | null;
 }
 
+/** A choice that came along to a computer its account is not on (`keepComputerChoices`). */
+const choiceCameAlong = sql<boolean>`harness_instances.removed_at is null and exists (
+  select 1 from personal_settings,
+    jsonb_array_elements(personal_settings.execution_preferences->'history') choice
+  where choice->>'harnessInstanceId' = harness_instances.id
+    and choice->>'environmentId' <> harness_instances.environment_id)`;
+
 /**
  * The accounts that following tasks, or one task, name: their own and those picked for a message
- * that waits. Empty when no task waits to be placed.
+ * that waits; and those of the person's choices that follow. Empty when nothing waits to be placed.
  */
 export async function followedAccounts(
   database: Kysely<DatabaseSchema>,
@@ -123,6 +130,7 @@ export async function followedAccounts(
             .where("threadInputs.state", "=", "pending")
             .where("threadInputs.execution", "is not", null),
         ),
+        ...(threadId === undefined ? [choiceCameAlong] : []),
       ]),
     )
     .orderBy("id")
@@ -132,11 +140,49 @@ export async function followedAccounts(
 /** The account a person picked for one message (`MessageExecution`). */
 const pickedAccount = sql<HarnessInstanceId>`thread_inputs.execution->>'harnessInstanceId'`;
 
-/** Where a task goes on: an account of the main computer, and its own model there or another. */
+/** The account of the main computer a task goes on with, on the model it has. */
 export interface FollowingAccount {
   readonly harnessInstanceId: HarnessInstanceId;
-  /** Absent: the model the task has. */
-  readonly modelSelection?: ModelSelection;
+}
+
+/** Names the account that takes the place of a former one in what the person chose. */
+export async function placeChoices(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly environmentId: EnvironmentId;
+    readonly accounts: ReadonlyMap<HarnessInstanceId, FollowingAccount>;
+  },
+): Promise<void> {
+  await commitPersonalMutation(database, async (tx, mutation) => {
+    const row = await tx
+      .selectFrom("personalSettings")
+      .select("executionPreferences")
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
+    const preferences = ExecutionPreferencesSchema.parse(row.executionPreferences);
+    let placed = false;
+    const history = preferences.history.map((choice) => {
+      const account = input.accounts.get(choice.harnessInstanceId);
+      if (choice.environmentId !== input.environmentId || !account) return choice;
+      placed = true;
+      return { ...choice, harnessInstanceId: account.harnessInstanceId };
+    });
+    if (!placed) return;
+    await tx
+      .updateTable("personalSettings")
+      .set({
+        executionPreferences: jsonValue({
+          ...preferences,
+          // Two former accounts may have the same counterpart.
+          history: history.filter(
+            (choice, index) =>
+              history.findIndex((other) => sameExecutionChoice(other, choice)) === index,
+          ),
+        }),
+      })
+      .execute();
+    mutation.bumpResource("settings");
+  });
 }
 
 const placedAtOnce = 100;
@@ -151,71 +197,66 @@ export async function placeFollowingTasks(
   input: {
     readonly environmentId: EnvironmentId;
     readonly accounts: ReadonlyMap<HarnessInstanceId, FollowingAccount>;
-    /** A task that names one of these, itself or in a message that waits, stays where it is. */
-    readonly staying?: readonly HarnessInstanceId[];
+    /** A task with a message for one of these waits with it: the message goes to no other. */
+    readonly waiting?: readonly HarnessInstanceId[];
     readonly after: ThreadId | null;
   },
 ): Promise<{ readonly last: ThreadId | null; readonly placed: number }> {
-  const { staying = [] } = input;
-  const { home, last, placed } = await commitPersonalMutation(database, async (tx) => {
+  const { waiting = [] } = input;
+  return commitPersonalMutation(database, async (tx) => {
     const candidates = await tx
       .selectFrom("threads")
       .select(["id", "environmentId", "harnessInstanceId", "unconfirmedStopRunId"])
       .where("followsMainComputer", "=", true)
       .$if(input.after !== null, (query) => query.where("id", ">", input.after!))
-      .$if(staying.length > 0, (query) =>
-        query.select((eb) =>
-          eb
-            .or([
-              eb("threads.harnessInstanceId", "in", staying),
+      .$if(waiting.length > 0, (query) =>
+        query.where((eb) =>
+          eb.or([
+            eb("environmentId", "=", input.environmentId),
+            eb.not(
               eb.exists(
                 eb
                   .selectFrom("threadInputs")
                   .select("threadInputs.messageId")
                   .whereRef("threadInputs.threadId", "=", "threads.id")
                   .where("threadInputs.state", "=", "pending")
-                  .where(pickedAccount, "in", staying),
+                  .where(pickedAccount, "in", waiting),
               ),
-            ])
-            .as("stays"),
+            ),
+          ]),
         ),
       )
       .orderBy("id")
       .limit(placedAtOnce)
       .execute();
     const last = candidates.at(-1)?.id ?? null;
-    // Those the computer they are on is the place for: it became the main one again, or they stay.
-    const home = candidates.filter(
-      (task) => task.stays === true || task.environmentId === input.environmentId,
-    );
     const placed = await placeTasks(
       tx,
       input.environmentId,
       candidates.flatMap((task) => {
         const account = input.accounts.get(task.harnessInstanceId);
-        return !home.includes(task) && !task.unconfirmedStopRunId && account
+        return task.environmentId !== input.environmentId && !task.unconfirmedStopRunId && account
           ? [{ threadId: task.id, account }]
           : [];
       }),
       input.accounts,
     );
-    return { home, last, placed };
-  });
-  // By itself: beside those that moved, the tasks would not be taken in the order of their IDs.
-  if (home.length > 0)
-    await commitPersonalMutation(database, async (tx) => {
-      for (const { id } of home) {
-        await tx
-          .updateTable("threads")
-          .set({ followsMainComputer: false })
-          .where("id", "=", id)
-          .execute();
-        await publishRunQueue(tx, id);
-      }
+    // The computer it is on became the main one again.
+    const home = candidates.filter((task) => task.environmentId === input.environmentId);
+    for (const { id } of home) {
+      await tx
+        .updateTable("threads")
+        .set({ followsMainComputer: false })
+        .where("id", "=", id)
+        .execute();
+      await publishRunQueue(tx, id);
+    }
+    if (home.length > 0) {
       await wakeTriggerSchedules(tx);
-      for (const id of new Set(home.map((task) => task.environmentId))) await wakeWatches(tx, id);
-    });
-  return { last, placed: placed + home.length };
+      await wakeWatches(tx, input.environmentId);
+    }
+    return { last, placed: placed + home.length };
+  });
 }
 
 /**
@@ -341,7 +382,7 @@ async function placeTasks(
       .updateTable("threads")
       .set({
         environmentId,
-        ...choiceOf(account),
+        harnessInstanceId: account.harnessInstanceId,
         ...(leaving.folder ? { folder: null } : {}),
         ...(leaving.unconfirmedStop
           ? { unconfirmedStopRunId: null, runStartHoldReason: null }
@@ -362,7 +403,7 @@ async function placeTasks(
         .updateTable("runs")
         .set({
           environmentId,
-          ...choiceOf(counterpart(run.harnessInstanceId, account)),
+          harnessInstanceId: counterpart(run.harnessInstanceId, account).harnessInstanceId,
           ...(leaving.unconfirmedStop ? { startHoldReason: null } : {}),
         })
         .where("id", "=", run.id)
@@ -418,19 +459,10 @@ async function placeTasks(
     .execute();
   for (const { messageId, threadId, execution } of picked) {
     const { account } = moving.find((task) => task.threadId === threadId)!;
-    const { harnessInstanceId, modelSelection } = counterpart(
-      execution!.harnessInstanceId,
-      account,
-    );
+    const { harnessInstanceId } = counterpart(execution!.harnessInstanceId, account);
     await tx
       .updateTable("threadInputs")
-      .set({
-        execution: jsonValue({
-          ...execution!,
-          harnessInstanceId,
-          ...(modelSelection ? { modelSelection } : {}),
-        }),
-      })
+      .set({ execution: jsonValue({ ...execution!, harnessInstanceId }) })
       .where("messageId", "=", messageId)
       .execute();
   }
@@ -451,15 +483,6 @@ async function placeTasks(
   await wakeTriggerSchedules(tx);
   for (const id of environments) await wakeWatches(tx, id);
   return moving.length;
-}
-
-function choiceOf(account: FollowingAccount) {
-  return {
-    harnessInstanceId: account.harnessInstanceId,
-    ...(account.modelSelection
-      ? { modelSelection: jsonValue(ModelSelectionSchema.parse(account.modelSelection)) }
-      : {}),
-  };
 }
 
 /**

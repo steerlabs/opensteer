@@ -178,7 +178,8 @@ export class CompanyJoin {
       kind: "browser",
       server,
       launchUrl,
-      detail: `Sign in at ${where} and confirm there. Nothing changes here until you do.`,
+      detail:
+        problem ?? `Sign in at ${where} and confirm there. Nothing changes here until you do.`,
     });
     this.#askLater(launchUrl);
   }

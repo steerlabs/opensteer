@@ -229,6 +229,8 @@ export type DesktopPersonalDeploymentState = z.infer<typeof DesktopPersonalDeplo
 
 export const personalUpgradeProgressLine = "Opensteer Personal database upgrade committed a batch";
 export const personalUpgradeHeartbeatLine = "Opensteer Personal database upgrade is running";
+/** A Personal Host says so once the Account told it: the app beside it need not ask first. */
+export const personalMovedAwayLine = "Opensteer moved to another computer";
 
 export const DesktopPersonalDeploymentStepSchema = z.enum([
   "checking-computer",

@@ -44,7 +44,7 @@ export const mainComputerCopy = {
   "change.noMacs": "Add another computer to Devices to move Opensteer there.",
   "change.whatHappens": "What happens",
   "change.pause":
-    "Agents pause and running tasks stop while Opensteer moves. Keep both computers on until it’s done.",
+    "Your files go first, while you work. Then agents pause and running tasks stop until Opensteer has moved. Keep both computers on until it’s done.",
   "change.oldDevice":
     "{old} becomes one of your devices and keeps its own saved passwords and cards.",
   "change.oldCloud":
@@ -88,7 +88,7 @@ export const mainComputerCopy = {
   "stayed.disk-full":
     "Opensteer didn’t move: the disk of the computer it runs on is full. Free up space there, then move it again.",
   "stayed.write-failed":
-    "Opensteer didn’t move: its files couldn’t be copied. Check that your computers are on and connected, then move it again.",
+    "Opensteer didn’t move: something kept it from finishing. Check that both computers are on, connected and up to date, then move it again.",
   "stayed.archive-refused":
     "Opensteer didn’t move: your Opensteer account didn’t accept the copy. Move it again.",
   "paused.title": "Opensteer is paused",
@@ -106,7 +106,7 @@ export const mainComputerCopy = {
   "moveHere.spaceUnknown":
     "This computer is out of space. Free up space and this continues by itself.",
   "moveHere.start":
-    "Opensteer couldn’t start on this computer. It keeps trying. If this doesn’t clear up, restart this computer.",
+    "Opensteer can’t be set up on this computer yet, and keeps trying. If its folder is on another disk, connect that disk. If this doesn’t clear up, restart this computer.",
   "moveHere.account":
     "Can’t reach the computer Opensteer is moving from, or your account. Keep that computer on and awake. Opensteer keeps trying.",
   "moveHere.copying": "Copying Opensteer to this computer",

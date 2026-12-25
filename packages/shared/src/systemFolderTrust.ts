@@ -50,6 +50,8 @@ export interface SystemFolderPlace {
   }>;
   /** Asked of every file and directory in it at the moment it is read. */
   readonly rule: (info: BigIntStats) => boolean;
+  /** What the app tells the Host it starts, which then asks nobody again. */
+  readonly environment?: () => Readonly<Record<string, string>>;
 }
 
 /** Root owns it and nobody else may write it. An access list here was set by root, too. */
@@ -146,11 +148,15 @@ const askWindows = (supervisor: string | undefined, paths: readonly string[]) =>
   });
 const accessDenied = 5;
 const notThere = new Set([2, 3]);
+/** Where ProgramData is, from the app to the Host it starts; empty while nobody knows. */
+const programDataVariable = "OPENSTEER_PROGRAM_DATA";
 
-export function windowsPlace(
-  supervisor = process.env[processSupervisorExecutableVariable],
-): SystemFolderPlace {
-  let programData: Promise<string> | undefined;
+/** `app`: the process supervisor, as the app knows it. A Host has what its app told it instead. */
+export function windowsPlace(app?: string): SystemFolderPlace {
+  const supervisor = app ?? process.env[processSupervisorExecutableVariable];
+  const told = app === undefined ? process.env[programDataVariable] : undefined;
+  let said = told && win32.isAbsolute(told) ? told : undefined;
+  let programData = said === undefined ? undefined : Promise.resolve(said);
   let known: { readonly stamp: string; readonly sddls: readonly string[] } | undefined;
   /** The owner and access list of each. A change of them moves the change time. */
   const sddlsOf = async (entries: readonly SystemFolderEntry[]) => {
@@ -173,10 +179,11 @@ export function windowsPlace(
     return sddls;
   };
   return {
-    // Windows says where ProgramData is once. Until it did, it is where every Windows has it that
-    // nobody set up in another way, for a computer without a company never waits for this.
+    // Windows says where ProgramData is once, for the app and its Host together: only it knows of a
+    // lock that lies elsewhere. Until it did, it is where every Windows has it that nobody set up in
+    // another way, for a computer without a company never waits for this.
     directory: async () => {
-      programData ??= askWindows(supervisor, []).then((answer) => answer.programData);
+      programData ??= askWindows(supervisor, []).then((answer) => (said = answer.programData));
       const directory = await programData.catch(() => {
         programData = undefined;
         return win32.join(win32.parse(windowsSystemRoot(process.env)).root, "ProgramData");
@@ -192,6 +199,7 @@ export function windowsPlace(
     },
     // What is below the two directories inherits their access list.
     rule: () => true,
+    environment: () => ({ [programDataVariable]: said ?? "" }),
   };
 }
 

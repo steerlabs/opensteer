@@ -72,7 +72,7 @@ describe("rememberExecutionChoice", () => {
       modelSelection: ModelSelectionSchema.parse({ modelId, options: {}, providerId: "opencode" }),
     });
     const chosen = (preferences: typeof emptyExecutionPreferences) =>
-      chosenOn(preferences.history, mainEnvironment)?.modelSelection.modelId;
+      chosenOn(preferences.history, mainEnvironment)[0]?.modelSelection.modelId;
     const own = rememberExecutionChoice(emptyExecutionPreferences, {
       selection: selection("gpt-5.6-sol"),
     });

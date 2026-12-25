@@ -927,7 +927,8 @@ class AdoptionController:
             else:
                 # 5: no longer offered; 6: the disk is full; else whatever may pass by itself.
                 self.receive_failures += 1
-                delay = min(2.0 ** self.receive_failures, self.max_backoff)
+                # Bounded before the power: a disk may stay full for days.
+                delay = min(2.0 ** min(self.receive_failures, 10), self.max_backoff)
                 self.next_receive = time.monotonic() + delay
                 log(f"Receiving the Home's files ended with status {code}; again in {delay:.0f}s.")
         if self.receiving_transfer != transfer_id:

@@ -102,6 +102,15 @@ it("fences settings.json reports to the hosting Runner, keeps the last valid set
       await reportAgentHomeSettings(database, fence, { ...report, readSequence: 6 }),
     ).toBeNull();
     expect((await readAgentHomeSettings(database, createId("user"))).file.status).toBe("missing");
+    // Moved away: the former main computer still reports, before the new one ever connected.
+    await database
+      .updateTable("runners")
+      .set({ kind: "local", ownerKind: "user", ownerUserId: personal.userId })
+      .where("id", "=", personal.runnerId)
+      .execute();
+    expect(
+      await reportAgentHomeSettings(database, fence, { ...report, readSequence: 100 }),
+    ).toBeNull();
   } finally {
     await database.destroy();
     await clone.drop();

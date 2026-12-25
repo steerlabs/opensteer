@@ -68,6 +68,31 @@ it("takes the usual place until Windows says, and holds up nobody without a comp
   expect(asked()).toHaveLength(3);
 });
 
+it("has a Host take the answer from the app that starts it, and ask only when that has none", async () => {
+  answers = [new Error("It timed out"), []];
+  const app = windowsPlace(supervisor);
+  await app.directory();
+  // Empty, and never left out: what the person's own environment says there is no answer.
+  expect(app.environment!()).toEqual({ OPENSTEER_PROGRAM_DATA: "" });
+  await app.directory();
+  expect(app.environment!()).toEqual({ OPENSTEER_PROGRAM_DATA: programData });
+  expect(asked()).toHaveLength(2);
+
+  const found = win32.join(programData, "Opensteer", "system");
+  vi.stubEnv("OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE", supervisor);
+  vi.stubEnv("OPENSTEER_PROGRAM_DATA", programData);
+  expect(await windowsPlace().directory()).toBe(found);
+  expect(asked()).toHaveLength(2);
+  for (const nothing of ["", "Data"]) {
+    vi.stubEnv("OPENSTEER_PROGRAM_DATA", nothing);
+    expect(await windowsPlace().directory()).toBe(found);
+  }
+  expect(asked()).toHaveLength(4);
+  // The app itself asks Windows, whatever it was started with.
+  vi.stubEnv("OPENSTEER_PROGRAM_DATA", String.raw`C:\Nowhere`);
+  expect(await windowsPlace(supervisor).directory()).toBe(found);
+});
+
 it("asks for both directories at once, and again only when one of them changed", async () => {
   answers = [[{ sddl: administrators }, { sddl: administrators }]];
   const place = windowsPlace(supervisor);

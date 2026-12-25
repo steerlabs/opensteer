@@ -162,12 +162,13 @@ function formatSiteList(sites: readonly string[]): {
 export function browserSignInCopyResultWords(
   result: {
     readonly copied: number;
+    readonly limitedAccess?: readonly string[] | undefined;
     readonly skipped: readonly { readonly site: string; readonly reason: string }[];
     readonly storage?: readonly BrowserSignInCopyStorageIssue[] | undefined;
   },
   targetProfileName?: string | null,
 ): { readonly summary: string; readonly note: string | null } {
-  const { copied, skipped, storage = [] } = result;
+  const { copied, limitedAccess = [], skipped, storage = [] } = result;
   const skippedPart = skipped.length > 0 ? ` (${skipped.length} skipped)` : "";
   const summary =
     copied === 0
@@ -187,6 +188,7 @@ export function browserSignInCopyResultWords(
   const mayAskAgain = formatSiteList(
     storage.filter((item) => item.reason === "may-ask-again").map((item) => item.site),
   );
+  const limited = formatSiteList(limitedAccess);
   const skippedNames = formatSiteList(skipped.map((item) => item.site));
 
   const notes: string[] = [];
@@ -210,10 +212,15 @@ export function browserSignInCopyResultWords(
   if (mayAskAgain.count > 0) {
     notes.push(`${mayAskAgain.text} may ask you to sign in again.`);
   }
+  if (limited.count > 0) {
+    notes.push(
+      `Chrome’s “On specific sites” access may have hidden some cookies for ${limited.text}. Switch it to “On all sites” in Chrome and copy again if ${limited.count === 1 ? "it asks" : "they ask"} you to sign in.`,
+    );
+  }
   if (skippedNames.count > 0) {
     notes.push(`Skipped ${skippedNames.text}.`);
   }
-  if (copied > 0 && mayAskAgain.count === 0) {
+  if (copied > 0 && mayAskAgain.count === 0 && limited.count === 0) {
     notes.push("Some sites may ask you to sign in again.");
   }
   return { summary, note: notes.length > 0 ? notes.join(" ") : null };

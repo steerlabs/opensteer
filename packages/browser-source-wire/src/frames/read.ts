@@ -139,8 +139,17 @@ const clientMessageSchemas = {
     type: z.literal("source.export.result"),
     operationId: OperationIdSchema,
     result: z.union([
-      z.object({ status: z.literal("exported"), snapshot: BrowserSourceSnapshotSchema }),
-      z.object({ status: ExportProblemSchema }),
+      z.object({
+        status: z.literal("exported"),
+        snapshot: BrowserSourceSnapshotSchema,
+        /** True when Chrome's "On specific sites" access may have hidden some cookies. */
+        partialPermissions: z.literal(true).optional(),
+      }),
+      z.object({
+        status: ExportProblemSchema,
+        /** True when Chrome's "On specific sites" access may have hidden some cookies. */
+        partialPermissions: z.literal(true).optional(),
+      }),
     ]),
   }),
   pong: z.object({ type: z.literal("pong"), nonce: z.uuid() }),

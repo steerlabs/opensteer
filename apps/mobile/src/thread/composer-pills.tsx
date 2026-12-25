@@ -27,6 +27,8 @@ export function ComposerPills(props: {
   readonly accessMode: ThreadAccessMode;
   readonly accessModes: readonly ThreadAccessMode[] | null;
   readonly blockedReason?: string | null | undefined;
+  /** A word or two on what the account is missing, such as "Sign in". */
+  readonly missing?: string | null | undefined;
   readonly disabledReason: string | null;
   readonly driverKind?: string | undefined;
   readonly engineName: string;
@@ -51,7 +53,9 @@ export function ComposerPills(props: {
   const blockedReason = accountBlockedReason ?? independentBlockedReason;
   const blocked = blockedReason !== null;
   const summary =
-    [reasoningLabel, blocked ? "Unavailable" : null].filter(Boolean).join(" · ") || null;
+    [reasoningLabel, blocked ? (props.missing ?? "Unavailable") : null]
+      .filter(Boolean)
+      .join(" · ") || null;
   // The model and its effort read as one phrase, "GPT-6.1 Terra Extra high".
   // Short of room the effort gives way to its bars first; only the model alone
   // is ever shortened.

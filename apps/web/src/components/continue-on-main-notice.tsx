@@ -1,5 +1,4 @@
 import {
-  accountToldOf,
   continueOnMainOffer,
   type HostSnapshot,
   type RunQueueEntry,
@@ -22,8 +21,6 @@ export function ContinueOnMainNotice({
   const { hostClient } = useShell();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** The AI account of another owner it says the chat would go on with. */
-  const [told, setTold] = useState<string | null>(null);
   const offer = useHostSelector(
     hostClient,
     useCallback(
@@ -50,15 +47,10 @@ export function ContinueOnMainNotice({
     if (pending) return;
     setPending(true);
     setError(null);
-    setTold(null);
     void act(
       hostClient,
       { label: "continue this task there", done: "moved", happened: "the task moved" },
-      () =>
-        hostClient.continueOnMainComputer(thread.id, told ?? undefined).catch((reason: unknown) => {
-          setTold(accountToldOf(reason));
-          throw reason;
-        }),
+      () => hostClient.continueOnMainComputer(thread.id),
     )
       .catch((reason: unknown) => setError(failureWords(reason)))
       .finally(() => setPending(false));
@@ -70,7 +62,7 @@ export function ContinueOnMainNotice({
       detail={error ?? offer.detail}
       icon="laptop"
       title={offer.waiting}
-      tone={error && !told ? "failed" : "waiting"}
+      tone={error ? "failed" : "waiting"}
     />
   );
 }

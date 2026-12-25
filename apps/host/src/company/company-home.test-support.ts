@@ -1,7 +1,7 @@
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access";
 import { createId, type HostInstanceId, type UserId } from "@opensteer/core";
 import {
-  companyOf,
+  wholeCompanyOf,
   IntegrationAuthAttemptStore,
   readCompanyConnection,
   type CompanyConnection,
@@ -22,7 +22,7 @@ import { CompanyWire } from "./company-wire.js";
 
 export const hour = 60 * 60 * 1_000;
 /** Both clocks of a Home, which stand still until the test moves them. */
-export class TestClock {
+class TestClock {
   #wall = Date.parse("2026-12-23T08:00:00.000Z");
   #monotonic = 0;
   readonly wall = () => this.#wall;
@@ -113,7 +113,7 @@ export function testHome(options: {
     vault,
   });
   const create = (): CompanyService => {
-    companyOf(database).set(null);
+    wholeCompanyOf(database).set(null);
     const service = new CompanyService({
       database,
       folder: {
@@ -231,7 +231,7 @@ export function testHome(options: {
     row: (): Promise<CompanyConnection | undefined> => readCompanyConnection(database),
     /** What the other parts of the Home report once they took everything back, or applied it. */
     takenBack: async () => {
-      const applied = companyOf(database).current;
+      const applied = wholeCompanyOf(database).current;
       if (applied) {
         home.service.reportAccounts(applied, []);
         home.service.reportPlugins(applied, []);

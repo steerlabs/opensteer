@@ -8,9 +8,13 @@ import {
 } from "./administration-command.js";
 import { jsonValue } from "./store-primitives.js";
 import { deliveryLeaseDeadline, openDeliveryProbe } from "./delivery-claim-reads.js";
-import { chatAccountState, connectionState, liveConnection } from "./connection-liveness.js";
+import {
+  agentsHeld,
+  chatAccountState,
+  connectionState,
+  liveConnection,
+} from "./connection-liveness.js";
 import { noticeDeadChatMessage } from "./bridge-ingress.js";
-import { companyOf } from "./company.js";
 import { createHash, randomBytes } from "node:crypto";
 import {
   ChannelAccountSchema,
@@ -878,7 +882,7 @@ export class ChannelStore {
    * account is paused, and go on when the limit goes.
    */
   #notAllowed(): boolean {
-    return companyOf(this.#database).policy?.only.has("agents") === true;
+    return agentsHeld(this.#database) !== null;
   }
 
   // Ingress times are the Host's: stamped and claimed with it, so "due now" is the Host's now.

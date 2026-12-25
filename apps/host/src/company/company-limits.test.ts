@@ -7,7 +7,12 @@ import {
 import { companyInForce } from "@opensteer/database";
 import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
 import { describe, expect, it } from "vitest";
-import { accountGone, assertCommandWithinCompany, refusedByCompany } from "./company-limits.js";
+import {
+  accountGone,
+  assertCommandWithinCompany,
+  limitsInWords,
+  refusedByCompany,
+} from "./company-limits.js";
 
 const policy = (access: ThreadAccessMode | null, ...only: CompanyOnly[]) =>
   companyPolicy({ limits: { access, companyOnly: only } }, "Acme");
@@ -36,8 +41,8 @@ describe("what a command may add", () => {
 
   it("is refused for the kinds the company keeps to its own, and nothing else is", () => {
     expect(refused()).toEqual([]);
-    // Plugins have their own door.
-    expect(refused("plugins")).toEqual([]);
+    // Plugins have their own door. What is left is a tool added to a person's own engine.
+    expect(refused("plugins")).toEqual(["harness.mcpServer.signIn"]);
     expect(refused("accounts").toSorted()).toEqual([
       "harness.authentication.begin",
       "harness.authentication.browse",
@@ -81,6 +86,16 @@ describe("what a command may add", () => {
     expect(attach("existing")).not.toThrow();
   });
 
+  it("lets the person turn off a server of their engine, and no other on, beside its plugins", () => {
+    const turn = (enabled: boolean) => () =>
+      assertCommandWithinCompany(
+        policy(null, "plugins"),
+        asked("harness.mcpServer.set", { enabled }),
+      );
+    expect(turn(true)).toThrow("Not allowed by Acme.");
+    expect(turn(false)).not.toThrow();
+  });
+
   it("lets the person turn an agent away while none may connect", () => {
     const decide = (kind: "allow" | "deny") => () =>
       assertCommandWithinCompany(
@@ -99,6 +114,25 @@ describe("what a command may add", () => {
 
 describe("what the apps are told is refused", () => {
   const no = "Not allowed by Acme.";
+  it("is said in finished sentences, one for each limit there is", () => {
+    expect(limitsInWords(null, true)).toEqual([]);
+    // Full access is what agents have without a company.
+    expect(limitsInWords(policy("full-access"), true)).toEqual([]);
+    expect(
+      limitsInWords(policy("auto", "computers", "agents", "plugins", "accounts"), true),
+    ).toEqual([
+      "Agents get “Auto” access at most.",
+      "Only AI accounts from Acme can be used.",
+      "Only plugins from Acme can be used.",
+      "Agents from outside Opensteer can’t connect.",
+      "Other computers and phones can’t be added.",
+    ]);
+    // A Home in the cloud lets the person's phone in: there is no other way to it.
+    expect(limitsInWords(policy(null, "computers"), false)).toEqual([
+      "Other computers can’t be added.",
+    ]);
+  });
+
   it("has a reason for each kind, and phones only where the person has the Home at hand", () => {
     expect(refusedByCompany(null, true)).toEqual({});
     expect(refusedByCompany(policy("auto"), true)).toEqual({});

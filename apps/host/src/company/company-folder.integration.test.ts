@@ -1,5 +1,5 @@
 import { companyHomeSays } from "@opensteer/core";
-import { companyOf, homeWorkWaiting, type DatabaseSchema } from "@opensteer/database";
+import { wholeCompanyOf, homeWorkWaiting, type DatabaseSchema } from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
 import type { Kysely } from "kysely";
 import { systemClock } from "@opensteer/shared/clock";
@@ -39,7 +39,7 @@ describeStore("The System folder and a Home", (it) => {
     const { userId: owner } = await createRunFixture("company-folder");
     const home = testHome({ database, owner });
     const held = () => waiting(database, home);
-    const inForce = () => companyOf(database).current;
+    const inForce = () => wholeCompanyOf(database).current;
     await home.start();
     expect(home.state()).toBeNull();
 
@@ -59,12 +59,16 @@ describeStore("The System folder and a Home", (it) => {
       server: null,
       name: "Acme",
       status: "active",
+      joined: true,
       locked: false,
       canLeave: false,
       person: null,
       lastAnswerAt: null,
       freshUntil: null,
-      limits: { access: "auto", refused: { accounts: "Not allowed by Acme." } },
+      limits: {
+        says: ["Agents get “Auto” access at most.", "Only AI accounts from Acme can be used."],
+        refused: { accounts: "Not allowed by Acme." },
+      },
       provides: { instructions: true, accounts: [{ key: "ai", state: "waiting" }] },
       problem: null,
     });
@@ -92,7 +96,9 @@ describeStore("The System folder and a Home", (it) => {
       status: "untrusted",
       canLeave: false,
       problem: suspended,
-      limits: { access: "auto" },
+      limits: {
+        says: ["Agents get “Auto” access at most.", "Only AI accounts from Acme can be used."],
+      },
       provides: { accounts: [{ key: "ai" }] },
     });
     expect(await held()).toBe(suspended);
@@ -132,7 +138,7 @@ describeStore("The System folder and a Home", (it) => {
       status: "active",
       problem:
         "This Opensteer doesn't know Limits, limits.acess in Acme's rules. Check the spelling, or update Opensteer.",
-      limits: { access: "approval-required" },
+      limits: { says: ["Agents get “Supervised” access at most."] },
     });
     expect(await held()).toBeNull();
 
@@ -176,12 +182,12 @@ describeStore("The System folder and a Home", (it) => {
     const { database, createRunFixture } = storeFixture;
     const { userId: owner } = await createRunFixture("company-folder-replaced");
     const home = testHome({ database, owner });
-    const inForce = () => companyOf(database).current;
+    const inForce = () => wholeCompanyOf(database).current;
     const rules = () => systemFolder(settings, { secrets: { "acme-ai": "sk-1" } });
     home.folder = rules();
     await home.start();
     const heard: unknown[] = [];
-    companyOf(database).subscribe(() => void heard.push(inForce()));
+    wholeCompanyOf(database).subscribe(() => void heard.push(inForce()));
 
     // The tool deletes the folder first, and writes the new one some seconds later.
     const before = inForce()!;
@@ -231,7 +237,7 @@ describeStore("The System folder and a Home", (it) => {
     const { userId: owner } = await createRunFixture("company-folder-wins");
     const company = await copiedCompanyServer();
     const home = testHome({ database, owner });
-    const inForce = () => companyOf(database).current;
+    const inForce = () => wholeCompanyOf(database).current;
     try {
       await company.rules(settings);
       await company.secret(ann, "acme-ai", "sk-1");
@@ -363,7 +369,7 @@ describeStore("The System folder and a Home", (it) => {
     const other = await copiedCompanyServer();
     const home = testHome({ database, owner });
     const held = () => waiting(database, home);
-    const inForce = () => companyOf(database).current;
+    const inForce = () => wholeCompanyOf(database).current;
     const lock = systemFolder({ company: company.url });
     const { host } = new URL(company.url);
     try {
@@ -377,6 +383,7 @@ describeStore("The System folder and a Home", (it) => {
         server: company.url,
         name: host,
         status: "not-joined",
+        joined: false,
         locked: true,
         canLeave: false,
         person: null,

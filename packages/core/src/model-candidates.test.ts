@@ -17,7 +17,7 @@ import {
   type OriginalModelSelection,
   type ResolveModelCandidatesInput,
 } from "./model-candidates.js";
-import { catalogDefaultCandidate, catalogDefaultModelSelection } from "./model-candidates.js";
+import { catalogDefaultModelSelection } from "./model-candidates.js";
 import { selectionForModelEffort } from "./model-effort.js";
 const selection = (modelId = "gpt-6-luna", options = {}) =>
   ModelSelectionSchema.parse({
@@ -585,50 +585,6 @@ describe("automatic model resolver", () => {
     expect(selectionForModelEffort(preferred, "high").options).toEqual({
       effort: "high",
     });
-  });
-  it("picks a catalog default in the shared account order, never from an ineligible account", () => {
-    const other = account("claude");
-    const fallback = account();
-    const preferred = account("codex", { isDefault: true });
-    const unready = account("codex", {
-      isDefault: true,
-      catalog: { status: "signed-out", models: [] },
-    });
-    const choose = (excludedAccounts: AuthorizedModelAccountSnapshot["harnessInstanceId"][] = []) =>
-      catalogDefaultCandidate({
-        accounts: [other, fallback, unready, preferred],
-        excludedAccounts,
-        canRun: (candidate) =>
-          candidate.driverKind === "claude"
-            ? { ok: false, reason: "unsupported-capability" }
-            : { ok: true },
-      })?.account.harnessInstanceId;
-    expect(choose()).toBe(preferred.harnessInstanceId);
-    expect(choose([preferred.harnessInstanceId])).toBe(fallback.harnessInstanceId);
-    expect(choose([preferred.harnessInstanceId, fallback.harnessInstanceId])).toBeUndefined();
-    const endpoint = account("codex", { sourceId: "openai-compatible" });
-    const pick = (accounts: AuthorizedModelAccountSnapshot[]) =>
-      catalogDefaultCandidate({ accounts, excludedAccounts: [], canRun: () => ({ ok: true }) })
-        ?.account.harnessInstanceId;
-    expect(pick([endpoint])).toBeUndefined();
-    // `isDefault` is assigned to the first enabled account, so it is no explicit choice.
-    expect(pick([{ ...endpoint, isDefault: true }])).toBeUndefined();
-    expect(pick([{ ...endpoint, isDefault: true }, fallback])).toBe(fallback.harnessInstanceId);
-    // The free starter is its engine's default, and still comes after an account of one's own.
-    const free = ModelSelectionSchema.parse({
-      modelId: "hy4-flash-free",
-      options: {},
-      providerId: "opencode",
-    });
-    const starter = account("opencode", {
-      isDefault: true,
-      catalog: {
-        status: "ready",
-        models: [{ ...free, displayName: "Hy4.1 flash Free", isDefault: true, options: [] }],
-      },
-    });
-    expect(pick([starter])).toBe(starter.harnessInstanceId);
-    expect(pick([starter, fallback])).toBe(fallback.harnessInstanceId);
   });
 });
 it("accepts settings.json as written and rejects anything else", () => {

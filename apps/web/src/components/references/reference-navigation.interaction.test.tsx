@@ -220,7 +220,7 @@ it("says that a file waits for its computer to wake, and opens it once it is the
   const threadId = createId("thread");
   const client = new MockHostClient({ latencyMs: 0 });
   clients.push(client);
-  let sleeping: string | null = "Ubuntu";
+  let sleeping: string | null = "Waking Ubuntu.";
   const answer = Promise.withResolvers<TranscriptFileOpen>();
   const files = new TranscriptFileController({
     rpc: {

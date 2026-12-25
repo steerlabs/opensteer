@@ -24,7 +24,7 @@ import { MessageDeliveryContext } from "./message-delivery.js";
 import { useDeliveryControls } from "./use-delivery-controls.js";
 import { TranscriptImageContext } from "@opensteer/client/react";
 import { followsTail } from "@opensteer/shared/tailFollow";
-import { useThreadVisits, useWakeWhileWriting } from "@opensteer/client/react";
+import { useThreadVisits, useWakeForPerson } from "@opensteer/client/react";
 import {
   messageAuthorName,
   conversationActivityTurn,
@@ -35,7 +35,6 @@ import {
   executionComputerForEnvironment,
   groupTranscriptEntries,
   sameTranscriptGroup,
-  accountToldOf,
   continueOnMainOffer,
   passwordsSetupOffer,
   incomingTranscriptMessages,
@@ -697,7 +696,11 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         : null,
     [environment, snapshot.environments, snapshot.machines, snapshot.voiceHistory],
   );
-  const wakeWhileWriting = useWakeWhileWriting(props.hostClient, taskComputer);
+  const wakeComputer = useWakeForPerson(
+    props.hostClient,
+    taskComputer,
+    thread && thread.status !== "archived" ? thread.id : undefined,
+  );
   const computerName = useMemo(
     () =>
       taskComputer &&
@@ -713,6 +716,15 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   // Keep problems visible even with the title menu closed. Loading is not an outage.
   const computerPending =
     !snapshot.executionResourcesLoaded && !snapshot.executionResourcesUnreadable;
+  // It can be the computer that everything waits for, so it need not be connected.
+  const startHold =
+    threadDetail.synchronized && connectionLive && thread !== null
+      ? threadStartHold({
+          environments: snapshot.environments,
+          runQueue: threadDetail.runQueue,
+          thread,
+        })
+      : null;
   const connectionLabel =
     canRespond && computerRemoved && thread
       ? removedDevice
@@ -723,7 +735,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       : canRespond && taskComputer?.agentsStopped
         ? taskComputer.detail
         : canRespond && environment?.status === "disconnected" && !computerPending
-          ? `${taskComputer?.name ?? environment.name} ${taskComputer && wakesForTask(taskComputer) ? "asleep" : "offline"}`
+          ? `${taskComputer?.name ?? environment.name} ${taskComputer && wakesForTask(taskComputer) ? (startHold ? "waking" : "asleep") : "offline"}`
           : null;
 
   const continueOffer =
@@ -736,17 +748,11 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           thread,
         })
       : null;
-  /** The AI account of another owner that the line says the chat would go on with. */
-  const toldOfAccount = useRef<string | null>(null);
   const continueOnMain = useScreenAction(hostClient, "continue-on-main", {
     label: "continue this task there",
     done: "moved",
     happened: "the task moved",
-    execute: ({ id, account }: { readonly id: string; readonly account: string | null }) =>
-      hostClient.continueOnMainComputer(id, account ?? undefined).catch((error: unknown) => {
-        toldOfAccount.current = accountToldOf(error);
-        throw error;
-      }),
+    execute: (threadId: string) => hostClient.continueOnMainComputer(threadId),
   });
 
   const entries = threadDetail.entries;
@@ -792,15 +798,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     onNotice: setDeliveryNotice,
   });
   const inputQueuePaused = thread?.inputQueuePaused ?? false;
-  // What this client holds of the account is current only while it is live.
-  const startHold =
-    live && thread !== null
-      ? threadStartHold({
-          environments: snapshot.environments,
-          runQueue: threadDetail.runQueue,
-          thread,
-        })
-      : null;
   const grouped = useMemo(
     () =>
       groupTranscriptEntries(conversation, {
@@ -2095,12 +2092,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                 <ComposerNotice
                   action={{
                     label: continueOffer.action,
-                    onPress: () => {
-                      // Only while the line that says it is there to read.
-                      const account = continueOnMain.line ? toldOfAccount.current : null;
-                      toldOfAccount.current = null;
-                      void continueOnMain.run({ id: thread!.id, account });
-                    },
+                    onPress: () => void continueOnMain.run(thread!.id),
                   }}
                   tone="waiting"
                 >
@@ -2154,7 +2146,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   // fails is the bar's to offer again, as for any held message.
                   page={companion?.page ?? null}
                   onChangeModel={openSettings}
-                  onWrite={wakeWhileWriting}
+                  onWrite={wakeComputer}
                   placeholder={threadComposerPlaceholder(items.length === 0 && !canLoadEarlier)}
                   requests={editingReply ? noRequests : dockableRequests}
                   {...(threadDetail.moreRequests ? { onMoreRequests: loadMoreRequests } : {})}

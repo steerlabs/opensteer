@@ -87,6 +87,28 @@ describe("Home UI build cache", () => {
     expect(await cache.load(homeA, buildId(1))).toBeNull();
   });
 
+  it("stops the other downloads when one file fails, and ends after them", async () => {
+    const directory = await cacheDirectory();
+    const cache = new HomeUiBuildCache({ directory, concurrency: 2 });
+    const { manifest } = build(1, { "a.js": "good a", "b.js": "good b", "c.js": "good c" });
+    const [a, b] = manifest.files.map((file) => file.path);
+    const steps: string[] = [];
+    const fetch = async (file: UiBuildFile, stop: AbortSignal) => {
+      steps.push(`asked ${file.path}`);
+      if (file.path === a) return new TextEncoder().encode("evil a");
+      // Still under way when the first file is refused, and only then told.
+      await vi.waitFor(() => expect(stop.aborted).toBe(true));
+      steps.push(`stopped ${file.path}`);
+      throw stop.reason;
+    };
+    await expect(cache.store(homeA, manifest, fetch, { signal: signal() })).rejects.toThrow(
+      `${a} does not match`,
+    );
+    // Not the third file.
+    expect(steps).toEqual([`asked ${a}`, `asked ${b}`, `stopped ${b}`]);
+    expect(await readdir(path.join(directory, "blobs"))).toEqual([]);
+  });
+
   it("refuses a build larger than it keeps before fetching anything", async () => {
     const cache = new HomeUiBuildCache({ directory: await cacheDirectory(), maximumBuildBytes: 4 });
     const { manifest, fetch } = build(1, { "index.html": "too large" });

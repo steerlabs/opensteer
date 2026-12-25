@@ -241,6 +241,13 @@ describe("RunnerRegistry asleep state machine", () => {
         expect(home.isRunnerAsleep(mac)).toBe(false);
       }
 
+      // There was no room to wake it. That is news once, and never of a Mac.
+      expect(later.startsAnew(cloud)).toBe(false);
+      expect(later.wakeStartsAnew()).toBe(true);
+      expect(later.wakeStartsAnew()).toBe(false);
+      expect(later.startsAnew(cloud)).toBe(true);
+      expect(later.startsAnew(mac)).toBe(false);
+
       // The person shut it down while it slept: it is off, and takes no work.
       expect(later.wakeRefused()).toEqual([{ runnerId: cloud, generation: 1 }]);
       expect(later.wakeRefused()).toEqual([]);

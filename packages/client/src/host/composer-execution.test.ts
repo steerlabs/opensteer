@@ -124,7 +124,14 @@ it("tells the Home of a free model only when the person picked it for a new task
   const client = {
     getSnapshot: () => ({
       environments: [
-        { can: { executeTasks: true }, connected: true, id: "home", kind: "main", name: "Home" },
+        {
+          can: { executeTasks: true },
+          connected: true,
+          harnessCatalogs: [],
+          id: "home",
+          kind: "main",
+          name: "Home",
+        },
       ],
       executionPreferences: emptyExecutionPreferences,
       harnesses: [],

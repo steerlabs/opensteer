@@ -25,6 +25,14 @@ import { expect, it, vi } from "vitest";
 import { createId, type DeploymentId, type EnvironmentId } from "@opensteer/core";
 import type { HostConfig } from "@opensteer/config";
 import {
+  HostTransferCopyRequestSchema,
+  hostTransferCopyPath,
+  transferCopyDownloadPath,
+  type HostTransferCopyRequest,
+  type TransferCopyName,
+} from "@opensteer/control-plane-protocol/main-computer";
+import { transferCopySecrets } from "@opensteer/control-plane-protocol/transfer-copy-secrets";
+import {
   acquireDeploymentAuthorityLease,
   beginDeploymentAdoption,
   buildMessageSearchIndex,
@@ -49,9 +57,12 @@ import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
 } from "@opensteer/database/test-support/database";
+import { seedPersonalOwnerResources } from "@opensteer/database/test-support/personal";
 import { createStoreFixture, enrollTestRunner } from "@opensteer/database/test-support/store";
 import {
+  agentHomeArrival,
   archiveTreeRoots,
+  arriveAgentHome,
   packArchive,
   sealArchive,
   unpackArchive,
@@ -74,6 +85,7 @@ import { UiBuildService } from "../ui/ui-build-service.js";
 import { createHostRuntime } from "../runtime/runtime.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { ensureArchivedHostTrees } from "./archived-trees.js";
+import { receiveHostCopy } from "./arrived-copies.js";
 import {
   claimPrivateMachineOwner,
   freePort,
@@ -1545,6 +1557,7 @@ it(
 
       const transferId = "dtr_mac_1";
       let begun: unknown = null;
+      let offered: HostTransferCopyRequest | null = null;
       let ready: {
         readonly dataKey: string;
         readonly downloadToken: string;
@@ -1580,6 +1593,10 @@ it(
           begun = JSON.parse(String(init.body));
           return answer({ transferId, state: "preparing" });
         }
+        if (url.pathname === hostTransferCopyPath(transferId) && init?.method === "POST") {
+          offered = HostTransferCopyRequestSchema.parse(JSON.parse(String(init.body)));
+          return new Response(null, { status: 204 });
+        }
         if (
           url.pathname === `/v1/host/transfers/${transferId}/archive` &&
           init?.method === "POST"
@@ -1597,6 +1614,19 @@ it(
 
         // 1. Owner archive download (POST /maintenance/v1/archive) exports with the in-memory key.
         const ownerHeaders = await claimPrivateMachineOwner(runtime, config);
+        const owner = await runtime.store.database
+          .selectFrom("users")
+          .select("id")
+          .executeTakeFirstOrThrow();
+        const { id: deploymentId } = await runtime.store.database
+          .selectFrom("deployments")
+          .select("id")
+          .executeTakeFirstOrThrow();
+        await seedPersonalOwnerResources(runtime.store.database, {
+          deploymentId,
+          userId: owner.id,
+          path: agentHome,
+        });
         const move = {
           type: "mainComputer.change.start",
           idempotencyKey: "move-to-cloud",
@@ -1661,8 +1691,10 @@ it(
         );
         expect(unpackedDownload.credentialKey.equals(credentialKey)).toBe(true);
 
-        // 2. A move writes its sealed archive here, with the same key, and serves it to the
-        // computer it moves to: only with the download token it told the Account.
+        // 2. A move offers its files first, for the two computers it moves to; then it writes its
+        // sealed archive here, with the same key, and serves it to the one that takes the Home:
+        // only with the download token it told the Account.
+        await runtime.app.listen({ host: "127.0.0.1", port });
         const started = await runtime.app.inject({
           method: "POST",
           url: "/v1/rpc/commands.dispatch",
@@ -1670,6 +1702,24 @@ it(
           payload: move,
         });
         expect(started.statusCode, started.body).toBe(200);
+        await vi.waitFor(() => expect(offered).not.toBeNull(), { timeout: 60_000 });
+        expect(ready).toBeNull();
+        const { archiveId, dataKey, downloadToken } = offered!;
+        const copy = (name: TransferCopyName) => ({
+          name,
+          url: `http://127.0.0.1:${port}${transferCopyDownloadPath(transferId, name)}`,
+          ...transferCopySecrets({ dataKey, downloadToken }, name),
+        });
+        const offer = { transferId, deploymentId, archiveId };
+        const linuxHome = join(scratch, "linux", "Opensteer");
+        await expect(
+          Promise.all([
+            receiveHostCopy(join(scratch, "arrived"), { ...offer, copies: [copy("host")] }),
+            arriveAgentHome(linuxHome, { ...offer, ...copy("agent-home") }),
+          ]),
+        ).resolves.toEqual([0, 0]);
+        const there = agentHomeArrival(linuxHome, archiveId).directories["agent-home"];
+        expect(await readFile(join(there, "NOTE.md"), "utf8")).toBe("mac note\n");
         await vi.waitFor(() => expect(ready).not.toBeNull(), { timeout: 60_000 });
         expect(begun).toMatchObject({ archive: "source" });
         const moved = ready!;

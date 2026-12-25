@@ -2,7 +2,6 @@ import type { CompanyRules } from "./company-rules.js";
 import { OpensteerError } from "./errors.js";
 import { modelAccessReason, type AllowedModels } from "./execution-preferences.js";
 import { harnessDriverLabel } from "./harness-catalog.js";
-import type { HarnessInstanceId } from "./ids.js";
 import { threadAccessModeAtMost, type CompanyOnly, type ThreadAccessMode } from "./models.js";
 
 /** What the company limits now, as every decision reads it. Null everywhere without a company. */
@@ -104,29 +103,6 @@ export const managedByCompany = (message: string) =>
   new OpensteerError({ code: "forbidden", reason: "company-managed", message });
 
 /**
- * A chat would go on with an AI account of another owner: the company's in place of the person's
- * own, or the other way round. Nothing moves until they name `account`, having read this.
- */
-export class AccountOwnerChanges extends OpensteerError {
-  readonly account: HarnessInstanceId;
-  constructor(
-    { byCompany, id, name }: { byCompany: boolean; id: HarnessInstanceId; name: string },
-    /** Messages wait in it, and go to the same account. */
-    waiting: boolean,
-  ) {
-    const chat = waiting ? "This chat and its waiting messages" : "This chat";
-    super({
-      code: "conflict",
-      reason: accountOwnerChangesReason,
-      message: `${chat} would go on with ${byCompany ? `${name}, your company's account` : `your own account, ${name}`}.`,
-    });
-    this.account = id;
-  }
-}
-/** A `company-` reason: every app says the Home's own sentence. */
-export const accountOwnerChangesReason = "company-account-changes";
-
-/**
  * What is said of an AI account the company gave, in our own words everywhere: the engine's and
  * the provider's may repeat the key. `account` is its name, or what stands for it.
  */
@@ -214,7 +190,7 @@ export function accountAnswer<T extends AccountAnswer | { readonly status: "prep
 }
 
 /** Why a company's account runs nothing now, on any model. */
-export function withheldReason(withheld: AccountWithheld, policy: Named): string {
+function withheldReason(withheld: AccountWithheld, policy: Named): string {
   if (withheld === "no-key") return companyAccountSays.noKey(policy);
   if (withheld === "later") return companyAccountSays.later();
   return withheld === "suspended"

@@ -3,18 +3,13 @@ import { expect, it } from "vitest";
 import { newTaskSelection } from "./new-task-selection.js";
 
 /**
- * Final review. An interface update's task runs "with the mode and model the person's new tasks
- * get". The person's own composer resolves the account they last used on a computer against the
- * accounts that can run there now, and falls back to the computer's default
- * (`selectionForExecutionComputer`, packages/client/src/host/execution-computers.ts). The Home's
- * `newTaskSelection` returns the remembered account whatever became of it, so once the person
- * turns that account off (or removes it) and works with another, `thread.start` refuses the
- * update's task as a conflict, which the update reads as "not yet": a forced update then waits
- * for an account that is not coming back, while the person's own new tasks start fine.
+ * What a task starts on when nobody names it: agents, plugins, automations and the Home's own tasks.
+ * The person's composer asks the same rule (`newWorkChoice` in `@opensteer/core`), so what they see
+ * there is what runs here, and what can't run there is refused here.
  */
-it("starts the Home's own task on an account that can run it when the one last used is turned off", async () => {
+it("keeps the person's choice while its account can't run, and says what is missing", async () => {
   const environmentId = createId("environment");
-  const off = createId("harnessInstance");
+  const chosen = createId("harnessInstance");
   const working = createId("harnessInstance");
   const model = ModelSelectionSchema.parse({
     modelId: "gpt-6-luna",
@@ -33,30 +28,60 @@ it("starts the Home's own task on an account that can run it when the one last u
       },
     ],
   };
+  const other = { ...catalog.models[0]!, modelId: "gpt-7" };
   const harness = (id: string, enabled: boolean) => ({
     id,
+    driverKind: "codex",
     environmentId,
     isDefault: enabled,
-    sourceId: "codex",
+    name: enabled ? "Working" : "Codex",
+    sourceId: "openai",
     enabled,
     providedBy: null,
     removedAt: null,
   });
-  const store = {
-    getExecutionPreferences: async () => ({
-      accessMode: "auto",
-      history: [{ environmentId, harnessInstanceId: off, modelSelection: model }],
-    }),
-    getAgentHomeSettings: async () => ({ settings: {} }),
-    listHarnessInstances: async () => [harness(off, false), harness(working, true)],
-    listHarnessCatalogs: async () => [
-      { harnessInstanceId: off, catalog },
-      { harnessInstanceId: working, catalog },
-    ],
-    getHarnessCatalog: async () => catalog,
+  const start = (
+    account: ReturnType<typeof harness> | null,
+    state: object | null = catalog,
+    history: readonly string[] = [chosen],
+  ) => {
+    const store = {
+      getExecutionPreferences: async () => ({
+        accessMode: "auto",
+        history: history.map((harnessInstanceId) => ({
+          environmentId,
+          harnessInstanceId,
+          modelSelection: model,
+        })),
+      }),
+      getAgentHomeSettings: async () => ({ settings: {} }),
+      listHarnessInstances: async () => [...(account ? [account] : []), harness(working, true)],
+      listHarnessCatalogs: async () => [
+        ...(state ? [{ harnessInstanceId: chosen, catalog: state }] : []),
+        { harnessInstanceId: working, catalog },
+      ],
+    };
+    return newTaskSelection(store as never, createId("user"), environmentId);
   };
-  const selection = await newTaskSelection(store as never, createId("user"), environmentId);
-  expect(selection?.harnessInstanceId).toBe(working);
+  const on = { ...harness(chosen, true), name: "Codex", isDefault: false };
+  expect(await start(on)).toMatchObject({ harnessInstanceId: chosen });
+  const signedOut = { status: "authentication-required", models: [] };
+  for (const [refusal, retryable, account, state] of [
+    ["Codex isn't signed in there", false, on, signedOut],
+    ["Codex is turned off there", false, harness(chosen, false), catalog],
+    ["its AI account is no longer on this computer", false, null, catalog],
+    ["Codex isn't ready there", true, on, { status: "preparing", models: [] }],
+    ["Codex isn't ready there", true, on, null],
+    ["Codex doesn't offer it now", false, on, { status: "ready", models: [other] }],
+  ] as const)
+    await expect(start(account, state), refusal).rejects.toMatchObject({
+      message: expect.stringContaining(refusal),
+      retryable,
+    });
+  // Their own hand: from the next task on it runs on the one they took.
+  expect(await start(on, signedOut, [working, chosen])).toMatchObject({
+    harnessInstanceId: working,
+  });
 });
 
 it("starts the Home's own task on the model set for new tasks, wherever an account has it", async () => {

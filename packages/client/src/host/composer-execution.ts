@@ -22,7 +22,7 @@ import type { ExecutionSelection, SentExecution } from "./execution-preferences.
 import type { StoredMessage } from "./message-outbox.js";
 import { placementForSelection, runsChosenExecution } from "./model-catalog.js";
 import { outboxLane } from "./pending-send.js";
-import type { ThreadPlacementOption } from "./thread-placement.js";
+import { accountGettingReady, type ThreadPlacementOption } from "./thread-placement.js";
 
 /**
  * What the person picked for the message they are writing. It is part of the draft: Send carries
@@ -197,22 +197,6 @@ export interface NewTaskExecution extends ComposerExecutionState {
   readonly picked: boolean;
   /** Why the engine cannot run it at all: it only offers more access. */
   readonly accessReason: string | null;
-  /** The Home's reason and the way on, only where a company rules out what the person chose. */
-  readonly blockedReason: string | null;
-}
-
-function blockedReason({
-  blocked,
-  blockedPlacement,
-  runnable,
-}: ReturnType<typeof resolveComposerExecution>): string | null {
-  if (!blockedPlacement) return null;
-  const { accountName, detail, models, withheld } = blockedPlacement;
-  const model = models.find(({ modelId }) => modelId === blocked?.modelSelection.modelId);
-  const why = withheld ? detail : model?.withheld && model.unavailableReason;
-  if (!why) return null;
-  const wayOn = `Choose another ${withheld ? "AI" : "model"} to start.`;
-  return [`${accountName}: ${why}`, ...(runnable.length > 0 ? [wayOn] : [])].join(" ");
 }
 
 /** The pick over what the person last chose, on the computer they chose for it. */
@@ -240,10 +224,35 @@ export function newTaskExecution(
       enforced === null && selectedPlacement
         ? accessModeConflict(keptAccessMode, selectedPlacement)
         : null,
-    blockedReason: blockedReason(resolved),
     keptAccessMode,
     picked: chosen !== null,
   };
+}
+
+/**
+ * What the person's choice for a new task waits for, and what they can do. Null while it can run
+ * or nothing was chosen.
+ */
+export function blockedChoiceReason({
+  blocked,
+  blockedPlacement: account,
+  runnable,
+}: Pick<ComposerExecutionState, "blocked" | "blockedPlacement" | "runnable">): string | null {
+  if (!blocked) return null;
+  if (!account) return "The chosen AI account is no longer here. Choose another AI to start.";
+  const { accountName, availability, detail, models, whereLabel, withheld } = account;
+  const model = models.find(({ modelId }) => modelId === blocked.modelSelection.modelId);
+  // What the Home rules out it says in a sentence of its own, and there may be no other AI.
+  const ruledOut = withheld ? detail : model?.withheld && model.unavailableReason;
+  if (ruledOut)
+    return `${accountName}: ${ruledOut}${runnable.length > 0 ? ` Choose another ${withheld ? "AI" : "model"} to start.` : ""}`;
+  if (account.available)
+    return `${accountName} no longer offers ${blocked.modelSelection.modelId}. Choose another model to start.`;
+  if (availability === "authentication-required")
+    return `Sign in to ${accountName}, or choose another AI to start.`;
+  if (availability === "preparing")
+    return `${accountGettingReady(`${accountName} on ${whereLabel}`)}. Wait for it, or choose another AI to start.`;
+  return `${accountName} on ${whereLabel}: ${detail}. Choose another AI to start.`;
 }
 
 /**

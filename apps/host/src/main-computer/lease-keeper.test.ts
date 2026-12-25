@@ -215,7 +215,12 @@ describe("MainComputerLeaseKeeper", () => {
     const asked = account.leases.length;
     await pass(clock, 10 * hostLeaseRenewIntervalMilliseconds);
     expect(account.leases.length - asked).toBe(10);
-    await state.writeChange({ step: "waiting", startedAt: new Date(clock.wall()).toISOString() });
+    // The files travelled for hours before: that makes this wait no longer.
+    await state.writeChange({
+      step: "waiting",
+      startedAt: new Date(clock.wall() - 5 * 60 * 60_000).toISOString(),
+      pausedSince: new Date(clock.wall()).toISOString(),
+    });
     await lease.renewNow();
     account.supersededAt = 2;
     await pass(clock, 6_000);

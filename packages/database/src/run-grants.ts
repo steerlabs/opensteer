@@ -158,7 +158,7 @@ export const accountWithdrawnStop = "account-withdrawn";
 export const agentsHeldStop = "agents-not-allowed";
 
 /** What a stop says of the Run it ends; nothing for a stop someone asked for. */
-export interface RunStopReason {
+interface RunStopReason {
   readonly cause?: RunInterruptedCause;
   /** The Run ends failed, with this to read. */
   readonly failure?: RunFailure;

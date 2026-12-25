@@ -1,9 +1,11 @@
 import { apiVersionHeaders } from "@opensteer/deployment-authority";
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { isIP, type Socket } from "node:net";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
+import { connect as connectTls } from "node:tls";
 import WebSocket from "ws";
 import { validateRunnerTransport, type RunnerTransportPolicy } from "./transport.js";
 
@@ -47,6 +49,8 @@ export interface HostWebSocketOptions {
   readonly headers?: Readonly<Record<string, string>> | undefined;
   readonly maxPayload?: number | undefined;
   readonly handshakeTimeout?: number | undefined;
+  /** A connection to the Home that is open already, to go over instead of a new one. */
+  readonly over?: Socket | undefined;
 }
 
 export interface HostTransport {
@@ -455,6 +459,14 @@ function mergeRecordHeaders(
   return merged;
 }
 
+/** An open connection in the place of a new one. TLS still checks who answers. */
+function goOver(over: Socket, target: URL): Socket {
+  if (target.protocol !== "wss:") return over;
+  const host = target.hostname.replace(/^\[|\]$/gu, "");
+  const servername = isIP(host) ? "" : host;
+  return connectTls({ socket: over, host, servername, rejectUnauthorized: true });
+}
+
 export function createHostTransport(policy: RunnerTransportPolicy): HostTransport {
   validateRunnerTransport(policy);
   const normalizedOrigin = policy.hostOrigin.origin;
@@ -788,6 +800,7 @@ export function createHostTransport(policy: RunnerTransportPolicy): HostTranspor
     webSocket(path: string, options?: HostWebSocketOptions): WebSocket {
       const target = resolveUrl(path);
       target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
+      const over = options?.over;
       return new WebSocket(target, {
         followRedirects: false,
         headers: mergeRecordHeaders(options?.headers, { stripOrigin: true }),
@@ -797,6 +810,7 @@ export function createHostTransport(policy: RunnerTransportPolicy): HostTranspor
         ...(options?.handshakeTimeout !== undefined
           ? { handshakeTimeout: options.handshakeTimeout }
           : {}),
+        ...(over ? { createConnection: () => goOver(over, target) } : {}),
       });
     },
   };

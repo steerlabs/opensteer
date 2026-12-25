@@ -36,6 +36,14 @@ nothing for messages that are already waiting on another account. A reply in
 progress finishes on the AI it started with. A waiting message says which AI it
 switches to when that differs.
 
+A new task starts on the model you set for new tasks, or else on the one you chose
+last on that computer. If its account can't run now, the button keeps its name and
+says what is missing, such as **Sign in**. Opensteer never puts another AI in its
+place: that is yours to pick, for this task and for what agents start for you.
+Where you have chosen nothing yet, a new task starts on an account of yours that is
+signed in on that computer. Opensteer starts on a free model by itself only while
+you have no AI account of your own on any computer and never chose one.
+
 If the engine you pick cannot run in the task's access mode, its row and the
 button name the mode it will use, such as **Muse · Supervised**. It is the
 strictest mode that engine has, never a wider one than the task's. An account or

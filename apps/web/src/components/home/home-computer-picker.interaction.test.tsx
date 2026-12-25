@@ -4,9 +4,8 @@ import {
   ExecutionSelectionSchema,
   HarnessInstanceIdSchema,
 } from "@opensteer/core";
-import { threadPlacementOptions } from "@opensteer/client/host";
 import { act } from "react";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { composerField } from "../composer-editor.test-support.js";
 import { composerDraftKey, composerDrafts, homeDraftId } from "../composer-drafts.js";
 import {
@@ -227,6 +226,10 @@ it("restores the last used computer directly from pre-populated executionPrefere
 });
 
 it("starts a sleeping Cloud Computer with the first words, and sends the task at once", async () => {
+  const press = (isActive: boolean) =>
+    Object.defineProperty(navigator, "userActivation", { configurable: true, value: { isActive } });
+  press(false);
+  onTestFinished(() => void Reflect.deleteProperty(navigator, "userActivation"));
   const wake = vi
     .fn<(typeof client.rpc)["machines.wakeWorkspace"]>()
     .mockResolvedValue({ ok: true, data: {} });
@@ -260,9 +263,9 @@ it("starts a sleeping Cloud Computer with the first words, and sends the task at
   const create = watchStarts();
   const field = await until("no composer", () => composerField(document.body));
   expect(document.body.textContent).toContain(
-    "Your Cloud Computer is asleep. It wakes as you write, which can incur charges.",
+    "Your Cloud Computer is asleep. It wakes when you start a task, which can incur charges.",
   );
-  // Only looking starts nothing.
+  // The app's first page starts nothing.
   expect(wake).not.toHaveBeenCalled();
   await write(field, "Compile");
   expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
@@ -277,6 +280,10 @@ it("starts a sleeping Cloud Computer with the first words, and sends the task at
     picked: false,
   });
   expect(wake).toHaveBeenCalledOnce();
+  // Opened by the person, the page itself does.
+  press(true);
+  await mount("/", { sameHost: true });
+  await until("opening New task started nothing", () => expect(wake).toHaveBeenCalledTimes(2));
 });
 
 it("can wake the only Cloud Computer explicitly, with no picker or second device", async () => {
@@ -524,47 +531,19 @@ it("keeps the target over a reload, never repeats the wake, and sends only on th
   );
 });
 
-it("says in the message box itself that the chosen AI is unavailable, and nothing beside it, without a company", async () => {
-  const { environments, harnesses } = client.getSnapshot();
-  const own = harnesses.find(({ driverKind }) => driverKind === "codex")!;
-  const where = environments.find(({ id }) => id === own.environmentId)!;
-  const name = threadPlacementOptions([where], [own])[0]!;
-  await mount("/", {
-    hostClient: (source) => {
-      void source.rememberExecution({
-        selection: ExecutionSelectionSchema.parse({
-          environmentId: own.environmentId,
-          harnessInstanceId: own.id,
-          modelSelection: { modelId: "withdrawn", options: {}, providerId: "openai" },
-        }),
-      });
-      return source;
-    },
-  });
-  const field = await until("composer field never appeared", () => composerField(document.body));
-  await until("the field never said so", () =>
-    expect(field.getAttribute("aria-placeholder")).toBe(
-      `${name.accountName} on ${name.whereLabel} is unavailable — choose another option or wait for it to reconnect.`,
-    ),
-  );
-  expect(document.querySelector(".composer-notice")).toBeNull();
-  const send = element<HTMLButtonElement>('button[aria-label="Start task"]');
-  expect(send.getAttribute("aria-describedby")).toBeNull();
-});
-
-it("says beside the message box why the chosen AI can't start a task, and offers no sign-in the company does", async () => {
+it("says in the message box why the company's AI can't start a task, and offers no sign-in the company does", async () => {
   await mount("/", {
     hostClient: (source) => {
       source.mockCompany("no-key");
       return source;
     },
   });
-  const notice = await until("the reason never appeared", () => element(".composer-notice"));
-  expect(notice.textContent).toBe("Acme AI: There is no key from Acme for this AI account.");
-  const send = await until("no Start task", () =>
-    element<HTMLButtonElement>('button[aria-label="Start task"]'),
+  const field = await until("composer field never appeared", () => composerField(document.body));
+  await until("the field never said so", () =>
+    expect(field.getAttribute("aria-placeholder")).toMatch(
+      /^Acme AI: There is no key from Acme for this AI account\./,
+    ),
   );
-  expect(send.getAttribute("aria-describedby")).toBeTruthy();
   await click(await until("no AI pill", () => element(".composer button[aria-haspopup=dialog]")));
   await until("the picker never opened", () =>
     expect(document.body.textContent).toContain("Manage accounts"),

@@ -2341,47 +2341,6 @@ describe("a conversation with a page", () => {
   });
 });
 
-it("moves a task to an account of another owner only once its notice said which", async () => {
-  const snap = snapshotFor({ entries: [], offline: true, run: null, threadId: workId });
-  const host = fakeHost({
-    ...snap,
-    environments: [
-      ...snap.environments.map((item) =>
-        item.status === "disconnected"
-          ? { ...item, connected: false, kind: "local" as const }
-          : item,
-      ),
-      { ...snap.environments[0]!, id: "env_main", kind: "main" as const, name: "Studio Mac" },
-    ],
-    workFollowsMainComputerAvailable: true,
-  });
-  const sentence = "This chat would go on with Acme AI, your company's account.";
-  const go = vi
-    .fn()
-    .mockRejectedValueOnce(
-      new HostClientRequestError({
-        account: "hin_acme",
-        code: "conflict",
-        message: sentence,
-        reason: "company-account-changes",
-        status: 409,
-      }),
-    )
-    .mockResolvedValue(undefined);
-  Object.assign(host.client, { continueOnMainComputer: go });
-  const { container } = await mount(host, workId);
-  expect(text(container)).not.toContain(sentence);
-  await press(container, "Continue on Studio Mac");
-  await settle();
-  expect(text(container)).toContain(sentence);
-  await press(container, "Continue on Studio Mac");
-  await settle();
-  expect(go.mock.calls).toEqual([
-    [workId, undefined],
-    [workId, "hin_acme"],
-  ]);
-});
-
 it("does not render the pane for another thread's durable event or streaming append", async () => {
   let snapshot = snapshotFor({
     entries: [said("Keep this conversation", null)],
@@ -6720,6 +6679,24 @@ it("keeps the task's computer in the title menu and its offline status in the he
   await type(container, "Message", "A");
   await type(container, "Message", "And");
   expect(wake.mock.calls).toEqual([[{ environmentId: id }]]);
+  // Sent, it says what the task waits for, not "Starting" on a computer that is asleep.
+  const asleep = host.client.getSnapshot() as typeof initial;
+  const run = { createdAt: at, id: "run_1", runOrdinal: 1, threadId: workId };
+  host.move({
+    ...asleep,
+    runQueue: [{ ...run, status: "queued" }],
+    threads: asleep.threads.map((thread) =>
+      thread.id === workId ? { ...thread, status: "running" } : thread,
+    ),
+  });
+  await settle();
+  expect(container.textContent).toContain(
+    `Waking ${environment.name}. This starts once it connects.`,
+  );
+  expect(container.querySelector("header")?.textContent).toContain(`${name} waking`);
+  // Opened while it sleeps, the task starts it at once.
+  await mount(host, workId, {});
+  expect(wake).toHaveBeenCalledTimes(2);
 });
 
 it("offers references while an @ is open at the caret", async () => {

@@ -75,7 +75,7 @@ interface ChromeApi {
   runtime: {
     reload(): void;
     id: string;
-    getManifest?(): { version?: string };
+    getManifest?(): { action?: { default_popup?: string }; version?: string };
     getPlatformInfo(): Promise<{ os: string }>;
     getURL(path: string): string;
     onInstalled: ChromeEvent<() => void>;

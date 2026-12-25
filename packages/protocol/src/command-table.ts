@@ -183,7 +183,7 @@ interface AddingRow<K extends CommandType> {
    * What it adds of the person's own, which their company may not allow. Every row that makes a new
    * thing, gives somebody else authority or says who something is has to say it. Stopping, removing,
    * signing out and reducing add nothing. Plugins have a door of their own, since the company's come
-   * through it too.
+   * through it too; a tool added to an engine's own setup counts as one here.
    */
   readonly adds: Adds<K>;
 }
@@ -842,6 +842,7 @@ export const commandTable: CommandTable = {
     family: "engines",
     scope: "home",
     faces: one("secret", { personOnly: true }),
+    adds: "plugins",
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
   },
@@ -849,6 +850,7 @@ export const commandTable: CommandTable = {
     family: "engines",
     scope: "home",
     faces: [personView],
+    adds: (c) => (c.enabled ? "plugins" : null),
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
   },

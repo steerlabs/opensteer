@@ -22,7 +22,7 @@ import { jsonValue } from "./store-primitives.js";
  */
 export type MainComputerStanding = "ok" | "waiting-to-confirm" | "moving" | "moved";
 /** The same for everything that may hold work: `company` waits for the person's company. */
-export type HomeStanding = MainComputerStanding | "company";
+type HomeStanding = MainComputerStanding | "company";
 
 export type MainComputerRow = Selectable<MainComputerTable>;
 

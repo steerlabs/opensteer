@@ -404,10 +404,19 @@ export async function loadRunDispatchContext(
   }
   // A restart resumes the session its first attempt already filled: it
   // carries only the messages steered into it, never the frozen context again.
+  // Where that session is lost, the one that replaces it begins with the context.
   const replacement = await pendingReplacementAttempt(database, runRow.id);
   const restart = replacement !== undefined;
   const recovery = replacement?.reason === "recovery";
-  const includeContext = !restart || (recovery && runRow.startedAt === null);
+  const session = recovery
+    ? await database
+        .selectFrom("providerSessions")
+        .select("providerSessionReference")
+        .where("id", "=", runRow.providerSessionId)
+        .executeTakeFirst()
+    : undefined;
+  const anew = session?.providerSessionReference === null;
+  const includeContext = !restart || (recovery && (runRow.startedAt === null || anew));
   const reports =
     includeContext && runRow.reportContext.messageIds.length
       ? messagesFromRows(
@@ -455,12 +464,14 @@ export async function loadRunDispatchContext(
             .orderBy("messages.sequence", "desc")
             .limit(1)
             .execute();
-          // Pre-start broken-session recovery rotates onto a fresh session before
-          // any prompt is sent, so there is no incident message—deliver the
-          // original claimed inputs (plus any steers batched into initial execute)
-          // verbatim alongside the fresh initialContext.
-          if (incident.length > 0 || runRow.startedAt !== null) return incident;
-          return database
+          const interrupted = incident.length > 0 || runRow.startedAt !== null;
+          if (interrupted && !anew) return incident;
+          // Pre-start broken-session recovery rotates onto a fresh session. Without an
+          // interruption no prompt was sent before: deliver the original claimed inputs (plus
+          // any steers batched into initial execute) verbatim alongside the fresh
+          // initialContext. After one, deliver every input the new session has not seen and
+          // the incident does not quote, then the incident.
+          const inputs = await database
             .selectFrom("messages")
             .innerJoin("threadInputs", "threadInputs.messageId", "messages.id")
             .leftJoin("commands", "commands.id", "threadInputs.steerCommandId")
@@ -468,8 +479,10 @@ export async function loadRunDispatchContext(
             .where("messages.runId", "=", command.runId)
             .where("threadInputs.policy", "!=", "report")
             .where("messages.kind", "in", ["input", "run-result", "continuation"])
+            .where(sql<boolean>`messages.author->>'cause' is distinct from 'run-recovery'`)
             .where((expression) =>
               expression.or([
+                ...(interrupted ? [expression("threadInputs.state", "=", "delivered")] : []),
                 expression("threadInputs.steerCommandId", "is", null),
                 expression.and([
                   expression("commands.type", "=", "run.steer"),
@@ -479,6 +492,11 @@ export async function loadRunDispatchContext(
             )
             .orderBy("messages.sequence", "asc")
             .execute();
+          const quoted = JSON.stringify(incident.map(({ content }) => content));
+          return [
+            ...inputs.filter(({ id }) => !quoted.includes(`Quoted input ${id} `)),
+            ...incident,
+          ];
         })()
       : restart
         ? database

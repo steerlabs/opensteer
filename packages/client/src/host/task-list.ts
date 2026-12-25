@@ -969,8 +969,12 @@ export function taskWaitingReason(
     environments: snapshot.environments,
   });
   if (wait) {
-    // The task list names an account getting ready, and its agents stopped, as it always has.
-    const kind = wait.kind === "agents-stopped" ? "account-preparing" : wait.kind;
+    // The task list names an account getting ready, and what else holds a connected computer, as it
+    // always has.
+    const kind =
+      wait.kind === "agents-stopped" || wait.kind === "files-arriving"
+        ? "account-preparing"
+        : wait.kind;
     return { kind, label: wait.label };
   }
   const environment = snapshot.environments.find(

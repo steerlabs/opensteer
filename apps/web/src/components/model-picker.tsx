@@ -15,6 +15,7 @@ import {
 } from "react";
 import {
   FAVORITES_BROWSER_ID,
+  accountNote,
   executionMenu,
   executionAccounts,
   findRoute,
@@ -148,6 +149,7 @@ export function ModelPicker({
       startingEnvironmentIds,
     });
   const unavailable = blocked !== null && route === null && !pending;
+  const missing = unavailable ? ((placement && accountNote(placement)) ?? "Unavailable") : null;
   const level =
     route && selection ? reasoningLevel(route.model, selection.modelSelection.options) : null;
   const close = () => {
@@ -165,7 +167,7 @@ export function ModelPicker({
         aria-label={
           required
             ? "Choose AI"
-            : `Agent and model: ${named}${unavailable ? " (unavailable)" : pending ? " (getting ready)" : ""}`
+            : `Agent and model: ${named}${missing ? ` (${missing.toLowerCase()})` : pending ? " (getting ready)" : ""}`
         }
         title={[named, unavailable || pending ? placement?.accountName : null]
           .filter(Boolean)
@@ -188,6 +190,7 @@ export function ModelPicker({
         <span className="exec-pill__label" data-fold={composerFold.model} data-fold-floor={64}>
           {label}
         </span>
+        {missing ? <span className="exec-summary">· {missing}</span> : null}
         {changedMode ? <span className="exec-summary">· {changedMode}</span> : null}
         {summary ? (
           <span className="exec-summary" data-fold={composerFold.reasoning}>

@@ -11,7 +11,7 @@ import {
   engineGroups,
 } from "../host/ai-accounts.js";
 import { HostClientRequestError } from "../host/client.js";
-import { newTaskExecution } from "../host/composer-execution.js";
+import { blockedChoiceReason, newTaskExecution } from "../host/composer-execution.js";
 import { blockedPlacementRecovery } from "../host/execution-menu.js";
 import { connectedAgentRoster } from "../host/connected-agent-roster.js";
 import { connectedAgentsView } from "../host/connected-agent-view.js";
@@ -86,22 +86,45 @@ describe("what the screens say", () => {
     expect(speaking).toEqual(["waiting", "no-rules", "join-again", "untrusted"]);
   });
 
+  it("shows a word only a newer Home knows neutrally, with the Home's own sentence", () => {
+    const { provides, ...state } = mockCompanyState("joined")!;
+    const problem = "Acme paused this computer until Monday.";
+    const [account] = provides.accounts;
+    const newer = {
+      ...state,
+      status: "paused",
+      problem,
+      provides: { ...provides, accounts: [{ ...account!, state: "trial", problem: "Ends soon." }] },
+    };
+    const page = companyPageView(newer, now);
+    expect(page).toMatchObject({ mark: { label: "Joined", tone: "off" }, inForce: true });
+    expect(page.detail).toContain(problem);
+    expect(page.gives).toContainEqual(
+      expect.objectContaining({ detail: "AI account · Ends soon.", mark: null, name: "Acme AI" }),
+    );
+    expect(companyLine(newer)).toEqual({ title: "Acme", detail: problem, action: "check" });
+    // A name every object has is no word of ours either.
+    expect(companyPageView({ ...newer, status: "constructor" }, now).mark.label).toBe("Joined");
+    // Out of the company, it says so and leads back in.
+    const out = { ...newer, joined: false };
+    expect(companyPageView(out, now)).toMatchObject({
+      mark: { label: "Not joined" },
+      inForce: false,
+      action: "join",
+    });
+    expect(companyLine(out)).toBeNull();
+    expect(companyGateView(out, null)).toMatchObject({ detail: problem, key: "paused" });
+  });
+
   it("says each limit the Home sent and nothing else", () => {
     const limits = (scene: "plain" | "limited") =>
       companyPageView(mockCompanyState(scene)!, now).limits;
     expect(limits("plain")).toEqual(["Nothing is limited."]);
-    expect(limits("limited")).toHaveLength(5);
-    expect(limits("limited").at(-1)).toBe("Other computers and phones can’t be added.");
-    // A Home in the cloud lets the person's phone in: there is no other way to it.
-    const cloud = { access: null, refused: { computers: "Not allowed by Acme." } };
-    expect(companyPageView({ ...mockCompanyState("plain")!, limits: cloud }, now).limits).toEqual([
-      "Other computers can’t be added.",
-    ]);
-    // Full access is what agents have without a company.
-    const free = { access: "full-access" as const, refused: {} };
-    expect(companyPageView({ ...mockCompanyState("plain")!, limits: free }, now).limits).toEqual([
-      "Nothing is limited.",
-    ]);
+    // Whatever a newer Home limits is said too: the sentence is all there is to it.
+    const says = ["Work stops at six."];
+    const newer = { ...mockCompanyState("plain")!, limits: { says, refused: {} } };
+    expect(companyPageView(newer, now).limits).toEqual(says);
+    expect(limits("limited")).toEqual(mockCompanyState("limited")!.limits.says);
   });
 
   it("says that the company may see what goes through it, wherever it says what it hears", () => {
@@ -353,7 +376,8 @@ describe("a new task on what can't run any more", () => {
     host.mockCompany(scene);
     const home = host.getSnapshot();
     host.dispose();
-    return { ...newTaskExecution(home, undefined), home };
+    const execution = newTaskExecution(home, undefined);
+    return { ...execution, blockedReason: blockedChoiceReason(execution), home };
   };
 
   it("says the Home's reason, and offers no sign-in for what the company signs in", async () => {

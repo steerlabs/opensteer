@@ -9,6 +9,7 @@ import {
   readFile,
   readdir,
   readlink,
+  rename,
   rm,
   stat,
   symlink,
@@ -193,6 +194,27 @@ describe("the plaintext container", () => {
         new PassThrough(),
       ),
     ).rejects.toThrow(`The agent-home folder ${join(root, "gone")} does not exist`);
+  });
+
+  it("never takes a tree whose disk was pulled out while it was read for one that was emptied", async () => {
+    // As on a Mac, where a folder is read by its name.
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+    vi.resetModules();
+    try {
+      const { treeEntries } = await import("./container.js");
+      const tree = join(root, "disk");
+      await mkdir(tree);
+      await writeFile(join(tree, "notes.md"), "mine");
+      const report = { skipped: [], left: [], files: 0, bytes: 0 };
+      const entries = treeEntries({ root: "agent-home", directory: tree }, root, report);
+      expect((await entries.next()).done).toBe(false);
+      await rename(tree, `${tree}-away`);
+      await expect(entries.next()).rejects.toThrow("agent-home moved while it was being archived");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      vi.resetModules();
+    }
   });
 
   it("refuses trees the manifest does not list", async () => {

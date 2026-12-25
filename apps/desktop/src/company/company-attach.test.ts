@@ -57,6 +57,9 @@ describe("attaching this computer", () => {
 
   it("takes this computer to an Opensteer that joined the company, and to its own", async () => {
     await rule(lock, joined).rule.assertMayAttach(other);
+    // However it stands with its company just now, also in a newer Home's word.
+    for (const status of ["waiting", "join-again", "paused"])
+      await rule(lock, { ...joined, status }).rule.assertMayAttach(other);
     const mine = rule(lock);
     await mine.rule.assertMayAttach(own);
     expect(mine.get).not.toHaveBeenCalled();
@@ -67,6 +70,7 @@ describe("attaching this computer", () => {
     ["of another company", { ...joined, server: "https://opensteer.other.example" }],
     ["that has not joined yet", mockCompanyState("locked")],
     ["whose company ended", mockCompanyState("ended")],
+    ["that is out of it in a newer Home's word", { ...joined, joined: false, status: "expelled" }],
     ["from before companies", "older" as const],
   ])("refuses one %s in one sentence", async (_, company) => {
     expect(await said(rule(lock, company).rule.assertMayAttach(other))).toBe(

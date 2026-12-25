@@ -15,7 +15,6 @@ export function unwrapRpcResult<Success>(
     message: result.error.message,
     ...(result.error.reason === undefined ? {} : { reason: result.error.reason }),
     retryable: result.error.retryable,
-    account: result.error.account,
     status: rpcErrorStatus(result.error.code),
   });
 }

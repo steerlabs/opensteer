@@ -2,16 +2,28 @@ import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough, type Readable } from "node:stream";
 import {
   transferCopyDownloadPath,
   type TransferCopyName,
 } from "@opensteer/control-plane-protocol/main-computer";
 import { transferCopySecrets } from "@opensteer/control-plane-protocol/transfer-copy-secrets";
 import { DeploymentIdSchema } from "@opensteer/core";
-import { TreeCopyReceiver, copyAnswerHeader, receiveCopy } from "@opensteer/deployment-archive";
+import {
+  CopyLostError,
+  TreeCopyReceiver,
+  copyAnswerHeader,
+  receiveCopy,
+} from "@opensteer/deployment-archive";
 import Fastify, { type FastifyInstance } from "fastify";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { MoveCopies, registerMoveCopies, type MoveCopyOffer } from "./move-copies.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  MoveCopies,
+  localCopy,
+  registerMoveCopies,
+  type CopySource,
+  type MoveCopyOffer,
+} from "./move-copies.js";
 
 const deploymentId = DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd");
 const first = { part: 0, chain: "0".repeat(64) };
@@ -35,12 +47,19 @@ beforeEach(async () => {
     seal: null,
   };
   copies = new MoveCopies({
-    dataDirectory: join(root, "data"),
-    deploymentId,
-    trees: async (name) => [
-      { root: name === "host" ? "host/plugins" : "agent-home", directory: join(root, name) },
-    ],
-    restMs: () => 0,
+    open: (offer, name) =>
+      localCopy({
+        dataDirectory: join(root, "data"),
+        deploymentId,
+        offer,
+        name,
+        trees: [
+          { root: name === "host" ? "host/plugins" : "agent-home", directory: join(root, name) },
+        ],
+        restMs: () => 0,
+      }),
+    reach: async () => true,
+    agentHome: async () => join(root, "agent-home"),
   });
   app = Fastify();
   registerMoveCopies(app, copies, async (transferId) =>
@@ -88,7 +107,7 @@ it("serves both copies side by side until each target has everything under the s
   );
   await vi.waitFor(() => expect(copies.caughtUp).toBe(true));
   expect(copies.asked).toBe(true);
-  expect(copies.sentBytes).toBe(await copies.totalBytes());
+  expect(copies.fraction).toBe(1);
   expect(copies.completed("sealed")).toBe(false);
   await writeFile(join(root, "agent-home", "file"), "the last word\n");
   offer = { ...offer!, seal: "sealed" };
@@ -151,4 +170,80 @@ it("goes on inside a part only for the very file it began with", async () => {
   });
   expect(other.status).toBe(200);
   expect(Buffer.from(await other.arrayBuffer()).equals(bytes)).toBe(true);
+});
+
+describe("a part that another computer sends through here", () => {
+  /** A copy whose part is read elsewhere, as `read` says. */
+  async function serving(read: (start: number, signal: AbortSignal) => Promise<Readable>) {
+    const progress = {
+      caughtUp: false,
+      completed: null,
+      looks: 0,
+      sentBytes: 0,
+      totalBytes: null,
+    };
+    const next = { kind: "part", digest: "d".repeat(64), sizeBytes: 100, final: false } as const;
+    const source: CopySource = {
+      progress,
+      close: async () => {},
+      next: async () => ({ ...next, read }),
+    };
+    const relayed = new MoveCopies({
+      open: async () => source,
+      reach: async () => true,
+      agentHome: async () => "/home/me/Opensteer",
+    });
+    const server = Fastify();
+    registerMoveCopies(server, relayed, async () => offer);
+    await server.listen({ host: "127.0.0.1", port: 0 });
+    const url = `${server.listeningOrigin}${transferCopyDownloadPath("dtr_1", "agent-home")}`;
+    return {
+      ask: (signal?: AbortSignal) =>
+        fetch(`${url}?part=0&chain=${first.chain}`, {
+          headers: { authorization: `Bearer ${secrets("agent-home").downloadToken}` },
+          ...(signal ? { signal } : {}),
+        }),
+      close: async () => {
+        server.server.closeAllConnections();
+        await server.close();
+      },
+    };
+  }
+
+  it("ends over there too when whoever asked leaves, before the first byte or after it", async () => {
+    for (const begun of [false, true]) {
+      const seen = Promise.withResolvers<AbortSignal>();
+      const stream = new PassThrough();
+      const { ask, close } = await serving(async (_start, signal) => {
+        seen.resolve(signal);
+        if (!begun) await new Promise((resolve) => signal.addEventListener("abort", resolve));
+        stream.write("some");
+        return stream;
+      });
+      const leaving = new AbortController();
+      const asked = ask(leaving.signal).then((response) => response.arrayBuffer());
+      asked.catch(() => undefined);
+      const signal = await seen.promise;
+      if (begun) await vi.waitFor(() => expect(stream.readableFlowing).not.toBeNull());
+      expect(signal.aborted).toBe(false);
+      leaving.abort();
+      await vi.waitFor(() => expect(signal.aborted).toBe(true));
+      await vi.waitFor(() => expect(stream.destroyed).toBe(true));
+      await close();
+    }
+  });
+
+  it("answers that it cannot now when the part is gone, or its computer", async () => {
+    const failures = [new CopyLostError(), new Error("The home computer is offline")];
+    const { ask, close } = await serving(async () => {
+      throw failures.shift()!;
+    });
+    for (const status of [409, 503]) {
+      const answer = await ask();
+      expect(answer.status).toBe(status);
+      expect(await answer.text()).toBe("");
+      expect(answer.headers.get(copyAnswerHeader)).toBeNull();
+    }
+    await close();
+  });
 });

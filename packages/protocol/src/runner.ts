@@ -725,6 +725,11 @@ export const HarnessInstallStateSchema = z.object({
 });
 export type HarnessInstallState = z.infer<typeof HarnessInstallStateSchema>;
 
+const knownAccessModes = z
+  .array(z.string())
+  .max(100)
+  .transform((modes) => modes.filter((mode) => ThreadAccessModeSchema.safeParse(mode).success));
+
 const runnableHarnessDriver = z.object({
   /** Can run a live WebRTC conversation under the same authority as other Runs. */
   voiceCalls: z.boolean().optional(),
@@ -737,18 +742,17 @@ const runnableHarnessDriver = z.object({
    * reach the relay socket.
    */
   // Only understood access alternatives can be offered to a Thread.
-  accessModes: z
-    .array(z.string())
-    .max(100)
-    .transform((modes) => modes.filter((mode) => ThreadAccessModeSchema.safeParse(mode).success))
-    .pipe(z.array(ThreadAccessModeSchema).min(1).max(4)),
+  accessModes: knownAccessModes.pipe(z.array(ThreadAccessModeSchema).min(1).max(4)),
   /**
    * Said by the Home alone, whenever a company limits access: the modes nobody may choose here now,
    * whether or not the engine has them, and why. Work that asks for one runs in the next stricter
    * mode the engine has.
    */
   withheldAccessModes: z
-    .object({ modes: z.array(ThreadAccessModeSchema).min(1).max(4), reason: z.string().max(500) })
+    .object({
+      modes: knownAccessModes.pipe(z.array(ThreadAccessModeSchema).max(4)),
+      reason: z.string().max(500),
+    })
     .optional(),
   driverKind: HarnessIdSchema,
   /**

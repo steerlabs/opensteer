@@ -7,7 +7,6 @@ import {
 import {
   resolveComposerExecution,
   executionComputers,
-  selectionForExecutionComputer,
   threadPlacementOptions,
   type EnvironmentSummary,
   type ExecutionComputer,
@@ -274,13 +273,7 @@ describe("ComputerPicker and ExecutionControls", () => {
             computers,
             onSelect: (nextId) => {
               setEnvironmentId(nextId);
-              setChosen(
-                selectionForExecutionComputer({
-                  environmentId: nextId,
-                  history: [],
-                  placements: allPlacements,
-                }),
-              );
+              setChosen(null);
             },
           }}
           onApply={setChosen}

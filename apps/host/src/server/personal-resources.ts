@@ -17,7 +17,7 @@ import {
   readHarnessCatalogModelPage,
   readMachineResourceKeys,
   voiceHistories,
-  companyOf,
+  wholeCompanyOf,
 } from "@opensteer/database";
 import type { PersonalMutationTransaction } from "@opensteer/database/personal-mutation";
 import { authorizedSyncState, withPersonalSyncRead } from "@opensteer/database/personal-sync-store";
@@ -342,7 +342,7 @@ export class PersonalResources {
           store.getAgentHomeSettings(ownerId),
         ]);
         const excluded = excludedBackgroundAccounts(models.settings);
-        const company = companyOf(tx);
+        const company = wholeCompanyOf(tx);
         return page(
           rows.map((harness) => {
             const refused = accountRefusal(company.account(harness.providedBy), company.policy);
@@ -412,10 +412,13 @@ export class PersonalResources {
             driver.readiness !== "unavailable" && !canRelayVoice && driverSupportsVoice(driver)
               ? { ...driver, voiceCalls: false }
               : driver;
-          return driverWithinCeiling(relayed, companyOf(store.database).policy);
+          return driverWithinCeiling(relayed, wholeCompanyOf(store.database).policy);
         }),
         status: runner ? "connected" : "disconnected",
         ...(managedWorkspace ? { managedWorkspace: true as const } : {}),
+        ...(environment.runnerId && this.#dependencies.runners.startsAnew(environment.runnerId)
+          ? { startsAnew: true as const }
+          : {}),
         can: {
           // Every computer of the person's that runs tasks (the rows are admitted already),
           // connected or woken by a task, and with its Agents switch on.
@@ -430,6 +433,9 @@ export class PersonalResources {
           const stopped = runnerId ? this.#dependencies.runners.agentsStoppedSince(runnerId) : null;
           return stopped ? { agentsStoppedSince: stopped.toISOString() } : {};
         })(),
+        ...(runner && this.#dependencies.runners.isAgentHomeArriving(runner.runnerId)
+          ? { filesArriving: true as const }
+          : {}),
       };
     });
   }

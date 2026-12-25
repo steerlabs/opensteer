@@ -1,6 +1,11 @@
 import { companyHomeSays, type CompanyRules } from "@opensteer/core";
 import { companyHold, type CompanyRow } from "@opensteer/database";
-import type { CompanyState } from "@opensteer/protocol";
+import type {
+  CompanyAccountState,
+  CompanyPluginState,
+  CompanyState,
+  CompanyStatus,
+} from "@opensteer/protocol";
 import { companyName, isJoined, type CompanyFolderMeaning } from "./company-standing.js";
 
 /** What a Home tells its company's server went wrong: a code and a key of the company's, no more. */
@@ -25,8 +30,9 @@ type CompanyProblemCode =
 /** What goes wrong in the company's own hands is told to IT in more words than to the person. */
 type Explained = "rules-invalid" | "plugin-invalid";
 /** One of the state's items. With a `problem`, a finished sentence for the person, goes its code. */
-type Reported<Item, Kind extends "account" | "plugin"> = Omit<Item, "problem"> &
-  (
+type Reported<Item, State, Kind extends "account" | "plugin"> = Omit<Item, "problem" | "state"> & {
+  readonly state: State;
+} & (
     | { readonly problem?: undefined; readonly code?: undefined; readonly detail?: undefined }
     | {
         readonly problem: string;
@@ -43,8 +49,16 @@ type Reported<Item, Kind extends "account" | "plugin"> = Omit<Item, "problem"> &
       }
   );
 type Provides = CompanyState["provides"];
-export type CompanyAccountReport = Reported<Provides["accounts"][number], "account">;
-export type CompanyPluginReport = Reported<Provides["plugins"][number], "plugin">;
+export type CompanyAccountReport = Reported<
+  Provides["accounts"][number],
+  CompanyAccountState,
+  "account"
+>;
+export type CompanyPluginReport = Reported<
+  Provides["plugins"][number],
+  CompanyPluginState,
+  "plugin"
+>;
 
 /** What the apps show of a Home that has a company or a lock, all of it worked out from this. */
 export function companyState(from: {
@@ -67,12 +81,14 @@ export function companyState(from: {
   const { row, folder, rules } = from;
   const name = companyName(row, folder);
   const locked = row.locked || folder.kind === "lock";
+  const joined = row.source === "folder" || (!from.closed && isJoined(row));
   return {
     source: row.source,
     server: folder.kind === "lock" ? folder.server : row.server,
     name,
     supportUrl: rules?.supportUrl ?? row.supportUrl,
     ...standing(),
+    joined,
     locked,
     canLeave: row.source === "server" && !locked && folder.kind !== "unusable",
     person: row.person && { name: row.person.name, email: row.person.email },
@@ -99,7 +115,7 @@ export function companyState(from: {
     return row.freshUntil && Math.ceil((row.freshUntil.getTime() - from.now.getTime()) / 3_600_000);
   }
 
-  function standing(): Pick<CompanyState, "status" | "problem"> {
+  function standing(): { readonly status: CompanyStatus; readonly problem: string | null } {
     const held = companyHold(row, from.now);
     if (folder.kind === "unusable") return { status: "untrusted", problem: held };
     const words = rules && unknownWords(rules);
@@ -113,7 +129,7 @@ export function companyState(from: {
           ? companyHomeSays.later(name)
           : null,
     } as const;
-    if (from.closed || !isJoined(row))
+    if (!joined)
       return row.lastAnswer === "ended"
         ? { status: "ended", problem: held ?? companyHomeSays.ended(name) }
         : { status: "not-joined", problem: held };

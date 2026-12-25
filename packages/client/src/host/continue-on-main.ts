@@ -1,11 +1,6 @@
 import { mainComputerWords } from "../computers/main-computer.js";
-import {
-  HostClientRequestError,
-  type EnvironmentSummary,
-  type RunQueueEntry,
-  type ThreadAutomation,
-} from "./client.js";
-import { accountOwnerChangesReason, isAbsoluteThreadFolder } from "@opensteer/core";
+import type { EnvironmentSummary, RunQueueEntry, ThreadAutomation } from "./client.js";
+import { isAbsoluteThreadFolder } from "@opensteer/core";
 import { threadStartWait } from "./thread-activity.js";
 import { environmentWakesForTask } from "./thread-placement.js";
 
@@ -69,14 +64,4 @@ export function continueOnMainOffer(input: {
     detail: watches ? `${detail} ${mainComputerWords(watches, { old: here.name })}` : detail,
     action: mainComputerWords("continue.action", { main: main.name }),
   };
-}
-
-/**
- * The AI account a refusal told the person of, because the chat would go on with one of another
- * owner: the next press names it. Null for every other failure.
- */
-export function accountToldOf(error: unknown): string | null {
-  return error instanceof HostClientRequestError && error.reason === accountOwnerChangesReason
-    ? (error.account ?? null)
-    : null;
 }

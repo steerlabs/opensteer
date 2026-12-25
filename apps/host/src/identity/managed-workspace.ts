@@ -9,6 +9,7 @@ import {
   WorkspacePermitCheckSchema,
   WorkspacePermitReceiptSchema,
   WorkspacePermitSchema,
+  workspaceStartsAnewHeader,
   type ManagedHomeClaimAuthority,
 } from "@opensteer/control-plane-protocol";
 import {
@@ -78,7 +79,7 @@ type WakeOptions = Pick<
   "accountOrigin" | "cloudComputerId" | "generation" | "oidc" | "authority" | "fetch"
 >;
 
-function wakeTransport(options: WakeOptions) {
+function wakeTransport(options: WakeOptions & { readonly startsAnew?: () => void }) {
   const transport =
     options.fetch ??
     createPublicHttpsFetch({ maxRequestBytes: 2048, maxResponseBytes: 1024, timeoutMs: 10000 });
@@ -109,6 +110,8 @@ function wakeTransport(options: WakeOptions) {
     // The pinned transport only accepts manual redirects. Never follow a
     // redirect or treat a move to another origin as an accepted wake.
     if (response.status >= 300 && response.status < 400) throw new Error("Account redirected");
+    if (response.status === 204 && response.headers.has(workspaceStartsAnewHeader))
+      options.startsAnew?.();
     return response.status;
   };
 }
@@ -121,12 +124,12 @@ function refusesWake(status: number): boolean {
 export type WakeAnswer = "accepted" | "unconfirmed" | "refused";
 
 /**
- * When Account is asked again while the computer still is not there: every 30 seconds until it
- * accepted, every 5 minutes after that. An answer that was lost may have been a yes, and waking a
- * computer twice does nothing. Never once it refused: the computer connects by itself when the
- * person starts it.
+ * When Account is asked again while the computer still is not there: every 30 seconds. An answer
+ * that was lost may have been a yes, one that was a yes may have more to say, and waking a computer
+ * twice does nothing. Never once it refused: the computer connects by itself when the person starts
+ * it.
  */
-const askAgainAfter = { accepted: 5 * 60_000, unconfirmed: 30_000, refused: undefined };
+const askAgainAfter = { accepted: 30_000, unconfirmed: 30_000, refused: undefined };
 
 async function askToWake(
   send: ReturnType<typeof wakeTransport>,
@@ -270,6 +273,8 @@ export function managedWorkspaceComputer(
     readonly mayWake?: () => boolean;
     /** The computer is off, not asleep, until it connects again. */
     readonly refused: () => void;
+    /** It slept, and comes back without what was open. */
+    readonly startsAnew: () => void;
   },
 ) {
   const transport = wakeTransport(options);

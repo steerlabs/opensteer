@@ -536,6 +536,8 @@ interface OwnedRunBinding {
 }
 interface RunnerConnection {
   agentHomeReady: boolean;
+  /** Opensteer moved to it: its Agent home was offered to this Runner and is not confirmed yet. */
+  agentHomeArriving: boolean;
   /** The Runs this Runner was last told somebody reads. */
   liveReaders?: string;
   /**
@@ -744,6 +746,8 @@ interface RunnerSleep {
   readonly generation: number;
   /** The Home can wake it: it is asleep for as long as nothing does. */
   readonly wakeable: boolean;
+  /** There was no room to wake it, so it comes back without what was open. */
+  readonly startsAnew?: true;
   /** What it said of its tasks and engines when it was last connected. */
   readonly agents: RunnerDescriptor["modules"]["agents"];
   /** What this Runner process had confirmed. It holds if the same one comes back. */
@@ -987,6 +991,7 @@ export class RunnerRegistry {
       pendingHomeFiles: new Map(),
       pendingTaskAnswers: new Map(),
       agentHomeReady: false,
+      agentHomeArriving: agentHome?.agentHomeHandover !== undefined,
       ownedRunIds: new Set(),
       ownedRunBindings: new Map(),
       ownedTriggerOccurrenceIds: new Set(),
@@ -1104,6 +1109,10 @@ export class RunnerRegistry {
   }
   identityForRunner(runnerId: RunnerId): RunnerIdentity | undefined {
     return this.#byRunner.get(runnerId)?.identity;
+  }
+  /** Whether this computer still takes over Agent home after a move, so its work waits. */
+  isAgentHomeArriving(runnerId: RunnerId): boolean {
+    return this.#byRunner.get(runnerId)?.agentHomeArriving === true;
   }
   isAgentHomeReady(runnerId: RunnerId): boolean {
     const connection = this.#byRunner.get(runnerId);
@@ -1255,6 +1264,17 @@ export class RunnerRegistry {
     );
     for (const { runnerId } of off) this.#asleep.delete(runnerId);
     return off;
+  }
+
+  /** The computer the Home wakes comes back without what was open. Whether that is news. */
+  wakeStartsAnew(): boolean {
+    const known = [...this.#asleep].filter(([, sleep]) => sleep.wakeable && !sleep.startsAnew);
+    for (const [runnerId, sleep] of known)
+      this.#asleep.set(runnerId, { ...sleep, startsAnew: true });
+    return known.length > 0;
+  }
+  startsAnew(runnerId: RunnerId): boolean {
+    return this.wakesForWork(runnerId) && this.#asleep.get(runnerId)?.startsAnew === true;
   }
 
   /**
@@ -3462,7 +3482,10 @@ export class RunnerRegistry {
             (await this.#runHook(() =>
               this.#hooks.onAgentHomeReport?.(connection.identity, message, signal),
             )) === true;
-          if (connection.agentHomeReady) this.#hooks.onAgentHomeReady?.();
+          if (connection.agentHomeReady) {
+            connection.agentHomeArriving = false;
+            this.#hooks.onAgentHomeReady?.();
+          }
         }
         break;
       case "runner.output-image.publish":

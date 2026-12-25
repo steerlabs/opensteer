@@ -1,6 +1,6 @@
 import type { Result } from "@effect/sql-pg/PgConnection";
 import type { DatabaseSchema } from "@opensteer/database";
-import { Company } from "@opensteer/database/company";
+import { SharedCompany } from "@opensteer/database/company";
 import type { PersonalCommit } from "@opensteer/database/personal-mutation";
 import { Context, Effect, Option } from "effect";
 import type { SqlClient } from "effect/sql";
@@ -68,8 +68,8 @@ export const HomeCommits = Context.Reference<(commits: readonly PersonalCommit[]
 );
 
 /** The Home's company, as the Host last said it: also to a transaction that was under way. */
-export const HomeCompany = Context.Reference<Company>("opensteer/plugin-engine/HomeCompany", {
-  defaultValue: () => new Company(),
+export const HomeCompany = Context.Reference<SharedCompany>("opensteer/plugin-engine/HomeCompany", {
+  defaultValue: () => new SharedCompany(),
 });
 
 /**

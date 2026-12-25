@@ -1,5 +1,9 @@
-import type { CompanyState } from "@opensteer/protocol";
-import { accessModeOptions } from "../host/access-modes.js";
+import type {
+  CompanyAccountState,
+  CompanyPluginState,
+  CompanyState,
+  CompanyStatus,
+} from "@opensteer/protocol";
 import { formatTimeAgo } from "../host/thread-list-model.js";
 import {
   companyIsTold,
@@ -17,7 +21,10 @@ export interface CompanyMark {
 
 const waiting: CompanyMark = { label: "Waiting", tone: "warn" };
 const needsAttention: CompanyMark = { label: "Needs attention", tone: "bad" };
-const statusMarks: Record<CompanyState["status"], CompanyMark> = {
+/** What this version has to say of a word; nothing of one only a newer Home knows. */
+const known = <Said>(of: Readonly<Record<string, Said>>, word: string): Said | undefined =>
+  Object.hasOwn(of, word) ? of[word] : undefined;
+const statusMarks: Record<CompanyStatus, CompanyMark> = {
   // True without its server too, which may be out of reach.
   active: { label: "Joined", tone: "ok" },
   waiting,
@@ -28,7 +35,7 @@ const statusMarks: Record<CompanyState["status"], CompanyMark> = {
 };
 
 type Given = CompanyState["provides"]["accounts" | "plugins"][number];
-const givenMarks: Record<Given["state"], CompanyMark> = {
+const givenMarks: Record<CompanyAccountState | CompanyPluginState, CompanyMark> = {
   ready: { label: "Ready", tone: "ok" },
   installed: { label: "Installed", tone: "ok" },
   offered: { label: "Available", tone: "off" },
@@ -61,7 +68,7 @@ function items(kind: "account" | "plugin", given: readonly Given[]): readonly Co
     ]
       .filter(Boolean)
       .join(" · "),
-    mark: givenMarks[thing.state],
+    mark: known(givenMarks, thing.state) ?? null,
     kind,
     id: thing.id ?? null,
     offered: thing.state === "offered",
@@ -79,8 +86,11 @@ const plain = (name: string, detail: string | null = null): CompanyItem => ({
 });
 
 /** Whether the way on is to join, for the first time or again. */
-export function companyNeedsJoin({ status }: Pick<CompanyState, "status">): boolean {
-  return status === "not-joined" || status === "ended" || status === "join-again";
+export function companyNeedsJoin({
+  joined,
+  status,
+}: Pick<CompanyState, "joined" | "status">): boolean {
+  return !joined || status === "join-again";
 }
 
 /** The one way on: ask the server now, or join it again. Null for rules IT put here. */
@@ -89,24 +99,6 @@ const wayOn = (state: CompanyState): "check" | "join" | null =>
 
 const help = (state: CompanyState) =>
   state.supportUrl ? { label: `Get help from ${state.name}`, url: state.supportUrl } : null;
-
-/** What the company limits, a sentence each. */
-function limitLines({ limits, name }: CompanyState): readonly string[] {
-  // Full access is no limit.
-  const mode =
-    limits.access !== "full-access" &&
-    accessModeOptions.find((option) => option.mode === limits.access);
-  const { accounts, agents, computers, phones, plugins } = limits.refused;
-  const devices = [computers && "computers", phones && "phones"].filter(Boolean);
-  const lines = [
-    ...(mode ? [`Agents get “${mode.label}” access at most.`] : []),
-    ...(accounts ? [`Only AI accounts from ${name} can be used.`] : []),
-    ...(plugins ? [`Only plugins from ${name} can be used.`] : []),
-    ...(agents ? ["Agents from outside Opensteer can’t connect."] : []),
-    ...(devices.length ? [`Other ${devices.join(" and ")} can’t be added.`] : []),
-  ];
-  return lines.length > 0 ? lines : ["Nothing is limited."];
-}
 
 /** The way out of a company, or putting one away that ended; `confirm` is asked first. */
 function leaving(name: string, inForce: boolean) {
@@ -146,16 +138,19 @@ export function companyPageView(state: CompanyState, now: Date) {
     ...items("account", provides.accounts),
     ...items("plugin", provides.plugins),
   ];
-  const joined =
+  const since =
     joinedAt && `joined ${new Date(joinedAt).toLocaleDateString(undefined, { dateStyle: "long" })}`;
-  // Not once it ended, or while it can't be read.
-  const inForce = !["ended", "untrusted", "not-joined"].includes(state.status);
+  // Not while it can't be read either.
+  const inForce = state.joined && state.status !== "untrusted";
   return {
     name,
     mark:
       state.status === "active" && source === "folder"
         ? { label: "On", tone: "ok" as const }
-        : statusMarks[state.status],
+        : (known(statusMarks, state.status) ?? {
+            label: state.joined ? "Joined" : "Not joined",
+            tone: "off" as const,
+          }),
     detail:
       [
         state.problem,
@@ -167,7 +162,7 @@ export function companyPageView(state: CompanyState, now: Date) {
         .join(" ") || null,
     facts: [
       ...(person
-        ? [{ label: person.name, value: [person.email, joined].filter(Boolean).join(" · ") }]
+        ? [{ label: person.name, value: [person.email, since].filter(Boolean).join(" · ") }]
         : []),
       ...(server ? [{ label: companyWords.joinField, value: companyServerHost(server) }] : []),
     ],
@@ -179,7 +174,8 @@ export function companyPageView(state: CompanyState, now: Date) {
       sees: `What ${name} sees`,
     },
     gives: gives.length > 0 ? gives : [plain("Nothing yet.")],
-    limits: limitLines(state),
+    /** The Home's sentences. */
+    limits: state.limits.says.length > 0 ? state.limits.says : ["Nothing is limited."],
     /** What the company may see, and what it is told where it has a server to tell. */
     sees: [companyMaySee(name), ...(source === "server" ? [companyIsTold(name)] : [])],
     action: wayOn(state),
@@ -193,7 +189,7 @@ export function companyPageView(state: CompanyState, now: Date) {
   };
 }
 
-const lineTitles: Partial<Record<CompanyState["status"], (name: string) => string>> = {
+const lineTitles: Partial<Record<CompanyStatus, (name: string) => string>> = {
   waiting: (name) => `New work is waiting for ${name}`,
   untrusted: () => "New work is waiting",
   "join-again": (name) => `Join ${name} again`,
@@ -201,8 +197,13 @@ const lineTitles: Partial<Record<CompanyState["status"], (name: string) => strin
 
 /** Beside a message box while the company holds new work, or asks to be joined again. */
 export function companyLine(state: CompanyState | null) {
-  const title = state && lineTitles[state.status];
-  return title ? { title: title(state.name), detail: state.problem, action: wayOn(state) } : null;
+  if (!state?.joined || state.status === "active") return null;
+  const { name, problem, status } = state;
+  return {
+    title: known(lineTitles, status)?.(name) ?? name,
+    detail: problem,
+    action: wayOn(state),
+  };
 }
 
 /**

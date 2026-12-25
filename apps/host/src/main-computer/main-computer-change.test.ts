@@ -23,6 +23,8 @@ import {
   type MainComputerChangePorts,
 } from "./main-computer-change.js";
 import { FakeMainComputerAccount, MemoryMainComputerState } from "./main-computer.test-support.js";
+import { MoveCopies } from "./move-copies.js";
+import { SealStillInFlight } from "./seal.js";
 
 const computer = {
   id: "desk",
@@ -33,8 +35,10 @@ const computer = {
 } as MachineSummary;
 
 it("rechecks the same device list before a move and marks refusals before effect", () => {
-  requireReadyMoveDevice([computer], computer.id);
-  for (const [patch, reason] of [
+  requireReadyMoveDevice([computer], computer.id, true);
+  for (const [patch, reason, takesCopies] of [
+    // Its files would all have to travel while the agents stand still.
+    [{}, "device-needs-update", false],
     [{ status: "offline" }, "device-offline"],
     [{ status: "offline", asleepSince: "2026-12-07T10:00:00.000Z" }, "device-asleep"],
     [{ status: "updating" }, "device-needs-update"],
@@ -44,7 +48,11 @@ it("rechecks the same device list before a move and marks refusals before effect
   ] as const) {
     let refusal: unknown;
     try {
-      requireReadyMoveDevice([{ ...computer, ...patch } as MachineSummary], computer.id);
+      requireReadyMoveDevice(
+        [{ ...computer, ...patch } as MachineSummary],
+        computer.id,
+        takesCopies ?? true,
+      );
     } catch (error) {
       refusal = error;
     }
@@ -164,11 +172,12 @@ describe("a move whose files travel first", () => {
     asked: true,
     caughtUp: false,
     done: null as string | null,
-    sentBytes: 0,
+    fraction: null as number | null,
+    begin: () => undefined,
+    reach: async () => true,
     completed(seal: string) {
       return this.done === "always" || this.done === seal;
     },
-    totalBytes: async () => 1_000,
     agentHome: async () => "/Users/me/Opensteer",
   });
   const recorded = (state: MemoryMainComputerState) =>
@@ -179,7 +188,7 @@ describe("a move whose files travel first", () => {
     copies.done = "always";
     const { change, state, account, steps } = await harness({ copies });
     await change.start(cloud);
-    copies.sentBytes = 400;
+    copies.fraction = 0.4;
     await vi.waitFor(() =>
       expect(recorded(state)).toMatchObject({ step: "copying", fraction: 0.4 }),
     );
@@ -239,7 +248,83 @@ describe("a move whose files travel first", () => {
     expect(recorded(state).step).toBe("waiting");
   });
 
-  it("carries everything after all when a target is gone after a pause that took too long", async () => {
+  it("ends the pause the moment the last files take too long, however long the database still takes", async () => {
+    const copies = fakeCopies();
+    copies.caughtUp = true;
+    const errors: unknown[] = [];
+    // A dump that would go on for hours: it ends only when it is told to.
+    const ended = vi.fn();
+    const { change, state, ports, advance } = await harness({
+      copies,
+      write: (signal) =>
+        new Promise((_resolve, reject) =>
+          signal!.addEventListener("abort", () => {
+            ended();
+            reject(signal!.reason as Error);
+          }),
+        ),
+    });
+    Object.assign(ports, { onError: (error: unknown) => errors.push(error) });
+    await change.start(cloud);
+    for (let pause = 1; pause <= 6; pause += 1) {
+      copies.caughtUp = true;
+      await vi.waitFor(() => expect(recorded(state).step).toBe("backing-up"));
+      copies.caughtUp = false;
+      advance(5 * 60_000 + 1);
+      await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+      expect(ended).toHaveBeenCalledTimes(pause);
+      await vi.waitFor(() => expect(state.row!.sealedAt).toBeNull());
+    }
+    // Not a failure: more of them than an archive may fail to be written end nothing.
+    expect(errors).toEqual([]);
+    expect(state.row!.change).toMatchObject({ step: "copying", writeAttempts: 0 });
+    change.close();
+  });
+
+  it("pauses nobody again until a target that went silent has asked and everything was looked over", async () => {
+    const progress = { caughtUp: true, completed: null, sentBytes: 1, totalBytes: 1, looks: 1 };
+    const sources = { host: { ...progress }, "agent-home": { ...progress } };
+    const copies = new MoveCopies({
+      open: async (_offer, name) => ({
+        progress: sources[name],
+        next: async () => ({ kind: "unchanged" }),
+        close: async () => undefined,
+      }),
+      reach: async () => true,
+      agentHome: async () => "/Users/me/Opensteer",
+    });
+    const { change, state, steps, advance } = await harness({ copies });
+    const ask = (name: "host" | "agent-home") =>
+      copies.next(offeredMoveCopies(state.row, "trf_1")!, name, { part: 0, chain: "0".repeat(64) });
+    const seals = () => steps.filter((step) => step === "seal:trf_1").length;
+    /** Long enough for the move to look many times. */
+    const meanwhile = async () => {
+      for (let turn = 0; turn < 50; turn += 1) await new Promise((next) => setImmediate(next));
+    };
+    await change.start(cloud);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    await Promise.all([ask("host"), ask("agent-home")]);
+    await vi.waitFor(() => expect(seals()).toBe(1));
+
+    // Both lines drop now: neither asks under the seal, and the pause ends.
+    advance(5 * 60_000 + 1);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    await meanwhile();
+    expect(seals()).toBe(1);
+    // One is back; its files were not looked over since, and the other is still away.
+    await ask("host");
+    await meanwhile();
+    expect(seals()).toBe(1);
+    sources.host.looks = 2;
+    await ask("agent-home");
+    await meanwhile();
+    expect(seals()).toBe(1);
+    sources["agent-home"].looks = 2;
+    await vi.waitFor(() => expect(seals()).toBe(2));
+    change.close();
+  });
+
+  it("ends when a target is gone after a pause that took too long", async () => {
     const copies = fakeCopies();
     copies.caughtUp = true;
     const { change, state, steps, advance } = await harness({ copies });
@@ -248,11 +333,15 @@ describe("a move whose files travel first", () => {
     Object.assign(copies, { caughtUp: false, asked: false });
     advance(5 * 60_000 + 1);
     await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    const seals = () => steps.filter((step) => step === "seal:trf_1").length;
+    const before = seals();
     await vi.waitFor(() => {
       advance(60_000);
-      expect(steps.at(-1)).toMatch(/^write/u);
+      expect(state.row!.change).toBeNull();
     });
-    expect(steps.at(-1)).toBe("write");
+    // Nobody waits a second time.
+    expect(seals()).toBe(before);
+    expect(state.row!.sealedAt).toBeNull();
   });
 
   it("unseals first when it stopped on the way back to work", async () => {
@@ -269,32 +358,145 @@ describe("a move whose files travel first", () => {
     again.change.close();
   });
 
-  it("carries everything in the archive when the target never asks for a copy", async () => {
+  it("ends, and nobody ever paused, when a Cloud Computer never asks for a copy", async () => {
     const copies = { ...fakeCopies(), asked: false };
     const { change, state, steps, advance } = await harness({ copies });
     await change.start(cloud);
     await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
     advance(15 * 60_000 + 1);
-    await change.idle();
-    expect(steps).toEqual(["unseal:trf_1", "seal:trf_1", "write"]);
-    expect(recorded(state).step).toBe("waiting");
+    await vi.waitFor(() => expect(state.row!.change).toBeNull());
+    expect(steps).not.toContain("seal:trf_1");
+    expect(steps.some((step) => step.startsWith("write"))).toBe(false);
+    expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("write-failed");
   });
 
-  it("carries everything in the archive through an Account from before copies, and to a Mac", async () => {
+  it("keeps what a Cloud Computer has when this computer started again and the other is late", async () => {
+    let looks = 0;
+    const copies = {
+      ...fakeCopies(),
+      asked: false,
+      get caughtUp() {
+        looks += 1;
+        return false;
+      },
+    };
+    const first = await harness({ copies: { ...fakeCopies(), fraction: 0.4 } });
+    await first.change.start(cloud);
+    await vi.waitFor(() => expect(recorded(first.state).fraction).toBe(0.4));
+    first.change.close();
+    const again = await harness({ copies, state: first.state, account: first.account });
+    await again.change.resume();
+    await vi.waitFor(() => expect(looks).toBeGreaterThan(0));
+    again.advance(24 * 60 * 60_000);
+    const before = looks;
+    await vi.waitFor(() => expect(looks).toBeGreaterThan(before + 2));
+    expect(recorded(first.state)).toMatchObject({ step: "copying", fraction: 0.4 });
+    again.change.close();
+  });
+
+  it("waits for a Mac whose person has yet to sign in there: nobody is kept from working", async () => {
+    let [looks, caughtUp] = [0, false];
+    const copies = {
+      ...fakeCopies(),
+      asked: false,
+      get caughtUp() {
+        looks += 1;
+        return caughtUp;
+      },
+    };
+    const { change, state, steps, advance } = await harness({ copies });
+    await change.start(mac);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    expect(offeredMoveCopies(state.row, "trf_1")).toMatchObject({ seal: null });
+    advance(24 * 60 * 60_000);
+    const before = looks;
+    await vi.waitFor(() => expect(looks).toBeGreaterThan(before + 2));
+    expect(recorded(state).step).toBe("copying");
+    expect(steps).toEqual(["unseal:trf_1"]);
+    [caughtUp, copies.done] = [true, "always"];
+    await change.idle();
+    expect(steps).toEqual(["unseal:trf_1", "seal:trf_1", "write what is left"]);
+  });
+
+  it("ends, and nobody ever paused, when the files can't go first", async () => {
     const copies = fakeCopies();
-    const old = new FakeMainComputerAccount();
-    old.takesCopies = false;
-    const { change, steps } = await harness({ copies, account: old });
+    const refusing = new FakeMainComputerAccount();
+    refusing.takesCopies = false;
+    for (const { change, state, steps, account } of [
+      await harness({ copies, account: refusing }),
+      await harness({ copies: { ...copies, reach: async () => false } }),
+    ]) {
+      await change.start(cloud);
+      await change.idle();
+      expect(steps.filter((step) => !step.startsWith("unseal"))).toEqual([]);
+      expect(account.calls).toContain("transfer.cancel");
+      expect(state.row!.change).toBeNull();
+      expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("write-failed");
+    }
+  });
+
+  it("asks first whether the move is over when its copies are refused", async () => {
+    const refusing = new FakeMainComputerAccount();
+    refusing.takesCopies = false;
+    const { ports, state } = await harness({ copies: fakeCopies(), account: refusing });
+    const change: MainComputerChange = new MainComputerChange({
+      ...ports,
+      renewLease: async () => {
+        change.onTransfer({ transferId: "trf_1", state: "cancelled" } as never, new Date());
+      },
+    });
     await change.start(cloud);
     await change.idle();
-    expect(steps).toEqual(["unseal:trf_1", "seal:trf_1", "write"]);
+    // Stopped elsewhere, by a person: nothing failed here.
+    expect(mainComputerStatus(await state.read())?.stayed).toBeUndefined();
+    expect(state.row!.change).toBeNull();
+  });
 
-    const toMac = await harness({ copies });
-    await toMac.change.start(mac);
-    await toMac.change.idle();
-    expect(toMac.steps).toEqual(["seal:trf_1", "write"]);
-    expect(toMac.account.calls).not.toContain("transfer.copy");
-    expect(offeredMoveCopies(toMac.state.row, "trf_1")).toBeNull();
+  it("lets everybody go on when something here never ends, and says what", async () => {
+    const copies = fakeCopies();
+    copies.caughtUp = true;
+    const errors: unknown[] = [];
+    let advance = (_ms: number) => {};
+    const { ports, state, ...rest } = await harness({
+      copies,
+      seal: async () => {
+        advance(60_000);
+        throw new SealStillInFlight(["GET /* since yesterday"]);
+      },
+    });
+    advance = rest.advance;
+    const change = new MainComputerChange({ ...ports, onError: (error) => errors.push(error) });
+    await change.start(cloud);
+    await vi.waitFor(() => expect(state.row!.change).toBeNull());
+    expect(rest.steps.filter((step) => step === "seal:trf_1").length).toBe(5);
+    expect(rest.steps.at(-1)).toBe("unseal:trf_1");
+    expect(state.row!.sealedAt).toBeNull();
+    expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("write-failed");
+    const ended = errors.at(-1) as Error;
+    expect(((ended.cause as Error).cause as Error).message).toContain("GET /* since yesterday");
+  });
+
+  it("ends when the other computer doesn't take over in half an hour of standing still", async () => {
+    const copies = fakeCopies();
+    const { change, state, advance, account } = await harness({ copies });
+    const open = { transferId: "trf_1", state: "ready" } as never;
+    await change.start(mac);
+    await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+    // Hours of copying before it count for nothing.
+    advance(5 * 60 * 60_000);
+    [copies.caughtUp, copies.done] = [true, "always"];
+    await change.idle();
+    expect(recorded(state).step).toBe("waiting");
+    advance(29 * 60_000);
+    change.onTransfer(open, new Date());
+    await change.idle();
+    expect(recorded(state).step).toBe("waiting");
+    advance(2 * 60_000);
+    change.onTransfer(open, new Date());
+    await vi.waitFor(() => expect(state.row!.change).toBeNull());
+    expect(account.calls).toContain("transfer.cancel");
+    expect(state.row!.sealedAt).toBeNull();
+    expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("write-failed");
   });
 
   it("stops at once when the person stops it, with nothing to unseal", async () => {
@@ -415,7 +617,27 @@ describe("MainComputerChange", () => {
     expect(state.row!.change).toBeNull();
     // They did not turn the Cloud Computer down: it is still offered.
     expect(state.row!.declinedCloudComputerIds).toEqual([]);
-    expect(renewals()).toBe(asked);
+    expect(renewals()).toBe(asked + 1);
+  });
+
+  it("asks at once after a stopped move whether the Cloud Computer waits again", async () => {
+    const cloud = await harness();
+    await cloud.change.start({ kind: "cloud-computer", computerId: "cc_chosen" });
+    await cloud.change.idle();
+    const asked = cloud.renewals();
+    await cloud.change.cancel();
+    await cloud.change.idle();
+    expect(cloud.state.row!.change).toBeNull();
+    expect(cloud.renewals()).toBe(asked + 1);
+
+    // Another Mac is offered from the devices, which this Home knows itself.
+    const other = await harness();
+    await other.change.start(mac);
+    await other.change.idle();
+    const before = other.renewals();
+    await other.change.cancel();
+    await other.change.idle();
+    expect(other.renewals()).toBe(before);
   });
 
   it("answers a narrowing only once the Account confirmed the move ended", async () => {
@@ -660,7 +882,7 @@ describe("MainComputerChange", () => {
       ...ports,
       resolveTarget: async (target) => {
         const resolved = await ports.resolveTarget(target);
-        if (resolved.kind === "device") requireReadyMoveDevice(machines(), resolved.deviceId);
+        if (resolved.kind === "device") requireReadyMoveDevice(machines(), resolved.deviceId, true);
         return resolved;
       },
     });

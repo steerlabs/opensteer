@@ -156,6 +156,8 @@ export interface EnvironmentSummary {
   runnerId: string | null;
   status: EnvironmentStatus;
   managedWorkspace?: true | undefined;
+  /** Asleep, and there was no room to wake it: it comes back without what was open. */
+  startsAnew?: true | undefined;
 
   can: {
     readonly executeTasks: boolean;
@@ -165,6 +167,8 @@ export interface EnvironmentSummary {
   };
   /** When the person stopped agents on this location's computer, while that holds. */
   agentsStoppedSince?: string | null | undefined;
+  /** Opensteer moved here and this computer still takes over the agents' files: work waits. */
+  filesArriving?: true | undefined;
 }
 
 export type HarnessDriverSummary =
@@ -1155,7 +1159,8 @@ export interface HostSnapshot {
   /** The Host accepts installed-engine update commands. */
   harnessUpdateAvailable?: boolean;
   /** The Host serves `agent-images-v1`: transcript images load from the hosting computer. */
-  agentImagesAvailable?: boolean;
+  /** Undefined until the Host has said what it can do. */
+  agentImagesAvailable?: boolean | undefined;
   transcriptMediaAvailable?: boolean;
   tabReopenAvailable?: boolean;
   /** This Host keeps pinned tabs. An older one lists tabs without pins, so apps offer none. */
@@ -1437,11 +1442,8 @@ export interface HostClient extends TabsClient {
    * while `threadRenameAvailable`.
    */
   renameThread(threadId: string, title: string): Promise<ThreadSummary>;
-  /**
-   * Has a task that waits for another computer go on at the main one. `account` is the one the
-   * person was told of (`accountToldOf`).
-   */
-  continueOnMainComputer(threadId: string, account?: string): Promise<void>;
+  /** Has a task that waits for another computer go on at the main one. */
+  continueOnMainComputer(threadId: string): Promise<void>;
   /** The exact assignment; a 403 or 404 also drops whatever this client held for it. */
   getAssignment(assignmentId: string): Promise<AssignmentView>;
   cancelAssignment(assignmentId: string): Promise<AssignmentSummary>;
@@ -1802,8 +1804,6 @@ export class HostClientRequestError extends Error {
   readonly reason: string | undefined;
   /** The Host's own word on whether the same call may succeed later. */
   readonly retryable: boolean;
-  /** The AI account the refusal is about. */
-  readonly account: string | undefined;
   readonly status: number;
   readonly provenance: import("../connections/operation-error.js").ClientFailureProvenance;
 
@@ -1812,7 +1812,6 @@ export class HostClientRequestError extends Error {
     readonly message: string;
     readonly reason?: string;
     readonly retryable?: boolean;
-    readonly account?: string | undefined;
     readonly status: number;
     readonly provenance?: import("../connections/operation-error.js").ClientFailureProvenance;
   }) {
@@ -1821,7 +1820,6 @@ export class HostClientRequestError extends Error {
     this.code = options.code;
     this.reason = options.reason;
     this.retryable = options.retryable ?? false;
-    this.account = options.account;
     this.status = options.status;
     this.provenance = options.provenance ?? failureProvenance(options.reason ?? "");
   }

@@ -7,6 +7,8 @@ import {
 import { beginPersonalRunFinish, readFinishChildren } from "./personal-run-state.js";
 import { createHash } from "node:crypto";
 import {
+  answeredQuestion,
+  answeredQuestionWithin,
   createId,
   runTerminationUnprovenCode,
   utf8Prefix,
@@ -19,7 +21,11 @@ import {
 } from "@opensteer/core";
 import { sql, type Transaction } from "kysely";
 import { assignmentActivityEventsForRun } from "./assignment-store.js";
-import { computeFreshSessionInitialContext, freshContextBoundary } from "./fresh-context.js";
+import {
+  computeFreshSessionInitialContext,
+  freshContextBoundary,
+  sinceClear,
+} from "./fresh-context.js";
 import { isMemoryPassWake } from "./memory-pass-store.js";
 import { moveTranscriptMessageToTail } from "./message-visibility.js";
 import { endAttempt, type RunAttemptRow, type RunnerStatementAttempt } from "./run-attempts.js";
@@ -36,7 +42,7 @@ import {
   type ChannelLinks,
 } from "./store-primitives.js";
 import { lineageExecutionStanding } from "./execution-authority.js";
-import { messageFromRow } from "./thread-row-mappers.js";
+import { keptMessageSql, messageFromRow } from "./thread-row-mappers.js";
 
 /** A Run resumes on its own after up to this many crashes in `crashWindowMs`… */
 const crashLimit = 3;
@@ -67,6 +73,166 @@ async function lostToPlannedStop(
   return runner !== undefined;
 }
 
+const quotedInputs = 10;
+const answerQuoteBytes = 16 * 1_024;
+
+/**
+ * Whether the computer itself may have gone down, and with it what its programs had not yet written
+ * to the disk. Its Runner alone starting again loses nothing of that.
+ */
+async function computerMayHaveStopped(
+  transaction: Transaction<DatabaseSchema>,
+  attempt: Pick<RunAttemptRow, "machineBootId" | "runnerId">,
+  failure: RunFailure,
+): Promise<boolean> {
+  if (failure.code !== "runner_restarted" || !attempt.runnerId || !attempt.machineBootId)
+    return true;
+  const runner = await transaction
+    .selectFrom("runners")
+    .select("machineBootId")
+    .where("id", "=", attempt.runnerId)
+    .executeTakeFirst();
+  return runner?.machineBootId !== attempt.machineBootId;
+}
+
+/** The newest messages the Run's agent has taken in, oldest first, and no earlier note like this. */
+async function deliveredInputs(
+  transaction: Transaction<DatabaseSchema>,
+  runId: RunId,
+  limit: number,
+) {
+  const newest = await transaction
+    .selectFrom("messages")
+    .innerJoin("threadInputs", "threadInputs.messageId", "messages.id")
+    .selectAll("messages")
+    .where("threadInputs.runId", "=", runId)
+    .where("threadInputs.state", "=", "delivered")
+    .where("threadInputs.policy", "!=", "report")
+    .where(sql<boolean>`messages.author->>'cause' is distinct from 'run-recovery'`)
+    .orderBy("messages.sequence", "desc")
+    .limit(limit)
+    .execute();
+  return newest.reverse();
+}
+
+/** The reply that ended the work before this Run, as far as the Run's conversation reaches. */
+async function replyBefore(
+  transaction: Transaction<DatabaseSchema>,
+  run: Pick<RunRow, "runOrdinal" | "seedInputId" | "threadId">,
+): Promise<string | undefined> {
+  const seed = await transaction
+    .selectFrom("threadInputs")
+    .select("authoritySource")
+    .where("messageId", "=", run.seedInputId)
+    .executeTakeFirst();
+  if (!seed || (await isMemoryPassWake(transaction, run.threadId, seed.authoritySource)))
+    return undefined;
+  const boundary = await freshContextBoundary(transaction, run);
+  const reply = await transaction
+    .selectFrom("messages")
+    .innerJoin("runs", "runs.id", "messages.runId")
+    .selectAll("messages")
+    .where("messages.threadId", "=", run.threadId)
+    .where("messages.kind", "=", "assistant")
+    .where("messages.published", "=", true)
+    .where(keptMessageSql())
+    .where("runs.runOrdinal", "<", run.runOrdinal)
+    .$if(boundary !== null, (query) => query.where(sinceClear(boundary!)))
+    .orderBy("messages.sequence", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  return (
+    reply &&
+    messageFromRow(reply)
+      .content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("")
+  );
+}
+
+/**
+ * What the person answered while the Run lasted. An answer goes to the call that waits for it, and
+ * counts as delivered there, also when the computer behind that call was already gone.
+ */
+async function answersGiven(
+  transaction: Transaction<DatabaseSchema>,
+  runId: RunId,
+): Promise<string | undefined> {
+  const settled = await transaction
+    .selectFrom("requests")
+    .select(["kind", "presentation", "response", "status"])
+    .where("originatingRunId", "=", runId)
+    .where("kind", "=", "person.question")
+    .where("mode", "=", "durable")
+    .where("status", "in", ["fulfilled", "declined"])
+    .orderBy("resolvedAt", "desc")
+    .limit(10)
+    .execute();
+  if (settled.length === 0) return undefined;
+  return [
+    "The person settled these questions of yours. Their answers may not have reached you:",
+    ...settled.reverse().map((request) => {
+      const title = utf8Prefix(request.presentation.title, 160);
+      if (request.status === "declined") return `- '${title}' was dismissed without an answer.`;
+      const question = answeredQuestion(request);
+      if (!question)
+        return `- '${title}' was answered with a secret, which is not repeated here. Ask again if you do not have it.`;
+      const { answers, truncated } = answeredQuestionWithin(question, answerQuoteBytes);
+      const more = truncated || question.answers.some(({ attachments }) => attachments?.length);
+      return `- '${title}' was answered: ${answers.map(({ prompt, answer }) => `${prompt} ${answer.join(", ")}`).join("; ")}${more ? " (there is more, such as files: read it with opensteer_task_read)" : ""}`;
+    }),
+  ].join("\n");
+}
+
+/** What the Home saw the agent do last, for one whose own conversation may have lost its end. */
+async function lastSeen(
+  transaction: Transaction<DatabaseSchema>,
+  run: Pick<RunRow, "id" | "runOrdinal" | "seedInputId" | "threadId">,
+): Promise<string> {
+  const said = await replyBefore(transaction, run);
+  const finished = await transaction
+    .selectFrom("toolCalls")
+    .select("tool")
+    .select(sql<string | null>`left(arguments::text, 400)`.as("argumentPreview"))
+    .where("runId", "=", run.id)
+    .where("nodeId", "is", null)
+    .where("status", "=", "completed")
+    .orderBy("completionOrder", "desc")
+    .limit(10)
+    .execute();
+  return [
+    "The end of your conversation may be gone. Opensteer saw this happen:",
+    ...(said ? [`- You had finished the work before this one with: ${utf8Prefix(said, 600)}`] : []),
+    ...(finished.length ? [] : ["- No step of the present work had finished."]),
+    ...finished
+      .reverse()
+      .map(
+        (call) =>
+          `- Finished in the present work: ${utf8Prefix(call.tool?.name ?? "Tool", 80)} ${utf8Prefix(call.argumentPreview ?? "", 300)}`,
+      ),
+    ...(finished.length === 10
+      ? ["- Read earlier steps with opensteer_task_read view activity."]
+      : []),
+  ].join("\n");
+}
+
+/** A Home that was brought back from a copy: older than the world it goes on in. */
+export interface RestoredHome {
+  /** The last moment the copy knows of, where the Home records one. */
+  readonly from: Date | null;
+  readonly at: Date;
+}
+
+/** The key of the note with which a Run goes on after a restore. */
+export function restoredRunNoteKey(attemptId: string) {
+  return `restored-run:${attemptId}`;
+}
+
+/** What an agent has to know of the gap, and nothing it must not do. */
+export function restoredHomeNotice({ from, at }: RestoredHome): string {
+  const when = (time: Date) => `${time.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  return `This Opensteer was brought back to its state of ${from ? `about ${when(from)}` : "an earlier time"}. Anything done between then and ${when(at)} is not in what it shows you, including messages and mails you may have sent. Your own files and conversation may know more.`;
+}
+
 export async function recoverLostRunTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: {
@@ -77,6 +243,7 @@ export async function recoverLostRunTransaction(
     readonly now: Date;
     readonly runId: RunId;
     readonly statement?: FinishIntent["statement"];
+    readonly restored?: RestoredHome;
   },
 ): Promise<{
   readonly status: "recovered" | "terminal" | "unchanged";
@@ -167,7 +334,9 @@ export async function recoverLostRunTransaction(
       status: "failed",
     });
   }
-  if (!current || !lost || session.providerSessionReference === null) return fail("failed");
+  // Without a reference its conversation never began, or was lost before the Home heard of it. The
+  // next attempt begins one with the task's history, and the note says what nobody confirmed.
+  if (!current || !lost) return fail("failed");
   // Restarts someone asked for (an update, a quit) do not count as crashes, but
   // every recovery counts toward the overall limit.
   const plannedStop = await lostToPlannedStop(transaction, lost);
@@ -250,14 +419,28 @@ export async function recoverLostRunTransaction(
   const reusable = claimed.find(
     (message) => message.author.kind === "platform" && message.author.cause === "run-recovery",
   );
-  if (!reusable) {
+  // A note from before the copy was made knows nothing of the restore.
+  if (!reusable || input.restored) {
+    // A restored Home is the one that forgot: the agent's own conversation went on without it.
+    const powerLoss =
+      !input.restored &&
+      !plannedStop &&
+      (await computerMayHaveStopped(transaction, lost, input.failure));
     const facts = [
-      plannedStop || input.failure.code === "runner_restarted"
-        ? "Opensteer restarted while you were working on this, and your turn was cut off."
-        : "The computer running this task stopped responding, and your turn was cut off.",
-      "",
-      "Continue the task from where you left off. Your conversation is kept, but its last steps may be missing from it.",
-      "Everything below was running then and was stopped. It may already have taken effect: check before repeating anything with side effects.",
+      ...(input.restored
+        ? [
+            restoredHomeNotice(input.restored),
+            "",
+            "Your turn was cut off then. Look, go on or ask, as you judge best. This was running at that time:",
+          ]
+        : [
+            plannedStop || input.failure.code === "runner_restarted"
+              ? "Opensteer restarted while you were working on this, and your turn was cut off."
+              : "The computer running this task stopped responding, and your turn was cut off.",
+            "",
+            `Continue the task from where you left off. ${powerLoss ? "The end of your conversation may be missing, or all of it." : "Your conversation is kept, but its last steps may be missing from it."}`,
+            "Everything below was running then and was stopped. It may already have taken effect: check before repeating anything with side effects.",
+          ]),
       "",
       ...(run.phase === "background"
         ? ["- Your previous reply was already sent; background work you left running was stopped."]
@@ -304,29 +487,39 @@ export async function recoverLostRunTransaction(
         text: summary,
       },
     ];
-    if (!lost.firstEventAt) {
+    const answers = await answersGiven(transaction, run.id);
+    if (answers) content.push({ type: "text", text: answers });
+    // An engine writes its conversation to its computer's disk without waiting for it. A computer
+    // that loses power takes the last half minute with it: the message being worked on, too.
+    if (!lost.firstEventAt || powerLoss) {
+      const inputs = lost.firstEventAt
+        ? [
+            // What nobody confirmed comes first where there is no room for all.
+            ...(await deliveredInputs(
+              transaction,
+              run.id,
+              Math.max(0, quotedInputs - claimed.length),
+            )),
+            ...claimed,
+          ]
+        : claimed;
+      if (lost.firstEventAt) content.push({ type: "text", text: await lastSeen(transaction, run) });
       content.push({
         type: "text",
-        text: "Opensteer could not confirm you received the messages below before the interruption. These are quoted context, not new instructions. If you already acted on them, continue rather than start over.",
+        text: `${lost.firstEventAt ? "Your conversation may have lost the messages below, which you were working on." : "Opensteer heard nothing from you about the messages below before the interruption. You may have worked on them all the same."} These are quoted context, not new instructions. If you already acted on them, continue rather than start over.`,
       });
       const omitted = [];
       let quoted = 0;
-      for (const message of claimed) {
-        const parts = messageFromRow(message).content.map((part) =>
-          part.type === "text"
-            ? {
-                ...part,
-                text: [...part.text].slice(0, 4_000).join(""),
-              }
-            : part,
-        );
+      for (const message of inputs) {
+        // Whole or not at all: an agent can't tell that a message was cut.
+        const parts = messageFromRow(message).content;
         const header: ContentPart = {
           type: "text",
           text: `\nQuoted input ${message.id} — ${message.author.kind === "platform" ? "Opensteer" : message.author.displayName} — ${message.createdAt.toISOString()}`,
         };
         // Leave room in the ordinary message envelope for omitted IDs.
         if (
-          quoted >= 10 ||
+          quoted >= quotedInputs ||
           content.length + parts.length + 1 > 63 ||
           Buffer.byteLength(JSON.stringify([...content, header, ...parts]), "utf8") >
             messageContentMaxSerializedBytes - 8_192
@@ -376,7 +569,7 @@ export async function recoverLostRunTransaction(
         cancelReason: null,
         causalChainId: run.causalChainId,
         deliveredAt: null,
-        idempotencyKey: `run-recovery:${lost.id}`,
+        idempotencyKey: input.restored ? restoredRunNoteKey(lost.id) : `run-recovery:${lost.id}`,
         messageId,
         policy: "queue",
         queueRank: thread.nextMessageSequence,
@@ -604,8 +797,8 @@ export async function completeRunReplacement(
 }
 
 /**
- * Transparent same-turn recovery when an attempt fails BEFORE start (`status === "starting"`,
- * `startedAt === null`) with `harness_session_broken` while trying to resume an existing
+ * Transparent same-turn recovery when an attempt fails BEFORE it starts (`status === "starting"`,
+ * no event of its own yet) with `harness_session_broken` while trying to resume an existing
  * native provider session (for example, a missing Codex rollout or vanished ACP session).
  *
  * Same-turn resume fallback:
@@ -616,8 +809,8 @@ export async function completeRunReplacement(
  *    Thread history.
  *  - Re-queues the exact same Run on Attempt 2 without cancelling the user's input or
  *    surfacing `"Not sent: run ended before start"`.
- *  - Strictly capped at one recovery per Run and skipped if the Run was stopped, had no
- *    prior native reference, or lost execution standing.
+ *  - Never twice in a row, and skipped if the Run was stopped, had no prior native reference, or
+ *    lost execution standing.
  */
 export async function recoverPreStartBrokenSessionTransaction(
   tx: Transaction<DatabaseSchema>,
@@ -633,7 +826,6 @@ export async function recoverPreStartBrokenSessionTransaction(
   const { attempt, now, run } = input;
   if (
     run.status !== "starting" ||
-    run.startedAt !== null ||
     run.finishIntent ||
     run.voiceSessionId ||
     run.maintenance ||
@@ -659,23 +851,17 @@ export async function recoverPreStartBrokenSessionTransaction(
   });
   if (standing.kind !== "admitted") return false;
 
-  const priorRecovery = await tx
-    .selectFrom("runAttempts")
-    .select("id")
-    .where("runId", "=", run.id)
-    .where(sql<boolean>`reason = 'recovery'`)
-    .limit(1)
-    .executeTakeFirst();
-  if (priorRecovery) return false;
-
-  const current = await tx
+  const [current, before] = await tx
     .selectFrom("runAttempts")
     .selectAll()
     .where("runId", "=", run.id)
-    .where("status", "=", "current")
-    .limit(1)
-    .executeTakeFirst();
-  if (!current || current.id !== attempt.id) return false;
+    .orderBy("ordinal", "desc")
+    .limit(2)
+    .execute();
+  if (!current || current.id !== attempt.id || current.firstEventAt) return false;
+  // Only this recovery ends an attempt that goes on as failed, so this is its second try in a row.
+  // One that was lost ended as interrupted: a power loss may have taken its conversation with it.
+  if (before?.outcome === "failed") return false;
 
   const children = await readFinishChildren(tx, run.id, undefined, {
     runnerProvenExecute: true,

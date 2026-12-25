@@ -343,6 +343,15 @@ it("caps high-entropy previews and preserves literal percent filenames without a
     expect(await mint(source)).toHaveProperty("status", "unavailable");
 });
 
+it("previews a photo as large as phones take them", async () => {
+  const file = path.join(root, "home/phone.jpg");
+  await sharp({ create: { width: 8160, height: 6144, channels: 3, background: "red" } })
+    .grayscale()
+    .jpeg()
+    .toFile(file);
+  expect(await mint(file, "preview")).toMatchObject({ status: "ok", width: 1280, height: 964 });
+});
+
 it("preserves JPEG, WebP and AVIF originals and converts their previews to WebP", async () => {
   for (const format of ["jpeg", "webp", "avif"] as const) {
     const bytes = await sharp({ create: { width: 16, height: 8, channels: 3, background: "red" } })

@@ -20,7 +20,7 @@ import { ContinueOnMainNotice } from "./continue-on-main-notice.js";
 import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
 import { useOutboxTranscript } from "@opensteer/client/react";
 import { hostMessageOutbox, splitLocalMessages } from "@opensteer/client/host";
-import { useThreadVisits, useWakeWhileWriting } from "@opensteer/client/react";
+import { useThreadVisits, useWakeForPerson } from "@opensteer/client/react";
 import type { PasswordsSetupOffer } from "@opensteer/client/host";
 import { readTail, type TailReading } from "@opensteer/shared/tailFollow";
 import {
@@ -420,7 +420,8 @@ const ThreadView = memo(function ThreadView({
     reportFailure,
     startingEnvironmentIds,
   } = shell;
-  const wakeWhileWriting = useWakeWhileWriting(hostClient, taskComputer);
+  const archived = thread.status === "archived";
+  const wakeComputer = useWakeForPerson(hostClient, taskComputer, archived ? undefined : thread.id);
   const pickerActions = useModelPickerActions(hostClient, reportFailure);
   // This task's handed-out work, its questions and its browsers, and nothing of anyone else's.
   const scope = useThreadScope(hostClient, thread.id, entries);
@@ -1228,14 +1229,15 @@ const ThreadView = memo(function ThreadView({
 
   const canRespond = useHostSelector(hostClient, selectCanRespond) && detailCurrent;
   const connectionLive = useConnectionLive(hostClient.connection);
-  const live = detailCurrent && connectionLive && environmentStatus === "connected";
-  // What this client holds of the account is current only while it is live.
+  const current = detailCurrent && connectionLive;
+  const live = current && environmentStatus === "connected";
+  // It can be the computer that everything waits for, so it need not be connected.
   const startHold = useHostSelector(
     hostClient,
     useCallback(
       (snapshot: HostSnapshot) =>
-        live ? threadStartHold({ environments: snapshot.environments, runQueue, thread }) : null,
-      [live, runQueue, thread],
+        current ? threadStartHold({ environments: snapshot.environments, runQueue, thread }) : null,
+      [current, runQueue, thread],
     ),
   );
   // A task whose origin ended, or whose computer was removed, takes no more messages.
@@ -1272,7 +1274,7 @@ const ThreadView = memo(function ThreadView({
     const name = taskComputer?.name ?? thread.runnerLabel;
     taskLabel = (
       <>
-        {taskComputer && wakesForTask(taskComputer) ? "Asleep" : "Offline"}
+        {taskComputer && wakesForTask(taskComputer) ? (startHold ? "Waking" : "Asleep") : "Offline"}
         <span className="thread__connection-name">{` · ${name}`}</span>
       </>
     );
@@ -2009,9 +2011,9 @@ const ThreadView = memo(function ThreadView({
                         ? () => focusOpenRequest(bodyRef.current)
                         : undefined
                     }
-                    readOnly={thread.status === "archived"}
+                    readOnly={archived}
                     onStop={stoppable ? stop : undefined}
-                    onWrite={wakeWhileWriting}
+                    onWrite={wakeComputer}
                     placeholder={composerPlaceholder}
                     question={dockQuestion}
                     recipient={approvalOpen ? null : recipient}

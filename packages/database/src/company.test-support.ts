@@ -1,6 +1,12 @@
 import { parseCompanyRules } from "@opensteer/core";
 import type { Kysely } from "kysely";
-import { Company, companyInForce, companyOf, type CompanyInForce } from "./company.js";
+import {
+  Company,
+  companyInForce,
+  companyOf,
+  wholeCompanyOf,
+  type CompanyInForce,
+} from "./company.js";
 import type { DatabaseSchema } from "./schema.js";
 
 /** What a Home without a company answers with. */
@@ -47,7 +53,7 @@ export function putCompanyInForce(
     held: given.closed ?? given.held ?? null,
     closed: given.closed !== undefined,
   });
-  companyOf(database).set(next);
+  wholeCompanyOf(database).set(next);
   return next;
 }
 let revisions = 0;

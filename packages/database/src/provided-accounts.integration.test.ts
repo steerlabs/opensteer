@@ -332,7 +332,7 @@ describeStore("The AI accounts of a company", (it) => {
     expect(await said(given.id)).toBe("Acme AI can't be reached from this computer right now.");
   });
 
-  it("comes first of what the person chose only while their own may not work", async ({
+  it("is all that counts of what the person chose only while their own may not work", async ({
     storeFixture,
   }) => {
     const { database, store } = storeFixture;
@@ -341,20 +341,28 @@ describeStore("The AI accounts of a company", (it) => {
       "company-choices",
     );
     const own = harnessInstance.id;
-    for (const harnessInstanceId of [given.id, own])
-      await store.rememberExecutionChoice(userId, {
+    const choose = (harnessInstanceId: HarnessInstanceId) =>
+      store.rememberExecutionChoice(userId, {
         selection: { environmentId, harnessInstanceId, modelSelection: pick("gpt-6-luna") },
       });
+    const limited = { ...rules, limits: { companyOnly: ["accounts"] } };
     const chosen = async () => {
       const { history } = await store.getExecutionPreferences(userId);
       const settings = await readPersonalSettings(database, userId);
       expect(settings.executionPreferences.history).toEqual(history);
       return history.map(({ harnessInstanceId }) => harnessInstanceId);
     };
+    // With nothing else chosen it stays, and the app says why it can't run.
+    await choose(own);
+    putCompanyInForce(database, limited, { secrets });
+    expect(await chosen()).toEqual([own]);
+    await choose(given.id);
+    await choose(own);
     putCompanyInForce(database, rules, { secrets });
     expect(await chosen()).toEqual([own, given.id]);
-    putCompanyInForce(database, { ...rules, limits: { companyOnly: ["accounts"] } }, { secrets });
-    expect(await chosen()).toEqual([given.id, own]);
+    // One of theirs must not hold back new tasks for a sign-in nobody can make.
+    putCompanyInForce(database, limited, { secrets });
+    expect(await chosen()).toEqual([given.id]);
     putCompanyInForce(database, rules, { secrets });
     expect(await chosen()).toEqual([own, given.id]);
   });

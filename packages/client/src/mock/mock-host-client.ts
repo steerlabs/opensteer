@@ -5997,9 +5997,8 @@ export class MockHostClient implements HostClient {
     );
   }
 
-  async continueOnMainComputer(threadId: string, account?: string): Promise<void> {
+  async continueOnMainComputer(threadId: string): Promise<void> {
     await this.dispatch({
-      ...(account ? { account: HarnessInstanceIdSchema.parse(account) } : {}),
       idempotencyKey: `mock-continue-on-main:${crypto.randomUUID()}`,
       threadId: ThreadIdSchema.parse(threadId),
       type: "thread.continueOnMainComputer",

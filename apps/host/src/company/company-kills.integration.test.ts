@@ -1,5 +1,5 @@
 import { createId, type HostInstanceId, type UserId } from "@opensteer/core";
-import { companyOf, type DatabaseSchema } from "@opensteer/database";
+import { wholeCompanyOf, type DatabaseSchema } from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
 import type { Kysely } from "kysely";
 import { afterEach, expect, vi } from "vitest";
@@ -101,7 +101,7 @@ describeStore("A Host that ends at every step", (it) => {
       }
   };
   const inForce = (database: Kysely<DatabaseSchema>) => {
-    const current = companyOf(database).current;
+    const current = wholeCompanyOf(database).current;
     return [current?.policy?.access ?? null, current?.secrets.get("acme-ai") ?? null];
   };
   const joined = async (home: TestHome, company: Company) => {
@@ -265,7 +265,7 @@ describeStore("A Host that ends at every step", (it) => {
           await home.takenBack();
           await home.settled();
           expect(await home.row(), where).toBeUndefined();
-          expect(companyOf(database).current, where).toBeNull();
+          expect(wholeCompanyOf(database).current, where).toBeNull();
           expect(await company.live(ann), where).toBe(0);
         },
       },

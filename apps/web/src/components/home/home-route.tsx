@@ -2,19 +2,19 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalSt
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { normalizeThreadFolder, type TaskGroupView } from "@opensteer/core";
 import {
-  accountGettingReady,
   assertMessageLogin,
+  blockedChoiceReason,
   companyRefuses,
   enqueueDraft,
   localRow,
   placementForSelection,
-  type ThreadPlacementOption,
+  type NewTaskExecution,
 } from "@opensteer/client/host";
 import {
   useClientConnection,
   useHomeSuggestions,
   useTaskStarts,
-  useWakeWhileWriting,
+  useWakeForPerson,
   useWorkspaceWake,
 } from "@opensteer/client/react";
 import { clientScopeKey } from "@opensteer/client/connections";
@@ -190,18 +190,12 @@ function HomeDraft(props: HomeDraftProps) {
   );
 }
 
-function placeholderFor(
-  hasSelection: boolean,
-  blocked: ThreadPlacementOption | null,
-  canCreate: boolean,
-): string {
+function placeholderFor(execution: NewTaskExecution, canCreate: boolean): string {
   if (!canCreate) return "This computer can’t start tasks right now.";
-  if (blocked?.availability === "preparing")
-    return `${accountGettingReady(`${blocked.accountName} on ${blocked.whereLabel}`)} — wait for it or choose another option.`;
-  if (blocked)
-    return `${blocked.accountName} on ${blocked.whereLabel} is unavailable — choose another option or wait for it to reconnect.`;
-  if (!hasSelection) return "Choose an available model to start.";
-  return "Ask Opensteer to…";
+  return (
+    blockedChoiceReason(execution) ??
+    (execution.selection ? "Ask Opensteer to…" : "Choose an available model to start.")
+  );
 }
 
 function NewTaskComposer({
@@ -245,7 +239,6 @@ function NewTaskComposer({
   });
   const pickerActions = useModelPickerActions(hostClient, shell.reportFailure);
   const {
-    blockedPlacement,
     environmentId: activeEnvironmentId,
     placements: environmentPlacements,
     selection,
@@ -256,13 +249,12 @@ function NewTaskComposer({
     home: execution.computers.options.find((item) => item.home),
     select: pickComputer,
   });
-  const wakeWhileWriting = useWakeWhileWriting(hostClient, activeComputer);
+  const wakeComputer = useWakeForPerson(hostClient, activeComputer, "new");
   const startingSelection = wake && !wake.sends ? null : selection;
   const canCreateThread = canCreate && startingSelection !== null;
   const inputRef = useRef<HTMLElement | null>(null);
-  const blockedReason = wake ? null : execution.blockedReason;
   const sendBlocked = outbox
-    ? (execution.accessReason ?? blockedReason)
+    ? execution.accessReason
     : presentClientIssue({ code: "storage-unavailable" }).title;
   /** Where the task would work, once it is started. */
   const workPlace = activeEnvironmentId
@@ -425,13 +417,9 @@ function NewTaskComposer({
           }}
           connection={hostClient.connection}
           onSend={startThread}
-          onWrite={wakeWhileWriting}
+          onWrite={wakeComputer}
           placeContext={placeContext}
-          placeholder={
-            wake || blockedReason
-              ? "Write a task…"
-              : placeholderFor(selection !== null, blockedPlacement, canCreate)
-          }
+          placeholder={wake ? "Write a task…" : placeholderFor(execution, canCreate)}
           references={(query) => personalReferenceCandidates(hostClient, query)}
           commands={
             startingSelection

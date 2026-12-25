@@ -15,7 +15,7 @@ import type { AesGcmSecretVault } from "@opensteer/access";
 import {
   companyHold,
   companyInForce,
-  companyOf,
+  wholeCompanyOf,
   readCompanyConnection,
   writeCompanyConnection,
   type Company,
@@ -49,7 +49,7 @@ import {
 import type { PersonActor } from "../commands/actor.js";
 import { systemLeaseClock, type LeaseKeeperClock } from "../main-computer/lease-keeper.js";
 import { DeadlineDrain, type BackoffNoLaterThan } from "../runtime/deadline-drain.js";
-import { refusedByCompany } from "./company-limits.js";
+import { limitsInWords, refusedByCompany } from "./company-limits.js";
 import {
   beingReplaced,
   companyGateClosed,
@@ -217,7 +217,7 @@ export class CompanyService {
     this.#options = options;
     this.#clock = options.clock ?? systemLeaseClock;
     this.#loopback = isLoopbackHostname(new URL(options.publicOrigin).hostname);
-    this.#company = companyOf(options.database);
+    this.#company = wholeCompanyOf(options.database);
     this.#company.subscribe(() => {
       this.#accounts = null;
       this.#plugins = null;
@@ -291,7 +291,7 @@ export class CompanyService {
       now: this.#wall(),
       rules: this.#company.current?.rules ?? null,
       limits: {
-        access: policy?.access ?? null,
+        says: [...limitsInWords(policy, this.#loopback)],
         refused: refusedByCompany(policy, this.#loopback),
       },
       knows: this.#key !== null,

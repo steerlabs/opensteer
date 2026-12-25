@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { companyOf, homeWorkWaiting } from "@opensteer/database";
+import { wholeCompanyOf, homeWorkWaiting } from "@opensteer/database";
 import { sql } from "kysely";
 import type { SystemFolderContent } from "@opensteer/shared/systemFolder";
 import { expect, it, vi, type TestContext } from "vitest";
@@ -498,9 +498,9 @@ it.for(servers)(
       if (over === "ended") continue;
       // The AI accounts have nothing here to take back, and say so. Then no trace is left.
       const { company: side, database } = parts();
-      side.reportAccounts(companyOf(database).current!, []);
+      side.reportAccounts(wholeCompanyOf(database).current!, []);
       await side.settled();
-      await vi.waitFor(() => expect(companyOf(database).current).toBeNull(), within);
+      await vi.waitFor(() => expect(wholeCompanyOf(database).current).toBeNull(), within);
       expect(await company.live(ann)).toBe(0);
     }
   },

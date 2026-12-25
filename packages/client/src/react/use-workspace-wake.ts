@@ -1,5 +1,12 @@
 import { EnvironmentIdSchema } from "@opensteer/core";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { clientScopeKey } from "../connections/connection-controller.js";
 import type { EnvironmentSummary, HostClient } from "../host/client.js";
 import {
@@ -53,15 +60,18 @@ export function useDraftComputer<Choice extends { readonly environmentId: string
 const askAgainMs = 30_000;
 
 /**
- * Starts a sleeping computer as the person begins to write, so that it is there when they send.
- * Opening a page or an old draft starts nothing.
+ * Starts a sleeping computer for the person, so that it is there when they send: as they open the
+ * task that `opens` names, and as they write, which is when to call what this returns. A page that
+ * comes back by itself, at a start or a reload, starts nothing. A browser knows it by the missing
+ * click or key; on a phone only a tap opens a task, and a page that needs none leaves `opens` out.
  */
-export function useWakeWhileWriting(
+export function useWakeForPerson(
   client: HostClient | null,
   computer: ExecutionComputer | null,
+  opens?: string,
 ): () => void {
   const asked = useRef({ environmentId: "", at: 0 });
-  return useCallback(() => {
+  const wake = useCallback(() => {
     if (!client || !computer || !wakesForTask(computer)) return;
     const { environmentId } = computer;
     const at = Date.now();
@@ -72,6 +82,15 @@ export function useWakeWhileWriting(
       environmentId: EnvironmentIdSchema.parse(environmentId),
     }).catch(() => undefined);
   }, [client, computer]);
+  const opened = useEffectEvent(() => {
+    const press = (globalThis.navigator as Partial<Navigator> | undefined)?.userActivation;
+    if (!press || press.isActive) wake();
+  });
+  // Once, for how it is at that moment: one that falls asleep later, under the open page, may.
+  useEffect(() => {
+    if (opens) opened();
+  }, [opens]);
+  return wake;
 }
 
 /** Most files are not on the sleeping computer, and one that is not is there before this. */
@@ -84,7 +103,7 @@ export function useFileWakeNotice(
   opening: boolean,
 ): string | null {
   const read = () => (opening ? client.transcriptFiles.sleepingComputer(threadId) : null);
-  const name = useSyncExternalStore(client.subscribe, read, read);
+  const waking = useSyncExternalStore(client.subscribe, read, read);
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     if (!opening) return;
@@ -94,7 +113,7 @@ export function useFileWakeNotice(
       setSlow(false);
     };
   }, [opening]);
-  return slow && name !== null ? `Waking ${name}. The file opens once it connects.` : null;
+  return slow && waking !== null ? `${waking} The file opens once it connects.` : null;
 }
 
 interface WakeAttempt {
@@ -256,7 +275,7 @@ export function useWorkspaceWake(
     message:
       failure +
       (sends
-        ? `${name} is asleep. It wakes as you write, which can incur charges.`
+        ? `${name} is asleep. It wakes when you start a task, which can incur charges.`
         : `${name} is offline. Waking it can incur charges.`),
     action: { label: current ? "Try again" : personal ? "Wake computer" : "Wake Linux", run: wake },
   };

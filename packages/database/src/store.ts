@@ -159,7 +159,7 @@ import {
 import * as executionStore from "./execution-store.js";
 import { threadsExecutingOnRunner } from "./execution-authority.js";
 import { type RunDispatchContext } from "./execution-store.js";
-import { companyOf, type Company } from "./company.js";
+import { wholeCompanyOf, type Company } from "./company.js";
 import * as harnessStore from "./harness-store.js";
 import {
   type CreateHarnessInstanceInput,
@@ -1459,7 +1459,7 @@ export class OpensteerStore {
   }
   /** The company of this Home, in memory. */
   get company(): Company {
-    return companyOf(this.#database);
+    return wholeCompanyOf(this.#database);
   }
   getModelAccess() {
     return harnessStore.getModelAccess(this.#database);

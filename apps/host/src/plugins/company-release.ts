@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { CompanyPlugin, RuntimeMode } from "@opensteer/core";
-import { companyElsewhere, companyOf, type PluginStore } from "@opensteer/database";
+import { companyElsewhere, wholeCompanyOf, type PluginStore } from "@opensteer/database";
 import { homeAddressesOnWire, type ThisHomeAddresses } from "@opensteer/shared/homeAddress";
 import { noCompanyInEngine, type EngineCompany } from "./engine-protocol.js";
 import type { CatalogRelease } from "./plugin-catalog.js";
@@ -129,7 +129,7 @@ export async function companyInEngine(
   home: ThisHomeAddresses,
   mode: RuntimeMode,
 ): Promise<EngineCompany> {
-  const company = companyOf(plugins.database);
+  const company = wholeCompanyOf(plugins.database);
   if (!company.current) return noCompanyInEngine;
   const given = async () => {
     const settings = await plugins.defaultPluginSettings();

@@ -376,8 +376,6 @@ export const HostApiErrorSchema = z.object({
   provenance: z.enum(["transport", "host", "proxy", "protocol", "local"]).optional(),
   machineId: DeviceRefusalContextSchema.shape.machineId.optional(),
   capability: DeviceRefusalContextSchema.shape.capability.optional(),
-  /** The AI account the refusal is about (`AccountOwnerChanges`). */
-  account: HarnessInstanceIdSchema.optional(),
   code: OpensteerErrorCodeSchema,
   message: z.string().min(1),
   reason: z.string().min(1).optional(),
@@ -427,8 +425,10 @@ const ThreadStartSchema = z.strictObject({
   content: MessageContentSchema,
   execution: MessageExecutionSchema.optional(),
   /**
-   * Whether the person picked the account and model of `execution`, or takes what the app starts
-   * on. Absent is picked. Sent only to a Host advertising `company-v1`.
+   * Whether the person picked the account and model of `execution`, or takes what the app starts on.
+   * Only `false` says anything, and only to a Home with a company: what its rules put first is then
+   * not kept as what the person chose last. A free model they picked comes as a choice of its own
+   * (`rememberFreePick`), from every app and to every Home. Sent only to one advertising `company-v1`.
    */
   picked: z.boolean().optional(),
   environmentId: EnvironmentIdSchema.optional(),
@@ -724,10 +724,9 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   /**
    * A task that stayed on another computer goes on at the main one, with its messages so far: in
    * Agent home if its folder was elsewhere, and though its last Run there was never confirmed as
-   * stopped. `account` is the one of another owner that a refusal told the person of.
+   * stopped.
    */
   z.strictObject({
-    account: HarnessInstanceIdSchema.optional(),
     idempotencyKey: idempotencyKeySchema,
     threadId: ThreadIdSchema,
     type: z.literal("thread.continueOnMainComputer"),

@@ -63,7 +63,7 @@ export class NativeMoveFiles implements MoveFilesPort {
     await replacePrivateFileAtomically(file, JSON.stringify(MoveRecordSchema.parse(record)));
   }
 
-  path(transferId: string, name: "archive" | "data-key" | "completion-token"): string {
+  path(transferId: string, name: "archive" | "arrived" | "data-key" | "completion-token"): string {
     return path.join(this.#attempt(transferId), name);
   }
 
@@ -144,6 +144,11 @@ export class NativeMoveFiles implements MoveFilesPort {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async removeDownload(transferId: string): Promise<void> {
+    for (const name of ["archive", "data-key", "completion-token"] as const)
+      await rm(this.path(transferId, name), { force: true });
   }
 
   async removeAttempt(transferId: string): Promise<void> {

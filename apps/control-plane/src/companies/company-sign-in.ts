@@ -76,7 +76,7 @@ export function entraTenant(issuer: string): string | undefined {
   )?.[1];
 }
 
-export const googleIssuer = "https://accounts.google.com";
+const googleIssuer = "https://accounts.google.com";
 
 type Claims = Readonly<Record<string, unknown>>;
 

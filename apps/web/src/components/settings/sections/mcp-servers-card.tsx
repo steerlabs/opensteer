@@ -34,7 +34,7 @@ export function McpServersCard({
 }) {
   const view = useMcpServers(client, environment, account);
   if (!view) return null;
-  const { error, list, reading, saving, servers, summary } = view;
+  const { error, list, reading, refused, saving, servers, summary } = view;
   return (
     <div className="card">
       <SettingsDisclosure
@@ -72,6 +72,7 @@ export function McpServersCard({
                       checking={reading}
                       key={server.name}
                       onRetry={() => void list.read()}
+                      mayAdd={refused === null}
                       onSignIn={
                         onSignIn && (() => onSignIn(server, () => list.signedIn(server.name)))
                       }
@@ -85,7 +86,7 @@ export function McpServersCard({
                   ))}
                 </ul>
               )}
-              <p className="mcp-servers__note">{mcpServersNote(engineName, servers)}</p>
+              <p className="mcp-servers__note">{mcpServersNote(engineName, servers, refused)}</p>
             </>
           )}
         </div>
@@ -97,6 +98,7 @@ export function McpServersCard({
 function McpServerRow({
   busy,
   checking,
+  mayAdd,
   onRetry,
   onSignIn,
   onSwitch,
@@ -104,6 +106,8 @@ function McpServerRow({
 }: {
   readonly busy: boolean;
   readonly checking: boolean;
+  /** Whether it may be signed in to and turned on. */
+  readonly mayAdd: boolean;
   readonly onRetry: () => void;
   readonly onSignIn: (() => void) | null;
   readonly onSwitch: (enabled: boolean) => void;
@@ -133,7 +137,7 @@ function McpServerRow({
           {checking ? "Checking…" : "Try again"}
         </button>
       ) : status === "sign-in" ? (
-        onSignIn ? (
+        onSignIn && mayAdd ? (
           <button
             aria-label={`Sign in to ${title}`}
             className="btn btn--small"
@@ -151,6 +155,7 @@ function McpServerRow({
         <SettingsSwitch
           busy={busy}
           checked={status === "on"}
+          disabled={status === "off" && !mayAdd}
           label={`Use ${title}`}
           onChange={onSwitch}
         />

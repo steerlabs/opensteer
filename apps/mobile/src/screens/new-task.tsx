@@ -8,7 +8,7 @@ import {
   useModelName,
   useNewTaskChoice,
   useTaskStarts,
-  useWakeWhileWriting,
+  useWakeForPerson,
   useWorkspaceWake,
 } from "@opensteer/client/react";
 import { type ActionLineValue } from "../ui/action-line.js";
@@ -283,10 +283,10 @@ function NewTask(
             execution,
           });
 
-  const wakeWhileWriting = useWakeWhileWriting(hostClient, selectedComputer);
+  const wakeComputer = useWakeForPerson(hostClient, selectedComputer);
   const changeText = (next: string): void => {
     setLine(null);
-    if (next !== text) wakeWhileWriting();
+    if (next !== text) wakeComputer();
     // A refused save keeps the words on screen; the store says it is unsaved.
     void drafts.writeDraft(deploymentId, userId, draftKey, next, { debounce: true }).catch(noop);
   };
@@ -533,8 +533,12 @@ function NewTask(
       hostClient={hostClient}
       inputRef={input}
       onChangeText={changeText}
-      onDictate={wakeWhileWriting}
-      onEditorFocus={props.onEditorFocus}
+      onDictate={wakeComputer}
+      onEditorFocus={() => {
+        // This page is also the app's first. The person's tap into the box is what opens a new task.
+        wakeComputer();
+        props.onEditorFocus?.();
+      }}
       onChooseAI={(pickerAttemptId, conversation) =>
         navigation.navigate("NewThread", {
           ...(conversation ? { conversation: true } : {}),
@@ -670,7 +674,7 @@ function selectNewTaskHost(snapshot: HostSnapshot) {
       ? (snapshot.company?.name ?? null)
       : null,
     /** The company may have a line to say here (`useCompanyHeld`): in force or over it has none. */
-    companyWaits: !["active", "ended", undefined].includes(snapshot.company?.status),
+    companyWaits: snapshot.company?.joined === true && snapshot.company.status !== "active",
     canCreate: snapshot.can?.createTasks === true,
     cloudStarting: cloudComputerStarting(snapshot),
     environments: snapshot.environments,

@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { HostClientRequestError } from "@opensteer/client/host";
 import { MockHostClient, type MockCompanyScene } from "@opensteer/client/mock";
 import { feedbackActions } from "@opensteer/client/feedback";
 import { useHostSnapshot } from "@opensteer/client/react";
@@ -8,7 +7,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ContinueOnMainNotice } from "../continue-on-main-notice.js";
 import { PopUpProvider } from "../pop-up.js";
 import { CompanyEndedNotice, CompanyHeldNotice } from "./company-notices.js";
 import CompanySection from "./company-page.js";
@@ -239,52 +237,4 @@ it("says once that a company joined by choice ended, until it is put away", asyn
   );
   expect(text()).toBe("");
   expect(client.getSnapshot().company).toBeNull();
-});
-
-it("moves a chat to an account of another owner only once the person read which it is", async () => {
-  await show(null, "joined");
-  const [first, ...others] = client.getSnapshot().environments;
-  const thread = { ...client.getSnapshot().threads[0]!, environmentId: first!.id, folder: null };
-  const away = { ...first!, kind: "local" as const, connected: false, managedWorkspace: false };
-  const main = { ...first!, id: "env_main", kind: "main" as const, name: "Studio Mac" };
-  const snapshot = {
-    ...client.getSnapshot(),
-    environments: [away, main, ...others.filter(({ kind }) => kind !== "main")],
-    workFollowsMainComputerAvailable: true,
-  };
-  vi.spyOn(client, "getSnapshot").mockReturnValue(snapshot as never);
-  const sentence = (name: string) => `This chat would go on with ${name}, your company's account.`;
-  const refusal = (name: string) =>
-    new HostClientRequestError({
-      account: `hin_${name}`,
-      code: "conflict",
-      message: sentence(name),
-      reason: "company-account-changes",
-      status: 409,
-    });
-  const go = vi
-    .spyOn(client, "continueOnMainComputer")
-    .mockRejectedValueOnce(refusal("Acme AI"))
-    .mockRejectedValueOnce(refusal("Acme Two"))
-    .mockResolvedValue(undefined);
-  await act(async () =>
-    root!.render(
-      <MemoryRouter>
-        <ContinueOnMainNotice runQueue={[]} thread={thread} />
-      </MemoryRouter>,
-    ),
-  );
-  expect(text()).not.toContain("would go on with");
-  await click("Continue on Studio Mac");
-  expect(text()).toContain(sentence("Acme AI"));
-  // It is nothing that went wrong.
-  expect(document.querySelector(".composer-notice--failed")).toBeNull();
-  await click("Continue on Studio Mac");
-  expect(text()).toContain(sentence("Acme Two"));
-  await click("Continue on Studio Mac");
-  expect(go.mock.calls).toEqual([
-    [thread.id, undefined],
-    [thread.id, "hin_Acme AI"],
-    [thread.id, "hin_Acme Two"],
-  ]);
 });

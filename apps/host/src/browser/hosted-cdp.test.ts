@@ -159,3 +159,149 @@ it("follows a nested iframe to its page without restarting the grace period", as
     f.cdp.close();
   }
 });
+
+/** A cloud browser whose tabs the test sets, and what the Home hears of them. */
+async function tabs(...ids: string[]) {
+  const socket = new EventEmitter();
+  const receive = (frame: unknown) => socket.emit("message", JSON.stringify(frame));
+  const row = (id: string) => ({
+    id: "tab-" + id,
+    targetId: id,
+    title: id,
+    url: "https://example.test/" + id,
+    openerId: null,
+    documentId: id,
+  });
+  const f = {
+    open: ids,
+    closed: [] as string[],
+    /** How often the browser was asked for its list. */
+    looks: 0,
+    says: (method: string, targetId: string) =>
+      receive({
+        method: "Target." + method,
+        params:
+          method === "targetDestroyed" ? { targetId } : { targetInfo: { type: "page", targetId } },
+      }),
+  };
+  const wire = Object.assign(socket, {
+    readyState: WebSocket.OPEN,
+    bufferedAmount: 0,
+    terminate: () => {},
+    send(frame: string) {
+      const { id, method } = JSON.parse(frame);
+      const answer = () =>
+        receive({ id, result: method === "Opensteer.tabs" ? { tabs: f.open.map(row) } : {} });
+      if (method === "Opensteer.tabs") f.looks++;
+      answer();
+    },
+  });
+  const cdp = new HostedCdp({
+    standard: true,
+    grant: async () => "ws://example.test",
+    authorize: async () => {},
+    connect: () => wire as unknown as WebSocket,
+    onEvent: () => {},
+    targets: async (_tabs, closed) => {
+      f.closed.push(...(closed ?? []));
+    },
+  });
+  await cdp.request({ method: "Target.getTargets" });
+  return { ...f, f, cdp };
+}
+
+it.each([
+  ["the word that it is gone comes alone", ["targetDestroyed"]],
+  ["another word of it comes first", ["targetInfoChanged", "targetDestroyed"]],
+  ["another word comes after it", ["targetDestroyed", "targetInfoChanged"]],
+])("says once that a tab is closed when %s", async (_, words) => {
+  const { cdp, f } = await tabs("one", "two");
+  try {
+    f.open = ["one"];
+    for (const word of words) f.says(word, "two");
+    await vi.waitFor(() => expect(f.closed).toEqual(["tab-two"]));
+    f.says("targetInfoChanged", "one");
+    await cdp.request({ method: "Target.getTargets" });
+    expect(f.closed).toEqual(["tab-two"]);
+  } finally {
+    cdp.close();
+  }
+});
+
+it("says that a tab is closed when the browser's own list still had it at the first look", async () => {
+  const { cdp, f } = await tabs("one", "two");
+  try {
+    const { looks } = f;
+    f.says("targetDestroyed", "two");
+    await vi.waitFor(() => expect(f.looks).toBeGreaterThan(looks));
+    expect(f.closed).toEqual([]);
+    // Nothing more is heard of it.
+    f.open = ["one"];
+    await vi.waitFor(() => expect(f.closed).toEqual(["tab-two"]));
+  } finally {
+    cdp.close();
+  }
+});
+
+it.each([
+  ["Chrome says so first", ["targetDestroyed", "list"]],
+  ["the list loses it first", ["list", "targetInfoChanged", "targetDestroyed"]],
+])(
+  "answers an agent's close once the Home has heard that the tab is gone: %s",
+  async (_, words) => {
+    const { cdp, f } = await tabs("one", "two");
+    try {
+      const answered = vi.fn();
+      const close = cdp
+        .request({ method: "Target.closeTarget", parameters: { targetId: "two" } })
+        .then(() => {
+          answered(f.closed.slice());
+          // The agent's script ends here.
+          cdp.close();
+        });
+      for (const word of words) {
+        // The browser has answered the close, and a look at its list after the last word.
+        const { looks } = f;
+        if (word !== "targetDestroyed" || words[0] !== word)
+          await cdp.request({ method: "Target.getTargets" });
+        expect(answered).not.toHaveBeenCalled();
+        if (word === "list") f.open = ["one"];
+        else {
+          f.says(word, word === "targetInfoChanged" ? "one" : "two");
+          await vi.waitFor(() => expect(f.looks).toBeGreaterThan(looks));
+        }
+      }
+      await close;
+      expect(answered).toHaveBeenCalledExactlyOnceWith(["tab-two"]);
+    } finally {
+      cdp.close();
+    }
+  },
+);
+
+it("does not hold up the close of a tab that stays, as one whose page asks first", async () => {
+  const { cdp, f } = await tabs("one", "two");
+  try {
+    const from = Date.now();
+    await cdp.request({ method: "Target.closeTarget", parameters: { targetId: "two" } });
+    expect(Date.now() - from).toBeLessThan(3_000);
+    expect(f.closed).toEqual([]);
+  } finally {
+    cdp.close();
+  }
+});
+
+it("never takes a tab for closed that is only missing from the list, or has a new target", async () => {
+  const { cdp, f } = await tabs("one", "two");
+  try {
+    f.open = ["one"];
+    f.says("targetInfoChanged", "one");
+    await cdp.request({ method: "Target.getTargets" });
+    f.open = ["one", "two"];
+    f.says("targetInfoChanged", "two");
+    await cdp.request({ method: "Target.getTargets" });
+    expect(f.closed).toEqual([]);
+  } finally {
+    cdp.close();
+  }
+});

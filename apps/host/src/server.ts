@@ -304,6 +304,7 @@ import Fastify, {
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import type WebSocket from "ws";
 import type { RawData } from "ws";
 import { z } from "zod";
@@ -518,7 +519,6 @@ export interface HostServerDependencies {
   readonly continueOnMainComputer?: (
     ownerId: UserId,
     threadId: import("@opensteer/core").ThreadId,
-    named?: import("@opensteer/core").HarnessInstanceId,
   ) => Promise<void>;
   /**
    * Moving Opensteer to another computer: the person's alone. Absent on a Home without an
@@ -808,6 +808,10 @@ export async function createHostServer(
   const threadService = new ThreadService(dependencies);
   const app = withBrowserCookies(
     Fastify({
+      // Whoever stands in front must close a quiet connection first. If the Home does, a call that
+      // sets off at that moment is lost, and the proxy answers it 502 because it may not repeat it.
+      // cloudflared closes after 90 s, Caddy after 2 min, Google's load balancer after 10 min.
+      keepAliveTimeout: 620_000,
       routerOptions: { maxParamLength: 8192 },
       bodyLimit: maxWebSocketFrameBytes,
       logger: options.logger ?? false,
@@ -1105,7 +1109,9 @@ export async function createHostServer(
             agentOperations.connectionOpened?.(bindingId, browser),
         }
       : undefined,
-    dependencies.sealedHome ? () => dependencies.sealedHome!.admit() : undefined,
+    dependencies.sealedHome
+      ? () => dependencies.sealedHome!.admit("an agent's browser connection")
+      : undefined,
   );
   registerAgentToolRoute(app, {
     callers: dependencies.agentTools.options.callers,
@@ -3100,7 +3106,7 @@ export async function createHostServer(
       case "thread.continueOnMainComputer": {
         if (readmit || !dependencies.continueOnMainComputer)
           throw new OpensteerError({ code: "not_found", message: "Task not found" });
-        await dependencies.continueOnMainComputer(userId, command.threadId, command.account);
+        await dependencies.continueOnMainComputer(userId, command.threadId);
         return { type: command.type };
       }
       case "thread.stop": {
@@ -4652,7 +4658,7 @@ export function attachRunnerSocket(
   let heartbeat: { newest: Message } | undefined;
   // While one report of a Run is written, the next ones arrive. They wait as one and are written in
   // one commit. Any other message of that Run closes the group, so each keeps its place.
-  const reports = new Map<string, Extract<Message, { type: "runner.event" }>[]>();
+  const reports = new Map<string, ReportsTogether>();
   const enqueue = (key: string, bytes: number, work: () => Promise<void>) => {
     const capacity = key.startsWith("receipt:")
       ? receipts
@@ -4750,24 +4756,33 @@ export function attachRunnerSocket(
       const lane = runnerMessageLane(message);
       const open = reports.get(lane);
       if (message.type === "runner.event" && reportsWithOthers(message.event.type)) {
-        if (open && open.length < maxReportsInOneCommit) {
-          open.push(message);
+        if (open && open.messages.length < maxReportsInOneCommit) {
+          open.messages.push(message);
+          open.followed.resolve();
           // Its place in the line goes with the group; only its size still counts until then.
           if (!enqueue(lane, item.frame.byteLength, async () => undefined)) return;
           continue;
         }
-        const group = [message];
+        open?.followed.resolve();
+        const group: ReportsTogether = {
+          messages: [message],
+          followed: Promise.withResolvers<void>(),
+        };
         reports.set(lane, group);
         if (
           !enqueue(lane, item.frame.byteLength, async () => {
+            // A finished thought is mostly followed at once by the tool it was about.
+            if (message.event.type === "reasoning.completed" && group.messages.length === 1)
+              await Promise.race([group.followed.promise, delay(thoughtFollowedMs)]);
             if (reports.get(lane) === group) reports.delete(lane);
-            await runners.handleReports(peer, group);
+            await runners.handleReports(peer, group.messages);
           })
         )
           return;
         continue;
       }
       if (open) reports.delete(lane);
+      open?.followed.resolve();
       if (
         !enqueue(lane, item.frame.byteLength, async () => {
           if (closing && (batch || message.type === "runner.power.sleeping")) return;
@@ -4784,6 +4799,13 @@ export function attachRunnerSocket(
 
 /** Bounds how long one commit holds back every other write. */
 const maxReportsInOneCommit = 16;
+/** How long a finished thought waits for a second report to share its commit. */
+const thoughtFollowedMs = 25;
+interface ReportsTogether {
+  readonly messages: Extract<Parameters<RunnerRegistry["handle"]>[1], { type: "runner.event" }>[];
+  /** Another message of the Run has come: into this group, or after it. */
+  readonly followed: PromiseWithResolvers<void>;
+}
 
 // This only identifies a refused phone proof; it never admits a partial descriptor.
 const androidPhoneProofSchema = z.object({

@@ -107,7 +107,6 @@ import {
   SequenceSchema,
   TaskGroupIdSchema,
   normalizeTaskGroupName,
-  HarnessInstanceIdSchema,
   ThreadIdSchema,
   ThreadTitleSchema,
   TimeZoneSchema,
@@ -4425,9 +4424,8 @@ export class HttpHostClient {
     return unwrapRpcResult(result);
   }
 
-  async continueOnMainComputer(threadId: string, account?: string): Promise<void> {
+  async continueOnMainComputer(threadId: string): Promise<void> {
     await this.dispatch({
-      ...(account ? { account: HarnessInstanceIdSchema.parse(account) } : {}),
       idempotencyKey: mutationIdempotencyKey("thread-continue-on-main"),
       threadId: ThreadIdSchema.parse(threadId),
       type: "thread.continueOnMainComputer",
@@ -6576,7 +6574,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       taskGroupsAvailable: available.has("task-group-order-v1"),
       taskGroupPinsAvailable: available.has("task-group-pins-v1"),
       harnessUpdateAvailable: available.has("harness-update-v1"),
-      agentImagesAvailable: available.has("agent-images-v1"),
+      agentImagesAvailable: capabilities ? available.has("agent-images-v1") : undefined,
       transcriptMediaAvailable: available.has("transcript-media-v1"),
       tabReopenAvailable: available.has("tab-reopen-v1"),
       tabPinsAvailable: available.has("tab-pins-v1"),
@@ -6655,7 +6653,7 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     taskGroupsAvailable: false,
     taskGroupPinsAvailable: false,
     harnessUpdateAvailable: false,
-    agentImagesAvailable: false,
+    agentImagesAvailable: undefined,
     assignments: {},
     threadAutomations: {},
     waitingRequests: [],

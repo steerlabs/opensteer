@@ -77,6 +77,11 @@ describe("the link that opens a company's page", () => {
     expect(companyJoinPath(server)).toBe(`/settings/company?server=${encoded}`);
   });
 
+  it("opens the same page when a later server says more in it", () => {
+    const later = `${companyLink(scheme, server)}&person=ann%40acme.com&join=now`;
+    expect(parseCompanyDeepLink(later, scheme)).toBe(server);
+  });
+
   it("is held until the window can take it, and only opens the page", () => {
     const links = companyLinks();
     expect(links.accept(companyLink(scheme, server))).toBe(true);
@@ -104,7 +109,6 @@ describe("the link that opens a company's page", () => {
     for (const value of [
       companyLink("com.opensteer.other", server),
       `${good}&server=https%3A%2F%2Fevil.example`,
-      `${good}&join=now`,
       `${good}#join`,
       good.replace(":/", "://evil.example/"),
       good.replace("/company", "/company/join"),

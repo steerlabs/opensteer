@@ -1,9 +1,15 @@
 import type { ThreadAccessMode } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
-import { CompanyStateSchema, driverWithinCeiling, type CompanyState } from "./company.js";
+import {
+  CompanyAnswerSchema,
+  CompanyStateSchema,
+  driverWithinCeiling,
+  type CompanyState,
+} from "./company.js";
 import { hostApi } from "./host-api.js";
 import { PersonalResourceDataSchema } from "./resources.js";
 import { RunnerHarnessDriverSchema } from "./runner.js";
+import { json } from "./wire-compatibility.test-support.js";
 
 const state = {
   source: "server",
@@ -11,6 +17,7 @@ const state = {
   name: "Acme",
   supportUrl: null,
   status: "active",
+  joined: true,
   locked: false,
   canLeave: true,
   person: { name: "Ann", email: "ann@acme.com" },
@@ -18,7 +25,10 @@ const state = {
   lastAnswerAt: "2026-12-22T10:00:00.000Z",
   freshUntil: null,
   revision: "r1",
-  limits: { access: "auto", refused: { accounts: "Not allowed by Acme." } },
+  limits: {
+    says: ["Only AI accounts from Acme can be used."],
+    refused: { accounts: "Not allowed by Acme." },
+  },
   provides: {
     instructions: true,
     skills: ["plain"],
@@ -72,6 +82,27 @@ describe("a Home's company as its apps read it", () => {
     expect(CompanyStateSchema.parse({ ...state, region: "eu" })).toEqual(state);
   });
 
+  it("keeps a word a newer Home says, so that no app loses its settings to one", () => {
+    const newer = {
+      company: {
+        ...state,
+        source: "device-management",
+        status: "paused",
+        provides: {
+          ...state.provides,
+          accounts: [{ ...state.provides.accounts[0]!, state: "trial" }],
+          plugins: [{ ...state.provides.plugins[0]!, state: "updating" }],
+        },
+        problem: "Acme paused this computer.",
+      },
+      joining: { server: "https://opensteer.acme.com", state: "asking-it", problem: null },
+      finishOn: null,
+    };
+    expect(CompanyAnswerSchema.parse(newer)).toEqual(newer);
+    // Of a closed list the words of today would be all there may ever be.
+    expect(JSON.stringify(json(CompanyAnswerSchema))).not.toMatch(/"(enum|const)"/u);
+  });
+
   it("takes four commands", () => {
     const takes = (command: object) =>
       hostApi["commands.dispatch"].payload.safeParse({ idempotencyKey: "k", ...command }).success;
@@ -117,6 +148,19 @@ describe("the modes an engine is offered with", () => {
     expect(driverWithinCeiling(within, upTo("auto"))).toEqual({
       ...within,
       withheldAccessModes: { modes: ["full-access"], reason: "Not allowed by Acme." },
+    });
+  });
+
+  it("leave out a mode only a newer Home knows", () => {
+    const newer = {
+      ...engine("approval-required"),
+      withheldAccessModes: {
+        modes: ["full-access", "unsupervised"],
+        reason: "Not allowed by Acme.",
+      },
+    };
+    expect(RunnerHarnessDriverSchema.parse(newer)).toMatchObject({
+      withheldAccessModes: { modes: ["full-access"] },
     });
   });
 

@@ -1843,7 +1843,8 @@ function handleTurnStart(message) {
     sendTurnCompleted("completed", undefined, id);
     return;
   }
-  if (scenario === "recovery-held") {
+  // A conversation that begins anew after a missing one works like the one that was lost.
+  if (scenario === "recovery-held" || scenario === "resume-missing") {
     recoveryHeldTurn(message);
     return;
   }

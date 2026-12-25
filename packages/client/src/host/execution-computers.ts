@@ -15,10 +15,9 @@ import {
   type ExecutionHistory,
   type ExecutionSelection,
 } from "./execution-preferences.js";
-import { composerExecutionSelection, placementForSelection } from "./model-catalog.js";
+import { placementForSelection } from "./model-catalog.js";
 
-import { chosenOn, selectionForDefaultModel, startingPlacement } from "@opensteer/core";
-export { selectionForExecutionComputer } from "@opensteer/core";
+import { newWorkChoice, startsOnFreeModels } from "@opensteer/core";
 import {
   environmentWakesForTask,
   threadPlacementOptions,
@@ -347,39 +346,23 @@ export function resolveComposerExecution(
     chosen !== null && (environmentId === null || chosen.environmentId === environmentId)
       ? chosen
       : null;
-  const activeRemembered =
-    environmentId !== null
-      ? (selectionForDefaultModel({
-          defaultModel: input.executionPreferences.defaultModel,
-          environmentId,
-          placements: runnable,
-        }) ??
-        chosenOn(input.executionPreferences.history, environmentId) ??
-        null)
-      : remembered;
-  const mainIds =
-    environmentId === null
-      ? new Set(
-          input.environments
-            .filter((environment) => environment.kind === "main")
-            .map(({ id }) => id),
-        )
-      : null;
+  const { defaultModel, history } = input.executionPreferences;
   // As the Home picks for new work, so the first AI someone signs in to is the one a task starts on.
-  const defaultPlacement = environmentTakingTasks
-    ? startingPlacement(
-        placements.filter(({ environmentId: at }) => mainIds === null || mainIds.has(at)),
-      )
-    : null;
-  const selection = environmentTakingTasks
-    ? composerExecutionSelection({
-        chosen: activeChosen,
-        defaultPlacement,
-        placements,
-        remembered: activeRemembered,
-      })
-    : null;
-  const blocked = selection === null ? (activeChosen ?? activeRemembered) : null;
+  const { blocked, selection } =
+    environmentId === null
+      ? { blocked: chosen ?? remembered, selection: null }
+      : newWorkChoice({
+          defaultModel,
+          environmentId,
+          freeModels: startsOnFreeModels({
+            catalogs: input.environments.flatMap(({ harnessCatalogs }) => harnessCatalogs),
+            defaultModel,
+            history,
+          }),
+          history,
+          picked: activeChosen,
+          placements: environmentTakingTasks ? placements : [],
+        });
   const blockedPlacement = blocked ? placementForSelection(placements, blocked) : null;
   const selectedPlacement = selection ? placementForSelection(placements, selection) : null;
   return {

@@ -438,7 +438,8 @@ export async function runRunnerDaemon(
               runtime.executionLeaseRunIds().length === 0 &&
               // The computer counts its quiet from the last look that found it busy, and looks
               // every 15 seconds. It never saw a shorter answer, and fell asleep between two.
-              runtime.runsQuietMs() >= 30_000)),
+              runtime.runsQuietMs() >= 30_000 &&
+              !runtime.expectsLook())),
         earlierBoots === "proven",
         workspace,
         workspace

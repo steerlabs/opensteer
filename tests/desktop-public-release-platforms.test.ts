@@ -23,7 +23,9 @@ import {
   assetsFor,
   draft,
   manifestSchema,
+  addHome,
   mergePreparedReleases,
+  releaseFiles,
   notesFor,
   prepareWindows,
   publicFeedURL,
@@ -1090,6 +1092,100 @@ describe("merge", () => {
       }),
     ).rejects.toThrow(/Invalid string/u);
     expect(publishRunnerCalled).toBe(false);
+  });
+});
+
+describe("add-home", () => {
+  const digest = (character: string) => `sha256:${character.repeat(64)}`;
+  const image = (name: string, character: string) =>
+    `ghcr.io/steerlabs/opensteer-home-${name}:${version}@${digest(character)}`;
+  const images = {
+    host: image("host", "a"),
+    gateway: image("gateway", "b"),
+    "channel-runtime": image("channel-runtime", "c"),
+  };
+  async function homePart(root: string, change: Record<string, unknown> = {}) {
+    const dir = await mkdtemp(path.join(root, "home-"));
+    await writeFile(path.join(dir, "opensteer-home.sh"), "#!/usr/bin/env bash\n");
+    const installerSha256 = await sha256File(path.join(dir, "opensteer-home.sh"));
+    await writeFile(
+      path.join(dir, "home.json"),
+      JSON.stringify({ version, sourceSha, images, installerSha256, ...change }),
+    );
+    return dir;
+  }
+
+  it("names the Home's images and carries its installer beside the unchanged apps", async () => {
+    const root = await scratch();
+    const mac = await macPart(root, "beta");
+    const windows = await windowsPart(root, "beta");
+    const dir = path.join(root, "apps");
+    const apps = await mergePreparedReleases({
+      macDir: mac.dir,
+      windowsDir: windows.out,
+      out: dir,
+    });
+    const out = path.join(root, "prepared");
+    const manifest = await addHome({ dir, homeDir: await homePart(root), out });
+    expect(manifest).toEqual({ ...apps, home: { images }, assets: manifest.assets });
+    expect(Object.keys(manifest.assets)).toEqual(assetsFor("beta", COMBINED_PLATFORMS, true));
+    for (const name of assetsFor("beta", COMBINED_PLATFORMS))
+      if (name !== "SHA256SUMS") expect(manifest.assets[name]).toBe(apps.assets[name]);
+    expect((await readdir(out)).sort()).toEqual(releaseFiles(manifest).sort());
+    expect(
+      manifestSchema.parse(JSON.parse(await readFile(path.join(out, "release.json"), "utf8"))),
+    ).toEqual(manifest);
+
+    const uploads: string[] = [];
+    await draft(out, "steerlabs/opensteer", async (_exe, args) => {
+      uploads.push(...args.filter((arg) => arg.startsWith(`${out}${path.sep}`)));
+      return "";
+    });
+    expect(uploads.map((file) => path.basename(file)).sort()).toEqual(
+      releaseFiles(manifest).sort(),
+    );
+    await expect(
+      addHome({ dir: out, homeDir: await homePart(root), out: path.join(root, "x") }),
+    ).rejects.toThrow(/already names its Home/u);
+  });
+
+  it("refuses a Home of another source, other names and a changed installer, leaving nothing", async () => {
+    const root = await scratch();
+    const { dir } = await macPart(root, "beta");
+    const out = path.join(root, "prepared");
+    for (const [change, refusal] of [
+      [{ sourceSha: "f".repeat(40) }, /disagree on version\/source/u],
+      [{ version: "9.9.9" }, /disagree on version\/source/u],
+      [{ installerSha256: "0".repeat(64) }, /Asset differs: opensteer-home\.sh/u],
+      [{ images: { ...images, host: image("gateway", "a") } }, /Home images disagree/u],
+      [{ images: { ...images, host: image("host", "b") } }, /Home images disagree/u],
+      [
+        { images: { ...images, host: images.host.replace(version, "9.9.9") } },
+        /Home images disagree/u,
+      ],
+      [{ images: { ...images, host: images.host.split("@")[0] } }, /host/u],
+      [{ images: { ...images, host: images.host.replace("ghcr.io", "example.com") } }, /host/u],
+      [{ images: { ...images, runner: image("runner", "d") } }, /runner/u],
+    ] as const) {
+      await expect(addHome({ dir, homeDir: await homePart(root, change), out })).rejects.toThrow(
+        refusal,
+      );
+      expect(await readdir(root)).not.toContain("prepared");
+    }
+    const homeDir = await homePart(root);
+    await writeFile(path.join(homeDir, "extra"), "");
+    await expect(addHome({ dir, homeDir, out })).rejects.toThrow(/Unexpected or missing/u);
+  });
+
+  it("refuses a manifest whose Home and files disagree", async () => {
+    const root = await scratch();
+    const { dir } = await macPart(root, "beta");
+    const apps = JSON.parse(await readFile(path.join(dir, "release.json"), "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(manifestSchema.safeParse(apps).success).toBe(true);
+    expect(manifestSchema.safeParse({ ...apps, home: { images } }).success).toBe(false);
   });
 });
 

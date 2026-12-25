@@ -272,6 +272,16 @@ export function environmentWakesForTask(
   );
 }
 
+/** What is said of a sleeping computer while something waits for it. */
+export function wakingWords({
+  name,
+  startsAnew,
+}: Pick<EnvironmentSummary, "name" | "startsAnew">): string {
+  return startsAnew
+    ? `There was no room to wake ${name}, so it starts anew. Your files are there, programs that were open are not.`
+    : `Waking ${name}.`;
+}
+
 function placementOption(
   environment: EnvironmentSummary,
   harness: HarnessSummary,

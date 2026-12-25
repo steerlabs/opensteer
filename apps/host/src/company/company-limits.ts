@@ -7,7 +7,7 @@ import {
   type CompanyPolicy,
 } from "@opensteer/core";
 import type { CompanyInForce } from "@opensteer/database";
-import type { CompanyRefusable, CompanyState } from "@opensteer/protocol";
+import { taskModeNames, type CompanyRefusable, type CompanyState } from "@opensteer/protocol";
 import { commandAdds, type Command } from "@opensteer/protocol/command-table";
 
 /**
@@ -33,6 +33,27 @@ export function refusedByCompany(
     ...(loopback && policy.only.has("computers") ? ["phones" as const] : []),
   ];
   return Object.fromEntries(kinds.map((kind) => [kind, notAllowedBy(policy)]));
+}
+
+/** Every limit there is, as its apps say it: what a new one means is known here and nowhere else. */
+export function limitsInWords(policy: CompanyPolicy | null, loopback: boolean): readonly string[] {
+  if (!policy) return [];
+  const { access, by, only } = policy;
+  const kept: Readonly<Record<CompanyOnly, string>> = {
+    accounts: `Only AI accounts from ${by} can be used.`,
+    plugins: `Only plugins from ${by} can be used.`,
+    agents: "Agents from outside Opensteer can’t connect.",
+    computers: `Other computers${loopback ? " and phones" : ""} can’t be added.`,
+  };
+  return [
+    // Full access is no limit.
+    ...(access && access !== "full-access"
+      ? [`Agents get “${taskModeNames[access]}” access at most.`]
+      : []),
+    ...Object.entries(kept).flatMap(([kind, words]) =>
+      only.has(kind as CompanyOnly) ? words : [],
+    ),
+  ];
 }
 
 /**

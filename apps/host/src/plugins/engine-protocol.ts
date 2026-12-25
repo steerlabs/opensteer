@@ -311,7 +311,7 @@ export const isHomeRefusal = (reason: string | undefined): reason is string =>
  * origin leads whatever it names. Nor does one lead to this computer, but for a `development` build,
  * whose services all run on it.
  */
-export const EngineCompanySchema = z.strictObject({
+const EngineCompanySchema = z.strictObject({
   inForce: z.custom<CompanyElsewhere>((value) => value === null || isRecord(value)),
   /** By plugin, its exact origins. */
   origins: z.record(id, z.array(id)),

@@ -1972,7 +1972,7 @@ integration("Host vertical slice", () => {
     expect(await runtime.settleExecutionLeases()).toBe(preExpiryPasses);
     await advanceExecutionClock(clock, runtime, 1);
     expect(await runtime.settleExecutionLeases()).toBeGreaterThan(preExpiryPasses);
-    await waitForCondition(async () => (await runStatus()) === "failed", 30_000);
+    await waitForCondition(async () => (await runStatus()) === "queued", 30_000);
     const evidence = await mkdtemp(join(tmpdir(), "opensteer-disconnect-clock-"));
     await writeFile(
       join(evidence, "lease.json"),
@@ -1992,23 +1992,40 @@ integration("Host vertical slice", () => {
       ) + "\n",
     );
     console.info(`Disconnect lease clock evidence: ${evidence}`);
-    await expect(
-      runtime.store.database
-        .selectFrom("commands")
-        .select("status")
-        .where("id", "=", admittedCommand.id)
-        .executeTakeFirstOrThrow(),
-    ).resolves.toEqual({ status: "succeeded" });
-    await expect(
-      runtime.store.database
-        .selectFrom("runs")
-        .select(["status", "failure"])
-        .where("id", "=", admittedRun.id)
-        .executeTakeFirstOrThrow(),
-    ).resolves.toMatchObject({
-      status: "failed",
-      failure: { code: "execution_binding_expired" },
-    });
+    // The Run goes on once its computer is back. Nobody knows what it had done, and its agent reads
+    // that first, with the message.
+    const { database } = runtime.store;
+    const commands = await database
+      .selectFrom("commands")
+      .select(["id", "status"])
+      .where("runId", "=", admittedRun.id)
+      .where("type", "=", "run.execute")
+      .orderBy("createdAt")
+      .execute();
+    expect(commands).toEqual([
+      { id: admittedCommand.id, status: "succeeded" },
+      { id: expect.any(String), status: "pending" },
+    ]);
+    expect(
+      await database
+        .selectFrom("runAttempts")
+        .select(["outcome", "reason"])
+        .where("runId", "=", admittedRun.id)
+        .orderBy("ordinal")
+        .execute(),
+    ).toEqual([
+      { outcome: "interrupted", reason: "initial" },
+      { outcome: null, reason: "recovery" },
+    ]);
+    const [note] = await database
+      .selectFrom("messages")
+      .select("content")
+      .where("runId", "=", admittedRun.id)
+      .where("kind", "=", "continuation")
+      .execute();
+    expect(JSON.stringify(note?.content)).toMatch(
+      /turn was cut off.*Keep running until disconnected/u,
+    );
   }, 60_000);
 
   it("cancels a Browser Request whose session a Host restart ended, and keeps its Run", async () => {

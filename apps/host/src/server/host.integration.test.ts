@@ -2389,6 +2389,8 @@ describe("durable harness catalogs", () => {
     readonly runnerOwner?: UserId;
     /** An existing-CLI profile belongs to the machine; a private one does not. */
     readonly stateKind?: "ambient" | "isolated";
+    /** The company's key of the profile, when it gave it. */
+    readonly providedBy?: string;
   }) {
     const runnerId = options.resourcePlace?.runnerId ?? createId("runner");
     const environment = {
@@ -2406,7 +2408,7 @@ describe("durable harness catalogs", () => {
       id: harnessInstanceId,
       isDefault: true,
       name: "Opensteer",
-      providedBy: null,
+      providedBy: options.providedBy ?? null,
       runtimeRevision: 1,
       sourceId: "native",
       stateKind: options.stateKind ?? ("isolated" as const),
@@ -2523,6 +2525,8 @@ describe("durable harness catalogs", () => {
       // The registry answers a generation only for a connected Runner.
       connectionGenerationFor: () => (options.connected ? 1 : undefined),
       isAvailable: () => options.connected,
+      startsAnew: () => false,
+      isAgentHomeArriving: () => false,
       offeredAgents: () =>
         options.connected ? { harnessDrivers: options.harnessDrivers ?? [] } : undefined,
       takesWork: () => options.connected,
@@ -4036,6 +4040,35 @@ describe("durable harness catalogs", () => {
       // The account's models are neither forgotten nor read again.
       expect(fixture.reconcileHarnesses).not.toHaveBeenCalled();
       expect(fixture.discardHarnessCatalog).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("neither lists nor changes the MCP servers of an account the company gave", async () => {
+    const fixture = harnessCatalogServer({
+      catalog: readyCatalog,
+      connected: true,
+      environmentKind: "main",
+      providedBy: "ai",
+    });
+    const app = await fixture.server;
+    const account = { environmentId, harnessInstanceId };
+    const server = { ...account, idempotencyKey: createId("command"), mcpServer: "natural" };
+    try {
+      for (const asked of [
+        injectRpcRequest(app, "harness.mcpServers.list", account),
+        ...[
+          { ...server, type: "harness.mcpServer.signIn" as const },
+          { ...server, enabled: false, type: "harness.mcpServer.set" as const },
+        ].map((command) => injectRpcRequest(app, "commands.dispatch", command)),
+      ])
+        expect((await asked).json()).toMatchObject({
+          ok: false,
+          error: { message: expect.stringMatching(/ manages this AI account\.$/u) },
+        });
+      expect(fixture.mcpServers).not.toHaveBeenCalled();
+      expect(fixture.manageHarnessAuthentication).not.toHaveBeenCalled();
     } finally {
       await app.close();
     }

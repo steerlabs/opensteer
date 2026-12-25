@@ -1,5 +1,7 @@
 import { apiVersionHeaders } from "@opensteer/deployment-authority";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import {
   createServer,
   type IncomingHttpHeaders,
@@ -7,7 +9,11 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import { createServer as createTcpServer, type AddressInfo } from "node:net";
+import { createServer as createHttpsServer } from "node:https";
+import { connect, createServer as createTcpServer, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import tls from "node:tls";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import {
@@ -759,6 +765,40 @@ describe("HostTransport", () => {
 
       // Leaving origin throws synchronously.
       expect(() => transport.webSocket("wss://evil.example/ws")).toThrow(/left its Host origin/);
+    });
+
+    it("goes over a connection that is open already, and still checks who answers", async () => {
+      const directory = await mkdtemp(join(tmpdir(), "opensteer-over-"));
+      const openssl =
+        "req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=home.example -addext subjectAltName=DNS:home.example -keyout key -out cert";
+      execFileSync("openssl", openssl.split(" "), { cwd: directory, stdio: "pipe" });
+      const cert = await readFile(join(directory, "cert"), "utf8");
+      const server = createHttpsServer({ cert, key: await readFile(join(directory, "key")) });
+      new WebSocketServer({ server }).on("connection", (ws) => ws.send("welcomed"));
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const { port } = server.address() as AddressInfo;
+      const trusted = tls.getCACertificates("default");
+      tls.setDefaultCACertificates([cert]);
+      // Neither name leads anywhere: only the given connection reaches the server.
+      const dial = async (host: string) => {
+        const over = connect(port, "127.0.0.1");
+        await once(over, "connect");
+        const hostOrigin = new URL(`https://${host}:${String(port)}`);
+        return createHostTransport({ hostOrigin, mode: "production" }).webSocket("/ws", { over });
+      };
+      try {
+        const socket = await dial("home.example");
+        const [message] = (await once(socket, "message")) as [Buffer];
+        expect(message.toString("utf8")).toBe("welcomed");
+        socket.terminate();
+        const [error] = (await once(await dial("other.example"), "error")) as [Error];
+        expect(error).toMatchObject({ code: "ERR_TLS_CERT_ALTNAME_INVALID" });
+      } finally {
+        tls.setDefaultCACertificates(trusted);
+        server.close();
+        await rm(directory, { recursive: true, force: true });
+      }
     });
   });
 });

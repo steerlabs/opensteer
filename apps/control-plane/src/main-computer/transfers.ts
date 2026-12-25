@@ -13,6 +13,7 @@ import {
   transferArchiveDownloadPath,
   transferCopyDownloadPath,
   type HostTransferBeginRequest,
+  transferCopyNames,
   type TransferCopyName,
   type TransferState,
   type TransferView,
@@ -27,6 +28,7 @@ import {
   TransferCopyOfferSchema,
   mainComputerTransferProofSigningBytes,
   type AccountTransferClaimRequest,
+  type AccountTransferCopyRequest,
   type CloudComputerTransferStatusRequest,
   type CloudComputerTransferStatusResponse,
   type HostTransferCompleteRequest,
@@ -204,6 +206,8 @@ interface ArchiveSecrets {
   /** Names the copies; only a transfer whose source offered them has it. */
   readonly archiveId?: string;
   readonly agentHome?: string;
+  /** The Mac that asked for the copies after a recent sign-in, by the hash of its claimant key. */
+  readonly copier?: string | undefined;
 }
 
 /**
@@ -327,20 +331,24 @@ export class DeploymentTransferService {
       if (transfer.kind !== "change" || transfer.fromEpoch !== current.epoch)
         throw transferNotFound();
       const target = TransferTargetSchema.nullable().parse(transfer.target);
-      if (target?.kind !== "cloud-computer") throw transferNotFound();
+      if (!target) throw transferNotFound();
       if (transfer.state !== "preparing")
         throw refusal("This move is no longer being prepared", "main-computer-transfer-not-ready");
-      if (transfer.sealedArchive && this.#openArchive(transfer).dataKey !== copy.dataKey)
+      const offered = this.#offered(transfer);
+      if (offered && offered.dataKey !== copy.dataKey)
         throw refusal("This move already has a copy", "main-computer-transfer-not-ready");
       await tx
         .updateTable("deploymentTransfers")
-        .set({ sealedArchive: this.#sealArchive(transfer, copy) })
+        .set({ sealedArchive: this.#sealArchive(transfer, { ...copy, copier: offered?.copier }) })
         .where("id", "=", transferId)
         .execute();
       return target;
     });
     // Its own transaction, as every other notification that makes that computer.
-    if (!(await this.#cloudComputers?.prepareCopies?.(target.computerId))) {
+    if (
+      target.kind === "cloud-computer" &&
+      !(await this.#cloudComputers?.prepareCopies?.(target.computerId))
+    ) {
       await this.#database
         .updateTable("deploymentTransfers")
         .set({ sealedArchive: null })
@@ -379,8 +387,71 @@ export class DeploymentTransferService {
       const origin = await connectOrigin(tx, transfer.deploymentId);
       return origin ? { transfer: transfer as TransferRow, origin } : null;
     });
-    if (!offered) return null;
-    const { transfer, origin } = offered;
+    return offered && this.#copyOffer(offered.transfer, offered.origin, names);
+  }
+
+  async offersCopies(accountId: ControlPlaneAccountId, transferId: string): Promise<boolean> {
+    return this.#database.transaction().execute(async (tx) => {
+      const deploymentId = await ownedTransferDeployment(tx, accountId, transferId);
+      const transfer = await lockTransfer(tx, transferId, deploymentId);
+      return transfer.state === "preparing" && transfer.sealedArchive !== null;
+    });
+  }
+
+  /** The copies on offer to the Mac this change is aimed at; null while there are none. */
+  async copyForMac(
+    accountId: ControlPlaneAccountId,
+    transferId: string,
+    request: AccountTransferCopyRequest,
+  ): Promise<TransferCopyOffer | null> {
+    return this.#database.transaction().execute(async (tx) => {
+      const deploymentId = await ownedTransferDeployment(tx, accountId, transferId);
+      const transfer = await lockTransfer(tx, transferId, deploymentId);
+      const target = TransferTargetSchema.nullable().parse(transfer.target);
+      if (target?.kind !== "device" || target.deviceId !== request.deviceId)
+        throw refusal("This move is for another computer", "main-computer-target-unavailable");
+      const offered = this.#offered(transfer);
+      const origin = await connectOrigin(tx, deploymentId);
+      if (transfer.state !== "preparing" || !offered || !origin) return null;
+      await tx
+        .updateTable("deploymentTransfers")
+        .set({
+          sealedArchive: this.#sealArchive(transfer, {
+            ...offered,
+            copier: macClaimantHash(request.claimantKey),
+          }),
+        })
+        .where("id", "=", transferId)
+        .execute();
+      return this.#copyOffer(transfer, origin, transferCopyNames);
+    });
+  }
+
+  /** Whether this Mac asked for the transfer's copies, which it could only after a recent sign-in. */
+  async copiedByMac(
+    accountId: ControlPlaneAccountId,
+    transferId: string,
+    claimantKey: string,
+  ): Promise<boolean> {
+    return this.#database.transaction().execute(async (tx) => {
+      const deploymentId = await ownedTransferDeployment(tx, accountId, transferId);
+      const transfer = await lockTransfer(tx, transferId, deploymentId);
+      const copier = this.#offered(transfer)?.copier;
+      // No longer than a transfer may take, even where `sweep` has not ended it yet.
+      const age = this.#now().getTime() - transfer.createdAt.getTime();
+      return (
+        copier !== undefined &&
+        age <= preparingTransferMilliseconds + readyTransferMilliseconds &&
+        sameHash(copier, macClaimantHash(claimantKey))
+      );
+    });
+  }
+
+  #copyOffer(
+    transfer: TransferRow,
+    origin: string,
+    names: readonly TransferCopyName[],
+  ): TransferCopyOffer | null {
     const { archiveId, agentHome, ...secrets } = this.#openArchive(transfer);
     if (!archiveId) return null;
     return TransferCopyOfferSchema.parse({
@@ -421,14 +492,15 @@ export class DeploymentTransferService {
           "A move needs an archive written while this computer was sealed for it",
         );
       // What its copies were sealed with, if it offered any.
-      if (transfer.sealedArchive && this.#openArchive(transfer).dataKey !== archive.dataKey)
+      const offered = this.#offered(transfer);
+      if (offered && offered.dataKey !== archive.dataKey)
         throw refusal("This move has another key", "main-computer-transfer-not-ready");
       await tx
         .updateTable("deploymentTransfers")
         .set({
           state: "ready",
           readyAt: this.#now(),
-          sealedArchive: this.#sealArchive(transfer, archive),
+          sealedArchive: this.#sealArchive(transfer, { ...archive, copier: offered?.copier }),
           archiveSizeBytes: archive.sizeBytes,
           archiveManifest: JSON.stringify(archive.manifest),
         })
@@ -929,7 +1001,7 @@ export class DeploymentTransferService {
         "main-computer-transfer-not-ready",
       );
     const now = this.#now();
-    const claimantHash = sha256Base64Url(`${claimer.kind}\0${claimantKey}`);
+    const claimantHash = claimerHash(claimer.kind, claimantKey);
     if (
       transfer.claimantHash &&
       transfer.claimExpiresAt &&
@@ -992,12 +1064,16 @@ export class DeploymentTransferService {
   }
 
   #sealArchive(transfer: TransferRow, secrets: ArchiveSecrets): string {
-    const { dataKey, downloadToken, archiveId, agentHome } = secrets;
+    const { dataKey, downloadToken, archiveId, agentHome, copier } = secrets;
     return this.#cipher.seal(
       archiveContext(transfer.id),
       transfer.fromEpoch,
-      JSON.stringify({ dataKey, downloadToken, archiveId, agentHome }),
+      JSON.stringify({ dataKey, downloadToken, archiveId, agentHome, copier }),
     );
+  }
+
+  #offered(transfer: TransferRow): ArchiveSecrets | null {
+    return transfer.sealedArchive === null ? null : this.#openArchive(transfer);
   }
 
   #openArchive(transfer: TransferRow): ArchiveSecrets {
@@ -1063,6 +1139,10 @@ async function connectOrigin(tx: Tx, deploymentId: DeploymentId): Promise<string
     ? connect.origin
     : undefined;
 }
+
+const claimerHash = (kind: TransferClaimer["kind"], claimantKey: string) =>
+  sha256Base64Url(`${kind}\0${claimantKey}`);
+const macClaimantHash = (claimantKey: string) => claimerHash("mac", claimantKey);
 
 async function lockTransfer(tx: Tx, transferId: string, deploymentId: DeploymentId) {
   const transfer = await tx

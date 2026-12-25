@@ -58,7 +58,6 @@ export function useAssetImage(
           userId: string | undefined;
           sessionId: string | null | undefined;
           session: string | undefined;
-          images: boolean | undefined;
         }
       | undefined;
     return () => {
@@ -68,25 +67,36 @@ export function useAssetImage(
         held.deploymentId !== snapshot?.deploymentId ||
         held.userId !== snapshot?.user?.id ||
         held.sessionId !== snapshot?.sessionId ||
-        held.session !== snapshot?.session ||
-        held.images !== snapshot?.agentImagesAvailable
+        held.session !== snapshot?.session
       )
         held = {
           deploymentId: snapshot?.deploymentId,
           userId: snapshot?.user?.id,
           sessionId: snapshot?.sessionId,
           session: snapshot?.session,
-          images: snapshot?.agentImagesAvailable,
         };
       return held;
     };
   }, [client]);
   const owner = useSyncExternalStore(subscribeOwner, readOwner, readOwner);
+  const readImages = useCallback((): "available" | "none" | "unknown" => {
+    const snapshot = client?.getSnapshot();
+    if (snapshot?.agentImagesAvailable !== undefined)
+      return snapshot.agentImagesAvailable ? "available" : "none";
+    return snapshot?.connection === "offline" ? "none" : "unknown";
+  }, [client]);
+  const images = useSyncExternalStore(subscribeOwner, readImages, readImages);
+  const kind = typeof source === "string" ? "path" : source.kind;
+  // Saved tasks are on the page before the Host has said who it is. An attachment is asked for
+  // then: its id says nothing, and the Host admits each request by itself. A path tells of the
+  // person's computer and waits.
+  const early = images === "unknown" && kind === "attachment";
   const deploymentId =
-    owner.images && owner.session === "authenticated" ? (owner.deploymentId ?? null) : null;
+    owner.session === "authenticated" && (images === "available" || early)
+      ? (owner.deploymentId ?? null)
+      : null;
   const store = client?.assetUrls;
   const enabled = options.enabled !== false && context?.enabled !== false;
-  const kind = typeof source === "string" ? "path" : source.kind;
   const identity =
     typeof source === "string"
       ? source
@@ -118,10 +128,13 @@ export function useAssetImage(
     updateRequired: false,
   });
   const controller = useRef<AbortController | null>(null);
+  const askedEarly = useRef(early);
+  const askAgain = useRef<(() => void) | null>(null);
   useEffect(() => {
     const current = new AbortController();
     controller.current = current;
     let generation = 0;
+    let found = false;
     const load = () => {
       const version = ++generation;
       if (enabled && store && deploymentId)
@@ -130,6 +143,9 @@ export function useAssetImage(
           .then(
             (result) => {
               const image = result.status === "ok" ? result : null;
+              // Nothing is missing before the Host has said who it is.
+              if (!image && askedEarly.current) return;
+              found = image !== null;
               const offline = result.status === "unavailable" && result.offline === true;
               const updateRequired =
                 result.status === "unavailable" && result.updateRequired === true;
@@ -145,10 +161,16 @@ export function useAssetImage(
                 );
             },
             () => {
-              if (!current.signal.aborted && version === generation)
+              if (!current.signal.aborted && version === generation && !askedEarly.current)
                 setState({ key: stateKey, image: null, failed: true, updateRequired: false });
             },
           );
+    };
+    askAgain.current = () => {
+      if (!found && enabled && store && deploymentId)
+        void store
+          .get(deploymentId, threadId, fileSource, variant, true, { signal: current.signal })
+          .then(load, load);
     };
     setState({ key: stateKey, image: null, failed: false, updateRequired: false });
     const release =
@@ -163,6 +185,11 @@ export function useAssetImage(
       release?.();
     };
   }, [store, deploymentId, threadId, fileSource, variant, enabled, stateKey]);
+  useEffect(() => {
+    if (early || !askedEarly.current) return;
+    askedEarly.current = false;
+    askAgain.current?.();
+  }, [early]);
   const [retry, setRetry] = useState(0);
   return {
     retry,
@@ -171,6 +198,8 @@ export function useAssetImage(
     updateRequired: state.key === stateKey && state.updateRequired,
     offline: state.key === stateKey && state.offline === true,
     available: !!(deploymentId && store),
+    /** The Host makes no images for this page, or does not answer. */
+    unsupported: images === "none",
     deploymentId,
     reload: () => {
       const current = controller.current;

@@ -1,5 +1,5 @@
 import { companyHomeSays, createId, type HostInstanceId } from "@opensteer/core";
-import { companyOf, homeWorkWaiting } from "@opensteer/database";
+import { wholeCompanyOf, homeWorkWaiting } from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
 import { expect } from "vitest";
 import { hour, testHome } from "./company-home.test-support.js";
@@ -13,7 +13,7 @@ import {
  * One story of a Home and its company, told to the small copy of the server's wire that every test
  * here uses, and to the server itself when there is a checkout of its repository:
  *
- *   OPENSTEER_COMPANY_SERVER=<enterprise-platform/server> pnpm test:integration \
+ *   OPENSTEER_COMPANY_SERVER=<checkout of the company server> pnpm test:integration \
  *     apps/host/src/company/company.contract.integration.test.ts
  *
  * What passes with the copy alone says nothing about the server: run both when either changes.
@@ -43,7 +43,7 @@ describeStore("A Home and its company", (it) => {
       await home.start();
       const held = async () =>
         (await homeWorkWaiting(database, new Date(home.clock.wall())))?.message ?? null;
-      const inForce = () => companyOf(database).current;
+      const inForce = () => wholeCompanyOf(database).current;
       try {
         await company.rules(settings, { "AGENTS.md": "Be kind.\n" });
         await company.secret(ann, "acme-ai", "sk-1");
@@ -64,10 +64,14 @@ describeStore("A Home and its company", (it) => {
           server: company.url,
           name: "Acme",
           status: "active",
+          joined: true,
           locked: false,
           canLeave: true,
           person: { name: "Ann Arbor", email: ann },
-          limits: { access: "auto", refused: { accounts: "Not allowed by Acme." } },
+          limits: {
+            says: ["Agents get “Auto” access at most.", "Only AI accounts from Acme can be used."],
+            refused: { accounts: "Not allowed by Acme." },
+          },
           provides: {
             instructions: true,
             accounts: [{ key: "ai", name: "Acme AI", state: "waiting" }],
@@ -93,7 +97,7 @@ describeStore("A Home and its company", (it) => {
         await company.rules({ ...settings, limits: { access: "approval-required" } });
         await home.wait(60_000);
         expect(home.state()).toMatchObject({
-          limits: { access: "approval-required", refused: {} },
+          limits: { says: ["Agents get “Supervised” access at most."], refused: {} },
           provides: { instructions: false },
         });
         expect(home.state()!.revision).not.toBe(first);
@@ -112,7 +116,7 @@ describeStore("A Home and its company", (it) => {
         expect(home.state()).toMatchObject({
           status: "active",
           revision: good,
-          limits: { access: "approval-required" },
+          limits: { says: ["Agents get “Supervised” access at most."] },
           problem: companyHomeSays.outdated("Acme"),
         });
         expect(inForce()?.secrets.get("acme-ai")).toBe("sk-2");
@@ -122,7 +126,7 @@ describeStore("A Home and its company", (it) => {
         expect(home.state()!.revision).toBe(good);
         await home.service.close();
         await home.start();
-        expect(home.state()).toMatchObject({ limits: { access: "full-access" }, problem: null });
+        expect(home.state()).toMatchObject({ limits: { says: [] }, problem: null });
         expect(inForce()?.secrets.get("acme-ai")).toBe("sk-3");
 
         // The server is gone. Work goes on until the time limit, waits, and goes on by itself.
@@ -155,7 +159,7 @@ describeStore("A Home and its company", (it) => {
         expect(home.state()).toMatchObject({
           status: "join-again",
           problem: companyHomeSays.forgotten("Acme", 24),
-          limits: { access: "full-access" },
+          limits: { says: [] },
         });
         expect(inForce()?.rules).not.toBeNull();
         expect(await held()).toBeNull();
@@ -182,8 +186,9 @@ describeStore("A Home and its company", (it) => {
         await home.wait(60_000);
         expect(home.state()).toMatchObject({
           status: "ended",
+          joined: false,
           canLeave: true,
-          limits: { access: null, refused: {} },
+          limits: { says: [], refused: {} },
           problem:
             "Acme ended this computer's access. What it provided is gone, and what is yours is still here.",
         });

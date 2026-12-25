@@ -1,4 +1,5 @@
 import { createId } from "@opensteer/core";
+import { companyGateReason } from "@opensteer/protocol";
 import { afterEach, expect, test, vi } from "vitest";
 import { type ScopedClientMessage } from "@opensteer/protocol/personal-sync";
 import type { TranscriptItem, TranscriptOrderCursor } from "@opensteer/protocol/transcript";
@@ -948,6 +949,36 @@ test.each([
     }
   },
 );
+
+test("a browser that starts on what it saved gives way to the company's page at a closed gate", async () => {
+  const { cache } = await savedCache();
+  const { client, connect, fetch, socket } = warmClient(cache, () => {}, immediate);
+  // The Home refuses the socket, and says why to whoever asks it.
+  fetch.mockImplementation(async () =>
+    Response.json(
+      {
+        ok: false,
+        error: {
+          code: "conflict",
+          message: "This computer belongs to Acme.",
+          reason: companyGateReason,
+          retryable: false,
+        },
+      },
+      { status: 409 },
+    ),
+  );
+  try {
+    void client.load().catch(() => undefined);
+    await vi.waitFor(() => expect(connect).toHaveBeenCalled());
+    socket().emit("error", {});
+    await vi.waitFor(() =>
+      expect(client.connection.getSnapshot()).toMatchObject({ issue: { code: "company" } }),
+    );
+  } finally {
+    client.dispose();
+  }
+});
 
 test("a login-bound start shows the shell and observed details without opening a socket or reading the Host", async () => {
   const { cache } = await savedCache();

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { companyHomeSays, createId, type HostInstanceId } from "@opensteer/core";
-import { companyInForce, companyOf, homeWorkWaiting } from "@opensteer/database";
+import { companyInForce, wholeCompanyOf, homeWorkWaiting } from "@opensteer/database";
 import { describeStore, type StoreFixture } from "@opensteer/database/test-support/store";
 import { sql } from "kysely";
 import { expect } from "vitest";
@@ -33,7 +33,7 @@ describeStore("A Home, its company, and what may go wrong", (it) => {
       database,
       company,
       home,
-      inForce: () => companyOf(database).current,
+      inForce: () => wholeCompanyOf(database).current,
       held: async () =>
         (await homeWorkWaiting(database, new Date(home.clock.wall())))?.message ?? null,
       close: async () => {
@@ -293,7 +293,11 @@ describeStore("A Home, its company, and what may go wrong", (it) => {
       // A copy from before this Home joined does not know it: all it was given stays.
       empty();
       await home.wait(minute);
-      expect(home.state()).toMatchObject({ status: "join-again", limits: { access: "auto" } });
+      expect(home.state()).toMatchObject({
+        status: "join-again",
+        joined: true,
+        limits: { says: ["Agents get “Auto” access at most."] },
+      });
       expect(inForce()).toBe(good);
       expect(await held()).toBeNull();
       // The right one is found: it goes on as if nothing had been.
@@ -569,7 +573,10 @@ describeStore("A Home, its company, and what may go wrong", (it) => {
       await home.command("company.cancel");
       expect(await home.back(again, late)).toMatchObject(over);
       expect(home.joining()).toBeNull();
-      expect(home.state()).toMatchObject({ status: "join-again", limits: { access: "auto" } });
+      expect(home.state()).toMatchObject({
+        status: "join-again",
+        limits: { says: ["Agents get “Auto” access at most."] },
+      });
       expect((await home.row())!.keySealed).toEqual(keySealed);
       home.fetch = undefined;
       await home.wait(minute);
@@ -643,7 +650,10 @@ describeStore("A Home, its company, and what may go wrong", (it) => {
         .set(before as never)
         .execute();
       await home.start();
-      expect(home.state()).toMatchObject({ status: "join-again", limits: { access: "auto" } });
+      expect(home.state()).toMatchObject({
+        status: "join-again",
+        limits: { says: ["Agents get “Auto” access at most."] },
+      });
       expect(inForce()!.rules!.revision).toBe(good);
       expect(inForce()!.secrets.get("acme-ai")).toBe("sk-1");
       expect(await held()).toBeNull();
@@ -786,7 +796,7 @@ describeStore("A Home, its company, and what may go wrong", (it) => {
       expect(home.state()).toMatchObject({
         status: "active",
         problem: companyHomeSays.later("Acme"),
-        limits: { access: "approval-required" },
+        limits: { says: ["Agents get “Supervised” access at most."] },
       });
       expect(home.state()!.revision).not.toBe(older);
       expect(said()).toMatchObject({
@@ -813,7 +823,7 @@ describeStore("A Home, its company, and what may go wrong", (it) => {
         status: "active",
         problem: companyHomeSays.outdated("Acme"),
         revision,
-        limits: { access: "approval-required" },
+        limits: { says: ["Agents get “Supervised” access at most."] },
       });
       await company.rules(settings);
       await home.wait(minute);

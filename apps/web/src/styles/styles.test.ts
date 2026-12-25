@@ -148,3 +148,31 @@ test("only a button a company turned off looks off, and only its list cuts a lon
   expect(list).toContain("display: grid");
   expect(list).not.toContain("grid-template-columns");
 });
+
+test("copy sign-in pickers truncate long names with ellipsis and Settings popovers inherit light mode", () => {
+  const settings = readFileSync(fileURLToPath(new URL("settings.css", import.meta.url)), "utf8");
+  const valueRule =
+    /\.browser-profile-settings__copy-select-value\s*\{([^}]*)\}/u.exec(settings)?.[1] ?? "";
+  expect(valueRule).toMatch(/overflow:\s*hidden/u);
+  expect(valueRule).toMatch(/text-overflow:\s*ellipsis/u);
+  expect(valueRule).toMatch(/white-space:\s*nowrap/u);
+
+  const accessRules = readFileSync(
+    fileURLToPath(new URL("../components/access/rules.css", import.meta.url)),
+    "utf8",
+  );
+  expect(accessRules).toMatch(
+    /body:has\(\.dialog--large \.settings-layout,\s*\.settings--alone,\s*\.setup-frame\)\s*>\s*\.popover/u,
+  );
+});
+
+test("Chrome extension popup shared-sites list never overflows horizontally", () => {
+  const popupCss = readFileSync(
+    fileURLToPath(new URL("../../../browser-extension/src/popup.css", import.meta.url)),
+    "utf8",
+  );
+  const listRule = /\.sites__list\s*\{([^}]*)\}/u.exec(popupCss)?.[1] ?? "";
+  expect(listRule).toMatch(/overflow-x:\s*hidden/u);
+  const actionRule = /\.site__action\s*\{([^}]*)\}/u.exec(popupCss)?.[1] ?? "";
+  expect(actionRule).not.toMatch(/margin-right:\s*-/u);
+});

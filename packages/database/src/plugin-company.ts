@@ -11,7 +11,7 @@ import {
   whileSuspended,
 } from "@opensteer/core";
 import type { Kysely } from "kysely";
-import { companyOf, type Company, type CompanyInForce } from "./company.js";
+import { companyOf, type SharedCompany, type SharedCompanyInForce } from "./company.js";
 import type { DatabaseSchema } from "./schema.js";
 
 type Db = Kysely<DatabaseSchema>;
@@ -35,13 +35,13 @@ export const waitsForCompany = (policy: CompanyPolicy | null) =>
   whileSuspended(policy, "this plugin waits");
 
 /** Whether what the rules do not name is what the company gives no more. */
-const knowsRules = ({ rules, suspended }: CompanyInForce) => rules !== null || !suspended;
+const knowsRules = ({ rules, suspended }: SharedCompanyInForce) => rules !== null || !suspended;
 /** Why nothing of any plugin runs while the Home answers nobody. */
-const shut = ({ closed, held }: CompanyInForce) =>
+const shut = ({ closed, held }: SharedCompanyInForce) =>
   closed ? (held ?? "This Home waits for its company.") : null;
 
 /** Why no plugin of the person's own may be here or run; null while it may. */
-export function ownPluginsRefused({ current, policy }: Pick<Company, "current" | "policy">) {
+export function ownPluginsRefused({ current, policy }: Pick<SharedCompany, "current" | "policy">) {
   return (current && shut(current)) ?? (policy?.only.has("plugins") ? notAllowedBy(policy) : null);
 }
 
@@ -165,7 +165,7 @@ export function companyProvides(database: Db, source: unknown): (account: string
 }
 
 /** What somebody but the company is about to do with a plugin, or with one account of it. */
-export type PluginAct =
+type PluginAct =
   | "run"
   | "changed"
   | "renamed"

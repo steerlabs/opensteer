@@ -3,6 +3,7 @@ import * as PgClient from "@effect/sql-pg/PgClient";
 import {
   companyElsewhere,
   companyFromElsewhere,
+  SharedCompany,
   createDatabase,
   PluginStore,
   type DatabaseSchema,
@@ -308,7 +309,8 @@ it("asks what is in force once it holds the plugin, which the rules may have tak
         } as never)
         .execute();
   });
-  const heard = withoutCompany();
+  const heard = new SharedCompany();
+  heard.set(null);
   /** The Host's side of new rules: the engine hears of them, and then the plugin changes hands. */
   const rulesCome = async () => {
     const plugins = { mail: { catalog: "mail", required: true } };

@@ -1,5 +1,5 @@
 import type { AuthoritySubject, ScheduledPluginInvocation } from "@opensteer/database";
-import { Company, companyFromElsewhere } from "@opensteer/database/company";
+import { companyFromElsewhere, SharedCompany } from "@opensteer/database/company";
 import {
   scheduledExecutionId,
   workflowStarterRefusedMessage,
@@ -260,7 +260,7 @@ export async function startEngine(
   const started = performance.now();
   let company: EngineCompany;
   let leadsHome: ReturnType<typeof homeAddress>;
-  const inForce = new Company();
+  const inForce = new SharedCompany();
   /** The Host says it anew with each change (`PluginService.companyChanged`). */
   const hearOfCompany = (said: EngineCompany) => {
     company = said;

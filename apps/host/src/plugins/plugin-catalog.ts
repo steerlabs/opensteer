@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { notAllowedByCompany, OpensteerError, raisedBeforeEffect } from "@opensteer/core";
+import {
+  companyPluginKey,
+  notAllowedByCompany,
+  OpensteerError,
+  raisedBeforeEffect,
+} from "@opensteer/core";
 import { defaultPlugins, type DefaultPlugin } from "@opensteer/plugin-engine-catalog/defaults";
 import {
   CatalogUnavailable,
@@ -10,7 +15,12 @@ import {
 } from "@opensteer/plugin-engine-catalog/feed";
 import type { PluginCatalogEntryView } from "@opensteer/protocol";
 import type { CompanyPlugin } from "@opensteer/core";
-import { ownPluginsRefused, waitsForCompany, type Company } from "@opensteer/database";
+import {
+  ownPluginsRefused,
+  waitsForCompany,
+  type Company,
+  type InstalledSource,
+} from "@opensteer/database";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { z } from "zod";
 import { companyCatalogId, companyKeyOfCatalogId, companyRelease } from "./company-release.js";
@@ -146,6 +156,18 @@ export class PluginCatalog {
     return (key, plugin) =>
       companyRelease(key, plugin, (id) => this.#release(index, id)) ??
       (index ? "unlisted" : "unknown");
+  }
+
+  /** The newest release of a plugin that is here: what the company gives of it now, or ours. */
+  async newestOf(): Promise<(source: InstalledSource) => CatalogRelease | undefined> {
+    const [newest, given] = await Promise.all([this.newest(), this.company()]);
+    return (source) => {
+      const key = companyPluginKey(source);
+      const plugin = this.#companyPlugin(key);
+      const release = plugin && given(key!, plugin);
+      if (typeof release === "object") return release;
+      return source.origin === "catalog" ? newest(source.id) : undefined;
+    };
   }
 
   /** What an install of `id` gets now; one this Host carries needs no network. */

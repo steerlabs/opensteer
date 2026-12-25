@@ -76,6 +76,7 @@ export {
   continueAtMainComputer,
   followedAccounts,
   followingWork,
+  placeChoices,
   placeFollowingTasks,
   type FollowedAccount,
   type FollowingAccount,

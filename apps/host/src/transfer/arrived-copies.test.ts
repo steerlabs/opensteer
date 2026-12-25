@@ -1,0 +1,33 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DeploymentIdSchema } from "@opensteer/core";
+import { expect, it } from "vitest";
+import { receiveCopies } from "./arrived-copies.js";
+
+it("stops the other copy when one of a Mac's two fails, and says why", async () => {
+  const root = await mkdtemp(join(tmpdir(), "arrived-copies-"));
+  try {
+    // The Home's files have no place to go; Agent home's would be asked for again and again.
+    await writeFile(join(root, "arrived"), "in the way");
+    const copy = {
+      url: "http://127.0.0.1:9/nobody",
+      dataKey: Buffer.alloc(32, 7).toString("base64"),
+      downloadToken: `otd_${"d".repeat(43)}`,
+    };
+    const receiving = receiveCopies(join(root, "arrived"), join(root, "Opensteer"), {
+      transferId: "dtr_1",
+      deploymentId: DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd"),
+      archiveId: "arc_0192f4a1-1111-4000-8000-000000000001",
+      copies: [
+        { name: "host", ...copy },
+        { name: "agent-home", ...copy },
+      ],
+    });
+    await expect(receiving).rejects.toMatchObject({
+      code: expect.stringMatching(/EEXIST|ENOTDIR/u),
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
