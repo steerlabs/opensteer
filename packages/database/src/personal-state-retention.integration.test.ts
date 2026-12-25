@@ -187,12 +187,11 @@ test("a scope that exceeds its commit budget is reset and repaired by snapshot",
   }
 });
 
-test("retention rounds up to a complete commit and purges old scope cursors", async () => {
+test("retention rounds up to a complete commit, and an erase keeps only its own commit", async () => {
   const fixture = await createPersonalStateFixture("retention-rounded");
   const { database, run } = fixture;
   const removeHooks = installPersonalMutationHooks(database, {
     wake() {},
-    suspend: () => ({ committed() {}, rolledBack() {} }),
     onFailure(error) {
       throw error;
     },
@@ -229,8 +228,10 @@ test("retention rounds up to a complete commit and purges old scope cursors", as
     expect(point.prunedThroughSequence).toBe((BigInt(initial.sequence) + 5n).toString());
     expect(point.retainedChangeCount).toBe(4096 - 5 * 128 + 1);
     await expectExactRetainedTotals(database);
-    const purged = await commitPersonalMutation(database, async (_tx, mutation) => {
-      mutation.purge(`thread:${run.threadId}`);
+    const erased = { entityKind: "task", entityId: "erased", operation: "remove" } as const;
+    const erase = await commitPersonalMutation(database, async (_tx, mutation) => {
+      mutation.change({ scopeKey: "shell", ...erased });
+      mutation.forgetHistory();
       return mutation.sequence;
     });
     const read = (afterSequence: string) =>
@@ -246,13 +247,20 @@ test("retention rounds up to a complete commit and purges old scope cursors", as
         },
         snapshot: async () => "repaired",
       });
-    expect(await read(point.sequence)).toMatchObject({ kind: "snapshot", snapshot: "repaired" });
-    expect(await read(purged)).toMatchObject({
+    // A device that was up to date gets the erase as an ordinary change; one behind, a snapshot.
+    expect(await read(point.sequence)).toMatchObject({
       kind: "replay",
-      state: { retainedChangeCount: 0, retainedChangeBytes: 0 },
-      commits: [],
+      state: { retainedChangeCount: 1 },
+      commits: [{ throughSequence: erase, changes: [erased] }],
     });
     await expectExactRetainedTotals(database);
+    expect(await read((BigInt(point.sequence) - 1n).toString())).toMatchObject({
+      kind: "snapshot",
+      snapshot: "repaired",
+    });
+    expect(
+      await database.selectFrom("clientChanges").select(["sequence", "entityId"]).execute(),
+    ).toEqual([{ sequence: erase, entityId: "erased" }]);
   } finally {
     removeHooks();
     await fixture.close();

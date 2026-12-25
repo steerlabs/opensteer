@@ -989,13 +989,12 @@ export async function createHostRuntime(
         browserTabsChanged(notice.changedTabs);
         options.onPersonalCommit?.();
       },
-      suspend: (scopes) => realtime.suspendAuthority(scopes),
       react: (reaction) => {
         react(reaction);
         options.onPersonalReaction?.(reaction);
       },
       onFailure: (error, operation) => {
-        if (operation === "wake" || operation === "authority") {
+        if (operation === "wake") {
           realtime.closeAll("Personal state delivery failed");
           // Sockets reconnect and resynchronize. A held call has none, so it reads again now.
           realtime.wake(syncHead, new Set(["deployment"]));
@@ -2758,10 +2757,6 @@ export async function createHostRuntime(
           break;
         case "deviceConnected":
           notificationDispatcher?.dispatch(reaction);
-          break;
-        case "authorityChanged":
-          passwordSignIns.authorityChanged();
-          browser.invalidatePlaceAuthority();
           break;
         case "grantsRevoked":
           endGrants(reaction.grants);
@@ -5438,12 +5433,7 @@ export async function createHostRuntime(
         outputImages: (input) => resolveThreadOutputImages(database, input),
         outputImage: (input) => readThreadOutputImage(database, input),
       }),
-      guardRead: ({ sessionId, threadId, resource }) =>
-        realtime.guardRead([
-          `session:${sessionId}`,
-          ...(threadId ? [`thread:${threadId}`] : []),
-          ...("nodeId" in resource && resource.nodeId ? [`node:${resource.nodeId}`] : []),
-        ]),
+      guardRead: ({ sessionId }) => realtime.guardRead(AuthSessionIdSchema.parse(sessionId)),
       authorizeMedia: async ({ sessionId, userId }) =>
         Boolean(
           await database

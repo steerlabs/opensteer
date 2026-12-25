@@ -1,9 +1,6 @@
 import { createId } from "@opensteer/core";
 import { afterEach, expect, test, vi } from "vitest";
-import {
-  personalAuthorityChangedReason,
-  type ScopedClientMessage,
-} from "@opensteer/protocol/personal-sync";
+import { type ScopedClientMessage } from "@opensteer/protocol/personal-sync";
 import type { TranscriptItem, TranscriptOrderCursor } from "@opensteer/protocol/transcript";
 import { MockPersonalSocket } from "../mock/mock-personal-host.js";
 import { HttpHostClient, type HttpHostClientOptions } from "./host-session-client.js";
@@ -658,145 +655,6 @@ test("replays a full saved history window with updated and removed active overla
   expect(fresh.detail(threadScope).transcript.getSnapshot().items.has(other.id)).toBe(false);
 });
 
-test("a named socket close purges its task and resumes the unaffected scope", async () => {
-  const other = { kind: "thread" as const, threadId: createId("thread") };
-  const saved = new Map<string, PersonalStreamCheckpoint>();
-  const base = createPersonalStreamCache(memoryCheckpointStorage());
-  const cache: PersonalStreamCache = {
-    ...base,
-    commit: async (checkpoint, current, fence) => {
-      const written = await base.commit(checkpoint, current, fence);
-      if (current()) saved.set(checkpoint.scope.scopeKey, checkpoint);
-      return written;
-    },
-    removeThread: async (identity, id) => {
-      await base.removeThread(identity, id);
-      saved.delete(`thread:${id}`);
-    },
-  };
-  const sockets: MockPersonalSocket[] = [];
-  const attachments: Extract<ScopedClientMessage, { type: "client.attach" }>[] = [];
-  let revokedSlot: `detail:${0 | 1 | 2 | 3}` | undefined;
-  const connect = () => {
-    const connection = sockets.length;
-    const socket = new MockPersonalSocket((raw) => {
-      const frame = JSON.parse(raw) as ScopedClientMessage;
-      const detail = (subscription: Extract<ScopedClientMessage, { type: "client.subscribe" }>) => {
-        const { scope, subscriptionId, generation, cursor: resume } = subscription;
-        if (scope.kind !== "thread" || subscriptionId === "shell") return;
-        if (scope.threadId === other.threadId) revokedSlot = subscriptionId;
-        if (connection > 0 && scope.threadId === other.threadId) {
-          socket.deliver({
-            type: "host.removed",
-            scope,
-            subscriptionId,
-            generation,
-            reason: "unavailable",
-          });
-          return;
-        }
-        const address = { scope, subscriptionId, generation, throughSequence: "1" };
-        if (!resume)
-          socket.deliver({
-            ...address,
-            type: "host.snapshot",
-            snapshot: {
-              thread: detailThread({ ...task, id: scope.threadId }),
-              items: [item],
-              activeItems: [],
-              pendingRequests: [],
-              nextBefore: null,
-            },
-          });
-        socket.deliver({ ...address, type: "host.synchronized" });
-      };
-      queueMicrotask(() => {
-        if (frame.type === "client.subscribe") detail(frame);
-        if (frame.type !== "client.attach") return;
-        attachments.push(frame);
-        const address = {
-          generation: frame.generation,
-          scope: shellScope,
-          subscriptionId: "shell" as const,
-          throughSequence: "1",
-        };
-        if (!frame.cursor)
-          socket.deliver({
-            ...address,
-            type: "host.snapshot",
-            snapshot: {
-              deploymentId,
-              viewerId,
-              epoch,
-              session,
-              tasks: [task],
-              attention: [],
-              attentionHasMore: false,
-              visits: [],
-              counts,
-              ...shellLists,
-            },
-          });
-        socket.deliver({ ...address, type: "host.synchronized" });
-        if (frame.selected) detail({ type: "client.subscribe", ...frame.selected });
-      });
-    });
-    sockets.push(socket);
-    return socket;
-  };
-  const client = new HttpHostClient({
-    baseUrl: "http://scoped-host",
-    streamCache: cache,
-    webSocketFactory: connect,
-    capabilities: [],
-    reconnectBaseDelayMs: 1,
-    reconnectMaxDelayMs: 1,
-    fetch: async () =>
-      Response.json({
-        ok: false,
-        error: { code: "not_found", message: "Unavailable", retryable: false },
-      }),
-  });
-  const release = client.observeThread(other.threadId);
-  try {
-    client.activateThread(threadId);
-    await client.load();
-    client.flushSavedState();
-    await vi.waitFor(() => expect(saved.size).toBe(3));
-    expect(client.getThreadTranscript(other.threadId)?.getSnapshot().entries).toHaveLength(1);
-    sockets[0]!.emit("close", {
-      code: 4003,
-      reason: personalAuthorityChangedReason([revokedSlot!]),
-    });
-    expect(client.getThreadTranscript(other.threadId)?.getSnapshot().entries).toEqual([]);
-    await vi.waitFor(() => expect(attachments).toHaveLength(2));
-    expect(attachments[1]?.cursor?.afterSequence).toBe("1");
-    expect(attachments[1]?.selected?.cursor?.afterSequence).toBe("1");
-    await vi.waitFor(() => expect(saved.has(`thread:${other.threadId}`)).toBe(false));
-    expect(
-      await cache.load({
-        deploymentId,
-        viewerId,
-        epoch,
-        format: personalCacheFormat,
-        scopeKey: `thread:${other.threadId}`,
-      }),
-    ).toBeNull();
-    expect(
-      await cache.load({
-        deploymentId,
-        viewerId,
-        epoch,
-        format: personalCacheFormat,
-        scopeKey: `thread:${threadId}`,
-      }),
-    ).not.toBeNull();
-  } finally {
-    release();
-    client.dispose();
-  }
-});
-
 test("a burst of durable frames writes one checkpoint, for the changed scope only, after 2 s", async () => {
   vi.useFakeTimers();
   const storage = memoryCheckpointStorage();
@@ -1319,7 +1177,6 @@ test.each([
   "sign out",
   "session refusal",
   "viewer mismatch",
-  "task revocation",
 ] as const)(
   "an immediate transcript arriving after the subscription deadline and %s",
   async (outcome) => {
@@ -1369,11 +1226,6 @@ test.each([
         await client.rpc["auth.signOut"]({});
       } else if (outcome === "session refusal") {
         socket.emit("close", { code: 4401, reason: "Session ended" });
-      } else if (outcome === "task revocation") {
-        socket.emit("close", {
-          code: 4003,
-          reason: personalAuthorityChangedReason([subscription.subscriptionId]),
-        });
       } else {
         if (outcome === "viewer mismatch") {
           const user = { ...session.user, id: createId("user") };
@@ -1406,7 +1258,7 @@ test.each([
   },
 );
 
-test.each(["disconnect", "session refusal", "task revocation"])(
+test.each(["disconnect", "session refusal"])(
   "a shell arriving during an unconfirmed attach is restored only on a transient failure (%s)",
   async (outcome) => {
     const { cache } = await savedCache();
@@ -1438,15 +1290,7 @@ test.each(["disconnect", "session refusal", "task revocation"])(
         );
         expect(warm.client.getSnapshot().user?.id).toBe(viewerId);
       } else {
-        warm.socket().emit(
-          "close",
-          outcome === "session refusal"
-            ? { code: 4401, reason: "Session ended" }
-            : {
-                code: 4003,
-                reason: personalAuthorityChangedReason([attach.selected!.subscriptionId]),
-              },
-        );
+        warm.socket().emit("close", { code: 4401, reason: "Session ended" });
         await vi.waitFor(async () => expect(await cache.latestShell()).toBeNull());
         expect(shown).toEqual([]);
       }
@@ -1554,29 +1398,6 @@ test.each(["shell", "detail"])(
     }
   },
 );
-
-test("a named close before confirmation revokes an immediately shown task and its saved cuts", async () => {
-  const { cache, storage } = await savedCache();
-  const attached = Promise.withResolvers<Extract<ScopedClientMessage, { type: "client.attach" }>>();
-  const warm = warmClient(cache, (_, message) => attached.resolve(message), immediate);
-  try {
-    warm.client.activateThread(threadId);
-    void warm.client.load();
-    const attach = await attached.promise;
-    const transcript = warm.client.getThreadTranscript(threadId)!;
-    expect(transcript.getSnapshot().entries).toHaveLength(1);
-    warm.socket().emit("close", {
-      code: 4003,
-      reason: personalAuthorityChangedReason([attach.selected!.subscriptionId]),
-    });
-    expect(transcript.getSnapshot().entries).toEqual([]);
-    expect(warm.client.getSnapshot().tasks?.entries).toEqual([]);
-    expect(warm.client.getSnapshot().threads).toEqual([]);
-    await vi.waitFor(() => expect(storage.values.size).toBe(0));
-  } finally {
-    warm.client.dispose();
-  }
-});
 
 test("signing out before opening a socket forgets the immediate shell and detail", async () => {
   const { cache, storage } = await savedCache();

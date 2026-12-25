@@ -1289,10 +1289,10 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
     }
     if (earlier && unrelated) {
       for (const id of cachedExecutions) {
-        expect(await records.execution(id)).toMatchObject({ state: "interrupted", result: null });
+        expect(await records.execution(id)).toMatchObject({ state: "completed", result: null });
       }
       expect(await records.execution(String(earlier.executionId))).toMatchObject({
-        state: "interrupted",
+        state: "completed",
         result: null,
       });
       expect(await records.execution(String(unrelated.executionId))).toMatchObject({

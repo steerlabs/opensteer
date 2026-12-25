@@ -22,7 +22,6 @@ async function withStore(
   const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
   installPersonalMutationHooks(database, {
     wake() {},
-    suspend: () => ({ committed() {}, rolledBack() {} }),
     onFailure(error) {
       throw error;
     },
