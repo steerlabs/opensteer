@@ -91,6 +91,38 @@ it("keeps a replacement publisher behind an already-issued commit until it settl
   }
 });
 
+it("keeps what was asked for last when an earlier write is slower", async () => {
+  const root = await files.mkdtemp(path.join(tmpdir(), "private-order-"));
+  const target = path.join(root, "state.json");
+  const originalOpen = (
+    await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")
+  ).open;
+  let second: Promise<void> | undefined;
+  const opening = vi.spyOn(files, "open").mockImplementation(async (name, flags, mode) => {
+    const handle = await originalOpen(name, flags, mode);
+    const write = handle.writeFile.bind(handle);
+    vi.spyOn(handle, "writeFile").mockImplementation(async (data, options) => {
+      // Leaves the second time to overtake the first, which it must not use.
+      if (String(data) === "first")
+        await withTimeout(second!, 200, { timeoutError: () => new Error("Still in line.") }).catch(
+          () => undefined,
+        );
+      await write(data, options);
+    });
+    return handle;
+  });
+  try {
+    const first = replacePrivateFileAtomically(target, "first");
+    second = replacePrivateFileAtomically(target, "second");
+    await Promise.all([first, second]);
+    expect(await files.readFile(target, "utf8")).toBe("second");
+    expect(await files.readdir(root)).toEqual(["state.json"]);
+  } finally {
+    opening.mockRestore();
+    await files.rm(root, { recursive: true, force: true });
+  }
+});
+
 it("reads the newer file when an atomic replace lands between its check and open", async () => {
   const root = await files.mkdtemp(path.join(tmpdir(), "private-read-replace-"));
   const target = path.join(root, "state.json");

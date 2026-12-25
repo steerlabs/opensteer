@@ -103,18 +103,18 @@ export async function replacePrivateFileAtomically(
   content: string,
   assertCurrent?: () => void | Promise<void>,
 ): Promise<void> {
-  const temporary = await writePrivateTemporaryFile(path, content);
-  try {
-    await serializePrivateFileCommit(path, async () => {
+  await serializePrivateFileCommit(path, async () => {
+    const temporary = await writePrivateTemporaryFile(path, content);
+    try {
       await assertCurrent?.();
       await rename(temporary, path);
       await setPrivateFileMode(path);
       await syncDirectory(dirname(path));
-    });
-  } catch (error) {
-    await rm(temporary, { force: true });
-    throw error;
-  }
+    } catch (error) {
+      await rm(temporary, { force: true });
+      throw error;
+    }
+  });
 }
 
 /** Only an exclusive directory owner may discard writes that never reached their committed name. */
