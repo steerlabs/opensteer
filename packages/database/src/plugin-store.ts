@@ -198,6 +198,14 @@ export interface PluginReserveInput {
   readonly admit?: PluginAdmission;
 }
 
+/** A version whose server starts from a stored package. */
+export interface PluginLaunchPackage {
+  readonly pluginId: string;
+  readonly version: number;
+  readonly digest: string;
+  readonly launch: Extract<LocalMcpLaunch, { readonly type: "stdio" | "streamable-http" }>;
+}
+
 export type PluginReservation =
   | { readonly kind: "replay"; readonly receipt: PluginCommitReceipt }
   | {
@@ -1404,75 +1412,44 @@ export class PluginStore {
     readonly to: string;
     readonly format: string;
   }) {
-    await commitPersonalMutation(this.database, async (tx) => {
-      await sql`update plugin_versions set package_digest = ${input.to}, package_format = ${input.format},
+    await commitPersonalMutation(this.database, (tx) =>
+      sql`update plugin_versions set package_digest = ${input.to}, package_format = ${input.format},
         server = case when server->'launch'->>'packageDigest' = ${input.from}
           then jsonb_set(server, '{launch,packageDigest}', to_jsonb(${input.to}::text))
             || jsonb_build_object('snapshotDigest', ${input.to}::text)
           else server end
-        where package_digest = ${input.from} and package_format is null`.execute(tx);
-      await sql`update plugin_servers set launch_digest = ${input.to}
-        where launch_digest = ${input.from}`.execute(tx);
-    });
+        where package_digest = ${input.from} and package_format is null`.execute(tx),
+    );
   }
 
-  /** Versions whose server launch references a stored package snapshot. */
-  async launchServerPackages(): Promise<
-    readonly {
-      readonly pluginId: string;
-      readonly version: number;
-      readonly digest: string;
-      readonly launch: Extract<LocalMcpLaunch, { readonly type: "stdio" | "streamable-http" }>;
-    }[]
-  > {
-    const { rows } = await sql<{
-      plugin_id: string;
-      version: number;
-      digest: string;
-      launch: Extract<LocalMcpLaunch, { readonly type: "stdio" | "streamable-http" }>;
-    }>`select plugin_id, version, server->'launch'->>'packageDigest' as digest,
-        server->'launch' as launch
+  /** The versions whose server starts from a package, with how it starts. */
+  async launchPackages(): Promise<readonly PluginLaunchPackage[]> {
+    const { rows } = await sql<PluginLaunchPackage>`select plugin_id, version,
+        server->'launch' as launch, server->'launch'->>'packageDigest' as digest
       from plugin_versions
-      where pruned_at is null
-        and server->>'kind' in ('launch', 'attach')
-        and server->'launch'->>'packageDigest' is not null
+      where pruned_at is null and server->'launch'->>'packageDigest' is not null
       order by plugin_id, version`.execute(this.database);
-    return rows.map((row) => ({
-      pluginId: row.plugin_id,
-      version: row.version,
-      digest: row.digest,
-      launch: row.launch,
-    }));
+    return rows;
   }
 
-  /**
-   * Points one version's launch server (and its package digest, when shared) at a newly stored
-   * snapshot digest, and updates any placement referencing the prior digest.
-   */
-  async renameLaunchPackage(input: {
+  /** Names the package one version's server starts from by `to`, where it was `from`. */
+  async replaceLaunchPackage(input: {
     readonly pluginId: string;
     readonly version: number;
     readonly from: string;
     readonly to: string;
     readonly format: string;
   }) {
-    await commitPersonalMutation(this.database, async (tx) => {
-      await sql`update plugin_versions
-        set package_digest = case when package_digest = ${input.from} then ${input.to} else package_digest end,
-            package_format = case when package_digest = ${input.from} then ${input.format} else package_format end,
-            server = jsonb_set(server, '{launch,packageDigest}', to_jsonb(${input.to}::text))
-              || case when server->>'kind' = 'launch'
-                   then jsonb_build_object('snapshotDigest', ${input.to}::text)
-                   else '{}'::jsonb end
-        where plugin_id = ${input.pluginId}
-          and version = ${input.version}
-          and server->'launch'->>'packageDigest' = ${input.from}`.execute(tx);
-      await sql`update plugin_servers
-        set launch_digest = ${input.to}
-        where plugin_id = ${input.pluginId}
-          and version = ${input.version}
-          and launch_digest = ${input.from}`.execute(tx);
-    });
+    await commitPersonalMutation(this.database, (tx) =>
+      sql`update plugin_versions set
+        package_format = case when package_digest = ${input.from} then ${input.format} else package_format end,
+        package_digest = case when package_digest = ${input.from} then ${input.to} else package_digest end,
+        server = jsonb_set(server, '{launch,packageDigest}', to_jsonb(${input.to}::text))
+          || case when server ? 'snapshotDigest'
+            then jsonb_build_object('snapshotDigest', ${input.to}::text) else '{}'::jsonb end
+        where plugin_id = ${input.pluginId} and version = ${input.version}
+          and server->'launch'->>'packageDigest' = ${input.from}`.execute(tx),
+    );
   }
 
   async activeSandbox(

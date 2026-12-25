@@ -13,7 +13,7 @@ import {
 import { PluginStore, serverSnapshotDigest } from "@opensteer/database";
 import { sql } from "kysely";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -68,14 +68,26 @@ integration("a package stored before its version recorded the format of its dige
       { "skills/sample/SKILL.md": "# Sample", "run.sh": "echo" },
       earlier,
     );
-    const server = await stored({ "server.js": "process.stdin.resume()" }, earlier);
+    const server = await stored(
+      { "server.js": "process.stdin.resume()", "bin/tv.sh": "node server.js" },
+      earlier,
+    );
     const current = await stored({ "skills/now/SKILL.md": "# Now" }, pluginSnapshotDigest);
     const lost = "f".repeat(64);
     expect(new Set([skills.digest, skills.today, server.digest, server.today]).size).toBe(4);
     const launch = (packageDigest: string) => ({
       kind: "launch",
       dataKey: "tv-data",
-      launch: { type: "stdio", command: "node", args: ["server.js"], env: {}, packageDigest },
+      // As those releases recorded one: its own program and folders by their place in the package.
+      launch: {
+        type: "stdio",
+        command: "${PLUGIN_ROOT}/bin/tv.sh",
+        args: ["${PLUGIN_ROOT}/server.js"],
+        cwd: "${PLUGIN_ROOT}",
+        env: { ROOM: "bedroom", PLUGIN_ROOT: "${PLUGIN_ROOT}", PLUGIN_DATA: "${PLUGIN_DATA}" },
+        pluginId: "tv",
+        packageDigest,
+      },
       snapshotDigest: packageDigest,
     });
     const plugin = async (
@@ -135,7 +147,7 @@ integration("a package stored before its version recorded the format of its dige
       await sources([]).upgradePackages();
 
       // The same versions, under today's digest: nothing new was published or activated.
-      // Launch packages also gain local-server-registration.json so Runners can verify and start them.
+      // The one a server starts from also has the registration its computer checks the launch by.
       const tv = await store.get(f.ownerId, "tv");
       const tvDigest = tv!.version!.packageDigest!;
       expect(tvDigest).not.toBe(server.digest);
@@ -172,11 +184,18 @@ integration("a package stored before its version recorded the format of its dige
         { id: "skills", activeVersion: 1, latestVersion: 1 },
         { id: "tv", activeVersion: 1, latestVersion: 1 },
       ]);
-      // The server's launch names the package the Host can now deliver, and passes Runner registration check.
+      // The server's launch names the package the Host can now deliver, whose registration is that
+      // launch once its folders are filled in: what its computer asks before it starts a server.
       expect(serverSnapshotDigest(tv!.version!.server!)).toBe(tvDigest);
-      expect(
-        await packageRegisteredServer(join(packages, tvDigest), join(packages, "plugin-data")),
-      ).toMatchObject({ type: "stdio", command: "node", args: ["server.js"] });
+      const root = join(packages, tvDigest);
+      const data = join(packages, "plugin-data");
+      expect(await packageRegisteredServer(root, data)).toMatchObject({
+        type: "stdio",
+        command: join(await realpath(root), "bin/tv.sh"),
+        args: [join(root, "server.js")],
+        cwd: root,
+        env: { ROOM: "bedroom", PLUGIN_ROOT: root, PLUGIN_DATA: data },
+      });
       // A Run is given the packages by the digests it now pins: the same files and modes.
       const installed = await store.packages(f.ownerId);
       expect(installed).toEqual([
@@ -202,7 +221,7 @@ integration("a package stored before its version recorded the format of its dige
         (await readVerifiedPluginSnapshot(join(packages, tvDigest), tvDigest))
           .map(({ path }) => path)
           .toSorted(),
-      ).toEqual([localServerRegistrationFile, "server.js"]);
+      ).toEqual(["bin/tv.sh", localServerRegistrationFile, "server.js"]);
     } finally {
       warn.mockRestore();
       await rm(packages, { recursive: true, force: true });

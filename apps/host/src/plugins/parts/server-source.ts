@@ -18,7 +18,7 @@ import {
   type ComputerFolder,
   type RunnerId,
 } from "@opensteer/core";
-import type { PluginStore } from "@opensteer/database";
+import type { PluginLaunchPackage, PluginStore } from "@opensteer/database";
 import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { RunnerConnectionIdSchema, type AppRuntimeSpec } from "@opensteer/protocol";
@@ -30,7 +30,7 @@ import {
 } from "@opensteer/shared/appArchive";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import { access } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { basename, join, posix, win32 } from "node:path";
 import { Readable } from "node:stream";
 import { z } from "zod";
@@ -218,9 +218,11 @@ export interface ServerSourceOptions {
     readonly isCurrent: (identity: SyncIdentity) => boolean;
     readonly versions: () => Promise<readonly { readonly digest: string }[]>;
   };
-  /** The packages whose versions name them without a digest format, and launch packages to register. */
-  readonly packages?: Pick<PluginStore, "packagesWithoutFormat" | "renamePackage"> &
-    Partial<Pick<PluginStore, "launchServerPackages" | "renameLaunchPackage">>;
+  /** The packages an update left without a digest format, or without their registration. */
+  readonly packages?: Pick<
+    PluginStore,
+    "packagesWithoutFormat" | "renamePackage" | "launchPackages" | "replaceLaunchPackage"
+  >;
 }
 
 export class ServerSources {
@@ -240,6 +242,14 @@ export class ServerSources {
           ({ path, content, mode }) => ({ path, mode: mode ?? 0o644, bytes: Buffer.from(content) }),
         )
       : [];
+    return this.#store(files, launch);
+  }
+
+  /** Stores a package's files and, for a server the computer starts, its registration. */
+  async #store(
+    files: Awaited<ReturnType<typeof readPluginSnapshot>>,
+    launch?: LocalServerPackageRegistration,
+  ) {
     if (launch) {
       if (files.some(({ path }) => path === localServerRegistrationFile))
         throw refused(
@@ -261,9 +271,10 @@ export class ServerSources {
   /**
    * A package stored before its version recorded the format of its digest is named by a digest
    * no reader accepts now. Each is stored again, once, under the digest its files make today, and
-   * the versions and server launches that named it name that one. Legacy launch server packages
-   * stored without `local-server-registration.json` also have their registration file materialized
-   * so Runners can verify and start them.
+   * the versions and server launches that named it name that one. One from before #668 (2026-11-18)
+   * also lacks the registration its computer checks a launch against: it gets the one its version
+   * records, once. One that cannot be read or registered stays as it is, is said in the log, and
+   * is tried again at the next start.
    */
   async upgradePackages(): Promise<void> {
     const { packages, snapshotDirectory } = this.options;
@@ -276,44 +287,29 @@ export class ServerSources {
           (to) => packages.renamePackage({ from, to: basename(to), format: pluginPackageFormat }),
           (error) => console.warn(`The plugin package ${from} could not be stored again`, error),
         );
-    if (!packages.launchServerPackages || !packages.renameLaunchPackage) return;
-    for (const entry of await packages.launchServerPackages())
-      await Promise.resolve()
-        .then(async () => {
-          const from = digestSchema.parse(entry.digest);
-          const root = join(snapshotDirectory, from);
-          const registered = await access(join(root, localServerRegistrationFile)).then(
-            () => true,
-            () => false,
-          );
-          if (registered) return;
-          const registration = registrationForLaunch(entry.launch);
-          if (!registration) return;
-          const files = await readPluginSnapshot(root);
-          if (files.some(({ path }) => path === localServerRegistrationFile)) return;
-          const toRoot = await storePluginSnapshot(snapshotDirectory, [
-            ...files,
-            {
-              path: localServerRegistrationFile,
-              mode: 0o600,
-              bytes: Buffer.from(canonicalJson(registration)),
-            },
-          ]);
-          await packageRegisteredServer(toRoot, join(snapshotDirectory, "plugin-data"));
-          await packages.renameLaunchPackage!({
-            pluginId: entry.pluginId,
-            version: entry.version,
-            from,
-            to: basename(toRoot),
-            format: pluginPackageFormat,
-          });
+    for (const { pluginId, version, digest: from, launch } of await packages.launchPackages())
+      await this.#registered(from, launch)
+        .then(async (to) => {
+          if (to !== from)
+            await packages.replaceLaunchPackage({
+              pluginId,
+              version,
+              from,
+              to,
+              format: pluginPackageFormat,
+            });
         })
-        .catch((error) =>
-          console.warn(
-            `The launch server package ${entry.digest} for ${entry.pluginId} v${entry.version} could not be registered`,
-            error,
-          ),
+        .catch((error: unknown) =>
+          console.warn(`The server package ${from} could not be registered`, error),
         );
+  }
+
+  /** The package itself, or, where it holds no registration, the same files with one. */
+  async #registered(digest: string, launch: PluginLaunchPackage["launch"]): Promise<string> {
+    const { snapshotDirectory } = this.options;
+    const root = join(snapshotDirectory, digestSchema.parse(digest));
+    if (existsSync(join(root, localServerRegistrationFile))) return digest;
+    return this.#store(await readPluginSnapshot(root), launchRegistration(launch));
   }
 
   packageSource(spec: AppRuntimeSpec): AppRuntimeSpec["packageSource"] {
@@ -412,29 +408,17 @@ export class ServerSources {
 
 type TokenTimes = typeof SignedTokenClaimsSchema.shape;
 
-function registrationForLaunch(launch: LocalMcpLaunch): LocalServerPackageRegistration | null {
-  if (launch.type === "stdio") {
-    const env = Object.fromEntries(
-      Object.entries(launch.env ?? {}).filter(
-        ([name]) => name !== "PLUGIN_ROOT" && name !== "PLUGIN_DATA",
-      ),
-    );
-    return LocalServerPackageRegistrationSchema.parse({
-      name: "server",
-      launch: {
-        command: launch.command,
-        args: launch.args ?? [],
-        ...(launch.cwd !== undefined ? { cwd: launch.cwd } : {}),
-        env,
-        ...(launch.secrets?.length ? { secrets: launch.secrets } : {}),
-      },
-    });
-  }
-  if (launch.type === "streamable-http") {
-    return LocalServerPackageRegistrationSchema.parse({
-      name: "server",
-      url: launch.url,
-    });
-  }
-  return null;
+/**
+ * The registration a recorded launch came from. A launch names its own program by its place in the
+ * package and carries the package's folders in its environment; a registration does neither.
+ */
+function launchRegistration(launch: PluginLaunchPackage["launch"]) {
+  if (launch.type === "streamable-http")
+    return LocalServerPackageRegistrationSchema.parse({ name: "server", url: launch.url });
+  const { type: _type, packageDigest: _digest, pluginId: _plugin, command, env, ...rest } = launch;
+  const { PLUGIN_ROOT: _root, PLUGIN_DATA: _data, ...declared } = env;
+  return LocalServerPackageRegistrationSchema.parse({
+    name: "server",
+    launch: { ...rest, command: command.replace(/^\$\{PLUGIN_ROOT\}\//u, "./"), env: declared },
+  });
 }
