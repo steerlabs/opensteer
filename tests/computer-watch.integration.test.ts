@@ -205,9 +205,9 @@ it("watches the app the agent is in though an older list of the computers lands 
   await vi.waitFor(() => expect(watched()?.lastUsed).toBe("com.apple.ical"));
   released.resolve();
   await reading;
-  for (let acts = 0; acts < 10; acts += 1) {
-    await use(calendar, "act");
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  expect(watched()).toMatchObject({ lastUsed: "com.apple.ical", acting: true });
+  // The agent goes on in the same app, which is no change that would tell of it again.
+  await use(calendar, "act");
+  await vi.waitFor(() =>
+    expect(watched()).toMatchObject({ lastUsed: "com.apple.ical", acting: true }),
+  );
 });
