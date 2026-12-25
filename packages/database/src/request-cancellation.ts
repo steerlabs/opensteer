@@ -7,7 +7,6 @@ import {
 } from "@opensteer/core";
 import { isOfflineSettlement } from "./personal-transaction.js";
 import { sql, type Transaction } from "kysely";
-import { handAccountAsksOnAfterCommit } from "./home-auth-waiting.js";
 import { lockRequestThreads, refreshRequestState } from "./request-persistence.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -189,9 +188,6 @@ async function cancelInTransaction(
     .returningAll()
     .execute();
   const ids = rows.map((row) => row.id).sort();
-  if (refresh) {
-    for (const id of ids) await refreshRequestState(transaction, id);
-    handAccountAsksOnAfterCommit(transaction, rows);
-  }
+  if (refresh) for (const id of ids) await refreshRequestState(transaction, id);
   return ids;
 }

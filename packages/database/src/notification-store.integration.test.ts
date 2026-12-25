@@ -2146,11 +2146,32 @@ integration("notification decision boundary", () => {
       };
       const one = await ask(first);
       expect(one.alerted).toEqual([one.requestId]);
-      // The account asks once: the second task waits on the first one's question.
+      // Each task still shows its own question; the phone has already said it.
       const two = await ask(second);
-      expect(two).toEqual({ requestId: one.requestId, alerted: [] });
+      expect(two.requestId).not.toBe(one.requestId);
+      expect(two.alerted).toEqual([]);
       const other = await ask(third, createId("harnessInstance"));
       expect(other.alerted).toEqual([other.requestId]);
+    });
+    it("still alerts once when two tasks lose one AI sign-in in the same instant", async ({
+      storeFixture,
+    }) => {
+      const { addThread, createFixture, database, decideCommitted, store } = storeFixture;
+      const first = await createFixture("signed-out-together");
+      const second = await addThread(first, { suffix: "signed-out-together-too" });
+      for (const fixture of [first, second])
+        await store.requests.createHomeAuthRequest({
+          callId: `home-auth:${fixture.runId}`,
+          originatingThreadId: fixture.threadId,
+          requestedBy: fixture.ownerId,
+          harnessId: "claude",
+          harnessInstanceId: first.harnessInstance.id,
+          harnessLabel: "Claude Code",
+          authReason: "signed-out",
+          sourceRunId: fixture.runId,
+        });
+      await database.updateTable("requests").set({ createdAt: new Date() }).execute();
+      expect((await decideCommitted(first)).decided).toHaveLength(1);
     });
     it("skips any notification once its fifteen-minute window has closed", async ({
       storeFixture,
