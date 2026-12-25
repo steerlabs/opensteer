@@ -252,7 +252,10 @@ describe("session recovery owner", () => {
         return {
           ...held,
           closed: new Promise((resolve) =>
-            setTimeout(() => resolve(classifyClientFailure(new HostTransportError("unreachable"))), 2_000),
+            setTimeout(
+              () => resolve(classifyClientFailure(new HostTransportError("unreachable"))),
+              2_000,
+            ),
           ),
         };
       }
