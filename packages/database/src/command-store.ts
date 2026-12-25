@@ -2228,7 +2228,8 @@ export async function failCommand(
   publicMessage: string,
   queuedInputCancellation:
     "activation-input" | "authority-cohort" | "seed-input" = "activation-input",
-  failureCode: "dispatch_failed" | "runner_restarted" = "dispatch_failed",
+  failureCode:
+    "dispatch_failed" | "runner_restarted" | "authentication_required" = "dispatch_failed",
   options?: { readonly provenNotStarted?: boolean | undefined },
 ): Promise<void> {
   const observed = await database

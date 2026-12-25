@@ -1587,6 +1587,111 @@ integration("Host vertical slice", () => {
     stopCatalogResponder();
   });
 
+  it("asks the person to sign in when this Home refuses a Run because its account is signed out", async () => {
+    dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-signed-out-integration-"));
+    const hostPort = await freePort();
+    runtime = await createHostRuntime(
+      testHostConfig(hostPort, dataDirectory, new URL("http://127.0.0.1:9")),
+    );
+    await runtime.listen();
+    await initializeOwnerSession(`http://127.0.0.1:${hostPort}`);
+    const environmentId = hostingEnvironmentId;
+    const connection = await openRunnerSocket(`ws://127.0.0.1:${hostPort}/internal/v1/runners`);
+    runnerSocket = connection.socket;
+    // Words no rule knows: that the account is signed out is what the catalog's status says.
+    const detail = "Choose who is working today";
+    const stopCatalogResponder = respondToHarnessInspections(runnerSocket, (harness) =>
+      HarnessInstanceCatalogSchema.parse({
+        detail,
+        driverKind: harness.driverKind,
+        harnessInstanceId: harness.id,
+        models: [],
+        setupMethods: [],
+        status: "authentication-required",
+      }),
+    );
+    await enrollRunnerSocket(
+      runnerSocket,
+      agentsRunnerDescriptor({
+        bootId: `rbt_${randomUUID()}`,
+        capabilities: ["filesystem"],
+        environmentIds: [environmentId],
+        harnessDrivers: [
+          {
+            accessModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+            driverKind: "codex",
+            readiness: "configured",
+            sources: [openAiSource],
+          },
+        ],
+        name: "Signed-out runner",
+        runnerId: createId("runner"),
+        runnerKind: "main",
+        runtimeVersion: "integration",
+        workspaceBackings: ["local-directory"],
+        localStorage: null,
+      }),
+      runnerToken,
+      connection.challenge,
+    );
+    const { store } = runtime;
+    await expect
+      .poll(async () => (await store.listHarnessCatalogs([environmentId]))[0]?.catalog.status, {
+        timeout: 10_000,
+      })
+      .toBe("authentication-required");
+    const ownerId = await administratorId(store);
+    const harness = await seededHarness(store, environmentId);
+    const { thread } = await store.createThread({
+      createdBy: ownerId,
+      environmentId,
+      harnessInstanceId: harness.id,
+      idempotencyKey: "signed-out-thread",
+      modelSelection: testModelSelection,
+      title: "Work on a signed-out account",
+    });
+    const { run } = await store.enqueueThreadInput({
+      content: [{ text: "Check the mail", type: "text" }],
+      idempotencyKey: "signed-out-turn",
+      policy: "queue",
+      requestedBy: ownerId,
+      source: { kind: "human" },
+      threadId: thread.id,
+    });
+    await expect
+      .poll(
+        () =>
+          store.database
+            .selectFrom("requests")
+            .select(["status", "settlement"])
+            .where("originatingThreadId", "=", thread.id)
+            .execute(),
+        { timeout: 10_000 },
+      )
+      .toEqual([
+        {
+          status: "pending",
+          settlement: expect.objectContaining({
+            subjectKind: "home-auth",
+            authReason: "signed-out",
+            harnessInstanceId: harness.id,
+            sourceRunId: run!.id,
+          }),
+        },
+      ]);
+    expect(
+      await store.database
+        .selectFrom("runs")
+        .select(["status", "failure"])
+        .where("id", "=", run!.id)
+        .executeTakeFirstOrThrow(),
+    ).toMatchObject({
+      status: "failed",
+      failure: { code: "authentication_required", message: detail },
+    });
+    stopCatalogResponder();
+  });
+
   it("projects and broadcasts a non-retryable Runner dispatch rejection, and the task goes on", async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-rejection-integration-"));
     const hostPort = await freePort();
