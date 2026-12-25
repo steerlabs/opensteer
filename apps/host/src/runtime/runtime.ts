@@ -4310,7 +4310,12 @@ export async function createHostRuntime(
                   }
                   if (attempt > 0 && current()) catalogConvergence?.wake();
                 }
-                if (current() && identity.environmentIds.length > 0) {
+                // Naming uses only the main computer's accounts, so no other one starts a pass.
+                if (
+                  current() &&
+                  identity.runnerKind === "main" &&
+                  identity.environmentIds.length > 0
+                ) {
                   startupSyncedConnections.add(identity.connectionId);
                   reconcileNamingWhenReady(identity);
                 }

@@ -58,7 +58,7 @@ export interface EngineConversation {
 }
 
 export async function startRunner(
-  host: MachineAccessWireHost,
+  host: Pick<MachineAccessWireHost, "origin">,
   input: {
     readonly dataDirectory: string;
     readonly environmentId: EnvironmentId;

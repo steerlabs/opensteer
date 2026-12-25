@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  createId,
   ModelSelectionSchema,
   type HarnessInstanceId,
   type ModelSelection,
@@ -15,6 +16,11 @@ import { HarnessRegistry } from "@opensteer/harness";
 import { CodexHarnessDriver } from "@opensteer/harness-codex";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AutomaticModelsView } from "@opensteer/protocol";
+import {
+  configurePersonalRemoteAccess,
+  enrollmentToken,
+} from "../runtime/personal-machine.test-support.js";
+import { startRunner } from "./recording-runner.test-support.js";
 import { startVerticalStack, type VerticalStack } from "./vertical-stack.test-support.js";
 
 /*
@@ -85,9 +91,13 @@ integration("Task naming through the Runner", () => {
         recursive: true,
       });
   }, 60_000);
-  async function start() {
+  async function scratchFolder() {
     const scratch = await mkdtemp(join(tmpdir(), "opensteer-naming-"));
     scratches.push(scratch);
+    return scratch;
+  }
+  async function start() {
+    const scratch = await scratchFolder();
     const codexHome = join(scratch, "codex-home");
     await mkdir(codexHome, { recursive: true, mode: 0o700 });
     await writeFile(
@@ -442,6 +452,82 @@ integration("Task naming through the Runner", () => {
         }),
       waitOptions,
     );
+  });
+  it("looks for nameless tasks when the main computer connects, not when another one does", async () => {
+    const f = await start();
+    const held = f.hold("away");
+    await f.script({ "gpt-6-luna": { reply: "Late name\nplane", hold: held } });
+    const threadId = await f.task("Book the ferry to the island");
+    await f.send(threadId, "Book the ferry to the island");
+    await vi.waitFor(async () => expect(await f.turns()).toHaveLength(1), waitOptions);
+    const { host } = f.active;
+    const home = {
+      api: f.active.api,
+      runtime: host,
+      ownerHeaders: { cookie: f.active.sessionCookie, origin: f.active.hostOrigin.origin },
+    };
+    await configurePersonalRemoteAccess(home, {
+      schemaVersion: 1,
+      mode: "private",
+      routeOrigin: "https://personal.naming.test",
+    });
+    const token = await enrollmentToken(home, {
+      allowedModules: ["agents"],
+      idempotencyKey: "naming-laptop",
+      name: "Laptop",
+    });
+    // The main computer goes away while it names the task, which stays nameless.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    f.active.network.block();
+    await vi.waitFor(
+      () =>
+        expect(warn).toHaveBeenCalledWith(
+          "Thread naming found no name",
+          expect.objectContaining({ threadId }),
+        ),
+      waitOptions,
+    );
+    warn.mockRestore();
+    const passes = vi.spyOn(host.store, "listThreadNamingCandidates");
+    const environmentId = createId("environment");
+    const laptop = await startRunner(
+      { origin: f.active.hostOrigin },
+      {
+        dataDirectory: join(await scratchFolder(), "laptop"),
+        environmentId,
+        kind: "local",
+        name: "Laptop",
+        runnerId: createId("runner"),
+        token,
+      },
+    );
+    try {
+      // The Host asks for its accounts' models only once it could have started a pass.
+      await vi.waitFor(async () => {
+        const [account] = await host.store.listHarnessInstances({
+          environmentIds: [environmentId],
+        });
+        const catalog = account && (await host.store.getHarnessCatalog(environmentId, account.id));
+        expect(catalog?.status).toBe("ready");
+      }, waitOptions);
+      expect(passes).not.toHaveBeenCalled();
+      await f.script({ "gpt-6-luna": { reply: "Island ferry\nplane" } });
+      f.active.network.unblock();
+      await vi.waitFor(
+        async () =>
+          expect(await f.thread(threadId)).toMatchObject({
+            title: "Island ferry",
+            titleSource: "generated",
+            iconSource: "generated",
+          }),
+        waitOptions,
+      );
+      // Both computers have connected by now: only the main one's connection looked.
+      expect(passes).toHaveBeenCalledTimes(1);
+    } finally {
+      passes.mockRestore();
+      await laptop.stop();
+    }
   });
   it("names with the person's naming list from settings.json, and keeps it while the file is broken", async () => {
     const f = await start();
