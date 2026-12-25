@@ -85,6 +85,21 @@ describe("placing automations", () => {
     expect(runOutcome(unknownOccurrence as never, null, null, now)).toBe("Outcome unknown");
   });
 
+  it("does not show an automation that fails every time as healthy", () => {
+    const failed = { createdAt: at(-1, 14), status: "failed", exitCode: 1 } as NonNullable<
+      TriggerSummary["latestOccurrence"]
+    >;
+    for (const systemRole of [null, "memory-light"] as const)
+      expect(placeAutomation(automation({ latestOccurrence: failed, systemRole }), now)).toEqual({
+        group: "attention",
+        problem: "It failed the last time it ran (exit 1).",
+      });
+    expect(
+      placeAutomation(automation({ latestOccurrence: { ...failed, status: "succeeded" } }), now)
+        .group,
+    ).toBe("repeating");
+  });
+
   it("reports a running firing whose computer lost contact on list and detail", () => {
     const contactLostAt = at(-1, 14, 15);
     const lostRunning = {
