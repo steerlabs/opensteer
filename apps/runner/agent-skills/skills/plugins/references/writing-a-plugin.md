@@ -8,7 +8,7 @@ Publish every plugin you write with `opensteer_plugin_publish`: a `name`, its `p
 
 An app is a plugin with a page; [plugin pages](page-sdk.md) covers its card, tab and SDK. The person owns what you publish: it stays in Settings › Plugins (and Apps, with a page) after this task ends.
 
-`opensteer_plugin_publish` answers like `opensteer_command`: `done` with `{type:"plugins.publish",pluginId,version}`, or `pending` when this task's mode asks the person first; don't publish again while it is pending. Source paths are relative to Agent home; a task on another computer copies its files there over `ssh` first, unless the server runs in place (below).
+`opensteer_plugin_publish` answers like `opensteer_command`: `done` with `{type:"plugins.publish",pluginId,version}`, or `pending` when this task's mode asks the person first; don't publish again while it is pending. Source paths start at Agent home, or are full paths inside it; a task on another computer copies its files there over `ssh` first, unless the server runs in place (below).
 
 ## Where it runs
 

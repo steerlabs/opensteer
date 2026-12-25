@@ -36,6 +36,7 @@ import { confirmedCommandFailure } from "../commands/command-effect.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
 import type { SandboxCommit } from "./engine-protocol.js";
 import type { PagesPart } from "./parts/pages-part.js";
+import { fromAgentHome } from "./parts/server-source.js";
 import {
   buildErrorMessage,
   invalidPublication,
@@ -240,21 +241,30 @@ export class PluginPublisher {
     let staged: StagedServer | undefined;
     let receipt: PluginCommitReceipt;
     try {
-      const source = sandbox && (await beforeEffect(this.#options.sandbox.source(sandbox.path)));
+      // Counted from Agent home only now: the publish is known by the command as it was given.
+      const { home, folders } = await beforeEffect(
+        (async () => {
+          const home = await this.#options.agentHome();
+          return { home, folders: partsFromAgentHome(home, command) };
+        })(),
+      );
+      const source =
+        folders.sandbox && (await beforeEffect(this.#options.sandbox.source(folders.sandbox.path)));
       const pageSource = selectPageSource(command.pageSource, [
         ...(source?.page ? (["sandbox"] as const) : []),
         ...(pages ? (["pages"] as const) : []),
         ...(server?.kind === "start" && server.page ? (["server"] as const) : []),
       ]);
-      const stored = pages && (await this.#options.pages.prepare(pages, context.signal));
+      const stored =
+        folders.pages && (await this.#options.pages.prepare(folders.pages, context.signal));
       staged =
-        server &&
+        folders.server &&
         (await this.#options.server.stage({
           ...serverContext(context, command),
           pluginId,
           version: nextVersion,
-          server,
-          sourceRoot: await this.#options.agentHome(),
+          server: folders.server,
+          sourceRoot: home,
         }));
       const commit: SandboxCommit = {
         ownerId: owner,
@@ -868,6 +878,20 @@ function standing(
 
 function subjectOf(context: PublisherContext): AuthoritySubject {
   return context.authority?.subject ?? context.subject ?? { kind: "person" };
+}
+
+/** The parts with their folders counted from Agent home, whichever way the agent named them. */
+export function partsFromAgentHome(home: ComputerFolder, { parts }: Pick<Publish, "parts">) {
+  const { sandbox, pages, server } = parts;
+  const elsewhere = server?.kind === "start" && server.sourceOnTarget;
+  return {
+    ...parts,
+    ...(sandbox ? { sandbox: { ...sandbox, path: fromAgentHome(home, sandbox.path) } } : {}),
+    ...(pages ? { pages: { ...pages, path: fromAgentHome(home, pages.path) } } : {}),
+    ...(server && "source" in server && server.source !== undefined && !elsewhere
+      ? { server: { ...server, source: fromAgentHome(home, server.source) } }
+      : {}),
+  } as Publish["parts"];
 }
 
 /**

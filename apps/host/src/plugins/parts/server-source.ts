@@ -50,6 +50,22 @@ function pathFor(path: string) {
   return /^[A-Za-z]:[\\/]/u.test(path) || path.startsWith("\\\\") ? win32 : posix;
 }
 
+/**
+ * A path as Agent home counts it. Agents know folders by their full path too, and one inside
+ * Agent home names the same folder.
+ */
+export function fromAgentHome(root: ComputerFolder, path: string): string {
+  const paths = pathFor(root.path);
+  if (!paths.isAbsolute(path)) return path;
+  // Through a link, `link/../pages` is not `pages`: never resolved here.
+  if (path.split(/[\\/]/u).includes(".."))
+    throw refused("bad_request", `${path} must name its folder without "..".`);
+  const relative = paths.relative(root.path, path);
+  if (paths.isAbsolute(relative) || relative.split(paths.sep)[0] === "..")
+    throw refused("bad_request", `${path} is outside Agent home (${root.path}).`);
+  return relative.split(paths.sep).join("/") || ".";
+}
+
 export function serverSourceFolder(root: ComputerFolder, path: string, target?: RunnerId) {
   if (target) {
     if (!pathFor(path).isAbsolute(path) || path.includes("\0"))
