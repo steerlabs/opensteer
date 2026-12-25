@@ -273,8 +273,8 @@ export class ServerSources {
    * no reader accepts now. Each is stored again, once, under the digest its files make today, and
    * the versions and server launches that named it name that one. One from before #668 (2026-11-18)
    * also lacks the registration its computer checks a launch against: it gets the one its version
-   * records, once. One that cannot be read or registered stays as it is, is said in the log, and
-   * is tried again at the next start.
+   * records, once. One that cannot be read or registered, or whose files are not the ones its digest
+   * names, stays as it is, is said in the log, and is tried again at the next start.
    */
   async upgradePackages(): Promise<void> {
     const { packages, snapshotDirectory } = this.options;
@@ -309,7 +309,7 @@ export class ServerSources {
     const { snapshotDirectory } = this.options;
     const root = join(snapshotDirectory, digestSchema.parse(digest));
     if (existsSync(join(root, localServerRegistrationFile))) return digest;
-    return this.#store(await readPluginSnapshot(root), launchRegistration(launch));
+    return this.#store(await readVerifiedPluginSnapshot(root, digest), launchRegistration(launch));
   }
 
   packageSource(spec: AppRuntimeSpec): AppRuntimeSpec["packageSource"] {

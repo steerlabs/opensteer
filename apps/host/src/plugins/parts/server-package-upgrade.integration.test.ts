@@ -73,6 +73,12 @@ integration("a package stored before its version recorded the format of its dige
       earlier,
     );
     const current = await stored({ "skills/now/SKILL.md": "# Now" }, pluginSnapshotDigest);
+    // Named by today's digest, without a registration, and one of its files is no longer that one.
+    const altered = await stored(
+      { "server.js": "process.stdin.resume()", "bin/tv.sh": "node server.js # altered" },
+      pluginSnapshotDigest,
+    );
+    await writeFile(join(packages, altered.digest, "server.js"), "process.exit()");
     const lost = "f".repeat(64);
     expect(new Set([skills.digest, skills.today, server.digest, server.today]).size).toBe(4);
     const launch = (packageDigest: string) => ({
@@ -111,6 +117,11 @@ integration("a package stored before its version recorded the format of its dige
     await plugin("tv", { digest: server.digest, format: null, server: launch(server.digest) });
     await plugin("current", { digest: current.digest, format: pluginPackageFormat });
     await plugin("lost", { digest: lost, format: null });
+    await plugin("altered", {
+      digest: altered.digest,
+      format: pluginPackageFormat,
+      server: launch(altered.digest),
+    });
     const store = new PluginStore(f.database);
     const rows = () =>
       f.database
@@ -143,7 +154,12 @@ integration("a package stored before its version recorded the format of its dige
 
       // What the Host does as it starts, and again at its next start.
       await sources([]).upgradePackages();
-      expect(warn).toHaveBeenCalledTimes(1);
+      // Files that are not the ones a digest names get no new digest to be accepted under.
+      expect((await store.get(f.ownerId, "altered"))!.version!.packageDigest).toBe(altered.digest);
+      expect(warn.mock.calls.map(([said]) => said)).toEqual([
+        `The plugin package ${lost} could not be stored again`,
+        `The server package ${altered.digest} could not be registered`,
+      ]);
       await sources([]).upgradePackages();
 
       // The same versions, under today's digest: nothing new was published or activated.
@@ -153,6 +169,7 @@ integration("a package stored before its version recorded the format of its dige
       expect(tvDigest).not.toBe(server.digest);
       expect(tvDigest).not.toBe(server.today);
       expect(await rows()).toEqual([
+        before.find(({ pluginId }) => pluginId === "altered"),
         before.find(({ pluginId }) => pluginId === "current"),
         before.find(({ pluginId }) => pluginId === "lost"),
         {
@@ -170,9 +187,9 @@ integration("a package stored before its version recorded the format of its dige
           server: launch(tvDigest),
         },
       ]);
-      // Files that are gone stay named as they were, and are tried again at each start.
+      // Files that are gone or altered stay named as they were, and are tried again at each start.
       expect(await store.packagesWithoutFormat()).toEqual([lost]);
-      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledTimes(4);
       expect(
         await f.database
           .selectFrom("plugins")
@@ -199,6 +216,7 @@ integration("a package stored before its version recorded the format of its dige
       // A Run is given the packages by the digests it now pins: the same files and modes.
       const installed = await store.packages(f.ownerId);
       expect(installed).toEqual([
+        { id: "altered", name: "altered", digest: altered.digest },
         { id: "current", name: "current", digest: current.digest },
         { id: "lost", name: "lost", digest: lost },
         { id: "skills", name: "skills", digest: skills.today },
