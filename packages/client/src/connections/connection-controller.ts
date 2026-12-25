@@ -145,6 +145,7 @@ class SessionConnectionController implements ConnectionController {
   #retry: ReturnType<typeof setTimeout> | null = null;
   #hold: ReturnType<typeof setTimeout> | null = null;
   #idle: ReturnType<typeof setTimeout> | null = null;
+  #stable: ReturnType<typeof setTimeout> | null = null;
   #probe: Promise<void> | null = null;
   #probeAbort: AbortController | null = null;
   #probeFollowsNetwork = false;
@@ -280,6 +281,9 @@ class SessionConnectionController implements ConnectionController {
   stop = (): void => {
     this.#recovery++;
     this.#desired = false;
+    this.#attempt = 0;
+    this.#unreadable = 0;
+    this.#retryNotBefore = 0;
     this.#cancel();
     this.#clearHold();
     this.#publish({ phase: "idle", trying: false, showInterruption: false, issue: null });
@@ -331,8 +335,10 @@ class SessionConnectionController implements ConnectionController {
   #cancel(clearScope = false): void {
     if (this.#retry) clearTimeout(this.#retry);
     if (this.#idle) clearTimeout(this.#idle);
+    if (this.#stable) clearTimeout(this.#stable);
     this.#retry = null;
     this.#idle = null;
+    this.#stable = null;
     const controller = this.#controller,
       lease = this.#lease;
     this.#controller = null;
@@ -410,6 +416,16 @@ class SessionConnectionController implements ConnectionController {
         lastConnectedAt: Date.now(),
       });
       this.#scheduleIdleProbe();
+      if (this.#attempt > 0 || this.#unreadable > 0) {
+        const stable = setTimeout(() => {
+          if (this.#stable !== stable) return;
+          this.#stable = null;
+          this.#attempt = 0;
+          this.#unreadable = 0;
+        }, 10_000);
+        this.#stable = stable;
+        unrefTimer(stable);
+      }
       void lease.closed.then(
         (failure) => {
           if (current()) this.#failed(failure);
@@ -504,6 +520,10 @@ class SessionConnectionController implements ConnectionController {
       Date.now() - this.#state.lastConnectedAt >= 10_000
     ) {
       this.#attempt = 0;
+      this.#unreadable = 0;
+    } else if (this.#state.phase === "ready" && failure.reason !== "unreadable-frame") {
+      // An ordinary drop or Home restart after syncing is not an unreadable-frame loop: keep
+      // #attempt until the connection lasts 10s, without keeping a 5-minute unreadable lockout.
       this.#unreadable = 0;
     }
     const accessLost =
