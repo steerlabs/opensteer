@@ -178,6 +178,12 @@ function reviewed(file: string, tool: string, span: string, source: string): boo
       compact === '["--force","--sign","-",universal]'
     )
       return true;
+    // On a person's own Mac: it signs a copy of Node for that Mac alone, never with their identity.
+    if (
+      file === "apps/runner/src/folders/interface-update.ts" &&
+      compact === '["--force","--sign","-",node]'
+    )
+      return true;
     if (
       file === "apps/desktop/native/passkeys/check-addon.cjs" &&
       compact ===

@@ -841,6 +841,7 @@ export function Sidebar({
             ...(doneMore ? ["done:more"] : []),
           ]
         : [
+            ...namedDrafts.map(({ draftId }) => `draft:${draftId}`),
             ...activeRows.map((row) => row.key),
             ...(snoozed.length > 0 ? ["snoozed", ...snoozed.map((row) => row.threadId)] : []),
             ...(list.hasMore ? ["show-more"] : []),
@@ -1185,6 +1186,26 @@ export function Sidebar({
                         ...(doneMore ? [showMore("done:more")] : []),
                       ]
                     : [
+                        ...namedDrafts.map(({ draftId, title }) => (
+                          <li
+                            className="side-task side-link"
+                            data-motion-key={`draft:${draftId}`}
+                            key={`draft:${draftId}`}
+                          >
+                            <button
+                              className="side-task__main side-link__main"
+                              onClick={() => {
+                                onCloseMobile();
+                                nav.openConversation("/", { draftId });
+                              }}
+                              title={`Unsent: ${title}`}
+                              type="button"
+                            >
+                              <Icon name="pencil" />
+                              <span className="side-task__title">{title}</span>
+                            </button>
+                          </li>
+                        )),
                         ...activeRows.map(listedRow),
                         ...(snoozed.length > 0
                           ? [
@@ -1216,27 +1237,6 @@ export function Sidebar({
               ]}
             </RowMotion>
           </SideList>
-          {view === "active" && namedDrafts.length > 0 ? (
-            <details>
-              <summary>Drafts</summary>
-              <ul>
-                {namedDrafts.map(({ draftId, title }) => (
-                  <li key={draftId}>
-                    <button
-                      className="btn btn--ghost btn--small"
-                      onClick={() => {
-                        onCloseMobile();
-                        nav.openConversation("/", { draftId });
-                      }}
-                      type="button"
-                    >
-                      {title}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          ) : null}
         </section>
         <SideSplit onCommit={commitTabsHeight} />
         <section

@@ -156,6 +156,8 @@ export {
   noteKey,
   tabViewerStands,
   tabAskStep,
+  tabOpenWaits,
+  tabViewerWaitsMs,
   slowPictureWords,
   tabWakingWords,
   tabAsleepAfterAnswer,

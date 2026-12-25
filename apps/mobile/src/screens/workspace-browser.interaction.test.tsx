@@ -18,6 +18,7 @@ import {
   type HostSnapshot,
   type PlaceActivity,
   type PlaceOccupant,
+  tabViewerWaitsMs,
 } from "@opensteer/client/host";
 import { AccessibilityInfo, Alert, I18nManager } from "react-native";
 import { motion } from "../../test-support/native-chrome.js";
@@ -52,7 +53,6 @@ import { stackScreenOptions } from "../navigation-header.js";
 import { lastShownTab } from "../tabs/last-tab.js";
 import { PinsContext, type TabsHoldProps } from "../tabs/pins.js";
 import { WorkspaceBrowserScreen } from "./workspace-browser.js";
-import { tabViewerWaitsMs } from "../tabs/use-tab-viewer.js";
 import { addressWords } from "../ui/address-words.js";
 
 /*

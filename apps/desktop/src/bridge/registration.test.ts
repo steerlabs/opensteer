@@ -550,6 +550,24 @@ describe("desktop bridge", () => {
         issuePaths: "snapshot.threads.[].status;snapshot.threads.[].modelSelection.options.*",
         suppressed: 0,
       });
+      // One that read well, on which the page's own code failed, says where.
+      report({
+        ...record,
+        category: "apply",
+        errorFrames: ["at apply (app.js:1:2)", "at receive (app.js:3:4)"],
+        errorName: "TypeError",
+        issuePaths: [],
+      });
+      expect(log).toHaveBeenLastCalledWith(
+        "host.realtime.frame-rejected",
+        expect.objectContaining({
+          category: "apply",
+          errorFrames: "at apply (app.js:1:2);at receive (app.js:3:4)",
+          errorName: "TypeError",
+        }),
+      );
+      log.mockClear();
+      report(record);
       const secret = "https://private.test/page?token=os_secret_PRIVATE";
       for (const smuggled of [
         { ...record, frame: "os_secret_PRIVATE-FRAME" },
@@ -562,13 +580,13 @@ describe("desktop bridge", () => {
 
       log.mockClear();
       for (let reported = 0; reported < 130; reported += 1) report(record);
-      expect(log).toHaveBeenCalledTimes(119);
+      expect(log).toHaveBeenCalledTimes(117);
       vi.advanceTimersByTime(10_000);
       log.mockClear();
       report(record);
       expect(log).toHaveBeenCalledExactlyOnceWith(
         "host.realtime.frame-rejected",
-        expect.objectContaining({ suppressed: 11 }),
+        expect.objectContaining({ suppressed: 13 }),
       );
     } finally {
       handlers.unregister();
