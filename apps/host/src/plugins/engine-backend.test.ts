@@ -460,7 +460,7 @@ describe("per-call account confinement", () => {
       requestedAccountId?: string;
       userAccounts?: string[];
     }> = [];
-    const recorded: Array<{ userAccounts: readonly string[] }> = [];
+    const recorded: Array<{ userAccounts: readonly string[] | undefined }> = [];
     const engine = {
       apps: {
         get: () =>
@@ -520,6 +520,19 @@ describe("per-call account confinement", () => {
       operation: "callTool",
       userAccounts: [accA],
     });
+
+    // Another account the call names beside it is one it works with too: a copy from one to another.
+    linked = { app: {}, user: { service: [accA, accB, accC] } };
+    await run(
+      backend.callTool({
+        app,
+        tool: ToolName.make("copy"),
+        kind: "mutation",
+        input: { accountId: accA, to: accC },
+      }),
+    );
+    expect(calledWith.pop()).toEqual({ app: {}, user: { service: [accA, accC] } });
+    linked = { app: {}, user: { service: [accA, accB] } };
 
     // Calling a tool without accountId still passes every permitted linked account.
     await run(
@@ -633,5 +646,44 @@ describe("per-call account confinement", () => {
     );
     expect(seenRequested).toEqual([accA, accA]);
     expect(calledWith).toEqual([{ app: {}, user: { service: [accA] } }]);
+  });
+
+  test("a tool that writes for some account still runs for one whose own only reads", async () => {
+    const kinds: (string | undefined)[] = [];
+    const engine = {
+      apps: { get: () => Effect.succeed({ id: app, activeVersion: version }) },
+      tools: {
+        call: ({ kind }: { kind?: string }) => {
+          kinds.push(kind);
+          return kind === "query"
+            ? Effect.succeed({ status: "completed", value: "ok" })
+            : Effect.fail({ _tag: "ToolKindMismatch", requested: kind, actual: "query" });
+        },
+      },
+    } as unknown as PluginEngine;
+    const accounts = {
+      accounts: () => Effect.succeed({ app: {}, user: { service: [accA, accB] } }),
+    } as unknown as ReturnType<typeof engineAccounts>;
+    const backend = compositeBackend(
+      { engine, accounts, owner: OwnerId.make("owner") },
+      { caller: "fixture", mode: "automatic" },
+      {
+        authorize: () => Effect.succeed({ allowed: true, grants: {} }),
+        providers: () => Effect.succeed([]),
+        call: () => Effect.succeed({ kind: "value", value: null }),
+      },
+    );
+    const called = await Effect.runPromise(
+      backend
+        .callTool({
+          app,
+          tool: ToolName.make("named.sync"),
+          kind: "mutation",
+          input: { accountId: accA, input: {} },
+        })
+        .pipe(Effect.provideService(CurrentMcpExecution, "fixture")),
+    );
+    expect(called).toMatchObject({ status: "completed", value: "ok" });
+    expect(kinds).toEqual(["mutation", "query"]);
   });
 });

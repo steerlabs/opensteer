@@ -174,26 +174,29 @@ function requestedAccountIdOf(supplied: unknown): string | undefined {
 }
 
 /**
- * Confines a multi-account user slot to the single account a call named, so plugin code running
- * for Account A never receives sealed credentials for Account B. Single-account slots and calls
- * that do not name a linked account keep their full permitted selection.
+ * A selection with just these of its user accounts, so that plugin code running for one never gets
+ * another's credentials. A slot that holds none of them keeps what it has.
  */
-function narrowAccountSelection(
-  selection: AppAccounts,
-  requestedAccountId: string | undefined,
-): AppAccounts {
-  if (!requestedAccountId || !selection.user) return selection;
-  let narrowed = false;
-  const user: Record<string, readonly AccountId[]> = {};
-  for (const [slot, ids] of Object.entries(selection.user)) {
-    if (ids.length > 1 && ids.includes(requestedAccountId as AccountId)) {
-      user[slot] = [requestedAccountId as AccountId];
-      narrowed = true;
-    } else {
-      user[slot] = ids;
-    }
-  }
-  return narrowed ? { ...selection, user } : selection;
+export function confineAccounts(selection: AppAccounts, named: readonly string[]): AppAccounts {
+  if (!selection.user) return selection;
+  return {
+    ...selection,
+    user: Object.fromEntries(
+      Object.entries(selection.user).map(([slot, ids]) => {
+        const kept = ids.filter((id) => named.includes(id));
+        return [slot, kept.length ? kept : ids];
+      }),
+    ),
+  };
+}
+
+/** The linked accounts a call names: its `accountId`, and any other its input holds beside it. */
+function namedAccounts(selection: AppAccounts, supplied: unknown): readonly string[] {
+  if (!requestedAccountIdOf(supplied)) return [];
+  const input = JSON.stringify(supplied);
+  return Object.values(selection.user ?? {})
+    .flat()
+    .filter((id) => input.includes(JSON.stringify(id)));
 }
 
 function sameBlocked(left: Blocked, right: Blocked) {
@@ -950,15 +953,13 @@ export function compositeBackend(
           if (waiting) return yield* refused(waiting);
           if (!permission.allowed) return yield* Effect.fail(forbidden());
         }
-        const selection = narrowAccountSelection(
-          yield* selectionFor(
-            { app: input.app, version: selectedVersion ?? engineVersion },
-            permission,
-            write,
-            input.tool,
-          ),
-          requestedAccountId,
+        const permitted = yield* selectionFor(
+          { app: input.app, version: selectedVersion ?? engineVersion },
+          permission,
+          write,
+          input.tool,
         );
+        const selection = confineAccounts(permitted, namedAccounts(permitted, input.input));
         const userAccounts = Object.values(selection.user ?? {}).flat();
         yield* authorizeTool(
           input.app,
@@ -989,14 +990,14 @@ export function compositeBackend(
               (yield* engine.apps.get({ app: input.app, owner })).activeVersion !==
                 selectedVersion ||
               accountSelectionDigest(
-                narrowAccountSelection(
+                confineAccounts(
                   yield* selectionFor(
                     { app: input.app, version: selectedVersion },
                     fresh,
                     write,
                     input.tool,
                   ),
-                  requestedAccountId,
+                  userAccounts,
                 ),
               ) !== target.accountSelection
             )
@@ -1004,30 +1005,37 @@ export function compositeBackend(
             yield* authorizeTool(input.app, input.tool, selectedVersion, write, userAccounts);
           }
         } else if (write && context.mode === "ask") return yield* Effect.fail(forbidden());
-        return yield* engine.tools
-          .call(
+        const run = (kind = input.kind) =>
+          engine.tools.call(
             {
               ...input,
+              ...(kind ? { kind } : {}),
               ...(selectedVersion === null ? {} : { version: selectedVersion }),
               accounts: selection,
             },
             options,
-          )
-          .pipe(
-            Effect.map(wrapDirectResult),
-            // The tools of accounts that ask first are listed, and not there for a call without one.
-            Effect.catchTag("ToolNotFound", (error) =>
-              Effect.gen(function* () {
-                const asks = requestedAccountId ? [] : askingAccounts(permission, input.app, tool);
-                if (!asks.length) return yield* Effect.fail(error);
-                return yield* refused({
-                  code: "access_denied",
-                  message: "The plugin call did not run.",
-                  next: nameOneAccount(asks),
-                });
-              }),
-            ),
           );
+        return yield* run().pipe(
+          Effect.map(wrapDirectResult),
+          // A tool is listed as a write if it is one for any account. This one's may only read.
+          Effect.catchTag("ToolKindMismatch", (error) =>
+            write && error.actual === "query"
+              ? Effect.map(run("query"), wrapDirectResult)
+              : Effect.fail(error),
+          ),
+          // The tools of accounts that ask first are listed, and not there for a call without one.
+          Effect.catchTag("ToolNotFound", (error) =>
+            Effect.gen(function* () {
+              const asks = requestedAccountId ? [] : askingAccounts(permission, input.app, tool);
+              if (!asks.length) return yield* Effect.fail(error);
+              return yield* refused({
+                code: "access_denied",
+                message: "The plugin call did not run.",
+                next: nameOneAccount(asks),
+              });
+            }),
+          ),
+        );
       }),
     resumeInvocation: (pending, response, options) =>
       Effect.gen(function* () {
@@ -1047,7 +1055,7 @@ export function compositeBackend(
             new PluginServiceError("invalid", "The plugin changed after review"),
           );
         // Revalidate the reviewed account selection through the current product adapter too.
-        const current = narrowAccountSelection(
+        const current = confineAccounts(
           yield* accounts.accounts(
             pending.invocation.app,
             pending.invocation.version,
@@ -1055,7 +1063,7 @@ export function compositeBackend(
             pending.invocation.kind !== "query",
             tool,
           ),
-          requestedAccountIdOf(pending.invocation.input),
+          Object.values(invocationAccounts(pending.invocation).user ?? {}).flat(),
         );
         if (JSON.stringify(current) !== JSON.stringify(invocationAccounts(pending.invocation)))
           return yield* Effect.fail(
