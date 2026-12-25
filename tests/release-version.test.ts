@@ -62,6 +62,14 @@ it("counts first-parent commits, ignoring manifest edits that preserve the versi
   expect(deriveReleaseVersion(root, second)).toBe("1.2.5");
   expect(deriveReleaseVersion(root, first)).toBe("1.2.4");
 });
+it("refuses a missing manifest even when the next commit restores the same version", async () => {
+  const root = await history();
+  await rm(path.join(root, "package.json"));
+  await addCommit(root, "removed");
+  await changeVersion(root, "1.2.3");
+  const restored = await addCommit(root, "restored");
+  expect(() => deriveReleaseVersion(root, restored)).toThrow();
+});
 it("rolls the patch into the minor without skipping an Agent Phone version code", async () => {
   const root = await history("0.1.998");
   const versions = [deriveReleaseVersion(root, versionGit(root, "rev-parse", "HEAD"))];

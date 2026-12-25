@@ -26,6 +26,11 @@ function deriveVersion(root, sha) {
   if (!/^[a-f0-9]{40}$/u.test(sha)) throw Error("An exact source SHA is required");
   if (sourceGit(root, "rev-parse", "--is-shallow-repository") !== "false")
     throw Error("Release history must not be shallow");
+  // Count every commit, but only start a git show when the root manifest changed.
+  // Keep the unfiltered walk below so a merge that left it untouched still fails.
+  const edits = new Set(
+    sourceGit(root, "rev-list", "--first-parent", sha, "--", "package.json").split("\n"),
+  );
   let base;
   let derived;
   for (const line of sourceGit(
@@ -38,7 +43,7 @@ function deriveVersion(root, sha) {
   ).split("\n")) {
     const [commit, ...parents] = line.split(" ");
     if (parents.length > 1) throw Error("Release history must be linear");
-    const current = committedManifest(root, commit).version;
+    const current = !derived || edits.has(commit) ? committedManifest(root, commit).version : base;
     if (current !== base) {
       const next = numericVersion(current);
       if (derived) {
