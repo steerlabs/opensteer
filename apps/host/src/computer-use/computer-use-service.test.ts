@@ -869,7 +869,37 @@ describe("ComputerUseService", () => {
       code: "busy",
     });
     expect(service.sessionsForRunner(runnerId)[0]?.apps).toEqual([notes]);
-    expect(test.onSessionsChanged).toHaveBeenCalledTimes(3);
+    // Taken with its first call, and given back.
+    expect(test.onSessionsChanged).toHaveBeenCalledTimes(4);
+  });
+
+  // Failure mode: an app stays in the session when its first call fails, and the call that works
+  // no longer finds it new, so the list never shows an app the agent goes on using.
+  it("publishes an app whose first call failed", async () => {
+    const { service } = test;
+    const published: (readonly unknown[] | undefined)[] = [];
+    await observe(service, callable, context);
+    test.onSessionsChanged.mockImplementation(() => {
+      published.push(service.sessionsForRunner(runnerId)[0]?.apps);
+    });
+    const listWindows = async () => {
+      const target = { ...callable, app: calendar };
+      const lease = await service.prepare(target, context);
+      try {
+        const sent = await service.sendWindowOperation(lease, target, "windows", {});
+        return await sent.settle();
+      } finally {
+        service.release(lease);
+      }
+    };
+    test.outcomes.push(
+      { code: "failed", kind: "error", message: "The window list failed.", retryable: true },
+      { kind: "ok", value: { windows: [] } },
+    );
+    await expect(listWindows()).rejects.toMatchObject({ code: "failed" });
+    expect((await listWindows()).error).toBeNull();
+    expect(service.sessionsForRunner(runnerId)[0]?.apps).toEqual([notes, calendar]);
+    expect(published.at(-1)).toEqual([notes, calendar]);
   });
 
   // Failure mode: the first bind's presence fires before the tab row exists and is dropped, and

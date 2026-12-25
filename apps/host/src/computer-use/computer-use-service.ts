@@ -510,8 +510,8 @@ export interface ComputerUseServiceOptions {
   readonly onSessionsChanged: () => void;
   /**
    * Which apps an agent is acting in now changed for some of a Mac owner's
-   * sessions. It is that person's to know, and it changes too often to make
-   * every client reread the machines list.
+   * sessions. It is that person's to know, and to see at once. Acting on in the
+   * same apps changes nothing.
    */
   readonly onPresenceChanged?: (
     ownerUserId: UserId,
@@ -1383,7 +1383,6 @@ export class ComputerUseService {
       session.windows.delete(appKey);
       session.acquiredWindows.delete(appKey);
       session.apps = session.apps.filter((app) => computerAppIdentityKey(app) !== appKey);
-      // A list read while the call was out may already show it.
       if (session.confirmed) this.#onSessionsChanged();
     };
     if (outcome.kind === "error") {
@@ -1497,7 +1496,7 @@ export class ComputerUseService {
     const wasUnconfirmed = !session.confirmed;
     session.confirmed = true;
     session.lastUsedAt = this.#now();
-    if (wasUnconfirmed || addedApp || windowChanged) this.#onSessionsChanged();
+    if (wasUnconfirmed || windowChanged) this.#onSessionsChanged();
     const owners = this.#appOwners.get(session.deviceId) ?? new Map<string, Session>();
     owners.set(computerUseHolderKey(holdingOf(target)), session);
     this.#appOwners.set(session.deviceId, owners);
@@ -1582,6 +1581,8 @@ export class ComputerUseService {
       );
     }
     session.apps.push(app);
+    // Told here, not once the computer answers: an app whose first call fails is held all the same.
+    if (session.confirmed) this.#onSessionsChanged();
     return true;
   }
 

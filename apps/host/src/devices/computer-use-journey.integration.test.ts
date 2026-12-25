@@ -52,7 +52,6 @@ import {
   createMachineAccessDatabase,
   startPrivateMachineHost,
 } from "../runtime/private-machine-host.test-support.js";
-import { ResourceRevisions } from "../runtime/personal-resource-revisions.js";
 import { createHostRuntime } from "../runtime/runtime.js";
 import { createHostServer } from "../server.js";
 import { hostServerTestDependencies } from "../server/host-server-test-harness.js";
@@ -2267,9 +2266,7 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
         },
       };
     };
-    const woken = vi.fn();
-    const revisions = new ResourceRevisions(woken);
-    const world = await createWorld(database, { actingWindowMs, realtime, revisions });
+    const world = await createWorld(database, { actingWindowMs, realtime });
     const stranger = await store.createUser("Not the Mac's owner");
     const release = (
       [
@@ -2304,7 +2301,6 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
           type: "host.computer-presence",
         }),
       );
-      const whileActing = revisions.get("machine");
       // The machines list says the same, so a client that rereads it agrees.
       expect(world.computerUse.sessionsForRunner(world.macId)).toEqual([
         expect.objectContaining({ actingAppKeys: ["com.apple.ical", "com.apple.notes"] }),
@@ -2317,10 +2313,6 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
           }),
         { timeout: actingWindowMs * 4 },
       );
-      // A client away for the last notice finds the machines moved when it attaches; nobody else
-      // rereads them for it.
-      expect(revisions.get("machine")).not.toBe(whileActing);
-      expect(woken).not.toHaveBeenCalled();
       const quietAfterMs = Date.now() - actedAt[apps.calendar.bundleId]!;
       expect(quietAfterMs).toBeGreaterThanOrEqual(actingWindowMs);
       expect(presence("owner-phone")).toEqual(presence("owner-web"));
