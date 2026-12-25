@@ -262,6 +262,8 @@ export function nativeMacMatrix(tasks) {
   return [...machines.values()].map((entries) => ({
     tasks: entries.map(({ task }) => task),
     timeout: entries.reduce((total, { timeout }) => total + timeout, 0),
+    // Each task's step ends at its own limit, so one that hangs leaves the others their time.
+    limits: Object.fromEntries(entries.map(({ task, timeout }) => [task, timeout])),
     runner: entries[0].runner ?? "macos-15",
     swift: [...new Set(entries.flatMap(({ swift }) => swift))].join(" "),
     darwin: entries.some(({ lane }) => lane === true),

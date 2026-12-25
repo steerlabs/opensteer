@@ -204,13 +204,27 @@ test("a red shard that did not run the test does not hide its pass", () => {
 
 test("a failed job whose log names no test is listed by its failed step", () => {
   const runs = [
-    ci(1, "b", [{ ...job("build-types", "failure"), step: "Typecheck", failures: [] }]),
+    ci(1, "b", [{ ...job("build-types", "failure"), steps: ["Typecheck"], failures: [] }]),
     ci(2, "b", [green("build-types")], { event: "schedule" }),
   ];
   const [entry] = classify(runs, new Map(), never).flakes;
   assert.equal(entry.kind, "job");
   assert.equal(entry.file, null);
   assert.deepEqual(entry.name, ["Typecheck"]);
+});
+test("a Mac whose tasks failed in several steps lists each step beside the tests its log names", () => {
+  const named = { kind: "swift", file: "VaultTests", name: ["testOpens"] };
+  const mac = job("native-mac (passwords-helper, passwords-tests)", "failure");
+  const names = (steps) =>
+    classify([ci(1, "b", [{ ...mac, steps, failures: [named] }])], new Map(), never)
+      .unproven.map((entry) => entry.name[0])
+      .sort();
+  assert.deepEqual(names(["Test passwords"]), ["testOpens"]);
+  assert.deepEqual(names(["Build passwords broker", "Test passwords"]), [
+    "Build passwords broker",
+    "Test passwords",
+    "testOpens",
+  ]);
 });
 
 test("shards are recomputed only for commits that shard with today's code", () => {

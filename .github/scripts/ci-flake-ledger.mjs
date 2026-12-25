@@ -172,10 +172,20 @@ export function classify(runs, position, reaches, shardOf = () => undefined) {
   for (const item of runs) {
     for (const job of item.jobs) {
       if (job.conclusion !== "failure" || job.name === "Check") continue;
-      // A failed job whose log names no test is listed by its failed step.
-      const tests = job.failures?.length
-        ? job.failures
-        : [{ kind: "job", file: null, name: [job.step ?? "(job)"] }];
+      // A failed job whose log names no test is listed by its failed step. Where several steps
+      // failed, as tasks that share a Mac can, the named tests may be from one of them alone.
+      const { failures: named = [], steps = [] } = job;
+      const tests =
+        named.length && steps.length < 2
+          ? named
+          : [
+              ...named,
+              ...(steps.length ? steps : ["(job)"]).map((step) => ({
+                kind: "job",
+                file: null,
+                name: [step],
+              })),
+            ];
       for (const failure of tests) {
         const test = { ...failure, job: job.name };
         const evidence = evidenceFor(item, job, test);
@@ -359,7 +369,7 @@ export async function load({ runs: limit, days }) {
         attempt: job.run_attempt,
         conclusion: job.conclusion,
         url: job.html_url,
-        step: job.steps?.find((step) => step.conclusion === "failure")?.name,
+        steps: job.steps?.filter((step) => step.conclusion === "failure").map(({ name }) => name),
         id: job.id,
       }));
     for (const job of jobs)

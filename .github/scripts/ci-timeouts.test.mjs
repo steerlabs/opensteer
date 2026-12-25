@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
+import { allNativeMacTasks, nativeMacMatrix } from "./ci-changes.mjs";
 
 // A timeout catches a hang, not a slow runner: a job cut at 1.2 times its usual runtime
 // once failed main CI and blocked a release. Refresh the recorded times with
@@ -14,6 +15,10 @@ const limits = [
     .filter(([name]) => name !== "native-mac")
     .map(([name, job]) => [name, job["timeout-minutes"]]),
   ...native.tasks.map(({ task, timeout }) => [`native-mac (${task})`, timeout]),
+  // Tasks that share a machine, as a full run groups them.
+  ...nativeMacMatrix(allNativeMacTasks)
+    .filter(({ tasks }) => tasks.length > 1)
+    .map(({ tasks, timeout }) => [`native-mac (${tasks.join(", ")})`, timeout]),
 ];
 
 test("every CI job's time limit is at least twice its recorded p95", () => {

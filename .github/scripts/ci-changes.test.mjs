@@ -799,11 +799,15 @@ test("tasks of one machine share a job, which runs only the selected ones", asyn
         job.tasks.reduce((sum, each) => sum + limit(each), 0),
         name,
       );
+      assert.equal(job.limits[name], limit(name));
       // A failed task leaves the others on its machine running.
       if (job.tasks.length > 1)
         for (const step of steps)
-          if (step.if?.includes(`contains(matrix.tasks, '${name}')`))
+          if (step.if?.includes(`contains(matrix.tasks, '${name}')`)) {
             assert.match(step.if, /!cancelled\(\) && steps\.ready\.outcome == 'success' && /, name);
+            if (step.name !== "Generate Apple data tool lists")
+              assert.equal(step["timeout-minutes"], `\${{ matrix.limits['${name}'] }}`);
+          }
       const task = tasks.find((entry) => entry.task === name);
       assert.equal(job.xcode, task.xcode ?? "/Applications/Xcode.app/Contents/Developer", name);
       assert.equal(job.runner, task.runner ?? "macos-15", name);
