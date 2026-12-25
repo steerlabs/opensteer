@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { engineSigningSecret } from "apps/contracts";
 import {
   AgentGrantSchema,
+  commandRequestAnswers,
   createId,
   type AuthenticatedSession,
   type RequestId,
@@ -1134,18 +1135,34 @@ export default defineApp({ user: { accounts: { service } }, events: { received }
       await soon(() => agentAuto.connected.call("discover", { id: `tools.${mailboxes.slug}` }));
 
       const c1 = agentAuto.call(mailboxes.slug, "named.read", named(mailboxes.work), randomUUID());
-      const req1 = await agentAuto.asked();
       const c2 = agentAuto.call(mailboxes.slug, "named.read", named(mailboxes.work), randomUUID());
-      await agentAuto.approveCommand(req1.id);
+      // Each call asks for itself. Without waiting for both, the yes sometimes came before the
+      // second question and sometimes after it.
+      const asked = await waitForValue(async () => {
+        const list = await agentAuto.pendingRequests();
+        return list.length >= 2 ? list : undefined;
+      }, 15_000);
+      expect(asked).toHaveLength(2);
+      const [answered, other] = asked.map(({ id }) => id);
+      await agentAuto.approveCommand(answered!);
       const [res1, res2] = await Promise.all([c1, c2]);
-      // One question, and its yes serves both.
+      // The person answers one, and the Home settles the other with it: no third, none left open.
       const questions = await env.host.store.database
         .selectFrom("requests")
-        .select(["id", "command"])
+        .select(["id", "command", "response", "status"])
         .execute();
+      const about = questions.filter(({ command }) =>
+        JSON.stringify(command).includes(mailboxes.work),
+      );
+      expect(about.map(({ id }) => id).sort()).toEqual([answered, other].sort());
+      expect(about.map(({ status }) => status)).toEqual(["fulfilled", "fulfilled"]);
       expect(
-        questions.filter(({ command }) => JSON.stringify(command).includes(mailboxes.work)).length,
-      ).toBe(1);
+        about
+          .filter(({ response }) =>
+            JSON.stringify(response).includes(commandRequestAnswers.doneByPerson),
+          )
+          .map(({ id }) => id),
+      ).toEqual([other]);
       expect([res1, res2].map(({ isError }) => isError ?? false)).toEqual([false, false]);
       expect(agentAuto.ran()).toEqual([`read/${mailboxes.work}`, `read/${mailboxes.work}`]);
 
