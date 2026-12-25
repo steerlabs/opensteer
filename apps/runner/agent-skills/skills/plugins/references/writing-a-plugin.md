@@ -122,7 +122,7 @@ Read `server.installations` in `opensteer_plugin_list`. Each copy has its own pr
 
 ### Source: snapshot or in place
 
-By default `source` is a folder in Agent home. On the Home's computer the server runs from that folder in place; on another computer it runs a snapshot, and publishing again ships changes. Dependency caches, dotenv files and mutable data are not copied, so a snapshot that needs dependencies declares `prepare`. To run a folder that already lives on the target computer (a project checkout, a tool the person installed), pass its absolute path there as `source` with `sourceOnTarget: true`: it runs in place, edits there take effect on restart, and nothing is copied.
+By default `source` is a folder in Agent home. On the Home's computer the server runs from that folder in place; on another computer it runs a snapshot, and publishing again ships changes. Dependency caches, dotenv files and mutable data are not copied, so a snapshot that needs dependencies declares `prepare`. To run a folder that already lives outside Agent home on the target computer (a project checkout, a tool the person installed), pass its absolute path there as `source` with `sourceOnTarget: true`: it runs in place, edits there take effect on restart, and nothing is copied (apps outside Agent home cannot be shared).
 
 ### Persistent paths
 

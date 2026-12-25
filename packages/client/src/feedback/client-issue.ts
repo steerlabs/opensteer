@@ -171,6 +171,14 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "plugin-consent-changed": "What this plugin asks for changed. Review it again.",
   "plugin-webhooks-active": "Remove this plugin's webhook subscriptions first.",
   "plugin-workflows-active": "Stop this plugin's workflow runs first.",
+  "plugin-version-incompatible": "This version isn't compatible with the plugin's linked accounts.",
+  "plugin-version-changed": "This plugin changed. Review it again before continuing.",
+  "plugin-oauth-client-secret-required": "Enter the OAuth client secret and try again.",
+  "server-secret-required": "Enter the required server secret and try again.",
+  "source-required":
+    "This app runs from a folder outside Agent home. Publish it from Agent home to share it.",
+  "hosted-apps-unavailable":
+    "Sign in to your Opensteer account and check your connection, then try again.",
   "messages-signed-out": "Messages on that Mac isn’t signed in to iMessage. Sign in there first.",
   "messages-permission": "Messages is off in macOS on that Mac. Turn it on there first.",
   "messages-unreachable":
