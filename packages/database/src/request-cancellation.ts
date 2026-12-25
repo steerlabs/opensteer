@@ -12,6 +12,7 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 interface Cancellation {
+import { assignmentsAbove } from "./work-predicates.js";
   readonly reason: RequestCancellationReason;
   readonly resolvedAt: Date;
   readonly runId?: RunId;
@@ -136,6 +137,16 @@ async function cancelInTransaction(
     .filter((id): id is NonNullable<typeof id> => id !== null);
   if (responseCommandIds.length > 0) {
     await transaction
+    const threadIds = locked.flatMap(({ originatingThreadId }) => originatingThreadId ?? []);
+    if (refresh && threadIds.length)
+      await transaction
+        .selectFrom("delegations")
+        .select("id")
+        .where("id", "in", assignmentsAbove(threadIds))
+        .where("status", "=", "open")
+        .orderBy("id")
+        .forNoKeyUpdate()
+        .execute();
       .selectFrom("commands")
       .select("id")
       .where("id", "in", responseCommandIds)

@@ -55,7 +55,7 @@ import { jsonValue, type ChannelLinks } from "./store-primitives.js";
 import { enqueueChannelConversationStatus, enqueueChannelReply } from "./channel-deliveries.js";
 import { runAnswers, runReply, undeliveredRunAnswers } from "./run-reply.js";
 import type { CommandRow, DatabaseSchema, RunRow, ThreadRow } from "./schema.js";
-import { settleAssignmentAfterRun, threadOrAssignmentHasPendingWork } from "./assignment-store.js";
+import { settleAssignmentAfterRun, threadHasPendingWork } from "./assignment-store.js";
 import { endLiveExecutionNodes } from "./execution-nodes.js";
 import { endOpenAttempts } from "./run-attempts.js";
 import { runStopCause, runWasStopped } from "./run-grants.js";
@@ -908,9 +908,7 @@ async function finalizeRunOutcome(
       thread.doneAt === null &&
       // Set up after the agent asked for Done: it keeps running, so its task stays open.
       (await standingAutomations(transaction, run.threadId)).length === 0 &&
-      !(await threadOrAssignmentHasPendingWork(transaction, {
-        threadId: run.threadId,
-      }))
+      !(await threadHasPendingWork(transaction, run.threadId))
     ) {
       const memoryPasses = await transaction
         .selectFrom("triggers")

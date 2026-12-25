@@ -2647,18 +2647,33 @@ export class RequestStore {
       });
     }
     const attemptedAt = new Date();
-    const result = await this.#database
-      .updateTable("requestContinuations")
-      .set({
-        attemptedAt,
-        reason: input.status === "undeliverable" ? input.reason!.trim().slice(0, 2_000) : null,
-        status: input.status,
-        updatedAt: attemptedAt,
-      })
-      .where("requestId", "=", input.requestId)
-      .where("status", "=", "waiting")
-      .executeTakeFirst();
-    return result.numUpdatedRows === 1n;
+    const write = async (database: Kysely<DatabaseSchema>) => {
+      const result = await database
+        .updateTable("requestContinuations")
+        .set({
+          attemptedAt,
+          reason: input.status === "undeliverable" ? input.reason!.trim().slice(0, 2_000) : null,
+          status: input.status,
+          updatedAt: attemptedAt,
+        })
+        .where("requestId", "=", input.requestId)
+        .where("status", "=", "waiting")
+        .executeTakeFirst();
+      return result.numUpdatedRows === 1n;
+    };
+    if (input.status === "waiting") return write(this.#database);
+    // An answer that will not arrive may be the last thing its task waited for.
+    return commitPersonalMutation(this.#database, async (transaction, mutation) => {
+      const recorded = await write(transaction);
+      const request = await transaction
+        .selectFrom("requests")
+        .select("originatingThreadId")
+        .where("id", "=", input.requestId)
+        .executeTakeFirst();
+      if (recorded && request?.originatingThreadId)
+        mutation.ownWorkChanged(request.originatingThreadId);
+      return recorded;
+    });
   }
 }
 

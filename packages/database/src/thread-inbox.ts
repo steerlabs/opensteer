@@ -201,7 +201,6 @@ import {
   assignmentSummaryInTransaction,
   publishAssignmentSummaries,
   runAssignmentAcceptsWork,
-  settleIdleAssignment,
   wakeAssignmentReturnOnCommit,
 } from "./assignment-store.js";
 import {
@@ -1875,7 +1874,6 @@ export async function cancelThreadInputInTransaction(
   if (row.editLeaseExpiresAt) await wakeRequestDeadlines(transaction);
   await refreshInputQueue(transaction, thread.id, input.messageId);
   const advanced = await advanceThreadQueue(transaction, thread);
-  if (row.assignmentId) await settleIdleAssignment(transaction, row.assignmentId);
   return { ...advanced, input, wasDuplicate: false };
 }
 
@@ -4613,8 +4611,6 @@ export async function ensureQueuedRun(
         readonly authorIsHuman: boolean;
       })
     | undefined;
-  /** The delegated work a dropped input was for: it may have been the last thing that waited. */
-  let dropped: AssignmentId | null = null;
   for (let attempt = 0; attempt < threadInputMaxPendingEntries; attempt += 1) {
     // lockRunProjectionRows above already locked every pending thread_inputs row for this Thread.
     let candidate = await transaction
@@ -4638,7 +4634,7 @@ export async function ensureQueuedRun(
       .orderBy("threadInputs.queueRank", "asc")
       .limit(1)
       .executeTakeFirst();
-    if (!candidate || candidate.leaseBlocked) break;
+    if (!candidate || candidate.leaseBlocked) return { command: null, run: null };
     if (
       candidate.authoritySource?.kind === "platform" &&
       ((candidate.authoritySource.cause === taskQuestionCause &&
@@ -4657,7 +4653,6 @@ export async function ensureQueuedRun(
         .returningAll()
         .executeTakeFirstOrThrow();
       await refreshChangedInput(transaction, thread, cancelled);
-      dropped = candidate.assignmentId;
       continue;
     }
     if (candidate.assignmentId) {
@@ -4727,7 +4722,6 @@ export async function ensureQueuedRun(
       for (const row of cancelled) {
         await refreshInputQueue(transaction, thread.id, row.messageId);
       }
-      dropped = candidate.assignmentId;
       continue;
     }
     // The Run would work for the task's connection, else this input's: the input must still be
@@ -4770,16 +4764,12 @@ export async function ensureQueuedRun(
         .returningAll()
         .executeTakeFirst();
       if (cancelled) await refreshInputQueue(transaction, thread.id, cancelled.messageId);
-      dropped = candidate.assignmentId;
       continue;
     }
     seed = candidate;
     break;
   }
-  if (!seed) {
-    if (dropped) await settleIdleAssignment(transaction, dropped);
-    return { command: null, run: null };
-  }
+  if (!seed) return { command: null, run: null };
   thread = inputChoice(thread, seed.execution);
   const connectionId = thread.originConnectionId ?? seed.connectionId;
   // Until it starts, a Run shows the task's choice and the session it would continue; it starts
