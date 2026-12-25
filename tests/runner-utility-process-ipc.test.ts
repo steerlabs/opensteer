@@ -18,7 +18,7 @@ describe("sendUtilityProcessMessage", () => {
         [pathToFileURL(worker).href],
         { execArgv: [], silent: true },
       );
-      await once(child, "exit");
+      expect(await once(child, "exit")).toEqual([0, null]);
       const errors: Error[] = [];
       child.on("error", (error) => errors.push(error));
       expect(() => sendUtilityProcessMessage(child, { type: "runner.worker.stop" })).not.toThrow();
@@ -29,7 +29,7 @@ describe("sendUtilityProcessMessage", () => {
     }
   });
 
-  it("absorbs asynchronous EPIPE callback errors while still surfacing non-IPC failures", () => {
+  it("absorbs EPIPE callback errors while still surfacing non-IPC failures", () => {
     const epipe = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
     expect(() =>
       sendUtilityProcessMessage(

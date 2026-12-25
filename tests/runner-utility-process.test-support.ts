@@ -1,28 +1,15 @@
 import { EventEmitter } from "node:events";
 import type { Serializable } from "node:child_process";
+import { sendUtilityProcessMessage } from "./runner-utility-process-ipc.test-support.ts";
 
 // Exercise the shipped Electron worker in a real Node child without a GUI.
 // Only the parentPort transport is adapted; the Runner daemon is unchanged.
-function isClosedIpcError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  const code = "code" in error ? String(error.code) : "";
-  return (
-    code === "EPIPE" ||
-    code === "ECONNRESET" ||
-    code === "ERR_IPC_CHANNEL_CLOSED" ||
-    code === "ERR_IPC_DISCONNECTED"
-  );
-}
-
 function sendToParent(value: Serializable): void {
   if (!process.send || !process.connected) return;
-  try {
-    process.send(value, undefined, undefined, (error) => {
-      if (error && !isClosedIpcError(error)) throw error;
-    });
-  } catch (error) {
-    if (!isClosedIpcError(error)) throw error;
-  }
+  sendUtilityProcessMessage(
+    { send: (message, callback) => process.send!(message, undefined, undefined, callback) },
+    value,
+  );
 }
 
 const parent = Object.assign(new EventEmitter(), {
