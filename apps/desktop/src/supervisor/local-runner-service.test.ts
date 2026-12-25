@@ -2667,6 +2667,52 @@ describe("LocalRunnerService", () => {
     });
   });
 
+  it("starts worker shutdown while its browser is still stopping and waits for both", async () => {
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://shutdown.opensteer.test");
+    const browser = Promise.withResolvers<void>();
+    const stopping = Promise.withResolvers<void>();
+    const running = fixture(
+      await configuration(await temporaryDirectory()),
+      targets,
+      undefined,
+      async (input) => ({
+        bridgeToken: "t".repeat(43),
+        signIn: false,
+        personFill: false,
+        runtimeId: input.runtimeId,
+        stop: async () => {
+          stopping.resolve();
+          await browser.promise;
+        },
+        url: new URL("http://127.0.0.1:7788/"),
+      }),
+    );
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const child = childAt(running.children, 0);
+    connect(child);
+    await start;
+
+    let done = false;
+    const shutdown = running.service.shutdown().then(() => {
+      done = true;
+    });
+    await stopping.promise;
+    const asked = hasStopMessage(child);
+    if (asked) child.emit("exit", 0);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const endedEarly = done;
+    browser.resolve();
+    if (!asked) {
+      await eventually(() => hasStopMessage(child));
+      child.emit("exit", 0);
+    }
+    await shutdown;
+    expect(asked).toBe(true);
+    expect(endedEarly).toBe(false);
+  });
+
   it("stops every Runner on app shutdown without clearing durable intent", async () => {
     const directory = await temporaryDirectory();
     const targets = mutableTargetAuthority();

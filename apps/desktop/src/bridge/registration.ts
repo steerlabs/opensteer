@@ -320,6 +320,8 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   };
   register(desktopBridgeChannels.interfaceMounted, (event, envelope) => {
     const caller = assertAuthorizedRenderer(context, event, envelope);
+    // The release launch check waits for this: a window can be up with nothing in it.
+    options.log?.("desktop.interface.mounted", { ui: caller.kind });
     if (
       caller.kind === "home" &&
       typeof envelope.documentToken === "string" &&

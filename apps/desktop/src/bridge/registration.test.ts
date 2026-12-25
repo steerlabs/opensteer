@@ -1472,6 +1472,22 @@ describe("a Home's own UI", () => {
     }
   });
 
+  it("says when a page mounted, Opensteer's own too, for the release launch check", async () => {
+    const homeUi = servedHome();
+    const log = vi.fn();
+    const handlers = registerWith(passwordsPort(), {}, log, { homeUi });
+    try {
+      await handlers.invoke(desktopBridgeChannels.interfaceMounted, ipcEvent("app://opensteer/"), {
+        ...envelope,
+        documentToken: "doc-token-1",
+      });
+      expect(log).toHaveBeenCalledWith("desktop.interface.mounted", { ui: "stock" });
+      expect(homeUi.booted).not.toHaveBeenCalled();
+    } finally {
+      handlers.unregister();
+    }
+  });
+
   it("counts only the mounted document as booted and drops subscriptions and sockets on render-process-gone", async () => {
     const homeUi = servedHome();
     const transport = hostTransport(homeId);

@@ -4382,11 +4382,17 @@ describe("MCP image rendering", () => {
    * One attached Runner that has reported one account's catalog, so the gate
    * reads exactly what a Runner advertised about the engine and the model.
    */
-  async function reported(options: {
-    readonly acceptsImages?: boolean;
-    readonly mcpImageContent?: boolean;
-    readonly report?: boolean;
-  }) {
+  async function read<T>(
+    options: {
+      readonly acceptsImages?: boolean;
+      readonly mcpImageContent?: boolean;
+      readonly report?: boolean;
+    },
+    answer: (
+      registry: RunnerRegistry,
+      work: Parameters<RunnerRegistry["rendersMcpImagesForModel"]>[0],
+    ) => T,
+  ): Promise<T> {
     const registry = new RunnerRegistry({
       hooks: {
         authorize: vi.fn(async () => undefined),
@@ -4407,6 +4413,14 @@ describe("MCP image rendering", () => {
             : {
                 mcpImageContent: options.mcpImageContent,
               }),
+          messageAttachments: {
+            nativeImages: {
+              maxBytes: 100,
+              maxPixels: 100,
+              mediaTypes: ["image/png"],
+              steering: true,
+            },
+          },
           readiness: "configured",
           sources: harnessSources("native", "Native"),
           steering: false,
@@ -4471,15 +4485,38 @@ describe("MCP image rendering", () => {
       });
       await inspection;
     }
-    const renders = registry.rendersMcpImagesForModel({
+    const answered = answer(registry, {
       driverKind,
       environmentId,
       harnessInstanceId,
       modelSelection: selection,
     });
     await registry.close();
-    return renders;
+    return answered;
   }
+  const reported = (options: Parameters<typeof read>[0]) =>
+    read(options, (registry, work) => registry.rendersMcpImagesForModel(work));
+  it("refuses a person's picture only for a model whose list says it reads none", async () => {
+    const refusal = (acceptsImages?: boolean) =>
+      read(acceptsImages === undefined ? {} : { acceptsImages }, (registry, work) =>
+        registry.attachmentInputFailure({
+          ...work,
+          content: [
+            {
+              artifactId: "artifact-1",
+              mediaType: "image/png",
+              name: "picture.png",
+              sizeBytes: 10,
+              type: "artifact",
+            },
+          ],
+        }),
+      );
+    await expect(refusal(true)).resolves.toBeNull();
+    // A new model, or one on a person's own server: its list does not say.
+    await expect(refusal()).resolves.toBeNull();
+    await expect(refusal(false)).resolves.toContain("does not accept images");
+  });
   it("sends the picture only when the engine renders it and the model reads it", async () => {
     await expect(
       reported({
