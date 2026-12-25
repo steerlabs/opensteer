@@ -48,8 +48,8 @@ export async function deploymentTakeover(
 /**
  * Whether this Deployment keeps a lease with the Account at all, by the kind of main computer
  * recorded for it: a Cloud Computer's from its claim or a move onto it, a Mac's from its Host's
- * first lease renewal. A Home on the owner's own server never records one, so the Account never
- * abandons or moves it as a lost main computer.
+ * first lease renewal. A Home on the owner's own server never records one, and neither did a Mac
+ * from before leases; `mainComputerHoldsUntil` tells the two apart.
  */
 export function keepsLease(deployment: {
   readonly mainComputerKind: "mac" | "cloud-computer" | null;
@@ -80,6 +80,23 @@ export async function accountMovedToOneOpensteer(
 
 export function leaseRunOut(leaseExpiresAt: Date, now: Date): boolean {
   return leaseExpiresAt.getTime() <= now.getTime();
+}
+
+/**
+ * Until when this Opensteer is its main computer's alone: the end of its lease. A Mac from before
+ * leases has none, but says every minute that it is there, so it counts as holding one from when it
+ * was last heard. Null for a Home on the owner's own server, which is never reckoned as lost.
+ */
+export function mainComputerHoldsUntil(deployment: {
+  readonly mainComputerKind: "mac" | "cloud-computer" | null;
+  readonly leaseExpiresAt: Date;
+  readonly reachability: "canonical" | "routed";
+  /** When its computer last said anything of its Connect route. */
+  readonly connectHeardAt: Date;
+}): Date | null {
+  if (keepsLease(deployment)) return deployment.leaseExpiresAt;
+  if (deployment.reachability !== "routed") return null;
+  return new Date(deployment.connectHeardAt.getTime() + hostLeaseAccountMilliseconds);
 }
 
 /** The hash of a presented Host credential, or a refusal for anything that is not one. */

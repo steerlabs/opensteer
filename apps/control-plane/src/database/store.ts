@@ -92,7 +92,7 @@ import {
 } from "../account/personal-host-proof.js";
 import type { TransferView } from "@opensteer/control-plane-protocol/main-computer";
 import { connectLastSeen } from "../account/connect-last-seen.js";
-import { leaseRunOut } from "../main-computer/lease.js";
+import { leaseRunOut, mainComputerHoldsUntil } from "../main-computer/lease.js";
 import { openTransferViews } from "../main-computer/transfers.js";
 
 const hostOidcScopes = ["openid", "profile", "email"] as const;
@@ -1581,6 +1581,7 @@ const deploymentSelection = [
   "deploymentConnect.origin as connectOrigin",
   "deploymentConnect.generation as connectGeneration",
   "deploymentConnect.observedAt as connectObservedAt",
+  "deploymentConnect.updatedAt as connectHeardAt",
   "deploymentConnect.accessRoute as connectAccessRoute",
   "deploymentConnectResources.state as connectResourceState",
   "deployments.epoch as epoch",
@@ -1607,6 +1608,7 @@ interface DeploymentSelection {
   readonly connectOrigin: string | null;
   readonly connectGeneration: string;
   readonly connectObservedAt: Date | null;
+  readonly connectHeardAt: Date;
   readonly connectAccessRoute: unknown | null;
   readonly connectResourceState: import("./schema.js").ConnectResourceState | null;
   readonly epoch: number;
@@ -1685,6 +1687,8 @@ function accountDeploymentDirectoryEntry(
 ): AccountDeploymentDirectoryEntry {
   if (row.authorityEnvelope === null) throw new Error("Host authority is not published");
   const connectRoute = row.connectAccessRoute;
+  const holdsUntil = mainComputerHoldsUntil(row);
+  const leaseExpired = leaseRunOut(holdsUntil ?? row.leaseExpiresAt, now);
   return AccountDeploymentDirectoryEntrySchema.parse({
     access: "owner",
     epoch: row.epoch,
@@ -1696,8 +1700,16 @@ function accountDeploymentDirectoryEntry(
             lastSeenAt: row.mainComputerSeenAt.toISOString(),
             signedOut: row.mainComputerSignedOutAt !== null,
           }
-        : null,
-    leaseExpired: leaseRunOut(row.leaseExpiresAt, now),
+        : holdsUntil && leaseExpired
+          ? // A Mac from before leases never said what it is. It is named once it has gone quiet.
+            {
+              kind: "mac",
+              name: row.name,
+              lastSeenAt: row.connectHeardAt.toISOString(),
+              signedOut: false,
+            }
+          : null,
+    leaseExpired,
     // Read by released apps; the Account keeps no backups.
     lastBackupAt: null,
     transfer: facts.transfer,
