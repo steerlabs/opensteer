@@ -52,7 +52,7 @@ import {
 import { DeploymentIdSchema } from "@opensteer/core";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { assertPrincipalStillActive, type ControlPlaneAuthenticator } from "../auth/auth.js";
+import { holdSignIn, type ControlPlaneAuthenticator } from "../auth/auth.js";
 import type { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import { ControlPlaneError } from "../server/errors.js";
 import type { ControlPlaneStore } from "../database/store.js";
@@ -169,7 +169,7 @@ export function registerControlPlaneRoutes(
       principal.accountId,
       AdoptExistingDeploymentRequestSchema.parse(request.body),
       {
-        guard: (transaction) => assertPrincipalStillActive(transaction, principal),
+        guard: (transaction, writes) => holdSignIn(transaction, principal, writes),
       },
     );
     void reply.code(201).header("cache-control", "no-store");

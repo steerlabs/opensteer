@@ -1297,6 +1297,12 @@ integration("control-plane PostgreSQL boundary", () => {
     ).resolves.toEqual({
       accountId: ownerId,
       application: null,
+      credential: {
+        accountId: ownerId,
+        clientId: null,
+        issuedAt: null,
+        sessionId: accountSession.id,
+      },
       kind: "bearer",
       sessionId: accountSession.id,
       signInProvider: null,
