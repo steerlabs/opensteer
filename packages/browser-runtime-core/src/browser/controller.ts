@@ -267,6 +267,11 @@ const screenshotParameters = z.object({
   optimizeForSpeed: z.boolean().optional(),
 });
 
+/** The producer's viewer is gone, or shows this page no longer; a blur or a lost pointer is neither. */
+function producerLeft(message: Extract<BrowserClientMessage, { type: "input.cancel" }>): boolean {
+  return message.ended === true || message.releaseViewport === true;
+}
+
 // A release sent to a departed document is over. Finish clearing ownership
 // and release the remaining buttons and keys. Real dispatch errors still fence.
 function ignoreDepartedInput(error: unknown): void {
@@ -747,7 +752,7 @@ export class BrowserController {
   private readonly canceledGenerations = new Map<string, number>();
   private readonly hoverOwners = new Map<
     BrowserSurfaceId,
-    { owner: string; cdp: PointerGesture["cdp"]; point: { x: number; y: number } }
+    { owner: string; point: { x: number; y: number } }
   >();
   private readonly cleanupReservations = new Set<string>();
   private readonly laneIdleTimers = new Map<BrowserSurfaceId, ReturnType<typeof setTimeout>>();
@@ -1578,6 +1583,7 @@ export class BrowserController {
                   ? {}
                   : { sessionId: message.command.sessionId }),
               });
+            void this.endHover(producer);
           })
           .catch(() => undefined);
       }
@@ -1600,6 +1606,8 @@ export class BrowserController {
       }
     }
     await this.run(message);
+    // Not waited for: a page under a dialog takes no pointer until it closes.
+    void this.endHover(producer);
   }
 
   private inputLane(surfaceId: BrowserSurfaceId): BrowserInputLane {
@@ -1771,6 +1779,26 @@ export class BrowserController {
     message: Extract<BrowserClientMessage, { type: "input.cancel" }>,
   ): Promise<void> {
     await Promise.all(this.cancelProducerOperations(message).map(({ done }) => done));
+    if (producerLeft(message)) await this.endHover(inputProducer(message), message.surfaceId);
+  }
+
+  /**
+   * Takes the pointer of a viewer or agent that is gone off the pages it was the last to point at,
+   * in turn with everybody's input. One that only pointed holds nothing else by now.
+   */
+  private async endHover(producer: string, only?: BrowserSurfaceId): Promise<void> {
+    await Promise.all(
+      [...this.hoverOwners].flatMap(([surfaceId, { owner }]) =>
+        owner === producer && (!only || only === surfaceId)
+          ? [
+              this.inputLane(surfaceId).enqueue(
+                { type: "input.cancel", producerId: producer, ended: true },
+                true,
+              ),
+            ]
+          : [],
+      ),
+    );
   }
 
   private cancelProducerOperations(
@@ -2074,7 +2102,10 @@ export class BrowserController {
       this.editingCounters[message.type] = (this.editingCounters[message.type] ?? 0) + 1;
     if (message.type === "input.cancel") {
       this.clipboardParts.cancel(message.producerId);
-      if (admittedSurface) await this.releaseSurface(admittedSurface, inputProducer(message));
+      if (admittedSurface) {
+        await this.releaseSurface(admittedSurface, inputProducer(message));
+        if (producerLeft(message)) await this.leavePointer(admittedSurface, inputProducer(message));
+      }
       return;
     }
     if (message.type === "input.pointer" && message.action === "leave") {
@@ -3123,7 +3154,7 @@ export class BrowserController {
     try {
       this.recordPasskeyInput(message, message.surfaceId);
       const cdp = gesture?.cdp ?? binding.cdp;
-      this.hoverOwners.set(message.surfaceId, { owner: inputProducer(message), cdp, point });
+      this.hoverOwners.set(message.surfaceId, { owner: inputProducer(message), point });
       await cdp.send("Input.dispatchMouseEvent", {
         button: effectiveButton,
         buttons: pressedButtonMask(held),
@@ -3307,8 +3338,11 @@ export class BrowserController {
   private async leavePointer(surfaceId: BrowserSurfaceId, owner: string): Promise<void> {
     const hover = this.hoverOwners.get(surfaceId);
     if (!hover || hover.owner !== owner || this.liveGesture(surfaceId)) return;
-    if (this.ledger.binding(surfaceId))
-      await hover.cdp
+    const binding = this.ledger.binding(surfaceId);
+    // The person at the page's own window moved over it since: the hover is theirs. The page's own
+    // channel, since an agent's is gone with the agent.
+    if (binding && !binding.page.ownPointerHovers?.())
+      await binding.cdp
         .send("Input.dispatchMouseEvent", {
           type: "mouseMoved",
           button: "none",
@@ -3346,7 +3380,7 @@ export class BrowserController {
           return this.observers.get(surfaceId)?.observer.guardInput(method, params, send) ?? send();
         },
       };
-      this.hoverOwners.set(surfaceId, { owner: inputProducer(message), cdp, point: { x, y } });
+      this.hoverOwners.set(surfaceId, { owner: inputProducer(message), point: { x, y } });
       let gesture = this.liveGesture(surfaceId);
       if (type === "mousePressed" && button && button !== "none") {
         gesture ??= {
@@ -4893,15 +4927,14 @@ export class BrowserController {
           },
         });
       }
-      const cleanups = this.cancelProducerOperations({
-        type: "input.cancel",
-        producerId: message.scriptAttachmentId,
-      });
-      void this.cdpRouter.closeScriptAttachment(
-        this.claims.sessionId,
-        message.scriptAttachmentId,
-        Promise.allSettled(cleanups.map(({ done }) => done)),
+      const producer = message.scriptAttachmentId;
+      const cleaned = Promise.allSettled(
+        this.cancelProducerOperations({ type: "input.cancel", producerId: producer }).map(
+          ({ done }) => done,
+        ),
       );
+      void cleaned.then(() => this.endHover(producer));
+      void this.cdpRouter.closeScriptAttachment(this.claims.sessionId, producer, cleaned);
       await this.send({ type: "cdp.result", requestId: message.requestId, result: {} });
       return;
     }

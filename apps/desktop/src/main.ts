@@ -1082,14 +1082,13 @@ async function runDesktop(
     accountUrl: loaded.config.accountUrl,
     catalog: deploymentCatalog,
   });
-  const passwordsLoginAuthority =
-    nativeHelpers && process.platform === "darwin"
-      ? new PasswordsLoginAuthority({
-          broker: passwords.broker(),
-          ownOrigins: ownOrigins.current,
-          observeStatus: (listener) => passwords.onStatusChanged(listener),
-        })
-      : undefined;
+  const passwordsLoginAuthority = passwords.supported
+    ? new PasswordsLoginAuthority({
+        broker: passwords.broker(),
+        ownOrigins: ownOrigins.current,
+        observeStatus: (listener) => passwords.onStatusChanged(listener),
+      })
+    : undefined;
   shutdown.add({
     component: "passwords",
     step: "stop",

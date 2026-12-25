@@ -1373,6 +1373,7 @@ describe("card personal lifecycle", () => {
         admitStart: () => true,
       }),
     ).toMatchObject({ status: "unavailable", reason: "unsupported" });
+    expect(await h.service.probe(h.call.ownerId, createId("runner"), h.site)).toBe("unsupported");
     h.hub.cardUseSupported.mockReturnValue(false);
     expect(
       await h.service.requestCard({ ...h.call, site: h.site, admitStart: () => true }),

@@ -5062,6 +5062,139 @@ describe("BrowserController", () => {
     }
   });
 
+  it("ends the hover of a viewer that is gone, and nobody else's", async () => {
+    const controller = createController();
+    await controller.start();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const surfaceId = activeSurfaceId();
+    const first = "00000000-0000-4000-8000-000000000001";
+    const second = "00000000-0000-4000-8000-000000000002";
+    let inputGeneration = 0;
+    const move = (producerId: string) =>
+      controller.handle({
+        type: "input.pointer",
+        action: "move",
+        button: "none",
+        surfaceId,
+        viewportWidth: 1280,
+        viewportHeight: 720,
+        x: 0.5,
+        y: 0.5,
+        producerId,
+        inputGeneration: ++inputGeneration,
+      });
+    const cancel = (producerId: string, how: { ended?: true; releaseViewport?: true } = {}) =>
+      controller.handle({
+        type: "input.cancel",
+        producerId,
+        inputGeneration,
+        ...(how.releaseViewport ? { surfaceId } : {}),
+        ...how,
+      });
+    const left = () =>
+      commandsNamed("Input.dispatchMouseEvent", page).filter(({ parameters }) => {
+        const { x, y } = parameters as { x: number; y: number };
+        return x === -1 && y === -1;
+      }).length;
+    try {
+      await move(first);
+      // Its window lost focus: it still points at the page.
+      await cancel(first);
+      expect(left()).toBe(0);
+      await move(first);
+      await cancel(second, { ended: true });
+      expect(left()).toBe(0);
+      // A viewer that only hovers sends nothing for a while, and then its connection ends.
+      await vi.advanceTimersByTimeAsync(250);
+      await cancel(first, { ended: true });
+      expect(left()).toBe(1);
+      // It shows another tab now.
+      await move(second);
+      await cancel(second, { releaseViewport: true });
+      expect(left()).toBe(2);
+      // Somebody else moved over the page since: another viewer, or the person at its own window.
+      await move(first);
+      await move(second);
+      await cancel(first, { ended: true });
+      expect(left()).toBe(2);
+      Object.assign(page, { ownPointerHovers: () => true });
+      await cancel(second, { ended: true });
+      expect(left()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+      Object.assign(page, { ownPointerHovers: undefined });
+      await controller.close();
+      await ledger.close();
+    }
+  });
+
+  it.each(["detach", "close"] as const)(
+    "ends an agent's hover at its %s, which never waits for a page under a dialog",
+    async (end) => {
+      const controller = createController();
+      const scriptAttachmentId = randomUUID();
+      const replyBudget = { maxBytes: 4096, maxDepth: 8, maxEntries: 64 };
+      const dialog = Promise.withResolvers<void>();
+      const left = () =>
+        commandsNamed("Input.dispatchMouseEvent", page).filter(
+          ({ parameters }) => (parameters as { x: number }).x === -1,
+        ).length;
+      try {
+        await controller.start();
+        const targetId = await page.targetId();
+        cdpRouter.openScriptAttachment(
+          validClaims().sessionId,
+          scriptAttachmentId,
+          targetId,
+          replyBudget,
+          () => undefined,
+        );
+        const send = async (command: {
+          method: string;
+          parameters?: Record<string, unknown>;
+          sessionId?: string;
+        }) => {
+          const requestId = randomUUID();
+          await controller.handle({
+            type: "cdp.command",
+            requestId,
+            scriptAttachmentId,
+            replyBudget,
+            command,
+          });
+          const reply = sink.messages.find(
+            (message) => message.type === "cdp.result" && message.requestId === requestId,
+          );
+          if (reply?.type !== "cdp.result") throw new Error(`${command.method} was not answered.`);
+          return reply.result;
+        };
+        const { sessionId } = await send({
+          method: "Target.attachToTarget",
+          parameters: { targetId },
+        });
+        await send({
+          method: "Input.dispatchMouseEvent",
+          sessionId: String(sessionId),
+          parameters: { type: "mouseMoved", x: 30, y: 40 },
+        });
+        page.cdpSession.responses.set("Input.dispatchMouseEvent", async () => {
+          await dialog.promise;
+          return {};
+        });
+        await send(
+          end === "detach"
+            ? { method: "Target.detachFromTarget", parameters: { sessionId } }
+            : { method: browserHostMethods.closeScriptAttachment },
+        );
+        await vi.waitFor(() => expect(left()).toBe(1));
+      } finally {
+        dialog.resolve();
+        await controller.close();
+        await ledger.close();
+      }
+    },
+  );
+
   it("shares overlapping resize and takeover cleanup before admitting the replacement press", async () => {
     const controller = createController();
     await controller.start();
