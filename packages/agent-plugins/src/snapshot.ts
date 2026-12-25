@@ -120,7 +120,8 @@ const nameOrders = [
 /**
  * Whether `digest` names these files for a version that recorded no format. Before 2026-11-18
  * (#699) a digest ran each file's path, mode and bytes together, folder by folder and later by
- * whole path, in an order that followed the computer's language: every order it can have been.
+ * whole path, in an order that followed the computer's language. This one's language, English and
+ * no language are tried; a package made in another one and moved since is left as it is.
  */
 export function namesFilesWithoutFormat(files: readonly SnapshotFile[], digest: string): boolean {
   return (
