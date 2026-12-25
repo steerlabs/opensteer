@@ -517,7 +517,27 @@ describe("MainComputerChange", () => {
     expect(state.row!.change).toBeNull();
     // They did not turn the Cloud Computer down: it is still offered.
     expect(state.row!.declinedCloudComputerIds).toEqual([]);
-    expect(renewals()).toBe(asked);
+    expect(renewals()).toBe(asked + 1);
+  });
+
+  it("asks at once after a stopped move whether the Cloud Computer waits again", async () => {
+    const cloud = await harness();
+    await cloud.change.start({ kind: "cloud-computer", computerId: "cc_chosen" });
+    await cloud.change.idle();
+    const asked = cloud.renewals();
+    await cloud.change.cancel();
+    await cloud.change.idle();
+    expect(cloud.state.row!.change).toBeNull();
+    expect(cloud.renewals()).toBe(asked + 1);
+
+    // Another Mac is offered from the devices, which this Home knows itself.
+    const other = await harness();
+    await other.change.start(mac);
+    await other.change.idle();
+    const before = other.renewals();
+    await other.change.cancel();
+    await other.change.idle();
+    expect(other.renewals()).toBe(before);
   });
 
   it("answers a narrowing only once the Account confirmed the move ended", async () => {

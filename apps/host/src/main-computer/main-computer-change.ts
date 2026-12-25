@@ -778,9 +778,9 @@ export class MainComputerChange {
         }
       }
     }
-    await this.#exclusive(async () => {
+    const ended = await this.#exclusive(async () => {
       const current = await this.#read();
-      if (!current || current.step !== "cancelling") return;
+      if (!current || current.step !== "cancelling") return false;
       if (transferId) await this.#ports.seal.unseal(transferId);
       if (change.transferId && change.transferId !== transferId)
         await this.#ports.seal.unseal(change.transferId);
@@ -790,6 +790,11 @@ export class MainComputerChange {
       );
       for (const id of new Set([transferId, change.transferId]))
         if (id) await this.#ports.archive.remove(id).catch(() => undefined);
+      return true;
     });
+    // The Cloud Computer waits for Opensteer again. Only the lease's answer says so, and the next
+    // renewal is minutes away.
+    if (ended && change.target.kind === "cloud-computer")
+      void this.#ports.renewLease().catch(() => undefined);
   }
 }
