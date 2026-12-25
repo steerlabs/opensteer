@@ -97,13 +97,13 @@ export class DesktopPersonalRemoteAccessService {
     if (!runtime) return this.#set(emptyStatus());
     const parsedRuntime = PersonalHostRuntimeRecordSchema.parse(runtime);
     const hostStatus = await this.#host.status();
-    const components = await this.#connectFor(parsedRuntime);
     if (hostStatus.mode === "private") {
       // Private is an independent Host-owned route. Any stale Connect intent
       // is authority-reducing cleanup only and must never replace it.
-      await components.teardown.reconcileIfPresent();
+      await this.#connectToTurnOff(parsedRuntime).teardown.reconcileIfPresent();
       return this.#set(fromHost(parsedRuntime, await this.#host.status()));
     }
+    const components = await this.#connectFor(parsedRuntime);
     if (!components.management) {
       // A build without Account management cannot resurrect enabled intent.
       // It still owns exact Host teardown for state left by an earlier build.
@@ -145,15 +145,13 @@ export class DesktopPersonalRemoteAccessService {
         if (request.mode === "connect") return this.#startConnect(runtime, current);
         if (current.mode === "connect") {
           this.#set(fromHost(runtime, current, "revoking", null, true));
-          const components = this.#connectToTurnOff(runtime);
-          await this.#quiesceConnect(components).catch(this.#reportStillRunning);
+          const components = await this.#quietToTurnOff(runtime);
           await this.#host.disableConnect();
           await components.teardown.disable();
         }
         if (request.mode === "off") {
           if (current.mode !== "connect") {
-            const components = this.#connectToTurnOff(runtime);
-            await this.#quiesceConnect(components).catch(this.#reportStillRunning);
+            const components = await this.#quietToTurnOff(runtime);
             await this.#host.disableConnect();
             await components.teardown.reconcileIfPresent();
           }
@@ -299,8 +297,7 @@ export class DesktopPersonalRemoteAccessService {
   disableConnectForUnlink(): Promise<DesktopPersonalRemoteAccessStatus> {
     return this.#runWithStatus(async () => {
       const runtime = await this.#requireRuntime();
-      const components = this.#connectToTurnOff(runtime);
-      await this.#quiesceConnect(components).catch(this.#reportStillRunning);
+      await this.#quietToTurnOff(runtime);
       const current = await this.#host.status();
       if (current.mode === "connect") await this.#host.disableConnect();
       return this.#set(fromHost(runtime, await this.#host.status()));
@@ -361,9 +358,7 @@ export class DesktopPersonalRemoteAccessService {
     const kept = existing !== null && isSameHome(existing.runtime, runtime);
     if (existing && !kept) {
       await this.#quiesceConnect(existing.value);
-      // That can take a while, and this Mac's Home may be another by now, or gone.
-      if (!isSameHome(await this.#requireRuntime(), runtime))
-        throw new Error("Opensteer on this Mac changed meanwhile. Try again.");
+      await this.#assertStillCurrent(runtime);
     }
     if (this.#shutdown) throw new Error("Personal remote access is stopping.");
     if (kept) return existing.value;
@@ -378,13 +373,29 @@ export class DesktopPersonalRemoteAccessService {
    */
   #connectToTurnOff(runtime: PersonalHostRuntimeRecord): PersonalHostConnectComponents {
     const existing = this.#connectInstance;
-    return existing && isSameHome(existing.runtime, runtime)
-      ? existing.value
-      : this.#connectFactory(runtime);
+    if (existing && isSameHome(existing.runtime, runtime)) return existing.value;
+    const value = this.#connectFactory(runtime);
+    this.#connectInstance ??= { runtime, value };
+    return value;
   }
 
-  readonly #reportStillRunning = (error: unknown): void =>
-    this.#log?.("desktop.personal.remote-access.stop-failed", error);
+  /** The same, once nothing it began before can turn Connect on again. */
+  async #quietToTurnOff(
+    runtime: PersonalHostRuntimeRecord,
+  ): Promise<PersonalHostConnectComponents> {
+    const components = this.#connectToTurnOff(runtime);
+    await this.#quiesceConnect(components).catch((error: unknown) =>
+      this.#log?.("desktop.personal.remote-access.stop-failed", error),
+    );
+    await this.#assertStillCurrent(runtime);
+    return components;
+  }
+
+  /** After waiting for a connector to end: this Mac's Home may be another by now, or gone. */
+  async #assertStillCurrent(runtime: PersonalHostRuntimeRecord): Promise<void> {
+    if (!isSameHome(await this.#requireRuntime(), runtime))
+      throw new Error("Opensteer on this Mac changed meanwhile. Try again.");
+  }
 
   /**
    * Whether Remote access is on is the Home's to say. This Mac holds no connector credential when
