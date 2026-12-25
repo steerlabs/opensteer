@@ -8,7 +8,7 @@ import { branchPoint, changedFiles, checkablePaths } from "./check-changed.js";
 
 const root = resolve(import.meta.dirname, "..");
 
-// Windows takes 32,767 characters on a command line.
+// Windows takes 32,767 characters on a command line, quotes around names with spaces included.
 const longestCommandLine = 30_000;
 
 /**
@@ -26,7 +26,7 @@ export function formatPaths(options: {
   const changed = options.ci ? undefined : options.changed();
   if (!changed || changed.some(formatsEverything)) return ["."];
   const files = options.checkable(changed);
-  return files.join(" ").length > longestCommandLine ? ["."] : files;
+  return files.join('" "').length > longestCommandLine ? ["."] : files;
 }
 
 const usage = `Usage: pnpm format [PATH...]

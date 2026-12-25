@@ -22,10 +22,8 @@ it("reads named paths instead", () => {
 it("reads every file in CI, without a base, and when more files changed than a command can name", () => {
   expect(paths({ ci: true })).toEqual(["."]);
   expect(paths({ changed: () => undefined })).toEqual(["."]);
-  const many = Array.from(
-    { length: 1_000 },
-    (_, index) => `packages/protocol/src/file-${index}.ts`,
-  );
+  // 28,599 characters with a space between them, but more than Windows takes once each is quoted.
+  const many = Array.from({ length: 2_200 }, (_, index) => `file ${index + 1_000}.ts`);
   expect(paths({ changed: () => many })).toEqual(["."]);
 });
 it.each([".prettierrc.json", ".prettierignore", "package.json", "pnpm-lock.yaml"])(
