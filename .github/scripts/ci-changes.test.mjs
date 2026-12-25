@@ -788,8 +788,22 @@ test("tasks of one machine share a job, which runs only the selected ones", asyn
     jobs.flatMap((job) => job.tasks),
     allNativeMacTasks,
   );
+  const { parse } = await import("yaml");
+  const { steps } = parse(readFileSync(".github/workflows/ci.yml", "utf8")).jobs["native-mac"];
+  const limit = (name) => tasks.find(({ task }) => task === name).timeout;
   for (const job of jobs)
     for (const name of job.tasks) {
+      // Each task keeps the whole limit ci-timeouts.test.mjs holds it to.
+      assert.equal(
+        job.timeout,
+        job.tasks.reduce((sum, each) => sum + limit(each), 0),
+        name,
+      );
+      // A failed task leaves the others on its machine running.
+      if (job.tasks.length > 1)
+        for (const step of steps)
+          if (step.if?.includes(`contains(matrix.tasks, '${name}')`))
+            assert.match(step.if, /!cancelled\(\) && steps\.ready\.outcome == 'success' && /, name);
       const task = tasks.find((entry) => entry.task === name);
       assert.equal(job.xcode, task.xcode ?? "/Applications/Xcode.app/Contents/Developer", name);
       assert.equal(job.runner, task.runner ?? "macos-15", name);
@@ -799,7 +813,7 @@ test("tasks of one machine share a job, which runs only the selected ones", asyn
   assert.deepEqual(jobs.find((job) => job.darwin).tasks, [darwinTask]);
   const [partly, ...others] = nativeMacMatrix(["passwords-helper"]);
   assert.deepEqual(partly.tasks, ["passwords-helper"]);
-  assert.equal(partly.timeout, tasks.find(({ task }) => task === "passwords-helper").timeout);
+  assert.equal(partly.timeout, limit("passwords-helper"));
   assert.deepEqual(others, []);
 });
 

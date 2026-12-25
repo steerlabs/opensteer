@@ -432,7 +432,9 @@ jobs:
             plugins/apple-messages/.build
             plugins/apple-reminders/.build
           key: swift-${{ runner.os }}-${{ runner.arch }}-${{ join(matrix.tasks, '-') }}-${{ steps.swift.outputs.toolchain }}-${{ steps.swift.outputs.inputs }}
-      - run: mkdir -p "$RUNNER_TEMP/evidence"
+      # One task's failure must not hide another's: each runs whatever the others on its machine did.
+      - id: ready
+        run: mkdir -p "$RUNNER_TEMP/evidence"
       - name: Prove universal release native builds without signing inputs
         if: contains(matrix.tasks, 'release-native')
         run: |
@@ -441,26 +443,26 @@ jobs:
           xcrun clang++ --version
           pnpm exec tsx apps/desktop/scripts/prove-release-native.ts
       - name: Build computer use helper
-        if: contains(matrix.tasks, 'computer-helper')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.tasks, 'computer-helper') }}
         run: pnpm --filter @opensteer/desktop build:computer-use-helper
       - name: Build and test dictation helper
-        if: contains(matrix.tasks, 'dictation-helper')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.tasks, 'dictation-helper') }}
         run: |
           pnpm --filter @opensteer/desktop build:dictation-helper
           swift test --package-path apps/desktop/native/dictation
       # AppleMessagesLiveTests runs the real osascript, which a hosted Mac never allows.
       - name: Build and test Mac plugins
-        if: contains(matrix.tasks, 'mac-plugins')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.tasks, 'mac-plugins') }}
         run: |
           pnpm --filter @opensteer/desktop build:plugin-app-guard
           pnpm build:mac-plugins --out "$RUNNER_TEMP/mac-plugins"
           swift test --package-path packages/mac-plugin-kit
           swift test --package-path plugins/apple-messages --filter AppleMessagesTests
       - name: Build passwords broker
-        if: contains(matrix.tasks, 'passwords-helper')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.tasks, 'passwords-helper') }}
         run: pnpm --filter @opensteer/desktop build:passwords-broker
       - name: Generate Apple data tool lists
-        if: contains(matrix.tasks, 'iphone') || contains(matrix.tasks, 'computer-tests')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && (contains(matrix.tasks, 'iphone') || contains(matrix.tasks, 'computer-tests')) }}
         run: pnpm exec tsx scripts/generate-apple-data-tools.ts
       - name: Test iPhone apps and native wire
         if: contains(matrix.tasks, 'iphone')
@@ -473,14 +475,14 @@ jobs:
           swift test --package-path apps/mobile/modules/phone-display/ios
           swift test --package-path apps/mobile/modules/phone-browser/ios
       - name: Test dictation
-        if: contains(matrix.tasks, 'dictation')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.tasks, 'dictation') }}
         run: |
           swift test --package-path packages/apple-dictation
       - name: Test computer use
-        if: contains(matrix.tasks, 'computer-tests')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.tasks, 'computer-tests') }}
         run: swift test --package-path apps/desktop/native/computer-use
       - name: Test passwords
-        if: contains(matrix.tasks, 'passwords-tests')
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && contains(matrix.tasks, 'passwords-tests') }}
         run: |
           swift test --package-path apps/desktop/native/passwords
           swift test --package-path packages/macos-signing

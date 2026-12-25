@@ -90,8 +90,9 @@ export function selects(plan, test) {
   const { base, task } = laneOf(test.job);
   if (byFile(test))
     return plan.whole?.[base] === true || (plan.files?.[base] ?? []).includes(test.file);
+  // The log of a shared machine does not say whose test failed: any of its tasks counts.
   if (base === "native-mac")
-    return task.split(", ").every((name) => (plan.nativeMac ?? []).includes(name));
+    return task.split(", ").some((name) => (plan.nativeMac ?? []).includes(name));
   return plan.lanes?.[base] === true;
 }
 
