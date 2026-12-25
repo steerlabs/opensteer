@@ -501,7 +501,7 @@ integration.sequential("Run recovery acceptance", () => {
     expect(executeFrames(current.active).at(-1)!.inputs).toHaveLength(1);
     expect(nativeMessageInputs(resumed.input)).toHaveLength(1);
     expect(textOf(resumed.input)).toContain(textOf(message.content));
-    // The engine's own file may lack it: only an orderly stop leaves the time to write it.
+    // The engine's own file may lack it.
     expect(textOf(resumed.input)).toMatch(
       /Quoted input .*\n.*Finish the recovery acceptance task\./u,
     );
@@ -766,34 +766,44 @@ integration.sequential("Run recovery acceptance", () => {
         );
     }, 120_000);
   }
-  it("4. describes unfinished tools and contains their real processes", async () => {
-    const current = await start({
-      engineArguments: ["--recovery-tool"],
-    });
-    const { runId } = await held(current);
-    await current.active.waitForToolStart(runId);
-    const child = (await current.captures()).find((entry) => entry.recoveryChild)!.recoveryChild!;
-    expect(alive(child.pid)).toBe(true);
-    expect(child.scope).toBeTruthy();
-    // What leaves often stands at the end of a command, after what it writes down first.
-    const command = `echo "${"about to send ".repeat(40)}" >> sent.md; sleep 600 # recovery acceptance`;
-    await current.active.host.store.database
-      .updateTable("toolCalls")
-      .set({ arguments: JSON.stringify({ command }) })
-      .where("runId", "=", runId)
-      .where("status", "=", "open")
-      .execute();
-    await current.active.restartRunner();
-    const message = await recovery(current, runId);
-    expect(textOf(message.content)).toContain("Started, completion unknown:");
-    expect(textOf(message.content)).toContain("sleep 600 # recovery acceptance");
-    expect(textOf(message.content)).toMatch(/Check before repeating anything with side effects/iu);
-    // The computer ran on, and yet its engine may not have written everything, on a full disk say.
-    expect(textOf(message.content)).toContain("Quoted input");
-    expect(textOf(message.content)).not.toContain("Your conversation is kept");
-    expect(alive(child.pid)).toBe(false);
-    await finish(current, runId);
-  }, 120_000);
+  it.each([
+    ["crash", false],
+    ["orderly stop", true],
+  ])(
+    "4. describes unfinished tools and contains their real processes (%s)",
+    async (_, planned) => {
+      const current = await start({
+        engineArguments: ["--recovery-tool"],
+      });
+      const { runId } = await held(current);
+      await current.active.waitForToolStart(runId);
+      const child = (await current.captures()).find((entry) => entry.recoveryChild)!.recoveryChild!;
+      expect(alive(child.pid)).toBe(true);
+      expect(child.scope).toBeTruthy();
+      // What leaves often stands at the end of a command, after what it writes down first.
+      const command = `echo "${"about to send ".repeat(40)}" >> sent.md; sleep 600 # recovery acceptance`;
+      await current.active.host.store.database
+        .updateTable("toolCalls")
+        .set({ arguments: JSON.stringify({ command }) })
+        .where("runId", "=", runId)
+        .where("status", "=", "open")
+        .execute();
+      await current.active.restartRunner(undefined, { planned });
+      const message = await recovery(current, runId);
+      expect(textOf(message.content)).toContain("Started, completion unknown:");
+      expect(textOf(message.content)).toContain("sleep 600 # recovery acceptance");
+      expect(textOf(message.content)).toMatch(
+        /Check before repeating anything with side effects/iu,
+      );
+      // The computer ran on, and yet its engine may not have written everything, on a full disk say.
+      // After an orderly stop an older disk can come back.
+      expect(textOf(message.content)).toContain("Quoted input");
+      expect(textOf(message.content)).not.toContain("Your conversation is kept");
+      expect(alive(child.pid)).toBe(false);
+      await finish(current, runId);
+    },
+    120_000,
+  );
   it("4a. says after a crash what a conversation without its last minute lacks", async () => {
     const current = await start({ child: true, engineArguments: ["--recovery-tool"] });
     const { runId } = await held(current);
