@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { truncateSync, type ReadStream } from "node:fs";
 import { get } from "node:http";
+import { connect } from "node:net";
+import { text as readText } from "node:stream/consumers";
 import { gunzipSync } from "node:zlib";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -371,11 +373,40 @@ describe("compressed Web files", () => {
   });
 
   it.each([script, picture])(
-    "sends no error page under the file's headers when the first read of %s fails",
+    "answers 500 without the file's headers when %s cannot be read, and goes on with the connection",
     async (file) => {
       const app = await stockApp();
-      await whenSending((stream) => stream.destroy(new Error("EIO")));
-      expect(await download(app, undefined, file)).toEqual({ complete: false, bytes: 0 });
+      let first = true;
+      await whenSending((stream) => {
+        if (first) stream.destroy(new Error("EIO"));
+        first = false;
+      });
+      const { port } = new URL(await app.listen({ host: "127.0.0.1", port: 0 }));
+      const socket = connect(Number(port), "127.0.0.1");
+      const request = (url: string, last = "") =>
+        `GET ${url} HTTP/1.1\r\nHost: home\r\nAccept-Encoding: gzip\r\n${last}\r\n`;
+      socket.write(request(`/${file}`) + request("/start.js", "Connection: close\r\n"));
+      const [failed, next] = (await readText(socket)).split(/(?=HTTP\/1\.1 )/u);
+      expect(failed).toMatch(/^HTTP\/1\.1 500 /u);
+      expect(failed).toMatch(/^cache-control: no-store\r$/mu);
+      expect(failed).not.toMatch(/^(?:etag|content-encoding):/mu);
+      expect(next).toMatch(/^HTTP\/1\.1 200 /u);
+      await app.close();
+    },
+  );
+
+  it.each([gzip, {}])(
+    "answers 500 without the file's headers when it cannot be opened",
+    async (headers) => {
+      const app = await stockApp();
+      await whenSending(() => {
+        throw new Error("EMFILE");
+      });
+      const answer = await app.inject({ url: `/${script}`, headers });
+      expect(answer.statusCode).toBe(500);
+      expect(answer.headers["cache-control"]).toBe("no-store");
+      expect(answer.headers.etag).toBeUndefined();
+      expect(answer.headers["content-encoding"]).toBeUndefined();
       await app.close();
     },
   );

@@ -480,6 +480,15 @@ function matchesIfNoneMatch(header: string | string[] | undefined, etag: string)
     .some((candidate) => candidate === "*" || candidate === etag || candidate === `W/${etag}`);
 }
 
+/** An error page is not the file: a browser would keep it for a year, or fail to unpack it. */
+function dropFileHeaders(reply: FastifyReply): void {
+  if (reply.raw.headersSent) return;
+  void reply
+    .header("cache-control", "no-store")
+    .removeHeader("etag")
+    .removeHeader("content-encoding");
+}
+
 /** Gzip by its own name, with a weight above 0. */
 const acceptsGzip = /(?:^|,)\s*gzip\s*(?:;\s*q=(?:1|0\.\d{0,2}[1-9])[\d.]{0,4}\s*)?(?:,|$)/iu;
 
@@ -541,10 +550,10 @@ async function sendStaticFile(
       if (stream.bytesRead !== file.size) throw new Error("A Web file changed while it was sent");
     };
     const body = gzip ? pipeline(stream, whole, createGzip(), () => undefined) : stream;
-    // Cut off, because an error page would carry the file's headers.
-    body.once("error", () => reply.raw.destroy());
+    body.once("error", () => dropFileHeaders(reply));
     return reply.send(body);
   } catch (error) {
+    dropFileHeaders(reply);
     await handle.close().catch(() => undefined);
     throw error;
   }
