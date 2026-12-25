@@ -29,6 +29,7 @@ import {
   PlaceContentPartSchema,
   TaskGroupIdSchema,
   ThreadAccessModeSchema,
+  messageTextPartMaxLength,
   type BrowserPageContentPart,
   type PlaceContentPart,
 } from "@opensteer/core";
@@ -44,7 +45,8 @@ import { z } from "zod";
  * editors share this store, and their callbacks cannot outlive the app process.
  */
 
-const maxDraftCharacters = 16_000;
+/** What one message can hold: a draft cut shorter would be sent cut. */
+const maxDraftCharacters = messageTextPartMaxLength;
 const maxDraftAttachments = 10;
 /** The places one draft carries: every tab, app and phone a person would name in one message. */
 export const maxDraftPlaces = 16;

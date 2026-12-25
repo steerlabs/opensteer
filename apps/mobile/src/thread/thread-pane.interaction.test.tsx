@@ -3,7 +3,7 @@ import type { MediaSubscribeTarget } from "@opensteer/media";
 import type { FixtureInputQueue, HostSnapshot, NamedPlace } from "@opensteer/client/host";
 import { placeWords } from "./place-row.js";
 import { mockInputQueue, withToolStep } from "@opensteer/client/mock";
-import { DeviceIdSchema } from "@opensteer/core";
+import { DeviceIdSchema, messageTextPartMaxLength } from "@opensteer/core";
 // @vitest-environment happy-dom
 
 import { aiSharingTestPermission } from "../../test-support/ai-sharing.js";
@@ -6014,7 +6014,7 @@ it("recovers dictation that finished after leaving a full reply draft", async ()
   const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
   const files = new MemoryPrivateFilesystem();
   const { container } = await mount(host, workId, { files });
-  const saved = "x".repeat(15_990);
+  const saved = "x".repeat(messageTextPartMaxLength - 10);
   const dictated = "These words must all survive.";
   await type(container, "Message", saved);
   await act(async () => composerEditorFake.select?.({ start: saved.length, end: saved.length }));
