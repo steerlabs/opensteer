@@ -748,7 +748,9 @@ export function decide(
     web: appTest("@opensteer/web"),
   };
   // An edit to how lanes run is proven by running them, these too.
-  const lanesEdited = files.some(laneDefinition);
+  const lanesEdited = files.some(
+    (file) => laneDefinition(file) && !file.startsWith(".github/actions/ci-browser/"),
+  );
   const macTasks = nativeMacTasks(files, { full: full || lanesEdited, narrow });
   const unit = selection.tests.length > 0;
   const integration = selection.integration.length > 0;

@@ -272,7 +272,7 @@ func browseRemote(ctx context.Context) ([]NetworkCandidate, error) {
 
 func browseRemoteFor(ctx context.Context, targetIRK []byte) ([]NetworkCandidate, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, networkFailure(err)
+		return nil, err
 	}
 	interfaces, err := lanInterfaces()
 	if err != nil {
