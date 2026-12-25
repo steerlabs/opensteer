@@ -114,6 +114,8 @@ interface Life {
   readonly readyMs?: number;
   readonly endsMs?: number;
   readonly code?: number;
+  /** How long it takes to stop once it is told to. */
+  readonly stopsMs?: number;
 }
 
 class FakeConnector extends EventEmitter {
@@ -141,7 +143,8 @@ class FakeConnector extends EventEmitter {
 
   kill(signal: NodeJS.Signals): boolean {
     clearTimeout(this.#end);
-    this.#exit(null, signal);
+    if (this.life.stopsMs === undefined) this.#exit(null, signal);
+    else setTimeout(() => this.#exit(null, signal), this.life.stopsMs);
     return true;
   }
 
@@ -327,6 +330,15 @@ describe("a connector that keeps ending", () => {
     expect(home.endings[3]!.at - home.endings[2]!.at).toBeGreaterThanOrEqual(6 * 60 * minute);
   });
 
+  it("tells two endings that take turns once each", async () => {
+    const home = await underFakeClock((start) => ({ endsMs: 0, code: 1 + (start % 2) }));
+    home.subject.start();
+    await home.until(5.5 * 60 * minute);
+    await home.close();
+    expect(home.setUps.length).toBeGreaterThan(60);
+    expect(home.endings.map(({ code }) => code)).toEqual([1, 2]);
+  });
+
   it("starts at once when the link changes, in a pause and while the one before waits", async () => {
     const home = await underFakeClock((start) =>
       start < 4 ? { endsMs: 0 } : start === 4 ? {} : { readyMs: 0 },
@@ -388,6 +400,19 @@ describe("a connector that keeps ending", () => {
     await home.close();
     home.subject.linked();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("asks for nothing more when it is closed while the connector of the link before stops", async () => {
+    const home = await underFakeClock(() => ({ readyMs: 0, stopsMs: 1_000 }));
+    home.subject.start();
+    await home.until(minute / 2);
+    home.account.link = "link-2";
+    home.subject.linked();
+    await home.until(minute / 2 + 500);
+    expect(home.connectors[0]!.running).toBe(true);
+    await home.close();
+    expect(home.connectors.map(({ signalCode }) => signalCode)).toEqual(["SIGTERM"]);
+    expect(home.setUps).toHaveLength(1);
   });
 
   it("never reports one ready that ended while it was asked", async () => {

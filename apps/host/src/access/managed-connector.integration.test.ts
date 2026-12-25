@@ -146,6 +146,16 @@ async function cloudComputer(intervalMs?: number) {
   return { account, children, claimed, database, launch, route, started, subject, tokenFile };
 }
 
+/** Something in this database waits for a row another transaction holds. */
+const waitsForARow = () =>
+  vi.waitFor(async () => {
+    const { rows } = await sql`
+      select 1 from pg_stat_activity
+      where datname = current_database() and wait_event_type = 'Lock'
+    `.execute(home.database);
+    expect(rows).toHaveLength(1);
+  });
+
 describe("a Cloud Computer's connector, on a real database", () => {
   it("comes back at another address although the last report of the old one never gets through", async () => {
     // Its checks are a moment apart, and so are its pauses.
@@ -202,13 +212,7 @@ describe("a Cloud Computer's connector, on a real database", () => {
       await written.promise;
     };
     const check = subject.tick();
-    await vi.waitFor(async () => {
-      const { rows } = await sql`
-        select 1 from pg_stat_activity
-        where datname = current_database() and wait_event_type = 'Lock'
-      `.execute(database);
-      expect(rows).toHaveLength(1);
-    });
+    await waitsForARow();
     expect(started).toEqual([]);
     commit.resolve();
     await claim;
@@ -219,6 +223,37 @@ describe("a Cloud Computer's connector, on a real database", () => {
     expect(account.asked).toEqual([credential("a"), credential("b")]);
     expect(started).toEqual([`tunnel-for-${credential("b")}`]);
     expect(account.reports.at(-1)).toBe(`ready ${first}`);
+  });
+
+  it("starts nothing when it is closed while its start waits for the link", async () => {
+    const { account, children, database, launch, started, subject } = await cloudComputer();
+    const release = Promise.withResolvers<void>();
+    onTestFinished(() => release.resolve());
+    let holding: Promise<void> | undefined;
+    launch.beforeStart = async () => {
+      const held = Promise.withResolvers<void>();
+      holding = database.transaction().execute(async (transaction) => {
+        await transaction
+          .selectFrom("personalRemoteAccountLink")
+          .select("singletonKey")
+          .forUpdate()
+          .execute();
+        held.resolve();
+        await release.promise;
+      });
+      await held.promise;
+    };
+    subject.start();
+    await waitsForARow();
+    // Another computer took over: this Host closes the connector, and the link is as it was.
+    const closed = subject.close();
+    release.resolve();
+    await holding;
+    await closed;
+    expect(account.asked).toEqual([credential("a")]);
+    expect(started).toEqual([]);
+    expect(children).toEqual([]);
+    expect(account.reports).toEqual([]);
   });
 
   it.each(["being ended", "not active", "gone"])(

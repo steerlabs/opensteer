@@ -70,7 +70,7 @@ export class ManagedConnector {
   readonly #intervalMs: number;
   readonly #onEnded: (ending: ConnectorEnding) => void;
   readonly #onError: (error: unknown) => void;
-  /** When each kind of ending was last told. */
+  /** When each kind of ending was last told: of two that take turns, neither is news every time. */
   readonly #told = new Map<string, number>();
   #child: RunningConnector | undefined;
   /** The Account link the connector, or the pause after it, belongs to. */
@@ -131,6 +131,7 @@ export class ManagedConnector {
       this.#link = link;
       this.#endPause();
       await this.#stop();
+      if (this.#closed) return;
     }
     // Not linked to its Account (a Cloud Computer before its claim): nothing to connect.
     if (link === null) return;
@@ -214,8 +215,11 @@ export class ManagedConnector {
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
     await writeFile(this.#tokenFile(), tunnelToken, { mode: 0o600 });
     const metricsPort = await freeLoopbackPort();
-    // The link can have changed since the Account answered: then this start is dropped.
-    await this.#remoteAccess.underManagedConnectLink(link, () => this.#spawnConnector(metricsPort));
+    // The link can have changed since the Account answered, or this Host be closing after a wait for
+    // it: then this start is dropped.
+    await this.#remoteAccess.underManagedConnectLink(link, () => {
+      if (!this.#closed) this.#spawnConnector(metricsPort);
+    });
   }
 
   #spawnConnector(metricsPort: number): void {
