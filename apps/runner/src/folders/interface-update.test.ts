@@ -24,9 +24,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HomeFilesHandler } from "./home-files.js";
 import { interfaceUpdates } from "./interface-update.js";
 
-// Each runs git and a build many times over, which takes long while the computer is busy.
-vi.setConfig({ testTimeout: 45_000 });
-
 const helperBinary = fileURLToPath(
   new URL("../../native-fs-helper/opensteer-native-fs", import.meta.url),
 );
