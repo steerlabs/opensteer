@@ -22,6 +22,7 @@ afterEach(() => {
   act(() => root?.unmount());
   client?.dispose();
   document.body.innerHTML = "";
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
@@ -81,11 +82,12 @@ it("offers Mac and Phone, and adds a phone by its code until the phone signs in"
 
   await click("Phone");
   expect(heading()).toBe("Add a phone");
-  expect(page.textContent).toContain("On your phone, scan the code or open the link to sign in.");
-  // On the phone itself the person cannot point its camera at this code.
-  const link = page.querySelector<HTMLAnchorElement>(".add-device__qr a");
-  expect(link?.href).toBe(`https://opensteer.example/open#d=${client!.getSnapshot().deploymentId}`);
-  expect(link?.textContent).toBe("Open phone setup");
+  expect(page.textContent).toContain(
+    "Scan this with your phone’s camera to get Opensteer and sign in.",
+  );
+  expect(page.querySelector(".add-device__qr")).not.toBeNull();
+  // On a computer a setup button would open the computer's own browser, not the phone's.
+  expect(page.querySelector(".add-device__qr a")).toBeNull();
   expect(page.textContent).toContain("Copy address");
   expect(page.textContent).toContain("Waiting for your phone to sign in…");
   // Screen control by cable is the one other way; nothing else hides behind Advanced.
@@ -120,6 +122,20 @@ it("offers Mac and Phone, and adds a phone by its code until the phone signs in"
   expect(heading()).toBe("Set up screen control");
   await click("Back");
   expect(page.textContent).toContain("Jo’s Pixel is added");
+});
+
+it("opens the setup on the phone that shows the code", async () => {
+  // A phone cannot point its camera at its own screen.
+  vi.spyOn(navigator, "maxTouchPoints", "get").mockReturnValue(5);
+  const page = await openAddDevice({ portalOrigin: "https://opensteer.example" });
+  await click("Phone");
+  expect(page.textContent).toContain(
+    "Scan this with your phone’s camera, or open phone setup if you’re on the phone now.",
+  );
+  const link = page.querySelector<HTMLAnchorElement>(".add-device__qr a");
+  expect(link?.href).toBe(`https://opensteer.example/open#d=${client!.getSnapshot().deploymentId}`);
+  expect(link?.textContent).toBe("Open phone setup");
+  expect(page.textContent).toContain("Copy address");
 });
 
 it("says how to get the app when there is no code to scan", async () => {

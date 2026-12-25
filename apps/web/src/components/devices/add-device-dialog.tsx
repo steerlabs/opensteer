@@ -21,6 +21,7 @@ import { useAddDeviceOpen } from "./adding-device.js";
 import { deviceRoute } from "./device-routes.js";
 import { IphoneSetupOnMac } from "./iphone-setup-needs.js";
 import { Notice } from "../notice.js";
+import { useMediaQuery } from "../../ui-utils.js";
 
 type Phone = Pick<MachineSummary, "id" | "name">;
 
@@ -379,6 +380,9 @@ function AddPhone({
 }) {
   const { deploymentAccess, hostClient, snapshot } = useShell();
   const places = useDesktopPlaces();
+  // A phone cannot point its camera at its own screen, so there the link opens the setup. On a
+  // computer the same button would set up the computer's browser, not the phone.
+  const touch = useMediaQuery("(pointer: coarse)");
   const machines = useHostSelector(hostClient, (current) => current.machines);
   const [known] = useState(() => new Set(machines.map(({ id }) => id)));
   const joined = machines.find(
@@ -410,21 +414,25 @@ function AddPhone({
       <SignedOutNotice homeName={homeName} />
       {link ? (
         <>
-          <p>{deviceWords("add.phone.scan")}</p>
+          <p>{deviceWords(touch ? "add.phone.scanOrOpen" : "add.phone.scan")}</p>
           <div className="add-device__qr">
             <QrCode
               label={`Open ${snapshot.identityConfig?.deployment.name ?? "Opensteer"}`}
               value={link}
             />
             <div className="add-device__qr-text">
-              <a
-                className="btn btn--small btn--primary"
-                href={link}
-                rel="noopener noreferrer"
-                target="_blank"
-              >
-                {deviceWords("add.phone.address")}
-              </a>
+              {touch ? (
+                <a
+                  className="btn btn--small btn--primary"
+                  href={link}
+                  rel="noopener noreferrer"
+                  target="_blank"
+                >
+                  {deviceWords("add.phone.open")}
+                </a>
+              ) : (
+                <span>{deviceWords("add.phone.address")}</span>
+              )}
               <CopyAddress address={link} />
               {waiting}
             </div>
