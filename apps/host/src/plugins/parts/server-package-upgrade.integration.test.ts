@@ -3,6 +3,8 @@ import { SignedTokenService } from "../../identity/host-keys.js";
 import { createId } from "@opensteer/core";
 import { RunnerConnectionIdSchema } from "@opensteer/protocol";
 import {
+  localServerRegistrationFile,
+  packageRegisteredServer,
   pluginPackageFormat,
   pluginSnapshotDigest,
   readPluginSnapshot,
@@ -133,6 +135,11 @@ integration("a package stored before its version recorded the format of its dige
       await sources([]).upgradePackages();
 
       // The same versions, under today's digest: nothing new was published or activated.
+      // Launch packages also gain local-server-registration.json so Runners can verify and start them.
+      const tv = await store.get(f.ownerId, "tv");
+      const tvDigest = tv!.version!.packageDigest!;
+      expect(tvDigest).not.toBe(server.digest);
+      expect(tvDigest).not.toBe(server.today);
       expect(await rows()).toEqual([
         before.find(({ pluginId }) => pluginId === "current"),
         before.find(({ pluginId }) => pluginId === "lost"),
@@ -146,9 +153,9 @@ integration("a package stored before its version recorded the format of its dige
         {
           pluginId: "tv",
           version: 1,
-          packageDigest: server.today,
+          packageDigest: tvDigest,
           packageFormat: pluginPackageFormat,
-          server: launch(server.today),
+          server: launch(tvDigest),
         },
       ]);
       // Files that are gone stay named as they were, and are tried again at each start.
@@ -165,16 +172,18 @@ integration("a package stored before its version recorded the format of its dige
         { id: "skills", activeVersion: 1, latestVersion: 1 },
         { id: "tv", activeVersion: 1, latestVersion: 1 },
       ]);
-      // The server's launch names the package the Host can now deliver.
-      const tv = await store.get(f.ownerId, "tv");
-      expect(serverSnapshotDigest(tv!.version!.server!)).toBe(server.today);
+      // The server's launch names the package the Host can now deliver, and passes Runner registration check.
+      expect(serverSnapshotDigest(tv!.version!.server!)).toBe(tvDigest);
+      expect(
+        await packageRegisteredServer(join(packages, tvDigest), join(packages, "plugin-data")),
+      ).toMatchObject({ type: "stdio", command: "node", args: ["server.js"] });
       // A Run is given the packages by the digests it now pins: the same files and modes.
       const installed = await store.packages(f.ownerId);
       expect(installed).toEqual([
         { id: "current", name: "current", digest: current.digest },
         { id: "lost", name: "lost", digest: lost },
         { id: "skills", name: "skills", digest: skills.today },
-        { id: "tv", name: "tv", digest: server.today },
+        { id: "tv", name: "tv", digest: tvDigest },
       ]);
       // (The store reads a folder's entries together: their order is not part of a package.)
       expect(
@@ -190,10 +199,10 @@ integration("a package stored before its version recorded the format of its dige
         },
       ]);
       expect(
-        (await readVerifiedPluginSnapshot(join(packages, server.today), server.today)).map(
-          ({ path }) => path,
-        ),
-      ).toEqual(["server.js"]);
+        (await readVerifiedPluginSnapshot(join(packages, tvDigest), tvDigest))
+          .map(({ path }) => path)
+          .toSorted(),
+      ).toEqual([localServerRegistrationFile, "server.js"]);
     } finally {
       warn.mockRestore();
       await rm(packages, { recursive: true, force: true });

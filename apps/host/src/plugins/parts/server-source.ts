@@ -30,6 +30,7 @@ import {
 } from "@opensteer/shared/appArchive";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
+import { access } from "node:fs/promises";
 import { basename, join, posix, win32 } from "node:path";
 import { Readable } from "node:stream";
 import { z } from "zod";
@@ -217,8 +218,9 @@ export interface ServerSourceOptions {
     readonly isCurrent: (identity: SyncIdentity) => boolean;
     readonly versions: () => Promise<readonly { readonly digest: string }[]>;
   };
-  /** The packages whose versions name them without a digest format. */
-  readonly packages?: Pick<PluginStore, "packagesWithoutFormat" | "renamePackage">;
+  /** The packages whose versions name them without a digest format, and launch packages to register. */
+  readonly packages?: Pick<PluginStore, "packagesWithoutFormat" | "renamePackage"> &
+    Partial<Pick<PluginStore, "launchServerPackages" | "renameLaunchPackage">>;
 }
 
 export class ServerSources {
@@ -259,17 +261,58 @@ export class ServerSources {
   /**
    * A package stored before its version recorded the format of its digest is named by a digest
    * no reader accepts now. Each is stored again, once, under the digest its files make today, and
-   * the versions and server launches that named it name that one.
+   * the versions and server launches that named it name that one. Legacy launch server packages
+   * stored without `local-server-registration.json` also have their registration file materialized
+   * so Runners can verify and start them.
    */
   async upgradePackages(): Promise<void> {
     const { packages, snapshotDirectory } = this.options;
-    for (const from of (await packages?.packagesWithoutFormat()) ?? [])
+    if (!packages) return;
+    for (const from of await packages.packagesWithoutFormat())
       await Promise.resolve()
         .then(() => readPluginSnapshot(join(snapshotDirectory, digestSchema.parse(from))))
         .then((files) => storePluginSnapshot(snapshotDirectory, files))
         .then(
-          (to) => packages!.renamePackage({ from, to: basename(to), format: pluginPackageFormat }),
+          (to) => packages.renamePackage({ from, to: basename(to), format: pluginPackageFormat }),
           (error) => console.warn(`The plugin package ${from} could not be stored again`, error),
+        );
+    if (!packages.launchServerPackages || !packages.renameLaunchPackage) return;
+    for (const entry of await packages.launchServerPackages())
+      await Promise.resolve()
+        .then(async () => {
+          const from = digestSchema.parse(entry.digest);
+          const root = join(snapshotDirectory, from);
+          const registered = await access(join(root, localServerRegistrationFile)).then(
+            () => true,
+            () => false,
+          );
+          if (registered) return;
+          const registration = registrationForLaunch(entry.launch);
+          if (!registration) return;
+          const files = await readPluginSnapshot(root);
+          if (files.some(({ path }) => path === localServerRegistrationFile)) return;
+          const toRoot = await storePluginSnapshot(snapshotDirectory, [
+            ...files,
+            {
+              path: localServerRegistrationFile,
+              mode: 0o600,
+              bytes: Buffer.from(canonicalJson(registration)),
+            },
+          ]);
+          await packageRegisteredServer(toRoot, join(snapshotDirectory, "plugin-data"));
+          await packages.renameLaunchPackage!({
+            pluginId: entry.pluginId,
+            version: entry.version,
+            from,
+            to: basename(toRoot),
+            format: pluginPackageFormat,
+          });
+        })
+        .catch((error) =>
+          console.warn(
+            `The launch server package ${entry.digest} for ${entry.pluginId} v${entry.version} could not be registered`,
+            error,
+          ),
         );
   }
 
@@ -368,3 +411,30 @@ export class ServerSources {
 }
 
 type TokenTimes = typeof SignedTokenClaimsSchema.shape;
+
+function registrationForLaunch(launch: LocalMcpLaunch): LocalServerPackageRegistration | null {
+  if (launch.type === "stdio") {
+    const env = Object.fromEntries(
+      Object.entries(launch.env ?? {}).filter(
+        ([name]) => name !== "PLUGIN_ROOT" && name !== "PLUGIN_DATA",
+      ),
+    );
+    return LocalServerPackageRegistrationSchema.parse({
+      name: "server",
+      launch: {
+        command: launch.command,
+        args: launch.args ?? [],
+        ...(launch.cwd !== undefined ? { cwd: launch.cwd } : {}),
+        env,
+        ...(launch.secrets?.length ? { secrets: launch.secrets } : {}),
+      },
+    });
+  }
+  if (launch.type === "streamable-http") {
+    return LocalServerPackageRegistrationSchema.parse({
+      name: "server",
+      url: launch.url,
+    });
+  }
+  return null;
+}

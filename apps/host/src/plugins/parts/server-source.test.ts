@@ -5,7 +5,13 @@ import { RunnerConnectionIdSchema } from "@opensteer/protocol";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pluginSnapshotDigest, readPluginSnapshot } from "@opensteer/agent-plugins";
+import {
+  localServerRegistrationFile,
+  packageRegisteredServer,
+  pluginSnapshotDigest,
+  readPluginSnapshot,
+  storePluginSnapshot,
+} from "@opensteer/agent-plugins";
 import { RunnerIdSchema } from "@opensteer/core";
 import { createAppArchive, extractAppArchive } from "@opensteer/shared/appArchive";
 import { describe, expect, it } from "vitest";
@@ -247,6 +253,79 @@ describe("Run package authorization", () => {
       // A package altered after it was stored is never delivered as the digest it no longer is.
       await writeFile(join(root, digest, "sibling.sh"), "echo altered", { mode: 0o700 });
       await expect(syncSnapshot(service, digest)).rejects.toThrow("That item is unavailable.");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("writes local-server-registration.json for legacy launch packages missing it on upgradePackages()", async () => {
+    const root = await mkdtemp(join(tmpdir(), "server-source-legacy-"));
+    try {
+      // A legacy launch plugin package (e.g., Apple TV installed before the server change):
+      // it holds server.js and mcp.json, already under the current digest format, with no
+      // local-server-registration.json.
+      const stored = await storePluginSnapshot(root, [
+        { path: "server.js", mode: 0o644, bytes: Buffer.from("process.stdin.resume()") },
+        { path: "mcp.json", mode: 0o644, bytes: Buffer.from("{}") },
+      ]);
+      const from = stored.split("/").at(-1)!;
+      // Without repair, the Runner's packageRegisteredServer fails with ENOENT.
+      await expect(packageRegisteredServer(stored, join(root, "plugin-data"))).rejects.toThrow(
+        localServerRegistrationFile,
+      );
+
+      let currentDigest = from;
+      const launch = {
+        type: "stdio" as const,
+        command: "node",
+        args: ["server.js"],
+        cwd: "${PLUGIN_ROOT}",
+        env: { PATH: "/usr/bin:/bin" },
+        packageDigest: from,
+      };
+      const renamed: Array<{ pluginId: string; version: number; from: string; to: string }> = [];
+      const sources = new ServerSources({
+        snapshotDirectory: root,
+        runner: { tokens: syncSigner },
+        canFetchSnapshot: async () => false,
+        packages: {
+          packagesWithoutFormat: async () => [],
+          renamePackage: async () => {},
+          launchServerPackages: async () => [
+            { pluginId: "app_tv", version: 1, digest: currentDigest, launch },
+          ],
+          renameLaunchPackage: async (input) => {
+            renamed.push({
+              pluginId: input.pluginId,
+              version: input.version,
+              from: input.from,
+              to: input.to,
+            });
+            currentDigest = input.to;
+          },
+        } as never,
+      });
+
+      await sources.upgradePackages();
+      expect(renamed).toHaveLength(1);
+      expect(renamed[0]).toMatchObject({ pluginId: "app_tv", version: 1, from });
+      expect(currentDigest).not.toBe(from);
+
+      // The repaired package passes the Runner's exact packageRegisteredServer check.
+      const registered = await packageRegisteredServer(
+        join(root, currentDigest),
+        join(root, "plugin-data"),
+      );
+      expect(registered).toMatchObject({
+        type: "stdio",
+        command: "node",
+        args: ["server.js"],
+        env: { PATH: "/usr/bin:/bin" },
+      });
+
+      // Running upgradePackages() a second time is a no-op once the registration exists.
+      await sources.upgradePackages();
+      expect(renamed).toHaveLength(1);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
