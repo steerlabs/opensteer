@@ -1642,8 +1642,21 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           },
         );
       }
+      // Whether this Runner proved its earlier boots contained. Its end and its silence are no
+      // proof; the end of another service is that service's failure, and ends the start.
+      const bootProof = (proof: Promise<boolean>) =>
+        this.#waitFor({
+          ask: () => proof,
+          component: "runner",
+          late: () => tookTooLong("runner"),
+          signal,
+        }).catch((error: unknown) => {
+          if (signal.aborted || !this.#children.has("host") || !this.#children.has("postgresql"))
+            throw error;
+          return false;
+        });
       if (runnerRequiresContainment && runnerBoot) {
-        const contained = await runnerBoot;
+        const contained = await bootProof(runnerBoot);
         runner.runnerBootContained = contained;
         if (!contained) throw new PersonalRunnerContainmentError();
       }
@@ -1672,7 +1685,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       // Ordinary mode may publish UI readiness before this receipt, but the
       // lifecycle operation itself must not finish until Host-only recovery
       // knows whether this Runner actually contained earlier boots.
-      if (runnerBoot && !runnerRequiresContainment) runner.runnerBootContained = await runnerBoot;
+      if (runnerBoot && !runnerRequiresContainment)
+        runner.runnerBootContained = await bootProof(runnerBoot);
       runner.runnerReady = true;
       if (!cleanup && enrolled && !runnerRequiresContainment)
         this.#setStatus({ step: "preparing-agent-home" });

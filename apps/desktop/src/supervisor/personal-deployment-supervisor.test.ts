@@ -703,6 +703,35 @@ describe("PersonalDeploymentSupervisor", () => {
       expect(onUncontainedBoot).not.toHaveBeenCalled();
     });
 
+    it.each(["host", "postgresql"] as const)(
+      "ends the wait for a saved Stop's proof at once when %s stops",
+      async (component) => {
+        const asked = deferred<void>();
+        const onUncontainedBoot = vi.fn();
+        const fixture = supervisorFixture(returning(), undefined, undefined, undefined, {
+          ...appLimit,
+          agentsStoppedSince: () => "2026-12-12T03:20:00.000Z",
+          onUncontainedBoot,
+          readRunnerBootReceipt: async () => {
+            asked.resolve();
+            throw new Error("not written yet");
+          },
+        });
+        const starting = expect(fixture.supervisor.start()).rejects.toThrow(
+          /stopped unexpectedly/u,
+        );
+        await asked.promise;
+        childrenOf(fixture, component)[0]!.emit("exit", 1, null);
+        await starting;
+        expect(fixture.supervisor.status).toMatchObject({
+          issue: { component },
+          state: "repair-required",
+        });
+        // Nothing is known of the Runner's earlier boots, so nothing is said of them.
+        expect(onUncontainedBoot).not.toHaveBeenCalled();
+      },
+    );
+
     it("ends every wait at once when a service it needs stops", async () => {
       const bootstrap = supervisorFixture(null, undefined, undefined, undefined, appLimit);
       bootstrap.host.bootstrap.mockImplementationOnce(() => new Promise(() => undefined));
