@@ -117,6 +117,14 @@ export class CommandService {
       };
     });
   }
+  /** A task becomes a chat, or an ordinary task again. */
+  setThreadChat(
+    input: Parameters<OpensteerStore["setThreadChat"]>[0],
+  ): ReturnType<OpensteerStore["setThreadChat"]> {
+    return this.#admission.execute([threadKey(input.threadId)], byteSize(input), () =>
+      this.#store.setThreadChat(input),
+    );
+  }
   /** A task goes in one of the person's groups, or out of it, where it stands in their order. */
   setThreadGroup(
     input: Parameters<OpensteerStore["setThreadGroup"]>[0],

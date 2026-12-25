@@ -367,7 +367,7 @@ export const opensteerAccountOAuthScopes = [
   "deployments:read",
   "deployments:write",
 ] as const;
-/** Requested only for the fresh, explicit Account deletion authorization. */
+/** With what deleting the Account takes. No app requests it; earlier desktop apps did for any fresh sign-in. */
 export const opensteerAccountDeleteOAuthScopes = [
   ...opensteerAccountOAuthScopes,
   "account:delete",

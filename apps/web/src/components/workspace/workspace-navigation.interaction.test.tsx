@@ -604,7 +604,7 @@ describe("the conversation survives layout changes", () => {
 
   it("a docked page without a conversation still expands from its name", async () => {
     await mount((source) => `/${tabSearch(pageTab(source))}`);
-    expect(document.querySelector(".conv-header--area .conv-header__actions")).toBeNull();
+    expect(document.querySelector(".conv-header--area .conv-header__actions button")).toBeNull();
     await click(element(".conv-header--area .conv-header__menu"));
     const expand = [
       ...document.querySelectorAll<HTMLButtonElement>(".popover--conversation-menu button"),
@@ -774,7 +774,7 @@ describe("sidebar Tasks until Done", () => {
     // Nothing is read for Scheduled until it is shown.
     expect(read).not.toHaveBeenCalled();
     const triggers = unwrapRpcResult(await client.rpc["triggers.list"]({})).triggers;
-    const shown = triggers.find((trigger) => trigger.systemRole == null);
+    const [shown] = triggers;
     if (!shown) throw new Error("The mock schedules nothing of the person's own");
     read.mockClear();
     await choose("Scheduled");

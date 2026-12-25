@@ -67,6 +67,8 @@ integration("a Cloud Computer an operator gives, with nothing for sale", () => {
     // Nobody else sees or gets anything, invited or not.
     await operator("invite", other.id);
     expect(await listed(other)).toMatchObject({ computers: [], offer: null });
+    expect(await cloud.offerFor(other.id)).toBeNull();
+    expect(cloud.salesClosed).toBe(true);
     expect((await f.http({ method: "GET", url: cloudComputerOfferPath })).json()).toEqual({
       plan: null,
     });

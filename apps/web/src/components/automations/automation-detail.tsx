@@ -168,8 +168,6 @@ function AutomationView({
   const navigate = useAreaNavigate();
   const popUps = usePopUps();
   const { trigger } = detail;
-  const managed = trigger.systemRole != null;
-  const worker = detail.anchorThread;
   const summary = summaryOf(detail);
   const shape = automationShape(detail.revision.source);
   const archived = trigger.status === "archived";
@@ -285,36 +283,19 @@ function AutomationView({
 
   const canResume = trigger.status === "paused" && !(shape === "once" && elapsed);
   const canPause = trigger.status === "active" && shape !== "once";
-  const canRun =
-    shape !== "watch" && (!managed || (trigger.status === "active" && !trigger.waitingReason));
+  const canRun = shape !== "watch";
 
   return (
     <>
       <PageHeader
         back={<BackToAutomations />}
-        description={
-          managed
-            ? trigger.systemRole === "memory-light"
-              ? "Checks what’s new and remembers what matters."
-              : "Tidies memory and prepares tomorrow."
-            : statusSentence({ detail, machine, now, problem, shape })
-        }
-        title={
-          managed
-            ? trigger.systemRole === "memory-light"
-              ? "Light memory pass"
-              : "Nightly memory pass"
-            : trigger.name
-        }
+        description={statusSentence({ detail, machine, now, problem, shape })}
+        title={trigger.name}
       />
 
       <AutomationAsks threadId={trigger.anchorThreadId} />
 
-      {managed && (trigger.status === "paused" ? trigger.pauseReason : trigger.waitingReason) ? (
-        <Notice>{trigger.status === "paused" ? trigger.pauseReason : trigger.waitingReason}</Notice>
-      ) : null}
-
-      {problem && (!managed || worker) ? (
+      {problem ? (
         <ProblemNotice
           conversation={conversation}
           conversationTitle={conversationTitle}
@@ -334,25 +315,6 @@ function AutomationView({
               type="button"
             >
               <Icon name="clock" /> Change time
-            </button>
-          ) : null}
-          {managed && worker && (worker.doneAt || worker.inputQueuePaused) ? (
-            <button
-              className="btn btn--small"
-              disabled={pending}
-              type="button"
-              onClick={() =>
-                void act(async () => {
-                  if (worker.doneAt) await client.setTaskDone(worker.id, false);
-                  else await client.resumeThreadInputQueue(worker.id);
-                  await refresh();
-                  return worker.doneAt
-                    ? "Worker reopened. Resume the memory pass when ready."
-                    : "Worker resumed";
-                })
-              }
-            >
-              {worker.doneAt ? "Reopen worker" : "Resume worker"}
             </button>
           ) : null}
           {canResume ? (
@@ -385,18 +347,16 @@ function AutomationView({
               Pause
             </button>
           ) : null}
-          {managed ? null : (
-            <button
-              aria-haspopup="dialog"
-              className="btn btn--small btn--ghost btn--danger"
-              disabled={pending}
-              onClick={() => setConfirmingDelete(true)}
-              ref={deleteRef}
-              type="button"
-            >
-              Delete
-            </button>
-          )}
+          <button
+            aria-haspopup="dialog"
+            className="btn btn--small btn--ghost btn--danger"
+            disabled={pending}
+            onClick={() => setConfirmingDelete(true)}
+            ref={deleteRef}
+            type="button"
+          >
+            Delete
+          </button>
           {confirmingDelete && deleteRef.current ? (
             <Popover
               anchor={deleteRef.current}
@@ -452,19 +412,11 @@ function AutomationView({
         <div className="automation-facts__row">
           <dt>Conversation</dt>
           <dd>
-            {!managed || worker ? (
-              <AreaLink className="automation-facts__link" to={conversation}>
-                <Icon name="message" />
-                {worker?.title ?? conversationTitle}
-              </AreaLink>
-            ) : (
-              <span>Worker unavailable</span>
-            )}
-            <span className="automation-facts__note">
-              {managed
-                ? "Runs here; findings go into your agent’s memory"
-                : "Where it runs and talks to you"}
-            </span>
+            <AreaLink className="automation-facts__link" to={conversation}>
+              <Icon name="message" />
+              {detail.anchorThread?.title ?? conversationTitle}
+            </AreaLink>
+            <span className="automation-facts__note">Where it runs and talks to you</span>
           </dd>
         </div>
         {machine ? (
@@ -493,77 +445,73 @@ function AutomationView({
         ) : null}
       </dl>
 
-      {managed ? null : (
-        <AutomationSecretsSection
-          archived={archived}
-          disabled={pending}
-          names={detail.secretNames ?? []}
-          onClearAll={() => {
-            void act(async () => {
+      <AutomationSecretsSection
+        archived={archived}
+        disabled={pending}
+        names={detail.secretNames ?? []}
+        onClearAll={() => {
+          void act(async () => {
+            await client.dispatch({
+              clearAll: true,
+              idempotencyKey: mutationIdempotencyKey(`trigger-secrets:${trigger.id}`),
+              triggerId: trigger.id,
+              type: "trigger.secrets.set",
+            });
+            setSecretsUnreadableDetected(false);
+            await refresh();
+            return "Cleared all secrets";
+          });
+        }}
+        onRemove={(name) => {
+          void act(async () => {
+            try {
               await client.dispatch({
-                clearAll: true,
                 idempotencyKey: mutationIdempotencyKey(`trigger-secrets:${trigger.id}`),
+                remove: [name],
                 triggerId: trigger.id,
                 type: "trigger.secrets.set",
               });
-              setSecretsUnreadableDetected(false);
-              await refresh();
-              return "Cleared all secrets";
-            });
-          }}
-          onRemove={(name) => {
-            void act(async () => {
-              try {
-                await client.dispatch({
-                  idempotencyKey: mutationIdempotencyKey(`trigger-secrets:${trigger.id}`),
-                  remove: [name],
-                  triggerId: trigger.id,
-                  type: "trigger.secrets.set",
-                });
-              } catch (error) {
-                if (
-                  typeof error === "object" &&
-                  error !== null &&
-                  "reason" in error &&
-                  (error as { readonly reason?: unknown }).reason ===
-                    "automation-secrets-unreadable"
-                ) {
-                  setSecretsUnreadableDetected(true);
-                }
-                throw error;
+            } catch (error) {
+              if (
+                typeof error === "object" &&
+                error !== null &&
+                "reason" in error &&
+                (error as { readonly reason?: unknown }).reason === "automation-secrets-unreadable"
+              ) {
+                setSecretsUnreadableDetected(true);
               }
-              await refresh();
-              return `Removed ${name}`;
-            });
-          }}
-          onSave={(name, value, mode) =>
-            act(async () => {
-              try {
-                await client.dispatch({
-                  idempotencyKey: mutationIdempotencyKey(`trigger-secrets:${trigger.id}`),
-                  set: { [name]: value },
-                  triggerId: trigger.id,
-                  type: "trigger.secrets.set",
-                });
-              } catch (error) {
-                if (
-                  typeof error === "object" &&
-                  error !== null &&
-                  "reason" in error &&
-                  (error as { readonly reason?: unknown }).reason ===
-                    "automation-secrets-unreadable"
-                ) {
-                  setSecretsUnreadableDetected(true);
-                }
-                throw error;
+              throw error;
+            }
+            await refresh();
+            return `Removed ${name}`;
+          });
+        }}
+        onSave={(name, value, mode) =>
+          act(async () => {
+            try {
+              await client.dispatch({
+                idempotencyKey: mutationIdempotencyKey(`trigger-secrets:${trigger.id}`),
+                set: { [name]: value },
+                triggerId: trigger.id,
+                type: "trigger.secrets.set",
+              });
+            } catch (error) {
+              if (
+                typeof error === "object" &&
+                error !== null &&
+                "reason" in error &&
+                (error as { readonly reason?: unknown }).reason === "automation-secrets-unreadable"
+              ) {
+                setSecretsUnreadableDetected(true);
               }
-              await refresh();
-              return mode === "add" ? `Added ${name}` : `Replaced ${name}`;
-            })
-          }
-          unreadable={detail.secretsUnreadable === true || secretsUnreadableDetected}
-        />
-      )}
+              throw error;
+            }
+            await refresh();
+            return mode === "add" ? `Added ${name}` : `Replaced ${name}`;
+          })
+        }
+        unreadable={detail.secretsUnreadable === true || secretsUnreadableDetected}
+      />
 
       {shape === "watch" ? null : (
         <RecentRuns
@@ -946,7 +894,7 @@ function Advanced({
               : TRIGGER_SCRIPT_UPDATE_REASON}
             , version {revision.ordinal}
           </span>
-          {archived || detail.trigger.systemRole != null ? null : (
+          {archived ? null : (
             <AreaLink
               className="btn btn--small"
               to={`/automations/${encodeURIComponent(detail.trigger.id)}/edit`}

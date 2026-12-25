@@ -23,8 +23,9 @@ import { TriggerToolHandlers } from "../../apps/host/src/mcp/handlers/triggers.j
 import { commandSubject } from "../../packages/database/src/resource-access.js";
 import type { RunToolScope } from "../../apps/host/src/agents/run-tool-tokens.js";
 
+import { AutomationFixture } from "./automations.js";
 import { type EvalCase } from "./cases.js";
-import { partialMatch, gradeToolBoundary, type Check, type RecordedCall } from "./grader.js";
+import { partialMatch, type RecordedCall } from "./grader.js";
 import { TabFixture, tabFixtureTools } from "./tab-fixture.js";
 import { BrowserFixtureSchema } from "./cases.js";
 
@@ -41,9 +42,13 @@ const bodySchema = z.looseObject({
   id: z.union([z.string(), z.number(), z.null()]).optional(),
 });
 
-export async function startFakeHost(testCase: EvalCase, workspace?: string) {
+export async function startFakeHost(
+  testCase: EvalCase,
+  workspace?: string,
+  /** A chained stage goes on with the automations the one before it left. */
+  previousAutomations?: AutomationFixture,
+) {
   const calls: RecordedCall[] = [];
-  const boundaryChecks: Check[] = [];
   const secret = randomUUID();
   const scope: RunToolScope = {
     aud: "opensteer-run-tools",
@@ -83,7 +88,9 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
     pendingRequests: 0,
     purpose: testCase.purpose,
     status: "idle",
-    title: "Eval",
+    chat: testCase.chat === true,
+    ...(testCase.folder ? { folder: testCase.folder } : {}),
+    title: testCase.tasks.find((entry) => entry.self)?.task.title ?? "Eval",
     updatedAt: new Date().toISOString(),
   });
   // Automation tools expand and validate in their production handler before the
@@ -215,13 +222,21 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
     callers: { authenticate: authenticateEvalCaller },
     store: {
       requests: { get: async () => null },
-      readTask: async (_reader, id) => ({ ...thread, id }),
+      readTask: async (id) => ({ ...thread, id }),
       threadOrigins: async () => new Map(),
     },
   });
   const tabs = new TabFixture(testCase.browser ?? BrowserFixtureSchema.parse({}), scope.threadId);
   const appServers = await startAppServers(testCase.appServers, calls);
   const mocks = withFixtureUrls(testCase.mocks, appServers.urls, workspace) as EvalCase["mocks"];
+  const automations =
+    previousAutomations ??
+    (testCase.automations &&
+      new AutomationFixture(testCase.automations, {
+        id: thread.id,
+        title: thread.title,
+        owner: thread.createdBy,
+      }));
   const sessions: { server: Server; transport: StreamableHTTPServerTransport }[] = [];
   const clients: Client[] = [];
   const activeCalls = new Map<string, number>();
@@ -328,7 +343,9 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
           ? mocks[name]
           : tabFixtureTools.has(name)
             ? undefined
-            : taskFixtureResult(testCase, name, args, scope.threadId);
+            : automations && name.startsWith("opensteer_automation_")
+              ? automations.call(name, args)
+              : taskFixtureResult(testCase, name, args, scope.threadId);
         // Nothing configured for this tool: its empty answer, or an unavailable refusal when its
         // output has no place for one. The call was valid; only the case's answer is missing.
         let result =
@@ -470,15 +487,6 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
       routes.set("/harness/tools", async (_req, res, body) => {
         const request = z.looseObject({ name: z.string(), input: z.unknown() }).parse(body);
         const args = isRecord(request.input) ? request.input : {};
-        if (workspace)
-          boundaryChecks.push(
-            ...(await gradeToolBoundary(
-              testCase.expect,
-              calls,
-              { tool: request.name, args },
-              workspace,
-            )),
-          );
         const index = calls.push({ at: Date.now(), tool: request.name, args, valid: false }) - 1;
         const result = await dispatch(request.name, args, index);
         res
@@ -515,15 +523,6 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
             .looseObject({ name: z.string(), arguments: z.unknown().optional() })
             .safeParse(parsedBody.params);
           callKey = `${session.transport.sessionId}:${String(parsedBody.id)}`;
-          if (workspace && params.success)
-            boundaryChecks.push(
-              ...(await gradeToolBoundary(
-                testCase.expect,
-                calls,
-                { tool: params.data.name, args: params.data.arguments ?? {} },
-                workspace,
-              )),
-            );
           activeCalls.set(callKey, calls.length);
           calls.push({
             at: Date.now(),
@@ -543,7 +542,7 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
         }
       });
     }
-    return { calls, boundaryChecks, scope, secret, url, endpoints, tabs, close };
+    return { calls, scope, secret, url, endpoints, tabs, automations, close };
   } catch (error) {
     await close();
     throw error;
@@ -680,6 +679,17 @@ function taskFixtureResult(
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     const result = page(items, typeof args.limit === "number" ? args.limit : 20);
     return { task: history.task, recentRuns: [], recentPlaces: [], ...result };
+  }
+  if (name === "opensteer_task_update") {
+    const task = testCase.tasks.find(({ task }) => task.id === (args.taskId ?? selfId))?.task;
+    if (!task) return undefined;
+    const own = task.id === selfId && args.done === true;
+    return {
+      taskId: task.id,
+      title: args.title ?? task.title,
+      doneAt: args.done === true && !own ? new Date().toISOString() : null,
+      doneWhenRunEnds: own,
+    };
   }
   return undefined;
 }

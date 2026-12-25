@@ -26,7 +26,6 @@ import {
   freshContextBoundary,
   sinceClear,
 } from "./fresh-context.js";
-import { isMemoryPassWake } from "./memory-pass-store.js";
 import { moveTranscriptMessageToTail } from "./message-visibility.js";
 import { endAttempt, type RunAttemptRow, type RunnerStatementAttempt } from "./run-attempts.js";
 import { settleFinishChildren, finalizeRunTransaction } from "./run-finalization.js";
@@ -76,25 +75,6 @@ async function lostToPlannedStop(
 const quotedInputs = 10;
 const answerQuoteBytes = 16 * 1_024;
 
-/**
- * Whether the computer itself may have gone down, and with it what its programs had not yet written
- * to the disk. Its Runner alone starting again loses nothing of that.
- */
-async function computerMayHaveStopped(
-  transaction: Transaction<DatabaseSchema>,
-  attempt: Pick<RunAttemptRow, "machineBootId" | "runnerId">,
-  failure: RunFailure,
-): Promise<boolean> {
-  if (failure.code !== "runner_restarted" || !attempt.runnerId || !attempt.machineBootId)
-    return true;
-  const runner = await transaction
-    .selectFrom("runners")
-    .select("machineBootId")
-    .where("id", "=", attempt.runnerId)
-    .executeTakeFirst();
-  return runner?.machineBootId !== attempt.machineBootId;
-}
-
 /** The newest messages the Run's agent has taken in, oldest first, and no earlier note like this. */
 async function deliveredInputs(
   transaction: Transaction<DatabaseSchema>,
@@ -120,13 +100,6 @@ async function replyBefore(
   transaction: Transaction<DatabaseSchema>,
   run: Pick<RunRow, "runOrdinal" | "seedInputId" | "threadId">,
 ): Promise<string | undefined> {
-  const seed = await transaction
-    .selectFrom("threadInputs")
-    .select("authoritySource")
-    .where("messageId", "=", run.seedInputId)
-    .executeTakeFirst();
-  if (!seed || (await isMemoryPassWake(transaction, run.threadId, seed.authoritySource)))
-    return undefined;
   const boundary = await freshContextBoundary(transaction, run);
   const reply = await transaction
     .selectFrom("messages")
@@ -422,10 +395,9 @@ export async function recoverLostRunTransaction(
   // A note from before the copy was made knows nothing of the restore.
   if (!reusable || input.restored) {
     // A restored Home is the one that forgot: the agent's own conversation went on without it.
-    const powerLoss =
-      !input.restored &&
-      !plannedStop &&
-      (await computerMayHaveStopped(transaction, lost, input.failure));
+    // Only an orderly stop leaves the engine time to write its conversation down. A computer that
+    // lost its power, a full disk or an engine that was killed lack the end of it.
+    const cutShort = !input.restored && !plannedStop;
     const facts = [
       ...(input.restored
         ? [
@@ -438,7 +410,7 @@ export async function recoverLostRunTransaction(
               ? "Opensteer restarted while you were working on this, and your turn was cut off."
               : "The computer running this task stopped responding, and your turn was cut off.",
             "",
-            `Continue the task from where you left off. ${powerLoss ? "The end of your conversation may be missing, or all of it." : "Your conversation is kept, but its last steps may be missing from it."}`,
+            `Continue the task from where you left off. ${cutShort ? "The end of your conversation may be missing, or all of it." : "Your conversation is kept, but its last steps may be missing from it."}`,
             "Everything below was running then and was stopped. It may already have taken effect: check before repeating anything with side effects.",
           ]),
       "",
@@ -491,7 +463,7 @@ export async function recoverLostRunTransaction(
     if (answers) content.push({ type: "text", text: answers });
     // An engine writes its conversation to its computer's disk without waiting for it. A computer
     // that loses power takes the last half minute with it: the message being worked on, too.
-    if (!lost.firstEventAt || powerLoss) {
+    if (!lost.firstEventAt || cutShort) {
       const inputs = lost.firstEventAt
         ? [
             // What nobody confirmed comes first where there is no room for all.
@@ -872,24 +844,19 @@ export async function recoverPreStartBrokenSessionTransaction(
   const seed = await tx
     .selectFrom("threadInputs")
     .innerJoin("messages", "messages.id", "threadInputs.messageId")
-    .select([
-      "threadInputs.authoritySource",
-      "threadInputs.freshContext",
-      "messages.sequence as seedSequence",
-    ])
+    .select(["threadInputs.freshContext", "messages.sequence as seedSequence"])
     .where("threadInputs.messageId", "=", run.seedInputId)
     .executeTakeFirst();
   if (!seed) return false;
 
-  const initialContext =
-    !seed.freshContext && !(await isMemoryPassWake(tx, run.threadId, seed.authoritySource))
-      ? await computeFreshSessionInitialContext(tx, {
-          threadId: run.threadId,
-          seedSequence: seed.seedSequence,
-          runOrdinal: run.runOrdinal,
-          boundary: await freshContextBoundary(tx, run),
-        })
-      : null;
+  const initialContext = seed.freshContext
+    ? null
+    : await computeFreshSessionInitialContext(tx, {
+        threadId: run.threadId,
+        seedSequence: seed.seedSequence,
+        runOrdinal: run.runOrdinal,
+        boundary: await freshContextBoundary(tx, run),
+      });
 
   await lockRunProjectionRows(tx, { threadIds: [run.threadId], runIds: [run.id] });
 

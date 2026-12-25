@@ -14,7 +14,6 @@ import {
 } from "@opensteer/control-plane-protocol";
 import {
   OpensteerError,
-  type CommandId,
   type EnvironmentId,
   type RunnerId,
   type UserId,
@@ -22,7 +21,6 @@ import {
 } from "@opensteer/core";
 import {
   environmentAgentsOff,
-  environmentsToWake,
   executionEnvironmentAdmitted,
   managedWorkspaceEnrollmentPrefix as enrollmentPrefix,
   type OpensteerStore,
@@ -148,8 +146,8 @@ async function askToWake(
 export function managedWorkspaceWake(
   options: WakeOptions & {
     readonly disconnected: (environment: EnvironmentId) => boolean;
-    /** The enrollment to wake for this queued work, or none where none of it may wake one. */
-    readonly enrollment: (commands: readonly CommandId[]) => Promise<string | undefined>;
+    /** The enrollment to wake for the computers queued work waits on, or none where none may be. */
+    readonly enrollment: (environments: readonly EnvironmentId[]) => Promise<string | undefined>;
     readonly reread: () => void;
   },
   send = wakeTransport(options),
@@ -174,8 +172,8 @@ export function managedWorkspaceWake(
     retry.unref();
     signal.addEventListener("abort", clearRetry, { once: true });
   }
-  async function request(commands: readonly CommandId[], signal: AbortSignal) {
-    const key = await options.enrollment(commands);
+  async function request(environments: readonly EnvironmentId[], signal: AbortSignal) {
+    const key = await options.enrollment(environments);
     if (!key) {
       // Nothing was asked of Account, so work that may wake the computer is not held back.
       next = 0;
@@ -192,18 +190,21 @@ export function managedWorkspaceWake(
     rereadAfterCooldown(signal);
   }
   return (
-    commands: readonly Pick<PendingCommandRow, "id" | "type" | "environmentId">[],
+    commands: readonly Pick<PendingCommandRow, "type" | "environmentId">[],
     signal: AbortSignal,
   ) => {
     if (signal.aborted) return;
-    const waiting = commands
-      .filter(
-        ({ type, environmentId }) =>
+    const waiting = [
+      ...new Set(
+        commands.flatMap(({ type, environmentId }) =>
           (type === "run.execute" || type === "trigger.execute") &&
           environmentId &&
-          options.disconnected(environmentId),
-      )
-      .map(({ id }) => id);
+          options.disconnected(environmentId)
+            ? [environmentId]
+            : [],
+        ),
+      ),
+    ];
     if (!waiting.length) {
       next = 0;
       flight?.abort();
@@ -415,11 +416,9 @@ export function managedWorkspaceComputer(
       {
         ...options,
         disconnected: (id) => !runners.isAttached(id) && !runners.areAgentsStopped(id),
-        enrollment: async (commands) => {
-          const ids = await environmentsToWake(options.database, commands);
-          if (!ids.length) return undefined;
+        enrollment: async (environments) => {
           const row = await workspaceEnrollments(options.database, options.mainEnvironment)
-            .where("executionEnvironments.id", "in", ids)
+            .where("executionEnvironments.id", "in", environments)
             .where("runners.revokedAt", "is", null)
             .executeTakeFirst();
           return row?.idempotencyKey;
