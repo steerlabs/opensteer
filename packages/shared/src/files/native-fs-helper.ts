@@ -91,7 +91,9 @@ const PrivateRootResultSchema = z.strictObject({
 });
 export const NativeFileMetadataSchema = LocalFileMetadataSchema;
 export type NativeFileMetadata = z.infer<typeof NativeFileMetadataSchema>;
-export const NativeFilesListResultSchema = LocalDirectoryListingSchema;
+export const NativeFilesListResultSchema = LocalDirectoryListingSchema.extend({
+  rootIdentity: NativeDirectoryIdentitySchema,
+});
 type NativeFilesListResult = z.infer<typeof NativeFilesListResultSchema>;
 const NativeFilesReadRangeResultSchema = z.strictObject({
   bytesRead: z.number().int().nonnegative().max(nativeFilesMaximumReadBytes),
@@ -99,28 +101,31 @@ const NativeFilesReadRangeResultSchema = z.strictObject({
   eof: z.boolean(),
   metadata: NativeFileMetadataSchema,
   offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  rootIdentity: NativeDirectoryIdentitySchema,
 });
 const NativeFilesDownloadMetadataSchema = z.strictObject({
   length: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   metadata: NativeFileMetadataSchema,
   offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  rootIdentity: NativeDirectoryIdentitySchema,
 });
 export interface NativeFileDownload {
   readonly length: number;
   readonly metadata: NativeFileMetadata;
   readonly offset: number;
+  readonly rootIdentity: NativeDirectoryIdentity;
   readonly stream: Readable;
 }
 const ProbeResultSchema = z.strictObject({
   binaryIdentity: z.literal("opensteer-native-fs"),
-  binaryVersion: z.literal("1.7.0"),
+  binaryVersion: z.literal("1.8.0"),
   containment: z.enum(["linux-openat2", "posix-openat-nofollow", "windows-nt-relative-noreparse"]),
   platform: z.enum(["darwin", "linux", "windows"]),
 });
 const ResponseEnvelopeSchema = z.discriminatedUnion("ok", [
   z.strictObject({
     binaryIdentity: z.literal("opensteer-native-fs"),
-    binaryVersion: z.literal("1.7.0"),
+    binaryVersion: z.literal("1.8.0"),
     containment: ProbeResultSchema.shape.containment,
     error: z.strictObject({
       code: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/),
@@ -131,7 +136,7 @@ const ResponseEnvelopeSchema = z.discriminatedUnion("ok", [
   }),
   z.strictObject({
     binaryIdentity: z.literal("opensteer-native-fs"),
-    binaryVersion: z.literal("1.7.0"),
+    binaryVersion: z.literal("1.8.0"),
     containment: ProbeResultSchema.shape.containment,
     ok: z.literal(true),
     platform: ProbeResultSchema.shape.platform,
@@ -185,12 +190,17 @@ export interface NativeFilesystem {
   ): Promise<z.infer<typeof WriteResultSchema>>;
 }
 
-/** Host Files read plane. Every operation is rooted in a captured directory identity. */
+/**
+ * Host Files read plane. Every answer comes from one open root folder and names it as
+ * `rootIdentity`. The helper refuses any folder but the expected one, given as its identity or as
+ * the digest `expectedRootScope`, before it reads anything there.
+ */
 export interface NativeFilesAuthority {
   filesList(
     input: {
       readonly expectedDirectoryRevision?: string;
-      readonly expectedRootIdentity: NativeDirectoryIdentity;
+      readonly expectedRootIdentity?: NativeDirectoryIdentity;
+      readonly expectedRootScope?: string;
       readonly limit: number;
       readonly offset: number;
       readonly pathSegmentsBase64: readonly string[];
@@ -201,7 +211,8 @@ export interface NativeFilesAuthority {
   filesReadRange(
     input: {
       readonly expectedFileRevision?: string;
-      readonly expectedRootIdentity: NativeDirectoryIdentity;
+      readonly expectedRootIdentity?: NativeDirectoryIdentity;
+      readonly expectedRootScope?: string;
       readonly maxBytes: number;
       readonly offset: number;
       readonly pathSegmentsBase64: readonly string[];
@@ -214,11 +225,13 @@ export interface NativeFilesAuthority {
     readonly eof: boolean;
     readonly metadata: NativeFileMetadata;
     readonly offset: number;
+    readonly rootIdentity: NativeDirectoryIdentity;
   }>;
   filesDownload(
     input: {
       readonly expectedFileRevision?: string;
-      readonly expectedRootIdentity: NativeDirectoryIdentity;
+      readonly expectedRootIdentity?: NativeDirectoryIdentity;
+      readonly expectedRootScope?: string;
       /** Zero means the whole file only when offset is also zero. */
       readonly length: number;
       readonly offset: number;
@@ -305,12 +318,14 @@ export class NativeFsHelper implements NativeFilesystem, NativeFilesAuthority {
     return this.#request({ ...input, operation: "list" }, ListResultSchema, signal);
   }
 
-  filesList(input: Parameters<NativeFilesAuthority["filesList"]>[0], signal: AbortSignal) {
-    return this.#request(
+  async filesList(input: Parameters<NativeFilesAuthority["filesList"]>[0], signal: AbortSignal) {
+    const result = await this.#request(
       { ...input, operation: "files-list" },
       NativeFilesListResultSchema,
       signal,
     );
+    assertNativeIdentityPlatform(result.rootIdentity);
+    return result;
   }
 
   async filesReadRange(
@@ -322,6 +337,7 @@ export class NativeFsHelper implements NativeFilesystem, NativeFilesAuthority {
       NativeFilesReadRangeResultSchema,
       signal,
     );
+    assertNativeIdentityPlatform(result.rootIdentity);
     const bytes = Buffer.from(result.contentBase64, "base64");
     if (
       bytes.byteLength !== result.bytesRead ||
@@ -335,6 +351,7 @@ export class NativeFsHelper implements NativeFilesystem, NativeFilesAuthority {
       eof: result.eof,
       metadata: result.metadata,
       offset: result.offset,
+      rootIdentity: result.rootIdentity,
     };
   }
 
@@ -355,6 +372,12 @@ export class NativeFsHelper implements NativeFilesystem, NativeFilesAuthority {
       signal,
       timeoutMilliseconds: this.#timeoutMilliseconds,
     });
+    try {
+      assertNativeIdentityPlatform(result.metadata.rootIdentity);
+    } catch (error) {
+      result.stream.destroy();
+      throw error;
+    }
     return { ...result.metadata, stream: result.stream };
   }
 

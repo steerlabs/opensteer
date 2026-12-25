@@ -123,7 +123,7 @@ for (const service of ["host", "runner", "channel-runtime", "browser-harness"] a
 }
 
 // Rebuild the native filesystem helper so an older native seed matches the
-// Host/Runner protocol version (1.7.0 after d29ab2922).
+// Host/Runner protocol version.
 const nativeFsHelperPath = path.join(
   release,
   ...`${personalRuntimeLayout.nativeFsHelper}${manifest.operatingSystem === "win32" ? ".exe" : ""}`.split(
