@@ -35,6 +35,7 @@ import { automaticallyEligible } from "../agents/new-task-selection.js";
 import type { HostServerDependencies } from "../server.js";
 import { TabInventory } from "../tabs/tab-inventory.js";
 import {
+  modelListPage,
   readResourceCursor,
   resourceConflict,
   resourcePage,
@@ -125,7 +126,8 @@ export class PersonalResources {
       const page = <Row extends { id: string }>(
         rows: readonly Row[],
         dataFor: (selected: Row[], complete: boolean) => ResourceData,
-      ) => resourcePage(ownerId, input, revision, rows, dataFor);
+        limits?: typeof modelListPage,
+      ) => resourcePage(ownerId, input, revision, rows, dataFor, limits);
       if (kind === "machine") {
         const asOf = new Date();
         const includeFirstPageMeta = !after && !input.id;
@@ -217,13 +219,14 @@ export class PersonalResources {
         const models = await readHarnessCatalogModelPage(tx, ownerId, {
           ...(input.id ? { environmentId: EnvironmentIdSchema.parse(input.id) } : {}),
           ...(after ? { after: catalogKey.parse(JSON.parse(after)) } : {}),
-          limit: resourcePageMaxRows + 1,
+          limit: modelListPage.maxRows + 1,
         });
-        const ids = [
-          ...new Set(
-            models.slice(0, resourcePageMaxRows).map(({ environmentId }) => environmentId),
-          ),
-        ];
+        // A page names no more environments than any other kind's: it ends before the next one.
+        const ids = [...new Set(models.map(({ environmentId }) => environmentId))].slice(
+          0,
+          resourcePageMaxRows,
+        );
+        const past = models.findIndex(({ environmentId }) => !ids.includes(environmentId));
         const environments = await this.#environments(store, ownerId, {
           ids,
           limit: resourcePageMaxRows,
@@ -265,6 +268,7 @@ export class PersonalResources {
               }),
             };
           },
+          past < 0 ? modelListPage : { ...modelListPage, maxRows: past },
         );
       }
       if (

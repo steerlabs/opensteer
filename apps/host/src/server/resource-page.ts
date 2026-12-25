@@ -17,6 +17,12 @@ export type ResourceInput = {
   readonly since?: string | undefined;
 };
 export const resourcePageMaxRows = 100;
+/**
+ * The models of all AI accounts are one list, often of a thousand and more. Its pages hold about
+ * 1,300 ordinary models, about 40 KB compressed: each page costs a request, and a change between
+ * two starts the read again. The rows only bound what one page reads from the database.
+ */
+export const modelListPage = { maxRows: 1_500, maxBytes: 512 * 1024 };
 
 export function resourceConflict(): never {
   throw new OpensteerError({
@@ -54,8 +60,10 @@ export function readResourceCursor(ownerId: UserId, input: ResourceInput) {
 
 const bytes = (value: z.input<typeof PersonalResourceDetailSchema>) =>
   Buffer.byteLength(JSON.stringify(rpcSuccess(value)));
-export const fitsResourcePage = (value: z.input<typeof PersonalResourceDetailSchema>) =>
-  bytes(value) <= personalResourcePageBytes;
+export const fitsResourcePage = (
+  value: z.input<typeof PersonalResourceDetailSchema>,
+  maxBytes = personalResourcePageBytes,
+) => bytes(value) <= maxBytes;
 
 /** As many of `rows` as fit one page, and the cursor to the rest. */
 export function resourcePage<Row extends { readonly id: string }>(
@@ -64,9 +72,13 @@ export function resourcePage<Row extends { readonly id: string }>(
   revision: string,
   rows: readonly Row[],
   dataFor: (selected: Row[], complete: boolean) => ResourceData,
-  options: { readonly maxRows?: number; readonly state?: string } = {},
+  options: {
+    readonly maxRows?: number;
+    readonly maxBytes?: number;
+    readonly state?: string;
+  } = {},
 ): ResourceDetail {
-  const { maxRows = resourcePageMaxRows, state } = options;
+  const { maxRows = resourcePageMaxRows, maxBytes, state } = options;
   const named = state === undefined ? {} : { state };
   const limit = Math.min(rows.length, maxRows);
   const nextCursor = (after: string) =>
@@ -87,14 +99,14 @@ export function resourcePage<Row extends { readonly id: string }>(
     ...named,
   });
   let accepted = candidate(limit);
-  if (fitsResourcePage(accepted)) return PersonalResourceDetailSchema.parse(accepted);
+  if (fitsResourcePage(accepted, maxBytes)) return PersonalResourceDetailSchema.parse(accepted);
   let lower = 1;
   let upper = limit - 1;
   let fitting = 0;
   while (lower <= upper) {
     const middle = Math.floor((lower + upper) / 2);
     const next = candidate(middle);
-    if (fitsResourcePage(next)) {
+    if (fitsResourcePage(next, maxBytes)) {
       fitting = middle;
       accepted = next;
       lower = middle + 1;

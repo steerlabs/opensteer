@@ -1,7 +1,8 @@
-import { HarnessIdSchema, utf8ByteLength } from "@opensteer/core";
+import { HarnessIdSchema, utf8ByteLength, type EnvironmentId } from "@opensteer/core";
 import { HarnessInstanceCatalogSchema, maxHarnessModelsPerCatalog } from "@opensteer/protocol";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import { HttpHostClient, type WebSocketClient } from "@opensteer/client/host";
+import { createHttpHostApiClient } from "@opensteer/client/host-api";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -11,12 +12,12 @@ import {
 } from "../runtime/private-machine-host.test-support.js";
 
 /** Every page of one complete read, as the client reads it. */
-async function readWhole(host: PrivateMachineHost, kind: PersonalResourceKind) {
+async function readWhole({ api }: Pick<PrivateMachineHost, "api">, kind: PersonalResourceKind) {
   let cursor: string | undefined;
   let bytes = 0;
   const pages = [];
   for (;;) {
-    const page = await host.api["resources.detail.get"]({ kind, ...(cursor ? { cursor } : {}) });
+    const page = await api["resources.detail.get"]({ kind, ...(cursor ? { cursor } : {}) });
     if (!page.ok) throw new Error(page.error.message);
     bytes += utf8ByteLength(JSON.stringify(page.data.data));
     pages.push(page.data.data);
@@ -42,6 +43,18 @@ async function environmentOf(host: PrivateMachineHost) {
   if (!environment) throw new Error("The fixture Host has no environment");
   return environment.id;
 }
+
+const appOf = (host: PrivateMachineHost) =>
+  new HttpHostClient({
+    baseUrl: host.origin,
+    fetch: (url, init) =>
+      fetch(url, {
+        ...init,
+        headers: { ...Object.fromEntries(new Headers(init?.headers)), ...host.ownerHeaders },
+      }),
+    webSocketFactory: (url) =>
+      new WebSocket(url, { headers: host.ownerHeaders }) as unknown as WebSocketClient,
+  });
 
 const continuationIdentity = {
   continuationKey: "runner:v1:gloDaTsWIkNBQ7kNDmrhYJ4LgXV9NgDqGfcuVjZ08-Y",
@@ -131,16 +144,7 @@ it("serves an AI account of several MB alone and the client installs it", async 
     expect(utf8ByteLength(JSON.stringify(served))).toBeGreaterThan(4 * 1024 * 1024);
 
     // The client a person runs reads it under its own limits and installs it.
-    const client = new HttpHostClient({
-      baseUrl: host.origin,
-      fetch: (url, init) =>
-        fetch(url, {
-          ...init,
-          headers: { ...Object.fromEntries(new Headers(init?.headers)), ...host.ownerHeaders },
-        }),
-      webSocketFactory: (url) =>
-        new WebSocket(url, { headers: host.ownerHeaders }) as unknown as WebSocketClient,
-    });
+    const client = appOf(host);
     try {
       await client.load();
       const stop = client.watchPersonalResource("harness", () => undefined);
@@ -157,6 +161,179 @@ it("serves an AI account of several MB alone and the client installs it", async 
       stop();
     } finally {
       client.dispose();
+    }
+  });
+});
+
+/** An AI account and the list of models its engine answered with. */
+async function createAccount(host: PrivateMachineHost, environmentId: EnvironmentId, name: string) {
+  const { id, runtimeRevision } = await host.store.createHarnessInstance({
+    config: { model: "test" },
+    driverKind: HarnessIdSchema.parse("native"),
+    environmentId,
+    name,
+    sourceId: "native",
+    stateKind: "isolated",
+  });
+  const list = async (count: number, description?: string) => {
+    const models = Array.from({ length: count }, (_, index) => ({
+      ...(description ? { description } : {}),
+      displayName: `Model ${index} of ${name}`,
+      isDefault: index === 0,
+      modelId: `model-${index}`,
+      options: [],
+      providerId: "test",
+    }));
+    await host.store.recordHarnessCatalogs({
+      catalogs: [
+        HarnessInstanceCatalogSchema.parse({
+          continuationIdentity,
+          driverKind: "native",
+          harnessInstanceId: id,
+          models,
+          status: "ready",
+        }),
+      ],
+      environmentId,
+      expectedRevisions: new Map([[id, runtimeRevision]]),
+    });
+    return models.map(({ displayName }) => displayName);
+  };
+  return { id, list };
+}
+
+type Pages = Awaited<ReturnType<typeof readWhole>>["pages"];
+const catalogsIn = (page: Pages[number]) =>
+  page.kind === "harness-catalog"
+    ? page.environments.flatMap(({ harnessCatalogs }) => harnessCatalogs)
+    : [];
+const modelsIn = (page: Pages[number]) => catalogsIn(page).flatMap(({ models }) => models);
+const namesOf = (pages: Pages, account: string) =>
+  pages
+    .flatMap(catalogsIn)
+    .filter(({ harnessInstanceId }) => harnessInstanceId === account)
+    .flatMap(({ models }) => models.map(({ displayName }) => displayName));
+
+it("reads the models of ten AI accounts in one request, by a released app too", async () => {
+  await withHost(async (host) => {
+    const environmentId = await environmentOf(host);
+    const accounts = [];
+    for (let index = 0; index < 10; index++) {
+      const { id, list } = await createAccount(host, environmentId, `Account ${index}`);
+      accounts.push({ id, models: await list(120) });
+    }
+    // The oldest API a Home answers, written out: published apps don't change with this tree.
+    const released = createHttpHostApiClient({
+      baseUrl: host.origin,
+      fetch: (url, init) =>
+        fetch(url, {
+          ...init,
+          headers: { ...host.ownerHeaders, ...Object.fromEntries(new Headers(init?.headers)) },
+        }),
+      onAuthenticationRequired: () => {
+        throw new Error("Personal owner session expired");
+      },
+      personalVersion: 80,
+    });
+    for (const api of [host.api, released]) {
+      const { pages } = await readWhole({ api }, "harness-catalog");
+      expect(pages).toHaveLength(1);
+      for (const { id, models } of accounts) expect(namesOf(pages, id)).toEqual(models);
+    }
+  });
+});
+
+it("ends a page of models at 1,500 models or 512 KB, and the app joins what it split", async () => {
+  await withHost(async (host) => {
+    const environmentId = await environmentOf(host);
+    const first = await createAccount(host, environmentId, "First");
+    const second = await createAccount(host, environmentId, "Second");
+    await first.list(1_000);
+    await second.list(500);
+    const counts = async () =>
+      (await readWhole(host, "harness-catalog")).pages.map((page) => modelsIn(page).length);
+    // A full page is not taken for a sign of more.
+    expect(await counts()).toEqual([1_500]);
+    await second.list(501);
+    expect(await counts()).toEqual([1_500, 1]);
+
+    const described = await first.list(1_000, "What this model is good at. ".repeat(17));
+    const { pages } = await readWhole(host, "harness-catalog");
+    expect(pages).toHaveLength(2);
+    const largest = utf8ByteLength(JSON.stringify(pages[0]));
+    expect(largest).toBeLessThanOrEqual(512 * 1024);
+    expect(largest).toBeGreaterThan(500 * 1024);
+    expect(namesOf(pages, first.id)).toEqual(described);
+    expect(namesOf(pages, second.id)).toHaveLength(501);
+
+    const app = appOf(host);
+    try {
+      await app.load();
+      const stop = app.watchPersonalResource("harness-catalog", () => undefined);
+      await vi.waitFor(
+        () => {
+          const shown = app
+            .getSnapshot()
+            .environments.flatMap(({ harnessCatalogs }) => harnessCatalogs)
+            .find(({ harnessInstanceId }) => harnessInstanceId === first.id);
+          expect(shown?.models.map(({ displayName }) => displayName)).toEqual(described);
+        },
+        { timeout: 15_000, interval: 50 },
+      );
+      stop();
+    } finally {
+      app.dispose();
+    }
+  });
+});
+
+it("refuses the second page of models once one changed, and a new read has the change", async () => {
+  await withHost(async (host) => {
+    const environmentId = await environmentOf(host);
+    const first = await createAccount(host, environmentId, "First");
+    const second = await createAccount(host, environmentId, "Second");
+    await first.list(1_000);
+    await second.list(1_000);
+    const read = host.api["resources.detail.get"];
+    const page = await read({ kind: "harness-catalog" });
+    if (!page.ok || !page.data.next) throw new Error("Expected a second page");
+    const cursor = page.data.next;
+    expect(await read({ kind: "harness-catalog", cursor })).toMatchObject({ ok: true });
+    const models = await second.list(3);
+    expect(await read({ kind: "harness-catalog", cursor })).toMatchObject({
+      error: { code: "conflict", retryable: true },
+      ok: false,
+    });
+    const { pages } = await readWhole(host, "harness-catalog");
+    expect(namesOf(pages, second.id)).toEqual(models);
+  });
+});
+
+it("keeps 100 environments to a page of models, and 100 rows to a page of any other kind", async () => {
+  await withHost(async (host) => {
+    const accounts = [];
+    for (let index = 0; index < 101; index++) {
+      const environmentId = await host.store.createEnvironment({
+        kind: "local",
+        name: `Environment ${index}`,
+        runnerId: host.hostingComputerId,
+      });
+      const { id, list } = await createAccount(host, environmentId, `Account ${index}`);
+      accounts.push({ id, models: await list(2) });
+    }
+    const { pages } = await readWhole(host, "harness-catalog");
+    expect(pages.map((page) => modelsIn(page).length)).toEqual([200, 2]);
+    for (const { id, models } of accounts) expect(namesOf(pages, id)).toEqual(models);
+    for (const kind of ["environment", "harness"] as const) {
+      const [page] = (await readWhole(host, kind)).pages;
+      const rows =
+        page?.kind === "environment"
+          ? page.environments
+          : page?.kind === "harness"
+            ? page.harnesses
+            : [];
+      expect(rows.length).toBeLessThanOrEqual(100);
+      expect(utf8ByteLength(JSON.stringify(page))).toBeLessThanOrEqual(64 * 1024);
     }
   });
 });
