@@ -155,6 +155,7 @@ vi.mock("../ui/symbol.js", () => ({
   Symbol: (props: { name: string }) => <i data-symbol={props.name} />,
 }));
 vi.mock("../ui/primitives.js", () => ({
+  TypingDots: (props: { still?: boolean }) => <i data-typing={props.still ? "still" : "moving"} />,
   AppText: (props: Children & { style?: unknown; role?: string; tone?: string }) => (
     <span data-type={props.role} data-style={JSON.stringify(props.style)} data-tone={props.tone}>
       {props.children}
@@ -445,6 +446,64 @@ it("marks an asking task with one dot, and leaves its question to the task", () 
   expect(label()).toBe("Tokyo flights, waiting for your answer");
 });
 
+it("draws a chat on one line: who, then a dot once it has texted, or when", () => {
+  const base = {
+    ...row(),
+    title: "Ada",
+    icon: null,
+    line: "",
+    quiet: false,
+    tone: "idle" as const,
+    unread: false,
+  };
+  const chat = { at: "2026-12-24T09:41:00.000Z", typing: false };
+  for (const plain of [true, false]) {
+    const onOpen = vi.fn();
+    const onSetDone = vi.fn();
+    const draw = (task: Partial<TaskRow>, live = true) =>
+      render(
+        <TaskRowView
+          hostClient={null}
+          live={live}
+          onOpen={onOpen}
+          onSetDone={onSetDone}
+          plain={plain}
+          row={{ ...base, chat, ...task }}
+          selected={false}
+          shelf="open"
+          time="9:41"
+        />,
+      );
+    const label = () => container.querySelector("button")!.getAttribute("aria-label");
+    const texts = () => [...container.querySelectorAll("span")].map((span) => span.textContent);
+    const dot = (tint: string) =>
+      [...container.querySelectorAll<HTMLElement>("[data-style*='\"height\":8']")].filter((node) =>
+        node.dataset.style!.includes(tint),
+      ).length;
+    draw({});
+    expect(texts()).toEqual(["A", "Ada", "9:41"]);
+    expect(container.querySelector("[data-spinner]")).toBeNull();
+    expect(label()).toBe("Ada");
+    draw({ chat: { ...chat, typing: true } });
+    expect(texts()).toEqual(["A", "Ada"]);
+    expect(container.querySelector('[data-typing="moving"]')).not.toBeNull();
+    expect(label()).toBe("Ada, typing");
+    // Nothing moves under a closed drawer or while the Home can't be reached.
+    draw({ chat: { ...chat, typing: true } }, false);
+    expect(container.querySelector('[data-typing="still"]')).not.toBeNull();
+    draw({ unread: true });
+    expect(texts()).toEqual(["A", "Ada"]);
+    expect(dot(color.ember)).toBe(1);
+    expect(label()).toBe("Ada, unread");
+    draw({ tone: "waiting", line: "Couldn’t confirm it stopped" });
+    expect(texts()).toEqual(["A", "Ada"]);
+    expect(label()).toBe("Ada: Couldn’t confirm it stopped");
+    draw({ tone: "asking", line: "Book the 6 o’clock?" });
+    expect(dot(color.amber)).toBe(1);
+    expect(label()).toBe("Ada, asks: Book the 6 o’clock?");
+  }
+});
+
 it("draws a plain row: the title at reading size with one mark of state and no other words", () => {
   const base = { ...row(), quiet: false, unread: false };
   const draw = (
@@ -619,6 +678,67 @@ it("hears the task after the one marked Done once the Host agrees, and nothing o
     interval: 10,
   });
   expect(advance).toHaveBeenCalledOnce();
+  client.dispose();
+});
+
+it("asks before a chat ends, whether or not it is at work, and an ordinary idle task goes at once", async () => {
+  const { Alert } = await import("react-native");
+  const alert = vi.mocked(Alert.alert);
+  const client = new MockHostClient({ latencyMs: 0 });
+  await client.load();
+  const [chat, plain] = taskList(client.getSnapshot()).open.filter(
+    (item) => item.canBeDone && !taskUnderWay(heldThread(client.getSnapshot(), item.threadId)!),
+  );
+  await client.dispatch({
+    type: "thread.chat.set",
+    threadId: chat!.threadId,
+    chat: true,
+    idempotencyKey: "chat",
+  });
+  await client.renameThread(chat!.threadId, "Ada");
+  const done = vi.spyOn(client, "setTaskDone");
+  const end = () => {
+    alert.mockReset();
+    // Its menu's action, as a screen reader's is.
+    render(
+      <TaskRowView
+        hostClient={client}
+        live
+        onOpen={vi.fn()}
+        onSetDone={(item, toDone) => setTaskDone(client, item.threadId, toDone)}
+        plain
+        row={taskList(client.getSnapshot()).chats[0]!}
+        rowWidth={320}
+        selected={false}
+        shelf="open"
+        time={null}
+      />,
+    );
+    expect(() => button("Mark Done")).toThrow();
+    // It stands over the list for good, so it is never put away until later.
+    expect(() => button("Remind me…")).toThrow();
+    act(() => button("Turn off…").click());
+    expect(alert).toHaveBeenCalledOnce();
+    const [title, , buttons, options] = alert.mock.calls[0]!;
+    expect(title).toBe("Turn off Ada?");
+    expect(done).not.toHaveBeenCalled();
+    const confirm = buttons!.find(({ text }) => text === "Turn off")!;
+    expect(confirm.style).toBe("default");
+    return { confirm: confirm.onPress!, options: options! };
+  };
+  // Android's Back or a tap outside cancels, and the answer it was for ends nothing any more.
+  const dismissed = end();
+  expect(dismissed.options.cancelable).toBe(true);
+  dismissed.options.onDismiss!();
+  await act(async () => dismissed.confirm());
+  expect(done).not.toHaveBeenCalled();
+  await act(async () => end().confirm());
+  await vi.waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(chat!.threadId, true));
+
+  alert.mockReset();
+  await act(async () => setTaskDone(client, plain!.threadId, true));
+  expect(alert).not.toHaveBeenCalled();
+  expect(done).toHaveBeenLastCalledWith(plain!.threadId, true);
   client.dispose();
 });
 

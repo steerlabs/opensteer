@@ -13,6 +13,7 @@ export const OpensteerAgentSkillNameSchema = z.enum([
   "opensteer:skills",
   "opensteer:memory",
   "opensteer:home-setup",
+  "opensteer:manager",
 ]);
 export type OpensteerAgentSkillName = z.infer<typeof OpensteerAgentSkillNameSchema>;
 
@@ -38,6 +39,7 @@ const skillNeeds: Record<OpensteerAgentSkillName, SkillNeeds> = {
   "opensteer:skills": {},
   "opensteer:memory": { capability: "personalContext" },
   "opensteer:home-setup": { capability: "personalContext" },
+  "opensteer:manager": { capability: "personalContext" },
 };
 
 export function isOpensteerPersonalContextSkill(name: string): boolean {

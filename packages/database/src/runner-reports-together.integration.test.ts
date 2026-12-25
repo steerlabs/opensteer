@@ -228,6 +228,7 @@ describe("reports of a Run that waited together", () => {
       "harness_instance_id",
       "access_mode",
       "model_selection",
+      "chat",
       "assistant_name",
     ];
     // Once for them all, and again after a message, which took the task's next sequence.

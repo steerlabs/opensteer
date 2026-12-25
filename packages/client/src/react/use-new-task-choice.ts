@@ -1,5 +1,5 @@
 import type { ThreadAccessMode } from "@opensteer/core";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo } from "react";
 import { newTaskExecution, type NewTaskExecution } from "../host/composer-execution.js";
 import type { WorkspaceDraftTarget } from "../host/execution-computers.js";
 import type { ExecutionSelection } from "../host/execution-preferences.js";
@@ -28,6 +28,8 @@ export function useNewTaskChoice(input: {
   readonly draft: DraftPickStore;
   readonly scope?: string | null;
   readonly saved?: WorkspaceDraftTarget | undefined;
+  /** It works on the main computer, whatever was last chosen. */
+  readonly main?: boolean | undefined;
 }): NewTaskChoice {
   const { home, scope = null } = input;
   const { pick, write } = input.draft;
@@ -55,6 +57,21 @@ export function useNewTaskChoice(input: {
     },
     [choose, pick, write],
   );
+  const pickComputer = useCallback(
+    (environmentId: string) =>
+      aim(
+        environmentId,
+        newTaskExecution({ ...home, chosenEnvironmentId: environmentId }, undefined).selection,
+      ),
+    [aim, home],
+  );
+  const main = input.main ? execution.computers.options.find((option) => option.home) : undefined;
+  const elsewhere =
+    main && main.environmentId !== execution.environmentId ? main.environmentId : null;
+  const aimAtMain = useEffectEvent(pickComputer);
+  useEffect(() => {
+    if (elsewhere !== null) aimAtMain(elsewhere);
+  }, [elsewhere]);
   return {
     chosenEnvironmentId,
     execution,
@@ -70,14 +87,7 @@ export function useNewTaskChoice(input: {
       (accessMode) => write({ ...pick, accessMode }, pick),
       [pick, write],
     ),
-    pickComputer: useCallback(
-      (environmentId) =>
-        aim(
-          environmentId,
-          newTaskExecution({ ...home, chosenEnvironmentId: environmentId }, undefined).selection,
-        ),
-      [aim, home],
-    ),
+    pickComputer,
     releaseWorkspace: computer.releaseWorkspace,
     target,
   };

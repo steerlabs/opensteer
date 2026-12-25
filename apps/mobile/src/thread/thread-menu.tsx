@@ -1,10 +1,17 @@
-import { stopTaskLabel, type HostClient, type TaskMenuRow } from "@opensteer/client/host";
+import {
+  managerWords,
+  stopTaskLabel,
+  type ChatShown,
+  type HostClient,
+  type TaskMenuRow,
+} from "@opensteer/client/host";
 import { useHostSelector, useTaskMenu } from "@opensteer/client/react";
 import { isVoiceThread } from "@opensteer/client/voice";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { useState, type ReactNode } from "react";
 import { Alert, Platform, StyleSheet } from "react-native";
 import { color, space } from "../theme.js";
+import { doneIcon } from "../threads/done-icon.js";
 import { setTaskDone } from "../threads/task-row.js";
 import { Symbol } from "../ui/symbol.js";
 import { NativeMenu, type NativeMenuOption } from "./composer-menu.js";
@@ -13,6 +20,8 @@ import { useAssignmentStop, useLifecycleNews } from "./task-line.js";
 import type { TaskHeading } from "./task-status.js";
 
 interface ThreadMenuProps {
+  /** What a chat shows on this screen, and the way to the other; absent for any other task. */
+  readonly chat?: ChatShown | undefined;
   readonly children: ReactNode;
   /** The children already set `ThreadMenuChevron` beside the title's first line. */
   readonly chevronInChildren?: boolean;
@@ -63,11 +72,11 @@ function AssignedMenu(props: ThreadMenuProps & { readonly task: TaskHeading }): 
 function Menu(
   props: ThreadMenuProps & { readonly stop?: ReturnType<typeof useAssignmentStop> },
 ): ReactNode {
-  const { deploymentId, hostClient, task, title, threadId } = props;
+  const { chat, deploymentId, hostClient, task, title, threadId } = props;
   const navigation = useNavigation();
   const [renaming, setRenaming] = useState(false);
   const voice = useHostSelector(hostClient, (snapshot) => isVoiceThread(snapshot, threadId));
-  const menu = useTaskMenu(hostClient, threadId);
+  const menu = useTaskMenu(hostClient, threadId, { chat });
   // Read while the conversation is shown, as its family is.
   const hasAutomations = useHostSelector(hostClient, (snapshot) =>
     (snapshot.threadAutomations[threadId] ?? []).some(({ ended }) => !ended),
@@ -76,9 +85,16 @@ function Menu(
   const option = (row: TaskMenuRow): NativeMenuOption => {
     const { id, label } = row;
     switch (id) {
+      case "log":
+        return {
+          icon: row.whole ? "clock.arrow.circlepath" : "bubble.left",
+          id,
+          label,
+          onPress: () => chat?.show(row.whole),
+        };
       case "done":
         return {
-          icon: row.done ? "checkmark" : "arrow.uturn.backward",
+          icon: doneIcon(row),
           id,
           label,
           onPress: () => setTaskDone(hostClient, threadId, row.done, props.onMarkedDone),
@@ -99,7 +115,8 @@ function Menu(
         return { disabled: true, icon: compactIcon, id, label, onPress: () => undefined };
     }
   };
-  const state = props.connectionLabel ?? task?.word ?? null;
+  // What the bar says under the title, which this label stands in for.
+  const state = props.connectionLabel ?? (chat?.whole ? managerWords.log : task?.word) ?? null;
   const computer = props.computerName ? `Runs on ${props.computerName}` : null;
   const label = [title, props.connectionLabel ? null : computer, state].filter(Boolean).join(", ");
   return (
@@ -129,7 +146,7 @@ function Menu(
                 },
               ],
           [
-            ...menu.map(option),
+            ...menu.filter((row) => !endsChat(row)).map(option),
             ...(hasAutomations && !voice
               ? [
                   {
@@ -167,6 +184,7 @@ function Menu(
               ]
             : [],
           props.extraActions ?? [],
+          menu.filter(endsChat).map(option),
         ]}
         title={menuHeading(props, computer)}
         triggerStyle={[styles.trigger, { maxWidth: props.maxWidth }]}
@@ -177,6 +195,9 @@ function Menu(
     </>
   );
 }
+
+/** Turning a chat off stands apart, last of all. */
+const endsChat = (row: TaskMenuRow) => row.id === "done" && row.ends;
 
 const compactIcon = "arrow.down.right.and.arrow.up.left";
 const notCompacted = () =>

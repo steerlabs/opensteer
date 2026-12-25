@@ -114,10 +114,15 @@ export function pointImageName(label: string, format: "jpg" | "png"): string {
   return (source || "Screen") + " selection." + format;
 }
 
-/** Pixels in a message are visible to its recipients. Keep connected agents
- * and their task trees out of the personal destination picker. */
-export function pointTasks({ open }: Pick<TaskList, "open">): TaskRow[] {
-  return open.filter((row) => row.canBeDone && !row.done && !row.originConnectionId);
+/** Pixels in a message are visible to its recipients: keep connected agents and their task trees
+ * out of the personal destination picker. */
+export function takesPoint(row: TaskRow): boolean {
+  return row.canBeDone && !row.done && !row.originConnectionId;
+}
+
+/** Whoever the person texts, then their tasks. */
+export function pointTasks({ chats, open }: Pick<TaskList, "chats" | "open">): TaskRow[] {
+  return [...chats, ...open].filter(takesPoint);
 }
 
 export interface PointPosition {

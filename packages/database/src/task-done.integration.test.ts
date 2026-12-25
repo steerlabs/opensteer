@@ -1,4 +1,10 @@
-import type { ThreadId } from "@opensteer/core";
+import {
+  automationsPausedCause,
+  automationsPausedText,
+  TextMessageContentSchema,
+  type ThreadId,
+  type TriggerId,
+} from "@opensteer/core";
 import {
   createStoreFixture,
   testModelSelection,
@@ -16,6 +22,7 @@ import { type PendingAgentEvent } from "@opensteer/protocol";
 import { afterAll, beforeEach, afterEach, describe, expect, it } from "vitest";
 import { OpensteerStore } from "./index.js";
 import { pauseAfterLock } from "./lock-race.test-support.js";
+import { readTranscriptPage } from "./personal-sync-store.js";
 import { TriggerStore } from "./trigger-store.js";
 import { AutomationFailureStore, recordAutomationFailure } from "./automation-failure-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -259,29 +266,7 @@ integration.sequential("Shared task Done", () => {
   it("refuses an agent's self-Done while automations of its own task are active", async () => {
     const f = await fixture("self-done-active-automation");
     const triggers = new TriggerStore(database);
-    const automation = async (name: string) =>
-      (
-        await triggers.create({
-          actorThreadId: null,
-          anchorThreadId: f.thread.id,
-          createdBy: f.userId,
-          idempotencyKey: name,
-          name,
-          script: { interpreter: null, text: "console.log('ok')" },
-          source: {
-            kind: "schedule",
-            schedule: { kind: "cron", expression: "0 7 * * *", timezone: "UTC" },
-          },
-        })
-      ).trigger.id;
-    const statusOf = async (id: Awaited<ReturnType<typeof automation>>) =>
-      (
-        await database
-          .selectFrom("triggers")
-          .select("status")
-          .where("id", "=", id)
-          .executeTakeFirstOrThrow()
-      ).status;
+    const automation = (name: string) => daily(f, name);
     const morning = await automation("Morning check");
     const run = await running(f, "self-done-active-automation");
     const selfDone = (idempotencyKey: string) =>
@@ -310,40 +295,174 @@ integration.sequential("Shared task Done", () => {
     await finish(f, run.id);
     expect((await store.getThreadForOwner(f.thread.id, f.userId))?.doneAt).toBeNull();
     expect(await statusOf(evening)).toBe("active");
-    // The Home's own memory passes are not the agent's to pause, so they refuse nothing.
-    await database
-      .updateTable("triggers")
-      .set({ systemRole: "memory-light" })
-      .where("id", "=", evening)
-      .execute();
-    const again = await running(f, "self-done-memory-pass");
-    expect(
-      (
-        await store.setThreadDone({
-          done: true,
-          actorRunId: again.id,
-          threadId: f.thread.id,
-          requestedBy: f.userId,
-          idempotencyKey: "self-done-memory-pass",
-        })
-      ).doneWhenRunEnds,
-    ).toBe(true);
-    await store.setThreadDone({
-      done: false,
-      actorRunId: again.id,
-      threadId: f.thread.id,
-      requestedBy: f.userId,
-      idempotencyKey: "self-done-withdrawn",
-    });
-    await finish(f, again.id);
-    await database
-      .updateTable("triggers")
-      .set({ systemRole: null })
-      .where("id", "=", evening)
-      .execute();
     // The person's own Done still pauses what the task runs.
     await setDone(f, true, "person-done");
     expect(await statusOf(evening)).toBe("paused");
+  });
+  it("tells a task which of its automations Done paused, with the next turn it takes", async () => {
+    const f = await fixture("paused-note");
+    await finish(f, (await running(f, "paused-note")).id);
+    const triggers = new TriggerStore(database);
+    const morning = await daily(f, "Morning check");
+    const held = await daily(f, "Held by hand");
+    const control = (triggerId: TriggerId, status: "active" | "paused") =>
+      triggers.setStatus({ actorThreadId: null, ownerId: f.userId, status, triggerId });
+    await control(held, "paused");
+    const seen = async () => ({
+      ...(await database
+        .selectFrom("threads")
+        .select(["latestRunCompletedAt", "latestDirectMessageAt", "askedAt", "status"])
+        .where("id", "=", f.thread.id)
+        .executeTakeFirstOrThrow()),
+      ...(await database
+        .selectFrom("clientSyncState")
+        .select("unreadTaskCount")
+        .executeTakeFirstOrThrow()),
+      runs: await database
+        .selectFrom("runs")
+        .select("id")
+        .where("threadId", "=", f.thread.id)
+        .execute(),
+      waiting: await database
+        .selectFrom("threadWorkInputs")
+        .select("messageId")
+        .where("threadId", "=", f.thread.id)
+        .where("state", "in", ["pending", "claimed"])
+        .execute(),
+    });
+    const before = await seen();
+    await setDone(f, true, "paused-note-done");
+    await setDone(f, true, "paused-note-done");
+    const [note, ...others] = await notes(f.thread.id);
+    expect(others).toEqual([]);
+    expect(note).toEqual({
+      id: note!.id,
+      author: { kind: "platform", cause: automationsPausedCause },
+      state: "pending",
+      text: automationsPausedText([{ id: morning, name: "Morning check" }]),
+    });
+    // It is the agent's to read: it starts nothing, and nobody is shown it or alerted.
+    expect(await seen()).toEqual(before);
+    expect((await store.getThreadForOwner(f.thread.id, f.userId))?.doneAt).not.toBeNull();
+    for (const view of [{}, { view: "chat" }] as const) {
+      const page = await readTranscriptPage(database, {
+        ...view,
+        scope: { kind: "thread", threadId: f.thread.id },
+        viewerId: f.userId,
+      });
+      expect(JSON.stringify(page)).not.toContain("Morning check");
+    }
+
+    // Opened, with one more automation, and Done again before any turn: one note, of both.
+    await setDone(f, false, "paused-note-reopen");
+    const evening = await daily(f, "Evening check");
+    await setDone(f, true, "paused-note-again");
+    const [first, second] = await notes(f.thread.id);
+    expect(first).toMatchObject({ id: note!.id, state: "cancelled" });
+    expect(second).toMatchObject({
+      state: "pending",
+      text: automationsPausedText([
+        { id: morning, name: "Morning check" },
+        { id: evening, name: "Evening check" },
+      ]),
+    });
+
+    const run = await running(f, "paused-note-next");
+    expect((await store.getThreadForOwner(f.thread.id, f.userId))?.doneAt).toBeNull();
+    const { reportContext } = await database
+      .selectFrom("runs")
+      .select("reportContext")
+      .where("id", "=", run.id)
+      .executeTakeFirstOrThrow();
+    expect(reportContext?.messageIds).toEqual([second!.id]);
+    await finish(f, run.id);
+
+    // Nothing ran this time, so there is nothing to tell; what was read stays read.
+    await setDone(f, true, "paused-note-nothing");
+    expect(await notes(f.thread.id)).toHaveLength(2);
+    await setDone(f, false, "paused-note-reopen-again");
+    await control(morning, "active");
+    await setDone(f, true, "paused-note-third");
+    expect((await notes(f.thread.id)).map(({ state }) => state)).toEqual([
+      "cancelled",
+      "delivered",
+      "pending",
+    ]);
+  });
+  it("ends with a chat the automations in tasks of their own, which outlive an ordinary task", async () => {
+    const f = await fixture("chat-own-tasks");
+    const here = await daily(f, "Morning check");
+    const apart = await daily(f, "Price watch", true);
+    const { anchorThreadId: own } = await database
+      .selectFrom("triggers")
+      .select("anchorThreadId")
+      .where("id", "=", apart)
+      .executeTakeFirstOrThrow();
+    const child = { ...f, thread: { ...f.thread, id: own } };
+    await setDone(f, true, "ordinary");
+    expect(await statusOf(here)).toBe("paused");
+    expect(await statusOf(apart)).toBe("active");
+    await setDone(f, false, "ordinary-reopen");
+
+    await store.setThreadChat({
+      threadId: f.thread.id,
+      requestedBy: f.userId,
+      chat: true,
+      idempotencyKey: "chat",
+    });
+    const run = await running(f, "chat-own-tasks-self");
+    await expect(
+      store.setThreadDone({
+        done: true,
+        actorRunId: run.id,
+        threadId: f.thread.id,
+        requestedBy: f.userId,
+        idempotencyKey: "chat-self-done",
+      }),
+    ).rejects.toThrow('This task still runs "Price watch".');
+    await finish(f, run.id);
+
+    const working = await running(child, "chat-own-tasks-child");
+    const done = await setDone(f, true, "chat-done");
+    expect(await statusOf(apart)).toBe("paused");
+    expect(done.interruptCommands).toMatchObject([{ runId: working.id }]);
+    // The chat is who resumes them, so it hears of them all, and the task they run in of none.
+    expect((await notes(f.thread.id)).findLast(({ state }) => state === "pending")).toMatchObject({
+      text: automationsPausedText([
+        { id: here, name: "Morning check" },
+        { id: apart, name: "Price watch" },
+      ]),
+    });
+    expect(await notes(own)).toEqual([]);
+
+    // Resumed, it works as before: its own task never became Done, which would refuse it.
+    await setDone(f, false, "chat-reopen");
+    const { status } = await new TriggerStore(database).setStatus({
+      actorThreadId: null,
+      ownerId: f.userId,
+      status: "active",
+      triggerId: apart,
+    });
+    expect(status).toBe("active");
+    expect((await store.getThreadForOwner(own, f.userId))?.doneAt).toBeNull();
+  });
+  it("marks a task Done whose agent ended, and leaves it no note", async () => {
+    const f = await fixture("paused-note-ended");
+    const { connection } = await connected(f, "paused-note-ended");
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: connection.id })
+      .where("id", "=", f.thread.id)
+      .execute();
+    const check = await daily(f, "Morning check");
+    await database
+      .updateTable("agentConnections")
+      .set({ revokedAt: new Date() })
+      .where("id", "=", connection.id)
+      .execute();
+    expect((await setDone(f, true, "paused-note-ended")).thread.doneAt).not.toBeNull();
+    expect(await statusOf(check)).toBe("paused");
+    expect(await notes(f.thread.id)).toEqual([]);
   });
   it("reopen clears a pending self-Done intent", async () => {
     const f = await fixture("self-reopen");
@@ -437,6 +556,7 @@ integration.sequential("Shared task Done", () => {
         },
       },
     });
+    const own = await daily(f, "Parent schedule");
     const done = await store.setThreadDone({
       done: true,
       actorRunId: child.run.id,
@@ -444,6 +564,13 @@ integration.sequential("Shared task Done", () => {
       requestedBy: f.userId,
       idempotencyKey: "child-stops-parent-subtree",
     });
+    // Each task hears of its own automations, and only of those.
+    expect(await notes(f.thread.id)).toMatchObject([
+      { text: automationsPausedText([{ id: own, name: "Parent schedule" }]) },
+    ]);
+    expect(await notes(child.thread.id)).toMatchObject([
+      { text: automationsPausedText([{ id: trigger.trigger.id, name: "Child schedule" }]) },
+    ]);
     expect(await store.getThreadForOwner(f.thread.id, f.userId)).toMatchObject({
       doneAt: expect.any(String),
       doneBy: "agent",
@@ -1276,6 +1403,46 @@ integration.sequential("Shared task Done", () => {
       },
       threadId: f.thread.id,
     });
+  }
+  /** A task's daily automation, in the task or (`ownTask`) in one of its own under it. */
+  async function daily(f: Pick<Fixture, "thread" | "userId">, name: string, ownTask = false) {
+    const { trigger } = await new TriggerStore(database).create({
+      actorThreadId: null,
+      anchorThreadId: f.thread.id,
+      createdBy: f.userId,
+      idempotencyKey: name,
+      name,
+      ...(ownTask ? { ownTask } : {}),
+      script: { interpreter: null, text: "console.log('ok')" },
+      source: {
+        kind: "schedule",
+        schedule: { kind: "cron", expression: "0 7 * * *", timezone: "UTC" },
+      },
+    });
+    return trigger.id;
+  }
+  async function statusOf(id: TriggerId) {
+    const { status } = await database
+      .selectFrom("triggers")
+      .select("status")
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+    return status;
+  }
+  /** The notes a task was left, oldest first. */
+  async function notes(threadId: ThreadId) {
+    const rows = await database
+      .selectFrom("messages")
+      .innerJoin("threadInputs", "threadInputs.messageId", "messages.id")
+      .select(["messages.id", "messages.author", "messages.content", "threadInputs.state"])
+      .where("messages.threadId", "=", threadId)
+      .where("threadInputs.policy", "=", "report")
+      .orderBy("messages.sequence")
+      .execute();
+    return rows.map(({ content, ...row }) => ({
+      ...row,
+      text: TextMessageContentSchema.parse(content)[0]!.text,
+    }));
   }
   function setDone(f: Fixture, done: boolean, key: string) {
     return store.setThreadDone({

@@ -774,7 +774,7 @@ describe("sidebar Tasks until Done", () => {
     // Nothing is read for Scheduled until it is shown.
     expect(read).not.toHaveBeenCalled();
     const triggers = unwrapRpcResult(await client.rpc["triggers.list"]({})).triggers;
-    const shown = triggers.find((trigger) => trigger.systemRole == null);
+    const [shown] = triggers;
     if (!shown) throw new Error("The mock schedules nothing of the person's own");
     read.mockClear();
     await choose("Scheduled");

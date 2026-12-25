@@ -96,6 +96,7 @@ type ThreadReadRow = {
   readonly orderKey?: string;
   readonly folder?: string | null;
   readonly groupId?: TaskGroupId | null;
+  readonly chat?: boolean;
   readonly environmentId: EnvironmentId;
   readonly harnessInstanceId: HarnessInstanceId;
   readonly modelSelection: ModelSelection;

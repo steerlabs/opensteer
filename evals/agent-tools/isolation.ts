@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { copyFile, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { setPrivateFileMode } from "@opensteer/shared/privateFiles";
 import { homedir, userInfo } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import type { HarnessProcessLaunchWrapper, HarnessProviderState } from "@opensteer/harness";
 
 const exec = promisify(execFile);
@@ -19,7 +19,7 @@ export async function isolate(root: string, engine: "claude" | "codex", signal: 
   const rootPath = await realpath(root);
   const privateRoot = join(rootPath, "private");
   const providerHome = join(privateRoot, "provider");
-  const workspace = join(rootPath, "workspace");
+  const workspace = join(rootPath, "Opensteer");
   const temporary = join(rootPath, "tmp");
   await Promise.all(
     [providerHome, workspace, temporary].map((path) =>
@@ -65,11 +65,19 @@ export async function isolate(root: string, engine: "claude" | "codex", signal: 
     privateStateRoot: privateRoot,
     store: { directory: providerHome, id: `eval:${root}` },
   };
+  // A Run's shell has no `opensteer` command, and this computer may have one of its own.
+  const commands = join(rootPath, "bin");
+  await mkdir(commands, { mode: 0o700 });
+  await writeFile(
+    join(commands, "opensteer"),
+    '#!/bin/sh\necho "command not found: opensteer" >&2\nexit 127\n',
+    { mode: 0o700 },
+  );
   const sqliteHome = join(providerHome, "sqlite");
   await mkdir(sqliteHome, { recursive: true });
   const environment: Record<string, string> = {
     HOME: rootPath,
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    PATH: [commands, process.env.PATH ?? "/usr/bin:/bin"].join(delimiter),
     TMPDIR: temporary,
     LANG: "en_US.UTF-8",
     CLAUDE_CONFIG_DIR: providerHome,
