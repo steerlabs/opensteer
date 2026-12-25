@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { createId, type HarnessInstanceId, type ThreadId } from "@opensteer/core";
+import {
+  createId,
+  harnessDriverLabel,
+  type HarnessInstanceId,
+  type ThreadId,
+} from "@opensteer/core";
 import { personalComputerGrant, removeProvidedAccount } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { putCompanyInForce } from "@opensteer/database/test-support/company";
@@ -50,12 +55,15 @@ async function movedHome(f: StoreFixture, suffix: string) {
     { secrets: { ai: "sk-acme" } },
   );
   const { driverKind, sourceId } = own.harnessInstance;
+  // The person's first account of this engine on each: the one goes on as the other.
+  const first = harnessDriverLabel(driverKind);
+  await f.store.updateHarnessInstance({ id: own.harnessInstance.id, name: first });
   const add = async (environmentId: typeof former, providedBy?: string) => {
     const row = await f.store.createHarnessInstance({
       config: {},
       driverKind,
       environmentId,
-      name: providedBy ? "Acme AI" : "Own",
+      name: providedBy ? "Acme AI" : first,
       sourceId,
       stateKind: "isolated",
       ...(providedBy ? { providedBy } : {}),

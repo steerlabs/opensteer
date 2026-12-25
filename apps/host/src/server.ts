@@ -292,15 +292,11 @@ import {
 } from "@opensteer/shared/browserCookies";
 import { homeCookiePolicy } from "./server/browser-cookies.js";
 import { BoundedAsyncInbox, BoundedInboxOverflowError } from "@opensteer/shared/boundedAsyncInbox";
+import { HealthCheckLogController } from "@opensteer/shared/healthCheckLogs";
 import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
 import { processStopTimeoutMs } from "@opensteer/shared/processControl";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
-import Fastify, {
-  LogController,
-  type FastifyInstance,
-  type FastifyReply,
-  type FastifyRequest,
-} from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { Readable } from "node:stream";
@@ -816,7 +812,7 @@ export async function createHostServer(
       bodyLimit: maxWebSocketFrameBytes,
       logger: options.logger ?? false,
       requestIdHeader: false,
-      logController: new LogController({
+      logController: new HealthCheckLogController(["/healthz", "/ready"], {
         disableRequestLogging: (request) => {
           const path = (request.url ?? "").split("?", 1)[0] ?? "";
           return (
