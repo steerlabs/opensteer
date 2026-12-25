@@ -1677,7 +1677,7 @@ describe("session authentication and post-handler revalidation equivalence matri
       }
     }, 30_000);
 
-    it("admits a socket, which nothing checks afterwards, in one statement, and never for a route's session", async () => {
+    it("authenticates a socket's cookie in one statement, and never a route's session as the Home's own", async () => {
       const home = await createHome();
       const statements: string[] = [];
       const spy = traceQueries((statement) => statements.push(statement));
@@ -1696,7 +1696,7 @@ describe("session authentication and post-handler revalidation equivalence matri
         spy.mockRestore();
       }
       expect(statements).toHaveLength(1);
-      // A route's session, whose route is live, opens none as the Home's own.
+      // Not even while its route is live.
       for (const delivery of ["cookie", "header"] as const) {
         const remote = await home.issueRemote(delivery);
         await expect(
