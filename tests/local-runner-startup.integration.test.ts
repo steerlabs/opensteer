@@ -1,6 +1,6 @@
 import { fork, type Serializable } from "node:child_process";
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -53,7 +53,6 @@ integration("local Runner startup with a real credentialed worker", () => {
     "reaps a post-fork %s failure once and can connect on a later start",
     async (fault) => {
       const root = await mkdtemp(path.join(tmpdir(), "opensteer-startup-e2e-"));
-      const artifactDirectory = process.env.OPENSTEER_LOCAL_RUNNER_STARTUP_ARTIFACT_DIR ?? root;
       const events: string[] = [];
       const workers: ReturnType<typeof fork>[] = [];
       const exits: Promise<unknown>[] = [];
@@ -299,36 +298,6 @@ integration("local Runner startup with a real credentialed worker", () => {
           access(path.join(config.localExecution.dataDirectory, "deployments", input.deploymentId)),
         ).rejects.toThrow();
         expect(await service.hasEnrolledRunners()).toBe(false);
-        await mkdir(artifactDirectory, { recursive: true });
-        await writeFile(
-          path.join(artifactDirectory, `startup-cleanup-${fault}.json`),
-          JSON.stringify(
-            {
-              fault,
-              events,
-              originalErrorPreserved: error === failure,
-              originalCausePreserved: failure.cause === cause,
-              originalStackPreserved: failure.stack === originalStack,
-              diagnostics: diagnostics.map((value) => value.runner),
-              resources: resources.map(({ name, stops, server }) => ({
-                name,
-                stops,
-                listening: server.listening,
-              })),
-              workerExits: workers.map(({ pid, exitCode, signalCode }) => ({
-                pid,
-                exitCode,
-                signalCode,
-              })),
-              retry: retry.runner,
-              removed: removedStatus.runner,
-              observationErrors,
-              slotRemoved: true,
-            },
-            null,
-            2,
-          ) + "\n",
-        );
       } finally {
         unsubscribe?.();
         identityReadGate.current = undefined;
@@ -341,7 +310,7 @@ integration("local Runner startup with a real credentialed worker", () => {
         for (const value of resources) if (value.server.listening) await value.stop();
         await host?.close();
         await database.drop();
-        if (artifactDirectory !== root) await rm(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
 
       async function resource(name: string, runtimeId?: string) {

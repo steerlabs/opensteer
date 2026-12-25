@@ -7,7 +7,7 @@ import {
   type WebSocketClient,
 } from "@opensteer/client/host";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -61,7 +61,6 @@ const deltasPerMessage = 1_200;
 const heldAfterDeltas = 200;
 const reasoningDeltas = 300;
 const commandsPerMessage = 7;
-const commandDeltas = 30;
 const messageText = (message: number, count = deltasPerMessage) =>
   Array.from(
     {
@@ -76,8 +75,6 @@ const reasoningText = (message: number) =>
     },
     (_value, index) => `r${message}d${index} `,
   ).join("");
-const liveDeltaCount =
-  messages * (deltasPerMessage + reasoningDeltas + commandsPerMessage * commandDeltas);
 integration("live streaming across the deployment", () => {
   let stack: VerticalStack | undefined;
   const clients: HttpHostClient[] = [];
@@ -188,12 +185,6 @@ integration("live streaming across the deployment", () => {
       : undefined;
   }
   it("streams a long turn live without storing deltas, to early, late and reconnecting readers alike", async () => {
-    const outputDirectory =
-      process.env.OPENSTEER_EXECUTION_PLANE_E2E_OUTPUT ??
-      join(tmpdir(), "opensteer-execution-plane-evidence", randomUUID());
-    await mkdir(outputDirectory, {
-      recursive: true,
-    });
     const scratch = await mkdtemp(join(tmpdir(), "opensteer-live-"));
     temporary.push(scratch);
     const releaseFile = join(scratch, "release");
@@ -305,26 +296,6 @@ integration("live streaming across the deployment", () => {
     expect(retained.filter(({ kind }) => kind === "reasoning")).toHaveLength(messages);
     expect(calls).toHaveLength(messages * commandsPerMessage);
     expect(calls.every((call) => call.startedAt && call.status === "completed")).toBe(true);
-    expect(liveDeltaCount).toBeGreaterThan(2_048);
-    await writeFile(
-      join(outputDirectory, "live-streaming.json"),
-      JSON.stringify(
-        {
-          runnerReceipts: receipts.length,
-          reasoningItems: retained.filter(({ kind }) => kind === "reasoning").length,
-          toolCalls: calls.length,
-          heldStreamCharacters: heldText.length,
-          liveDeltasStreamed: liveDeltaCount,
-          readers: ["early", "late", "reconnected"],
-          runId,
-          threadId,
-          verifiedAt: new Date().toISOString(),
-        },
-        null,
-        2,
-      ),
-    );
-    console.info(`Live streaming E2E evidence: ${outputDirectory}`);
   }, 180_000);
   it("leaves live text with the Runner until somebody opens the task, then draws all of it at once", async () => {
     const scratch = await mkdtemp(join(tmpdir(), "opensteer-live-"));

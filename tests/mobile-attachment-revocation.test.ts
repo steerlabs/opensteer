@@ -1,8 +1,5 @@
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
 import { describe, expect, it, vi } from "vitest";
 import { HttpHostClient, type WebSocketClient } from "../packages/client/src/host/index.js";
@@ -219,25 +216,6 @@ describe("mobile retained attachment over HTTP and WebSocket", () => {
         await expect(late).rejects.toThrow();
         expect(client.getSnapshot().selection.hostClient).toBe(newest);
         expect(client.getSnapshot().selection.row?.verification).toBeNull();
-        const directory = await mkdtemp(join(tmpdir(), "opensteer-mobile-revocation-"));
-        await writeFile(
-          join(directory, "revocation.json"),
-          JSON.stringify(
-            {
-              verdict,
-              disposed,
-              observedClosed: observed.filter(({ closed }) => closed).length,
-              blockedRequests: 2,
-              blockedSocket: true,
-              traffic,
-              selected: id,
-              lateResultFenced: true,
-            },
-            null,
-            2,
-          ),
-        );
-        console.info(`Mobile revocation evidence: ${directory}/revocation.json`);
       } finally {
         client.dispose();
         mock.dispose();

@@ -2,7 +2,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { parseCaptureJsonl } from "@opensteer/shared/test-support/captureJsonl";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,9 +37,6 @@ import {
  * turn input says what its agent does, and watches what reaches the person:
  * the `host.notification` frames on a signed-in socket and the identifiers
  * posted to the Account after a committed event.
- *
- * The artifact records, for every journey, the notifications that arrived and
- * the Account requests the Host made, so a run can be compared with the next.
  */
 
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
@@ -57,20 +54,12 @@ const modelSelection = ModelSelectionSchema.parse({
   },
   providerId: "openai",
 });
-interface Journey {
-  readonly producerEventId?: string;
-  readonly producerOccurrenceId?: string;
-  readonly name: string;
-  readonly notifications: readonly NotificationView[];
-  readonly publications: readonly HostNotificationPublication[];
-}
 integration("Notifications", () => {
   let stack: VerticalStack;
   let capturePath: string;
   let socket: WebSocket;
   let rootTask: ThreadId;
   const received: NotificationView[] = [];
-  const journeys: Journey[] = [];
   const publications: HostNotificationPublication[] = [];
   const clock = new ManualClock();
   let graceFinished = Promise.withResolvers<void>();
@@ -235,10 +224,6 @@ integration("Notifications", () => {
   afterAll(async () => {
     socket?.terminate();
     await stack?.close();
-    const directory = await mkdtemp(join(tmpdir(), "opensteer-notifications-artifact-"));
-    const artifact = join(directory, "notifications.json");
-    await writeFile(artifact, JSON.stringify(journeys, null, 2) + "\n");
-    console.info(`Notifications artifact: ${artifact}`);
   }, 60_000);
   async function settle(): Promise<void> {
     clock.advanceBy(2_500);
@@ -250,29 +235,7 @@ integration("Notifications", () => {
       });
     });
   }
-  async function record(
-    name: string,
-    since: number,
-    producerEventId?: string,
-    producerOccurrenceId?: string,
-  ): Promise<void> {
-    await clock.runUntilSettled(stack.host.notifications.drain());
-    journeys.push({
-      name,
-      notifications: received.slice(since),
-      publications: [...publications],
-      ...(producerEventId
-        ? {
-            producerEventId,
-          }
-        : {}),
-      ...(producerOccurrenceId
-        ? {
-            producerOccurrenceId,
-          }
-        : {}),
-    });
-  }
+  const drained = () => clock.runUntilSettled(stack.host.notifications.drain());
   it("H1/H10 committed The task reply reaches live clients and the Account once", async () => {
     const since = received.length;
     const turn = await stack.sendMessage({
@@ -321,7 +284,7 @@ integration("Notifications", () => {
       terminalReplyMessageId: publication.messageId,
       revision: publication.sequence,
     });
-    await record("rootTask reply", since);
+    await drained();
   }, 120_000);
   it("never alerts for a note; the reply that later reads it does", async () => {
     const since = received.length;
@@ -335,7 +298,7 @@ integration("Notifications", () => {
     });
     await runTrigger(stack, trigger);
     const note = await waitForMessage(stack, rootTask, "Three new emails, none urgent.");
-    const completed = await waitFor(
+    await waitFor(
       async () => {
         const detail = await stack.api["triggers.get"]({
           triggerId: TriggerIdSchema.parse(trigger),
@@ -358,7 +321,7 @@ integration("Notifications", () => {
     });
     const reply = await replyOf(stack, turn.runId);
     await waitForNotification(received, since, (n) => n.messageId === reply, "reply after a note");
-    await record("note then reply", since, undefined, completed.id);
+    await drained();
   }, 120_000);
   it("delivers a reminder: The task schedules it, it fires, and the task's reply alerts", async () => {
     const since = received.length;
@@ -448,7 +411,7 @@ integration("Notifications", () => {
     if (!finished.ok) throw new Error(JSON.stringify(finished));
     expect(finished.data.trigger.status).toBe("archived");
     expect(finished.data.occurrences.map(({ status }) => status)).toEqual(["succeeded"]);
-    await record("reminder", since);
+    await drained();
   }, 120_000);
   it("tells the person, through its Thread, when an automation fails on its only run", async () => {
     const since = received.length;
@@ -506,7 +469,7 @@ integration("Notifications", () => {
       threadId: rootTask,
       title: "The task",
     });
-    await record("automation failure", since);
+    await drained();
   }, 120_000);
   it("delivers a delegated task's message to the person, while its result alerts only through the task's relay", async () => {
     const since = received.length;
@@ -582,7 +545,7 @@ integration("Notifications", () => {
     );
     expect(publications.filter((entry) => entry.messageId === taskReply)).toEqual([]);
     expect(received.slice(since).filter((entry) => entry.messageId === taskReply)).toEqual([]);
-    await record("delegation", since);
+    await drained();
   }, 120_000);
   it("alerts when Opensteer needs approval or fails, but not when the person stops it", async () => {
     const since = received.length;
@@ -631,7 +594,7 @@ integration("Notifications", () => {
     );
     await settle();
     expect(received.slice(since).map((n) => n.kind)).toEqual(["request-opened", "run-failed"]);
-    await record("approval, stop and failure", since);
+    await drained();
   }, 120_000);
 
   it("gives the agent this computer's time and where and when the person sent the message", async () => {
@@ -647,7 +610,7 @@ integration("Notifications", () => {
     expect(turns.at(-1)).toMatch(
       /Sent: .+ GMT\+9 \(\d{4}-\d\d-\d\dT\d\d:\d\d\+09:00\), from the iPhone app; that device's time zone is Asia\/Tokyo\./u,
     );
-    await record("time zone", since);
+    await drained();
   }, 120_000);
   it("H6/H10 retries a network failure while reading the Account acknowledgement", async () => {
     const since = received.length;
@@ -682,7 +645,7 @@ integration("Notifications", () => {
         notificationId: alert.id,
       }),
     ]);
-    await record("interrupted acknowledgement retry", since);
+    await drained();
   }, 120_000);
   it("H12 closes the real Host promptly while the Account acknowledgement never arrives", async () => {
     graceFinished = Promise.withResolvers<void>();
@@ -715,11 +678,6 @@ integration("Notifications", () => {
         new Error("Host shutdown did not abort the pending Account acknowledgement"),
     });
     heldPublication = undefined;
-    journeys.push({
-      name: "close before authority ready",
-      notifications: received.slice(since),
-      publications: [...publications],
-    });
   }, 120_000);
 });
 function openSocket(stack: VerticalStack): Promise<WebSocket> {

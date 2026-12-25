@@ -4,7 +4,7 @@ import {
 } from "@opensteer/shared/test-support/serverProbes";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -84,22 +84,11 @@ it("drains a cancelled Runner handshake before releasing its socket listeners", 
     // Runner can encounter while the deployment's network path changes.
     peer = await accepted.promise;
     const closed = once(peer, "close");
-    const started = performance.now();
     stop.abort(new Error("Deployment shutting down during reconnect"));
     connection.close();
     await running;
     await closed;
     expect(peer.destroyed).toBe(true);
-    const directory = process.env.OPENSTEER_RUNNER_SHUTDOWN_E2E_ARTIFACT_DIR ?? root;
-    await mkdir(directory, { recursive: true });
-    await writeFile(
-      path.join(directory, "handshake-shutdown.json"),
-      JSON.stringify(
-        { stopped: true, peerClosed: peer.destroyed, elapsedMs: performance.now() - started },
-        null,
-        2,
-      ) + "\n",
-    );
   } finally {
     stop.abort();
     connection.close();
@@ -107,8 +96,6 @@ it("drains a cancelled Runner handshake before releasing its socket listeners", 
     server.closeAllConnections();
     await running;
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    if (process.env.OPENSTEER_RUNNER_SHUTDOWN_E2E_ARTIFACT_DIR) {
-      await rm(root, { recursive: true, force: true });
-    }
+    await rm(root, { recursive: true, force: true });
   }
 });

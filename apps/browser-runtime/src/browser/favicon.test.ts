@@ -1,8 +1,5 @@
 import { once } from "node:events";
-import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import { expect, it, vi } from "vitest";
 import { SurfaceLedger } from "@opensteer/browser-runtime-core";
@@ -324,11 +321,7 @@ it("resolves and refreshes real page icons as decodable bounded rasters", async 
   const origin = `http://127.0.0.1:${address.port}`;
   svgProbeOrigin = origin;
   const shown = () => ledger.snapshot().find((surface) => surface.active);
-  const evidence = join(
-    process.env.OPENSTEER_FAVICON_EVIDENCE_DIR ?? join(tmpdir(), "opensteer-favicons"),
-  );
-  await mkdir(evidence, { recursive: true });
-  const results: { name: string; color: readonly number[]; file: string }[] = [];
+  const results: { name: string; color: readonly number[] }[] = [];
   const visit = async (path: string) => {
     await active.cdp.send("Page.navigate", { url: `${origin}${path}` });
     await waitForBrowserState(() => shown()?.title === path && !shown()?.loading);
@@ -365,245 +358,222 @@ it("resolves and refreshes real page icons as decodable bounded rasters", async 
     const icon = shown()!.favicon!;
     const bytes = Buffer.from(icon.split(",")[1]!, "base64");
     expect(bytes.length).toBeLessThanOrEqual(browserFaviconMaxBytes);
-    const file = `${results.length + 1}-${name}.png`;
-    await writeFile(join(evidence, file), bytes);
-    results.push({ name, color, file });
+    results.push({ name, color });
   };
-  try {
-    rejectSetup = "binding";
-    await visit("/svg");
-    await waitForBrowserState(() => rejectSetup === null);
-    await ledger.refresh(active.surface.id);
-    await check("svg", [0, 0, 255]);
-    const precedingIcon = shown()!.favicon;
-    const precedingUrl = shown()!.url;
-    const navigationPublications: { url: string; committedUrl: string; oldIcon: boolean }[] = [];
-    const stopObservingNavigation = ledger.subscribe((event) => {
-      if (event.type !== "changed" || event.surface.id !== active.surface.id) return;
-      const committedUrl = ledger.toRecord(event.surface.id)?.url;
-      if (committedUrl && committedUrl !== precedingUrl)
-        navigationPublications.push({
-          url: event.surface.url,
-          committedUrl,
-          oldIcon: event.surface.favicon === precedingIcon,
-        });
-    });
-    await visit("/dynamic");
-    await check("committed-document-icon", [255, 0, 0]);
-    stopObservingNavigation();
-    await writeFile(
-      join(evidence, "navigation-publications.json"),
-      JSON.stringify(navigationPublications, null, 2),
-    );
-    expect(navigationPublications.length).toBeGreaterThan(0);
+  rejectSetup = "binding";
+  await visit("/svg");
+  await waitForBrowserState(() => rejectSetup === null);
+  await ledger.refresh(active.surface.id);
+  await check("svg", [0, 0, 255]);
+  const precedingIcon = shown()!.favicon;
+  const precedingUrl = shown()!.url;
+  const navigationPublications: { url: string; committedUrl: string; oldIcon: boolean }[] = [];
+  const stopObservingNavigation = ledger.subscribe((event) => {
+    if (event.type !== "changed" || event.surface.id !== active.surface.id) return;
+    const committedUrl = ledger.toRecord(event.surface.id)?.url;
+    if (committedUrl && committedUrl !== precedingUrl)
+      navigationPublications.push({
+        url: event.surface.url,
+        committedUrl,
+        oldIcon: event.surface.favicon === precedingIcon,
+      });
+  });
+  await visit("/dynamic");
+  await check("committed-document-icon", [255, 0, 0]);
+  stopObservingNavigation();
+  expect(navigationPublications.length).toBeGreaterThan(0);
+  expect(
+    navigationPublications.every(
+      (publication) => publication.url === publication.committedUrl && !publication.oldIcon,
+    ),
+  ).toBe(true);
+  for (const path of [
+    "/styled",
+    "/styled-attributes",
+    "/styled-inline",
+    "/styled-cross-site",
+    "/styled-cross-site-attributes",
+    "/styled-cross-site-inert",
+  ]) {
+    await visit(path);
+    await check(path.slice(1), [10, 102, 194]);
     expect(
-      navigationPublications.every(
-        (publication) => publication.url === publication.committedUrl && !publication.oldIcon,
-      ),
-    ).toBe(true);
-    for (const path of [
-      "/styled",
-      "/styled-attributes",
-      "/styled-inline",
-      "/styled-cross-site",
-      "/styled-cross-site-attributes",
-      "/styled-cross-site-inert",
-    ]) {
-      await visit(path);
-      await check(path.slice(1), [10, 102, 194]);
-      expect(
-        await evaluate(`(() => {
-          const style=document.createElement('style');style.textContent='body { display: none; }';
-          document.head.append(style);return getComputedStyle(document.body).display;
-        })()`),
-      ).toBe("block");
-    }
-    expect(requests.filter((path) => path.startsWith("/svg-"))).toEqual([]);
-    fallback = false;
-    for (const path of ["/opaque-png", "/opaque-ico"]) {
-      await visit(path);
-      await check(path.slice(1), [255, 0, 0]);
-    }
-    fallback = true;
-    await visit("/inline");
-    await check("data-svg", [0, 0, 255]);
-    fallback = false;
-    await visit("/inline-png");
-    await check("data-png", [255, 0, 0]);
-    fallback = true;
-    await visit("/cdn");
-    await check("cross-origin", [0, 255, 0]);
-    await visit("/cross-site");
-    await check("cross-site-csp-redirect-doctype", [0, 255, 0]);
-    await visit("/cross-site-large");
-    await check("opaque-source-bound", [255, 0, 0]);
-    await visit("/fallback");
-    await check("ico-fallback", [255, 0, 0]);
-    await visit("/not-an-image");
-    await check("html-falls-back", [255, 0, 0]);
-    await visit("/csp");
-    await check("page-csp", [0, 0, 255]);
-    await visit("/large");
-    await check("large-source", [0, 0, 255]);
-    await visit("/broken");
-    await check("second-candidate", [0, 0, 255]);
-    await visit("/corrupt");
-    await check("corrupt-falls-back", [255, 0, 0]);
-    await visit("/oversized");
-    await check("bounded-source-falls-back", [255, 0, 0]);
-    await visit("/dynamic");
-    await check("initial", [255, 0, 0]);
-    await evaluate(`document.querySelector('link').href = '/blue.svg'`);
-    await check("late-mutation", [0, 0, 255]);
-    await evaluate(
-      `document.querySelector('link').href = URL.createObjectURL(new Blob([${JSON.stringify(svg("#00ff00"))}], {type:'image/svg+xml'}))`,
-    );
-    await check("blob", [0, 255, 0]);
-    for (const [name, href] of [
-      ["viewbox", "/viewbox.svg"],
-      ["opaque-viewbox", `http://localhost:${cdnAddress.port}/viewbox.svg`],
-      ["opaque-large", `http://localhost:${cdnAddress.port}/large.svg`],
-      ["opaque-chunked", `http://localhost:${cdnAddress.port}/chunked.svg`],
-    ]) {
-      await evaluate(`document.querySelector('link').href = '/red.png'`);
-      await check(`${name}-reset`, [255, 0, 0]);
-      await evaluate(`document.querySelector('link').href = ${JSON.stringify(href)}`);
-      await check(name!, [0, 255, 0]);
-    }
-    const cachedIcon = `http://localhost:${cdnAddress.port}/cached.svg`;
-    await evaluate(`document.querySelector('link').href = '/red.png'`);
-    await check("before-opaque-cache", [255, 0, 0]);
-    await evaluate(`document.querySelector('link').href = ${JSON.stringify(cachedIcon)}`);
-    await check("opaque-cache-first", [0, 255, 0]);
-    await evaluate(`document.querySelector('link').href = '/red.png'`);
-    await check("before-cache-reuse", [255, 0, 0]);
-    await evaluate(
-      `void fetch(${JSON.stringify(cachedIcon)}, {mode:'no-cors'}); document.querySelector('link').href = ${JSON.stringify(cachedIcon)}`,
-    );
-    await check("opaque-cache-reuse-concurrent-fetch", [0, 255, 0]);
-    await visit("/reload");
-    await check("before-reload", [0, 0, 255]);
-    version = "#00ff00";
-    const previousDocument = shown()?.documentId;
-    await active.cdp.send("Page.reload");
-    await waitForBrowserState(() => shown()?.documentId !== previousDocument && !shown()?.loading);
-    await check("same-url-reload", [0, 255, 0]);
-    await visit("/private");
-    await check("private-uses-fallback", [255, 0, 0]);
-    await waitForBrowserState(
-      () => fetches.filter((url) => url === `${origin}/private.svg`).length >= 2,
-    );
-    await waitForBrowserState(() => privateAcquisitionFinished);
-    privateReady = true;
-    await active.cdp.send("Network.setCookie", { name: "session", value: "yes", url: origin });
-    const now = Date.now();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 5_001);
-    try {
-      await ledger.refresh(active.surface.id);
-    } finally {
-      clock.mockRestore();
-    }
-    await check("credentialed-retry", [0, 0, 255]);
-    await active.cdp.send("Emulation.setEmulatedMedia", {
-      features: [{ name: "prefers-color-scheme", value: "light" }],
-    });
-    await visit("/media");
-    await check("media-light", [255, 0, 0]);
-    await active.cdp.send("Emulation.setEmulatedMedia", {
-      features: [{ name: "prefers-color-scheme", value: "dark" }],
-    });
-    await check("media-change", [0, 0, 255]);
-    await visit("/slow");
-    await waitForBrowserState(() => slowResponses.size > 0);
-    await visit("/dynamic");
-    await check("navigation-wins", [255, 0, 0]);
-    releaseSlow();
-    await settleCommands();
-    await check("stale-result-rejected", [255, 0, 0]);
-    await active.cdp.send("Page.navigate", { url: "about:blank" });
-    await waitForBrowserState(() => shown()?.url === "about:blank" && !shown()?.favicon);
-    rejectSetup = "bootstrap";
-    await visit("/svg");
-    await waitForBrowserState(() => rejectSetup === null);
-    await ledger.refresh(active.surface.id);
-    await check("bootstrap-recovery", [0, 0, 255]);
-    const observer = await active.page.agentCdp();
-    cleanup.push(() => observer.detach());
-    const { executionContextId } = await observer.send<{ executionContextId: number }>(
-      "Page.createIsolatedWorld",
-      { frameId: await active.page.targetId(), worldName: "opensteer-favicon" },
-    );
-    await observer.send("Runtime.evaluate", {
-      contextId: executionContextId,
-      expression: `(() => { const plan=iconOwner.plan; iconOwner.plan=()=>{iconOwner.plan=plan;alert('favicon deadline');return plan()}; })()`,
-    });
-    let dialogOpen = false;
-    active.cdp.on("Page.javascriptDialogOpening", () => {
-      dialogOpen = true;
-    });
-    await ledger.refresh(active.surface.id);
-    await waitForBrowserState(() => dialogOpen);
-    const beforeDialog = shown()?.favicon;
-    const dialogDeadline = Date.now() + 8_200;
-    await waitForBrowserState(() => Date.now() >= dialogDeadline);
-    expect(shown()?.favicon).toBe(beforeDialog);
-    expect(maximumIconEvaluations).toBeLessThanOrEqual(1);
-    await active.cdp.send("Page.handleJavaScriptDialog", { accept: true });
-    await check("dialog-resumes", [0, 0, 255]);
-    const updates: string[] = [];
-    let lastIcon = shown()?.favicon;
-    const unsubscribe = ledger.subscribe(() => {
-      const icon = shown()?.favicon;
-      if (icon && icon !== lastIcon) {
-        updates.push(icon);
-        lastIcon = icon;
-      }
-    });
-    try {
-      await evaluate(`(async () => {
-        const link=document.querySelector('link');
-        for(let index=0;index<50;index++) {
-          link.href='data:image/svg+xml,'+encodeURIComponent(${JSON.stringify(svg("COLOR"))}.replace('COLOR', index%2?'#ff0000':'#0000ff'));
-          await new Promise(resolve=>setTimeout(resolve,100));
-        }
-        link.href='/green.svg';
-      })()`);
-      await check("animation-converges", [0, 255, 0]);
-      expect(updates.length).toBeLessThanOrEqual(6);
-    } finally {
-      unsubscribe();
-    }
-    await observer.send("Runtime.evaluate", {
-      contextId: executionContextId,
-      expression: `(() => { const stop=iconOwner.stop; globalThis.iconStopped=false; iconOwner.stop=()=>{stop();globalThis.iconStopped=true}; })()`,
-    });
-    const beforeClose = fetches.filter((url) => url === `${origin}/slow.svg`).length;
-    await evaluate(`document.querySelector('link').href='/slow.svg'`);
-    await waitForBrowserState(
-      () => fetches.filter((url) => url === `${origin}/slow.svg`).length > beforeClose,
-    );
-    await ledger.close();
-    const stopped = await observer.send<{ result: { value: boolean } }>("Runtime.evaluate", {
-      contextId: executionContextId,
-      expression: "globalThis.iconStopped",
-      returnByValue: true,
-    });
-    expect(stopped.result.value).toBe(true);
-    expect(results).toHaveLength(48);
-  } finally {
-    await writeFile(
-      join(evidence, "journey.json"),
-      JSON.stringify(
-        {
-          engine: executablePath,
-          results,
-          requests,
-          fetches,
-          finalSurface: shown(),
-        },
-        null,
-        2,
-      ),
-    );
+      await evaluate(`(() => {
+        const style=document.createElement('style');style.textContent='body { display: none; }';
+        document.head.append(style);return getComputedStyle(document.body).display;
+      })()`),
+    ).toBe("block");
   }
+  expect(requests.filter((path) => path.startsWith("/svg-"))).toEqual([]);
+  fallback = false;
+  for (const path of ["/opaque-png", "/opaque-ico"]) {
+    await visit(path);
+    await check(path.slice(1), [255, 0, 0]);
+  }
+  fallback = true;
+  await visit("/inline");
+  await check("data-svg", [0, 0, 255]);
+  fallback = false;
+  await visit("/inline-png");
+  await check("data-png", [255, 0, 0]);
+  fallback = true;
+  await visit("/cdn");
+  await check("cross-origin", [0, 255, 0]);
+  await visit("/cross-site");
+  await check("cross-site-csp-redirect-doctype", [0, 255, 0]);
+  await visit("/cross-site-large");
+  await check("opaque-source-bound", [255, 0, 0]);
+  await visit("/fallback");
+  await check("ico-fallback", [255, 0, 0]);
+  await visit("/not-an-image");
+  await check("html-falls-back", [255, 0, 0]);
+  await visit("/csp");
+  await check("page-csp", [0, 0, 255]);
+  await visit("/large");
+  await check("large-source", [0, 0, 255]);
+  await visit("/broken");
+  await check("second-candidate", [0, 0, 255]);
+  await visit("/corrupt");
+  await check("corrupt-falls-back", [255, 0, 0]);
+  await visit("/oversized");
+  await check("bounded-source-falls-back", [255, 0, 0]);
+  await visit("/dynamic");
+  await check("initial", [255, 0, 0]);
+  await evaluate(`document.querySelector('link').href = '/blue.svg'`);
+  await check("late-mutation", [0, 0, 255]);
+  await evaluate(
+    `document.querySelector('link').href = URL.createObjectURL(new Blob([${JSON.stringify(svg("#00ff00"))}], {type:'image/svg+xml'}))`,
+  );
+  await check("blob", [0, 255, 0]);
+  for (const [name, href] of [
+    ["viewbox", "/viewbox.svg"],
+    ["opaque-viewbox", `http://localhost:${cdnAddress.port}/viewbox.svg`],
+    ["opaque-large", `http://localhost:${cdnAddress.port}/large.svg`],
+    ["opaque-chunked", `http://localhost:${cdnAddress.port}/chunked.svg`],
+  ]) {
+    await evaluate(`document.querySelector('link').href = '/red.png'`);
+    await check(`${name}-reset`, [255, 0, 0]);
+    await evaluate(`document.querySelector('link').href = ${JSON.stringify(href)}`);
+    await check(name!, [0, 255, 0]);
+  }
+  const cachedIcon = `http://localhost:${cdnAddress.port}/cached.svg`;
+  await evaluate(`document.querySelector('link').href = '/red.png'`);
+  await check("before-opaque-cache", [255, 0, 0]);
+  await evaluate(`document.querySelector('link').href = ${JSON.stringify(cachedIcon)}`);
+  await check("opaque-cache-first", [0, 255, 0]);
+  await evaluate(`document.querySelector('link').href = '/red.png'`);
+  await check("before-cache-reuse", [255, 0, 0]);
+  await evaluate(
+    `void fetch(${JSON.stringify(cachedIcon)}, {mode:'no-cors'}); document.querySelector('link').href = ${JSON.stringify(cachedIcon)}`,
+  );
+  await check("opaque-cache-reuse-concurrent-fetch", [0, 255, 0]);
+  await visit("/reload");
+  await check("before-reload", [0, 0, 255]);
+  version = "#00ff00";
+  const previousDocument = shown()?.documentId;
+  await active.cdp.send("Page.reload");
+  await waitForBrowserState(() => shown()?.documentId !== previousDocument && !shown()?.loading);
+  await check("same-url-reload", [0, 255, 0]);
+  await visit("/private");
+  await check("private-uses-fallback", [255, 0, 0]);
+  await waitForBrowserState(
+    () => fetches.filter((url) => url === `${origin}/private.svg`).length >= 2,
+  );
+  await waitForBrowserState(() => privateAcquisitionFinished);
+  privateReady = true;
+  await active.cdp.send("Network.setCookie", { name: "session", value: "yes", url: origin });
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now + 5_001);
+  try {
+    await ledger.refresh(active.surface.id);
+  } finally {
+    clock.mockRestore();
+  }
+  await check("credentialed-retry", [0, 0, 255]);
+  await active.cdp.send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-color-scheme", value: "light" }],
+  });
+  await visit("/media");
+  await check("media-light", [255, 0, 0]);
+  await active.cdp.send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-color-scheme", value: "dark" }],
+  });
+  await check("media-change", [0, 0, 255]);
+  await visit("/slow");
+  await waitForBrowserState(() => slowResponses.size > 0);
+  await visit("/dynamic");
+  await check("navigation-wins", [255, 0, 0]);
+  releaseSlow();
+  await settleCommands();
+  await check("stale-result-rejected", [255, 0, 0]);
+  await active.cdp.send("Page.navigate", { url: "about:blank" });
+  await waitForBrowserState(() => shown()?.url === "about:blank" && !shown()?.favicon);
+  rejectSetup = "bootstrap";
+  await visit("/svg");
+  await waitForBrowserState(() => rejectSetup === null);
+  await ledger.refresh(active.surface.id);
+  await check("bootstrap-recovery", [0, 0, 255]);
+  const observer = await active.page.agentCdp();
+  cleanup.push(() => observer.detach());
+  const { executionContextId } = await observer.send<{ executionContextId: number }>(
+    "Page.createIsolatedWorld",
+    { frameId: await active.page.targetId(), worldName: "opensteer-favicon" },
+  );
+  await observer.send("Runtime.evaluate", {
+    contextId: executionContextId,
+    expression: `(() => { const plan=iconOwner.plan; iconOwner.plan=()=>{iconOwner.plan=plan;alert('favicon deadline');return plan()}; })()`,
+  });
+  let dialogOpen = false;
+  active.cdp.on("Page.javascriptDialogOpening", () => {
+    dialogOpen = true;
+  });
+  await ledger.refresh(active.surface.id);
+  await waitForBrowserState(() => dialogOpen);
+  const beforeDialog = shown()?.favicon;
+  const dialogDeadline = Date.now() + 8_200;
+  await waitForBrowserState(() => Date.now() >= dialogDeadline);
+  expect(shown()?.favicon).toBe(beforeDialog);
+  expect(maximumIconEvaluations).toBeLessThanOrEqual(1);
+  await active.cdp.send("Page.handleJavaScriptDialog", { accept: true });
+  await check("dialog-resumes", [0, 0, 255]);
+  const updates: string[] = [];
+  let lastIcon = shown()?.favicon;
+  const unsubscribe = ledger.subscribe(() => {
+    const icon = shown()?.favicon;
+    if (icon && icon !== lastIcon) {
+      updates.push(icon);
+      lastIcon = icon;
+    }
+  });
+  try {
+    await evaluate(`(async () => {
+      const link=document.querySelector('link');
+      for(let index=0;index<50;index++) {
+        link.href='data:image/svg+xml,'+encodeURIComponent(${JSON.stringify(svg("COLOR"))}.replace('COLOR', index%2?'#ff0000':'#0000ff'));
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      link.href='/green.svg';
+    })()`);
+    await check("animation-converges", [0, 255, 0]);
+    expect(updates.length).toBeLessThanOrEqual(6);
+  } finally {
+    unsubscribe();
+  }
+  await observer.send("Runtime.evaluate", {
+    contextId: executionContextId,
+    expression: `(() => { const stop=iconOwner.stop; globalThis.iconStopped=false; iconOwner.stop=()=>{stop();globalThis.iconStopped=true}; })()`,
+  });
+  const beforeClose = fetches.filter((url) => url === `${origin}/slow.svg`).length;
+  await evaluate(`document.querySelector('link').href='/slow.svg'`);
+  await waitForBrowserState(
+    () => fetches.filter((url) => url === `${origin}/slow.svg`).length > beforeClose,
+  );
+  await ledger.close();
+  const stopped = await observer.send<{ result: { value: boolean } }>("Runtime.evaluate", {
+    contextId: executionContextId,
+    expression: "globalThis.iconStopped",
+    returnByValue: true,
+  });
+  expect(stopped.result.value).toBe(true);
+  expect(results).toHaveLength(48);
 }, 60_000);

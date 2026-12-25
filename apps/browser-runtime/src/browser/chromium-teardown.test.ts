@@ -2,11 +2,8 @@ import childProcess, { execFileSync } from "node:child_process";
 import { connect, createServer, type Socket } from "node:net";
 import { once } from "node:events";
 
-import { mkdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { chromium } from "playwright-core";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { BrowserLaunchRequest } from "@opensteer/browser-runtime-core";
 import { validClaims } from "@opensteer/browser-runtime-core/test-support";
@@ -17,24 +14,12 @@ import {
 } from "./browser-test-lifecycle.js";
 
 const executablePath = findChromium();
-const evidence: Record<string, unknown>[] = [];
 const request: BrowserLaunchRequest = {
   initialViewport: { devicePixelRatio: 1, height: 600, width: 800 },
   partitionKey: `session:${validClaims().sessionId}`,
   sessionId: validClaims().sessionId,
   storage: { kind: "guest" },
 };
-
-afterAll(async () => {
-  const directory =
-    process.env.OPENSTEER_CHROMIUM_TEARDOWN_E2E_ARTIFACT_DIR ??
-    join(tmpdir(), "opensteer-chromium-teardown-e2e");
-  await mkdir(directory, { recursive: true });
-  await writeFile(
-    join(directory, `teardown-${process.pid}.json`),
-    `${JSON.stringify({ executablePath, evidence }, null, 2)}\n`,
-  );
-});
 
 describe.skipIf(process.platform === "win32")("owned Chromium teardown", () => {
   it("ends a stopped process and its children before resolving concurrent close calls", async () => {
@@ -47,7 +32,6 @@ describe.skipIf(process.platform === "win32")("owned Chromium teardown", () => {
     const processes = processInventory(inventory);
     const pid = processes.find((entry) => entry.type === "browser")!.id;
     process.kill(pid, "SIGSTOP");
-    const started = performance.now();
     try {
       const first = browser.close();
       expect(browser.close()).toBe(first);
@@ -55,12 +39,6 @@ describe.skipIf(process.platform === "win32")("owned Chromium teardown", () => {
         timeoutError: () => new Error("Owner close waited for a stopped Chromium."),
       });
       const surviving = processes.filter((entry) => alive(entry.id));
-      evidence.push({
-        scenario: "stopped-process",
-        pid,
-        closeMs: performance.now() - started,
-        surviving,
-      });
       expect(surviving).toEqual([]);
       await browser.close();
     } finally {
@@ -80,7 +58,6 @@ describe.skipIf(process.platform === "win32")("owned Chromium teardown", () => {
     const page = browser.context.pages()[0]!;
     const raw = await page.cdp();
     process.kill(pid, "SIGSTOP");
-    const started = performance.now();
     try {
       await withTimeout(raw.close(), 1_000, {
         timeoutError: () => new Error("A subsidiary detach blocked its owner."),
@@ -92,12 +69,6 @@ describe.skipIf(process.platform === "win32")("owned Chromium teardown", () => {
         timeoutError: () => new Error("Owner close waited for its browser CDP detach."),
       });
       expect(alive(pid)).toBe(false);
-      evidence.push({
-        scenario: "lifo-detach",
-        pid,
-        closeMs: performance.now() - started,
-        alive: alive(pid),
-      });
     } finally {
       killOwnedGroup(pid);
     }
@@ -121,19 +92,12 @@ describe.skipIf(process.platform === "win32")("owned Chromium teardown", () => {
       .send("Runtime.evaluate", { expression: "confirm('Still open?')" })
       .catch(() => undefined);
     await withBrowserTestSignal(opened);
-    const started = performance.now();
     try {
       await withTimeout(browser.close(), 2_000, {
         timeoutError: () => new Error("Owner close waited for a page dialog."),
       });
       await command;
       expect(alive(pid)).toBe(false);
-      evidence.push({
-        scenario: "dialog-and-command",
-        pid,
-        closeMs: performance.now() - started,
-        alive: alive(pid),
-      });
     } finally {
       killOwnedGroup(pid);
     }
@@ -173,7 +137,6 @@ describe.skipIf(process.platform === "win32")("owned Chromium teardown", () => {
       if (result?.type === "return") pid = result.value.pid;
       expect(pid).toBeDefined();
       expect(alive(pid!)).toBe(false);
-      evidence.push({ scenario: "listener-failure", pid, alive: alive(pid!) });
     } finally {
       if (pid) killOwnedGroup(pid);
       const closed = new Promise<void>((resolve, reject) =>
@@ -210,7 +173,6 @@ describe.skipIf(process.platform === "win32")("owned Chromium teardown", () => {
       ).rejects.toThrow("Injected connection failure");
       expect(pid).toBeDefined();
       expect(alive(pid!)).toBe(false);
-      evidence.push({ scenario: "startup-failure", pid, alive: alive(pid!) });
     } finally {
       if (pid) killOwnedGroup(pid);
     }

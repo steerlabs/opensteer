@@ -1,8 +1,5 @@
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   ModelSelectionSchema,
@@ -30,12 +27,6 @@ const modelSelection = ModelSelectionSchema.parse({
   },
   providerId: "openai",
 });
-const evidence: {
-  readonly change: string;
-  readonly stage: string;
-  readonly posts: number;
-  readonly skip: string;
-}[] = [];
 integration("notification rechecks against committed PostgreSQL facts", () => {
   let stack: VerticalStack;
   let recipientId: UserId;
@@ -97,10 +88,6 @@ integration("notification rechecks against committed PostgreSQL facts", () => {
   }, 120_000);
   afterAll(async () => {
     await stack?.close();
-    const directory = await mkdtemp(join(tmpdir(), "opensteer-notification-rechecks-"));
-    const path = join(directory, "rechecks.json");
-    await writeFile(path, JSON.stringify(evidence, null, 2) + "\n");
-    console.info(`Notification recheck artifact: ${path}`);
   }, 60_000);
   it.each([
     ["read", "readiness"],
@@ -294,12 +281,6 @@ integration("notification rechecks against committed PostgreSQL facts", () => {
           answer: "Request was answered before the notification was published",
         }[change],
       );
-      evidence.push({
-        change,
-        stage,
-        posts,
-        skip,
-      });
     },
     60_000,
   );
@@ -377,12 +358,6 @@ integration("notification rechecks against committed PostgreSQL facts", () => {
       await dispatcher.drain();
       expect(live).toEqual(decisions.map(({ view }) => view.id));
       expect(errors).toEqual([]);
-      evidence.push({
-        change: "expiry",
-        stage: "exact push-window boundary",
-        posts: 0,
-        skip: "Notification expired before it could be published",
-      });
     } finally {
       await dispatcher.close();
     }

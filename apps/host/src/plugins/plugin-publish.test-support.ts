@@ -93,8 +93,6 @@ export async function seedServerPlugin(
     readonly name: string;
     readonly descriptor?: PluginServerDescriptor;
     readonly pluginId?: string;
-    /** `"server"` when the server serves the plugin's page. */
-    readonly pageSource?: "server" | null;
     readonly threadId?: ThreadId | null;
     readonly runId?: RunId | null;
   },
@@ -130,7 +128,7 @@ export async function seedServerPlugin(
       name: input.name,
       threadId: input.threadId ?? null,
       runId: input.runId ?? null,
-      pageSource: input.pageSource ?? null,
+      pageSource: null,
       server: descriptor,
       stagedServer: { computerId: staged.computerId, generation: staged.generation, tools: [] },
     }),
@@ -173,18 +171,11 @@ export class PagePlugins {
       originConnectionId: scope.originConnectionId ?? null,
     });
     if (reserved.kind !== "reserved") throw new Error("Expected a new version");
-    const binding = input.pluginBinding
-      ? {
-          originConnectionId: input.pluginBinding.originConnectionId,
-          subject: input.pluginBinding.subject,
-          connection: input.pluginBinding.connection,
-          widening: input.pluginBinding.widening,
-        }
-      : {
-          originConnectionId: scope.originConnectionId ?? null,
-          subject: { kind: "person" as const },
-          widening: "none" as const,
-        };
+    const binding = input.pluginBinding ?? {
+      originConnectionId: scope.originConnectionId ?? null,
+      subject: { kind: "person" as const },
+      widening: "none" as const,
+    };
     await commitPersonalMutation(this.#database, (tx) =>
       this.#plugins.commitVersion(tx, {
         ownerId: scope.userId,

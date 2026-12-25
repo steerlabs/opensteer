@@ -49,25 +49,23 @@ export async function seedDeviceApproval(
     /** A Mac app's identity; a phone screen names none. */
     readonly app?: { readonly bundleId: string; readonly displayName: string };
     readonly definitionId?: string;
-    readonly status?: "connected" | "revoked";
     readonly blockedAt?: Date | null;
   },
 ) {
   const app = input.app ? { ...input.app, teamId: null } : null;
   const thing = thingKey(input.definitionId ?? "macos-app", app);
   const deviceId = DeviceIdSchema.parse(input.deviceId);
-  if (input.status !== "revoked")
-    await database
-      .insertInto("deviceRules")
-      .values({
-        deviceId,
-        thing,
-        app: app ? sql`${JSON.stringify(app)}::jsonb` : null,
-        access: "read-write",
-        rule: input.blockedAt ? "refuse" : "allow",
-        tools: null,
-        updatedAt: new Date(),
-      })
-      .execute();
+  await database
+    .insertInto("deviceRules")
+    .values({
+      deviceId,
+      thing,
+      app: app ? sql`${JSON.stringify(app)}::jsonb` : null,
+      access: "read-write",
+      rule: input.blockedAt ? "refuse" : "allow",
+      tools: null,
+      updatedAt: new Date(),
+    })
+    .execute();
   return deviceThingId(deviceId, thing);
 }

@@ -52,7 +52,6 @@ integration("Personal computer membership", () => {
   }, 120_000);
 
   let scenario: ShellAccessScenario | undefined;
-  let serverScenario: ShellAccessScenario | undefined;
 
   beforeEach(async () => {
     await resetMachineAccessDatabase(databaseUrl);
@@ -61,8 +60,6 @@ integration("Personal computer membership", () => {
   afterEach(async () => {
     await scenario?.close();
     scenario = undefined;
-    await serverScenario?.close();
-    serverScenario = undefined;
   }, 60_000);
 
   it("ends the reachable computer's sessions and drops it when remote access changes", async () => {
@@ -148,26 +145,8 @@ integration("Personal computer membership", () => {
     // The step the Host takes between an identity proof and registration. It
     // commits against the route that exists right now, which is the whole
     // reason it has to say which route that was.
-    const admitted = await host.store.authenticateRunnerConnection(
-      RunnerDescriptorSchema.parse({
-        bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
-        capabilities: [],
-        modules: { shell: { hostPublicKey: target.hostPublicKey, platform: "darwin" } },
-        name: target.name,
-        runnerId: target.runnerId,
-        runnerKind: "local",
-        runtimeVersion: "integration",
-      }),
-    );
-    const identity = {
-      allowedModules: admitted.allowedModules,
-      connectionGeneration: admitted.connectionGeneration,
-      environmentIds: admitted.environmentIds,
-      personalRemoteAccessGeneration: admitted.personalRemoteAccessGeneration,
-      runnerId: admitted.runnerId,
-      runnerKind: admitted.runnerKind,
-    };
-    expect(admitted.personalRemoteAccessGeneration).toEqual(expect.any(Number));
+    const identity = await admit(host, target);
+    expect(identity.personalRemoteAccessGeneration).toEqual(expect.any(Number));
     // Nothing has moved yet, so this connection would become a computer.
     await expect(authorizeRunnerRegistration(host.store, identity)).resolves.toBeUndefined();
 
@@ -179,7 +158,7 @@ integration("Personal computer membership", () => {
       mode: "off",
       routeOrigin: null,
     });
-    expect(reconfigured.generation).not.toBe(admitted.personalRemoteAccessGeneration);
+    expect(reconfigured.generation).not.toBe(identity.personalRemoteAccessGeneration);
 
     await expect(authorizeRunnerRegistration(host.store, identity)).rejects.toMatchObject({
       code: "forbidden",
@@ -207,34 +186,7 @@ integration("Personal computer membership", () => {
     );
     const sessionsBefore = (await shellSessionRows(host)).length;
 
-    const admitted = await host.store.authenticateRunnerConnection(
-      RunnerDescriptorSchema.parse({
-        bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
-        capabilities: [],
-        modules: { shell: { hostPublicKey: target.hostPublicKey, platform: "darwin" } },
-        name: target.name,
-        runnerId: target.runnerId,
-        runnerKind: "local",
-        runtimeVersion: "integration",
-      }),
-    );
-    const identity = {
-      ...RunnerDescriptorSchema.parse({
-        bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
-        capabilities: [],
-        modules: { shell: { hostPublicKey: target.hostPublicKey, platform: "darwin" } },
-        name: target.name,
-        runnerId: target.runnerId,
-        runnerKind: "local",
-        runtimeVersion: "integration",
-      }),
-      allowedModules: admitted.allowedModules,
-      connectionGeneration: admitted.connectionGeneration,
-      connectionId: `rcn_${randomUUID()}`,
-      connectionLeaseId: `rls_${randomUUID()}`,
-      environmentIds: admitted.environmentIds,
-      personalRemoteAccessGeneration: admitted.personalRemoteAccessGeneration,
-    } as never as RunnerIdentity;
+    const identity = await admit(host, target);
     const fenced: RunnerIdentity = { ...identity, fence: { ...identity } };
 
     // The interleaving the post-insert read exists for, forced through the one
@@ -356,4 +308,30 @@ async function waitForMachines(
     return ready(latest);
   });
   return latest;
+}
+
+/** Admits the computer as the Host does after its identity proof, before it is registered. */
+async function admit(
+  host: ShellAccessScenario["host"],
+  target: ShellAccessScenario["target"],
+): Promise<RunnerIdentity> {
+  const descriptor = RunnerDescriptorSchema.parse({
+    bootId: RunnerBootIdSchema.parse(`rbt_${randomUUID()}`),
+    capabilities: [],
+    modules: { shell: { hostPublicKey: target.hostPublicKey, platform: "darwin" } },
+    name: target.name,
+    runnerId: target.runnerId,
+    runnerKind: "local",
+    runtimeVersion: "integration",
+  });
+  const admitted = await host.store.authenticateRunnerConnection(descriptor);
+  return {
+    ...descriptor,
+    allowedModules: admitted.allowedModules,
+    connectionGeneration: admitted.connectionGeneration,
+    connectionId: `rcn_${randomUUID()}`,
+    connectionLeaseId: `rls_${randomUUID()}`,
+    environmentIds: admitted.environmentIds,
+    personalRemoteAccessGeneration: admitted.personalRemoteAccessGeneration,
+  } as never as RunnerIdentity;
 }

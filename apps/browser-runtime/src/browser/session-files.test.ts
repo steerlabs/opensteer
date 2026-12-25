@@ -27,7 +27,6 @@ import {
  * channel reach real pages through a file input, a file chooser, and a drop,
  * byte for byte; every path outside the session's folder is refused; and a
  * profile in use saves its changed state on the interval, not only at close.
- * The run writes a JSON report to the system temporary directory.
  */
 const executablePath = findChromium();
 
@@ -36,7 +35,6 @@ describe("Browser Session files and profile saving in real Chromium", () => {
     "delivers staged files to inputs, choosers and drops, refuses other paths, and saves profile state while in use",
     { timeout: 60_000 },
     async () => {
-      const report: Record<string, unknown> = { chromium: executablePath };
       const server = await uploadPage();
       cleanup.push(() => new Promise((resolve) => server.close(() => resolve())));
       const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -82,7 +80,6 @@ describe("Browser Session files and profile saving in real Chromium", () => {
       const stagedSecond = await stage(cdp, second);
       expect(stagedPhoto.startsWith(path.join(filesRoot, claims.sessionId) + path.sep)).toBe(true);
       expect(path.basename(stagedPhoto)).toBe("mattress photo.png");
-      report.staged = [stagedPhoto, stagedSecond];
 
       // A file input, as a page's own <input type=file>.
       await setFiles(cdp, page, "#single", [stagedPhoto]);
@@ -142,7 +139,6 @@ describe("Browser Session files and profile saving in real Chromium", () => {
       });
       expect(received.hidden).toMatchObject({ files: [expected.photo], trusted: true });
       expect(received.drop).toMatchObject({ files: [expected.second] });
-      report.received = received;
 
       // Every other path, and every other way to name one, is refused.
       const refusals: Record<string, string> = {};
@@ -228,16 +224,11 @@ describe("Browser Session files and profile saving in real Chromium", () => {
         size: 6,
       });
       expect(refusals["outside file"]).toMatch(/staged for this Browser Session/u);
-      report.refusals = refusals;
 
       // Ending the session removes its files.
       await attachment.close();
       expect(existsSync(path.join(filesRoot, claims.sessionId))).toBe(false);
       expect(await readdir(filesRoot)).toEqual([]);
-
-      const reportPath = path.join(tmpdir(), `opensteer-session-files-e2e-${Date.now()}.json`);
-      await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`);
-      process.stdout.write(`session files E2E report: ${reportPath}\n`);
     },
   );
 });

@@ -1,8 +1,5 @@
 import { once } from "node:events";
-import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import { BrowserRuntime } from "@opensteer/browser-runtime-core";
 import {
@@ -68,7 +65,6 @@ it.each([false, true])(
     const id = surfaces()[0]!.id;
     const send = (message: object) =>
       attachment.handle(JSON.stringify({ ...message, surfaceId: id }));
-    const trace: Record<string, unknown>[] = [];
     const observe = async (url: string, back: boolean, forward: boolean) => {
       await waitForBrowserMessages(
         sink,
@@ -78,14 +74,7 @@ it.each([false, true])(
           (negotiated
             ? surfaces()[0]?.canGoBack === back && surfaces()[0]?.canGoForward === forward
             : true),
-      ).catch(async (error: unknown) => {
-        await writeFile(
-          `/tmp/opensteer-chrome-browser/w3-evidence/runtime-failure-${negotiated}.json`,
-          JSON.stringify({ expected: { url, back, forward }, messages: sink.messages }, null, 2),
-        );
-        throw error;
-      });
-      trace.push({ surface: surfaces()[0], assetRequests });
+      );
     };
     if (negotiated)
       await waitForBrowserMessages(
@@ -140,14 +129,5 @@ it.each([false, true])(
         expect(BrowserTabRecordSchema.safeParse(surface).success).toBe(true);
       expect(assetRequests).toBe(beforeReload);
     }
-    const evidence = join(
-      process.env.OPENSTEER_NAVIGATION_EVIDENCE_DIR ?? join(tmpdir(), "opensteer-navigation"),
-      `runtime-${negotiated ? "negotiated" : "old-host"}.json`,
-    );
-    await mkdir(join(evidence, ".."), { recursive: true });
-    await writeFile(
-      evidence,
-      JSON.stringify({ negotiated, trace, assetRequests, beforeReload, passed: true }, null, 2),
-    );
   },
 );
