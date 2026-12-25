@@ -501,6 +501,31 @@
   height: 15px;
 }
 
+.sign-in-card__facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: 0;
+  list-style: none;
+}
+
+.sign-in-card__facts li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  color: var(--muted);
+  font-size: var(--text-md);
+  line-height: 1.45;
+}
+
+.sign-in-card__facts svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+  color: var(--muted-dim);
+}
+
 .sign-in-card__meta {
   color: var(--muted);
 }

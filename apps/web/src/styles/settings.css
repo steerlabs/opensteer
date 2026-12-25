@@ -2171,6 +2171,12 @@ a.connected-agents__row:focus-visible {
 .messaging-me > .card__row-body {
   flex: 1 1 18rem;
 }
+.messaging-chats__list {
+  display: grid;
+  gap: var(--space-4);
+  padding: 0;
+  list-style: none;
+}
 
 /* Leave room for the Linux status and key fingerprints. Move wide actions
    below the text before a long button squeezes it into a few words per line. */
