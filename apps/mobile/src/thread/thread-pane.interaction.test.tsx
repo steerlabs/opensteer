@@ -1600,8 +1600,6 @@ function fakeHost(initial: FixtureHostSnapshot) {
     load: vi.fn(async () => undefined),
     loadEarlierTranscript,
     loadDeferredWork,
-    // Asked 120 ms after an @ opens, which a test that ends sooner never sees.
-    searchFiles: vi.fn(async () => ({ status: "ok" as const, entries: [] })),
     readAttachment: vi.fn(async () => new Blob()),
     discardAttachment: vi.fn(async () => undefined),
     visitThread: vi.fn(async () => undefined),
