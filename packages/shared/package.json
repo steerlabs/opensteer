@@ -40,6 +40,7 @@
     "./envParsing": "./src/envParsing.ts",
     "./fileDigest": "./src/fileDigest.ts",
     "./hostPlatform": "./src/hostPlatform.ts",
+    "./healthCheckLogs": "./src/healthCheckLogs.ts",
     "./httpEndpoint": "./src/httpEndpoint.ts",
     "./httpServer": "./src/httpServer.ts",
     "./imageType": "./src/imageType.ts",
@@ -96,6 +97,14 @@
   "scripts": {
     "clean": "node ../../scripts/clean.mjs dist *.tsbuildinfo",
     "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "fastify": "^5.12.9"
+  },
+  "peerDependenciesMeta": {
+    "fastify": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/mdast": "4.0.4",

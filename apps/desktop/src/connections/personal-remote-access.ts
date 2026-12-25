@@ -14,6 +14,7 @@ import type {
 } from "../supervisor/personal-host-connect-orchestrator.js";
 import {
   PersonalHostRuntimeRecordSchema,
+  assertSamePersonalHostAuthority,
   type PersonalHostRuntimeRecord,
   type PersonalHostRuntimeSource,
 } from "../supervisor/personal-host-runtime.js";
@@ -35,7 +36,7 @@ export interface PersonalHostConnectComponents {
 export class DesktopPersonalRemoteAccessService {
   readonly #connectFactory: (runtime: PersonalHostRuntimeRecord) => PersonalHostConnectComponents;
   #connectInstance: {
-    readonly authority: string;
+    readonly runtime: PersonalHostRuntimeRecord;
     readonly value: PersonalHostConnectComponents;
   } | null = null;
   readonly #connectUnavailableDetail: string | null;
@@ -95,7 +96,7 @@ export class DesktopPersonalRemoteAccessService {
     if (!runtime) return this.#set(emptyStatus());
     const parsedRuntime = PersonalHostRuntimeRecordSchema.parse(runtime);
     const hostStatus = await this.#host.status();
-    const components = this.#connectFor(parsedRuntime);
+    const components = await this.#connectFor(parsedRuntime);
     if (hostStatus.mode === "private") {
       // Private is an independent Host-owned route. Any stale Connect intent
       // is authority-reducing cleanup only and must never replace it.
@@ -147,14 +148,14 @@ export class DesktopPersonalRemoteAccessService {
         if (request.mode === "connect") return this.#startConnect(runtime, current);
         if (current.mode === "connect") {
           this.#set(fromHost(runtime, current, "revoking", null, true));
-          const components = this.#connectFor(runtime);
+          const components = await this.#connectFor(runtime);
           await this.#quiesceConnect(components);
           await this.#host.disableConnect();
           await components.teardown.disable();
         }
         if (request.mode === "off") {
           if (current.mode !== "connect") {
-            const components = this.#connectFor(runtime);
+            const components = await this.#connectFor(runtime);
             await this.#quiesceConnect(components);
             await this.#host.disableConnect();
             await components.teardown.reconcileIfPresent();
@@ -217,7 +218,7 @@ export class DesktopPersonalRemoteAccessService {
   rotate(operationId: ConnectOperationId): Promise<DesktopPersonalRemoteAccessStatus> {
     return this.#serialize(async () => {
       const runtime = await this.#requireRuntime();
-      const management = this.#connectFor(runtime).management;
+      const { management } = await this.#connectFor(runtime);
       if (!management) throw new Error("Connect is unavailable in this build.");
       const result = await management.rotate(operationId);
       if (result.state !== "enabled")
@@ -231,7 +232,7 @@ export class DesktopPersonalRemoteAccessService {
   repair(operationId?: ConnectOperationId): Promise<DesktopPersonalRemoteAccessStatus> {
     return this.#serialize(async () => {
       const runtime = await this.#requireRuntime();
-      const management = this.#connectFor(runtime).management;
+      const { management } = await this.#connectFor(runtime);
       if (!management) throw new Error("Connect is unavailable in this build.");
       this.#set(fromHost(runtime, await this.#host.status(), "provisioning", null, true));
       const result = await management.repair(operationId);
@@ -244,12 +245,13 @@ export class DesktopPersonalRemoteAccessService {
 
   resumeDesiredConnect(): Promise<DesktopPersonalRemoteAccessStatus> {
     if (this.#shutdown) return Promise.resolve(this.#status);
-    const management = this.#connectInstance?.value.management;
-    if (!management) return this.initialize();
+    if (!this.#connectInstance?.value.management) return this.initialize();
     return this.#serialize(async () => {
       const runtime = await this.#runtime.current();
       if (!runtime) return this.#set(emptyStatus());
       const parsedRuntime = PersonalHostRuntimeRecordSchema.parse(runtime);
+      const { management } = await this.#connectFor(parsedRuntime);
+      if (!management) throw new Error("Connect is unavailable in this build.");
       const result = await management.nudge();
       const hostStatus = await this.#host.status();
       if (result.state !== "disabled" && result.state !== "enabled") {
@@ -300,7 +302,7 @@ export class DesktopPersonalRemoteAccessService {
   disableConnectForUnlink(): Promise<DesktopPersonalRemoteAccessStatus> {
     return this.#runWithStatus(async () => {
       const runtime = await this.#requireRuntime();
-      const components = this.#connectFor(runtime);
+      const components = await this.#connectFor(runtime);
       await this.#quiesceConnect(components);
       const current = await this.#host.status();
       if (current.mode === "connect") await this.#host.disableConnect();
@@ -311,7 +313,8 @@ export class DesktopPersonalRemoteAccessService {
   revokeConnectResourceForUnlink(operationId: ConnectOperationId): Promise<void> {
     return this.#runWithStatus(async () => {
       const runtime = await this.#requireRuntime();
-      await this.#connectFor(runtime).teardown.revokeResourceForUnlink(operationId);
+      const { teardown } = await this.#connectFor(runtime);
+      await teardown.revokeResourceForUnlink(operationId);
     });
   }
 
@@ -327,7 +330,7 @@ export class DesktopPersonalRemoteAccessService {
   async #enableConnect(
     runtime: PersonalHostRuntimeRecord,
   ): Promise<DesktopPersonalRemoteAccessStatus> {
-    const connect = this.#connectFor(runtime).management;
+    const connect = (await this.#connectFor(runtime)).management;
     if (!connect) {
       throw new Error(this.#connectUnavailableDetail ?? "Opensteer Connect is unavailable.");
     }
@@ -352,12 +355,24 @@ export class DesktopPersonalRemoteAccessService {
     return PersonalHostRuntimeRecordSchema.parse(runtime);
   }
 
-  #connectFor(runtime: PersonalHostRuntimeRecord): PersonalHostConnectComponents {
+  /**
+   * The one connector of this Mac's Home, with what keeps it up. A Home that restarted keeps its
+   * own, tunnel and all. That of another Home is stopped first: left alone, it would go on, or
+   * start again by its own timer, beside the new one.
+   */
+  async #connectFor(runtime: PersonalHostRuntimeRecord): Promise<PersonalHostConnectComponents> {
+    const existing = this.#connectInstance;
+    const kept = existing !== null && isSameHome(existing.runtime, runtime);
+    if (existing && !kept) {
+      await this.#quiesceConnect(existing.value);
+      // That can take a while, and this Mac's Home may be another by now, or gone.
+      if (!isSameHome(await this.#requireRuntime(), runtime))
+        throw new Error("Opensteer on this Mac changed meanwhile. Try again.");
+    }
     if (this.#shutdown) throw new Error("Personal remote access is stopping.");
-    const authority = JSON.stringify(runtime);
-    if (this.#connectInstance?.authority === authority) return this.#connectInstance.value;
+    if (kept) return existing.value;
     const value = this.#connectFactory(runtime);
-    this.#connectInstance = { authority, value };
+    this.#connectInstance = { runtime, value };
     return value;
   }
 
@@ -428,6 +443,16 @@ export class DesktopPersonalRemoteAccessService {
     this.#status = DesktopPersonalRemoteAccessStatusSchema.parse(status);
     for (const listener of this.#listeners) listener(this.#status);
     return this.#status;
+  }
+}
+
+/** Whether both are one Home, whenever each was seen to run. */
+function isSameHome(left: PersonalHostRuntimeRecord, right: PersonalHostRuntimeRecord): boolean {
+  try {
+    assertSamePersonalHostAuthority(left, right);
+    return true;
+  } catch {
+    return false;
   }
 }
 

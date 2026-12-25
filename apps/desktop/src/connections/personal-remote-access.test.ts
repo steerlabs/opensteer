@@ -1,23 +1,35 @@
+import { renameSync } from "node:fs";
+import path from "node:path";
 import { RemoteAccessHelperUnavailableError } from "../releases/cloudflared-release.js";
 import { remoteAccessFailureDetail } from "./remote-administration-executor.js";
 import { createId } from "@opensteer/core";
 import {
   ConnectOperationIdSchema,
   PersonalHostAccessRouteEnvelopeSchema,
+  type ConnectCredentialResponse,
   type PersonalHostAccessRouteEnvelope,
 } from "@opensteer/control-plane-protocol";
+import { hostKeyFingerprint } from "@opensteer/deployment-authority";
 import {
   PersonalRemoteAccessStatusSchema,
   type PersonalRemoteAccessStatus,
 } from "@opensteer/protocol";
-import { describe, expect, it } from "vitest";
-import type { PersonalHostConnectOrchestrator } from "../supervisor/personal-host-connect-orchestrator.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { testConnectors } from "../supervisor/cloudflared-connector-test-support.js";
+import {
+  PersonalHostConnectOrchestrator,
+  PersonalHostConnectTeardownCoordinator,
+} from "../supervisor/personal-host-connect-orchestrator.js";
+import type { DesktopConnectCredentialState } from "../secrets/connect-credential-store.js";
 import { DesktopPersonalAccountMutationCoordinator } from "../account/personal-account-mutation.js";
 import {
   DesktopPersonalRemoteAccessService,
   type PersonalHostConnectComponents,
 } from "./personal-remote-access.js";
-import { type PersonalHostRuntimeRecord } from "../supervisor/personal-host-runtime.js";
+import {
+  type PersonalHostConnectProjection,
+  type PersonalHostRuntimeRecord,
+} from "../supervisor/personal-host-runtime.js";
 import { testPersonalHostRuntime } from "../supervisor/personal-host-runtime-test-support.js";
 
 describe("DesktopPersonalRemoteAccessService", () => {
@@ -414,6 +426,211 @@ describe("DesktopPersonalRemoteAccessService", () => {
     expect(fixture.events.slice(-2)).toEqual(["host:connect:1", "host:disable:connect:2"]);
   });
 });
+
+/** Real orchestrators and connector supervisors on a fake clock, wired as the app wires them. */
+describe("the connector of this Mac's Home", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("is kept, and is the only one to report, when the Home restarts", async () => {
+    const mac = await connectedMac();
+    await mac.homeReady({ ...mac.home, observedAt: new Date().toISOString() });
+    expect(mac.connectors.processes).toHaveLength(1);
+
+    mac.reports.splice(0);
+    mac.connectors.processes[0]!.ready = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(new Set(mac.reports)).toEqual(new Set(["offline"]));
+  });
+
+  it("starts once more when the Home was away for longer than a check", async () => {
+    const mac = await connectedMac();
+    await mac.homeAway(8_000);
+    expect(mac.connectors.running()).toHaveLength(0);
+    await mac.homeReady({ ...mac.home, observedAt: new Date().toISOString() });
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(mac.connectors.running()).toHaveLength(1);
+  });
+
+  it("does not come back beside that of the Home that moved here again", async () => {
+    const mac = await connectedMac();
+    mac.setAside();
+    await mac.homeAway(10 * 60_000);
+    await mac.homeReady(anotherHome(mac.home));
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(mac.connectors.running()).toHaveLength(1);
+    expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
+  });
+
+  it("ends before that of another Home starts, also when the Mac wakes just then", async () => {
+    const mac = await connectedMac();
+    mac.setAside();
+    const ready = mac.homeReady(anotherHome(mac.home));
+    const woken = mac.service.resumeDesiredConnect();
+    await Promise.all([ready, woken]);
+    expect(mac.mostAtOnce()).toBe(1);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(mac.mostAtOnce()).toBe(1);
+    expect(mac.connectors.running()).toEqual([mac.connectors.processes[1]]);
+  });
+
+  it("is that of the Home this Mac has once the one before has stopped", async () => {
+    const mac = await connectedMac();
+    mac.connectors.processes[0]!.ignoresTermination = true;
+    mac.setAside();
+    // One Home comes and is parked again while the connector before it is still stopping.
+    const parked = expect(mac.homeReady(anotherHome(mac.home))).rejects.toThrow("changed");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const current = anotherHome(mac.home);
+    const ready = mac.homeReady(current);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await Promise.all([parked, ready]);
+    expect(mac.made).toEqual([mac.home, current].map(({ discovery }) => discovery.hostInstanceId));
+    expect(mac.connectors.running()).toEqual([mac.connectors.processes[1]]);
+    expect(mac.service.status).toMatchObject({ mode: "connect", phase: "ready" });
+  });
+
+  it("is not replaced once the app quits", async () => {
+    const mac = await connectedMac();
+    mac.connectors.processes[0]!.ignoresTermination = true;
+    const ready = expect(mac.homeReady(anotherHome(mac.home))).rejects.toThrow("is stopping");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const quit = mac.service.shutdown();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await Promise.all([ready, quit]);
+    expect(mac.connectors.running()).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(mac.connectors.processes).toHaveLength(1);
+  });
+});
+
+/** Opensteer moved back to this Mac: the same Deployment, made here as another Host. */
+function anotherHome(home: PersonalHostRuntimeRecord): PersonalHostRuntimeRecord {
+  const origin = "http://127.0.0.1:4320";
+  return testPersonalHostRuntime({
+    ...home,
+    discovery: {
+      ...home.discovery,
+      canonicalOrigin: origin,
+      hostInstanceId: createId("hostInstance"),
+    },
+    localOrigin: origin,
+  });
+}
+
+/** A Mac whose Home has Remote access on, with its connector up. */
+async function connectedMac() {
+  const connectors = await testConnectors();
+  vi.useFakeTimers();
+  const home = personalRuntime();
+  let current: PersonalHostRuntimeRecord | null = home;
+  let host = new StatefulRemoteHost(home, []);
+  host.commitConnect();
+  const runtime = { current: async () => structuredClone(current) };
+  const stored: { current: DesktopConnectCredentialState | null } = { current: null };
+  const store = {
+    clear: async () => void (stored.current = null),
+    load: async () => structuredClone(stored.current),
+    save: async (_deploymentId: unknown, state: DesktopConnectCredentialState) =>
+      structuredClone((stored.current = state)),
+  };
+  const reports: string[] = [];
+  const projection = {
+    publish: async ({ state }: PersonalHostConnectProjection) => void reports.push(state),
+  };
+  let most = 0;
+  /** The Homes a connector set was made for. */
+  const made: string[] = [];
+  const service: DesktopPersonalRemoteAccessService = new DesktopPersonalRemoteAccessService({
+    connectFactory: (home) => {
+      made.push(home.discovery.hostInstanceId);
+      let management: PersonalHostConnectOrchestrator | null = null;
+      const supervisor = connectors.supervisor({
+        onStatus: (status) => {
+          most = Math.max(most, connectors.running().length);
+          management?.onConnectorStatus(status);
+        },
+        runtime,
+      });
+      const { deploymentId } = home.discovery;
+      const teardown = new PersonalHostConnectTeardownCoordinator({
+        deploymentId,
+        projection,
+        revocation: { revokeConnectResource: async () => undefined },
+        runtime,
+        store,
+        supervisor,
+      });
+      management = new PersonalHostConnectOrchestrator({
+        controlPlane: {
+          provision: async () => connectorCredential(home),
+          rotate: async () => connectorCredential(home),
+        },
+        deploymentId,
+        onConnectorReachChange: (healthy) => service.noteConnectorReach(healthy),
+        projection,
+        routes: {
+          configureConnect: async () => (await host.status()).route,
+          disableConnect: () => host.disableConnect(),
+        },
+        runtime,
+        store,
+        supervisor,
+        teardown,
+      });
+      return { management, teardown };
+    },
+    host: {
+      configureConnect: (origin) => host.configureConnect(origin),
+      configureConnectPrivate: (origin) => host.configureConnectPrivate(origin),
+      disableConnect: () => host.disableConnect(),
+      status: () => host.status(),
+    },
+    runtime,
+  });
+  await service.initialize();
+  expect(connectors.running()).toHaveLength(1);
+  return {
+    connectors,
+    home,
+    homeAway: async (milliseconds: number) => {
+      current = null;
+      await vi.advanceTimersByTimeAsync(milliseconds);
+    },
+    /** The app brings Remote access up each time this Mac's Home becomes ready. */
+    homeReady: (next: PersonalHostRuntimeRecord) => {
+      current = next;
+      host = new StatefulRemoteHost(next, []);
+      host.commitConnect();
+      return service.initialize();
+    },
+    made,
+    mostAtOnce: () => most,
+    reports,
+    service,
+    /** Opensteer moved to another computer: its folder is renamed, the credential in it. */
+    setAside: () => {
+      const folder = path.join(
+        connectors.dataDirectory,
+        "deployments",
+        home.discovery.deploymentId,
+      );
+      renameSync(folder, `${folder}.moved`);
+      stored.current = null;
+    },
+  };
+}
+
+function connectorCredential(home: PersonalHostRuntimeRecord): ConnectCredentialResponse {
+  return {
+    canonicalOrigin: home.discovery.canonicalOrigin,
+    connectorCredentialGeneration: 1,
+    deploymentId: home.discovery.deploymentId,
+    hostInstanceId: home.discovery.hostInstanceId,
+    hostKeyFingerprint: hostKeyFingerprint(home.discoveryEnvelope.publicKey.spki),
+    routeOrigin: "https://home.connect.test",
+    tunnelToken: `eyJ${"x".repeat(80)}`,
+  };
+}
 
 function initializationService(
   fixture: ReturnType<typeof remoteAccessFixture>,

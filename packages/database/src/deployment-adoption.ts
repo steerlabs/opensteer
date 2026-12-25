@@ -294,26 +294,21 @@ export async function completeDeploymentAdoption(
       await transaction
         .updateTable("deployments")
         .set({
-          activeHostInstanceId: input.target.hostInstanceId,
           canonicalOrigin: input.target.canonicalOrigin,
           deploymentShape: jsonValue(input.target.deploymentShape),
-          epoch,
-          lifecycle: "active",
-          // The token derivation salt is kept, so a token-create retried after the move matches.
-          updatedAt: now,
         })
         .where("id", "=", deployment.id)
         .execute();
-      await transaction
-        .insertInto("deploymentPredecessors")
-        .values({
-          hostInstanceId: input.source.hostInstanceId,
-          epoch: deployment.epoch,
-          verificationKeys: jsonValue(input.source.verificationKeys),
-          supersededAt: now,
-          publicOrigin: deployment.canonicalOrigin,
-        })
-        .execute();
+      await becomeNextInstance(
+        transaction,
+        deployment,
+        {
+          epoch,
+          hostInstanceId: input.target.hostInstanceId,
+          verificationKeys: input.source.verificationKeys,
+        },
+        now,
+      );
       if (former && former.environmentIds.length > 0)
         await markFollowingTasks(transaction, former.environmentIds, former.agentHome);
       // Its plugins lose their Allow with the rest (`newMainComputerAccess`).
@@ -324,35 +319,123 @@ export async function completeDeploymentAdoption(
           .where("computerId", "=", wasOff)
           .where("accessRule", "=", "allow")
           .execute();
-      if (input.completion) {
-        // The target starts with no Account credential from the source; completion installs the new one.
-        await sql`select pg_advisory_xact_lock(hashtextextended('personal-remote-access', 0))`.execute(
-          transaction,
-        );
-        // Its address stays the same, but this computer signs it: to the Account that is another
-        // route, which it takes only under a number later than the source's last.
-        await transaction
-          .updateTable("personalRemoteAccess")
-          .set({ generation: sql`generation + 1`, updatedAt: now })
-          .where("singletonKey", "=", "personal")
-          .where("mode", "=", "connect")
-          .execute();
-        await transaction
-          .updateTable("personalRemoteAccountLink")
-          .set({
-            hostCredential: "",
-            state: "activating",
-            accountOperation: null,
-            updatedAt: now,
-          })
-          .where("singletonKey", "=", "opensteer-account")
-          .execute();
-      }
+      if (input.completion) await awaitAccountConfirmation(transaction, now);
       rebound = { epoch, ...report };
     });
     await sql`drop table ${sql.table(adoptionMarker)}`.execute(transaction);
     return { ...settled, ...rebound! };
   });
+}
+
+/** Another Host instance goes on with this Opensteer from `next.epoch`; the one before is recorded. */
+async function becomeNextInstance(
+  transaction: Transaction<DatabaseSchema>,
+  deployment: Selectable<DatabaseSchema["deployments"]>,
+  next: {
+    readonly epoch: number;
+    readonly hostInstanceId: HostInstanceId;
+    /** The keys of the instance before that this one doesn't have itself. */
+    readonly verificationKeys: DeploymentAdoptionInput["source"]["verificationKeys"];
+  },
+  now: Date,
+): Promise<void> {
+  await transaction
+    .updateTable("deployments")
+    .set({
+      activeHostInstanceId: next.hostInstanceId,
+      epoch: next.epoch,
+      lifecycle: "active",
+      // The token derivation salt is kept, so a token-create retried after the move matches.
+      updatedAt: now,
+    })
+    .where("id", "=", deployment.id)
+    .execute();
+  await transaction
+    .insertInto("deploymentPredecessors")
+    .values({
+      hostInstanceId: deployment.activeHostInstanceId,
+      epoch: deployment.epoch,
+      verificationKeys: jsonValue(next.verificationKeys),
+      supersededAt: now,
+      publicOrigin: deployment.canonicalOrigin,
+    })
+    .execute();
+}
+
+/** The Home starts with no Account credential of the one before; completing the move installs its own. */
+async function awaitAccountConfirmation(
+  transaction: Transaction<DatabaseSchema>,
+  now: Date,
+  /** The last route number the Account knows, for a copy that never saw it. */
+  published = 0,
+): Promise<void> {
+  await sql`select pg_advisory_xact_lock(hashtextextended('personal-remote-access', 0))`.execute(
+    transaction,
+  );
+  // Its address stays the same, but this computer signs it: to the Account that is another
+  // route, which it takes only under a number later than the source's last.
+  await transaction
+    .updateTable("personalRemoteAccess")
+    .set({ generation: sql`greatest(generation, ${published}) + 1`, updatedAt: now })
+    .where("singletonKey", "=", "personal")
+    // Reached another way or not at all, a copy still counts on after what was published since:
+    // for when it uses Connect again, and for the devices and browsers that remember a number.
+    .where((eb) => eb.or([eb("mode", "=", "connect"), eb("generation", "<", String(published))]))
+    .execute();
+  await transaction
+    .updateTable("personalRemoteAccountLink")
+    .set({
+      hostCredential: "",
+      state: "activating",
+      accountOperation: null,
+      updatedAt: now,
+    })
+    .where("singletonKey", "=", "opensteer-account")
+    .execute();
+}
+
+/** What the Account answered a Mac that goes on from the copy it kept. */
+export interface KeptHomeReclaim extends NonNullable<DeploymentAdoptionInput["completion"]> {
+  /** The number of the last route published to the Account, by whichever computer. */
+  readonly connectGeneration: number;
+}
+
+/**
+ * Inside `holdAfterRestore`: the copy a Mac kept of a Home that moved away goes on as this
+ * Opensteer's next instance, after the Account's epoch, and holds all work until the Account
+ * confirms `completion`, as an adopted Home does. Its key and its main computer are still its own.
+ */
+export async function reclaimKeptHome(
+  tx: Transaction<DatabaseSchema>,
+  hostInstanceId: HostInstanceId,
+  completion: KeptHomeReclaim,
+  now: Date,
+): Promise<void> {
+  const deployment = await tx
+    .selectFrom("deployments")
+    .selectAll()
+    .where("singletonKey", "=", "primary")
+    .forNoKeyUpdate()
+    .executeTakeFirstOrThrow();
+  if (
+    completion.fromEpoch <= deployment.epoch ||
+    deployment.activeHostInstanceId === hostInstanceId
+  )
+    throw new Error("This is not a copy of a Home that moved away.");
+  await tx
+    .updateTable("mainComputer")
+    .set({
+      pendingCompletionTransferId: completion.transferId,
+      pendingCompletionToken: completion.completionToken,
+    })
+    .execute();
+  await becomeNextInstance(
+    tx,
+    deployment,
+    { epoch: completion.fromEpoch + 1, hostInstanceId, verificationKeys: [] },
+    now,
+  );
+  await awaitAccountConfirmation(tx, now, completion.connectGeneration);
 }
 
 /** A main computer row with nothing left of the computer, or the time, its database came from. */
@@ -455,7 +538,7 @@ async function adoptedDeployment(
  * the new migration: can a row it adds make a Home start, send or repeat something by itself? If so,
  * settle it in `settleRestoredWork` (or `settleRestoredPluginWork`) first.
  */
-export const restoreReadThrough = "0264_history_indexes";
+export const restoreReadThrough = "0265_account_origin";
 
 /** Under the offline authority lease, as at adoption. Finalizing each Run needs
  * its own transaction in lock order. The restored volumes stay unpublished until
@@ -659,9 +742,9 @@ export interface RestoreFence {
 }
 
 /**
- * The first step of a fenced restore, on its own because `main_computer` is locked before all the
+ * The first step of a fenced restore or a reclaimed Home, on its own because `main_computer` is locked before all the
  * rest: the marks of a move or of being superseded are the snapshot's, or this machine's from a
- * start without its fence. The Account fences only a Home with no move open. The copy's last lease
+ * start without its fence, or the move's that left the copy here. The Account fences only a Home with no move open. The copy's last lease
  * renewal stays: it is how old the backup is (`restoredFrom`).
  */
 export async function clearRestoredMainComputer(

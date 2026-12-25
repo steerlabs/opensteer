@@ -1,12 +1,22 @@
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { arch, platform, tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { createId, type HostInstanceId } from "@opensteer/core";
 import { hostKeyFingerprint } from "@opensteer/deployment-authority";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   classifyConnectorLine,
   CloudflaredConnectorSupervisor,
@@ -215,6 +225,59 @@ describe("CloudflaredConnectorSupervisor", () => {
     ).rejects.toThrow(/root identity no longer matches/u);
     expect(fixture.spawn.calls).toHaveLength(0);
     expect(fixture.supervisor.status.state).toBe("stopped");
+  });
+
+  describe("once Opensteer moved to another computer and its folder was set aside", () => {
+    async function movedAway() {
+      const fixture = await supervisorFixture({ healthIntervalMs: 5, shutdownTimeoutMs: 5 });
+      const configuration = connectorConfiguration(fixture.connection, 1, tunnelToken("moved"));
+      await fixture.supervisor.start(configuration);
+      const { deploymentId } = configuration.discovery;
+      const folder = path.join(fixture.dataDirectory, "deployments", deploymentId);
+      const aside = `${folder}.moved`;
+      const child = fixture.spawn.calls[0]!.child;
+      return { ...fixture, aside, child, configuration, folder };
+    }
+
+    it("stops, and starts again when Opensteer is back", async () => {
+      const moved = await movedAway();
+      const home = moved.runtime.current;
+      await rename(moved.folder, moved.aside);
+      moved.runtime.current = null;
+      await expect.poll(() => moved.supervisor.status.state, { timeout: 1_000 }).toBe("fenced");
+      await moved.supervisor.stop();
+      expect(moved.supervisor.status.state).toBe("stopped");
+      expect(moved.child.signals).toEqual(["SIGTERM"]);
+
+      moved.runtime.current = home;
+      await moved.supervisor.start(moved.configuration);
+      expect(moved.supervisor.status.state).toBe("healthy");
+      await moved.supervisor.stop();
+    });
+
+    it("has not stopped before its process ended", async () => {
+      const moved = await movedAway();
+      await rename(moved.folder, moved.aside);
+      const kill = vi.spyOn(moved.child, "kill").mockReturnValue(true);
+      await expect(moved.supervisor.stop()).rejects.toThrow("did not stop after forced");
+      kill.mockRestore();
+      await moved.supervisor.stop();
+      expect(moved.supervisor.status.state).toBe("stopped");
+    });
+
+    it.skipIf(process.platform === "win32")(
+      "has not stopped while its token may still be there",
+      async () => {
+        const moved = await movedAway();
+        await rename(moved.folder, moved.aside);
+        await symlink(moved.aside, moved.folder);
+        await expect(moved.supervisor.stop()).rejects.toThrow(/symlink/u);
+        await rm(moved.folder);
+        await rename(moved.aside, moved.folder);
+        await moved.supervisor.stop();
+        expect(moved.supervisor.status.state).toBe("stopped");
+      },
+    );
   });
 
   it("escalates a graceful stop that does not exit", async () => {

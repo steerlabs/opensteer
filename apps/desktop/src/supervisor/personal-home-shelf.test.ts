@@ -100,6 +100,49 @@ describe("this Mac's Opensteer set aside, never deleted", () => {
     expect(await listing(directory)).toContain(`Opensteer.unfinished-${moving.hostInstanceId}`);
   });
 
+  it("makes a Home from a copy of the one kept here, which stays as it is, around the Agent home here", async () => {
+    await home(older, "kept");
+    const root = path.join(data, "deployments", older.deploymentId);
+    await mkdir(path.join(root, "host"));
+    // Only the instance before ever had these: its number, its way in from outside, its link.
+    await mkdir(path.join(root, "runtime", "connect"), { recursive: true });
+    const oldOnes = [
+      "host/host-instance.json",
+      "connect.v1.json",
+      "personal-account-link.v1.json",
+      "runtime/connect/token.v1",
+    ];
+    for (const file of oldOnes) await writeFile(path.join(root, file), "the old one");
+    await writeFile(path.join(root, "personal-secrets.v1.json"), "the Home's own");
+    await mkdir(agentHome, { recursive: true });
+    await writeFile(path.join(agentHome, "notes.md"), "mine");
+    const shelf = new PersonalHomeShelf({ dataDirectory: data, agentHome });
+    expect(await shelf.kept(older.deploymentId)).toBeNull();
+    await shelf.setAsideMoved(older);
+    const kept = await shelf.kept(older.deploymentId);
+    expect(kept).toMatchObject(older);
+    expect(Date.now() - Date.parse(kept!.movedAt)).toBeLessThan(60_000);
+    expect(await shelf.kept(moving.deploymentId)).toBeNull();
+
+    const next = createId("hostInstance");
+    const marker = (folder: string) => path.join(folder, "postgres", "marker");
+    for (const attempt of ["first", "again after a quit"]) {
+      await shelf.copyKept(older, next);
+      expect(await shelf.current()).toEqual({ ...older, hostInstanceId: next });
+      expect(await readFile(marker(root), "utf8")).toBe("kept");
+      expect(await listing(path.join(root, "host"))).toEqual([]);
+      expect(await listing(root)).toEqual(["host", "personal-secrets.v1.json", "postgres"]);
+      // Whatever is done to the copy never reaches the one kept.
+      await writeFile(marker(root), attempt);
+      expect(await readFile(marker(`${root}.moved-${older.hostInstanceId}`), "utf8")).toBe("kept");
+    }
+    await shelf.parkAdopted(next, { agentHomeStays: true });
+    expect(await shelf.current()).toBeNull();
+    expect(await shelf.kept(older.deploymentId)).toMatchObject(older);
+    expect(await readFile(path.join(agentHome, "notes.md"), "utf8")).toBe("mine");
+    expect(await listing(directory)).toEqual(["Opensteer", "data"]);
+  });
+
   it("starts a repeated adoption of the same attempt over, and never touches an older Home", async () => {
     await home(older, "older");
     const shelf = new PersonalHomeShelf({ dataDirectory: data, agentHome });

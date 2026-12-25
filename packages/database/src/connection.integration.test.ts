@@ -2,7 +2,7 @@ import { setImmediate } from "node:timers/promises";
 import { sql } from "kysely";
 import { Pool, type PoolClient } from "pg";
 import { expect, vi } from "vitest";
-import { checkoutSession, createDatabase } from "./connection.js";
+import { checkoutSession, createDatabase, isDatabaseUnavailable } from "./connection.js";
 import { describeStore } from "./store.integration.test-support.js";
 import { ownTestDatabaseProducer } from "./test-database.test-support.js";
 
@@ -17,9 +17,11 @@ describeStore("the database driver", (it) => {
     });
     const session = await checkoutSession(database);
     try {
-      await expect(sql`select 1`.execute(database)).rejects.toThrow(
-        /timeout exceeded when trying to connect/,
-      );
+      const refused = await sql`select 1`.execute(database).catch((error: unknown) => error);
+      expect(refused).toMatchObject({
+        message: expect.stringMatching(/timeout exceeded when trying to connect/),
+      });
+      expect(isDatabaseUnavailable(refused)).toBe(true);
     } finally {
       session.release();
     }
@@ -60,7 +62,10 @@ describeStore("the database driver", (it) => {
       }>`select pg_terminate_backend(${rows[0]!.pid}) as terminated`.execute(storeFixture.database);
       expect(killed.rows).toEqual([{ terminated: true }]);
       await ended.promise;
-      await expect(sql`select 1`.execute(connection)).rejects.toThrow();
+      const lost = await sql`select 1`.execute(connection).catch((error: unknown) => error);
+      expect(lost).toBeInstanceOf(Error);
+      // Lost under a statement, which may itself be what ended it: not a refused connection.
+      expect(isDatabaseUnavailable(lost)).toBe(false);
     });
     expect(unhandled).toEqual([]);
   });
