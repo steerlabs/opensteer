@@ -62,7 +62,7 @@ func run(arguments []string, stdin io.Reader, stdout io.Writer, stderr io.Writer
 	}
 	defer control.Close()
 
-	contained, err := newProcessContainment()
+	contained, err := newProcessContainment(target.gracefulInterrupt)
 	if err != nil {
 		fmt.Fprintf(stderr, "opensteer-process-supervisor: containment setup failed: %v\n", err)
 		return drainedExitCode(70)
@@ -291,7 +291,9 @@ func signalNotSent(result error, sent sentStops) int {
 }
 
 type launch struct {
-	reportTree         bool
+	reportTree bool
+	// A graceful stop interrupts the target alone, as PostgreSQL's own `pg_ctl stop` does.
+	gracefulInterrupt  bool
 	executable         string
 	arguments          []string
 	windowsCommandLine string
@@ -301,6 +303,10 @@ func parseLaunch(arguments []string, onWindows bool) (launch, error) {
 	var parsed launch
 	if len(arguments) > 0 && arguments[0] == "--report-tree" {
 		parsed.reportTree = true
+		arguments = arguments[1:]
+	}
+	if len(arguments) > 0 && arguments[0] == "--graceful-interrupt" {
+		parsed.gracefulInterrupt = true
 		arguments = arguments[1:]
 	}
 	if len(arguments) > 0 && arguments[0] == "--windows-command-line" {

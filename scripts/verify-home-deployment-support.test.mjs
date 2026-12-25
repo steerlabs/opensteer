@@ -1157,8 +1157,8 @@ await test("a managed Home fetches its installer from the address it checked, pa
     [
       "-c",
       `source deploy/home/common.sh
-    curl() { printf '%s\n' "$@"; exit; }
-    fetch_recipe https://1.1.1.1:8443/installer.sh ${"a".repeat(64)} /nonexistent true`,
+    curl() { printf '%s\n' "$@" >&3; exit 90; }
+    fetch_recipe https://1.1.1.1:8443/installer.sh ${"a".repeat(64)} /nonexistent true 3>&1 2>/dev/null || true`,
     ],
     { encoding: "utf8" },
   ).split("\n");

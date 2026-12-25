@@ -5,15 +5,14 @@ import path from "node:path";
 import { z } from "zod";
 import { sha256File } from "@opensteer/shared/fileDigest";
 import {
-  assetsFor,
   findRelease,
   manifestSchema,
+  releaseFiles,
   releaseSchema,
   releaseManifest,
   verifyAssets,
   publicGuard,
 } from "../desktop-public-release.js";
-import { platformsOf } from "../release-platforms.cjs";
 import { runBounded } from "../command-runner.js";
 import { compareStableVersions } from "../engines.js";
 import { certificationCases, releaseAsset, numericVersion } from "./evidence.js";
@@ -35,7 +34,7 @@ async function validateRelease(
   publicGuard("steerlabs/opensteer", manifest);
   assert.equal(manifest.privateFeed, false, "Release must use the public provider");
   assert.equal(manifest.tag, tag);
-  const names = [...assetsFor(manifest.channel, platformsOf(manifest)), "release.json"].sort();
+  const names = releaseFiles(manifest).sort();
   assert.deepEqual(
     (await readdir(directory)).sort(),
     names,

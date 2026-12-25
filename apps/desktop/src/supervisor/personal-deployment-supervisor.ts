@@ -97,7 +97,7 @@ import {
   ProtectedStorageUnavailableError,
 } from "../secrets/protected-json-file.js";
 import { PersonalSnapshotRestorePendingError } from "./personal-database-snapshot.js";
-import { waitForPostgresReady } from "./personal-postgres-readiness.js";
+import { postgresTakesConnections, waitForPostgresReady } from "./personal-postgres-readiness.js";
 import {
   finalizeInterruptedPostgresUpgrade,
   PersonalDatabaseUpgradeError,
@@ -159,6 +159,8 @@ const defaultShutdownTimeoutMs = processStopTimeoutMs;
 const defaultRestartBackoffMs = 1_000;
 const defaultMaximumRestartBackoffMs = 30_000;
 const defaultRestartResetAfterMs = 5 * 60_000;
+/** Checks in a row PostgreSQL may fail: a busy or just-woken computer can cost it one. */
+const databaseCheckFailureLimit = 3;
 
 interface PersonalDeploymentSupervisorOptions {
   /** This app's version, which this computer's own Runner reports to its Home. */
@@ -248,6 +250,7 @@ interface PersonalDeploymentSupervisorOptions {
     readonly hostInstanceId: string;
   }) => void;
   readonly supersededPollMs?: number;
+  readonly databaseCheckMs?: number;
 }
 
 export interface PersonalLoopbackPortPort {
@@ -421,6 +424,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   readonly #moveHoldsHome: (() => Promise<boolean>) | undefined;
   readonly #onSuperseded: PersonalDeploymentSupervisorOptions["onSuperseded"];
   readonly #supersededPollMs: number;
+  readonly #databaseCheckMs: number;
   #supersededWatch: (() => void) | null = null;
   #askSuperseded: (() => void) | null = null;
 
@@ -503,6 +507,10 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     this.#supersededPollMs = boundedDuration(
       options.supersededPollMs ?? 60_000,
       "Moved-away check interval",
+    );
+    this.#databaseCheckMs = boundedDuration(
+      options.databaseCheckMs ?? 10_000,
+      "Database check interval",
     );
   }
 
@@ -956,9 +964,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           secrets,
           abort.signal,
         );
-        this.#spawn(postgresSpec(release, manifest, paths));
         try {
-          await this.#waitForPostgres(release, manifest, paths, abort.signal);
+          await this.#startPostgres(release, manifest, paths, abort.signal);
           const keyOut = path.join(paths.temporaryDirectory, "adopted-credential-key");
           await rm(keyOut, { force: true });
           try {
@@ -1505,9 +1512,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       // Database inspection and initialization suspend. A Park or newer Start
       // must be able to cancel this lifetime before it creates any process.
       assertStartupCurrent();
-      this.#spawn(postgresSpec(release, manifest, paths));
       await this.#startupStep("postgresql", () =>
-        this.#waitForPostgres(release, manifest, paths, signal),
+        this.#startPostgres(release, manifest, paths, signal),
       );
       this.#setStatus({
         components: componentState(this.#status.components, "postgresql", "ready"),
@@ -1922,12 +1928,13 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   }
 
   /**
-   * Replaces a crashed Host process and nothing else. The Runner keeps
-   * executing while its Host connection is down and re-attaches its Runs to the
-   * next Host at the same origin, so restarting it too would turn a Host crash
-   * into lost Runs. Missing required siblings need a whole-stack restart.
+   * Replaces a crashed Host, with the PostgreSQL under it when that is gone, and
+   * nothing else. The Runner keeps executing while its Host connection is down
+   * and re-attaches its Runs to the next Host at the same origin, so restarting
+   * it too would turn a Host or database crash into lost Runs. A missing Runner,
+   * or a PostgreSQL that does not come back, needs a whole-stack restart.
    */
-  async #restartHostAlone(): Promise<boolean> {
+  async #restartBackend(): Promise<boolean> {
     const launch = this.#hostLaunch;
     const runner = this.#children.get("runner");
     if (
@@ -1935,8 +1942,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       !runner ||
       !runner.runnerReady ||
       !runner.runnerBootContained ||
-      !this.#children.has("postgresql") ||
-      this.#children.has("host")
+      (this.#children.has("postgresql") && this.#children.has("host"))
     ) {
       return false;
     }
@@ -1956,6 +1962,24 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       const manifest = await this.#files.load();
       if (!manifest || !sameRunningIdentity(manifest, launch.manifest)) {
         throw new PersonalHostAuthorityMismatchError();
+      }
+      if (!this.#children.has("postgresql")) {
+        // Should PostgreSQL not come back, the next try is a whole-stack restart.
+        this.#hostLaunch = null;
+        // The Host cannot outlive the sessions it had.
+        const errors: unknown[] = [];
+        await this.#stopProcesses(["host"], errors);
+        if (errors.length) throw new AggregateError(errors, "The Host could not stop.");
+        await this.#loopbackPorts.assertAvailable(manifest.postgresPort, "postgresql");
+        await this.#startPostgres(launch.release, manifest, launch.paths, abort.signal);
+        this.#hostLaunch = launch;
+        this.#setStatus({
+          components: componentState(
+            componentState(this.#status.components, "postgresql", "ready"),
+            "host",
+            "starting",
+          ),
+        });
       }
       await this.#loopbackPorts.assertAvailable(manifest.hostPort, "host");
       const { origin } = await this.#launchHost(
@@ -2338,26 +2362,59 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     return manifest;
   }
 
-  #waitForPostgres(
+  /** Starts PostgreSQL and, once it takes connections, watches that it goes on doing so. */
+  async #startPostgres(
     release: VerifiedPersonalRuntimeRelease,
     manifest: PersonalDeploymentManifest,
     paths: PersonalDeploymentPreparedPaths,
     signal: AbortSignal,
   ): Promise<void> {
-    return this.#waitFor({
-      ask: (waiting) =>
-        waitForPostgresReady({
-          cwd: paths.rootDirectory,
-          environment: postgresEnvironment(this.#baseEnvironment),
-          pgIsReady: release.entrypoints.pgIsReady,
-          port: manifest.postgresPort,
-          processes: this.#processes,
-          signal: waiting,
-        }),
+    const postgres = this.#spawn(postgresSpec(release, manifest, paths));
+    const check = {
+      cwd: paths.rootDirectory,
+      environment: postgresEnvironment(this.#baseEnvironment),
+      pgIsReady: release.entrypoints.pgIsReady,
+      port: manifest.postgresPort,
+      processes: this.#processes,
+    };
+    await this.#waitFor({
+      ask: (waiting) => waitForPostgresReady({ ...check, signal: waiting }),
       component: "postgresql",
       late: () => tookTooLong("postgresql"),
       signal,
     });
+    const ended = new AbortController();
+    void postgres.exit.then(() => ended.abort());
+    void this.#endUnusablePostgres(postgres, () =>
+      postgresTakesConnections({ ...check, signal: ended.signal }),
+    ).catch(() => undefined);
+  }
+
+  /**
+   * PostgreSQL can run and serve nobody. Told to stop by a stray SIGTERM it refuses every new
+   * connection and waits, without end, for the Host to leave; hung, it answers nothing. It does not
+   * exit then, and the Host does not either, so nothing would restart them. Whether it takes
+   * connections is therefore what counts: one that does not is ended, and recovered like any other
+   * that exited. A check that came to no answer says something of the computer, not of PostgreSQL,
+   * and counts for neither.
+   */
+  async #endUnusablePostgres(
+    postgres: RunningChild,
+    accepts: () => Promise<boolean | undefined>,
+  ): Promise<void> {
+    const isCurrent = () => this.#children.get("postgresql") === postgres && !postgres.expectedExit;
+    for (let failures = 0; failures < databaseCheckFailureLimit;) {
+      await delay(this.#databaseCheckMs);
+      if (!isCurrent()) return;
+      const answer = await accepts().catch(() => undefined);
+      if (answer !== undefined) failures = answer ? 0 : failures + 1;
+    }
+    if (!isCurrent()) return;
+    this.#log("personal-postgres-unusable", {});
+    await postgres.child.terminate("graceful");
+    await waitForExit(postgres, this.#shutdownTimeoutMs).catch(() =>
+      postgres.child.terminate("force"),
+    );
   }
 
   async holdIdleForUpdate() {
@@ -2930,8 +2987,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       if (this.#restartWait === wait) this.#restartWait = undefined;
       if (!intentIsCurrent()) return;
       try {
-        if (component === "host" && this.#hostLaunch) {
-          const restarted = await this.#restartHostAlone();
+        if ((component === "host" || component === "postgresql") && this.#hostLaunch) {
+          const restarted = await this.#restartBackend();
           if (!intentIsCurrent()) return;
           if (restarted) {
             this.#assertCompleteStack();
@@ -3699,6 +3756,8 @@ function postgresSpec(
     cwd: paths.rootDirectory,
     environment: postgresEnvironment({}),
     executable: release.entrypoints.postgres,
+    // Its fast shutdown: on SIGTERM it would wait, without end, for every client to leave.
+    gracefulInterrupt: true,
   };
 }
 

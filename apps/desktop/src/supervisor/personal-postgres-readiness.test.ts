@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { waitForPostgresReady } from "./personal-postgres-readiness.js";
+import { postgresTakesConnections, waitForPostgresReady } from "./personal-postgres-readiness.js";
 import {
   PersonalProcessTimeoutError,
   type PersonalOneShotProcessOptions,
@@ -98,5 +98,37 @@ describe("waitForPostgresReady", () => {
     const asked = processes.run.mock.calls.length;
     await vi.advanceTimersByTimeAsync(5_000);
     expect(processes.run).toHaveBeenCalledTimes(asked);
+  });
+
+  describe("postgresTakesConnections", () => {
+    const ask = async (answer: { readonly code: number | null; readonly tookMs?: number }) => {
+      const processes = checks([answer]);
+      const asked = postgresTakesConnections({
+        cwd: "/data",
+        environment: {},
+        pgIsReady: "/release/pg_isready",
+        port: 4_311,
+        processes: { run: processes.run },
+        signal: new AbortController().signal,
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      return { answer: await asked, arguments: processes.specs[0]!.arguments };
+    };
+
+    it("says what pg_isready says, which itself waits ten seconds for an answer", async () => {
+      expect(await ask({ code: 0, tookMs: 9_000 })).toMatchObject({
+        answer: true,
+        arguments: expect.arrayContaining(["--timeout=10"]),
+      });
+      // Refused, as after a stray SIGTERM; and no answer, as from a server that hangs.
+      expect(await ask({ code: 1 })).toMatchObject({ answer: false });
+      expect(await ask({ code: 2, tookMs: 10_100 })).toMatchObject({ answer: false });
+    });
+
+    it("says nothing of the database when the check was late itself or could not run", async () => {
+      expect(await ask({ code: 0, tookMs: 30_000 })).toMatchObject({ answer: undefined });
+      expect(await ask({ code: 71 })).toMatchObject({ answer: undefined });
+      expect(await ask({ code: null })).toMatchObject({ answer: undefined });
+    });
   });
 });
