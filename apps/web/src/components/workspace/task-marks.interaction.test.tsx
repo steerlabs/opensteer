@@ -57,9 +57,22 @@ describe("task marks", () => {
     );
     await until(`${key} never took effect`, done);
   }
-  async function picker() {
-    await click(element(".conv-header__menu"));
+  /** From the task's row, the one place its icon is changed; the row that opened it. */
+  async function picker(id: string): Promise<HTMLElement> {
+    const row = element<HTMLElement>(`.side-task[data-thread-id="${id}"] .side-task__main`);
+    row.focus();
+    await act(async () =>
+      row.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "F10",
+          shiftKey: true,
+        }),
+      ),
+    );
     await click(element('[data-action="change-icon"]'));
+    return row;
   }
   it("shows a task's subject and separate working state in its row and header", async () => {
     await mount("/");
@@ -153,29 +166,16 @@ describe("task marks", () => {
   });
   it("opens Change icon from the sidebar context menu and returns keyboard focus to its row", async () => {
     const id = await openLiveTask();
-    const row = element<HTMLElement>(`.side-task[data-thread-id="${id}"] .side-task__main`);
-    row.focus();
-    await act(async () =>
-      row.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          bubbles: true,
-          cancelable: true,
-          key: "F10",
-          shiftKey: true,
-        }),
-      ),
-    );
-    await click(element('[data-action="change-icon"]'));
+    const row = await picker(id);
     const options = document.querySelectorAll(".workspace-icon-picker__grid button");
     (options[0] as HTMLElement).focus();
     await press(options[0]!, "ArrowRight", () => expect(document.activeElement).toBe(options[1]));
     await press(options[1]!, "Escape", () => expect(document.activeElement).toBe(row));
   });
-  it("edits from the header with keyboard search, locks Use default and restores focus", async () => {
+  it("edits with keyboard search, locks Use default and restores focus", async () => {
     await mount(`/tasks/${flights}`);
     const dispatch = vi.spyOn(client, "dispatch");
-    const opener = element(".conv-header__menu");
-    await picker();
+    const opener = await picker(flights);
     expect(document.querySelector('[aria-label="Initials"]')).toBeNull();
     expect(document.querySelectorAll(".workspace-icon-picker__grid button")).toHaveLength(130);
     const search = element<HTMLInputElement>('[aria-label="Search icons"]');
@@ -187,13 +187,13 @@ describe("task marks", () => {
     );
     expect(element(".conv-header .task-mark").getAttribute("data-icon")).toBe("hotel");
     expect(document.activeElement).toBe(opener);
-    await picker();
+    await picker(flights);
     await click(element('[aria-label="Use default"]'));
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "thread.icon.set", icon: null }),
     );
     expect(element(".conv-header .task-mark").getAttribute("data-icon")).toBe("document");
-    await picker();
+    await picker(flights);
     await press(element('[aria-label="Search icons"]'), "Escape", () =>
       expect(document.activeElement).toBe(opener),
     );
@@ -201,7 +201,7 @@ describe("task marks", () => {
   it("keeps a refused icon edit reviewable and restores its authoritative mark", async () => {
     await mount(`/tasks/${flights}`);
     vi.spyOn(client, "dispatch").mockRejectedValueOnce(new Error("Icon refused"));
-    await picker();
+    await picker(flights);
     await click(element('[aria-label="Hotel"]'));
     expect(document.body.textContent).toContain("Couldn't confirm this icon changed.");
     expect(document.body.textContent).not.toContain("Icon refused");
@@ -228,7 +228,12 @@ describe("task marks", () => {
           },
         }),
     });
-    await click(element(".conv-header__menu"));
+    await act(async () =>
+      element(`.side-task[data-thread-id="${flights}"]`).dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+      ),
+    );
+    expect(document.querySelector('[data-action="rename"]')).not.toBeNull();
     expect(document.querySelector('[data-action="change-icon"]')).toBeNull();
   });
 });

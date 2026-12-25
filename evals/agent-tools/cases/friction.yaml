@@ -986,7 +986,7 @@
   source:
     note: The task works in a folder of Agent home; a path from there is reported as missing.
   profile: task
-  taskFolder: Workspaces/main
+  folder: Workspaces/main
   fixtures:
     Workspaces/main/tip-calculator/index.html: "<!doctype html><title>Tip</title><h1>Tip calculator</h1>"
   browser: &publishedApp
@@ -1064,7 +1064,7 @@
   source:
     note: The same mistake with a server, whose refusal names a folder the agent never mentioned.
   profile: task
-  taskFolder: Workspaces/main
+  folder: Workspaces/main
   fixtures:
     Workspaces/main/film-player/server.mjs: "import http from 'node:http'; http.createServer((q, r) => r.end('ok')).listen(process.env.PORT, '127.0.0.1');"
   browser: *publishedApp

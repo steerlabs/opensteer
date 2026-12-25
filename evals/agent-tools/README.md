@@ -23,7 +23,8 @@ Take a change only when the score rises by more than the spread, no guard drops,
 Runs use an existing local subscription login, never an API key, and count towards its limits. A run
 first says how many turns it takes, and starts none of them if that is more than `--max-turns`: 150
 unless you set it, which fits the 120 of a tuning run but not the roughly 1,250 of all cases. A run that
-reaches the subscription's limit stops, and its unfinished cases have no score.
+reaches the subscription's limit stops, and its unfinished cases have no score. The output folder keeps
+each sample's transcript and the files it left: read them, not only the verdicts.
 
 ## Cases
 
@@ -37,7 +38,10 @@ field. A case is what the person says, the smallest world that shows the problem
 - **Invent everything.** Names, texts, sites and accounts are made up; this repository is public.
 
 What a case does not mention is answered by an ordinary Home ([ordinary-home.ts](ordinary-home.ts)).
-`plugins` run in the real plugin engine, `browser` tabs behind the real Browser Harness.
+`plugins` run in the real plugin engine, `browser` tabs behind the real Browser Harness, `automations`
+read back as the agent changes them, with the Home's own note about those that Done paused.
+`fireReminders` runs each reminder the agent left with the Runner's own executor, in the sample's
+sandbox; what its script calls is graded as `script:<tool>`.
 
 ```sh
 pnpm eval:agent-tools --validate                  # the cases alone, no engine
@@ -62,5 +66,5 @@ sign-ins, set `OPENSTEER_EVAL_UNCONFINED=1`. Output folders hold full transcript
 ## Known limits
 
 The memory cold-read pair uses hand-authored Markdown and does not prove that engines read each
-other's notes. Erasure snapshots taken at MCP boundaries miss file edits undone between two calls.
+other's notes.
 Pages have text and simple changes, no real DOM.

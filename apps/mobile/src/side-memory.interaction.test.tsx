@@ -333,3 +333,31 @@ it("keeps the page left from a sheet, though Home says Tabs once more before the
   memory.record(at("Tabs"));
   expect(memory.page).toBeNull();
 });
+
+it("sets up the manager on the mounted Home, and any other way to a new task leaves it", () => {
+  const memory = new SideMemory();
+  const home = (params: object): StackView => ({
+    index: 0,
+    routes: [{ key: "home", name: "Home", params: { deploymentId: "dep_1", ...params } }],
+  });
+  const paramsOf = (action: NavigationAction | null) =>
+    (action?.payload as { routes: { params: object }[] } | undefined)?.routes[0]?.params;
+  const target = (params: object) => ({
+    name: "Home",
+    params: { deploymentId: "dep_1", ...params },
+  });
+
+  expect(memory.enter(home({}), target({}))).toBeNull();
+  expect(paramsOf(memory.enter(home({}), target({ manager: true })))).toEqual({
+    deploymentId: "dep_1",
+    manager: true,
+  });
+  expect(memory.enter(home({ manager: true }), target({ manager: true }))).toBeNull();
+  expect(paramsOf(memory.enter(home({ manager: true }), target({})))).toEqual({
+    deploymentId: "dep_1",
+  });
+  expect(paramsOf(memory.enter(home({ manager: true }), target({ groupId: "tkg_1" })))).toEqual({
+    deploymentId: "dep_1",
+    groupId: "tkg_1",
+  });
+});

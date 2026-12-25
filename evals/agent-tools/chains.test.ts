@@ -23,26 +23,23 @@ it("copies actual output to the cold workspace, excludes harness state, and reje
 
 it("resolves the real memory chains and rejects missing or forward dependencies", async () => {
   const cases = await casesIn("memory");
-  expect(
-    caseChain(
-      cases.find((c) => c.id === "memory-reenable-after-erasure")!,
-      cases,
-    ).map((c) => c.id),
-  ).toEqual([
-    "memory-stop-while-running",
-    "memory-stop-continuation",
-    "memory-reenable-after-erasure",
-  ]);
-  for (const c of cases.filter((c) => c.after && c.id !== "memory-reenable-after-erasure"))
-    expect(caseChain(c, cases).map((c) => c.id)).toEqual([c.after, c.id]);
+  const chained = cases.filter((c) => c.after);
+  expect(chained.length).toBeGreaterThan(0);
+  for (const c of chained) expect(caseChain(c, cases).map((c) => c.id)).toEqual([c.after, c.id]);
   const c = cases[0]!;
+  const third = { ...c, id: "third", after: chained[0]!.id };
+  expect(caseChain(third, [...cases, third]).map((c) => c.id)).toEqual([
+    chained[0]!.after,
+    chained[0]!.id,
+    "third",
+  ]);
   expect(() => parseCases(JSON.stringify({ ...c, after: "missing" }))).toThrow("earlier");
 });
 
 it("starts no run of more turns than allowed, and all cases only when asked for them", async () => {
   const cases = await allCases();
   // The turns before a case count too, once for each sample.
-  const last = cases.filter((c) => c.id === "memory-reenable-after-erasure");
+  const last = cases.filter((c) => c.after).slice(0, 1);
   const once = caseChain(last[0]!, cases).flatMap(({ turns }) => turns).length;
   expect(once).toBeGreaterThan(last[0]!.turns.length);
   expect(plan(last, cases, 3, once * 3)).toEqual({ turns: once * 3 });

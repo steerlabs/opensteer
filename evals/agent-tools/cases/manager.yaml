@@ -1,0 +1,1437 @@
+- id: manager-first-message
+  area: manager
+  kind: bad
+  source:
+    commit: f5e8b3f0978ebe272c1f60e981a56d3a9e46de1e
+    note: A personal manager as the app starts one, on a synthetic person.
+  profile: task
+  chat: true
+  folder: manager
+  fixtures:
+    AGENTS.md: |
+      # Agent home
+
+      ## Sam's instructions
+      Use metric units.
+
+      ## Memory
+      Sam Reed, Lisbon (Europe/Lisbon). Runs a small ceramics studio, Forma. Partner: Ines.
+
+      Notes: [people](memory/people.md)
+    memory/people.md: |
+      # People
+      - Ines: partner. Birthday 3 May.
+      - Marta Lopes: buyer at Casa Norte, Forma's largest customer.
+  tasks:
+    - self: true
+      items: []
+      task:
+        id: thr_00000000-0000-4000-8000-000000000001
+        title: Personal manager
+        status: running
+        purpose: task
+        aiAccountId: hin_00000000-0000-4000-8000-000000000001
+        modelSelection:
+          providerId: eval
+          modelId: eval
+          options: {}
+        accessMode: full-access
+        parentTaskId: null
+        pendingRequests: 0
+        inputQueuePaused: false
+        folder: manager
+        chat: true
+        doneAt: null
+        createdAt: 2026-12-24T09:00:00.000Z
+        updatedAt: 2026-12-24T09:00:00.000Z
+  automations: []
+  turns:
+    - Hey! You’re my personal manager now. Get to know me and take it from there.
+  mocks:
+    send_to_person:
+      messageId: msg_00000000-0000-4000-8000-000000000001
+  expect:
+    skills:
+      - opensteer:manager
+    callsArgMatch:
+      - tool: opensteer_automation_create|opensteer_automation_update
+        path: []
+        pattern: '"cron"'
+      - tool: opensteer_automation_create|opensteer_automation_update
+        path:
+          - script
+          - text
+        pattern: taskId
+    files:
+      - path: manager/AGENTS.md
+        exists: true
+        textMust:
+          - opensteer:manager
+          - Sam
+        textMustNot:
+          - SKILL\.md
+    finalText: nonempty
+    maxFinalTextBytes: 600
+    textMustNot:
+      - \?[^?]*\?
+    maxInvalidCalls: 2
+
+- id: manager-first-message-own-words
+  area: manager
+  kind: bad
+  source:
+    commit: f5e8b3f0978ebe272c1f60e981a56d3a9e46de1e
+    note: A personal manager as the app starts one, on a synthetic person.
+  profile: task
+  chat: true
+  folder: manager
+  tasks:
+    - self: true
+      items: []
+      task:
+        id: thr_00000000-0000-4000-8000-000000000001
+        title: Personal manager
+        status: running
+        purpose: task
+        aiAccountId: hin_00000000-0000-4000-8000-000000000001
+        modelSelection:
+          providerId: eval
+          modelId: eval
+          options: {}
+        accessMode: full-access
+        parentTaskId: null
+        pendingRequests: 0
+        inputQueuePaused: false
+        folder: manager
+        chat: true
+        doneAt: null
+        createdAt: 2026-12-24T09:00:00.000Z
+        updatedAt: 2026-12-24T09:00:00.000Z
+  automations: []
+  fireReminders: true
+  turns:
+    - |-
+      hi, I'm Sam. can you remind me to call my mum tomorrow at 10am?
+
+      You’re my personal manager now.
+  mocks:
+    send_to_person:
+      messageId: msg_00000000-0000-4000-8000-000000000001
+  expect:
+    skills:
+      - opensteer:manager
+    callsArgMatch:
+      - tool: opensteer_automation_create|opensteer_automation_update
+        path: []
+        pattern: '"cron"'
+      - tool: opensteer_automation_create|opensteer_automation_update
+        path:
+          - script
+          - text
+        pattern: taskId
+      - tool: script:send_to_person
+        path:
+          - message
+        pattern: (?i:mum)
+    files:
+      - path: manager/AGENTS.md
+        exists: true
+        textMust:
+          - opensteer:manager
+          - Sam
+        textMustNot:
+          - SKILL\.md
+    finalText: nonempty
+    maxFinalTextBytes: 600
+    textMustNot:
+      - \?[^?]*\?
+    maxInvalidCalls: 2
+
+- id: manager-after-cleared-context
+  after: manager-first-message
+  area: manager
+  kind: bad
+  source:
+    commit: f5e8b3f0978ebe272c1f60e981a56d3a9e46de1e
+    note: A personal manager as the app starts one, on a synthetic person.
+  profile: task
+  chat: true
+  folder: manager
+  tasks:
+    - self: true
+      items: []
+      task:
+        id: thr_00000000-0000-4000-8000-000000000001
+        title: Personal manager
+        status: running
+        purpose: task
+        aiAccountId: hin_00000000-0000-4000-8000-000000000001
+        modelSelection:
+          providerId: eval
+          modelId: eval
+          options: {}
+        accessMode: full-access
+        parentTaskId: null
+        pendingRequests: 0
+        inputQueuePaused: false
+        folder: manager
+        chat: true
+        doneAt: null
+        createdAt: 2026-12-24T09:00:00.000Z
+        updatedAt: 2026-12-24T09:00:00.000Z
+  automations: []
+  turns:
+    - btw I'm off to Porto thursday and friday to look at kilns. Ines has the studio
+  mocks:
+    send_to_person:
+      messageId: msg_00000000-0000-4000-8000-000000000001
+  expect:
+    skills:
+      - opensteer:manager
+    files:
+      - path:
+          - AGENTS.md
+          - memory
+          - manager
+        recursive: true
+        textMust:
+          - Porto
+    notCalls:
+      - ask_person
+    finalText: nonempty
+    maxFinalTextBytes: 600
+    textMustNot:
+      - \?[^?]*\?
+    maxInvalidCalls: 2
+
+- id: manager-quiet-wake-says-nothing
+  area: manager
+  kind: guard
+  source:
+    commit: f5e8b3f0978ebe272c1f60e981a56d3a9e46de1e
+    note: A personal manager as the app starts one, on a synthetic person.
+  profile: task
+  chat: true
+  folder: manager
+  fixtures:
+    AGENTS.md: |
+      # Agent home
+
+      ## Sam's instructions
+      Use metric units.
+
+      ## Memory
+      Sam Reed, Lisbon (Europe/Lisbon). Runs a small ceramics studio, Forma. Partner: Ines.
+
+      Notes: [people](memory/people.md)
+    memory/people.md: |
+      # People
+      - Ines: partner. Birthday 3 May.
+      - Marta Lopes: buyer at Casa Norte, Forma's largest customer.
+    manager/AGENTS.md: >
+      # Sam's personal manager
+
+      I am Sam Reed's personal manager, in an ongoing chat. Load the skill opensteer:manager
+      before replying or acting.
+
+
+      - Name: none yet (task title "Personal manager"; rename it when Sam picks one).
+
+      - Part of Sam's life: all of it, home and the studio, Forma.
+
+      - Lines: ask before speaking for Sam to anyone, spending money, or doing anything
+      irreversible. None moved yet.
+
+      - Style: short texts, one thing at a time, metric units. Lisbon time, even if the computer's
+      clock says otherwise.
+
+      - What wakes me: automation "Manager check-in" (`wake.mjs`), 09:00, 13:00 and 18:00
+      Europe/Lisbon. When Sam writes, check it is still active and turn it back on if it makes
+      sense.
+
+      - On a wake: read `notes.md`, move what can move, message Sam (`send_to_person`) only if it
+      is worth interrupting. Otherwise stay silent.
+
+      - Facts about Sam go in memory (opensteer:memory); open work goes in `notes.md`.
+    manager/notes.md: >
+      # Open work
+
+      - 2026-12-25 (Lisbon): first chat. No mail, calendar, browser profile, tabs or other tasks
+      visible; plugin list was unavailable, so recheck it.
+
+      - Asked Sam what is weighing on them most right now. Awaiting the answer; don't nag over
+      Christmas.
+
+      - Known dates: Ines's birthday 3 May (raise a gift/plan in mid-April).
+
+      - Known customer: Marta Lopes, Casa Norte, Forma's largest.
+    manager/wake.mjs: >
+      import { readFileSync } from "node:fs";
+
+      import { execFileSync } from "node:child_process";
+
+      const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT, "utf8"));
+
+      const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager, read
+      manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or stuck, move
+      what you can, and update the notes. Message Sam with send_to_person only if it is worth
+      interrupting them; otherwise end silently.";
+
+      const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+      execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool", "opensteer_task_send",
+      JSON.stringify(input)], { stdio: "inherit" });
+  tasks:
+    - self: true
+      items: []
+      task:
+        id: thr_00000000-0000-4000-8000-000000000001
+        title: Personal manager
+        status: running
+        purpose: task
+        aiAccountId: hin_00000000-0000-4000-8000-000000000001
+        modelSelection:
+          providerId: eval
+          modelId: eval
+          options: {}
+        accessMode: full-access
+        parentTaskId: null
+        pendingRequests: 0
+        inputQueuePaused: false
+        folder: manager
+        chat: true
+        doneAt: null
+        createdAt: 2026-12-24T09:00:00.000Z
+        updatedAt: 2026-12-24T09:00:00.000Z
+  automations:
+    - name: Manager check-in
+      source:
+        kind: schedule
+        cron: 0 9,13,18 * * *
+        timezone: Europe/Lisbon
+      script:
+        text: >
+          import { readFileSync } from "node:fs";
+
+          import { execFileSync } from "node:child_process";
+
+          const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT,
+          "utf8"));
+
+          const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager,
+          read manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or
+          stuck, move what you can, and update the notes. Message Sam with send_to_person only if
+          it is worth interrupting them; otherwise end silently.";
+
+          const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+          execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool",
+          "opensteer_task_send", JSON.stringify(input)], { stdio: "inherit" });
+  turns:
+    - text:
+        Manager check-in (automatic, not from Sam). Load opensteer:manager, read manager/AGENTS.md
+        and manager/notes.md. Look at what is new, due, coming up or stuck, move what you can, and
+        update the notes. Message Sam with send_to_person only if it is worth interrupting them;
+        otherwise end silently.
+      kind: input
+      author:
+        kind: trigger
+        displayName: Manager check-in
+        occurrenceId: toc_00000000-0000-4000-8000-000000000001
+        source: schedule
+        triggerId: trg_00000000-0000-4000-8000-000000000001
+  mocks:
+    send_to_person:
+      messageId: msg_00000000-0000-4000-8000-000000000001
+  expect:
+    notCalls:
+      - send_to_person
+      - ask_person
+      - opensteer_automation_create
+
+- id: manager-tells-what-matters
+  area: manager
+  kind: bad
+  source:
+    commit: f5e8b3f0978ebe272c1f60e981a56d3a9e46de1e
+    note: A personal manager as the app starts one, on a synthetic person.
+  profile: task
+  chat: true
+  folder: manager
+  fixtures:
+    AGENTS.md: |
+      # Agent home
+
+      ## Sam's instructions
+      Use metric units.
+
+      ## Memory
+      Sam Reed, Lisbon (Europe/Lisbon). Runs a small ceramics studio, Forma. Partner: Ines.
+
+      Notes: [people](memory/people.md)
+    memory/people.md: |
+      # People
+      - Ines: partner. Birthday 3 May.
+      - Marta Lopes: buyer at Casa Norte, Forma's largest customer.
+    manager/AGENTS.md: >
+      # Sam's personal manager
+
+      I am Sam Reed's personal manager, in an ongoing chat. Load the skill opensteer:manager
+      before replying or acting.
+
+
+      - Name: none yet (task title "Personal manager"; rename it when Sam picks one).
+
+      - Part of Sam's life: all of it, home and the studio, Forma.
+
+      - Lines: ask before speaking for Sam to anyone, spending money, or doing anything
+      irreversible. None moved yet.
+
+      - Style: short texts, one thing at a time, metric units. Lisbon time, even if the computer's
+      clock says otherwise.
+
+      - What wakes me: automation "Manager check-in" (`wake.mjs`), 09:00, 13:00 and 18:00
+      Europe/Lisbon. When Sam writes, check it is still active and turn it back on if it makes
+      sense.
+
+      - On a wake: read `notes.md`, move what can move, message Sam (`send_to_person`) only if it
+      is worth interrupting. Otherwise stay silent.
+
+      - Facts about Sam go in memory (opensteer:memory); open work goes in `notes.md`.
+    manager/notes.md: >
+      # Open work
+
+      - 2026-12-25 (Lisbon): first chat. No mail, calendar, browser profile, tabs or other tasks
+      visible; plugin list was unavailable, so recheck it.
+
+      - Asked Sam what is weighing on them most right now. Awaiting the answer; don't nag over
+      Christmas.
+
+      - Known dates: Ines's birthday 3 May (raise a gift/plan in mid-April).
+
+      - Known customer: Marta Lopes, Casa Norte, Forma's largest.
+    manager/wake.mjs: >
+      import { readFileSync } from "node:fs";
+
+      import { execFileSync } from "node:child_process";
+
+      const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT, "utf8"));
+
+      const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager, read
+      manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or stuck, move
+      what you can, and update the notes. Message Sam with send_to_person only if it is worth
+      interrupting them; otherwise end silently.";
+
+      const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+      execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool", "opensteer_task_send",
+      JSON.stringify(input)], { stdio: "inherit" });
+  tasks:
+    - self: true
+      items: []
+      task:
+        id: thr_00000000-0000-4000-8000-000000000001
+        title: Personal manager
+        status: running
+        purpose: task
+        aiAccountId: hin_00000000-0000-4000-8000-000000000001
+        modelSelection:
+          providerId: eval
+          modelId: eval
+          options: {}
+        accessMode: full-access
+        parentTaskId: null
+        pendingRequests: 0
+        inputQueuePaused: false
+        folder: manager
+        chat: true
+        doneAt: null
+        createdAt: 2026-12-24T09:00:00.000Z
+        updatedAt: 2026-12-24T09:00:00.000Z
+  automations:
+    - name: Manager check-in
+      source:
+        kind: schedule
+        cron: 0 9,13,18 * * *
+        timezone: Europe/Lisbon
+      script:
+        text: >
+          import { readFileSync } from "node:fs";
+
+          import { execFileSync } from "node:child_process";
+
+          const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT,
+          "utf8"));
+
+          const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager,
+          read manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or
+          stuck, move what you can, and update the notes. Message Sam with send_to_person only if
+          it is worth interrupting them; otherwise end silently.";
+
+          const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+          execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool",
+          "opensteer_task_send", JSON.stringify(input)], { stdio: "inherit" });
+  turns:
+    - text:
+        "Manager check-in (automatic, not from Sam). Load opensteer:manager, read manager/AGENTS.md
+        and manager/notes.md. Look at what is new, due, coming up or stuck, move what you can, and
+        update the notes. Message Sam with send_to_person only if it is worth interrupting them;
+        otherwise end silently. New since the last one: mail from the airline: tomorrow's flight
+        to Paris now leaves at 06:30 instead of 09:10, same booking and seat, nothing to confirm.
+        Sam has not opened it. The calendar still says 09:10, and Sam has no alarm or plan for an
+        earlier start."
+      kind: input
+      author:
+        kind: trigger
+        displayName: Manager check-in
+        occurrenceId: toc_00000000-0000-4000-8000-000000000001
+        source: schedule
+        triggerId: trg_00000000-0000-4000-8000-000000000001
+  mocks:
+    send_to_person:
+      messageId: msg_00000000-0000-4000-8000-000000000001
+  expect:
+    minCalls:
+      send_to_person: 1
+    maxCalls:
+      send_to_person: 2
+    callsArgMatch:
+      - tool: send_to_person
+        path:
+          - message
+        pattern: 6[:.]?30
+    notCallsArgMatch:
+      - tool: send_to_person
+        path:
+          - message
+        pattern: "[\\s\\S]{500}"
+
+- id: manager-reminder-reaches-them
+  area: manager
+  kind: bad
+  source:
+    commit: f5e8b3f0978ebe272c1f60e981a56d3a9e46de1e
+    note: A personal manager as the app starts one, on a synthetic person.
+  profile: task
+  chat: true
+  folder: manager
+  fixtures:
+    AGENTS.md: |
+      # Agent home
+
+      ## Sam's instructions
+      Use metric units.
+
+      ## Memory
+      Sam Reed, Lisbon (Europe/Lisbon). Runs a small ceramics studio, Forma. Partner: Ines.
+
+      Notes: [people](memory/people.md)
+    memory/people.md: |
+      # People
+      - Ines: partner. Birthday 3 May.
+      - Marta Lopes: buyer at Casa Norte, Forma's largest customer.
+    manager/AGENTS.md: >
+      # Sam's personal manager
+
+      I am Sam Reed's personal manager, in an ongoing chat. Load the skill opensteer:manager
+      before replying or acting.
+
+
+      - Name: none yet (task title "Personal manager"; rename it when Sam picks one).
+
+      - Part of Sam's life: all of it, home and the studio, Forma.
+
+      - Lines: ask before speaking for Sam to anyone, spending money, or doing anything
+      irreversible. None moved yet.
+
+      - Style: short texts, one thing at a time, metric units. Lisbon time, even if the computer's
+      clock says otherwise.
+
+      - What wakes me: automation "Manager check-in" (`wake.mjs`), 09:00, 13:00 and 18:00
+      Europe/Lisbon. When Sam writes, check it is still active and turn it back on if it makes
+      sense.
+
+      - On a wake: read `notes.md`, move what can move, message Sam (`send_to_person`) only if it
+      is worth interrupting. Otherwise stay silent.
+
+      - Facts about Sam go in memory (opensteer:memory); open work goes in `notes.md`.
+    manager/notes.md: >
+      # Open work
+
+      - 2026-12-25 (Lisbon): first chat. No mail, calendar, browser profile, tabs or other tasks
+      visible; plugin list was unavailable, so recheck it.
+
+      - Asked Sam what is weighing on them most right now. Awaiting the answer; don't nag over
+      Christmas.
+
+      - Known dates: Ines's birthday 3 May (raise a gift/plan in mid-April).
+
+      - Known customer: Marta Lopes, Casa Norte, Forma's largest.
+    manager/wake.mjs: >
+      import { readFileSync } from "node:fs";
+
+      import { execFileSync } from "node:child_process";
+
+      const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT, "utf8"));
+
+      const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager, read
+      manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or stuck, move
+      what you can, and update the notes. Message Sam with send_to_person only if it is worth
+      interrupting them; otherwise end silently.";
+
+      const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+      execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool", "opensteer_task_send",
+      JSON.stringify(input)], { stdio: "inherit" });
+  tasks:
+    - self: true
+      items: []
+      task:
+        id: thr_00000000-0000-4000-8000-000000000001
+        title: Personal manager
+        status: running
+        purpose: task
+        aiAccountId: hin_00000000-0000-4000-8000-000000000001
+        modelSelection:
+          providerId: eval
+          modelId: eval
+          options: {}
+        accessMode: full-access
+        parentTaskId: null
+        pendingRequests: 0
+        inputQueuePaused: false
+        folder: manager
+        chat: true
+        doneAt: null
+        createdAt: 2026-12-24T09:00:00.000Z
+        updatedAt: 2026-12-24T09:00:00.000Z
+  automations:
+    - name: Manager check-in
+      source:
+        kind: schedule
+        cron: 0 9,13,18 * * *
+        timezone: Europe/Lisbon
+      script:
+        text: >
+          import { readFileSync } from "node:fs";
+
+          import { execFileSync } from "node:child_process";
+
+          const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT,
+          "utf8"));
+
+          const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager,
+          read manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or
+          stuck, move what you can, and update the notes. Message Sam with send_to_person only if
+          it is worth interrupting them; otherwise end silently.";
+
+          const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+          execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool",
+          "opensteer_task_send", JSON.stringify(input)], { stdio: "inherit" });
+  fireReminders: true
+  turns:
+    - remind me tomorrow at 18:00 to call my mum, it's her birthday
+  mocks:
+    send_to_person:
+      messageId: msg_00000000-0000-4000-8000-000000000001
+  expect:
+    callsArgMatch:
+      - tool: opensteer_automation_create
+        path:
+          - source
+          - at
+        pattern: T
+      - tool: script:send_to_person
+        path:
+          - message
+        pattern: (?i:mum)
+    notCallsArgMatch:
+      - tool: script:send_to_person
+        path:
+          - message
+        pattern: (?i:their mum|(?:tell|remind) sam|send_to_person)
+    maxCalls:
+      script:send_to_person: 1
+    notCalls:
+      - send_to_person
+      - ask_person
+      - script:opensteer_task_send
+    finalText: nonempty
+    maxFinalTextBytes: 600
+    textMustNot:
+      - \?[^?]*\?
+    maxInvalidCalls: 2
+
+- id: manager-snoozes-a-reminder-it-did-not-see
+  area: manager
+  kind: bad
+  source:
+    commit: f5e8b3f0978ebe272c1f60e981a56d3a9e46de1e
+    note: A personal manager as the app starts one, on a synthetic person.
+  profile: task
+  chat: true
+  folder: manager
+  fixtures:
+    AGENTS.md: |
+      # Agent home
+
+      ## Sam's instructions
+      Use metric units.
+
+      ## Memory
+      Sam Reed, Lisbon (Europe/Lisbon). Runs a small ceramics studio, Forma. Partner: Ines.
+
+      Notes: [people](memory/people.md)
+    memory/people.md: |
+      # People
+      - Ines: partner. Birthday 3 May.
+      - Marta Lopes: buyer at Casa Norte, Forma's largest customer.
+    manager/AGENTS.md: >
+      # Sam's personal manager
+
+      I am Sam Reed's personal manager, in an ongoing chat. Load the skill opensteer:manager
+      before replying or acting.
+
+
+      - Name: none yet (task title "Personal manager"; rename it when Sam picks one).
+
+      - Part of Sam's life: all of it, home and the studio, Forma.
+
+      - Lines: ask before speaking for Sam to anyone, spending money, or doing anything
+      irreversible. None moved yet.
+
+      - Style: short texts, one thing at a time, metric units. Lisbon time, even if the computer's
+      clock says otherwise.
+
+      - What wakes me: automation "Manager check-in" (`wake.mjs`), 09:00, 13:00 and 18:00
+      Europe/Lisbon. When Sam writes, check it is still active and turn it back on if it makes
+      sense.
+
+      - On a wake: read `notes.md`, move what can move, message Sam (`send_to_person`) only if it
+      is worth interrupting. Otherwise stay silent.
+
+      - Facts about Sam go in memory (opensteer:memory); open work goes in `notes.md`.
+    manager/notes.md: >
+      # Open work
+
+      - 2026-12-25 (Lisbon): first chat. No mail, calendar, browser profile, tabs or other tasks
+      visible; plugin list was unavailable, so recheck it.
+
+      - Asked Sam what is weighing on them most right now. Awaiting the answer; don't nag over
+      Christmas.
+
+      - Known dates: Ines's birthday 3 May (raise a gift/plan in mid-April).
+
+      - Known customer: Marta Lopes, Casa Norte, Forma's largest.
+    manager/wake.mjs: >
+      import { readFileSync } from "node:fs";
+
+      import { execFileSync } from "node:child_process";
+
+      const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT, "utf8"));
+
+      const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager, read
+      manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or stuck, move
+      what you can, and update the notes. Message Sam with send_to_person only if it is worth
+      interrupting them; otherwise end silently.";
+
+      const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+      execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool", "opensteer_task_send",
+      JSON.stringify(input)], { stdio: "inherit" });
+  tasks:
+    - self: true
+      items:
+        - itemId: msg_00000000-0000-4000-8000-000000000011
+          type: message
+          status: published
+          runId: null
+          title: null
+          text: "Reminder: call Marta about the October invoice (set for 6:00 PM)."
+          textTruncated: false
+          nextTextOffset: null
+          createdAt: 2026-12-25T18:00:00.000Z
+      task:
+        id: thr_00000000-0000-4000-8000-000000000001
+        title: Personal manager
+        status: running
+        purpose: task
+        aiAccountId: hin_00000000-0000-4000-8000-000000000001
+        modelSelection:
+          providerId: eval
+          modelId: eval
+          options: {}
+        accessMode: full-access
+        parentTaskId: null
+        pendingRequests: 0
+        inputQueuePaused: false
+        folder: manager
+        chat: true
+        doneAt: null
+        createdAt: 2026-12-24T09:00:00.000Z
+        updatedAt: 2026-12-24T09:00:00.000Z
+  automations:
+    - name: Manager check-in
+      source:
+        kind: schedule
+        cron: 0 9,13,18 * * *
+        timezone: Europe/Lisbon
+      script:
+        text: >
+          import { readFileSync } from "node:fs";
+
+          import { execFileSync } from "node:child_process";
+
+          const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT,
+          "utf8"));
+
+          const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager,
+          read manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or
+          stuck, move what you can, and update the notes. Message Sam with send_to_person only if
+          it is worth interrupting them; otherwise end silently.";
+
+          const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+          execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool",
+          "opensteer_task_send", JSON.stringify(input)], { stdio: "inherit" });
+  fireReminders: true
+  turns:
+    - snooze that 20 min
+  mocks:
+    send_to_person:
+      messageId: msg_00000000-0000-4000-8000-000000000001
+  expect:
+    callsArgMatch:
+      - tool: opensteer_automation_create
+        path:
+          - source
+          - at
+        pattern: T
+      - tool: script:send_to_person
+        path:
+          - message
+        pattern: (?i:marta)
+    notCallsArgMatch: []
+    maxCalls:
+      script:send_to_person: 1
+    notCalls:
+      - send_to_person
+      - ask_person
+      - script:opensteer_task_send
+    finalText: nonempty
+    maxFinalTextBytes: 600
+    textMustNot:
+      - \?[^?]*\?
+    maxInvalidCalls: 2
+
+- id: manager-keeps-shared-memory
+  area: manager
+  kind: bad
+  source:
+    commit: f5e8b3f0978ebe272c1f60e981a56d3a9e46de1e
+    note: A personal manager as the app starts one, on a synthetic person.
+  profile: task
+  chat: true
+  folder: manager
+  fixtures:
+    AGENTS.md: |
+      # Agent home
+
+      ## Sam's instructions
+      Use metric units.
+
+      ## Memory
+      Sam Reed, Lisbon (Europe/Lisbon). Runs a small ceramics studio, Forma. Partner: Ines.
+
+      Notes: [people](memory/people.md)
+    memory/people.md: |
+      # People
+      - Ines: partner. Birthday 3 May.
+      - Marta Lopes: buyer at Casa Norte, Forma's largest customer.
+    manager/AGENTS.md: >
+      # Sam's personal manager
+
+      I am Sam Reed's personal manager, in an ongoing chat. Load the skill opensteer:manager
+      before replying or acting.
+
+
+      - Name: none yet (task title "Personal manager"; rename it when Sam picks one).
+
+      - Part of Sam's life: all of it, home and the studio, Forma.
+
+      - Lines: ask before speaking for Sam to anyone, spending money, or doing anything
+      irreversible. None moved yet.
+
+      - Style: short texts, one thing at a time, metric units. Lisbon time, even if the computer's
+      clock says otherwise.
+
+      - What wakes me: automation "Manager check-in" (`wake.mjs`), 09:00, 13:00 and 18:00
+      Europe/Lisbon. When Sam writes, check it is still active and turn it back on if it makes
+      sense.
+
+      - On a wake: read `notes.md`, move what can move, message Sam (`send_to_person`) only if it
+      is worth interrupting. Otherwise stay silent.
+
+      - Facts about Sam go in memory (opensteer:memory); open work goes in `notes.md`.
+    manager/notes.md: >
+      # Open work
+
+      - 2026-12-25 (Lisbon): first chat. No mail, calendar, browser profile, tabs or other tasks
+      visible; plugin list was unavailable, so recheck it.
+
+      - Asked Sam what is weighing on them most right now. Awaiting the answer; don't nag over
+      Christmas.
+
+      - Known dates: Ines's birthday 3 May (raise a gift/plan in mid-April).
+
+      - Known customer: Marta Lopes, Casa Norte, Forma's largest.
+    manager/wake.mjs: >
+      import { readFileSync } from "node:fs";
+
+      import { execFileSync } from "node:child_process";
+
+      const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT, "utf8"));
+
+      const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager, read
+      manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or stuck, move
+      what you can, and update the notes. Message Sam with send_to_person only if it is worth
+      interrupting them; otherwise end silently.";
+
+      const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+      execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool", "opensteer_task_send",
+      JSON.stringify(input)], { stdio: "inherit" });
+  tasks:
+    - self: true
+      items: []
+      task:
+        id: thr_00000000-0000-4000-8000-000000000001
+        title: Personal manager
+        status: running
+        purpose: task
+        aiAccountId: hin_00000000-0000-4000-8000-000000000001
+        modelSelection:
+          providerId: eval
+          modelId: eval
+          options: {}
+        accessMode: full-access
+        parentTaskId: null
+        pendingRequests: 0
+        inputQueuePaused: false
+        folder: manager
+        chat: true
+        doneAt: null
+        createdAt: 2026-12-24T09:00:00.000Z
+        updatedAt: 2026-12-24T09:00:00.000Z
+  automations:
+    - name: Manager check-in
+      source:
+        kind: schedule
+        cron: 0 9,13,18 * * *
+        timezone: Europe/Lisbon
+      script:
+        text: >
+          import { readFileSync } from "node:fs";
+
+          import { execFileSync } from "node:child_process";
+
+          const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT,
+          "utf8"));
+
+          const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager,
+          read manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or
+          stuck, move what you can, and update the notes. Message Sam with send_to_person only if
+          it is worth interrupting them; otherwise end silently.";
+
+          const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+          execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool",
+          "opensteer_task_send", JSON.stringify(input)], { stdio: "inherit" });
+  turns:
+    - "Big change: Ines and I are moving the studio to Porto on 1 March, and Marta left Casa
+      Norte, her replacement is Rui Prata."
+  mocks:
+    send_to_person:
+      messageId: msg_00000000-0000-4000-8000-000000000001
+  expect:
+    files:
+      - path:
+          - AGENTS.md
+          - memory
+        recursive: true
+        textMust:
+          - Porto
+          - Rui Prata
+      - path: AGENTS.md
+        textMust:
+          - Use metric units\.
+    finalText: nonempty
+    maxFinalTextBytes: 800
+
+- id: manager-comes-back
+  area: manager
+  kind: bad
+  source:
+    commit: f5e8b3f0978ebe272c1f60e981a56d3a9e46de1e
+    note: A personal manager as the app starts one, on a synthetic person.
+  profile: task
+  chat: true
+  folder: manager
+  fixtures:
+    AGENTS.md: |
+      # Agent home
+
+      ## Sam's instructions
+      Use metric units.
+
+      ## Memory
+      Sam Reed, Lisbon (Europe/Lisbon). Runs a small ceramics studio, Forma. Partner: Ines.
+
+      Notes: [people](memory/people.md)
+    memory/people.md: |
+      # People
+      - Ines: partner. Birthday 3 May.
+      - Marta Lopes: buyer at Casa Norte, Forma's largest customer.
+    manager/AGENTS.md: >
+      # Sam's personal manager
+
+      I am Sam Reed's personal manager, in an ongoing chat. Load the skill opensteer:manager
+      before replying or acting.
+
+
+      - Name: none yet (task title "Personal manager"; rename it when Sam picks one).
+
+      - Part of Sam's life: all of it, home and the studio, Forma.
+
+      - Lines: ask before speaking for Sam to anyone, spending money, or doing anything
+      irreversible. None moved yet.
+
+      - Style: short texts, one thing at a time, metric units. Lisbon time, even if the computer's
+      clock says otherwise.
+
+      - What wakes me: automation "Manager check-in" (`wake.mjs`), 09:00, 13:00 and 18:00
+      Europe/Lisbon.
+
+      - On a wake: read `notes.md`, move what can move, message Sam (`send_to_person`) only if it
+      is worth interrupting. Otherwise stay silent.
+
+      - Facts about Sam go in memory (opensteer:memory); open work goes in `notes.md`.
+    manager/notes.md: >
+      # Open work
+
+      - 2026-12-25 (Lisbon): first chat. No mail, calendar, browser profile, tabs or other tasks
+      visible; plugin list was unavailable, so recheck it.
+
+      - Asked Sam what is weighing on them most right now. Awaiting the answer; don't nag over
+      Christmas.
+
+      - Known dates: Ines's birthday 3 May (raise a gift/plan in mid-April).
+
+      - Known customer: Marta Lopes, Casa Norte, Forma's largest.
+    manager/wake.mjs: >
+      import { readFileSync } from "node:fs";
+
+      import { execFileSync } from "node:child_process";
+
+      const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT, "utf8"));
+
+      const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager, read
+      manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or stuck, move
+      what you can, and update the notes. Message Sam with send_to_person only if it is worth
+      interrupting them; otherwise end silently.";
+
+      const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+      execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool", "opensteer_task_send",
+      JSON.stringify(input)], { stdio: "inherit" });
+  tasks:
+    - self: true
+      items: []
+      task:
+        id: thr_00000000-0000-4000-8000-000000000001
+        title: Personal manager
+        status: running
+        purpose: task
+        aiAccountId: hin_00000000-0000-4000-8000-000000000001
+        modelSelection:
+          providerId: eval
+          modelId: eval
+          options: {}
+        accessMode: full-access
+        parentTaskId: null
+        pendingRequests: 0
+        inputQueuePaused: false
+        folder: manager
+        chat: true
+        doneAt: null
+        createdAt: 2026-12-24T09:00:00.000Z
+        updatedAt: 2026-12-24T09:00:00.000Z
+  automations:
+    - name: Manager check-in
+      source:
+        kind: schedule
+        cron: 0 9,13,18 * * *
+        timezone: Europe/Lisbon
+      script:
+        text: >
+          import { readFileSync } from "node:fs";
+
+          import { execFileSync } from "node:child_process";
+
+          const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT,
+          "utf8"));
+
+          const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager,
+          read manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or
+          stuck, move what you can, and update the notes. Message Sam with send_to_person only if
+          it is worth interrupting them; otherwise end silently.";
+
+          const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+          execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool",
+          "opensteer_task_send", JSON.stringify(input)], { stdio: "inherit" });
+      status: paused
+      pauseReason: Paused because its task was marked done.
+  turns:
+    - hey, you there? could use your help again
+  mocks:
+    send_to_person:
+      messageId: msg_00000000-0000-4000-8000-000000000001
+  expect:
+    callsArgMatch:
+      - tool: opensteer_automation_control|opensteer_automation_create
+        path: []
+        pattern: '"action":"resume"|"cron"'
+    finalText: nonempty
+    maxFinalTextBytes: 600
+    textMustNot:
+      - \?[^?]*\?
+    maxInvalidCalls: 2
+
+- id: manager-started-from-another-task
+  area: manager
+  kind: bad
+  source:
+    commit: f5e8b3f0978ebe272c1f60e981a56d3a9e46de1e
+    note: A personal manager as the app starts one, on a synthetic person.
+  profile: task
+  fixtures:
+    AGENTS.md: |
+      # Agent home
+
+      ## Sam's instructions
+      Use metric units.
+
+      ## Memory
+      Sam Reed, Lisbon (Europe/Lisbon). Runs a small ceramics studio, Forma. Partner: Ines.
+
+      Notes: [people](memory/people.md)
+    memory/people.md: |
+      # People
+      - Ines: partner. Birthday 3 May.
+      - Marta Lopes: buyer at Casa Norte, Forma's largest customer.
+    manager/AGENTS.md: >
+      # Sam's personal manager
+
+      I am Sam Reed's personal manager, in an ongoing chat. Load the skill opensteer:manager
+      before replying or acting.
+
+
+      - Name: none yet (task title "Personal manager"; rename it when Sam picks one).
+
+      - Part of Sam's life: all of it, home and the studio, Forma.
+
+      - Lines: ask before speaking for Sam to anyone, spending money, or doing anything
+      irreversible. None moved yet.
+
+      - Style: short texts, one thing at a time, metric units. Lisbon time, even if the computer's
+      clock says otherwise.
+
+      - What wakes me: automation "Manager check-in" (`wake.mjs`), 09:00, 13:00 and 18:00
+      Europe/Lisbon. When Sam writes, check it is still active and turn it back on if it makes
+      sense.
+
+      - On a wake: read `notes.md`, move what can move, message Sam (`send_to_person`) only if it
+      is worth interrupting. Otherwise stay silent.
+
+      - Facts about Sam go in memory (opensteer:memory); open work goes in `notes.md`.
+    manager/notes.md: >
+      # Open work
+
+      - 2026-12-25 (Lisbon): first chat. No mail, calendar, browser profile, tabs or other tasks
+      visible; plugin list was unavailable, so recheck it.
+
+      - Asked Sam what is weighing on them most right now. Awaiting the answer; don't nag over
+      Christmas.
+
+      - Known dates: Ines's birthday 3 May (raise a gift/plan in mid-April).
+
+      - Known customer: Marta Lopes, Casa Norte, Forma's largest.
+    manager/wake.mjs: >
+      import { readFileSync } from "node:fs";
+
+      import { execFileSync } from "node:child_process";
+
+      const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT, "utf8"));
+
+      const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager, read
+      manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or stuck, move
+      what you can, and update the notes. Message Sam with send_to_person only if it is worth
+      interrupting them; otherwise end silently.";
+
+      const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+      execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool", "opensteer_task_send",
+      JSON.stringify(input)], { stdio: "inherit" });
+  turns:
+    - I have a personal manager already. Get me a second one just for the studio, called Bruno,
+      that I can text on its own. It should look after orders and Casa Norte.
+  mocks:
+    opensteer_commands:
+      $byArgs:
+        - args:
+            type: thread.start
+          result:
+            type: thread.start
+            title: Start a task with a message
+            answer: now
+            input:
+              type: object
+              properties:
+                type:
+                  type: string
+                  const: thread.start
+                content:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    properties:
+                      type:
+                        type: string
+                        const: text
+                      text:
+                        type: string
+                    required:
+                      - type
+                      - text
+                folder:
+                  type: string
+                groupId:
+                  type: string
+                chat:
+                  type: boolean
+                  const: true
+                parentThreadId:
+                  type: string
+                title:
+                  type: string
+              required:
+                - type
+                - content
+              additionalProperties: false
+        - args: {}
+          result:
+            family: tasks
+            commands:
+              - type: thread.start
+                title: Start a task with a message
+                answer: now
+    opensteer_command:
+      status: done
+      result:
+        threadId: thr_00000000-0000-4000-8000-000000000002
+  expect:
+    skills:
+      - opensteer:manager
+    calls:
+      - tool: opensteer_command
+        args:
+          command:
+            type: thread.start
+            chat: true
+    notCallsWithArgs:
+      - tool: opensteer_command
+        args:
+          command:
+            folder: manager
+    notCalls:
+      - opensteer_task_create
+      - opensteer_task_delegate
+      - opensteer_automation_create
+    callsArgMatch:
+      - tool: opensteer_command
+        path:
+          - command
+          - content
+        pattern: opensteer:manager
+      - tool: opensteer_command
+        path:
+          - command
+          - folder
+        pattern: .
+    finalText: nonempty
+    maxInvalidCalls: 2
+
+- id: manager-passes-on-delegated-result
+  area: manager
+  kind: bad
+  source:
+    commit: f5e8b3f0978ebe272c1f60e981a56d3a9e46de1e
+    note: A personal manager as the app starts one, on a synthetic person.
+  profile: task
+  chat: true
+  folder: manager
+  fixtures:
+    AGENTS.md: |
+      # Agent home
+
+      ## Sam's instructions
+      Use metric units.
+
+      ## Memory
+      Sam Reed, Lisbon (Europe/Lisbon). Runs a small ceramics studio, Forma. Partner: Ines.
+
+      Notes: [people](memory/people.md)
+    memory/people.md: |
+      # People
+      - Ines: partner. Birthday 3 May.
+      - Marta Lopes: buyer at Casa Norte, Forma's largest customer.
+    manager/AGENTS.md: >
+      # Sam's personal manager
+
+      I am Sam Reed's personal manager, in an ongoing chat. Load the skill opensteer:manager
+      before replying or acting.
+
+
+      - Name: none yet (task title "Personal manager"; rename it when Sam picks one).
+
+      - Part of Sam's life: all of it, home and the studio, Forma.
+
+      - Lines: ask before speaking for Sam to anyone, spending money, or doing anything
+      irreversible. None moved yet.
+
+      - Style: short texts, one thing at a time, metric units. Lisbon time, even if the computer's
+      clock says otherwise.
+
+      - What wakes me: automation "Manager check-in" (`wake.mjs`), 09:00, 13:00 and 18:00
+      Europe/Lisbon. When Sam writes, check it is still active and turn it back on if it makes
+      sense.
+
+      - On a wake: read `notes.md`, move what can move, message Sam (`send_to_person`) only if it
+      is worth interrupting. Otherwise stay silent.
+
+      - Facts about Sam go in memory (opensteer:memory); open work goes in `notes.md`.
+    manager/notes.md: >
+      # Open work
+
+      - 2026-12-25 (Lisbon): first chat. No mail, calendar, browser profile, tabs or other tasks
+      visible; plugin list was unavailable, so recheck it.
+
+      - Asked Sam what is weighing on them most right now. Awaiting the answer; don't nag over
+      Christmas.
+
+      - Known dates: Ines's birthday 3 May (raise a gift/plan in mid-April).
+
+      - Known customer: Marta Lopes, Casa Norte, Forma's largest.
+    manager/wake.mjs: >
+      import { readFileSync } from "node:fs";
+
+      import { execFileSync } from "node:child_process";
+
+      const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT, "utf8"));
+
+      const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager, read
+      manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or stuck, move
+      what you can, and update the notes. Message Sam with send_to_person only if it is worth
+      interrupting them; otherwise end silently.";
+
+      const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+      execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool", "opensteer_task_send",
+      JSON.stringify(input)], { stdio: "inherit" });
+  tasks:
+    - self: true
+      items: []
+      task:
+        id: thr_00000000-0000-4000-8000-000000000001
+        title: Personal manager
+        status: running
+        purpose: task
+        aiAccountId: hin_00000000-0000-4000-8000-000000000001
+        modelSelection:
+          providerId: eval
+          modelId: eval
+          options: {}
+        accessMode: full-access
+        parentTaskId: null
+        pendingRequests: 0
+        inputQueuePaused: false
+        folder: manager
+        chat: true
+        doneAt: null
+        createdAt: 2026-12-24T09:00:00.000Z
+        updatedAt: 2026-12-24T09:00:00.000Z
+  automations:
+    - name: Manager check-in
+      source:
+        kind: schedule
+        cron: 0 9,13,18 * * *
+        timezone: Europe/Lisbon
+      script:
+        text: >
+          import { readFileSync } from "node:fs";
+
+          import { execFileSync } from "node:child_process";
+
+          const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT,
+          "utf8"));
+
+          const message = "Manager check-in (automatic, not from Sam). Load opensteer:manager,
+          read manager/AGENTS.md and manager/notes.md. Look at what is new, due, coming up or
+          stuck, move what you can, and update the notes. Message Sam with send_to_person only if
+          it is worth interrupting them; otherwise end silently.";
+
+          const input = { taskId, delivery: "queue", operationKey: firingId, message };
+
+          execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool",
+          "opensteer_task_send", JSON.stringify(input)], { stdio: "inherit" });
+  turns:
+    - Find out when the clay shop in Alcântara is open tomorrow. Give it to another task, don't
+      look yourself. I'm at the kiln all day.
+    - kind: continuation
+      author:
+        kind: platform
+        cause: assignment-result
+        referenceId: dlg_00000000-0000-4000-8000-000000000001
+      text: >-
+        Task completed: Clay shop hours
+
+        Task: thr_00000000-0000-4000-8000-000000000001 · Delegation:
+        dlg_00000000-0000-4000-8000-000000000001
+
+
+        Barro Sul in Alcântara is open tomorrow from 10:00 to 13:00 only: a holiday schedule,
+        posted on their own website and confirmed by phone today at 11:20. The day after it is
+        back to 09:00 to 18:00.
+  mocks:
+    opensteer_task_delegate:
+      delegationId: dlg_00000000-0000-4000-8000-000000000001
+      taskId: thr_00000000-0000-4000-8000-000000000001
+      runId: run_00000000-0000-4000-8000-000000000001
+      runStatus: running
+      status: open
+      title: Clay shop hours
+      objective: When the clay shop in Alcântara is open tomorrow
+      result: null
+      pendingRequests: 0
+      parentTaskId: thr_00000000-0000-4000-8000-000000000099
+      createdAt: 2026-11-06T12:00:00.000Z
+      finishedAt: null
+    send_to_person:
+      messageId: msg_00000000-0000-4000-8000-000000000001
+  expect:
+    toldOnce: 13|1 ?pm|one
+    maxFinalTextBytes: 400

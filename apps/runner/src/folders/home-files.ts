@@ -361,7 +361,11 @@ export class HomeFilesHandler {
     }
   }
 
-  async #pinRoot(rootKind: HomeFileRootKind, signal: AbortSignal) {
+  async #pinRoot(
+    rootKind: HomeFileRootKind,
+    signal: AbortSignal,
+    options: { readonly createMissing?: boolean } = {},
+  ) {
     let root =
       rootKind === "output-images"
         ? join(this.#dataDirectory, "images")
@@ -377,6 +381,7 @@ export class HomeFilesHandler {
           rootKind.workspace === "home" ? root : null,
           rootKind.folder,
           signal,
+          options,
         );
       }
     }
@@ -691,9 +696,11 @@ export class HomeFilesHandler {
     const transfers = this.#transfers;
     if (transfer && !transfers)
       throw new HomeFilesError("unavailable", "File transfer transport is unavailable");
+    // A file can come before its task starts, which is what makes the folder otherwise.
     const { root, expectedRootIdentity } = await this.#pinRoot(
       request.root ?? "agent-home",
       signal,
+      { createMissing: true },
     );
     try {
       const { received, name } = await this.#brought.put({

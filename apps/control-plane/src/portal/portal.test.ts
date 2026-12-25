@@ -184,6 +184,8 @@ const grant = `${"a".repeat(32)}.${"b".repeat(32)}.${"c".repeat(32)}`;
 async function signedInPortal(input: {
   readonly deployments: readonly AccountDeploymentDirectoryEntry[];
   readonly computers?: readonly CloudComputerView[] | Error;
+  /** The Account has Cloud Computers and sells none, as while an operator only gives them. */
+  readonly salesClosed?: boolean;
   readonly signedIn?: boolean;
   readonly routeOwner?: (origin: string) => Promise<ControlPlaneAccountId | null>;
 }) {
@@ -203,12 +205,11 @@ async function signedInPortal(input: {
               if (computers instanceof Error) throw computers;
               return computers;
             },
-            offerFor: async () => ({
-              amountMinor: 2000,
-              currency: "usd",
-              interval: "month",
-              name: "Cloud",
-            }),
+            offerFor: async () =>
+              input.salesClosed
+                ? null
+                : { amountMinor: 2000, currency: "usd", interval: "month", name: "Cloud" },
+            salesClosed: input.salesClosed === true,
             plan: { amountMinor: 2000, currency: "usd", interval: "month", name: "Cloud" },
           } as never,
         }
@@ -312,6 +313,70 @@ describe("where the website takes a signed-in person", () => {
     const state = await app.inject({ headers, url: "/state" });
     expect(state.json()).toEqual({ ready: false });
     await app.close();
+  });
+
+  it("suggests a Cloud Computer beside a sleeping computer only to who can buy one", async () => {
+    const asleep = directoryDeployment(personalDeployment("offline"));
+    for (const salesClosed of [false, true]) {
+      const { app, headers } = await signedInPortal({
+        computers: [],
+        deployments: [asleep],
+        salesClosed,
+      });
+      const pages = [
+        await app.inject({ headers, url: "/" }),
+        await app.inject({
+          headers: { ...headers, origin: "https://portal.test" },
+          method: "POST",
+          url: portalPersonalConnectPath(asleep.id),
+        }),
+      ];
+      for (const { body } of pages) {
+        expect(body).toContain("Sam’s Mac mini is asleep");
+        expect(body.includes("See Cloud Computer")).toBe(!salesClosed);
+        expect(body.includes("/cloud-computer")).toBe(!salesClosed);
+      }
+      await app.close();
+    }
+  });
+
+  it("shows nobody a Cloud Computer while none is sold, but whoever has one still finds it", async () => {
+    const closed = { deployments: [], salesClosed: true } as const;
+    const without = await signedInPortal({ ...closed, computers: [] });
+    const where = await without.app.inject({ headers: without.headers, url: "/" });
+    expect(where.body).toContain("Where should your agents run?");
+    expect(where.body).not.toMatch(/cloud computer/iu);
+    // As at an Account without Cloud Computers.
+    const none = await signedInPortal({ deployments: [] });
+    const [page, before] = await Promise.all(
+      [without, none].map(({ app, headers }) => app.inject({ headers, url: "/cloud-computer" })),
+    );
+    expect(page!.statusCode).toBe(404);
+    expect(page!.body).toBe(before!.body);
+    await Promise.all([without.app.close(), none.app.close()]);
+
+    // Signed out, it can't tell who has one: it only asks who it is.
+    const signedOut = await signedInPortal({ ...closed, computers: [], signedIn: false });
+    const asked = await signedOut.app.inject({
+      headers: signedOut.headers,
+      url: "/cloud-computer",
+    });
+    expect(asked.statusCode).toBe(303);
+    expect(asked.headers.location).toBe("/auth/sign-in?return=%2Fcloud-computer");
+    await signedOut.app.close();
+
+    const stopped = {
+      id: "cc_1",
+      reasonCode: "cloud-computer-operator-suspended",
+      status: "suspended",
+    } as CloudComputerView;
+    const owner = await signedInPortal({ ...closed, computers: [stopped] });
+    const own = await owner.app.inject({ headers: owner.headers, url: "/cloud-computer" });
+    expect(own.statusCode).toBe(200);
+    expect(own.body).toContain("Cloud Computer");
+    const home = await owner.app.inject({ headers: owner.headers, url: "/" });
+    expect(home.body).toContain('href="/cloud-computer">Go to Cloud Computer</a>');
+    await owner.app.close();
   });
 
   it("asks an account with more than one which to open, minting nothing until it's chosen", async () => {

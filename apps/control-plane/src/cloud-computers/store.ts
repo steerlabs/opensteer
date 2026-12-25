@@ -139,6 +139,12 @@ export type CloudComputerFinding =
       readonly minutes: number;
     }
   | {
+      /** Its lapse is over, and has been for these minutes. It is kept; see `deletesLapsed`. */
+      readonly event: "account.cloud_computer.deletion_due";
+      readonly computerId: CloudComputerId;
+      readonly minutes: number;
+    }
+  | {
       readonly event: "account.pool.low";
       readonly pool: "backup" | "egress" | "computer";
       readonly free: number;
@@ -175,6 +181,11 @@ export interface StoreOptions {
   readonly onBillingAttention?: (message: string) => void;
   /** Where Stripe's checkout and billing pages send the person back. */
   readonly returnUrl?: URL;
+  /**
+   * Whether the end of a lapse deletes the Cloud Computer. The service leaves it off, since that
+   * can still erase one that was paid for: the watch reports each that is due. Tests turn it on.
+   */
+  readonly deletesLapsed?: boolean;
 }
 
 export class CloudComputerStore {
@@ -221,6 +232,11 @@ export class CloudComputerStore {
    * while only invited people can buy. */
   get offer() {
     return this.invitations.open ? this.#sellable : null;
+  }
+
+  /** Whether nobody can buy, invited or not: an operator may still give one. */
+  get salesClosed() {
+    return this.#options.config.sales === "closed";
   }
 
   /** The plan a checkout would sell to this person now. */
@@ -319,7 +335,7 @@ export class CloudComputerStore {
 
   async checkOffer(): Promise<void> {
     // Nothing is for sale: there is nothing to confirm with Stripe, and nobody can check out.
-    if (this.#options.config.sales === "closed") return;
+    if (this.salesClosed) return;
     try {
       // Snapshot-backed Homes never issue a repository encryption key.
       if (this.#options.config.snapshotCapacity === undefined) this.#vault();
@@ -1380,8 +1396,15 @@ export class CloudComputerStore {
           minutes: minutesSince(reported),
         });
     }
+    if (!this.#options.deletesLapsed)
+      for (const { id, billingLapsedAt } of await this.#lapsesOver(db))
+        findings.push({
+          event: "account.cloud_computer.deletion_due",
+          computerId: id,
+          minutes: minutesSince(new Date(+billingLapsedAt! + billingLapseKeptMilliseconds)),
+        });
     // Room is counted for the next buyer. With nothing for sale there is none.
-    if (this.#options.config.sales === "closed") return findings;
+    if (this.salesClosed) return findings;
     const capacity = this.#options.config.snapshotCapacity;
     const backup =
       capacity === undefined
@@ -1434,21 +1457,9 @@ export class CloudComputerStore {
         db.transaction().execute((tx) => this.#refreshSubscription(tx, row.stripeSubscriptionId)),
       );
     // Lapsed for longer than kept: let the Opensteer go, then delete.
-    const lapsed = await db
-      .selectFrom("cloudComputers")
-      .select("id")
-      .where(
-        "billingLapsedAt",
-        "<=",
-        new Date(this.#now().getTime() - billingLapseKeptMilliseconds),
-      )
-      .where("billingStatus", "!=", "active")
-      .where("deletionRequestedAt", "is", null)
-      .where("tombstonedAt", "is", null)
-      .orderBy("id")
-      .execute();
-    for (const row of lapsed)
-      await run(() => this.#endLapse(db, CloudComputerIdSchema.parse(row.id)));
+    if (this.#options.deletesLapsed)
+      for (const row of await this.#lapsesOver(db))
+        await run(() => this.#endLapse(db, CloudComputerIdSchema.parse(row.id)));
     // Deleted, not yet settled with Stripe.
     const deleted = await db
       .selectFrom("cloudComputers")
@@ -1459,6 +1470,23 @@ export class CloudComputerStore {
       .execute();
     for (const row of deleted)
       await run(() => this.#settleDeletion(db, CloudComputerIdSchema.parse(row.id), onError));
+  }
+
+  /** The Cloud Computers whose billing lapsed longer than they are kept. */
+  #lapsesOver(db: Database) {
+    return db
+      .selectFrom("cloudComputers")
+      .select(["id", "billingLapsedAt"])
+      .where(
+        "billingLapsedAt",
+        "<=",
+        new Date(this.#now().getTime() - billingLapseKeptMilliseconds),
+      )
+      .where("billingStatus", "!=", "active")
+      .where("deletionRequestedAt", "is", null)
+      .where("tombstonedAt", "is", null)
+      .orderBy("id")
+      .execute();
   }
 
   /**

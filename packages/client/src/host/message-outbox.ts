@@ -99,6 +99,13 @@ export interface MessageOutboxStorage {
   forgetMigrations?(scope: ClientScope, sourceExists: (id: string) => boolean): Promise<void>;
   forgetHandoff?(scope: ClientScope, id: string): Promise<void>;
   remove(scope: ClientScope, localId: string): Promise<void>;
+  /**
+   * What this device still keeps for the same person in the same Opensteer under another key, the
+   * one that Opensteer had before it moved.
+   */
+  beforeMove?(
+    scope: ClientScope,
+  ): Promise<readonly { readonly place: ClientScope; readonly entry: StoredMessage }[]>;
   exclusive?<T>(scope: ClientScope, work: () => Promise<T>): Promise<T>;
   subscribe?(listener: () => void): () => void;
 }
@@ -244,6 +251,68 @@ function storageFailure(): ClientOperationError {
     retryable: false,
   });
 }
+/**
+ * A message waits under the exact Opensteer key and sign-in it was written with, and is only ever
+ * sent there. A move gives the Opensteer a new key, so what was waiting then would never be sent
+ * and never be seen. Once the moved Opensteer has confirmed who is signed in, it comes back into
+ * its task as unconfirmed: it may have arrived, so only the person sends it again.
+ */
+function withMessagesBeforeMove({
+  legacy,
+  session,
+  storage,
+}: Pick<MessageOutboxOptions, "legacy" | "session" | "storage">): MessageOutboxOptions["legacy"] {
+  if (!storage.beforeMove) return legacy;
+  const own = new Set<string>();
+  const left = new Map<string, { readonly place: ClientScope; readonly entry: StoredMessage }>();
+  let place: string | null = null;
+  /** Nothing is left under another key. Until then every load reads it anew: another window may have taken it. */
+  let looked = false;
+  /** Whether this load knows what is left there. */
+  let known = false;
+  return {
+    async load(scope) {
+      const held = (await legacy?.load(scope)) ?? [];
+      own.clear();
+      left.clear();
+      for (const { command } of held) own.add(command.idempotencyKey);
+      if (place !== clientScopeKey(scope)) {
+        place = clientScopeKey(scope);
+        looked = false;
+      }
+      // Until then the person may only be the one this device remembers.
+      const { phase, scope: confirmed } = session.connection.getSnapshot();
+      const found =
+        !looked && phase === "ready" && clientScopeKey(confirmed) === place
+          ? // What waits here still goes out when this fails; the next load looks again.
+            await storage.beforeMove!(scope).catch(() => null)
+          : null;
+      for (const one of found ?? [])
+        if (!own.has(one.entry.localId)) left.set(one.entry.localId, one);
+      looked ||= found?.length === 0;
+      known = looked || found !== null;
+      return [...held, ...[...left.values()].map(({ entry }) => unconfirmed(entry))];
+    },
+    has: (scope, id) =>
+      !known || left.has(id) || (legacy?.has ? legacy.has(scope, id) : own.has(id)),
+    async remove(scope, id) {
+      const found = left.get(id);
+      if (found) {
+        await storage.remove(found.place, id);
+        left.delete(id);
+        return;
+      }
+      await legacy?.remove(scope, id);
+      own.delete(id);
+    },
+  };
+}
+/** A refusal and a message on its way back to a draft say already what became of them. */
+function unconfirmed({ lease: _lease, ...entry }: StoredMessage): StoredMessage {
+  return entry.phase === "waiting" || entry.phase === "sending"
+    ? { ...entry, phase: "rejected", rejection: { code: "unconfirmed" } }
+    : entry;
+}
 const dispatchLeaseMs = 90_000;
 type ActiveDelivery = {
   readonly key: string;
@@ -256,6 +325,7 @@ export function createMessageOutbox(options: MessageOutboxOptions): MessageOutbo
 }
 class SessionMessageOutbox implements MessageOutbox {
   readonly #options: MessageOutboxOptions;
+  readonly #legacy: MessageOutboxOptions["legacy"];
   readonly #listeners = new Set<() => void>();
   readonly #unsubscribe: () => void;
   readonly #storageRelease: (() => void) | undefined;
@@ -285,6 +355,7 @@ class SessionMessageOutbox implements MessageOutbox {
   #lastConnection: ReturnType<ClientSession["connection"]["getSnapshot"]> | undefined;
   constructor(options: MessageOutboxOptions) {
     this.#options = options;
+    this.#legacy = withMessagesBeforeMove(options);
     this.#unsubscribe = options.session.connection.subscribe(() => this.#connection());
     this.#storageRelease = options.storage.subscribe?.(() => {
       void this.#reload();
@@ -375,7 +446,7 @@ class SessionMessageOutbox implements MessageOutbox {
   async #load(scope: ClientScope, generation: number, migrate = true): Promise<void> {
     if (!this.#current(scope, generation)) return;
     try {
-      const legacy = this.#options.legacy;
+      const legacy = this.#legacy;
       let remaining = this.#legacyPending;
       const legacyBlocked = new Map(this.#legacyBlocked);
       if (legacy && migrate) {

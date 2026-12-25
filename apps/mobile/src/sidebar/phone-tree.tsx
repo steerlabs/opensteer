@@ -63,6 +63,17 @@ export const standardSidebar: readonly PhoneNode[] = [
   { type: "Done" },
 ];
 
+/** The tasks a tree leaves out of the drawer's own list, to show them itself. */
+export function excludedTasks(nodes: readonly PhoneNode[]): readonly string[] {
+  return nodes.flatMap((node) =>
+    node.type === "Tasks"
+      ? (node.exclude ?? [])
+      : "children" in node && typeof node.children !== "string"
+        ? excludedTasks(node.children)
+        : [],
+  );
+}
+
 /** The drawer's own blocks; each is nothing while what it shows is not loaded. */
 export interface SidebarBlocks {
   readonly tabs: ReactNode;

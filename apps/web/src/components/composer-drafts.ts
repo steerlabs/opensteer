@@ -89,6 +89,8 @@ export type ComposerDraft = Omit<z.infer<typeof DraftSchema>, "files" | "pick" |
 
 /** Home's own unsent draft: the one new task it keeps until sent. */
 export const homeDraftId = "home";
+/** The draft a personal manager is set up from: a new task with this one is the manager's. */
+export const managerDraftId = "manager";
 
 export type ComposerDraftTarget =
   | { readonly kind: "task"; readonly draftId: string }
@@ -592,6 +594,23 @@ export function transactionalComposerDrafts(
         drafts.read(key)?.revision !== receipt && drafts.handBack(key, returned, expectedEditId),
         false,
       ]),
+    /** Puts what one draft holds into another and clears it in one step, so asked twice it moves once. */
+    move: (from: string, to: string, join: (held: string, written: string) => string) =>
+      handoff(to, (receipt) => {
+        const written = drafts.read(from);
+        const moved =
+          written !== null &&
+          holdsContent(written) &&
+          drafts.read(to)?.revision !== receipt &&
+          drafts.handBack(to, {
+            edit: (held) => join(held, written.text),
+            files: written.files,
+            ...(written.places ? { places: written.places } : {}),
+            quote: written.quote,
+          }) &&
+          drafts.clear(from);
+        return [moved, false];
+      }),
   };
 }
 

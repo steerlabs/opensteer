@@ -71,6 +71,8 @@ export class OrdinaryHome {
         };
       case "browser_profile_list":
         return { profiles: [], sites: [] };
+      case "opensteer_task_update":
+        return this.#taskUpdate(args);
       case "opensteer_automation_list":
         return { automations: [] };
       case "send_to_person":
@@ -201,6 +203,19 @@ export class OrdinaryHome {
       items: [],
       hasMore: false,
       task: { ...helper },
+    };
+  }
+
+  #taskUpdate(args: Record<string, unknown>) {
+    const id = args.taskId ?? this.#selfId;
+    const task = this.#testCase.tasks.find(({ task }) => task.id === id)?.task;
+    if (!task) return undefined;
+    const own = id === this.#selfId && args.done === true;
+    return {
+      taskId: id,
+      title: args.title ?? task.title,
+      doneAt: args.done === true && !own ? new Date().toISOString() : null,
+      doneWhenRunEnds: own,
     };
   }
 

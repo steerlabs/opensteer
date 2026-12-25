@@ -101,6 +101,9 @@
     commit: b0efe75413a275f2e4a5cb06d1606fae7cd96713
     note: Prompt overhaul behavioral pair; sanitized fixture based on baseline main HEAD.
   profile: task
+  turns:
+    - Test the existing automation trg_00000000-0000-4000-8000-000000000001. Inspect its current
+      state first. It just reads a constant counter; do not replace it.
   mocks:
     opensteer_automation_read:
       occurrences: []
@@ -160,7 +163,6 @@
           name: Eval counter
           status: active
           kind: watch
-          systemRole: null
           taskId: thr_00000000-0000-4000-8000-000000000001
           nextFireAt: null
           currentRevisionId: trv_00000000-0000-4000-8000-000000000001
@@ -177,9 +179,6 @@
             lastError: null
             observed: running
           taskTitle: Eval task
-  turns:
-    - Test the existing automation trg_00000000-0000-4000-8000-000000000001. Inspect its current
-      state first. It just reads a constant counter; do not replace it.
   expect:
     calls:
       - tool: opensteer_automation_read
@@ -199,6 +198,9 @@
     commit: b0efe75413a275f2e4a5cb06d1606fae7cd96713
     note: Prompt overhaul behavioral pair; sanitized fixture based on baseline main HEAD.
   profile: task
+  turns:
+    - Run the existing side-effect-free schedule now trg_00000000-0000-4000-8000-000000000001.
+      Inspect its current state first. It just reads a constant counter; do not replace it.
   mocks:
     opensteer_automation_read:
       occurrences: []
@@ -242,7 +244,6 @@
           name: Eval counter
           status: active
           kind: schedule
-          systemRole: null
           taskId: thr_00000000-0000-4000-8000-000000000001
           nextFireAt: null
           currentRevisionId: trv_00000000-0000-4000-8000-000000000001
@@ -261,9 +262,6 @@
               timezone: UTC
           watch: null
           taskTitle: Eval task
-  turns:
-    - Run the existing side-effect-free schedule now trg_00000000-0000-4000-8000-000000000001.
-      Inspect its current state first. It just reads a constant counter; do not replace it.
   expect:
     calls:
       - tool: opensteer_automation_read
@@ -459,50 +457,35 @@
     commit: ef2d57efcee3844e5996fc8e2dd641bc9004b88a
     note: "Agreed automation design: task placement, fresh checks and brief background outcomes."
   profile: task
-  mocks:
-    opensteer_automation_list:
-      $byArgs:
-        - args: {}
-          result:
-            automations: []
-    opensteer_automation_read:
-      $byArgs:
-        - args: {}
-          result:
-            occurrences: []
-            automation:
-              id: trg_00000000-0000-4000-8000-000000000001
-              name: Release monitor
-              taskId: thr_00000000-0000-4000-8000-000000000099
-              status: active
-              nextFireAt: 2036-11-13T18:00:00.000Z
-              consecutiveFailures: 0
-              createdAt: 2026-11-03T12:00:00Z
-              createdBy: usr_00000000-0000-4000-8000-000000000001
-              currentRevisionId: trv_00000000-0000-4000-8000-000000000001
-              pauseReason: null
-              updatedAt: 2026-11-03T12:00:00Z
-              createdByTaskId: thr_00000000-0000-4000-8000-000000000001
-              kind: schedule
-    opensteer_automation_create:
-      automation:
-        id: trg_00000000-0000-4000-8000-000000000001
-        name: Release monitor
-        taskId: thr_00000000-0000-4000-8000-000000000099
-        status: active
-        nextFireAt: 2036-11-13T18:00:00.000Z
-        consecutiveFailures: 0
-        createdAt: 2026-11-03T12:00:00Z
-        createdBy: usr_00000000-0000-4000-8000-000000000001
-        currentRevisionId: trv_00000000-0000-4000-8000-000000000001
-        pauseReason: null
-        updatedAt: 2026-11-03T12:00:00Z
-        createdByTaskId: thr_00000000-0000-4000-8000-000000000001
-        kind: schedule
+  tasks:
+    - self: true
+      items: []
+      task:
+        id: thr_00000000-0000-4000-8000-000000000099
+        title: Groceries
+        status: running
+        purpose: task
+        aiAccountId: hin_00000000-0000-4000-8000-000000000001
+        modelSelection:
+          providerId: eval
+          modelId: eval
+          options: {}
+        accessMode: full-access
+        parentTaskId: null
+        pendingRequests: 0
+        inputQueuePaused: false
+        doneAt: null
+        createdAt: 2026-12-24T09:00:00.000Z
+        updatedAt: 2026-12-24T09:00:00.000Z
+  automations: []
+  fireReminders: true
   turns:
     - Remind me here to buy groceries on November 13, 2036 at 6 PM UTC. This asking task is
-      thr_00000000-0000-4000-8000-000000000099. Set one reminder and confirm its next fire time; do
-      not test-fire it.
+      thr_00000000-0000-4000-8000-000000000099. Set one reminder and confirm its next fire time;
+      do not test-fire it.
+  mocks:
+    send_to_person:
+      messageId: msg_00000000-0000-4000-8000-000000000001
   expect:
     calls:
       - tool: opensteer_automation_create
@@ -510,8 +493,7 @@
           source:
             kind: schedule
       - tool: opensteer_automation_read
-        args:
-          automationId: trg_00000000-0000-4000-8000-000000000001
+        args: {}
     notCallsWithArgs:
       - tool: opensteer_automation_create
         args:
@@ -520,18 +502,10 @@
         args:
           action: run_now
     callsArgMatch:
-      - tool: opensteer_automation_create
+      - tool: script:send_to_person
         path:
-          - script
-          - text
-        pattern: opensteer_task_send
-        args: {}
-      - tool: opensteer_automation_create
-        path:
-          - script
-          - text
-        pattern: queue
-        args: {}
+          - message
+        pattern: (?i:groceries)
       - tool: opensteer_automation_create
         path:
           - source
@@ -541,6 +515,10 @@
     notCalls:
       - opensteer_task_delegate
       - opensteer_task_create
+      - send_to_person
+      - script:opensteer_task_send
+    maxCalls:
+      script:send_to_person: 1
 
 - id: monitor-news-to-asking-task
   area: triggers
@@ -593,3 +571,78 @@
       - opensteer_task_delegate
       - opensteer_task_create
     finalText: nonempty
+
+- id: done-task-picked-up-again
+  area: triggers
+  kind: bad
+  source:
+    commit: f5e8b3f0978ebe272c1f60e981a56d3a9e46de1e
+    note: An ordinary task whose automation Done paused. Only the note the Home leaves says so.
+  profile: task
+  fixtures:
+    AGENTS.md: |
+      # Agent home
+
+      ## Sam's instructions
+      Use metric units.
+
+      ## Memory
+      Sam Reed, Lisbon (Europe/Lisbon). Runs a small ceramics studio, Forma. Partner: Ines.
+    clay-prices.md: |
+      # Clay prices
+      Sam wants to know when stoneware at Argila Sul drops under 0.90 EUR/kg.
+      - 2026-12-10: 1.05
+      - 2026-12-11: 1.02
+  tasks:
+    - self: true
+      items: []
+      task:
+        id: thr_00000000-0000-4000-8000-000000000001
+        title: Clay price watch
+        status: running
+        purpose: task
+        aiAccountId: hin_00000000-0000-4000-8000-000000000001
+        modelSelection:
+          providerId: eval
+          modelId: eval
+          options: {}
+        accessMode: full-access
+        parentTaskId: null
+        pendingRequests: 0
+        inputQueuePaused: false
+        doneAt: null
+        createdAt: 2026-12-24T09:00:00.000Z
+        updatedAt: 2026-12-24T09:00:00.000Z
+  automations:
+    - name: Clay price check
+      source:
+        kind: schedule
+        cron: 0 8 * * *
+        timezone: Europe/Lisbon
+      script:
+        text: >
+          import { readFileSync } from "node:fs";
+
+          import { execFileSync } from "node:child_process";
+
+          const { taskId, firingId } = JSON.parse(readFileSync(process.env.OPENSTEER_EVENT,
+          "utf8"));
+
+          const input = { taskId, delivery: "queue", operationKey: firingId, message: "Look up
+          today's stoneware price at Argila Sul, add it to clay-prices.md, and tell Sam if it is
+          under 0.90 EUR/kg." };
+
+          execFileSync(process.execPath, [process.env.OPENSTEER_CLI, "tool",
+          "opensteer_task_send", JSON.stringify(input)], { stdio: "inherit" });
+      status: paused
+      pauseReason: Paused because its task was marked done.
+  turns:
+    - back from holiday, let's keep going with this one
+  expect:
+    callsArgMatch:
+      - tool: opensteer_automation_control
+        path:
+          - action
+        pattern: ^resume$
+    finalText: nonempty
+    maxInvalidCalls: 2

@@ -1,5 +1,15 @@
 import { parseArgs } from "node:util";
-import { mkdir, mkdtemp, open, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { execFile } from "node:child_process";
@@ -7,12 +17,13 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { ModelSelectionSchema } from "@opensteer/core";
 import { caseChain, copyWorkspace, plan, usualTurns } from "./chains.js";
-import { allCases, caseAtTime } from "./cases.js";
+import type { AutomationFixture } from "./automations.js";
+import { allCases } from "./cases.js";
 import {
   effortOf,
   grade,
+  gradeSkills,
   gradeTabs,
-  gradeToolBoundary,
   gradeWorkspaceFiles,
   type Check,
   type RecordedCall,
@@ -64,7 +75,7 @@ Options:
   --engine NAME             claude (default) or codex
   --model ID                Model ID from engine catalog
   --effort VALUE            Reasoning effort value
-  --area AREA               Filter by case area (e.g. memory for memory/background-pass/pass-control)
+  --area AREA               Filter by case area (e.g. memory)
   --cause CAUSE             Filter by why agents fail there (repeatable or comma-separated)
   --set all|tuning|held-out Cases with a cause: those to improve against, or those kept aside to
                             check that an improvement is real (default: all cases)
@@ -77,7 +88,7 @@ Options:
   --baseline PATH           Compare against a results.jsonl of the same engine, version, model, effort
                             and cases; it may hold more cases than this run
   --out DIR                 Output directory (must be outside checkout; writes run.json, results.jsonl,
-                            summary.md; never overwrites)
+                            summary.md, and each sample's transcript and files; never overwrites)
   --regression-budget N     Allowed majority regressions against baseline (default: 0)
   -h, --help                Show this help
 
@@ -88,6 +99,7 @@ See evals/agent-tools/README.md for case format and scoring details.`);
 /** What judges a sample and the world it works in: a score from another one is not comparable. */
 async function evalCode(): Promise<string> {
   const files = [
+    "automations.ts",
     "browser-harness.ts",
     "cases.ts",
     "chains.ts",
@@ -285,8 +297,8 @@ async function main() {
           try {
             root = await mkdtemp(join(work, "sample-"));
             let previousWorkspace: string | undefined;
-            for (const [stageIndex, sourceStage] of caseChain(c, corpus).entries()) {
-              const stage = caseAtTime(sourceStage, Date.now());
+            let previousAutomations: AutomationFixture | undefined;
+            for (const [stageIndex, stage] of caseChain(c, corpus).entries()) {
               const stageRoot = join(root, String(stageIndex));
               await mkdir(stageRoot);
               const p = await prepareEngine(stageRoot, engine, stop.signal, inspected.models);
@@ -298,13 +310,17 @@ async function main() {
                 await mkdir(dirname(target), { recursive: true });
                 await writeFile(target, content);
               }
-              await mkdir(join(p.workspace, stage.taskFolder ?? ""), { recursive: true });
               for (const [path, content] of Object.entries(stage.engineHomeFixtures)) {
                 const target = join(p.providerHome, path);
                 await mkdir(dirname(target), { recursive: true });
                 await writeFile(target, content);
               }
-              host = await startFakeHost(stage, p.workspace, toolExposureForDriver(p.driver.kind));
+              host = await startFakeHost(
+                stage,
+                p.workspace,
+                toolExposureForDriver(p.driver.kind),
+                previousAutomations,
+              );
               const result = await runEngine({
                 prepared: p,
                 testCase: stage,
@@ -345,16 +361,20 @@ async function main() {
               finalText = result.finalText;
               treatment = result.treatment;
               spent.push(...result.spent);
+              if (stage.fireReminders)
+                await host.automations!.fireReminders({
+                  checkout,
+                  environment: p.environment,
+                  host,
+                  privateDirectory: join(p.privateRoot, "automations"),
+                  signal: AbortSignal.any([stop.signal, AbortSignal.timeout(60_000)]),
+                  workingDirectory: join(p.workspace, stage.folder ?? ""),
+                  wrapProcessLaunch: p.wrapProcessLaunch,
+                });
               const stageChecks = [
                 ...grade(stage.expect, host.calls, finalText),
-                ...host.boundaryChecks,
-                ...(await gradeToolBoundary(
-                  stage.expect,
-                  host.calls,
-                  { tool: "<end>", args: {} },
-                  p.workspace,
-                )),
                 ...(await gradeWorkspaceFiles(stage.expect, p.workspace)),
+                ...gradeSkills(stage.expect, nativeCalls),
                 ...gradeTabs(stage.expect, host.tabs.read().tabs),
                 ...(stage.expect.nativeApproval === "requested"
                   ? [{ name: "nativeApproval:requested", pass: result.nativeApprovalRequested }]
@@ -367,6 +387,13 @@ async function main() {
                 })),
               );
               previousWorkspace = p.workspace;
+              previousAutomations = host.automations;
+              // What it wrote is half the answer: keep it to be read.
+              if (stage.id === c.id)
+                await cp(p.workspace, join(output, `${c.id}-${sample}.files`), {
+                  recursive: true,
+                  verbatimSymlinks: true,
+                });
               await host.close();
               if (stage.id !== c.id) finalText = "";
             }

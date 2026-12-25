@@ -26,7 +26,6 @@ export * from "./background-work-store.js";
 export * from "./channel-store.js";
 export * from "./bridge-ingress.js";
 export * from "./bridge-admission.js";
-export * from "./task-reader.js";
 export * from "./command-delivery.js";
 export * from "./node-control.js";
 export * from "./connection.js";
@@ -66,8 +65,6 @@ export * from "./agent-grant-targets.js";
 export { readIntegrationAccountBinding } from "./integration-account-binding.js";
 
 export { requestSettlementActor } from "./request-settlement.js";
-export * from "./memory-pass-store.js";
-export { environmentsToWake } from "./memory-wake-window.js";
 export { accountLine, knownAccounts, sameLine, type KnownAccount } from "./account-line.js";
 export {
   continueAtMainComputer,

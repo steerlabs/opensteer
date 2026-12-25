@@ -501,7 +501,10 @@ integration.sequential("Run recovery acceptance", () => {
     expect(executeFrames(current.active).at(-1)!.inputs).toHaveLength(1);
     expect(nativeMessageInputs(resumed.input)).toHaveLength(1);
     expect(textOf(resumed.input)).toContain(textOf(message.content));
-    expect(textOf(resumed.input)).not.toContain("Finish the recovery acceptance task.");
+    // The engine's own file may lack it: only an orderly stop leaves the time to write it.
+    expect(textOf(resumed.input)).toMatch(
+      /Quoted input .*\n.*Finish the recovery acceptance task\./u,
+    );
     await finish(current, runId);
     expect((await attempts(current.active, runId))[1]).toMatchObject({
       outcome: "completed",
@@ -785,12 +788,13 @@ integration.sequential("Run recovery acceptance", () => {
     expect(textOf(message.content)).toContain("Started, completion unknown:");
     expect(textOf(message.content)).toContain("sleep 600 # recovery acceptance");
     expect(textOf(message.content)).toMatch(/Check before repeating anything with side effects/iu);
-    // The computer ran on, so what the engine had written is there: nothing is quoted again.
-    expect(textOf(message.content)).not.toContain("Quoted input");
+    // The computer ran on, and yet its engine may not have written everything, on a full disk say.
+    expect(textOf(message.content)).toContain("Quoted input");
+    expect(textOf(message.content)).not.toContain("Your conversation is kept");
     expect(alive(child.pid)).toBe(false);
     await finish(current, runId);
   }, 120_000);
-  it("4a. says after a power loss what a conversation without its last minute lacks", async () => {
+  it("4a. says after a crash what a conversation without its last minute lacks", async () => {
     const current = await start({ child: true, engineArguments: ["--recovery-tool"] });
     const { runId } = await held(current);
     await current.active.waitForToolStart(runId);
@@ -801,14 +805,6 @@ integration.sequential("Run recovery acceptance", () => {
       .select("messages.content")
       .where("threadInputs.runId", "=", runId)
       .executeTakeFirstOrThrow();
-    // What a new start of the computer itself looks like to the Home.
-    const powerLoss = () =>
-      database
-        .updateTable("runAttempts")
-        .set({ machineBootId: "before-the-loss" })
-        .where("runId", "=", runId)
-        .execute();
-    await powerLoss();
     // The Home saw this step end, and the engine's own file may not have it.
     const open = await database
       .selectFrom("toolCalls")
@@ -844,7 +840,6 @@ integration.sequential("Run recovery acceptance", () => {
       async () => (await inputState(current.active, first)).state === "delivered",
       "the note is read",
     );
-    await powerLoss();
     await current.active.crashRunner(async () => {}, { killSupervisors: true });
     const again = textOf((await recovery(current, runId, 3)).content);
     expect(again).toContain(textOf(input.content));

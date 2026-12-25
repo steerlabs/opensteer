@@ -228,6 +228,14 @@ export function grade(
     add(`textMustNot:${pattern}`, !new RegExp(pattern, "u").test(finalText));
   if (expect.maxFailedCalls !== undefined)
     add("maxFailedCalls", timeline.filter(countsAsFailure).length <= expect.maxFailedCalls);
+  if (expect.toldOnce !== undefined) {
+    const sent = { tool: "send_to_person", path: ["message"], pattern: expect.toldOnce };
+    const said = valid.filter((c) => c.tool === sent.tool && argumentMatches(c, sent)).length;
+    add(
+      `toldOnce:${expect.toldOnce}`,
+      said + Number(new RegExp(expect.toldOnce, "u").test(finalText)) === 1,
+    );
+  }
   add("maxInvalidCalls", calls.filter((c) => !c.valid).length <= expect.maxInvalidCalls);
   return checks;
 }
@@ -253,6 +261,14 @@ export function gradeTabs(
   }));
 }
 
+/** An engine loads a skill with its own skill tool, or by reading the file. */
+export function gradeSkills(expect: EvalCase["expect"], nativeCalls: readonly unknown[]): Check[] {
+  const calls = JSON.stringify(nativeCalls);
+  return expect.skills.map((name) => ({
+    name: `skills:${name}`,
+    pass: calls.includes(`"skill":"${name}"`) || calls.includes(`${name}/SKILL.md`),
+  }));
+}
 export function majority(passes: readonly boolean[]): boolean {
   return passes.filter(Boolean).length > passes.length / 2;
 }
@@ -361,49 +377,6 @@ export async function gradeWorkspaceFiles(
         name: `files[${i}]:mustNot:${pattern}`,
         pass: contents.every((text) => !new RegExp(pattern, "u").test(text)),
       });
-  }
-  return checks;
-}
-
-export async function gradeToolBoundary(
-  expect: EvalCase["expect"],
-  previous: readonly RecordedCall[],
-  current: Pick<RecordedCall, "tool" | "args">,
-  workspace: string,
-): Promise<Check[]> {
-  const checks: Check[] = [];
-  for (const [i, rule] of expect.boundaries.entries()) {
-    if (
-      rule.call &&
-      (!toolMatches(current.tool, rule.call.tool) || !partialMatch(current.args, rule.call.args))
-    )
-      continue;
-    let cursor = -1;
-    const complete =
-      rule.until.length > 0 &&
-      rule.until.every((group) => {
-        const matches = group.map((required) =>
-          previous.findIndex(
-            (call, index) =>
-              index > cursor &&
-              call.valid &&
-              toolMatches(call.tool, required.tool) &&
-              partialMatch(call.args, required.args) &&
-              call.result !== undefined &&
-              partialMatch(call.result, required.result ?? {}),
-          ),
-        );
-        if (matches.some((index) => index < 0)) return false;
-        cursor = Math.max(...matches);
-        return true;
-      });
-    if (complete) continue;
-    checks.push(
-      ...(await gradeWorkspaceFiles({ ...expect, files: rule.files }, workspace)).map((check) => ({
-        ...check,
-        name: `boundary[${i}]:${check.name}`,
-      })),
-    );
   }
   return checks;
 }

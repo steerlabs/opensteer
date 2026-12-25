@@ -295,6 +295,12 @@ export const HostCapabilitySchema = z.enum([
    * says how many, and `thread.continueOnMainComputer` takes one along that stayed.
    */
   "work-follows-main-computer-v1",
+  /**
+   * A task can be a chat (`Thread.chat`): a Run in it that nobody wrote to finishes quietly.
+   * `thread.start` takes `chat`, `thread.chat.set` changes it and `thread.items.page` takes
+   * `view: "chat"`.
+   */
+  "chat-tasks-v1",
 ]);
 export type HostCapability = z.infer<typeof HostCapabilitySchema>;
 

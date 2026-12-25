@@ -35,15 +35,9 @@ import { commandSubject } from "../../packages/database/src/resource-access.js";
 import { CommandTools } from "../../apps/host/src/mcp/handlers/commands.js";
 import type { RunToolScope, ToolExposureMode } from "../../apps/host/src/agents/run-tool-tokens.js";
 
+import { AutomationFixture } from "./automations.js";
 import { type EvalCase } from "./cases.js";
-import {
-  failedCall,
-  partialMatch,
-  gradeToolBoundary,
-  unconfigured,
-  type Check,
-  type RecordedCall,
-} from "./grader.js";
+import { failedCall, partialMatch, unconfigured, type RecordedCall } from "./grader.js";
 import { TabFixture, tabFixtureTools } from "./tab-fixture.js";
 import { OrdinaryHome } from "./ordinary-home.js";
 import { PluginFixture, pluginFixtureTools } from "./plugin-fixture.js";
@@ -67,9 +61,10 @@ export async function startFakeHost(
   workspace?: string,
   /** How this engine's Runs are offered their tools, as `toolExposureForDriver` says. */
   toolExposure?: ToolExposureMode,
+  /** A chained stage goes on with the automations the one before it left. */
+  previousAutomations?: AutomationFixture,
 ) {
   const calls: RecordedCall[] = [];
-  const boundaryChecks: Check[] = [];
   const secret = randomUUID();
   const scope: RunToolScope = {
     aud: "opensteer-run-tools",
@@ -110,7 +105,9 @@ export async function startFakeHost(
     pendingRequests: 0,
     purpose: testCase.purpose,
     status: "idle",
-    title: "Eval",
+    chat: testCase.chat === true,
+    ...(testCase.folder ? { folder: testCase.folder } : {}),
+    title: testCase.tasks.find((entry) => entry.self)?.task.title ?? "Eval",
     updatedAt: new Date().toISOString(),
   });
   // Automation tools expand and validate in their production handler before the
@@ -256,7 +253,7 @@ export async function startFakeHost(
     callers: { authenticate: authenticateEvalCaller },
     store: {
       requests: { get: async () => null },
-      readTask: async (_reader, id) => ({ ...thread, id }),
+      readTask: async (id) => ({ ...thread, id }),
       threadOrigins: async () => new Map(),
     },
   });
@@ -275,6 +272,14 @@ export async function startFakeHost(
       )
     : undefined;
   const mocks = withFixtureUrls(testCase.mocks, appServers.urls, workspace) as EvalCase["mocks"];
+  const automations =
+    previousAutomations ??
+    (testCase.automations &&
+      new AutomationFixture(testCase.automations, {
+        id: thread.id,
+        title: thread.title,
+        owner: thread.createdBy,
+      }));
   const sessions: { server: Server; transport: StreamableHTTPServerTransport }[] = [];
   const clients: Client[] = [];
   const activeCalls = new Map<string, number>();
@@ -407,9 +412,11 @@ export async function startFakeHost(
           ? mocks[name]
           : tabFixtureTools.has(name)
             ? undefined
-            : plugins && pluginFixtureTools.has(name)
-              ? await plugins.call(name, args)
-              : home.call(name, args);
+            : automations && name.startsWith("opensteer_automation_")
+              ? automations.call(name, args)
+              : plugins && pluginFixtureTools.has(name)
+                ? await plugins.call(name, args)
+                : home.call(name, args);
         // Where neither the case nor an ordinary Home has an answer, the call was still valid.
         let result: unknown =
           fixture === undefined && !tabFixtureTools.has(name)
@@ -540,15 +547,6 @@ export async function startFakeHost(
       routes.set("/harness/tools", async (_req, res, body) => {
         const request = z.looseObject({ name: z.string(), input: z.unknown() }).parse(body);
         const args = isRecord(request.input) ? request.input : {};
-        if (workspace)
-          boundaryChecks.push(
-            ...(await gradeToolBoundary(
-              testCase.expect,
-              calls,
-              proxiedCall(request.name, args),
-              workspace,
-            )),
-          );
         const index =
           calls.push({
             at: Date.now(),
@@ -592,15 +590,6 @@ export async function startFakeHost(
             .looseObject({ name: z.string(), arguments: z.unknown().optional() })
             .safeParse(parsedBody.params);
           callKey = `${session.transport.sessionId}:${String(parsedBody.id)}`;
-          if (workspace && params.success)
-            boundaryChecks.push(
-              ...(await gradeToolBoundary(
-                testCase.expect,
-                calls,
-                proxiedCall(params.data.name, params.data.arguments ?? {}),
-                workspace,
-              )),
-            );
           activeCalls.set(callKey, calls.length);
           calls.push({
             at: Date.now(),
@@ -620,7 +609,7 @@ export async function startFakeHost(
         }
       });
     }
-    return { calls, boundaryChecks, scope, secret, url, endpoints, tabs, close };
+    return { calls, scope, secret, url, endpoints, tabs, automations, close };
   } catch (error) {
     await close();
     throw error;

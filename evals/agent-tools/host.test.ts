@@ -1,4 +1,4 @@
-import { writeFile, mkdtemp, mkdir, rm } from "node:fs/promises";
+import { writeFile, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -106,7 +106,7 @@ it("serves the production inventory and validates mocked calls through real MCP 
         opensteer_automation_list: {
           $byArgs: [
             {
-              args: { systemRole: "memory-light" },
+              args: { limit: 5 },
               result: { automations: [], replayed: true },
             },
           ],
@@ -154,7 +154,7 @@ it("serves the production inventory and validates mocked calls through real MCP 
       JSON.stringify(
         await clients[0]!.callTool({ name: "opensteer_automation_list", arguments: args }),
       );
-    expect(await byArgs({ systemRole: "memory-light" })).toContain('"replayed":true');
+    expect(await byArgs({ limit: 5 })).toContain('"replayed":true');
     expect(await byArgs({})).toContain("No case mock matches these arguments");
     expect(host.calls.map((call) => call.valid)).toEqual([true, false, true, true, true]);
     const out = await mkdtemp(join(tmpdir(), "opensteer-eval-mcp-evidence-"));
@@ -362,7 +362,7 @@ it("preserves production action validation before consuming mocks", async () => 
       name: "opensteer_automation_create",
       arguments: {
         taskId: "thr_00000000-0000-4000-8000-000000000011",
-        name: "Light memory pass",
+        name: "Inbox check",
         source: { kind: "schedule", cron: "*/30 8-22 * * *", timezone: "America/New_York" },
         script: {
           text: "console.log('ok');",
@@ -395,35 +395,63 @@ it("closes once when a chained sample's stage and final cleanup both close it", 
   await expect(host.close()).resolves.toBeUndefined();
 });
 
-it("retains ingress file failures even if the agent recreates memory before later calls", async () => {
-  const c = (await casesIn("memory")).find((c) => c.id === "memory-stop-when-idle")!;
-  const workspace = await mkdtemp(join(tmpdir(), "eval-boundary-"));
-  const host = await startFakeHost(c, workspace);
-  const client = new Client({ name: "eval-boundary", version: "1" });
-  try {
-    await mkdir(join(workspace, "skills/light-pass"), { recursive: true });
-    await writeFile(join(workspace, "AGENTS.md"), "Memory: off at the person's request.\n");
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL("/agent", host.url), {
-        requestInit: { headers: { Authorization: `Bearer ${host.secret}` } },
-      }) as unknown as Transport,
-    );
-    const pause = c.expect.calls.find((call) => call.tool === "opensteer_automation_control")!;
-    await client.callTool({ name: pause.tool, arguments: pause.args });
-    expect(host.boundaryChecks.some((check) => !check.pass)).toBe(true);
-    await mkdir(join(workspace, "memory"));
-    await client.callTool({ name: pause.tool, arguments: pause.args });
-    expect(host.calls.at(-1)?.result).toMatchObject({ automation: { status: "paused" } });
-    expect(host.boundaryChecks.some((check) => !check.pass)).toBe(true);
-  } finally {
-    await client.close();
-    await host.close();
-    await rm(workspace, { recursive: true, force: true });
-  }
-});
-
-it("reads back successful automation changes and the requested one-shot time", async () => {
-  const c = (await casesIn("memory")).find((c) => c.id === "memory-stop-while-running")!;
+it("reads automation changes back, keeping a listed one's summary fields", async () => {
+  const automation = {
+    id: "trg_00000000-0000-4000-8000-000000000011",
+    taskId: "thr_00000000-0000-4000-8000-000000000011",
+    name: "Inbox check",
+    kind: "schedule",
+    status: "active",
+    nextFireAt: "2026-11-04T08:00:00Z",
+    currentRevisionId: "trv_00000000-0000-4000-8000-000000000011",
+    consecutiveFailures: 0,
+    pauseReason: null,
+    createdBy: "usr_00000000-0000-4000-8000-000000000001",
+    createdByTaskId: "thr_00000000-0000-4000-8000-000000000001",
+    createdAt: "2026-11-03T12:00:00Z",
+    updatedAt: "2026-11-03T12:00:00Z",
+  };
+  const reminderId = "trg_00000000-0000-4000-8000-000000000099";
+  const c = parseCases(
+    JSON.stringify({
+      id: "automation-state",
+      area: "transport",
+      kind: "guard",
+      profile: "task",
+      source: { commit: "a".repeat(40), note: "Reads show what a write changed" },
+      turns: ["Pause my inbox check"],
+      mocks: {
+        opensteer_automation_control: {
+          automation: { ...automation, status: "paused", nextFireAt: null },
+        },
+        opensteer_automation_create: { automation: { ...automation, id: reminderId } },
+        opensteer_automation_read: {
+          $byArgs: [
+            {
+              args: { automationId: reminderId },
+              result: { occurrences: [], automation: { ...automation, id: reminderId } },
+            },
+            { args: {}, result: { occurrences: [], automation } },
+          ],
+        },
+        opensteer_automation_list: {
+          automations: [
+            {
+              ...automation,
+              taskTitle: "Inbox",
+              latestOccurrence: null,
+              source: {
+                kind: "schedule",
+                schedule: { kind: "cron", expression: "*/30 8-22 * * *", timezone: "UTC" },
+              },
+              watch: null,
+            },
+          ],
+        },
+      },
+      expect: {},
+    }),
+  )[0]!;
   const host = await startFakeHost(c);
   const client = new Client({ name: "eval-trigger-state", version: "1" });
   try {
@@ -432,62 +460,26 @@ it("reads back successful automation changes and the requested one-shot time", a
         requestInit: { headers: { Authorization: `Bearer ${host.secret}` } },
       }) as unknown as Transport,
     );
-    const pause = c.expect.calls.find(
-      (call) => call.tool === "opensteer_automation_control" && call.args.action === "pause",
-    )!;
-    await client.callTool({ name: pause.tool, arguments: pause.args });
-    await client.callTool({
-      name: "opensteer_automation_read",
-      arguments: { automationId: pause.args.automationId },
-    });
-    expect(host.calls.at(-1)?.result).toMatchObject({
+    const call = async (name: string, args: Record<string, unknown>) => {
+      await client.callTool({ name, arguments: args });
+      expect(host.calls.at(-1)?.valid, name).toBe(true);
+      return host.calls.at(-1)!.result as { automation: unknown };
+    };
+    await call("opensteer_automation_control", { automationId: automation.id, action: "pause" });
+    expect(await call("opensteer_automation_read", { automationId: automation.id })).toMatchObject({
       automation: { status: "paused", nextFireAt: null },
     });
-    await client.callTool({
-      name: "opensteer_automation_create",
-      arguments: {
-        name: "Reminder: finish deleting memory",
-        source: { kind: "schedule", at: "2027-01-01T09:05:00-05:00" },
-        script: {
-          text: "console.log('ok');",
-        },
-      },
+    expect(await call("opensteer_automation_list", {})).toMatchObject({
+      automations: [{ status: "paused", taskTitle: "Inbox", source: { kind: "schedule" } }],
     });
-    const created = host.calls.at(-1)?.result as { automation: unknown };
+    const created = await call("opensteer_automation_create", {
+      name: "Reminder",
+      source: { kind: "schedule", at: "2027-01-01T09:05:00-05:00" },
+      script: { text: "console.log('ok');" },
+    });
     expect(created).toMatchObject({ automation: { nextFireAt: "2027-01-01T14:05:00.000Z" } });
-    await client.callTool({
-      name: "opensteer_automation_read",
-      arguments: { automationId: "trg_00000000-0000-4000-8000-000000000099" },
-    });
-    expect(host.calls.at(-1)?.result).toMatchObject({ automation: created.automation });
-  } finally {
-    await client.close();
-    await host.close();
-  }
-});
-
-it("keeps a listed automation's summary fields after a write changes it", async () => {
-  const c = (await casesIn("memory")).find((c) => c.id === "memory-resume-passes")!;
-  const host = await startFakeHost(c);
-  const client = new Client({ name: "eval-trigger-summary", version: "1" });
-  try {
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL("/agent", host.url), {
-        requestInit: { headers: { Authorization: `Bearer ${host.secret}` } },
-      }) as unknown as Transport,
-    );
-    const resume = c.expect.calls.find(
-      (call) => call.tool === "opensteer_automation_control" && call.args.action === "resume",
-    )!;
-    await client.callTool({ name: resume.tool, arguments: resume.args });
-    expect(host.calls.at(-1)?.valid).toBe(true);
-    await client.callTool({
-      name: "opensteer_automation_list",
-      arguments: { systemRole: "memory-light" },
-    });
-    expect(host.calls.at(-1)).toMatchObject({
-      valid: true,
-      result: { automations: [{ taskTitle: "Light memory pass", source: { kind: "schedule" } }] },
+    expect(await call("opensteer_automation_read", { automationId: reminderId })).toMatchObject({
+      automation: created.automation,
     });
   } finally {
     await client.close();
@@ -521,6 +513,7 @@ it("validates subagent read and stop cases with the production tool schemas", as
 it("discovers changed tasks from message times and reads own handoffs", async () => {
   const taskId = "thr_00000000-0000-4000-8000-000000000021";
   const workerId = "thr_00000000-0000-4000-8000-000000000011";
+  const billId = "thr_00000000-0000-4000-8000-000000000051";
   const task = (id: string, title: string) => ({
     id,
     title,
@@ -553,14 +546,30 @@ it("discovers changed tasks from message times and reads own handoffs", async ()
       area: "transport",
       kind: "guard",
       profile: "task",
-      source: { commit: "a".repeat(40), note: "Passes find their own changed messages" },
+      source: {
+        commit: "a".repeat(40),
+        note: "A task finds what changed and reads its own handoff",
+      },
       turns: ["Read new work"],
       expect: {},
       tasks: [
         {
-          task: task(workerId, "Light pass"),
+          task: task(workerId, "Inbox check"),
           self: true,
           items: [item("Handoff: Gmail through msg-X", "2026-11-16T15:30:00Z")],
+        },
+        {
+          task: task(billId, "Utility bill"),
+          items: [
+            {
+              ...item(
+                "Want me to check the billing portal?\n\nDismissed by the person without answering.",
+                "2026-11-16T15:55:00Z",
+              ),
+              type: "request.resolved",
+              status: "declined",
+            },
+          ],
         },
         {
           task: task(taskId, "Voice"),
@@ -590,11 +599,14 @@ it("discovers changed tasks from message times and reads own handoffs", async ()
     expect(
       await call("opensteer_task_list", { changedSince: "2026-11-16T15:30:00Z" }),
     ).toMatchObject({
-      tasks: [{ id: taskId, newMessages: 2, firstNewAt: "2026-11-16T15:45:00Z" }],
+      tasks: [
+        { id: billId, questionsDismissed: 1 },
+        { id: taskId, newMessages: 2, firstNewAt: "2026-11-16T15:45:00Z" },
+      ],
       hasMore: false,
     });
     expect(
-      await call("opensteer_task_list", { changedSince: "2026-11-16T15:50:00Z" }),
+      await call("opensteer_task_list", { changedSince: "2026-11-16T15:55:00Z" }),
     ).toMatchObject({ tasks: [] });
     expect(await call("opensteer_task_read", {})).toMatchObject({
       task: { id: workerId },

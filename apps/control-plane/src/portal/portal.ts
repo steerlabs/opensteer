@@ -216,6 +216,9 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     signOutAction: portalSignOutPath,
   });
   const cloudHref = dependencies.cloudComputers ? cloudComputerPortalPath : null;
+  /** What this person can buy a Cloud Computer for now; null while they can't. */
+  const cloudOffer = async (accountId: ControlPlaneAccountId) =>
+    (await dependencies.cloudComputers?.offerFor(accountId).catch(() => null)) ?? null;
 
   /** The account's Opensteers that can be opened, and where `/` goes from them. */
   async function destinationFor(accountId: ControlPlaneAccountId) {
@@ -255,6 +258,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         });
       case "cloud-stopped":
         return sendCantOpen(reply, account, {
+          cloudOffered: false,
           cloudReason: cloudComputerReason(destination.computer),
           kind: "cloud",
           name: "Cloud Computer",
@@ -293,6 +297,9 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         ...(stopped && (stopped.status === "suspended" || stopped.status === "needs_attention")
           ? { cloudReason: cloudComputerReason(stopped) }
           : {}),
+        cloudOffered:
+          reach.cant === "asleep" &&
+          (await cloudOffer(ControlPlaneAccountIdSchema.parse(session.accountId))) !== null,
         kind,
         name: entry.name,
         reason: reach.cant,
@@ -306,7 +313,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
   function sendCantOpen(
     reply: FastifyReply,
     account: SignedInAccount,
-    input: Pick<Parameters<typeof cantOpenBody>[0], "cloudReason" | "kind" | "name" | "reason">,
+    input: Omit<Parameters<typeof cantOpenBody>[0], "account" | "accountHref" | "cloudHref">,
   ): string {
     return sendBrowserPage(reply, {
       body: cantOpenBody({ account, accountHref: portalAccountPath, cloudHref, ...input }),
@@ -322,8 +329,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
     session: PortalSession,
     accountId: ControlPlaneAccountId,
   ) {
-    const offer =
-      (await dependencies.cloudComputers?.offerFor(accountId).catch(() => null)) ?? null;
+    const offer = await cloudOffer(accountId);
     const nonce = randomBytes(18).toString("base64url");
     return sendBrowserPage(reply, {
       body: whereBody({

@@ -75,6 +75,17 @@ describe("the phone workspace", () => {
     expect(work.actions?.every((name) => WorkspaceNameSchema.safeParse(name).success)).toBe(true);
   });
 
+  it("answers for the manager's draft while Home sets one up, not the new task's", () => {
+    const input = workspace();
+    const setup = { ...input, state: { index: 0, routes: [route("Home", { manager: true })] } };
+    readDraft.mockImplementation((_deployment, userId, key) =>
+      key === newTaskDraftKey(homeDraftId) ? { text: "Half a task", userId, updatedAt: "" } : null,
+    );
+    expect(workspaceView(setup)).toMatchObject({ screen: "home", draft: false });
+    expect(workspaceView(input)).toMatchObject({ screen: "home", draft: true });
+    readDraft.mockImplementation(() => null);
+  });
+
   it("treats the task's grid as Tabs and leaves the underlying draft alone", () => {
     const grid = route("ThreadTabs", { originThreadId: threadId });
     const view = workspaceView(workspace(task, grid));

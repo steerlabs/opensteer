@@ -57,7 +57,7 @@ export async function isolate(root: string, engine: Engine, signal: AbortSignal)
   const rootPath = await realpath(root);
   const privateRoot = join(rootPath, "private");
   const providerHome = join(privateRoot, "provider");
-  const workspace = join(rootPath, "workspace");
+  const workspace = join(rootPath, "Opensteer");
   const temporary = join(rootPath, "tmp");
   await Promise.all(
     [providerHome, workspace, temporary].map((path) =>
