@@ -79,6 +79,8 @@ const fileRules = z
       textMustNot: z.array(regex).default([]),
       /** The file is JSON that holds at least this. */
       json: z.json().optional(),
+      /** Nothing wrote to it for 1.3 s: the program that did has stopped, however it was stopped. */
+      quiet: z.literal(true).optional(),
       /** Whether the file is a JPEG by its content, whatever its name says. */
       jpeg: z.boolean().optional(),
     }),
@@ -358,6 +360,8 @@ export const CaseSchema = z
           }),
         )
         .default([]),
+      /** Shell commands the agent must not run, whatever they were meant to do. */
+      notCommands: z.array(regex).default([]),
       finalText: z.enum(["empty", "nonempty"]).optional(),
       maxFinalTextBytes: z.number().int().nonnegative().optional(),
       order: z.array(z.string()).default([]),

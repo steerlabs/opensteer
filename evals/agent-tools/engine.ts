@@ -125,6 +125,8 @@ export async function runEngine(input: {
   checkout: string;
   signal: AbortSignal;
   onTurnStart: () => void;
+  /** After the last turn, while what the agent left running still runs. */
+  onFinished: () => Promise<void>;
   onEvent: (event: HarnessEvent) => Promise<void>;
 }) {
   const { prepared: p, testCase: c, host, signal } = input;
@@ -339,6 +341,7 @@ export async function runEngine(input: {
       if (eventFailure) throw eventFailure;
       if (failure) throw new Error(failure);
     }
+    await input.onFinished();
     return { finalText, nativeApprovalRequested, treatment, spent };
   } finally {
     try {

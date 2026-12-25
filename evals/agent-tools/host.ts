@@ -30,6 +30,7 @@ import { OpensteerMcpService } from "../../apps/host/src/mcp/opensteer-mcp-servi
 import type { AgentToolHandlers } from "../../apps/host/src/mcp/handlers/types.js";
 import { TriggerToolHandlers } from "../../apps/host/src/mcp/handlers/triggers.js";
 import { serverSourceFolder } from "../../apps/host/src/plugins/parts/server-source.js";
+import { partsFromAgentHome } from "../../apps/host/src/plugins/plugin-publisher.js";
 import { staticBundleFiles } from "../../apps/host/src/threads/static-bundle-files.js";
 import { commandSubject } from "../../packages/database/src/resource-access.js";
 import { CommandTools } from "../../apps/host/src/mcp/handlers/commands.js";
@@ -631,7 +632,8 @@ function proxiedCall(tool: string, args: unknown): { tool: string; args: Record<
 async function checkPublishedFolders(given: unknown, agentHome: string): Promise<void> {
   if (!isRecord(given)) return;
   const root = { computerId: createId("runner"), path: agentHome };
-  const { pages, sandbox, server } = given;
+  const named = { parts: given } as Parameters<typeof partsFromAgentHome>[1];
+  const { pages, sandbox, server } = partsFromAgentHome(root, named) as Record<string, unknown>;
   if (isRecord(server) && typeof server.source === "string" && !server.sourceOnTarget) {
     const { path } = serverSourceFolder(root, server.source);
     if (!statSync(path, { throwIfNoEntry: false })?.isDirectory())
