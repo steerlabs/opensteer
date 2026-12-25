@@ -516,7 +516,7 @@ describe("PersonalDeploymentSupervisor", () => {
     try {
       const starting = fixture.supervisor.resumeIfConfigured();
       const rejected = expect(starting).rejects.toThrow(
-        failure === "stall" ? /stopped making progress/u : /Host stopped unexpectedly \(exit 1\)/u,
+        failure === "stall" ? /stopped making progress/u : /Opensteer stopped unexpectedly/u,
       );
       await entered.promise;
       const host = childrenOf(fixture, "host")[0]!;
@@ -928,7 +928,7 @@ describe("PersonalDeploymentSupervisor", () => {
     const observed = observeStatus(fixture.supervisor);
     fixture.host.waitForRunner.mockReturnValueOnce(new Promise(() => undefined));
     const starting = fixture.supervisor.start();
-    const rejected = expect(starting).rejects.toThrow(/Runner/u);
+    const rejected = expect(starting).rejects.toThrow(/Local agents/u);
     await vi.waitFor(() => expect(fixture.host.waitForRunner).toHaveBeenCalledOnce());
     expect(fixture.supervisor.status.state).toBe("ready");
     childrenOf(fixture, "runner")[0]!.emit("exit", 1, null);
@@ -976,7 +976,7 @@ describe("PersonalDeploymentSupervisor", () => {
     const marking = deferred<void>();
     fixture.files.markPersonalStateConverted.mockImplementationOnce(() => marking.promise);
     const starting = fixture.supervisor.start();
-    const rejected = expect(starting).rejects.toThrow(/Runner/u);
+    const rejected = expect(starting).rejects.toThrow(/Local agents/u);
     await vi.waitFor(() => expect(fixture.files.markPersonalStateConverted).toHaveBeenCalledOnce());
 
     childrenOf(fixture, "runner")[0]!.emit("exit", 1, null);
@@ -1268,7 +1268,7 @@ describe("PersonalDeploymentSupervisor", () => {
   it("classifies Browser placement timeout as a Browser repair", async () => {
     const fixture = supervisorFixture(null);
     fixture.host.waitForBrowserPlacement.mockImplementationOnce(() => new Promise(() => undefined));
-    await expect(fixture.supervisor.start()).rejects.toThrow(/Browser Runtime/u);
+    await expect(fixture.supervisor.start()).rejects.toThrow(/browser didn't start in time/u);
     expect(fixture.supervisor.status).toMatchObject({
       issue: { code: "browser-unavailable", component: "browser" },
       state: "degraded",
@@ -1289,7 +1289,7 @@ describe("PersonalDeploymentSupervisor", () => {
       pollSignal = arguments_[4] as AbortSignal;
       return new Promise(() => undefined);
     });
-    await expect(fixture.supervisor.start()).rejects.toThrow(/Browser Runtime/u);
+    await expect(fixture.supervisor.start()).rejects.toThrow(/browser didn't start in time/u);
     expect(pollSignal?.aborted).toBe(true);
     const call = fixture.host.waitForBrowserPlacement.mock.calls[0] as unknown[];
     expect(call[1]).toBe(fixture.supervisor.status.deploymentId);
@@ -1671,7 +1671,7 @@ describe("PersonalDeploymentSupervisor", () => {
     expect(JSON.stringify(fixture.supervisor.status)).not.toContain("claim");
   });
 
-  it("includes the redacted child diagnostic when a service exits during startup", async () => {
+  it("tells the person which part stopped, and the log what it said, without secrets", async () => {
     const fixture = supervisorFixture(null);
     fixture.host.waitForHost.mockImplementationOnce(() => new Promise(() => undefined));
     const starting = fixture.supervisor.start();
@@ -1686,12 +1686,17 @@ describe("PersonalDeploymentSupervisor", () => {
     host.stderr.end();
     host.emit("exit", 1, null);
 
-    await expect(starting).rejects.toThrow(/invalid Host configuration/u);
-    expect(fixture.supervisor.status.issue?.detail).toContain("credential=[redacted]");
-    expect(fixture.supervisor.status.issue?.detail).not.toContain("private-value");
+    await expect(starting).rejects.toThrow("Opensteer stopped unexpectedly.");
+    expect(fixture.supervisor.status.issue?.detail).toBe("Opensteer stopped unexpectedly.");
+    expect(fixture.logs).toContainEqual({
+      component: "host",
+      error: "exit 1",
+      event: "desktop.personal.service-stopped",
+      output: "credential=[redacted] invalid Host configuration",
+    });
   });
 
-  it("scrubs a configured proxy password from deployment status details", async () => {
+  it("scrubs a configured proxy password from what a service said", async () => {
     vi.stubEnv("HTTPS_PROXY", "http://alice:p@ss/word@proxy.invalid:8080");
     try {
       const fixture = supervisorFixture(null);
@@ -1708,8 +1713,12 @@ describe("PersonalDeploymentSupervisor", () => {
       host.stderr.end();
       host.emit("exit", 1, null);
 
-      await expect(starting).rejects.toThrow(/network authentication failed/u);
-      expect(fixture.supervisor.status.issue?.detail).toContain("password [REDACTED]");
+      await expect(starting).rejects.toThrow("Opensteer stopped unexpectedly.");
+      expect(fixture.logs).toContainEqual(
+        expect.objectContaining({
+          output: "network authentication failed for password [REDACTED]",
+        }),
+      );
     } finally {
       vi.unstubAllEnvs();
     }
@@ -1796,7 +1805,7 @@ describe("PersonalDeploymentSupervisor", () => {
     expect(fixture.files.markPersonalStateConverted).not.toHaveBeenCalled();
   });
 
-  it("includes redacted service diagnostics when readiness times out", async () => {
+  it("keeps what the services wrote out of the words for a wait that reached its limit", async () => {
     const fixture = supervisorFixture(null);
     fixture.host.waitForRunner.mockImplementationOnce(() => new Promise(() => undefined));
     const starting = fixture.supervisor.start();
@@ -1810,9 +1819,14 @@ describe("PersonalDeploymentSupervisor", () => {
     runner.stderr.write(`${"preceding runner output ".repeat(120)}\n`);
     runner.stderr.write("token=private-value runner could not enroll\n");
 
-    await expect(starting).rejects.toThrow(/runner could not enroll/u);
-    expect(fixture.supervisor.status.issue?.detail).toContain("credential=[redacted]");
-    expect(fixture.supervisor.status.issue?.detail).not.toContain("private-value");
+    await expect(starting).rejects.toThrow("Local agents didn't start in time.");
+    expect(fixture.supervisor.status.issue?.detail).toBe(
+      "Local agents didn't start in time. This computer may be very busy.",
+    );
+    const failed = fixture.logs.find(({ event }) => event === "desktop.personal.wait-failed");
+    expect(failed?.component).toBe("runner");
+    expect(failed?.output).toContain("credential=[redacted] runner could not enroll");
+    expect(JSON.stringify(fixture.logs)).not.toContain("private-value");
     await fixture.supervisor.stop();
   });
 
@@ -1826,7 +1840,7 @@ describe("PersonalDeploymentSupervisor", () => {
     );
 
     await expect(fixture.supervisor.start()).rejects.toThrow(
-      "Runner did not become ready. This computer did not finish preparing its Agent home folder.",
+      "This computer didn't finish preparing your agent's home folder.",
     );
     expect(fixture.supervisor.status).toMatchObject({
       issue: { code: "runner-unavailable", component: "runner" },
@@ -1845,7 +1859,7 @@ describe("PersonalDeploymentSupervisor", () => {
       "ENOENT: image digest is incompatible with a corrupt cache\n",
     );
 
-    await expect(starting).rejects.toThrow(/did not become ready/u);
+    await expect(starting).rejects.toThrow(/didn't start in time/u);
     // Failure mode: the words are read as a tampered or incompatible release,
     // which hides the Runner and, as update-required, removes Try again.
     expect(fixture.supervisor.status).toMatchObject({
@@ -2019,8 +2033,15 @@ describe("PersonalDeploymentSupervisor", () => {
         status.issue?.code === "messaging-unavailable",
     );
     expect(restarting?.state).toBe("ready");
-    expect(restarting?.issue?.detail).toContain("credential=[redacted]");
-    expect(restarting?.issue?.detail).not.toContain("private-value");
+    expect(restarting?.issue?.detail).toBe(
+      "Messaging stopped unexpectedly. Trying again in 1 second.",
+    );
+    expect(fixture.logs).toContainEqual({
+      component: "messaging",
+      error: "exit 1",
+      event: "desktop.personal.service-stopped",
+      output: "credential=[redacted] messaging could not enroll",
+    });
     // A messaging crash never restarts the graph it rides on.
     expect(fixture.processes.kills).toEqual([]);
     await fixture.supervisor.stop();
@@ -2081,7 +2102,7 @@ describe("PersonalDeploymentSupervisor", () => {
       issue: { code: "messaging-unavailable", component: "messaging" },
       state: "ready",
     });
-    expect(fixture.supervisor.status.issue?.detail).toContain("did not attach");
+    expect(fixture.supervisor.status.issue?.detail).toContain("Messaging didn't start in time.");
     expect(fixture.supervisor.status.components).toMatchObject({
       browser: { state: "ready" },
       host: { state: "ready" },
@@ -2172,9 +2193,7 @@ describe("PersonalDeploymentSupervisor", () => {
         expect(
           specsOf(fixture, "runner")[0]!.environment.OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE,
         ).toBe(stoppedSince);
-        await expect(fixture.supervisor.stop()).rejects.toThrow(
-          "Personal deployment did not stop cleanly",
-        );
+        await expect(fixture.supervisor.stop()).rejects.toThrow("Opensteer did not stop cleanly");
       } finally {
         await rm(runnerDirectory, { recursive: true, force: true });
       }
@@ -2230,7 +2249,7 @@ describe("PersonalDeploymentSupervisor", () => {
           expect(onFinishingSignIn).toHaveBeenCalledExactlyOnceWith(runnerFinishingSignInMs);
           expect(fixture.processes.kills).not.toContain("runner:SIGKILL");
         } else {
-          await expect(stopped).rejects.toThrow("Personal deployment did not stop cleanly");
+          await expect(stopped).rejects.toThrow("Opensteer did not stop cleanly");
           expect(onFinishingSignIn).not.toHaveBeenCalled();
           expect(fixture.processes.kills).toContain("runner:SIGKILL");
         }
@@ -2304,9 +2323,7 @@ describe("PersonalDeploymentSupervisor", () => {
         const starting = fixture.supervisor.start();
         await vi.waitFor(() => expect(fixture.host.waitForRunner).toHaveBeenCalledOnce());
         await receiptWritten.promise;
-        await expect(fixture.supervisor.stop()).rejects.toThrow(
-          "Personal deployment did not stop cleanly",
-        );
+        await expect(fixture.supervisor.stop()).rejects.toThrow("Opensteer did not stop cleanly");
         await starting;
       } finally {
         await rm(dir, { recursive: true, force: true });
@@ -2337,9 +2354,7 @@ describe("PersonalDeploymentSupervisor", () => {
       );
 
       const parked = fixture.supervisor.park();
-      const parkRejected = expect(parked).rejects.toThrow(
-        "Personal deployment did not stop cleanly",
-      );
+      const parkRejected = expect(parked).rejects.toThrow("Opensteer did not stop cleanly");
       const replacement = fixture.supervisor.start();
       await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
       withinGrace.resolve(false);
@@ -2585,9 +2600,12 @@ describe("PersonalDeploymentSupervisor", () => {
       expect(
         observed.some(
           ({ issue }) =>
-            issue?.detail.includes("exit 1") && issue.detail.includes("signal: killed"),
+            issue?.detail === "Opensteer stopped unexpectedly. Trying again in 1 second.",
         ),
       ).toBe(true);
+      expect(fixture.logs).toContainEqual(
+        expect.objectContaining({ component: "host", error: "exit 1", output: "signal: killed" }),
+      );
       expect(childrenOf(fixture, "postgresql")).toHaveLength(1);
       expect(childrenOf(fixture, "runner")).toHaveLength(1);
       expect(fixture.processes.kills).toEqual([]);
@@ -2804,8 +2822,8 @@ describe("PersonalDeploymentSupervisor", () => {
           observed.some(
             ({ issue }) =>
               issue?.code === "runner-unavailable" &&
-              issue.detail.startsWith("Restarting Runner in") &&
-              issue.detail.includes(code),
+              issue.detail.includes(code) &&
+              issue.detail.includes("Trying again in"),
           ),
           `${source} ${code}`,
         ).toBe(true);
@@ -2860,15 +2878,13 @@ describe("PersonalDeploymentSupervisor", () => {
     const firstStop = fixture.supervisor.stop();
     await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
     withinGrace.resolve(false);
-    await expect(firstStop).rejects.toThrow("Personal deployment did not stop cleanly");
+    await expect(firstStop).rejects.toThrow("Opensteer did not stop cleanly");
     expect(fixture.supervisor.status).toMatchObject({
       issue: { code: "shutdown-incomplete" },
       state: "repair-required",
     });
 
-    await expect(fixture.supervisor.stop()).rejects.toThrow(
-      "Personal deployment did not stop cleanly",
-    );
+    await expect(fixture.supervisor.stop()).rejects.toThrow("Opensteer did not stop cleanly");
     expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce();
     expect(await fixture.supervisor.holdIdleForUpdate()).toBeNull();
 
@@ -2897,7 +2913,7 @@ describe("PersonalDeploymentSupervisor", () => {
     const parked = fixture.supervisor.park();
     await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
     oldWithinGrace.resolve(false);
-    await expect(parked).rejects.toThrow("Personal deployment did not stop cleanly");
+    await expect(parked).rejects.toThrow("Opensteer did not stop cleanly");
 
     const restarting = fixture.supervisor.start();
     await vi.waitFor(() =>
@@ -2994,7 +3010,7 @@ describe("PersonalDeploymentSupervisor", () => {
     const parked = fixture.supervisor.park();
     await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
     withinGrace.resolve(false);
-    await expect(parked).rejects.toThrow("Personal deployment did not stop cleanly");
+    await expect(parked).rejects.toThrow("Opensteer did not stop cleanly");
 
     const restarting = fixture.supervisor.start().then(
       () => null,
@@ -3041,7 +3057,7 @@ describe("PersonalDeploymentSupervisor", () => {
     const firstPark = fixture.supervisor.park();
     await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
     withinGrace.resolve(false);
-    await expect(firstPark).rejects.toThrow("Personal deployment did not stop cleanly");
+    await expect(firstPark).rejects.toThrow("Opensteer did not stop cleanly");
 
     const cancelledRestart = fixture.supervisor.start().then(
       () => null,
@@ -3902,7 +3918,7 @@ describe("PersonalDeploymentSupervisor", () => {
       await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
       childrenOf(fixture, component)[0]!.emit("exit", 1, null);
       const superseding = action === "park" ? fixture.supervisor.park() : fixture.supervisor.stop();
-      await expect(superseding).rejects.toThrow("Personal deployment did not stop cleanly");
+      await expect(superseding).rejects.toThrow("Opensteer did not stop cleanly");
 
       settled.resolve(true);
       await expect(restarting).resolves.toBeUndefined();
@@ -3975,9 +3991,7 @@ describe("PersonalDeploymentSupervisor", () => {
     expect(specsOf(fixture, "runner")).toHaveLength(1);
     expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
 
-    await expect(fixture.supervisor.stop()).rejects.toThrow(
-      "Personal deployment did not stop cleanly",
-    );
+    await expect(fixture.supervisor.stop()).rejects.toThrow("Opensteer did not stop cleanly");
   });
 
   it("releases an agent-mode restart on timeout and keeps the old bridge fenced", async () => {
@@ -4075,7 +4089,7 @@ describe("PersonalDeploymentSupervisor", () => {
     const restarting = fixture.supervisor.restartForAgentMode();
     await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
     const stopping = fixture.supervisor.stop();
-    const stopped = expect(stopping).rejects.toThrow("Personal deployment did not stop cleanly");
+    const stopped = expect(stopping).rejects.toThrow("Opensteer did not stop cleanly");
     withinGrace.resolve(false);
     await stopped;
     await expect(restarting).resolves.toBeUndefined();

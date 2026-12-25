@@ -1009,7 +1009,6 @@ async function waitForTemporaryPostgres(input: {
         waitForPostgresReady({
           cwd: input.deploymentRoot,
           environment: postgresCommandEnvironment(),
-          limitMs: input.startupTimeoutMs,
           pgIsReady: input.pgIsReady,
           port: input.port,
           processes: input.processes,

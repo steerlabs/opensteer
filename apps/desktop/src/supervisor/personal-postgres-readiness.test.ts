@@ -40,7 +40,6 @@ function wait(processes: ReturnType<typeof checks>, signal = new AbortController
   return waitForPostgresReady({
     cwd: "/data",
     environment: {},
-    limitMs: 300_000,
     pgIsReady: "/release/pg_isready",
     port: 4_311,
     processes: { run: processes.run },
@@ -81,7 +80,10 @@ describe("waitForPostgresReady", () => {
     await ready;
 
     const never = checks([{ code: 71 }]);
-    const failed = expect(wait(never)).rejects.toThrow(/exit 71.*cannot run/u);
+    const failed = expect(wait(never)).rejects.toMatchObject({
+      cause: { message: "pg_isready ended with exit 71: cannot run" },
+      message: "Opensteer couldn't check your private database on this computer.",
+    });
     await vi.advanceTimersByTimeAsync(5_000);
     await failed;
   });

@@ -378,7 +378,6 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   #children = new Map<PersonalRuntimeComponent, RunningChild>();
   /** The startup intent that last completed every required readiness gate. */
   #completedStartupIntentEpoch: number | undefined;
-  #diagnosticLogs = new Map<PersonalRuntimeComponent, string>();
   #desiredRunning = false;
   /**
    * Identifies the newest explicit start-or-stop intent. Crash recovery may
@@ -1185,11 +1184,6 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     void tick();
   }
 
-  diagnosticLog(component: PersonalRuntimeComponent): string {
-    const child = this.#children.get(component);
-    return child?.logs.text ?? this.#diagnosticLogs.get(component) ?? "";
-  }
-
   async #startOperation(
     recovery: boolean,
     startupIntentEpoch: number,
@@ -1330,14 +1324,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           step: null,
         });
         void this.#mutations
-          .run(() =>
-            this.#recoverAfterCrash(
-              component,
-              { code: null, signal: null },
-              startupIntentEpoch,
-              safeErrorDetail(error),
-            ),
-          )
+          .run(() => this.#recoverAfterCrash(component, safeErrorDetail(error), startupIntentEpoch))
           .catch(() => undefined);
         throw error;
       }
@@ -1662,10 +1649,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
               },
             ),
           component: "runner",
-          late: () =>
-            agentHomePending
-              ? "Runner did not become ready. This computer did not finish preparing its Agent home folder."
-              : "Runner did not become ready.",
+          late: () => (agentHomePending ? agentHomeUnfinished : tookTooLong("runner")),
           signal,
         }),
       );
@@ -1690,7 +1674,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           this.#waitFor({
             ask: (waiting) => this.#host.ensureAgentHome(origin, manifest.deploymentId, waiting),
             component: "runner",
-            late: () => "Personal agent home readiness timed out.",
+            late: () => agentHomeUnfinished,
             signal: postRunnerSignal,
           }),
         ).then(() => {
@@ -1713,7 +1697,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
                     waiting,
                   ),
                 component: "runner",
-                late: () => "This computer's Browser Runtime did not become available in time.",
+                late: () => tookTooLong("browser"),
                 signal: postRunnerSignal,
               }),
             );
@@ -1857,7 +1841,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       late: () =>
         this.#status.step === "upgrading-database"
           ? "The Personal database upgrade stopped making progress."
-          : "Host did not become ready.",
+          : tookTooLong("host"),
       refreshOn: (refresh) => {
         renewDeadline = refresh;
         return () => {
@@ -1888,7 +1872,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     const bootstrap = await this.#waitFor({
       ask: (waiting) => this.#host.bootstrap(origin, manifest, ownerClaimToken, waiting),
       component: "host",
-      late: () => "Personal owner bootstrap timed out.",
+      late: () => tookTooLong("host"),
       signal,
     });
     if (!manifest.ownerInitialized) {
@@ -1957,7 +1941,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
             waiting,
           ),
         component: "runner",
-        late: () => "Runner did not become ready.",
+        late: () => tookTooLong("runner"),
         signal: abort.signal,
       });
     } catch (error) {
@@ -2074,7 +2058,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       ? await this.#waitFor({
           ask: (waiting) => connections(origin, manifest.deploymentId, waiting),
           component: "host",
-          late: () => "Host did not say which messaging accounts are connected.",
+          late: () => tookTooLong("messaging"),
           signal,
         })
       : true;
@@ -2169,8 +2153,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           {
             abortFallback: "Personal setup was cancelled.",
             signal: abort.signal,
-            timeoutError: () =>
-              new Error("Messaging did not attach to this computer's Host in time."),
+            timeoutError: () => new Error(tookTooLong("messaging")),
           },
         ).then(
           () => ({ kind: "attached" }) as const,
@@ -2187,11 +2170,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       // The process is deliberately left running: it may yet attach, and
       // killing it would spend a restart on a service that is still trying.
       if (outcome.kind === "unavailable" && !abort.signal.aborted && this.#desiredRunning) {
-        running.logs.flush();
-        this.#reportMessagingUnavailable(
-          new PersonalReadinessError(outcome.error, running.logs.text).message,
-          "degraded",
-        );
+        this.#logWaitFailure("messaging", outcome.error);
+        this.#reportMessagingUnavailable(safeErrorDetail(outcome.error), "degraded");
       }
       return false;
     } finally {
@@ -2206,20 +2186,15 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
    * The backoff is awaited outside the mutation queue so a messaging crash
    * cannot hold up a stop or a stack recovery.
    */
-  async #recoverMessagingAfterCrash(
-    result: ChildExit,
-    diagnostic: string,
-    startupIntentEpoch: number,
-  ): Promise<void> {
+  async #recoverMessagingAfterCrash(result: ChildExit, startupIntentEpoch: number): Promise<void> {
     const intentIsCurrent = () =>
       !this.#shutdownRequested &&
       this.#desiredRunning &&
       this.#startupIntentEpoch === startupIntentEpoch;
     if (!intentIsCurrent() || !this.#messagingLaunch) return;
-    const detail = childExitDetail("messaging", result, diagnostic);
     const delayMs = this.#messagingRestartPolicy.nextDelayMs()!;
     this.#reportMessagingUnavailable(
-      `Restarting Messaging in ${Math.ceil(delayMs / 1_000)} seconds. ${detail}`,
+      `${childExitDetail("messaging", result)} ${tryingAgain(delayMs)}`,
       "degraded",
     );
     await delay(delayMs);
@@ -2253,7 +2228,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     const privilege = await withTimeout(this.#postgresPrivilege(), this.#startupTimeoutMs, {
       abortFallback: "Personal setup was cancelled.",
       signal,
-      timeoutError: () => new Error("Windows did not say which rights Opensteer runs with."),
+      timeoutError: () => new Error(tookTooLong("postgresql")),
     });
     if (privilege === "elevated") {
       throw new PersonalDatabaseInitializationError(elevatedPostgresMessage(process.platform));
@@ -2308,8 +2283,12 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         await this.#files.discardDatabaseInitPassword(manifest).catch(() => undefined);
       }
       if (result.code !== 0) {
+        this.#log("desktop.personal.database-creation-failed", {
+          error: `initdb ended with ${result.signal ?? `exit ${result.code}`}`,
+          output: logTail(result.stderr),
+        });
         throw new PersonalDatabaseInitializationError(
-          safeErrorDetail(result.stderr || `initdb exited with ${result.code ?? result.signal}`),
+          "This computer couldn't create your private database. Check that it has free disk space, then try again.",
         );
       }
       if ((await this.#files.inspectDatabase(manifest)) !== "initialized") {
@@ -2333,14 +2312,13 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         waitForPostgresReady({
           cwd: paths.rootDirectory,
           environment: postgresEnvironment(this.#baseEnvironment),
-          limitMs: this.#startupTimeoutMs,
           pgIsReady: release.entrypoints.pgIsReady,
           port: manifest.postgresPort,
           processes: this.#processes,
           signal: waiting,
         }),
       component: "postgresql",
-      late: () => "PostgreSQL did not become ready in time.",
+      late: () => tookTooLong("postgresql"),
       signal,
     });
   }
@@ -2467,9 +2445,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         if (!component) return false;
         await this.#recoverAfterCrash(
           component,
-          { code: null, signal: null },
+          childExitDetail(component),
           plan.startupIntentEpoch,
-          this.#diagnosticLogs.get(component) ?? "",
           true,
         );
         continueCurrentIntent();
@@ -2527,7 +2504,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
             ask: (waiting) =>
               waitForRunnerBootForChild(child, waiting, this.#readRunnerBootReceipt),
             component: "runner",
-            late: () => "Runner did not become ready.",
+            late: () => tookTooLong("runner"),
             signal: wait.signal,
           });
         } catch (error) {
@@ -2676,7 +2653,6 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         : spec,
     );
     if (spec.component === "runner") this.#computerUseWorkerEpoch += 1;
-    this.#diagnosticLogs.delete(spec.component);
     const logs = new BoundedPersonalLog(undefined, processSensitiveValues(spec), onLine);
     const stderr = new BoundedPersonalLog(16 * 1_024, processSensitiveValues(spec));
     logs.attach(child.stdout);
@@ -2709,20 +2685,25 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     void exit.then((result) => {
       logs.flush();
       stderr.flush();
-      this.#diagnosticLogs.set(spec.component, logs.text);
       if (this.#children.get(spec.component) === running) {
         this.#children.delete(spec.component);
       }
       if (!running.expectedExit && runnerReceipt)
         void rm(runnerReceipt.file, { force: true }).catch(() => undefined);
+      if (!running.expectedExit)
+        this.#log("desktop.personal.service-stopped", {
+          component: spec.component,
+          error: result.error
+            ? technicalDetail(result.error)
+            : (result.signal ?? `exit ${result.code}`),
+          output: logTail(stderr.text || logs.text),
+        });
       if (running.expectedExit || !this.#desiredRunning) return;
       const recoveryIntentEpoch = this.#startupIntentEpoch;
       if (spec.component === "messaging") {
         // Restarting the stack for messaging would trade a Deployment that
         // works for one that does not, so only this process comes back.
-        void this.#recoverMessagingAfterCrash(result, logs.text, recoveryIntentEpoch).catch(
-          () => undefined,
-        );
+        void this.#recoverMessagingAfterCrash(result, recoveryIntentEpoch).catch(() => undefined);
         return;
       }
       this.#completedStartupIntentEpoch = undefined;
@@ -2741,9 +2722,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
             if (this.#children.has(spec.component)) return;
             await this.#recoverAfterCrash(
               spec.component,
-              result,
+              childExitDetail(spec.component, result),
               recoveryIntentEpoch,
-              stderr.text,
               backendWhileRunnerPaused,
             );
           })
@@ -2801,11 +2781,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
                 );
                 if (conversion) throw conversion;
               }
-              throw new PersonalChildExitedError(
-                running.component,
-                exit,
-                running.stderr.text || running.logs.text,
-              );
+              throw new PersonalChildExitedError(running.component, exit);
             }),
           ),
       ]);
@@ -2825,7 +2801,6 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       if (
         signal.aborted ||
         error instanceof PersonalChildExitedError ||
-        // Its kind is what says how to repair it.
         permanentStartFailure(error)
       )
         throw error;
@@ -2833,21 +2808,31 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       hostDiagnostic?.stderr.flush();
       if (hostDiagnostic && isOldDatabaseDiagnostic(hostDiagnostic.stderr.text))
         throw new PersonalOldDatabaseError();
-      const diagnostic = [...this.#children.values()]
-        .map((running) => {
-          running.logs.flush();
-          return running.logs.text
-            ? `${displayComponent(running.component)}: ${running.logs.text}`
-            : "";
-        })
-        .filter(Boolean)
-        .join("\n");
-      throw new PersonalReadinessError(error, diagnostic);
+      this.#logWaitFailure(component, error);
+      throw error;
     } finally {
       ended.abort(new Error("This wait of the start ended."));
     }
     this.#assertExpectedStack(component);
     return result;
+  }
+
+  /** The technical part of a wait that failed, for the log; the person reads the error's words. */
+  #logWaitFailure(component: PersonalRuntimeComponent, error: unknown): void {
+    const output = [...this.#children.values()]
+      .map((running) => {
+        running.logs.flush();
+        return running.logs.text
+          ? `${displayComponent(running.component)}: ${running.logs.text}`
+          : "";
+      })
+      .filter(Boolean)
+      .join("\n");
+    this.#log("desktop.personal.wait-failed", {
+      component,
+      error: technicalDetail(error),
+      output: logTail(output),
+    });
   }
 
   #assertExpectedStack(target: PersonalRuntimeComponent): void {
@@ -2859,7 +2844,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           : (["postgresql", "host", "runner"] as const);
     for (const component of expected) {
       if (!this.#children.has(component)) {
-        throw new PersonalChildExitedError(component, { code: null, signal: null });
+        throw new PersonalChildExitedError(component);
       }
     }
   }
@@ -2867,16 +2852,16 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   #assertCompleteStack(): void {
     for (const component of requiredComponents) {
       if (!this.#children.has(component)) {
-        throw new PersonalChildExitedError(component, { code: null, signal: null });
+        throw new PersonalChildExitedError(component);
       }
     }
   }
 
   async #recoverAfterCrash(
     component: PersonalStatusComponent,
-    result: ChildExit,
+    /** What happened, in words for the person. */
+    reason: string,
     startupIntentEpoch: number,
-    diagnostic = "",
     requireContainedRunnerBoot = false,
   ): Promise<void> {
     const intentIsCurrent = () =>
@@ -2884,7 +2869,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       this.#desiredRunning &&
       this.#startupIntentEpoch === startupIntentEpoch;
     if (intentIsCurrent()) this.#completedStartupIntentEpoch = undefined;
-    let detail = childExitDetail(component, result, diagnostic);
+    let detail = reason;
     while (intentIsCurrent()) {
       const delayMs = this.#restartPolicy.nextDelayMs()!;
       this.#ownerClaim = null;
@@ -2894,7 +2879,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         issue: issue(
           unavailableIssueCode(component),
           component,
-          `Restarting ${displayComponent(component)} in ${Math.ceil(delayMs / 1_000)} seconds. ${detail}`,
+          `${detail} ${tryingAgain(delayMs)}`,
           "restart-opensteer",
         ),
         state: "degraded",
@@ -2951,6 +2936,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           throw error;
         }
         if (!intentIsCurrent()) return;
+        this.#log("desktop.personal.restart-failed", { component, error: technicalDetail(error) });
         detail = safeErrorDetail(error);
       }
     }
@@ -3024,7 +3010,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         errors.push(new Error(hostedStopProblem));
     }
     if (errors.length > 0) {
-      throw new AggregateError(errors, "Personal deployment did not stop cleanly.");
+      throw new AggregateError(errors, "Opensteer did not stop cleanly on this computer.");
     }
   }
 
@@ -3598,8 +3584,8 @@ export class NativePersonalLoopbackPorts implements PersonalLoopbackPortPort {
 class PersonalChildExitedError extends Error {
   readonly component: PersonalRuntimeComponent;
 
-  constructor(component: PersonalRuntimeComponent, result: ChildExit, diagnostic = "") {
-    super(childExitDetail(component, result, diagnostic));
+  constructor(component: PersonalRuntimeComponent, result?: ChildExit) {
+    super(childExitDetail(component, result));
     this.name = "PersonalChildExitedError";
     this.component = component;
   }
@@ -3618,15 +3604,6 @@ class PersonalAgentModeRestartSupersededError extends Error {
   constructor() {
     super("The agent-mode restart was superseded by a newer Personal start.");
     this.name = "PersonalAgentModeRestartSupersededError";
-  }
-}
-
-class PersonalReadinessError extends Error {
-  constructor(error: unknown, diagnostic: string) {
-    const summary = safeErrorDetail(error);
-    const tail = sanitizedErrorDetail(diagnostic.trim()).slice(-1_200);
-    super(tail ? `${summary} ${tail}` : summary, { cause: error });
-    this.name = "PersonalReadinessError";
   }
 }
 
@@ -4112,18 +4089,34 @@ function issue(
   return { code, component, detail: safeErrorDetail(detail), repairAction };
 }
 
-function childExitDetail(
-  component: PersonalStatusComponent,
-  result: ChildExit,
-  diagnostic = "",
-): string {
-  const summary = result.error
-    ? `${displayComponent(component)} failed to start: ${sanitizedErrorDetail(result.error)}`
-    : `${displayComponent(component)} stopped unexpectedly (${result.signal ?? `exit ${result.code}`}).`;
-  const tail = sanitizedErrorDetail(diagnostic.trim()).slice(-1_200);
-  return tail ? `${summary} ${tail}` : summary;
+/**
+ * What a failure of the start says is for the person: which part, in the words the starting screen
+ * uses for it, and what comes next. Exit codes and the services' own output go to the app's log.
+ */
+function componentWords(component: PersonalStatusComponent): string {
+  if (component === "postgresql") return "Your private database";
+  if (component === "host") return "Opensteer";
+  if (component === "runner") return "Local agents";
+  if (component === "messaging") return "Messaging";
+  return "Opensteer's browser";
 }
 
+function childExitDetail(component: PersonalStatusComponent, result?: ChildExit): string {
+  return `${componentWords(component)} ${result?.error ? "couldn't start" : "stopped unexpectedly"}.`;
+}
+
+function tookTooLong(component: PersonalStatusComponent): string {
+  return `${componentWords(component)} didn't start in time. This computer may be very busy.`;
+}
+
+const agentHomeUnfinished = "This computer didn't finish preparing your agent's home folder.";
+
+function tryingAgain(delayMs: number): string {
+  const seconds = Math.ceil(delayMs / 1_000);
+  return `Trying again in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`;
+}
+
+/** What a service is called in the log. */
 function displayComponent(component: PersonalStatusComponent): string {
   if (component === "postgresql") return "PostgreSQL";
   if (component === "host") return "Host";
@@ -4134,6 +4127,27 @@ function displayComponent(component: PersonalStatusComponent): string {
 
 function safeErrorDetail(error: unknown): string {
   return sanitizedErrorDetail(error).slice(0, 2_000);
+}
+
+/** The end of what a service wrote, for the log, without secrets. */
+function logTail(output: string): string {
+  return sanitizedErrorDetail(output.trim() || "nothing").slice(-1_200);
+}
+
+/** Everything an error and what caused it say, for the log, without secrets. */
+function technicalDetail(error: unknown, depth = 0): string {
+  const causes =
+    error instanceof AggregateError
+      ? error.errors
+      : error instanceof Error && error.cause !== undefined
+        ? [error.cause]
+        : [];
+  return [
+    safeErrorDetail(error),
+    ...(depth < 4 ? causes.map((cause) => technicalDetail(cause, depth + 1)) : []),
+  ]
+    .join(": ")
+    .slice(0, 2_000);
 }
 
 function sanitizedErrorDetail(error: unknown): string {

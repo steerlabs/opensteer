@@ -4,6 +4,8 @@ import type { PersonalProcessPort } from "./personal-process-port.js";
 
 /** What pg_isready answers for a server that is not there yet, or that says it is still starting. */
 const notReadyExitCodes: ReadonlySet<number | null> = new Set([1, 2]);
+/** The longest the process port runs one command. Whoever waits for the database stops sooner. */
+const longestCheckMs = 10 * 60_000;
 /** One check that could not be started can be a virus scanner's hold; this many in a row are not. */
 const maximumFailedChecks = 10;
 
@@ -16,8 +18,6 @@ const maximumFailedChecks = 10;
 export async function waitForPostgresReady(input: {
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
-  /** The whole wait's limit, kept by the caller: here it only stops a check left behind. */
-  readonly limitMs: number;
   readonly pgIsReady: string;
   readonly port: number;
   readonly processes: Pick<PersonalProcessPort, "run">;
@@ -43,14 +43,14 @@ export async function waitForPostgresReady(input: {
         environment: input.environment,
         executable: input.pgIsReady,
       },
-      { signal: input.signal, timeoutMs: input.limitMs },
+      { signal: input.signal, timeoutMs: longestCheckMs },
     );
     if (code === 0) return;
     failedChecks = code === null || notReadyExitCodes.has(code) ? 0 : failedChecks + 1;
     if (failedChecks === maximumFailedChecks)
-      throw new Error(
-        `PostgreSQL's readiness check failed (${signal ?? `exit ${code}`}): ${stderr.trim()}`,
-      );
+      throw new Error("Opensteer couldn't check your private database on this computer.", {
+        cause: new Error(`pg_isready ended with ${signal ?? `exit ${code}`}: ${stderr.trim()}`),
+      });
     await delay(pollMs, input.signal);
     pollMs = Math.min(200, pollMs * 2);
   }
