@@ -9,7 +9,7 @@ import type { ProblemReporting } from "@opensteer/protocol";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ShellContext } from "../../app-shell.js";
 import { ProblemsGroup } from "./problems.js";
 
@@ -103,6 +103,25 @@ const button = (label: string) =>
   [...document.querySelectorAll("button")].find((candidate) => candidate.textContent === label)!;
 
 describe("Settings → Problems", () => {
+  it("updates an open Diagnostics view after the next Ubuntu sample", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { container, hostClient } = await mount("operator", true);
+      const view = unwrapRpcResult(await hostClient.rpc["problems.get"]({}));
+      expect(text(container)).toContain("~/my project");
+      vi.spyOn(hostClient.rpc, "problems.get").mockResolvedValue(
+        rpcSuccess({ ...view, workspaceDisk: undefined }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(text(container)).toContain("No problems");
+      expect(text(container)).not.toContain("~/my project");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows the Ubuntu warning and folder names separately from what is sent", async () => {
     const { container } = await mount("operator", true);
     expect(text(container)).toContain("1 problem");

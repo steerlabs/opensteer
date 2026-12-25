@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { harnessCatalogEntry } from "@opensteer/core";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import type { ProblemReporting } from "@opensteer/protocol";
@@ -89,7 +89,16 @@ export function ProblemsGroup() {
     "problems",
   );
   const [showing, setShowing] = useState(false);
-  const view = read.data;
+  const { data: view, reload } = read;
+  // A fresh guest sample doesn't change any stored Home resource.
+  const cloud = view?.reporting.destination === "operator" || !!view?.workspaceDisk;
+  useEffect(() => {
+    if (!cloud) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) reload();
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [cloud, reload]);
   if (!view) return read.error ? <SettingsError message={read.error} /> : null;
   const { problems, reporting, body, workspaceDisk } = view;
   const count = problems.length + (workspaceDisk ? 1 : 0);
