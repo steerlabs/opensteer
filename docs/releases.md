@@ -9,9 +9,15 @@ guides cover local builds and App Store preparation.
 Each Insider also builds the three images a Cloud Computer's Home runs. `release.json` names
 them by version and digest under `home`, beside the Home installer `opensteer-home.sh`. They are pushed to
 `ghcr.io/steerlabs/opensteer-home-*` once the release is out, and read back without a login. A Stable
-takes the images of its Insider. A failed image build or push never holds the apps back. That
-release is then not offered to Cloud Computers. The Runner image is left out: it holds
-Claude Code, which is not ours to pass on.
+takes the images of its Insider. The Runner image is left out: it holds Claude Code, which is not
+ours to pass on.
+
+A failed image build or push never holds the apps back. After a failed build, `release.json` has no
+`home`. After a failed push it names images nobody can fetch. Run the failed `home-publish` job again
+within 14 days, while no other release waits, because the rerun would take its place in the queue. Or leave it
+and use the next Insider. No release reaches Cloud Computers by itself: an operator selects one in Account's
+`OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON`, and nothing there checks that its images exist. Fetch each one by digest without a
+login first.
 
 ## Keeping devices in sync
 
