@@ -58,7 +58,7 @@ export const cloudComputerCopy = {
   "cloud.personal.noWake":
     "Shut down to prevent automatic wake until you start the computer again.",
   "cloud.personal.startsAnew":
-    "There was no room to wake your computer, so it starts anew. Your files are there, programs that were open are not.",
+    "Your computer starts anew this time. Your files are there, programs that were open are not.",
   "cloud.personal.keepRunning": "Keep computer running",
   "cloud.linux.stopWorkers":
     "Shutting down stops and erases all running workers. Unsaved work will be lost.",
