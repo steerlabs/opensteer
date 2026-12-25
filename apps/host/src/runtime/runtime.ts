@@ -164,6 +164,7 @@ import { requireDeviceAccess, requireRunnerDeviceAccess } from "../administratio
 import { DeviceAskReconciler } from "../devices/device-ask-reconciler.js";
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import { DeadlineDrain } from "./deadline-drain.js";
+import { fetchUntil } from "./fetch-until.js";
 import { assignmentReturnPass } from "./assignment-return-pass.js";
 import { executionLeaseDrain } from "./execution-leases.js";
 import { initializePersonalState } from "./personal-state.js";
@@ -767,7 +768,8 @@ export async function createHostRuntime(
   let localProviders: HostProviders | undefined;
   let pluginChangeNotices: PluginChangeNotices | undefined;
   let hostedHome: HostedHome | undefined;
-  const placementStop = new AbortController();
+  /** Ends the calls to other servers that something closing would wait for. */
+  const stopping = new AbortController();
   let questions: PlacementQuestions | undefined;
   let deviceAskReconciler: DeviceAskReconciler | undefined;
   let closeTemporaryComputers: (() => Promise<void>) | undefined;
@@ -1263,7 +1265,7 @@ export async function createHostRuntime(
             disconnectBrowserSources();
           },
           ...(accountGrantVerifier ? { grantVerifier: accountGrantVerifier } : {}),
-          ...(options.accountDirectoryFetch ? { fetch: options.accountDirectoryFetch } : {}),
+          fetch: fetchUntil(stopping.signal, options.accountDirectoryFetch),
           identity,
           keys,
           onAccountLinkChanged: () => {
@@ -3208,7 +3210,7 @@ export async function createHostRuntime(
       questions = new PlacementQuestions(async () => {
         const runnerId = await readManagedMainRunner();
         if (!runnerId) return;
-        const placement = await hostedAccount.placement(runnerId, placementStop.signal);
+        const placement = await hostedAccount.placement(runnerId, stopping.signal);
         // The computer may have changed while the Account answered.
         if (hostClosing || (await readManagedMainRunner()) !== runnerId)
           return { changed: true, settled: false };
@@ -4886,21 +4888,14 @@ export async function createHostRuntime(
       ...(messagingDemand
         ? {
             ensureRuntime: async () => {
-              const controller = new AbortController();
-              const timeout = setTimeout(() => controller.abort(), 30_000);
-              timeout.unref?.();
-              try {
-                await fetch(messagingDemand.url, {
-                  headers: {
-                    authorization: `Bearer ${messagingDemand.token}`,
-                  },
-                  method: "POST",
-                  redirect: "error",
-                  signal: controller.signal,
-                });
-              } finally {
-                clearTimeout(timeout);
-              }
+              await fetchUntil(stopping.signal)(messagingDemand.url, {
+                headers: {
+                  authorization: `Bearer ${messagingDemand.token}`,
+                },
+                method: "POST",
+                redirect: "error",
+                signal: AbortSignal.timeout(30_000),
+              });
             },
           }
         : {}),
@@ -5121,9 +5116,10 @@ export async function createHostRuntime(
       readsMachineStatus: config.machineStatus === "root-maintenance",
       version: process.env.OPENSTEER_RELEASE_VERSION ?? "0.0.0",
       destination: problemReportDestination(config),
-      ...(config.managedHome && options.accountControlFetch
-        ? { fetch: options.accountControlFetch }
-        : {}),
+      fetch: fetchUntil(
+        stopping.signal,
+        config.managedHome ? options.accountControlFetch : undefined,
+      ),
     });
     const administration = new AdministrationToolHandlers(
       new AdministrationService(
@@ -6484,7 +6480,7 @@ export async function createHostRuntime(
         if (closed) return;
         closed = true;
         hostClosing = true;
-        placementStop.abort();
+        stopping.abort();
         await questions?.close();
         // Each awaited step names itself, so a shutdown that hangs says where.
         const failures: unknown[] = [];
@@ -6594,7 +6590,7 @@ export async function createHostRuntime(
     };
   } catch (error) {
     hostClosing = true;
-    placementStop.abort();
+    stopping.abort();
     await questions?.close();
     exportCredentialKey?.fill(0);
     exportCredentialKey = undefined;

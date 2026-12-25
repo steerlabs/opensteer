@@ -2045,6 +2045,14 @@ export class MigrationLineageError extends Error {
     this.unknownMigrations = unknownMigrations;
   }
 }
+/** Every migration of this release ran here, and more: a newer release updated this database. */
+export class NewerDatabaseError extends MigrationLineageError {
+  constructor(unknownMigrations: readonly string[]) {
+    super(unknownMigrations);
+    this.message = `A newer Opensteer updated this database (${unknownMigrations.join(", ")}). Use that release or a later one to open it.`;
+    this.name = "NewerDatabaseError";
+  }
+}
 export async function migrateToLatest(
   database: Kysely<DatabaseSchema>,
   provider: MigrationProvider = migrationProvider(),
@@ -2090,6 +2098,8 @@ async function migrateRegisteredLineage(
     hasAppliedMigrations = applied.rows.length > 0;
     for (const { name } of applied.rows) appliedNames.add(name);
     const unknown = applied.rows.map((row) => row.name).filter((name) => !known.has(name));
+    if (unknown.length && migrationNames.every((name) => appliedNames.has(name)))
+      throw new NewerDatabaseError(unknown);
     if (unknown.length) throw new MigrationLineageError(unknown);
     // Every migrated lineage has its Deployment row; a team server's is refused before any
     // migration, schema or data, or the personal conversion touches its database.

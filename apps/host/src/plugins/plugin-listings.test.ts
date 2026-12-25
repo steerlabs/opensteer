@@ -137,3 +137,23 @@ it("leaves the engine alone while no agent is connected", async (test) => {
   await start().idle();
   expect(prepared()).toEqual([]);
 });
+
+it("waits for no plugin once the Home stops, and holds nothing against those it did not wait for", async (test) => {
+  const { home, prepare, prepared, start } = await setup(test);
+  home.wanted = [listing("mail", "work"), listing("notes")];
+  // The engine answers a cancelled call; a plugin that is still at it never does.
+  prepare.mockImplementation(
+    (_input, _caller, signal) =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }),
+  );
+  const first = start();
+  await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(2));
+  await first.close();
+  prepared();
+
+  prepare.mockImplementation(async ({ accounts }) => accounts.map(() => true));
+  await start().idle();
+  expect(prepared()).toEqual(["mail:work", "notes:"]);
+});
