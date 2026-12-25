@@ -3007,7 +3007,11 @@ async function runDesktop(
             properties: { component: "renderer", code: "render_process_gone" },
           });
           void desktopHomeUi
-            .rendererFailed(contents.getURL(), new Error(`render-process-gone: ${details.reason}`))
+            .rendererFailed(
+              contents.getURL(),
+              new Error(`render-process-gone: ${details.reason}`),
+              details.reason,
+            )
             .catch((fallback: unknown) =>
               reportNonFatal("desktop.home-ui.fallback-failed", fallback),
             );

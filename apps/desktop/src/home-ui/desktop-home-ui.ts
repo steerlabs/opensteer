@@ -507,11 +507,18 @@ export class DesktopHomeUi {
    * The served Home UI crashed, failed to load, or failed its preload script:
    * keep that build out of automatic startup until a retry or selection change.
    */
-  async rendererFailed(url: string, error: unknown): Promise<void> {
+  async rendererFailed(
+    url: string,
+    error: unknown,
+    reason?: Electron.RenderProcessGoneDetails["reason"],
+  ): Promise<void> {
     if (this.#disposed || !this.#served) return;
     const servedOrigin = desktopHomeUiOrigin(this.#served.home);
     const origin = desktopUrlOrigin(url);
     if (origin !== servedOrigin && !(this.#booting && (url === "" || url === emptyPage))) return;
+    // A killed process says nothing about the build. A fresh load still has
+    // the usual boot deadline and falls back if the build itself fails.
+    if (reason === "killed") return this.#trackSwitch(this.#apply("reload", true));
     const generation = ++this.#loadGeneration;
     this.#fail(this.#served.build, error);
     this.#serve(null);

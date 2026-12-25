@@ -1017,6 +1017,18 @@ describe("the main window's UI for its Home", () => {
     expect(ui.servedOrigin()).toBe(homeA.origin);
   });
 
+  it("reloads an externally killed renderer without blaming the custom build", async () => {
+    const { ui, home, window } = await setup();
+    const { deployment, origin } = newHome();
+    home.active = { n: 1, compatible: true };
+    await ui.attach(deployment);
+    const place = `${origin}/workspaces/one?tab=2`;
+    await ui.rendererFailed(place, new Error("SIGTERM"), "killed");
+    expect(window.loads).toEqual([place, place]);
+    await ui.reload();
+    expect(ui.servedOrigin()).toBe(origin);
+  });
+
   it("falls back to stock UI on empty-URL boot timeout and on renderer/load/preload failures", async () => {
     vi.useFakeTimers();
     try {
