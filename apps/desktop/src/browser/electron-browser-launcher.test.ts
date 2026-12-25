@@ -3699,13 +3699,44 @@ describe("Electron geometry lifecycle", () => {
       changed!({}, "hand");
       expect(page.cursor!.read()).toBe("pointer");
       expect(publish).toHaveBeenLastCalledWith("pointer");
-      moved!({}, { type: "mouseMove", x: 1, y: 1 });
+      moved!({}, { type: "mouseDown", x: 1, y: 1 });
       expect(publish).toHaveBeenLastCalledWith(null);
       changed!({}, "custom", { privateImage: "must never escape" });
       expect(page.cursor!.read()).toBe("default");
       expect(publish).toHaveBeenLastCalledWith("default");
     } finally {
       unsubscribe();
+      await browser.close();
+    }
+  });
+
+  it("keeps this Mac's own cursor from ending a remote viewer's hover on a resting page", async () => {
+    const { browser, page, view } = await launch();
+    const contents = view.webContents;
+    const mouse = contents.on.mock.calls.find(([event]) => event === "before-mouse-event")![1];
+    const reaches = (type: string) => {
+      const event = { preventDefault: vi.fn() };
+      mouse(event, { type, x: 112, y: 281 });
+      return event.preventDefault.mock.calls.length === 0;
+    };
+    const answer = Promise.withResolvers<unknown>();
+    try {
+      expect(reaches("mouseMove")).toBe(false);
+      expect(reaches("mouseLeave")).toBe(false);
+      // The viewer's own move, sent to the page through its debugger, still arrives.
+      contents.debugger.sendCommand.mockImplementation((method) =>
+        method.startsWith("Input.") ? answer.promise : Promise.resolve({}),
+      );
+      const moving = (await page.cdp()).send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: 10,
+        y: 10,
+      });
+      await vi.waitFor(() => expect(electronPagePresentation(page)!.inputOutstanding()).toBe(true));
+      expect(reaches("mouseMove")).toBe(true);
+      answer.resolve({});
+      await moving;
+    } finally {
       await browser.close();
     }
   });
