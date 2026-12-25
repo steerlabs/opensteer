@@ -24,7 +24,7 @@ import { MessageDeliveryContext } from "./message-delivery.js";
 import { useDeliveryControls } from "./use-delivery-controls.js";
 import { TranscriptImageContext } from "@opensteer/client/react";
 import { followsTail } from "@opensteer/shared/tailFollow";
-import { useThreadVisits, useWakeForPerson } from "@opensteer/client/react";
+import { useThreadStartHold, useThreadVisits, useWakeForPerson } from "@opensteer/client/react";
 import {
   messageAuthorName,
   conversationActivityTurn,
@@ -49,7 +49,7 @@ import {
   threadActivityIndicator,
   threadPlacementOptions,
   threadComposerPlaceholder,
-  threadStartHold,
+  threadStartWait,
   wakesForTask,
   threadRequester,
   applyTaskExecution,
@@ -718,14 +718,15 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const computerPending =
     !snapshot.executionResourcesLoaded && !snapshot.executionResourcesUnreadable;
   // It can be the computer that everything waits for, so it need not be connected.
-  const startHold =
+  const startHold = useThreadStartHold(
     threadDetail.synchronized && connectionLive && thread !== null
-      ? threadStartHold({
+      ? threadStartWait({
           environments: snapshot.environments,
           runQueue: threadDetail.runQueue,
           thread,
         })
-      : null;
+      : null,
+  );
   const connectionLabel =
     canRespond && computerRemoved && thread
       ? removedDevice
