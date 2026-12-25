@@ -44,30 +44,46 @@ const github = async (path: string) =>
     })
   ).stdout;
 
-const runs = z
-  .object({ workflow_runs: z.array(z.object({ id: z.number() })) })
-  .parse(JSON.parse(await github("workflows/ci.yml/runs?status=success&per_page=100")));
-const jobs: { readonly id: number; readonly lane: Lane }[] = [];
-let used = 0;
-for (const { id } of runs.workflow_runs) {
-  if (used === wanted) break;
+type Shard = { readonly id: number; readonly lane: Lane };
+const shardsOf = async ({ id }: { readonly id: number }): Promise<readonly Shard[]> => {
   const listed = z
     .object({
       jobs: z.array(z.object({ id: z.number(), name: z.string(), conclusion: z.string() })),
     })
     .parse(JSON.parse(await github(`runs/${id}/jobs?per_page=100`)));
-  const shards = listed.jobs.flatMap(({ conclusion, id: job, name }) => {
+  return listed.jobs.flatMap(({ conclusion, id: job, name }) => {
     const lane = /^(tests|integration) \(\d+\)$/u.exec(name)?.[1] as Lane | undefined;
     return lane && conclusion === "success" ? [{ id: job, lane }] : [];
   });
-  if (shards.filter(({ lane }) => lane === "integration").length < everyShard.integration) continue;
-  used += 1;
-  jobs.push(...shards);
+};
+
+const jobs: Shard[] = [];
+let used = 0;
+let searched = 0;
+// Most runs take only the tests their change reaches: the ones that ran them all can lie far back.
+for (let page = 1; used < wanted; page += 1) {
+  const { workflow_runs: runs } = z
+    .object({ workflow_runs: z.array(z.object({ id: z.number() })) })
+    .parse(
+      JSON.parse(await github(`workflows/ci.yml/runs?status=success&per_page=100&page=${page}`)),
+    );
+  if (!runs.length)
+    throw new Error(
+      `Found ${used} runs with every integration shard and need ${wanted}: GitHub lists no more than these ${searched} green runs.`,
+    );
+  for (let next = 0; next < runs.length && used < wanted; next += 10)
+    for (const shards of await Promise.all(runs.slice(next, next + 10).map(shardsOf))) {
+      if (used === wanted) break;
+      searched += 1;
+      if (shards.filter(({ lane }) => lane === "integration").length < everyShard.integration)
+        continue;
+      used += 1;
+      jobs.push(...shards);
+    }
 }
-if (used < wanted) throw new Error(`Only ${used} of ${wanted} runs ran every integration shard.`);
 
 const measured: Record<Lane, Map<string, number[]>> = { tests: new Map(), integration: new Map() };
-const read = async ({ id, lane }: (typeof jobs)[number]) => {
+const read = async ({ id, lane }: Shard) => {
   // Vitest's line for a finished file: ` ✓ path (12 tests | 1 skipped) 3456ms`.
   const log = stripVTControlCharacters(await github(`jobs/${id}/logs`));
   const files = [...log.matchAll(/ [✓❯] (\S+\.test\.tsx?) \([^)]*\)\s+(\d+)ms/gu)];
@@ -105,4 +121,6 @@ const renewed = lanes.map((lane) => {
 });
 writeFileSync(file, `${JSON.stringify(Object.fromEntries(renewed), null, 2)}\n`);
 for (const lane of lanes)
-  console.info(`${lane}: ${measured[lane].size} files timed over ${used} runs.`);
+  console.info(
+    `${lane}: ${measured[lane].size} files timed over ${used} runs, found among the newest ${searched} green ones.`,
+  );
