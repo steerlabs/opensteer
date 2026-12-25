@@ -403,6 +403,9 @@ export async function recoverLostRunTransaction(
   // A note from before the copy was made knows nothing of the restore.
   if (!reusable || input.restored) {
     // A restored Home is the one that forgot: the agent's own conversation went on without it.
+    // Only an orderly stop leaves the engine time to write its conversation down. A computer that
+    // lost its power, a full disk or an engine that was killed lack the end of it.
+    const cutShort = !input.restored && !plannedStop;
     const facts = [
       ...(input.restored
         ? [
@@ -415,7 +418,7 @@ export async function recoverLostRunTransaction(
               ? "Opensteer restarted while you were working on this, and your turn was cut off."
               : "The computer running this task stopped responding, and your turn was cut off.",
             "",
-            "Continue the task from where you left off. The end of your conversation may be missing, or all of it.",
+            `Continue the task from where you left off. ${cutShort ? "The end of your conversation may be missing, or all of it." : "Your conversation is kept, but its last steps may be missing from it."}`,
             "Everything below was running then and was stopped. It may already have taken effect: check before repeating anything with side effects.",
           ]),
       "",
@@ -467,9 +470,8 @@ export async function recoverLostRunTransaction(
     const answers = await answersGiven(transaction, run.id);
     if (answers) content.push({ type: "text", text: answers });
     // An engine writes its conversation to its computer's disk without waiting for it. A computer
-    // that loses power takes the last half minute with it: the message being worked on, too. After an
-    // orderly stop it can be gone as well: from a full disk, or because an older disk came back.
-    if (!lost.firstEventAt || !input.restored) {
+    // that loses power takes the last half minute with it: the message being worked on, too.
+    if (!lost.firstEventAt || cutShort) {
       const inputs = lost.firstEventAt
         ? [
             // What nobody confirmed comes first where there is no room for all.
