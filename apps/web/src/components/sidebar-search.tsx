@@ -227,6 +227,7 @@ export function SidebarSearch({
             aria-label="Search tasks and tabs"
             autoComplete="off"
             className="text-input"
+            data-host-optional
             id="sidebar-search"
             onBlur={() => {
               if (!query.trim()) close();

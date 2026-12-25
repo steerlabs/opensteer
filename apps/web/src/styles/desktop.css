@@ -917,8 +917,8 @@ html[data-host-to-come]
   :is(.app-shell, [role="menu"], [role="dialog"])
   :is(
     button:not([data-host-optional], [aria-expanded]:not([aria-haspopup])),
-    a:not([href="/"], [href^="/tasks/"]),
-    input,
+    a:not([href^="/tasks/"]),
+    input:not([data-host-optional]),
     select,
     [role="button"],
     [role^="menuitem"]

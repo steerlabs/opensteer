@@ -1516,7 +1516,13 @@ function DraftRow({
       data-motion-key={draftRowKey}
       ref={row}
     >
-      <button aria-current="page" className="side-task__main" onClick={onOpen} type="button">
+      <button
+        data-host-optional
+        aria-current="page"
+        className="side-task__main"
+        onClick={onOpen}
+        type="button"
+      >
         <TaskMark size={20} mark={taskMark({ icon: null })} />
         <span className="side-task__text">
           <span className="side-task__title">New task</span>
