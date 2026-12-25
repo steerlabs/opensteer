@@ -31,13 +31,18 @@ describe.skipIf(process.platform === "win32")("installOpensteerCli", () => {
     });
     expect((await readdir(directory)).sort()).toEqual(["opensteer", "opensteer-cli.mjs"]);
     expect((await stat(directory)).mode & 0o777).toBe(0o700);
-    expect((await stat(installed.scriptPath)).mode & 0o777).toBe(0o600);
+    expect((await stat(installed.scriptPath)).mode & 0o777).toBe(0o700);
     expect((await stat(join(directory, "opensteer"))).mode & 0o777).toBe(0o700);
-    expect(await readFile(installed.scriptPath, "utf8")).toBe(readOpensteerCliSource());
+    const afterFirstLine = (text: string) => text.slice(text.indexOf("\n") + 1);
+    expect(await readFile(installed.scriptPath, "utf8")).toContain(
+      afterFirstLine(readOpensteerCliSource()),
+    );
 
     expect(installOpensteerCli(directory)).toEqual(installed);
     expect((await readdir(directory)).sort()).toEqual(["opensteer", "opensteer-cli.mjs"]);
-    expect(await readFile(installed.scriptPath, "utf8")).toBe(readOpensteerCliSource());
+    expect(await readFile(installed.scriptPath, "utf8")).toContain(
+      afterFirstLine(readOpensteerCliSource()),
+    );
   });
 
   it("runs the CLI beside the launcher with OPENSTEER_NODE through a real sh", async () => {
@@ -52,6 +57,19 @@ describe.skipIf(process.platform === "win32")("installOpensteerCli", () => {
     });
 
     expect(stderr).toContain("opensteer tool <name>");
+  });
+
+  it("runs what OPENSTEER_CLI names, as a command and as a module, with no other Node around", async () => {
+    const { scriptPath } = installOpensteerCli(await temporaryDirectory());
+    const env = { OPENSTEER_NODE: process.execPath, PATH: "/usr/bin:/bin" };
+
+    for (const [command, arguments_] of [
+      [scriptPath, ["--help"]],
+      [process.execPath, [scriptPath, "--help"]],
+    ] as const)
+      expect((await execFileAsync(command, arguments_, { env })).stderr).toContain(
+        "opensteer tool <name>",
+      );
   });
 
   it("writes only the Windows launcher on Windows", async () => {
