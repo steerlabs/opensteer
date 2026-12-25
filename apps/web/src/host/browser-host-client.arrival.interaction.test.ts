@@ -29,11 +29,12 @@ it("until its Host is there, answers what a view asked once it is, and never doe
     },
     webSocketFactory: () => host.connect(),
   });
-  // What message search, Settings and a plugin's card ask as they open.
+  // What message search, Settings, a plugin's card and a picture ask as they open.
   const reads = [
     client.rpc["tasks.search"]({ query: "invoice" }),
     client.rpc["browser.sources.get"]({}),
     client.rpc["plugins.page.view"]({ pluginId: "notes", theme: "dark" }),
+    client.rpc["asset.urls"]({ assets: [{ path: "chart.png", variant: "original" }] }),
   ];
   const left = new AbortController();
   const abandoned = client.rpc["sessions.list"]({}, { signal: left.signal });
@@ -56,6 +57,7 @@ it("until its Host is there, answers what a view asked once it is, and never doe
     expect.arrayContaining(["/v1/rpc/tasks.search", "/v1/rpc/browser.sources.get"]),
   );
   expect(asked).toContain("/v1/rpc/plugins.page.view");
+  expect(asked).toContain("/v1/rpc/asset.urls");
   expect(asked).not.toContain("/v1/rpc/commands.dispatch");
   expect(asked).not.toContain("/v1/rpc/sessions.list");
   expect(client.connection.getSnapshot().scope).not.toBeNull();

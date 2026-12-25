@@ -134,6 +134,10 @@ export function createBrowserHostClient(options: BrowserHostClientOptions): Http
   return client;
 }
 
+/** What a conversation reads by POST, for the size of what it names. */
+const postedReads =
+  /\/rpc\/(asset\.urls|references\.resolve|thread\.browserUsage\.get|thread\.messages\.list)$/u;
+
 /**
  * Until its Host is here, what a view reads waits for it, so nothing opened meanwhile stays stale;
  * what acts is not sent at all, as when a connection drops, so nothing pressed happens later.
@@ -145,8 +149,10 @@ function onceHere(
 ): typeof globalThis.fetch {
   if (!arrival) return fetch;
   return async (input, init) => {
-    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
-    if (!here() && method !== "GET") throw new HostTransportError("unreachable");
+    const { method, url } =
+      input instanceof Request ? input : { method: "GET", url: String(input) };
+    const reads = (init?.method ?? method) === "GET" || postedReads.test(url);
+    if (!here() && !reads) throw new HostTransportError("unreachable");
     await arrival;
     init?.signal?.throwIfAborted();
     return fetch(input, init);
