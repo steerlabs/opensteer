@@ -6690,7 +6690,9 @@ it("keeps the task's computer in the title menu and its offline status in the he
     ),
   });
   await settle();
-  expect(container.textContent).toContain(`Waking ${environment.name}. This starts once it connects.`);
+  expect(container.textContent).toContain(
+    `Waking ${environment.name}. This starts once it connects.`,
+  );
   expect(container.querySelector("header")?.textContent).toContain(`${name} waking`);
   // Opened while it sleeps, the task starts it at once.
   await mount(host, workId, {});
