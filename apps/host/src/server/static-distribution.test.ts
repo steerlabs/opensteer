@@ -1,12 +1,14 @@
 import { withBrowserCookies } from "@opensteer/shared/browserCookies";
 import { homeCookiePolicy } from "./browser-cookies.js";
 import type { UiBuildService } from "../ui/ui-build-service.js";
-import { createHash } from "node:crypto";
-import { chmod, mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { chmod, mkdtemp, open, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { brotliDecompressSync, gunzipSync } from "node:zlib";
-import Fastify from "fastify";
+import { truncateSync, type ReadStream } from "node:fs";
+import { get } from "node:http";
+import { gunzipSync } from "node:zlib";
+import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   HostStaticDistribution,
@@ -15,7 +17,6 @@ import {
   HostStaticDistributionManifestSchema,
   HostStaticDistributionVersionMismatchError,
 } from "./static-distribution.js";
-import { registerResponseCompression } from "./response-compression.js";
 import { writeWebDistributionManifest } from "../../../../scripts/write-web-distribution-manifest.mjs";
 
 const directories: string[] = [];
@@ -29,7 +30,6 @@ describe("Host static Web distribution", () => {
     const fixture = await distributionFixture();
     const distribution = await HostStaticDistribution.load(fixture.config);
     const app = Fastify();
-    await registerResponseCompression(app);
     distribution.register(app);
 
     const asset = await app.inject({ method: "GET", url: "/assets/app-12345678.js" });
@@ -181,28 +181,35 @@ describe("compressed Web files", () => {
   const style = "assets/page-abcdefgh.css";
   const picture = "assets/page-abcdefgh.svg";
   const text = "globalThis.page = 1;\n".repeat(200);
-  const page = "<!doctype html>" + "<p>page</p>".repeat(200);
   const files = {
-    "index.html": page,
+    "index.html": "<!doctype html>" + "<p>page</p>".repeat(200),
     "start.js": text,
     [script]: text,
     [style]: text,
     [picture]: text,
   };
+  const gzip = { "accept-encoding": "gzip, deflate, br" };
 
-  async function stockApp(ui?: UiBuildService, cookie?: string) {
-    const fixture = await distributionFixture({ files });
+  afterEach(() => vi.restoreAllMocks());
+
+  async function stockApp(
+    options: {
+      readonly files?: Readonly<Record<string, string>>;
+      readonly ui?: UiBuildService;
+      readonly cookie?: string;
+    } = {},
+  ) {
+    const fixture = await distributionFixture({ files: { ...files, ...options.files } });
     const app = Fastify();
-    if (cookie)
+    if (options.cookie)
       app.addHook("onRequest", async (_request, reply) => {
-        void reply.header("set-cookie", cookie);
+        void reply.header("set-cookie", options.cookie);
       });
-    await registerResponseCompression(app);
     registerStaticDistribution(
       app,
       await HostStaticDistribution.load(fixture.config),
-      ui && {
-        service: ui,
+      options.ui && {
+        service: options.ui,
         secureCookies: false,
         auth: { authenticateSession: vi.fn(async () => ({}) as never) },
       },
@@ -210,42 +217,86 @@ describe("compressed Web files", () => {
     return app;
   }
 
-  it.each([
-    ["gzip, deflate", "gzip", gunzipSync],
-    ["gzip, deflate, br, zstd", "br", brotliDecompressSync],
-    ["br;q=0, gzip", "gzip", gunzipSync],
-  ])(
-    "sends hashed scripts and styles compressed to a browser that accepts %s",
-    async (accepted, encoding, decode) => {
-      const app = await stockApp();
-      for (const file of [script, style]) {
-        const headers = { "accept-encoding": accepted };
-        const answer = await app.inject({ url: `/${file}`, headers });
+  /** Calls `opened` with each file's stream as the Host starts to send it, after its last check. */
+  async function whenSending(opened: (stream: ReadStream) => void) {
+    const handle = await open(import.meta.filename);
+    const prototype = Object.getPrototypeOf(handle) as typeof handle;
+    await handle.close();
+    const createReadStream = prototype.createReadStream;
+    return vi.spyOn(prototype, "createReadStream").mockImplementation(function (
+      this: typeof handle,
+      ...options
+    ) {
+      const stream = createReadStream.apply(this, options);
+      opened(stream);
+      return stream;
+    });
+  }
+
+  /** What a client gets over a real connection, and whether it knows that it got everything. */
+  async function download(
+    app: FastifyInstance,
+    onData?: (stop: () => void) => void,
+    file = script,
+  ) {
+    const { port } = new URL(await app.listen({ host: "127.0.0.1", port: 0 }));
+    return new Promise<{ complete: boolean; status?: number; encoding?: string; bytes: number }>(
+      (resolve) => {
+        let bytes = 0;
+        const request = get(
+          { port, path: `/${file}`, headers: { "accept-encoding": "gzip" }, agent: false },
+          (answer) => {
+            answer.on("data", (chunk: Buffer) => {
+              bytes += chunk.length;
+              onData?.(() => request.destroy());
+            });
+            answer.on("error", () => undefined);
+            answer.on("close", () =>
+              resolve({
+                complete: answer.complete,
+                status: answer.statusCode!,
+                encoding: answer.headers["content-encoding"]!,
+                bytes,
+              }),
+            );
+          },
+        );
+        request.on("error", () => resolve({ complete: false, bytes }));
+      },
+    );
+  }
+
+  it("sends hashed scripts and styles compressed to a browser that accepts gzip", async () => {
+    const app = await stockApp();
+    for (const file of [script, style])
+      for (const accepted of [
+        "gzip",
+        "br, GZIP;q=0.5",
+        "deflate , gzip ; q=1.000",
+        "gzip;q=0.001",
+      ]) {
+        const answer = await app.inject({
+          url: `/${file}`,
+          headers: { "accept-encoding": accepted },
+        });
         expect(answer.statusCode).toBe(200);
-        expect(answer.headers["content-encoding"]).toBe(encoding);
+        expect(answer.headers["content-encoding"], accepted).toBe("gzip");
         expect(answer.headers["content-length"]).toBeUndefined();
         expect(answer.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
         expect(answer.headers.vary).toBe("Accept-Encoding");
         expect(answer.rawPayload.byteLength).toBeLessThan(text.length);
-        expect(decode(answer.rawPayload).toString()).toBe(text);
-
-        const head = await app.inject({ method: "HEAD", url: `/${file}`, headers });
-        expect(head.statusCode).toBe(200);
-        expect(head.rawPayload.byteLength).toBe(0);
-        for (const name of ["content-encoding", "content-length", "content-type", "etag", "vary"])
-          expect(head.headers[name], name).toBe(answer.headers[name]);
+        expect(gunzipSync(answer.rawPayload).toString()).toBe(text);
       }
-      await app.close();
-    },
-  );
+    await app.close();
+  });
 
-  it.each([undefined, "identity", "gzip;q=0, br;q=0", "*;q=0"])(
+  it.each([undefined, "", "br", "x-gzip", "*", "gzip;q=0, *", "gzip; q=0.000", "gzip;q=none"])(
     "sends them as they are, but varied, to a browser that accepts %s",
     async (accepted) => {
       const app = await stockApp();
       const answer = await app.inject({
         url: `/${script}`,
-        headers: accepted ? { "accept-encoding": accepted } : {},
+        headers: accepted === undefined ? {} : { "accept-encoding": accepted },
       });
       expect(answer.headers["content-encoding"]).toBeUndefined();
       expect(answer.headers["content-length"]).toBe(String(text.length));
@@ -255,11 +306,44 @@ describe("compressed Web files", () => {
     },
   );
 
+  it("compresses files whose first bytes look like compressed data", async () => {
+    const odd = {
+      [script]: "(r=>r)(1);" + text,
+      [style]: "hbox{display:block}" + "div{height:0}".repeat(200),
+    };
+    const app = await stockApp({ files: odd });
+    for (const [file, body] of Object.entries(odd)) {
+      const answer = await app.inject({ url: `/${file}`, headers: gzip });
+      expect(gunzipSync(answer.rawPayload).toString()).toBe(body);
+    }
+    await app.close();
+  });
+
+  it("answers HEAD like GET without reading the file", async () => {
+    const app = await stockApp();
+    const sending = await whenSending(() => undefined);
+    for (const url of [`/${script}`, `/${picture}`])
+      for (const headers of [gzip, {}]) {
+        const answer = await app.inject({ url, headers });
+        sending.mockClear();
+        const head = await app.inject({ method: "HEAD", url, headers });
+        expect(sending).not.toHaveBeenCalled();
+        expect(head.statusCode).toBe(200);
+        expect(head.rawPayload.byteLength).toBe(0);
+        const { date: _get, connection: _open, ...expected } = answer.headers;
+        // Only `inject` answers a body without a length in chunks.
+        delete expected["transfer-encoding"];
+        expect(head.headers).toMatchObject(expected);
+        expect(head.headers["content-length"]).toBe(expected["content-length"]);
+      }
+    await app.close();
+  });
+
   it("knows a copy again in every encoding, by either form of its ETag", async () => {
     const app = await stockApp();
     const plain = String((await app.inject({ url: `/${script}` })).headers.etag);
     expect(plain).toMatch(/^W\//u);
-    for (const accepted of ["identity", "gzip", "br"])
+    for (const accepted of ["identity", "gzip"])
       for (const known of [plain, plain.slice(2), `"other", ${plain}`]) {
         const answer = await app.inject({
           url: `/${script}`,
@@ -274,23 +358,88 @@ describe("compressed Web files", () => {
     await app.close();
   });
 
+  it("breaks the answer when the file is cut short after its last check", async () => {
+    const body = `/*${randomBytes(1_500_000).toString("hex")}*/`;
+    const app = await stockApp({ files: { [script]: body } });
+    const sending = await whenSending(() =>
+      truncateSync(path.join(directories.at(-1)!, script), 2_000_000),
+    );
+    const answer = await download(app);
+    expect(sending).toHaveBeenCalledTimes(1);
+    expect(answer).toMatchObject({ complete: false, encoding: "gzip" });
+    await app.close();
+  });
+
+  it.each([script, picture])(
+    "sends no error page under the file's headers when the first read of %s fails",
+    async (file) => {
+      const app = await stockApp();
+      await whenSending((stream) => stream.destroy(new Error("EIO")));
+      expect(await download(app, undefined, file)).toEqual({ complete: false, bytes: 0 });
+      await app.close();
+    },
+  );
+
+  it("lets a browser keep no answer about a file that changed or is gone", async () => {
+    const app = await stockApp();
+    const file = path.join(directories.at(-1)!, script);
+    for (const [change, status] of [
+      [() => writeFile(file, "changed"), 500],
+      [() => rm(file), 404],
+    ] as const) {
+      await change();
+      for (const headers of [gzip, {}]) {
+        const answer = await app.inject({ url: `/${script}`, headers });
+        expect(answer.statusCode).toBe(status);
+        expect(answer.headers["cache-control"]).toBe("no-store");
+        expect(answer.headers["content-encoding"]).toBeUndefined();
+      }
+    }
+    await app.close();
+  });
+
+  it("breaks the answer when a later read fails", async () => {
+    const body = `/*${randomBytes(1_500_000).toString("hex")}*/`;
+    const app = await stockApp({ files: { [script]: body } });
+    await whenSending((stream) => {
+      stream.on("data", () => {
+        if (stream.bytesRead > 2_000_000) stream.destroy(new Error("EIO"));
+      });
+    });
+    const answer = await download(app);
+    expect(answer).toMatchObject({ complete: false, encoding: "gzip", status: 200 });
+    expect(answer.bytes).toBeGreaterThan(0);
+    await app.close();
+  });
+
+  it("closes the file when the client leaves", async () => {
+    const body = `/*${randomBytes(6_000_000).toString("hex")}*/`;
+    const app = await stockApp({ files: { [script]: body } });
+    let closed: Promise<number> | undefined;
+    await whenSending((stream) => {
+      closed = new Promise((resolve) => stream.on("close", () => resolve(stream.bytesRead)));
+    });
+    const answer = await download(app, (stop) => stop());
+    expect(answer).toMatchObject({ complete: false, encoding: "gzip" });
+    expect(await closed).toBeLessThan(body.length);
+    await app.close();
+  });
+
   it("compresses no page, picture, unhashed file or answer that sets a cookie", async () => {
-    const headers = { "accept-encoding": "gzip, br" };
     const app = await stockApp();
     // The same app does compress what it should.
-    expect((await app.inject({ url: `/${script}`, headers })).headers["content-encoding"]).toBe(
-      "br",
-    );
+    const own = await app.inject({ url: `/${script}`, headers: gzip });
+    expect(own.headers["content-encoding"]).toBe("gzip");
     for (const url of ["/", "/settings", "/start.js", `/${picture}`]) {
-      const answer = await app.inject({ url, headers });
+      const answer = await app.inject({ url, headers: gzip });
       expect(answer.statusCode, url).toBe(200);
       expect(answer.headers["content-encoding"], url).toBeUndefined();
       expect(answer.headers.etag, url).toMatch(/^"/u);
     }
     await app.close();
 
-    const cookie = await stockApp(undefined, "a=b");
-    const answer = await cookie.inject({ url: `/${script}`, headers });
+    const cookie = await stockApp({ cookie: "a=b" });
+    const answer = await cookie.inject({ url: `/${script}`, headers: gzip });
     expect(answer.headers["content-encoding"]).toBeUndefined();
     expect(answer.headers["cache-control"]).toBe("no-store");
     expect(answer.body).toBe(text);
@@ -303,36 +452,30 @@ describe("compressed Web files", () => {
     const own = "assets/own-abcdefgh.js";
     await writeFile(path.join(directory, "blob"), text);
     const file = {
+      path: own,
       sha256: "blob",
       contentType: "text/javascript; charset=utf-8",
       sizeBytes: text.length,
     };
-    const app = await stockApp({
+    const ui = {
       web: async () => ({ active: { key: "build.1", files: new Map([[own, file]]) }, kept: [] }),
       blobPath: (name: string) => path.join(directory, name),
-    } as unknown as UiBuildService);
+    } as unknown as UiBuildService;
+    const app = await stockApp({ ui });
     // As the route for a build's files does, for its owner.
     app.get("/private", (request, reply) =>
-      sendUiBuildFile(
-        { blobPath: () => path.join(directory, "blob") } as unknown as UiBuildService,
-        request,
-        reply,
-        { ...file, path: own },
-        "immutable",
-        true,
-      ),
+      sendUiBuildFile(ui, request, reply, file, "immutable", true),
     );
-    const headers = { "accept-encoding": "gzip, br" };
     for (const url of [`/${own}`, "/private"]) {
-      const answer = await app.inject({ url, headers });
+      const answer = await app.inject({ url, headers: gzip });
       expect(answer.headers["content-encoding"], url).toBeUndefined();
       expect(answer.headers.etag, url).toBe('"blob"');
       expect(answer.body, url).toBe(text);
     }
     for (const cookie of ["", "opensteer-ui-safe-mode=1"]) {
-      const answer = await app.inject({ url: `/${script}`, headers: { ...headers, cookie } });
-      expect(answer.headers["content-encoding"]).toBe("br");
-      expect(brotliDecompressSync(answer.rawPayload).toString()).toBe(text);
+      const answer = await app.inject({ url: `/${script}`, headers: { ...gzip, cookie } });
+      expect(answer.headers["content-encoding"]).toBe("gzip");
+      expect(gunzipSync(answer.rawPayload).toString()).toBe(text);
     }
     await app.close();
   });

@@ -37,8 +37,6 @@ const compressionOptions = {
 
 export async function registerResponseCompression(app: FastifyInstance): Promise<void> {
   app.addHook("onRoute", (route) => {
-    // The web app's files: only `reply.compress`, for the ones static-distribution.ts chooses.
-    if (route.url === "/*") return;
     const name = route.url.startsWith("/v1/rpc/") ? route.url.slice(8) : "";
     const declaration = hostApi[name as keyof typeof hostApi];
     route.compress =

@@ -8,6 +8,8 @@ import { phoneUpdateRelease, type AgentPhoneUpdateRelease } from "../agent-phone
 import { createHash } from "node:crypto";
 import { lstat, open, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
+import { pipeline, Readable } from "node:stream";
+import { createGzip } from "node:zlib";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
@@ -478,6 +480,9 @@ function matchesIfNoneMatch(header: string | string[] | undefined, etag: string)
     .some((candidate) => candidate === "*" || candidate === etag || candidate === `W/${etag}`);
 }
 
+/** Gzip by its own name, with a weight above 0. */
+const acceptsGzip = /(?:^|,)\s*gzip\s*(?:;\s*q=(?:1|0\.\d{0,2}[1-9])[\d.]{0,4}\s*)?(?:,|$)/iu;
+
 async function sendStaticFile(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -486,22 +491,22 @@ async function sendStaticFile(
 ) {
   const cache = reply.hasHeader("set-cookie") ? "none" : file.cache;
   // The stock interface's own scripts and styles: a browser fetches each once per release.
-  const compressed =
+  const compressible =
     cache === "immutable" && !ownerOnly && /^text\/(?:css|javascript);/u.test(file.contentType);
-  if (compressed) void reply.header("vary", "Accept-Encoding");
+  if (compressible) void reply.header("vary", "Accept-Encoding");
+  const kept =
+    cache === "immutable"
+      ? `${ownerOnly ? "private" : "public"}, max-age=31536000, immutable`
+      : cache === "revalidate"
+        ? "no-cache"
+        : "no-store";
   void reply
-    .header(
-      "cache-control",
-      cache === "immutable"
-        ? `${ownerOnly ? "private" : "public"}, max-age=31536000, immutable`
-        : cache === "revalidate"
-          ? "no-cache"
-          : "no-store",
-    )
+    // Until the file is known to be there and whole: a browser would keep an error for a year too.
+    .header("cache-control", "no-store")
     // Weak: one tag for the same file in every encoding.
-    .header("etag", compressed ? `W/${file.etag}` : file.etag);
+    .header("etag", compressible ? `W/${file.etag}` : file.etag);
   if (matchesIfNoneMatch(request.headers["if-none-match"], file.etag)) {
-    return reply.code(304).send();
+    return reply.header("cache-control", kept).code(304).send();
   }
   let handle: Awaited<ReturnType<typeof open>>;
   try {
@@ -521,11 +526,24 @@ async function sendStaticFile(
       await handle.close();
       return reply.code(500).send();
     }
-    void reply.header("content-length", String(file.size)).type(file.contentType);
+    void reply.type(file.contentType).header("cache-control", kept);
+    const gzip = compressible && acceptsGzip.test(String(request.headers["accept-encoding"]));
+    if (gzip) void reply.header("content-encoding", "gzip");
+    else void reply.header("content-length", String(file.size));
+    if (request.method === "HEAD") {
+      await handle.close();
+      return reply.send(Readable.from([]));
+    }
     const stream = handle.createReadStream();
-    if (compressed) reply.compress(stream);
-    else void reply.send(stream);
-    return reply;
+    const whole = async function* (chunks: AsyncIterable<Buffer>) {
+      yield* chunks;
+      // Without a length, only a broken answer tells the browser that the file was cut short.
+      if (stream.bytesRead !== file.size) throw new Error("A Web file changed while it was sent");
+    };
+    const body = gzip ? pipeline(stream, whole, createGzip(), () => undefined) : stream;
+    // Cut off, because an error page would carry the file's headers.
+    body.once("error", () => reply.raw.destroy());
+    return reply.send(body);
   } catch (error) {
     await handle.close().catch(() => undefined);
     throw error;
