@@ -271,7 +271,8 @@ it.skipIf(Boolean(reportPath))(
       // computer's row, which the shell shows (paused, moving, moved). Post-handler session
       // revalidation uses single-query `isSessionCurrent` instead of re-running 4-query
       // `requireSession` (20 -> 17). The shell no longer reads an attention list (17 -> 16).
-      expect(shellSql).toHaveLength(16);
+      // An ordinary cookie is admitted with one statement instead of four (16 -> 13).
+      expect(shellSql).toHaveLength(13);
 
       const project = () =>
         personal.runtime.tabs.project({ kind: "person", ownerId: personal.ownerId });
@@ -352,6 +353,8 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * Startup reads the restore marker with the resource revisions in the same round trip.
  * Enrolling the main computer, once in a Home's life, reads whether it takes another one's place. A
  * start also looks once for tasks that follow the main computer ("home startup": 293 -> 295).
+ * An ordinary sign-in cookie is admitted with one statement instead of four ("home startup": 293 -> 287,
+ * "person tab open": 63 -> 60, "workspace activation": 17 -> 14).
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",
