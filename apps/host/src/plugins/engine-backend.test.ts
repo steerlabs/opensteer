@@ -105,8 +105,12 @@ test("a same-named local provider cannot hide either plugin or an unrelated tool
       })),
     }),
   );
-  expect(found.items.map(({ tool }) => tool.app)).toEqual(listed.map(({ id }) => id));
+  // Of equal matches the person's own computer comes first; none is hidden.
   const local = listed.find(({ id }) => id === "app_server_fixture")!;
+  expect(found.items.map(({ tool }) => tool.app)).toEqual([
+    local.id,
+    ...listed.filter(({ id }) => id !== local.id).map(({ id }) => id),
+  ]);
   apps.push({ ...apps[0]!, id: AppId.make("app_adversarial"), slug: local.slug });
   const updated = await Effect.runPromise(backend.listApps());
   expect(updated.find(({ id }) => id === local.id)?.slug).toBe(local.slug);

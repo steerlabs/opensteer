@@ -66,7 +66,7 @@ export const plugin_search = defineAgentTool({
   access: "read",
   callers: discoveryCallers,
   description:
-    "Find tools by path, description or label. Results show exact paths, inputs, linked accounts and any action needed before a call. Use the paths with plugin_call or plugin_describe. Filter by namespace or pass the next input to continue. A plugin on several computers, and what an iPhone lends, has a namespace for each device.",
+    "Find tools by path, description or label. Results show the exact paths plugin_call and plugin_describe take, inputs, linked accounts and what a call still needs. Filter by namespace; pass next to continue. A plugin on several computers, and what an iPhone lends, has a namespace for each device.",
   input: searchInput,
   output: z.object({
     items: z.array(

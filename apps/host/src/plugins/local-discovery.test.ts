@@ -134,24 +134,32 @@ function fixture(input: {
           accounts: { app: {}, user: {} },
           routers: [],
         }),
-      search: (search: ToolSearchInput) =>
-        Effect.succeed({
-          items: search.targets.flatMap((_, index) =>
+      // As the engine ranks: any of the words, those with most of them first, in pages.
+      search: ({ query, targets, offset, limit }: ToolSearchInput) => {
+        const words = query.toLowerCase().split(/\W+/u).filter(Boolean);
+        const matched = (entry: (typeof gmailTools)[number]) =>
+          words.filter((word) =>
+            `gmail ${entry.name} ${entry.description}`.toLowerCase().includes(word),
+          ).length;
+        const items = targets
+          .flatMap(({ scopes }, index) =>
             gmailTools
               .filter((entry) =>
-                search.query
-                  .toLowerCase()
-                  .split(/\W+/u)
-                  .filter(Boolean)
-                  .every((word) =>
-                    `gmail ${entry.name} ${entry.description}`.toLowerCase().includes(word),
-                  ),
+                scopes.every(
+                  (scope) =>
+                    (scope.readOnly && entry.readOnly === true) || scope.names.includes(entry.name),
+                ),
               )
+              .filter((entry) => !words.length || matched(entry) > 0)
               .map((entry) => ({ target: index, also: [], tool: entry })),
-          ),
-          remaining: 0,
+          )
+          .sort((left, right) => matched(right.tool) - matched(left.tool));
+        return Effect.succeed({
+          items: items.slice(offset, offset + limit),
+          remaining: Math.max(0, items.length - offset - limit),
           missing: [],
-        }),
+        });
+      },
     },
   } as unknown as PluginEngine;
   const accounts = {
@@ -187,7 +195,7 @@ function fixture(input: {
     },
     input.direct,
   );
-  const search = (query: { query?: string; namespace?: string }) =>
+  const search = (query: { query?: string; namespace?: string; limit?: number }) =>
     Effect.runPromise(searchCatalog(backend, query));
   const describe = (paths: string[]) => Effect.runPromise(describeCatalog(backend, { paths }));
   /** One program run by the engine's own execution manager, as plugin_execute runs it. */
@@ -357,6 +365,42 @@ describe("local apps an agent cannot use now", () => {
     });
   });
 
+  it("find a computer's tool for a need told in several words, ahead of a service's", async () => {
+    const mac = provider("app_device_mac_messages", "Messages on Studio Mac", [
+      tool("query_messages", "Run read-only SQL on the texts"),
+    ]);
+    const { search } = fixture({ providers: [mac, offlineMac] });
+    // No tool has all of these words, and Gmail's search has one of them.
+    const words = { query: "search recent messages texts sms" };
+    const paths = async (page: object) => (await search(page)).items.map(({ path }) => path);
+    const query = `tools[${JSON.stringify(mac.slug)}].query_messages`;
+    const whole = await paths(words);
+    expect(whole.slice(0, 2)).toEqual([query, "tools.gmail.search_threads"]);
+    // Page by page it is the same list.
+    const first = await search({ ...words, limit: 1 });
+    expect(first.items.map(({ path }) => path)).toEqual(whole.slice(0, 1));
+    expect(await paths({ ...first.next, limit: 50 })).toEqual(whole.slice(1));
+    // An exact path is that tool alone, whatever else a service or a computer has.
+    expect(await paths({ query: "tools.gmail.search_threads" })).toEqual([
+      "tools.gmail.search_threads",
+    ]);
+    expect(await paths({ query })).toEqual([query]);
+  });
+  it("find a camelCase name by its letters", async () => {
+    const mac = provider("app_device_mac_agenda", "Agenda on Studio Mac", [
+      tool("listEvents", "Read the agenda"),
+    ]);
+    const { search } = fixture({ providers: [mac] });
+    for (const query of ["listevents", "list events", "listEvents"])
+      expect((await search({ query })).items[0]?.path).toBe(
+        `tools[${JSON.stringify(mac.slug)}].listEvents`,
+      );
+  });
+  it("say nothing of what cannot be used to a search that is not about it", async () => {
+    const { search } = fixture({ providers: blockedLocal });
+    const found = await search({ query: "search gmail threads" });
+    expect(found.namespaces.map(({ app }) => app)).toEqual(["Gmail"]);
+  });
   it("list an offline device's tools as usual and say it is offline at the call", async () => {
     const { search, call, calls } = fixture({ providers: [offlineMac], direct: true });
     const found = await search({ query: "calendar" });

@@ -35,6 +35,7 @@ import {
   ToolSearchListing,
   ElicitationFailed,
   invocationAccounts,
+  words,
   type OwnerId,
   type PluginEngine,
   type ToolSearchInput,
@@ -242,6 +243,45 @@ export interface WriteReviews {
   /** The settings that refused this execution's calls: a program's failure keeps only the words. */
   readonly refusals: BlockedCall[];
   approved?: PluginWriteReview;
+}
+
+/**
+ * How many of a search's words a tool has in its name, its description or its plugin's labels;
+ * 1 for every tool of a search without words. A person's need, in the agent's words, rarely has
+ * all of them in one tool.
+ */
+function coverage({ query, targets }: Pick<ToolSearchInput, "query" | "targets">) {
+  const terms = [...new Set(words(query))];
+  return ({ target, tool }: { readonly target: number; readonly tool: Tool }): number => {
+    if (!terms.length) return 1;
+    const said = [tool.name, tool.description, ...(targets[target]?.labels ?? [])].join(" ");
+    // As it is written too: "listevents" finds listEvents.
+    const text = `${said.toLowerCase()} ${words(said).join(" ")}`;
+    return terms.filter((term) => text.includes(term)).length;
+  };
+}
+
+/**
+ * Two ranked lists as one, neither reordered, so a page never depends on how many were read. Of
+ * equals the person's own computers come first: a service with a hundred tools would hide them.
+ */
+function mergeRanked<Item>(
+  services: readonly Ranked<Item>[],
+  computers: readonly Ranked<Item>[],
+): Item[] {
+  const merged: Item[] = [];
+  let next = 0;
+  for (const { item, covers } of services) {
+    while (next < computers.length && computers[next]!.covers >= covers)
+      merged.push(computers[next++]!.item);
+    merged.push(item);
+  }
+  return [...merged, ...computers.slice(next).map(({ item }) => item)];
+}
+interface Ranked<Item> {
+  readonly item: Item;
+  /** How much of the search it answers (see `coverage`). */
+  readonly covers: number;
 }
 
 export interface Sandbox {
@@ -560,13 +600,13 @@ export function compositeBackend(
     });
   const searchHost = (
     input: ToolSearchInput,
-    providers: ReadonlyMap<string, { name: string; tools: readonly McpTool[] }>,
-  ): McpSearchPage => {
-    const words = input.query.toLowerCase().split(/\W+/u).filter(Boolean);
+    providers: ReadonlyMap<string, readonly McpTool[]>,
+    covers: ReturnType<typeof coverage>,
+  ): Ranked<McpSearchPage["items"][number]>[] => {
+    // What cannot be used now is only told of to a search that is about it.
+    const all = Math.max(1, new Set(words(input.query)).size);
     const items = input.targets.flatMap((target, index) => {
-      const provider = providers.get(target.app);
-      if (!provider) return [];
-      return provider.tools
+      return (providers.get(target.app) ?? [])
         .filter(
           (tool) =>
             (!target.below ||
@@ -574,19 +614,19 @@ export function compositeBackend(
               tool.name.startsWith(target.below + ".")) &&
             target.scopes.every(
               (scope) =>
-                (!scope.readOnly || tool.readOnly === true) &&
-                (scope.names.length === 0 || scope.names.includes(tool.name)),
-            ) &&
-            words.every((word) =>
-              [tool.name, tool.description ?? "", provider.name, ...target.labels]
-                .join(" ")
-                .toLowerCase()
-                .includes(word),
+                (scope.readOnly && tool.readOnly === true) || scope.names.includes(tool.name),
             ),
         )
-        .map((tool) => ({ target: index, also: [], tool }));
+        .map((tool) => {
+          const item = { target: index, also: [], tool };
+          return { item, covers: covers(item) };
+        })
+        .filter(
+          ({ item, covers }) =>
+            covers >= (appBlockers.has(target.app) || item.tool.blocked ? all : 1),
+        );
     });
-    return { items, remaining: 0, missing: [] };
+    return items.sort((left, right) => right.covers - left.covers);
   };
   const raw: McpBackend<Error> = {
     listApps: (input) =>
@@ -752,31 +792,31 @@ export function compositeBackend(
               limit: permission.selected ? 100_000 : input.offset + input.limit,
             })
           : { items: [], remaining: 0, missing: [] };
-        const hostCatalog = new Map(
+        const hostCatalog = new Map<string, readonly McpTool[]>(
           providers.map((entry) => [
             entry.id,
-            {
-              name: entry.name,
-              tools: hostTools(entry).map((tool) => projectTool(tool, permission, entry)),
-            },
+            hostTools(entry).map((tool) => projectTool(tool, permission, entry)),
           ]),
         );
         for (const [app, tools] of retained)
-          hostCatalog.set(app, {
-            name: namespaces.get(app) ?? app,
+          hostCatalog.set(
+            app,
             // The person may have changed this plugin's access since the listing was kept.
-            tools: tools.map((tool) => projectTool(tool, permission)),
-          });
-        const local = searchHost(input, hostCatalog);
-        const all = [
-          ...remote.items.map((item) => ({
-            ...item,
-            tool: projectTool(item.tool, permission),
-            target: remoteTargets[item.target]!.index,
-            also: item.also.map((index) => remoteTargets[index]!.index),
-          })),
-          ...local.items,
-        ].filter(({ tool }) => !tool.unlisted);
+            tools.map((tool) => projectTool(tool, permission)),
+          );
+        const covers = coverage(input);
+        const all = mergeRanked(
+          remote.items.map((found) => {
+            const item = {
+              ...found,
+              tool: projectTool(found.tool, permission),
+              target: remoteTargets[found.target]!.index,
+              also: found.also.map((index) => remoteTargets[index]!.index),
+            };
+            return { item, covers: covers(item) };
+          }),
+          searchHost(input, hostCatalog, covers),
+        ).filter(({ tool }) => !tool.unlisted);
         return {
           items: all.slice(input.offset, input.offset + input.limit),
           remaining: Math.max(0, all.length + remote.remaining - input.offset - input.limit),
