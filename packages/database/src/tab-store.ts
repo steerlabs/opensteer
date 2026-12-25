@@ -1955,13 +1955,7 @@ export class TabStore {
       byId.set(binding.surfaceId, update);
     }
     return commitPersonalMutation(this.database, async (tx, mutation) => {
-      // Same lock order as membership. Existing tabs already have a layout.
-      await tx
-        .selectFrom("tabLayouts")
-        .select("ownerId")
-        .where("ownerId", "=", ownerId)
-        .forNoKeyUpdate()
-        .executeTakeFirst(databaseOperationOptions());
+      // Under the sync lock every tab writer holds. A page change leaves the layout alone.
       const rows = await tx
         .selectFrom("personalTabs")
         .select(["id", "generation", "pageBinding", "title", "url", "iconRef", "previewRef"])

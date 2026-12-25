@@ -19,8 +19,10 @@ import {
 import { createBrowserSessionId } from "@opensteer/protocol";
 import { sql } from "kysely";
 import { createHash, randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import pg from "pg";
+import { describe, expect, it, vi } from "vitest";
 import { createDatabase } from "./connection.js";
+import { withLockOrderMode } from "./lock-order-checker.test-support.js";
 import type { DatabaseSchema } from "./schema.js";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
 import { cloneTestDatabase, ownTestDatabaseProducer } from "./test-database.test-support.js";
@@ -815,6 +817,259 @@ integration("workspace tabs", () => {
       ]),
     ).rejects.toMatchObject({ code: "bad_request" });
   });
+  describe("a page change", () => {
+    const start = { title: "Start", url: "https://example.com/start" };
+    const next = { title: "Next", url: "https://example.com/next" };
+
+    /** `count` open pages of one browser, by ascending ID, and a second Home on their database. */
+    async function pages(count: number) {
+      const f = await fixture();
+      const { database, ownerId, tabs } = f;
+      const profileId = createId("browserProfile");
+      const sessionId = createBrowserSessionId();
+      await sql`insert into browser_profiles(id,owner_id,name) values (${profileId},${ownerId},'Work')`.execute(
+        database,
+      );
+      await sql`insert into browser_sessions(id,tab_group_id,origin,profile_id,placement_key,runner_id,runtime_id,state)
+        values (${sessionId},${sessionId},'person',${profileId},'personal',${f.computerId},'browser','ready')`.execute(
+        database,
+      );
+      const ids = Array.from({ length: count }, id).sort();
+      const binding = (surfaceId: TabId) => ({ sessionId, lineageId: sessionId, surfaceId });
+      for (const tabId of ids)
+        await tabs.recordPage({
+          ...f.write("page", { ...start, id: tabId, profileId, profileName: "Work" }),
+          kind: "page",
+          pageBinding: binding(tabId),
+        });
+      const change = (tabIds: readonly TabId[], descriptor = next, home = tabs) =>
+        home.updatePages(
+          ownerId,
+          tabIds.map((tabId) => ({ generation: 1, binding: binding(tabId), descriptor })),
+        );
+      const group = async (name: string, tabIds: TabId[]) => {
+        const { layout } = await tabs.organize(
+          ownerId,
+          { tabIds, group: { name, color: "blue" } },
+          name,
+        );
+        const item = layout.items.find((item) => item.kind === "group" && item.group.name === name);
+        if (item?.kind !== "group") throw new Error("The group was not made");
+        return item.group.groupId;
+      };
+      /** The other Home shares the database with this one, and nothing in memory. */
+      const other = new TabStore(f.legacy);
+      return { ...f, sessionId, ids, change, group, other };
+    }
+
+    /** Both writers are at the database before either may write; the first to arrive goes first. */
+    async function race<Change, Rival>(
+      { database }: Awaited<ReturnType<typeof fixture>>,
+      changeFirst: boolean,
+      change: () => Promise<Change>,
+      rival: () => Promise<Rival>,
+    ): Promise<[Change, Rival]> {
+      const held = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const gate = database.transaction().execute(async (tx) => {
+        await tx.selectFrom("clientSyncState").select("sequence").forNoKeyUpdate().execute();
+        held.resolve();
+        await release.promise;
+      });
+      const waiting = (count: number) =>
+        vi.waitFor(
+          async () => {
+            const { rows } = await sql<{ count: number }>`select count(*)::integer as count
+              from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock'`.execute(database);
+            expect(rows[0]!.count).toBe(count);
+          },
+          { timeout: 5_000, interval: 10 },
+        );
+      let changing: Promise<Change> | undefined;
+      let rivalling: Promise<Rival> | undefined;
+      try {
+        await Promise.race([held.promise, gate]);
+        if (changeFirst) changing = change();
+        else rivalling = rival();
+        await waiting(1);
+        changing ??= change();
+        rivalling ??= rival();
+        await waiting(2);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([gate, changing, rivalling]);
+      }
+      return Promise.all([changing, rivalling]);
+    }
+
+    it("locks its tabs under the sync lock, and never the layout", async () => {
+      const { change, ids } = await pages(2);
+      const locks: string[] = [];
+      const query = pg.Client.prototype.query as (...args: unknown[]) => unknown;
+      const trace = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
+        this: pg.Client,
+        ...args: unknown[]
+      ) {
+        const first = args[0] as string | { readonly text: string };
+        const text = typeof first === "string" ? first : first.text;
+        if (/for (?:no key )?update/u.test(text)) locks.push(/from "(\w+)"/u.exec(text)![1]!);
+        return Reflect.apply(query, this, args) as never;
+      });
+      try {
+        // The lock-order checker sends locking reads of its own.
+        await withLockOrderMode("off", async () => {
+          expect((await change(ids)).changed).toEqual(ids);
+        });
+      } finally {
+        trace.mockRestore();
+      }
+      expect(locks).toEqual(["client_sync_state", "personal_tabs"]);
+    });
+
+    describe.each([
+      { order: "first", changeFirst: true },
+      { order: "second", changeFirst: false },
+    ])("that comes $order", ({ changeFirst }) => {
+      it("never reaches a tab another Home closed", async () => {
+        const f = await pages(1);
+        const [tabId] = f.ids as [TabId];
+        const [change] = await race(
+          f,
+          changeFirst,
+          () => f.change([tabId]),
+          () => f.other.close(f.ownerId, [tabId], "close"),
+        );
+        expect(change).toEqual(
+          changeFirst
+            ? { changed: [tabId], unmatched: new Set() }
+            : { changed: [], unmatched: new Set([tabId]) },
+        );
+        expect(await f.tabs.get(f.ownerId, tabId, true)).toMatchObject({
+          ...(changeFirst ? next : start),
+          closedAt: expect.any(Date),
+          generation: 2,
+          pageBinding: null,
+        });
+        expect((await f.tabs.snapshot(f.ownerId)).layout.items).toEqual([]);
+      });
+
+      it("of a page its tab let go of leaves the reopened tab alone", async () => {
+        const f = await pages(1);
+        const [tabId] = f.ids as [TabId];
+        await f.tabs.close(f.ownerId, [tabId], "close");
+        const [change, reopened] = await race(
+          f,
+          changeFirst,
+          () => f.change([tabId]),
+          () => f.other.reopen(f.ownerId, tabId, "reopen"),
+        );
+        expect(change).toEqual({ changed: [], unmatched: new Set([tabId]) });
+        expect(reopened.tabIds).toEqual([tabId]);
+        expect(await f.tabs.get(f.ownerId, tabId)).toMatchObject({
+          ...start,
+          generation: 3,
+          pageBinding: null,
+        });
+        expect(tabLayoutIds((await f.tabs.snapshot(f.ownerId)).layout)).toEqual([tabId]);
+      });
+
+      it("and its tab's move into another group both stay", async () => {
+        const f = await pages(3);
+        const [a, b, c] = f.ids as [TabId, TabId, TabId];
+        const from = await f.group("From", [a, b]);
+        const to = await f.group("To", [c]);
+        const { revision } = (await f.tabs.snapshot(f.ownerId)).layout;
+        const [change] = await race(
+          f,
+          changeFirst,
+          () => f.change([a]),
+          () =>
+            f.other.organize(f.ownerId, { tabIds: [a], group: { groupId: to } }, "into-another"),
+        );
+        expect(change.changed).toEqual([a]);
+        expect(await f.tabs.get(f.ownerId, a)).toMatchObject(next);
+        const { layout } = await f.tabs.snapshot(f.ownerId);
+        expect(layout.revision).toBe(revision + 1);
+        expect(groupIn(layout, from)).toMatchObject({ group: { tabIds: [b] } });
+        expect(groupIn(layout, to)).toMatchObject({ group: { tabIds: [c, a] } });
+      });
+
+      it("and its group's move both stay", async () => {
+        const f = await pages(3);
+        const [a, b, c] = f.ids as [TabId, TabId, TabId];
+        const groupId = await f.group("Moving", [b, c]);
+        const { layout: before } = await f.tabs.snapshot(f.ownerId);
+        expect(tabLayoutIds(before)).toEqual([a, b, c]);
+        const [change] = await race(
+          f,
+          changeFirst,
+          () => f.change([b, c]),
+          () =>
+            f.other.organize(
+              f.ownerId,
+              { tabIds: [b, c], group: { groupId }, beforeTabId: a },
+              "move-group",
+            ),
+        );
+        expect(change.changed).toEqual([b, c]);
+        const { rows, layout } = await f.tabs.snapshot(f.ownerId);
+        expect(rows.map(({ id, title }) => [id, title])).toEqual([
+          [b, "Next"],
+          [c, "Next"],
+          [a, "Start"],
+        ]);
+        expect(layout.revision).toBe(before.revision + 1);
+        expect(groupIn(layout, groupId)).toMatchObject({ group: { tabIds: [b, c] } });
+      });
+
+      it("to another address never keeps a picture of the last one", async () => {
+        const f = await pages(1);
+        const [tabId] = f.ids as [TabId];
+        const ref = "web2-" + "a".repeat(32);
+        const [change, preview] = await race(
+          f,
+          changeFirst,
+          () => f.change([tabId]),
+          () =>
+            f.other.setPreview(f.ownerId, tabId, {
+              generation: 1,
+              page: { sessionId: f.sessionId, url: start.url },
+              ref,
+              width: 512,
+              height: 384,
+            }),
+        );
+        expect(change.changed).toEqual([tabId]);
+        expect(preview).toEqual({ updated: !changeFirst, previousRef: null });
+        expect(await f.tabs.get(f.ownerId, tabId)).toMatchObject({
+          ...next,
+          previewRef: null,
+          previewWidth: null,
+          previewHeight: null,
+        });
+      });
+
+      it("of the same pages in the opposite order waits its turn", async () => {
+        const f = await pages(2);
+        const last = { title: "Last", url: "https://example.com/last" };
+        const [change, rival] = await race(
+          f,
+          changeFirst,
+          () => f.change(f.ids),
+          () => f.change(f.ids.toReversed(), last, f.other),
+        );
+        expect(change.changed).toEqual(f.ids);
+        expect(rival.changed).toEqual(f.ids);
+        const { title } = changeFirst ? last : next;
+        expect((await f.tabs.snapshot(f.ownerId)).rows.map((row) => row.title)).toEqual([
+          title,
+          title,
+        ]);
+      });
+    });
+  });
+
   it("fences per-tab session descriptors, preserves restore URLs and never resurrects closed pages or automation", async () => {
     const { tabs, legacy, database, ownerId, computerId } = await fixture();
     const store = new OpensteerStore(legacy),
