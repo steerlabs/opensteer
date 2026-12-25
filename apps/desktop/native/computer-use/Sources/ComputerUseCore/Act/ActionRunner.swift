@@ -1170,7 +1170,7 @@ public enum ActionRunner {
         text: text, field: field, focused: focusedAttributes, redact: unverifiedReceiver)
     }
     try requireEventDelivery(binding)
-    let held = try await typeByKeyboard(
+    let (held, shown) = try await typeByKeyboard(
       // With no field named, what such an app told before it was asked is not believed either.
       text, into: chromium && target == nil ? nil : receiver, field: named?.element,
       destination: EventTarget(
@@ -1179,7 +1179,8 @@ public enum ActionRunner {
           binding, focused: (receiver ?? named?.element).flatMap(calls.window) ?? clickedWindow)),
       binding: binding, context, restarted: restarted, inWindow: inWindow)
     return ActionDescription.typedByKeys(
-      count: text.count, into: held.element.map(calls.attributes), movedOn: held.movedOn)
+      count: text.count, into: held.element.map(calls.attributes), movedOn: held.movedOn,
+      shown: shown)
   }
 
   /// Key by key, as the person's layout types it, or, for an `exact` element,
@@ -1199,7 +1200,7 @@ public enum ActionRunner {
     _ context: Context,
     restarted: String,
     inWindow: @escaping (AXUIElement) -> Bool = { _ in true }
-  ) async throws -> TextReceiver {
+  ) async throws -> (receiver: TextReceiver, shown: Bool) {
     enum Part {
       case press(VirtualKeys.Press)
       case chunk(String)
@@ -1235,8 +1236,9 @@ public enum ActionRunner {
         if exact, let element {
           try context.validateElement(element, binding, restarted: restarted)
         }
-        // A long document would run out of the act's time key by key; what is on its way stays
-        // few, and a Return or Tab is never sent before what precedes it has shown.
+        // A long document would run out of the act's time key by key. Above 500 characters up to
+        // four may be on their way when the focus moves; a Return or Tab is never sent before what
+        // precedes it has shown.
         let leaves = {
           if case .press(let press) = part { "\t\r".contains(press.characters) } else { false }
         }()
@@ -1266,7 +1268,9 @@ public enum ActionRunner {
           }
         }
       }
-      return receiver
+      // A Return or Tab alone is no text that a field would show.
+      let shows = confirms && !exact && text.contains { !$0.isNewline && $0 != "\t" }
+      return (receiver, shows ? await !receiver.showsNothing() : true)
     }
   }
 

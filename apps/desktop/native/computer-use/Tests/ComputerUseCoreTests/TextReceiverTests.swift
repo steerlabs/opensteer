@@ -269,7 +269,8 @@ final class TextReceiverTests: XCTestCase {
     XCTAssertEqual(fake.keys, ["Search:U", "Search:m", "Search:m"])
     refused(
       result, .staleObservation, says: #"The first 3 of 13 characters went out to "Search""#,
-      #"moved to "Message""#, "the rest was not typed")
+      #"moved to "Message""#, "the rest was not typed", "type only what is missing",
+      "one character for each box of a code")
     // As the batch reports it: never as done.
     if case .failure(let error) = result {
       XCTAssertEqual(
@@ -386,6 +387,47 @@ final class TextReceiverTests: XCTestCase {
     XCTAssertEqual(fake.keys, ["Search:U", "Search:m", "Search:m"])
   }
 
+  /// Nothing shows that the field took a key: it has no caret, or one that stands still. The app
+  /// went on naming it, and the rest of the text went into the message box unseen.
+  func testACoveredFieldThatShowsNoKeyIsAskedBeforeEachOne() async {
+    for (carets, after) in [([:], 1), (["Search": 0], 3)] as [([String: Int], Int)] {
+      let fake = coveredApp()
+      fake.carets = carets
+      fake.afterKey = { app, key in
+        app.keys[app.keys.count - 1] = "\(app.real!):\(key)"
+        if app.keys.count == after { app.real = "Message" }
+      }
+      refused(
+        await type("abcdef", into: "Search", of: fake), .staleObservation,
+        says: "The first \(after) of 6", #"moved to "Message""#)
+      XCTAssertEqual(fake.keys, ["Search:a", "Search:b", "Search:c"].prefix(after).map { $0 })
+    }
+  }
+
+  /// A field with a caret that ignores the keys. One without a caret says nothing about it.
+  func testAFieldThatNeverShowedTheTextIsNotCalledFilled() async throws {
+    let fake = coveredApp()
+    fake.afterKey = { _, _ in }
+    let ignored = try await type("abc", into: "Search", of: fake).get()
+    XCTAssertEqual(
+      ignored,
+      #"Typed 3 characters into "Search", but the field did not show the text: look before going on"#
+    )
+    let silent = coveredApp()
+    silent.carets = [:]
+    let typed = try await type("abc", into: "Search", of: silent).get()
+    XCTAssertEqual(typed, #"Typed 3 characters into "Search""#)
+    // A field that empties itself on its own Return did show the text before.
+    let sends = coveredApp()
+    let took = sends.afterKey
+    sends.afterKey = { app, key in
+      took(app, key)
+      if key == "\r" { app.untold = [{ app.carets["Search"] = 0 }] }
+    }
+    let sent = try await type("abc\n", into: "Search", of: sends).get()
+    XCTAssertEqual(sent, #"Typed 4 characters into "Search""#)
+  }
+
   func testAnEditorWhoseCaretSaysNothingIsStillTypedInto() async throws {
     let fake = app(focus: "Message")
     fake.bundleId = "com.google.Chrome"
@@ -393,7 +435,8 @@ final class TextReceiverTests: XCTestCase {
     let start = Date()
     _ = try await type("abcdefghijklmnopqrstuvwxyz", into: "Search", of: fake).get()
     XCTAssertEqual(fake.keys.count, 26)
-    XCTAssertLessThan(Date().timeIntervalSince(start), 26 * TextReceiver.showing / 2)
+    // It is asked before each key, and not waited for as long as one that shows them.
+    XCTAssertLessThan(Date().timeIntervalSince(start), 26 * TextReceiver.showing * 0.75)
   }
 
   // MARK: - c. A single key

@@ -41,6 +41,9 @@ struct TextReceiver {
   private var expected: Int?
   /// Keys that did not show, in a row. An editor whose caret says nothing is not waited for.
   private var unseen = 0
+  /// Where the caret was before the first key, and whether it was ever seen anywhere else.
+  private var start: Int?
+  private var moved = false
   /// A Tab or Return in the text led on to another element.
   private(set) var movedOn = false
 
@@ -138,9 +141,8 @@ struct TextReceiver {
   /// Immediately before a key. `progress` says what was sent so far. With `confirming`, the keys
   /// before it have to show in the field first.
   mutating func hold(_ progress: Progress, confirming: Bool = false) async throws {
-    if progress.sent == 0 { await settle() }
-    if confirming { await arrive() }
-    defer { if confirming { expected = element.flatMap(calls.caret) } }
+    if progress.sent == 0 { await settle() } else if confirming { await arrive() }
+    defer { if confirming { expected = caret() } }
     guard let element else {
       guard let field else {
         if let now = calls.focusedElement(application) { try adopt(now, progress) }
@@ -163,18 +165,43 @@ struct TextReceiver {
   /// A key went out, which moves the caret by `units` once the field has taken it.
   mutating func sent(_ units: Int) { expected = expected.map { $0 + units } }
 
+  /// Waits for the last key to show in the field. Where nothing shows it, an app that tells late is
+  /// asked and gets its time to tell, or it would go on naming a field that lost the focus.
   private mutating func arrive() async {
-    guard let element, let expected, unseen < 2 else { return }
-    let end = Date().addingTimeInterval(Self.showing)
-    while let caret = calls.caret(element), caret < expected {
-      guard Date() < end, !Task.isCancelled else {
-        unseen += 1
-        return
+    guard element != nil else { return }
+    if let expected, unseen < 2 {
+      let end = Date().addingTimeInterval(Self.showing)
+      while let now = caret() {
+        if now >= expected {
+          unseen = 0
+          return
+        }
+        guard Date() < end, !Task.isCancelled else {
+          unseen += 1
+          return
+        }
+        askAgain()
+        try? await Task.sleep(nanoseconds: 2_000_000)
       }
-      askAgain()
-      try? await Task.sleep(nanoseconds: 2_000_000)
     }
-    unseen = 0
+    guard tellsLate else { return }
+    askAgain()
+    try? await Task.sleep(nanoseconds: UInt64(Self.telling * 1_000_000_000))
+  }
+
+  private mutating func caret() -> Int? {
+    guard let now = element.flatMap(calls.caret) else { return nil }
+    start = start ?? now
+    if now != start { moved = true }
+    return now
+  }
+
+  /// After the last key: whether the field has a caret and never moved it, so that nothing shows
+  /// it took the text. Not known, and so not said, where no caret can be read.
+  mutating func showsNothing() async -> Bool {
+    guard start != nil, !moved else { return false }
+    await arrive()
+    return !moved
   }
 
   /// After a Tab or Return with more text behind it. The app moves its focus a moment after the
@@ -216,6 +243,7 @@ struct TextReceiver {
       .staleObservation,
       "\(sent) went out\(into.map { " to \($0)" } ?? ""). Then the keyboard focus moved"
         + "\(place.map { " to \($0)" } ?? ", and this app does not say where"), so the rest was not "
-        + "typed. The last keys may have gone there: look before going on.")
+        + "typed. The last keys may have gone there: look again, then type only what is missing, one "
+        + "character for each box of a code.")
   }
 }

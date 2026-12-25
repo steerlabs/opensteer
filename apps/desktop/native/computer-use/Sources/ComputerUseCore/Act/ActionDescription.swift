@@ -81,9 +81,18 @@ public enum ActionDescription {
   }
 
   /// Text sent as keys is counted, never repeated. `movedOn` when a Tab or Return in it led to
-  /// other elements, the last of which is `focused`.
-  static func typedByKeys(count: Int, into focused: ElementAttributes?, movedOn: Bool) -> String {
+  /// other elements, the last of which is `focused`. Not `shown` when the field has a caret that
+  /// never moved: it may have ignored the keys, or draw its text by itself.
+  static func typedByKeys(
+    count: Int, into focused: ElementAttributes?, movedOn: Bool, shown: Bool = true
+  ) -> String {
     let typed = "Typed \(characters(count))"
+    guard shown else {
+      return finish(
+        typed + place(focused, "into")
+          + ", but the field did not show the text: look before going on"
+      )
+    }
     guard movedOn else { return finish(typed + place(focused, "into")) }
     return finish(typed + (focused.flatMap(object).map { ", ending in \($0)" } ?? ""))
   }
