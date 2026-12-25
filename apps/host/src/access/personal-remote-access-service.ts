@@ -131,7 +131,9 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
   readonly #fetch: typeof globalThis.fetch;
   readonly #accountOperations = new Map<string, Promise<RevokeConnectResponse | undefined>>();
   #lastReport: Promise<void> = Promise.resolve();
-  #waitingReport: { send: () => Promise<void>; sent: Promise<void> } | undefined;
+  #waitingReport:
+    | { send: () => Promise<void>; readonly sender: string; sent: Promise<void> }
+    | undefined;
   readonly #disconnectRunners: () => Promise<void>;
   readonly #accountLinkChanged: () => void;
   readonly #routeChanged: (routeOrigin: string | null) => void;
@@ -553,7 +555,7 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
    */
   async publishManagedProjection(state: "ready" | "offline"): Promise<void> {
     if (!this.#managed) throw new Error("Only a Cloud Computer's Home keeps its own Connect route");
-    await this.#reportReach(() => this.#publishManagedProjection(state));
+    await this.#reportReach("connector", () => this.#publishManagedProjection(state));
   }
 
   async #publishManagedProjection(state: "ready" | "offline"): Promise<void> {
@@ -1077,7 +1079,9 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
     await requirePersonalAdministrator(this.#database, caller.session);
     const request = PublishPersonalConnectProjectionRequestSchema.parse(input);
     const publish = () => this.#publishConnectProjection(caller, request);
-    await (request.state === "disabled" ? publish() : this.#reportReach(publish));
+    if (request.state === "disabled") return publish();
+    const sender = JSON.stringify([caller.session.id, request.expectedAccessRoute]);
+    await this.#reportReach(sender, publish);
   }
 
   async #publishConnectProjection(
@@ -1456,19 +1460,20 @@ export class PersonalRemoteAccessService implements PersonalRemoteSessionAuthent
   }
 
   /**
-   * Sends one report of the Home's reach at a time, so the newest is also the last one sent. Only
-   * the newest ever waits; whoever asked for an older one meanwhile hears how the newest went.
+   * Sends one report of the Home's reach at a time, so the newest is also the last one sent. While
+   * one waits, a newer one from the same `sender` takes its place, and both hear how that went.
+   * Any other waits for a turn of its own, since each is checked for itself.
    */
-  #reportReach(send: () => Promise<void>): Promise<void> {
-    if (this.#waitingReport) {
+  #reportReach(sender: string, send: () => Promise<void>): Promise<void> {
+    if (this.#waitingReport?.sender === sender) {
       this.#waitingReport.send = send;
       return this.#waitingReport.sent;
     }
-    const waiting = { send, sent: Promise.resolve() };
+    const waiting = { send, sender, sent: Promise.resolve() };
     waiting.sent = this.#lastReport
       .catch(() => undefined)
       .then(() => {
-        this.#waitingReport = undefined;
+        if (this.#waitingReport === waiting) this.#waitingReport = undefined;
         return waiting.send();
       });
     this.#waitingReport = waiting;
