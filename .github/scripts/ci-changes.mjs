@@ -116,6 +116,7 @@ export function readGraph(root, ref) {
 const docs = (p) =>
   !/fixture|test-support|(?:^|\/)SKILL\.md$/i.test(p) &&
   (p.startsWith("docs/") ||
+    /^apps\/[^/]+\/README\.md$/.test(p) ||
     /^[^/]+\.md$/.test(p) ||
     /^(LICENSE|NOTICE|THIRD_PARTY_NOTICES)(\.[^/]*)?$/.test(p));
 // Contributor guidance: agent instructions and skills for working on this repo.
@@ -761,7 +762,7 @@ export function decide(
       affected.has("@opensteer/mobile") ||
       files.some(
         (file) =>
-          file.startsWith("apps/mobile/") ||
+          (file.startsWith("apps/mobile/") && !docs(file)) ||
           file.startsWith("scripts/mobile-android-") ||
           file.startsWith("tests/mobile-android-") ||
           file === "scripts/mobile-ios-release.ts" ||

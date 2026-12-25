@@ -392,6 +392,13 @@ test("real graph includes every workspace dependency kind", () => {
   assert.ok(realGraph.length > 40);
   assert.ok(realGraph.find((p) => p.name === "@opensteer/host").deps.length);
 });
+test("app READMEs run the prose checks in lint without building the app", () => {
+  for (const app of ["mobile", "desktop", "browser-extension", "web"]) {
+    const file = `apps/${app}/README.md`;
+    for (const event of ["pull_request", "push"])
+      assert.deepEqual(on(real([file], event)), ["lint"]);
+  }
+});
 test("the Linux unit universe leaves out other lanes' files", () => {
   const { tests, integration } = laneUniverse(realFiles);
   for (const file of [...realBrowserTests, ...darwinOnlyTests])
