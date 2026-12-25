@@ -1002,39 +1002,57 @@ integration.sequential("Run recovery acceptance", () => {
     );
     expect(await recoveryMessages(current.active, current.threadId)).toHaveLength(0);
   }, 180_000);
-  it("8. queues an expired execution and runs its recovery once after reattach", async () => {
-    const current = await start({
-      leaseMs: 12_000,
-      contained: false,
-    });
-    const { runId } = await held(current);
-    current.active.network.block();
-    await expireDisconnected(current, runId);
-    await recovery(current, runId);
-    expect(await row(current.active, runId)).toMatchObject({
-      status: "queued",
-      bindingGeneration: null,
-    });
-    const before = await snapshot(current.active, runId);
-    checkpoints.push({
-      stage: "offline",
-      snapshot: before,
-    });
-    current.active.network.unblock();
-    await waitFor(
-      async () => (await current.captures()).filter((entry) => entry.recoveryTurn).length === 2,
-      "same-boot recovery executes",
-    );
-    const attached = current.active.wire!.frames.filter(
-      ({ frame }) => frame.type === "host.executions.attached",
-    );
-    expect(JSON.stringify(attached)).toContain('"status":"revoked"');
-    await finish(current, runId);
-    expect(await attempts(current.active, runId)).toHaveLength(2);
-    expect(
-      textOf((await recoveryMessages(current.active, current.threadId))[0]!.content),
-    ).toContain("stopped responding");
-  }, 120_000);
+  for (const known of [true, false]) {
+    it(`8${known ? "" : "′"}. queues an expired execution ${known ? "" : "whose conversation the Home never heard of "}and runs its recovery once after reattach`, async () => {
+      let cut = false;
+      const current = await start({
+        leaseMs: 12_000,
+        contained: false,
+        filter: (direction, frame) =>
+          known || cut || direction !== "runner" || frame.type !== "runner.session-bound",
+      });
+      const { runId } = known ? await held(current) : await queue(current);
+      await waitFor(
+        async () => (await current.captures()).some((entry) => entry.recoveryTurn),
+        "the engine works",
+      );
+      // The line is cut. The Runner and its engine work on behind it.
+      current.active.network.block();
+      await expireDisconnected(current, runId);
+      await recovery(current, runId);
+      // The lease alone starts nothing: the Run waits for its computer.
+      expect(await row(current.active, runId)).toMatchObject({
+        status: "queued",
+        bindingGeneration: null,
+      });
+      expect((await current.captures()).filter((entry) => entry.recoveryTurn)).toHaveLength(1);
+      const before = await snapshot(current.active, runId);
+      checkpoints.push({
+        stage: "offline",
+        snapshot: before,
+      });
+      cut = true;
+      current.active.network.unblock();
+      await waitFor(
+        async () => (await current.captures()).filter((entry) => entry.recoveryTurn).length === 2,
+        "same-boot recovery executes",
+      );
+      // The same Runner is back. Its old engine was told to stop before the new turn began.
+      const calls = await current.captures();
+      const stopped = calls.findIndex((entry) => entry.method === "turn/interrupt");
+      expect(stopped).toBeGreaterThan(-1);
+      expect(stopped).toBeLessThan(calls.findLastIndex((entry) => entry.recoveryTurn));
+      const attached = current.active.wire!.frames.filter(
+        ({ frame }) => frame.type === "host.executions.attached",
+      );
+      expect(JSON.stringify(attached)).toContain('"status":"revoked"');
+      await finish(current, runId);
+      expect(await attempts(current.active, runId)).toHaveLength(2);
+      expect(
+        textOf((await recoveryMessages(current.active, current.threadId))[0]!.content),
+      ).toContain("stopped responding");
+    }, 120_000);
+  }
   it("9. refuses cross-boot recovery dispatch without the containment capability", async () => {
     const current = await start({
       contained: false,
