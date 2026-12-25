@@ -2438,12 +2438,14 @@ export class HttpHostClient {
           // What this client knew of the task's Done membership before the push, if anything.
           const prior = old?.tasks.get(row.id);
           const listed = this.#donePages?.entries.some(({ thread }) => thread.id === row.id);
+          // The answer to a Done or Reopen reaches the held copy before its push, so a copy that says
+          // Done, of a task Done does not list, says nothing of where it was.
           const was = listed
             ? true
-            : held
-              ? isDoneTask(held)
-              : prior
-                ? isDoneTask(prior)
+            : prior
+              ? isDoneTask(prior)
+              : held && !isDoneTask(held)
+                ? false
                 : undefined;
           doneMoves.push({ row, was, now: !("removed" in row) && isDoneTask(row) });
         }
