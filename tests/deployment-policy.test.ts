@@ -29,6 +29,14 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { "homeKind.kind": 1 },
     reason: "A server Home runs no Opensteer app, so its Device page shows no app version line.",
   },
+  "packages/client/src/company/company-view.ts": {
+    counts: { source: 2 },
+    reason: "A company's rules come from its server or a System folder, whatever the Home is.",
+  },
+  "apps/host/src/company/company-state.ts": {
+    counts: { "row.source": 1 },
+    reason: "A company's rules come from its server or a System folder, whatever the Home is.",
+  },
   "packages/client/src/settings/update-everything-plan.ts": {
     counts: { kind: 1 },
     reason: "A server device updates separately from the computers that follow the main one.",

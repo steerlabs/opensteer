@@ -624,7 +624,7 @@ export async function reserveShellSession(
     if (lineage) {
       const connection = await tx
         .selectFrom("agentConnections")
-        .select(["grantRevision", liveConnection().as("live")])
+        .select(["grantRevision", liveConnection(tx).as("live")])
         .where("id", "=", lineage.connectionId)
         .forShare()
         .executeTakeFirst();

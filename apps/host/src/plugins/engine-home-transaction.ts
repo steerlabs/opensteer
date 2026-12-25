@@ -1,5 +1,6 @@
 import type { Result } from "@effect/sql-pg/PgConnection";
 import type { DatabaseSchema } from "@opensteer/database";
+import { Company } from "@opensteer/database/company";
 import type { PersonalCommit } from "@opensteer/database/personal-mutation";
 import { Context, Effect, Option } from "effect";
 import type { SqlClient } from "effect/sql";
@@ -66,6 +67,11 @@ export const HomeCommits = Context.Reference<(commits: readonly PersonalCommit[]
   },
 );
 
+/** The Home's company, as the Host last said it: also to a transaction that was under way. */
+export const HomeCompany = Context.Reference<Company>("opensteer/plugin-engine/HomeCompany", {
+  defaultValue: () => new Company(),
+});
+
 /**
  * Lends the engine's open PostgreSQL transaction to the Home's stores. What their personal
  * mutations publish reaches the Host after the engine's transaction commits, and never if it
@@ -123,6 +129,7 @@ export function engineHomeTransaction<A>(
       },
       plugins: [new CamelCasePlugin({ maintainNestedObjectKeys: true })],
     });
+    stores.shareCompany(database, yield* HomeCompany);
     const commits = stores.collectPersonalCommits(database);
     const result = yield* Effect.tryPromise({
       try: () => use(database, stores),

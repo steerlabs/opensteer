@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { classifyClientFailure } from "../connections/operation-error.js";
 import {
   engineAccessMode,
+  homeAccessMode,
   keptPick,
   lastOutboxExecution,
   messageExecution,
@@ -79,6 +80,10 @@ export function useTaskExecution(input: {
     const chosen = pickedExecution(next, pick);
     return {
       ...chosen,
+      accessMode: homeAccessMode(
+        chosen.accessMode,
+        placementForSelection(placements, chosen.selection),
+      ),
       keptAccessMode: next.accessMode,
       execution: messageExecution(pick),
       freshContext: pick?.freshContext === true,

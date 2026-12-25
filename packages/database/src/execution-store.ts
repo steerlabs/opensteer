@@ -12,6 +12,7 @@ import { pendingReplacementAttempt } from "./run-attempts.js";
 import { sqlPayloadFlag } from "./steer-delivery.js";
 import { earlierBootProvenContained } from "./execution-recovery.js";
 import { type CommandRow, type ProviderSessionTable, type DatabaseSchema } from "./schema.js";
+import { modeWithinCeiling } from "./access-ceiling.js";
 import {
   isPlaceContentPart,
   agentGrantAllowsTasks,
@@ -67,7 +68,11 @@ import {
 import { readRunThreadState } from "./run-thread-state.js";
 import { newestMessageWindow } from "./message-window.js";
 
-import { assertSendEligible, executionEnvironmentAdmitted } from "./resource-access.js";
+import {
+  assertSendEligible,
+  executionEnvironmentAdmitted,
+  companyWorkHeld,
+} from "./resource-access.js";
 import {
   assertActiveExecutionBinding as assertActiveExecutionBindingInStore,
   assertActiveGrant as assertActiveGrantInStore,
@@ -1333,7 +1338,7 @@ export async function runToolRefreshScope(
       runnerId: row.runnerId,
       threadId: row.threadId,
     },
-    accessMode: row.admittedAccessMode ?? row.accessMode,
+    accessMode: modeWithinCeiling(database, row.admittedAccessMode ?? row.accessMode),
     ...(row.driverKind ? { driverKind: row.driverKind } : {}),
     personalContext: row.personalContext ?? true,
   };
@@ -1345,11 +1350,15 @@ export async function getThreadNamingInput(database: Kysely<DatabaseSchema>, thr
     .selectFrom("threads")
     .selectAll()
     .where("id", "=", threadId)
+    // It asks a model, which may be the company's; `reconcile` names what waited afterwards.
+    .where((eb) => eb.not(companyWorkHeld()))
     .executeTakeFirst();
   if (!thread || thread.status === "archived") return null;
   const run = await database
     .selectFrom("runs")
-    .selectAll()
+    .innerJoin("harnessInstances", "harnessInstances.id", "runs.harnessInstanceId")
+    .selectAll("runs")
+    .select("harnessInstances.providedBy")
     .where("threadId", "=", threadId)
     .orderBy("runOrdinal", "asc")
     .limit(1)
@@ -1404,6 +1413,8 @@ export async function getThreadNamingInput(database: Kysely<DatabaseSchema>, thr
     requestedBy: run.requestedBy,
     environmentId: run.environmentId,
     harnessInstanceId: run.harnessInstanceId,
+    /** Whose account it began on: its text goes to no account of another owner. */
+    providedBy: run.providedBy,
     modelSelection: run.modelSelection,
     request,
     icon: thread.iconSource === "provisional",
@@ -1421,6 +1432,7 @@ export async function listThreadNamingCandidates(
       eb.or([eb("titleSource", "=", "provisional"), eb("iconSource", "=", "provisional")]),
     )
     .where("status", "!=", "archived")
+    .where((eb) => eb.not(companyWorkHeld()))
     .where("id", "in", database.selectFrom("runs").select("threadId"))
     .$if(after !== undefined, (query) => query.where("id", ">", after!))
     .orderBy("id", "asc")

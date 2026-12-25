@@ -1,4 +1,4 @@
-import type { DatabaseSchema } from "./schema.js";
+import { ofNoCompany } from "./company.test-support.js";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -145,7 +145,7 @@ async function measure(events: number) {
       batchMs: distribution(batches),
     };
     const { target } = await ownTestDatabaseProducer(fixture.databaseUrl, async () => {
-      const target = createDatabase<DatabaseSchema>({ connectionString: fixture.databaseUrl });
+      const target = ofNoCompany(createDatabase({ connectionString: fixture.databaseUrl }));
       return { target, close: () => target.destroy() };
     });
     const settled = await target

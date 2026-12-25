@@ -1,3 +1,5 @@
+import type { companyJoinPath } from "@opensteer/protocol";
+
 /** Where the menu bar opens the app, besides a task. */
 export const appRoutes = { settings: "/settings" } as const;
 
@@ -10,7 +12,9 @@ export function taskPath(threadId: string): `/tasks/${string}` {
 }
 
 export function appRouteScript(
-  route: (typeof appRoutes)[keyof typeof appRoutes] | ReturnType<typeof taskPath>,
+  route:
+    | (typeof appRoutes)[keyof typeof appRoutes]
+    | ReturnType<typeof taskPath | typeof companyJoinPath>,
 ): string {
   return `history.pushState(null, "", ${JSON.stringify(route)}); dispatchEvent(new PopStateEvent("popstate"));`;
 }

@@ -752,8 +752,8 @@ export type IphoneAddFailure =
   | { readonly kind: "remote-access-off" }
   | { readonly kind: "too-long" }
   | { readonly kind: "webview-outdated" }
-  /** The Host refused; `reason` is its safe code, said by the presenter. */
-  | { readonly kind: "host-refused"; readonly reason: string };
+  /** The Host refused; `reason` is its safe code, said by the presenter, `said` its own words. */
+  | { readonly kind: "host-refused"; readonly reason: string; readonly said?: string };
 
 export type IphoneAddOutcome =
   | { readonly kind: "added"; readonly runnerId: string }
@@ -830,7 +830,11 @@ function mintFailure(error: unknown): IphoneAddFailure {
     return { kind: "remote-access-off" };
   }
   if (isHostRefusal(error)) {
-    return { kind: "host-refused", reason: failure.reason };
+    return {
+      kind: "host-refused",
+      reason: failure.reason,
+      ...(failure.said ? { said: failure.said } : {}),
+    };
   }
   return { kind: clientEndpointUnavailable(failure) ? "host-unreachable" : "failed" };
 }

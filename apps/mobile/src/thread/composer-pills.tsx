@@ -3,6 +3,7 @@ import {
   reasoningLevel,
   accessModeOptions,
   accessModeUnavailableReason,
+  type AccessModeOffer,
 } from "@opensteer/client/host";
 import type { ModelSelection, ThreadAccessMode } from "@opensteer/core";
 import type { HarnessModelDescriptor } from "@opensteer/protocol";
@@ -36,6 +37,7 @@ export function ComposerPills(props: {
   readonly onPresent: () => void;
   /** True while models or computer status are still starting up or loading (never painted red). */
   readonly pending?: boolean | undefined;
+  readonly withheldAccessModes?: AccessModeOffer["withheldAccessModes"];
 }): ReactNode {
   const accessLabel =
     accessModeOptions.find((option) => option.mode === props.accessMode)?.label ?? props.accessMode;

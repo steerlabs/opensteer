@@ -1,3 +1,4 @@
+import { ofNoCompany } from "../packages/database/src/company.test-support.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -17,6 +18,7 @@ import {
   admitPluginSchedule,
   createDatabase,
   OpensteerStore,
+  PluginStore,
   PluginAgentStore,
   requirePersonalOwner,
   scheduleRequestsDecided,
@@ -708,7 +710,7 @@ async function readBody(req: IncomingMessage): Promise<string> {
       const clone = await cloneTestDatabase("host");
       const dir = await mkdtemp(join(tmpdir(), "opensteer-r2-hooks-"));
       testContext.onTestFinished(() => rm(dir, { recursive: true, force: true }));
-      const db = createDatabase({ connectionString: clone.url });
+      const db = ofNoCompany(createDatabase({ connectionString: clone.url }));
       testContext.onTestFinished(() => db.destroy());
       const personal = await seedPersonalFixture(db, dir);
       const records = new PluginAgentStore(db);
@@ -745,6 +747,7 @@ async function readBody(req: IncomingMessage): Promise<string> {
       const home = new EngineHome(db, personal.userId);
       const api = new PluginOwnerApi({
         service: svc,
+        plugins: new PluginStore(db),
         webhooks: { service: svc, origin: () => svc.webhookOrigin() },
         settings: records,
         assertOwner: () => requirePersonalOwner(db, personal.userId),

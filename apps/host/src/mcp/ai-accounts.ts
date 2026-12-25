@@ -47,6 +47,7 @@ export async function aiAccountDiscovery(options: {
     ...(options.environmentId ? { environmentId: options.environmentId } : {}),
     ...(input.aiAccountId ? { id: input.aiAccountId, limit: 1 } : { limit: accountPage + 1 }),
     ...(afterId ? { afterId } : {}),
+    ...(parent ? { sameOwnerAs: parent.harnessInstanceId } : {}),
   });
   if (input.aiAccountId && !rows.length) throw hiddenTarget("That AI account is unavailable");
   const harnesses = rows.slice(0, accountPage);

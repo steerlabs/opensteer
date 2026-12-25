@@ -36,6 +36,7 @@ import {
   type PluginRequirementTarget,
 } from "@opensteer/client/plugins";
 import {
+  useCompany,
   useHostSelector,
   usePlugin,
   usePluginEngine,
@@ -44,7 +45,13 @@ import {
   usePluginWorkflowRuns,
 } from "@opensteer/client/react";
 import { presentClientIssue, type ClientIssue } from "@opensteer/client/feedback";
-import { mutationIdempotencyKey, type HostClient, type HostSnapshot } from "@opensteer/client/host";
+import {
+  companyKeeps,
+  fromCompany,
+  mutationIdempotencyKey,
+  type HostClient,
+  type HostSnapshot,
+} from "@opensteer/client/host";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
@@ -123,6 +130,7 @@ function PluginDetail(props: {
   const action = usePluginAction(host, `detail:${pluginId}`);
   const here = useHereDeviceId(deploymentId);
   const machines = useHostSelector(host, selectMachines);
+  const company = useCompany(host);
   const open = useOpenAccess(deploymentId);
   const [expanded, expand] = useState<string | null>(null);
   const cleared = useClearedTools();
@@ -191,7 +199,8 @@ function PluginDetail(props: {
                     .filter(Boolean)
                     .join(" · "),
                   value: enabled,
-                  disabled: action.pending !== null,
+                  // One the Home lets nothing of run can still be turned off.
+                  disabled: action.pending !== null || (!enabled && Boolean(data?.plugin.refused)),
                   onChange: (on) =>
                     action.run(`schedule:${schedule.name}`, () =>
                       configurePluginSchedule(host, {
@@ -267,6 +276,8 @@ function PluginDetail(props: {
   }
   const { plugin } = data;
   const view = pluginView(plugin, { hereId: here, off: computersOff(machines) });
+  const given = fromCompany(company, plugin);
+  const kept = companyKeeps(company, plugin);
   const connect = (target: PluginRequirementTarget) =>
     navigation.navigate("PluginConnect", { deploymentId, ...target });
   /** What a need's one button does here; what only its own Mac can do is said, with no button. */
@@ -310,7 +321,8 @@ function PluginDetail(props: {
           kind: "status",
           tone: pluginTone[view.state.tone],
           label: view.state.label,
-          detail: view.facts.join(" · "),
+          // Who gave it, in place of who made it.
+          detail: detail(given, ...(given ? view.facts.slice(1) : view.facts)),
         },
         ...(view.note ? [{ key: "note", kind: "text" as const, label: view.note }] : []),
         ...(view.description
@@ -329,13 +341,17 @@ function PluginDetail(props: {
               },
             ]
           : []),
-        {
-          key: "rename",
-          kind: "button" as const,
-          label: "Rename",
-          disabled: action.pending !== null,
-          onPress: () => setNaming(true),
-        },
+        ...(plugin.company
+          ? []
+          : [
+              {
+                key: "rename",
+                kind: "button" as const,
+                label: "Rename",
+                disabled: action.pending !== null,
+                onPress: () => setNaming(true),
+              },
+            ]),
       ],
       ...(action.footer ? { footer: action.footer } : {}),
     },
@@ -436,7 +452,7 @@ function PluginDetail(props: {
             disabled: action.pending !== null,
             onPress: () => setEditing({ account, target, many }),
           })),
-          ...(many
+          ...(many && !plugin.refused
             ? [
                 {
                   key: `${requirement.name}:add`,
@@ -460,7 +476,7 @@ function PluginDetail(props: {
       key: "workflows",
       title: "Workflows",
       rows: [
-        ...(data.workflows ?? []).map((workflow) => ({
+        ...((!plugin.refused && data.workflows) || []).map((workflow) => ({
           key: workflow.name,
           kind: "button" as const,
           label: `Start ${workflow.name}`,
@@ -515,7 +531,7 @@ function PluginDetail(props: {
           workflowRuns.retry,
         ),
       ],
-      ...(data.workflows === null
+      ...(data.workflows === null && !plugin.refused
         ? {
             footer: {
               text:
@@ -534,7 +550,7 @@ function PluginDetail(props: {
         key: entry.id,
         kind: "button",
         label:
-          entry.status === "setup-required"
+          entry.status === "setup-required" && !plugin.refused
             ? `Finish setting up ${entry.name}`
             : entry.status === "stopping" || entry.status === "disabled"
               ? `Finish removing ${entry.name}`
@@ -560,7 +576,7 @@ function PluginDetail(props: {
         ...sectionRows("skills", skills, `Show all ${data.skillCount} skills`),
       ],
     });
-  if (data.versions.length)
+  if (data.versions.length && !plugin.company)
     sections.push({
       key: "versions",
       title: "Versions",
@@ -602,30 +618,33 @@ function PluginDetail(props: {
       ],
     });
   const removal = pluginRemoval(data);
-  sections.push({
-    key: "remove",
-    title: "",
-    rows: [
-      {
-        key: "remove",
-        kind: "button",
-        label: action.pending === "remove" ? "Removing…" : removal.label,
-        destructive: true,
-        disabled: action.pending !== null,
-        onPress: () =>
-          confirmDestructive({
-            title: removal.title,
-            message: removal.lines.join(" "),
-            confirm: removal.confirm,
-            onConfirm: () =>
-              action.run("remove", async () => {
-                await removePlugin(host, plugin.id);
-                navigation.goBack();
-              }),
-          }),
-      },
-    ],
-  });
+  if (kept)
+    sections.push({ key: "kept", title: "", rows: [{ key: "kept", kind: "text", label: kept }] });
+  if (!plugin.company?.required)
+    sections.push({
+      key: "remove",
+      title: "",
+      rows: [
+        {
+          key: "remove",
+          kind: "button",
+          label: action.pending === "remove" ? "Removing…" : removal.label,
+          destructive: true,
+          disabled: action.pending !== null,
+          onPress: () =>
+            confirmDestructive({
+              title: removal.title,
+              message: removal.lines.join(" "),
+              confirm: removal.confirm,
+              onConfirm: () =>
+                action.run("remove", async () => {
+                  await removePlugin(host, plugin.id);
+                  navigation.goBack();
+                }),
+            }),
+        },
+      ],
+    });
   return (
     <>
       <NativeSettingsPage sections={sections} />
@@ -636,7 +655,7 @@ function PluginDetail(props: {
           host={host}
           account={editing.account}
           actions={[
-            ...(editing.many
+            ...(editing.many || plugin.refused
               ? []
               : [
                   {
@@ -702,6 +721,7 @@ function PluginDetail(props: {
             retry();
           }}
           pluginId={plugin.id}
+          refused={Boolean(plugin.refused)}
           webhookId={webhook}
         />
       ) : null}
@@ -889,6 +909,8 @@ function WebhookSetup(props: {
   host: HostClient;
   onClose: () => void;
   pluginId: string;
+  /** The Home lets nothing of the plugin run: it can only be removed. */
+  refused: boolean;
   webhookId: string;
 }) {
   const setup = usePluginRead(
@@ -1028,17 +1050,23 @@ function WebhookSetup(props: {
     rows:
       data.step === "configure"
         ? [
-            {
-              key: "complete",
-              kind: "primary",
-              label: action.pending === "complete" ? "Finishing…" : "Done",
-              disabled: "problem" in completion || action.pending !== null,
-              onPress: () =>
-                "command" in completion &&
-                action.run("complete", () =>
-                  completePluginWebhookSetup(props.host, completion.command).then(props.onClose),
-                ),
-            },
+            ...(props.refused
+              ? []
+              : [
+                  {
+                    key: "complete",
+                    kind: "primary" as const,
+                    label: action.pending === "complete" ? "Finishing…" : "Done",
+                    disabled: "problem" in completion || action.pending !== null,
+                    onPress: () =>
+                      "command" in completion &&
+                      action.run("complete", () =>
+                        completePluginWebhookSetup(props.host, completion.command).then(
+                          props.onClose,
+                        ),
+                      ),
+                  },
+                ]),
             {
               key: "remove",
               kind: "button",

@@ -148,6 +148,16 @@ export class AccessAsk {
     const grant = callerLineage(caller)?.grant ?? null;
     if (!subject || !reachesAccessTarget(grant, target, subject.rows))
       return { answer: "refuse", because: "not-given" } as const;
+    if (subject.refused)
+      return {
+        answer: "refuse",
+        because: "rule",
+        blocked: {
+          code: "access_denied",
+          message: subject.refused,
+          next: "Continue without it. No request was sent.",
+        },
+      } as const;
     const given = grant ? givenOf(grant, target, subject, tool) : allTools;
     const asked = { given, ...(tool ? { tool } : {}) };
     const result = subject.installed

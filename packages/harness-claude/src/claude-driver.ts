@@ -1346,6 +1346,7 @@ const claudeSources: readonly HarnessSourceDescriptor[] = [
     label: "Anthropic",
     quota: "windows",
     sourceId: "anthropic",
+    unattended: { methodId: "claude-api-key" },
     stateKinds: ["ambient", "isolated"],
   },
   {
@@ -1364,6 +1365,7 @@ const claudeSources: readonly HarnessSourceDescriptor[] = [
     label: "Anthropic-compatible gateway",
     quota: "none",
     sourceId: "anthropic-compatible",
+    unattended: { methodId: "claude-api-key" },
     stateKinds: ["isolated"],
   },
   {
@@ -1443,6 +1445,7 @@ const claudeSources: readonly HarnessSourceDescriptor[] = [
     label: "Azure AI Foundry",
     quota: "none",
     sourceId: "foundry",
+    unattended: { methodId: "claude-api-key" },
     stateKinds: ["ambient", "isolated"],
   },
 ] as const satisfies readonly HarnessSourceDescriptor[];
@@ -1784,7 +1787,9 @@ export class ClaudeHarnessDriver implements HarnessDriver {
             env: environment,
             pathToClaudeCodeExecutable: dependencies.executable,
           },
-          held?.renews ? renewingStartupTimeoutMs : startupTimeoutMs,
+          held?.renews
+            ? renewingStartupTimeoutMs
+            : Math.max(startupTimeoutMs, config.answerTimeoutMs ?? 0),
           abortController.signal,
           held,
         ),

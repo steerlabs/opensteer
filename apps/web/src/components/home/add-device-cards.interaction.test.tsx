@@ -90,6 +90,19 @@ function button(label: string): HTMLButtonElement {
   return found;
 }
 
+it("offers none while the company takes no other device", async () => {
+  client.mockCompany("limited");
+  await mount({ machines: [home], sessions: [computerSession] });
+  expect(cardTitles()).toEqual([]);
+});
+
+it("offers a phone alone while the company takes no other computer", async () => {
+  const refused = { computers: "Not allowed by Acme." };
+  client.mockCompany("limited", { limits: { access: null, refused } });
+  await mount({ machines: [home], sessions: [computerSession] });
+  expect(cardTitles()).toEqual(["Add your phone"]);
+});
+
 it("offers a phone and another computer while the account has neither, each opening Add a device at its kind", async () => {
   await mount({ machines: [home], sessions: [computerSession] });
   expect(cardTitles()).toEqual(["Add your phone", "Add another computer"]);

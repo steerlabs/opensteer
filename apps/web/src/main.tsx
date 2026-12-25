@@ -114,6 +114,7 @@ async function renderOpensteer(): Promise<void> {
               createMockIphoneSetupPort,
               MockCloudComputerAccount,
               mockCloudComputerScenes,
+              mockCompanyScenes,
               mockMainComputerScenes,
               mockConnectedAgentScenes,
               mockAgentWorkLiveScenes,
@@ -263,6 +264,13 @@ async function renderOpensteer(): Promise<void> {
                   ? { world }
                   : {}),
                 ...(subagents ? { subagents } : {}),
+                company: {
+                  away: search.has("mock-company-away"),
+                  ...(search.has("mock-company-account") ? { account: "none" as const } : {}),
+                },
+                ...(search.get("mock-company-account") === "website"
+                  ? { portalOrigin: "https://app.opensteer.example" }
+                  : {}),
               });
               // The scene's own connection: the mock starts only one it owns.
               browserConnection?.start();
@@ -282,6 +290,14 @@ async function renderOpensteer(): Promise<void> {
                 (scene) => scene === search.get("mock-main"),
               );
               if (mainScene) client.mockMainComputer(mainScene);
+              // `?mock-company=<scene>`: every standing with a company, the gate among them;
+              // `?mock-company-away` is a device that can't join from where it is, and
+              // `?mock-company-account=none|website` a Home in no Opensteer account yet, whose
+              // browser can't sign it in, or can through the Account's website.
+              const companyScene = mockCompanyScenes.find(
+                (scene) => scene === search.get("mock-company"),
+              );
+              if (companyScene) client.mockCompany(companyScene);
               if (search.has("mock-task-origin")) {
                 const chatgpt = agentFixtures?.connections.find(({ label }) => label === "ChatGPT");
                 if (chatgpt) client.mockStartedTask(chatgpt.id);

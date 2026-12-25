@@ -18,6 +18,8 @@ import (
 const (
 	controlFileDescriptor = 3
 	pollInterval          = 25 * time.Millisecond
+	// The one command that supervises nothing: it prints an answer and ends.
+	folderAccessCommand = "folder-access"
 )
 
 type controlCommand uint8
@@ -50,6 +52,9 @@ func main() {
 }
 
 func run(arguments []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
+	if len(arguments) > 0 && arguments[0] == folderAccessCommand {
+		return printFolderAccess(arguments[1:], stdout, stderr)
+	}
 	target, err := parseLaunch(arguments, runtime.GOOS == "windows")
 	if err != nil {
 		fmt.Fprintf(stderr, "opensteer-process-supervisor: %v\n", err)

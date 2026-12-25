@@ -1,19 +1,20 @@
-import type { AccountSignInProvider } from "@opensteer/core";
+import type { AccountSignInChoice } from "@opensteer/protocol/desktop";
 import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { space } from "../theme.js";
-import { SecondaryButton } from "../ui/primitives.js";
+import { QuietButton, SecondaryButton } from "../ui/primitives.js";
 import { SignInProviderMark } from "../ui/sign-in-provider-mark.js";
-import type { WelcomeProvider } from "./welcome-model.js";
+import { welcomeCopy, type WelcomeProvider } from "./welcome-model.js";
 
 /**
  * "Continue with Apple" and "Continue with Google": each starts signing in with that provider, so
  * the browser goes straight to it. Two equal plates, neither the accent's: choosing between them
- * is the person's, not the screen's. Shared by both platforms' Welcome.
+ * is the person's, not the screen's. Under them, quietly, a company's own sign-in. Shared by both
+ * platforms' Welcome.
  */
 export function WelcomeProviderButtons(props: {
   readonly disabled: boolean;
-  readonly onChoose: (provider: AccountSignInProvider) => void;
+  readonly onChoose: (choice: AccountSignInChoice) => void;
   readonly providers: readonly WelcomeProvider[];
 }): ReactNode {
   return (
@@ -28,6 +29,12 @@ export function WelcomeProviderButtons(props: {
           prominent
         />
       ))}
+      <QuietButton
+        disabled={props.disabled}
+        label={welcomeCopy.companySignIn}
+        onPress={() => props.onChoose("company")}
+        tone="soft"
+      />
     </View>
   );
 }

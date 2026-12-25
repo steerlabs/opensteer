@@ -1,3 +1,4 @@
+import { ofNoCompany } from "../packages/database/src/company.test-support.js";
 import { localNamespace } from "../apps/host/src/plugins/provider-names.js";
 import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -438,7 +439,7 @@ test("reads installed metadata without decoding unrequested plugins", async (con
   );
   if (installed.status !== "installed") throw new Error("Fixture did not install");
   const id = installed.plugin.id;
-  const database = createDatabase({ connectionString: databaseUrl });
+  const database = ofNoCompany(createDatabase({ connectionString: databaseUrl }));
   try {
     // A row whose slug fails SDK decoding detects queries that read outside the requested IDs.
     await sql`insert into plugin_engine.plugin_engine_apps (id, code, owner, name, slug, created_at)
@@ -607,7 +608,7 @@ async function personalPluginService(context: import("vitest").TestContext) {
   const clone = await cloneTestDatabase("host");
   const directory = await mkdtemp(join(tmpdir(), "opensteer-plugin-publication-"));
   context.onTestFinished(() => rm(directory, { force: true, recursive: true }));
-  const database = createDatabase({ connectionString: clone.url });
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   context.onTestFinished(() => database.destroy());
   const personal = await seedPersonalFixture(database, directory);
   const settings = new PluginAgentStore(database);

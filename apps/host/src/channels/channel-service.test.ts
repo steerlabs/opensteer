@@ -2,6 +2,7 @@ import { createId } from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core";
 import { describe, expect, it, vi } from "vitest";
 import { ChannelService } from "./channel-service.js";
+import { unheldHome } from "../company/company.test-support.js";
 
 vi.mock("@opensteer/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@opensteer/database")>()),
@@ -49,12 +50,7 @@ function channelServiceFixture(
     relay: {} as never,
     store: {
       announceRevokedGrants: () => undefined,
-      // No main computer row: this Home is not account-managed and is never held.
-      database: {
-        selectFrom: () => ({
-          selectAll: () => ({ where: () => ({ executeTakeFirst: async () => undefined }) }),
-        }),
-      },
+      database: unheldHome(),
       listEnvironments: async () => [
         { id: otherEnvironmentId, kind: "local", name: "Person's Mac" },
         { id: offlineEnvironmentId, kind: "managed", name: "Asleep" },

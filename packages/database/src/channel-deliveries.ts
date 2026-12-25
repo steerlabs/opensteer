@@ -1,4 +1,5 @@
 import { messagesHeld } from "./connection-liveness.js";
+import { chatRefusals } from "./plugin-company.js";
 import { stripRefs } from "@opensteer/shared/stripRefs";
 import { placeContentLabel } from "@opensteer/core";
 import {
@@ -70,12 +71,13 @@ export async function channelSourceAllows(
         .executeTakeFirst();
     }
   }
-  return !!(await query
-    .select("channelConnections.id")
+  const channel = await query
+    .select("channelConnections.pluginInstallationId")
     .where(
       sql<boolean>`(channel_connections.transport_kind <> 'computer' or ${messagesHeld("channel_connections")})`,
     )
-    .executeTakeFirst());
+    .executeTakeFirst();
+  return !!channel && !(await chatRefusals(transaction, [channel])).size;
 }
 
 /** Take the channel and account locks before the plugin and placement locks. */

@@ -2463,6 +2463,18 @@ export class IdentityService {
     else announce();
   }
 
+  /**
+   * Ends the live connections of every login made on the person's other devices. The logins stay:
+   * whether one may come back is asked as it tries.
+   */
+  async disconnectRemoteSessions(): Promise<void> {
+    const sessions = await this.#database
+      .selectFrom("personalRemoteSessions")
+      .select("authSessionId")
+      .execute();
+    this.announceSessionsEnded(sessions.map(({ authSessionId }) => authSessionId));
+  }
+
   async revokeSession(
     current: AuthenticatedSession,
     sessionId: string,

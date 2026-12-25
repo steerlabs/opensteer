@@ -1,7 +1,14 @@
 import { outsideName } from "@opensteer/shared/outsideName";
 import type { PersonalInputQueue } from "@opensteer/protocol";
 import { findModel, type AuthSessionId } from "@opensteer/core";
-import { getHarnessCatalog, rememberExecutionChoice } from "./harness-store.js";
+import { modeWithinCeiling } from "./access-ceiling.js";
+import {
+  accountOwnerRefusal,
+  assertAccountOwnerStays,
+  getHarnessCatalog,
+  rememberExecutionChoice,
+  type HarnessInstanceRecord,
+} from "./harness-store.js";
 import { assignmentWasCancelled } from "./execution-authority.js";
 import { admitBridgeSender, chatWaitingError } from "./bridge-admission.js";
 import { writeExecutionItem } from "./execution-changes.js";
@@ -28,6 +35,8 @@ import {
   advanceThreadQueue,
   clearInputLease,
 } from "./waiting-inputs.js";
+import { companyOf } from "./company.js";
+import { agentsHeld, connectionWaits } from "./connection-liveness.js";
 import { compactionIsEligible } from "./compaction-eligibility.js";
 import { earlierSession } from "./earlier-session.js";
 import { computeFreshSessionInitialContext, freshContextBoundary } from "./fresh-context.js";
@@ -361,7 +370,9 @@ export async function readThreadInputQueue(
   );
   const items: WaitingInputView[] = [];
   let queuedChoice = thread;
-  for (const row of rows) {
+  // The first message that waits for its agent holds back those behind it (`ensureQueuedRun`).
+  const heldFrom = await firstHeldByCompany(transaction, thread, rows);
+  for (const [index, row] of rows.entries()) {
     const message = byId.get(row.messageId);
     if (!message) throw new Error("Pending input lost its message");
     const own = row.state === "pending" && canManageQueuedInput(row, request);
@@ -389,7 +400,8 @@ export async function readThreadInputQueue(
       assigned: false,
       direct: false,
     }).view;
-    queuedChoice = inputChoice(queuedChoice, row.execution);
+    const pick = await inputPick(transaction, queuedChoice, row);
+    queuedChoice = inputChoice(queuedChoice, pick);
     const view = {
       message: {
         id: message.id,
@@ -407,10 +419,11 @@ export async function readThreadInputQueue(
         messageId: row.messageId,
         state: row.state,
         queueRank: row.queueRank,
-        ...(row.execution ? { execution: row.execution } : {}),
+        ...(pick ? { execution: pick } : {}),
         ...(active && waitsForBackground(active, queuedChoice)
           ? { waitsFor: "background-work" as const }
           : {}),
+        ...(heldFrom && index >= heldFrom.index ? { waitingReason: heldFrom.reason } : {}),
       },
       canEdit:
         !request.authority &&
@@ -426,7 +439,10 @@ export async function readThreadInputQueue(
       canCancel: own && thread.status !== "archived",
       canMove: own && thread.status !== "archived",
       canSteer: Boolean(
-        steerable && own && !row.freshContext && canSteerInput(active, thread, row),
+        steerable &&
+        own &&
+        !row.freshContext &&
+        canSteerInput(transaction, active, thread, row, pick),
       ),
     };
     while (
@@ -453,6 +469,27 @@ export async function readThreadInputQueue(
     steerRunId: steerable ? active.id : null,
     items,
   };
+}
+
+/** The first of a task's waiting messages that the company's limit on other agents holds. */
+async function firstHeldByCompany(
+  transaction: Transaction<DatabaseSchema>,
+  thread: Pick<ThreadRow, "originConnectionId">,
+  rows: readonly Pick<Selectable<ThreadInputTable>, "connectionId">[],
+): Promise<{ readonly index: number; readonly reason: string } | null> {
+  const reason = agentsHeld(transaction);
+  if (!reason) return null;
+  const connections = rows.map((row) => thread.originConnectionId ?? row.connectionId);
+  const named = connections.filter((id) => id !== null);
+  if (!named.length) return null;
+  const waiting = await transaction
+    .selectFrom("agentConnections")
+    .select("id")
+    .where("id", "in", named)
+    .where(connectionWaits(transaction))
+    .execute();
+  const index = connections.findIndex((id) => waiting.some((connection) => connection.id === id));
+  return index < 0 ? null : { index, reason };
 }
 
 const steerableRunStatuses = ["queued", "starting", "running"] as const;
@@ -757,13 +794,15 @@ export async function nextExecution(tx: Kysely<DatabaseSchema>, thread: ThreadRo
   const picks = await tx
     .selectFrom("threadWorkInputs")
     .select("execution")
+    // Whose pick it is matters only between a company's accounts and the person's own.
+    .$if(companyOf(tx).current !== null, (query) => query.select("authoritySource"))
     .where("threadId", "=", thread.id)
     .where("state", "=", "pending")
     .where("execution", "is not", null)
     .orderBy("queueRank", "asc")
     .execute();
   let choice = thread;
-  for (const pick of picks) choice = inputChoice(choice, pick.execution);
+  for (const input of picks) choice = inputChoice(choice, await inputPick(tx, choice, input));
   return choice.harnessInstanceId === thread.harnessInstanceId &&
     sameModelSelection(choice.modelSelection, thread.modelSelection) &&
     choice.accessMode === thread.accessMode
@@ -773,6 +812,29 @@ export async function nextExecution(tx: Kysely<DatabaseSchema>, thread: ThreadRo
         modelSelection: choice.modelSelection,
         accessMode: choice.accessMode,
       };
+}
+/**
+ * What a waiting message chooses for its chat as the chat is now. The person's pick always counts.
+ * An account an agent named counts only while it has the owner of the chat's: the person may have
+ * taken the chat to the other owner since it was sent, and then the message goes on with the
+ * chat's own choice.
+ */
+async function inputPick(
+  tx: Kysely<DatabaseSchema>,
+  chat: Pick<ThreadRow, "harnessInstanceId">,
+  {
+    execution,
+    authoritySource,
+  }: Pick<Selectable<ThreadInputTable>, "execution"> &
+    Partial<Pick<Selectable<ThreadInputTable>, "authoritySource">>,
+) {
+  if (!execution || authoritySource?.kind === "user-session") return execution;
+  const refused = await accountOwnerRefusal(
+    tx,
+    chat.harnessInstanceId,
+    execution.harnessInstanceId,
+  );
+  return refused ? null : execution;
 }
 function inputChoice(thread: ThreadRow, execution: EnqueueThreadInputRequest["execution"] | null) {
   return execution
@@ -785,6 +847,7 @@ function inputChoice(thread: ThreadRow, execution: EnqueueThreadInputRequest["ex
     : thread;
 }
 function runFollowsTaskChoice(
+  tx: Kysely<DatabaseSchema>,
   run: Pick<
     RunRow,
     | "accessMode"
@@ -801,21 +864,23 @@ function runFollowsTaskChoice(
   if (run.voiceSessionId) return true;
   return (
     run.harnessInstanceId === thread.harnessInstanceId &&
-    run.accessMode === thread.accessMode &&
+    run.accessMode === modeWithinCeiling(tx, thread.accessMode) &&
     sameModelSelection(run.modelSelection, thread.modelSelection)
   );
 }
 
 /** The person sends a waiting message into the reply under way only on the task's choice. */
 function canSteerInput(
+  tx: Kysely<DatabaseSchema>,
   run: RunRow,
   thread: ThreadRow,
   input: Selectable<ThreadInputTable>,
+  pick: Selectable<ThreadInputTable>["execution"],
 ): boolean {
   return (
     compatibleSteeringTarget(run.replyTarget, input) &&
-    runFollowsTaskChoice(run, inputChoice(thread, input.execution)) &&
-    (!input.execution || runFollowsTaskChoice(run, thread))
+    runFollowsTaskChoice(tx, run, inputChoice(thread, pick)) &&
+    (!pick || runFollowsTaskChoice(tx, run, thread))
   );
 }
 
@@ -957,7 +1022,7 @@ async function claimFollowUps(
   readonly claimed: number;
 }> {
   // The person's messages are a new turn on the task's choice: they join only a Run on it.
-  const personMayJoin = runFollowsTaskChoice(run, thread);
+  const personMayJoin = runFollowsTaskChoice(transaction, run, thread);
   if (!personMayJoin && !input.backgroundAssignment) return { claimed: 0 };
   const barrier = await transaction
     .selectFrom("threadInputs")
@@ -1061,7 +1126,8 @@ async function claimFollowUps(
     }
     // They wait for the Run on the task's choice without holding back this Run's own results.
     if (!personMayJoin && isPersonsMessage(row)) continue;
-    if (row.execution && !runFollowsTaskChoice(run, inputChoice(thread, row.execution))) break;
+    const pick = await inputPick(transaction, thread, row);
+    if (pick && !runFollowsTaskChoice(transaction, run, inputChoice(thread, pick))) break;
     if (input.holds?.(ContentPartSchema.array().parse(contentById.get(messageId)))) break;
     const steerCommandId = input.handOff ? await input.handOff(row) : null;
     const taken = await transaction
@@ -1560,7 +1626,7 @@ export async function steerThreadInputInTransaction(
     thread.status === "archived" ||
     run.requestedBy !== request.requestedBy ||
     run.environmentId !== thread.environmentId ||
-    !canSteerInput(run, thread, row) ||
+    !canSteerInput(transaction, run, thread, row, await inputPick(transaction, thread, row)) ||
     !(await threadExecutionIsAvailableToUser(transaction, thread.id, request.requestedBy))
   ) {
     throw new OpensteerError({
@@ -2075,8 +2141,13 @@ export async function claimRunInputBatch(
     await refreshChangedInput(transaction, thread, claimed);
     return;
   }
-  const choice = await startRunOnTaskChoice(transaction, run, thread, seed);
-  thread = inputChoice(thread, seed.execution);
+  // Asked here, under the lock the choice is written under: whose the chat is may have changed.
+  const pick = await inputPick(transaction, thread, seed);
+  const choice = await startRunOnTaskChoice(transaction, run, thread, {
+    freshContext: seed.freshContext,
+    pick,
+  });
+  thread = inputChoice(thread, pick);
   run = choice.run;
   // The Thread lock defines one snapshot for both first dispatch and retries.
   // Reports share delivery receipts with work, but never enter the work view.
@@ -2535,7 +2606,7 @@ async function lockThreadInputPreconditions(
   readonly executionValid: boolean;
   /** Not valid because the task's computer was removed: it can never run again. */
   readonly computerRemoved?: boolean;
-  readonly driver?: import("@opensteer/core").HarnessId;
+  readonly account?: Pick<HarnessInstanceRecord, "driverKind" | "providedBy">;
   readonly prelockedActiveRunId: RunId | null;
   /** The source may bring this Done task back without the person: see `sourceReopensDoneTask`. */
   readonly reopensDone: boolean;
@@ -2603,7 +2674,14 @@ async function lockThreadInputPreconditions(
   const harness = harnessId
     ? await transaction
         .selectFrom("harnessInstances")
-        .select(["runtimeRevision", "enabled", "environmentId", "driverKind", "removedAt"])
+        .select([
+          "runtimeRevision",
+          "enabled",
+          "environmentId",
+          "driverKind",
+          "providedBy",
+          "removedAt",
+        ])
         .where("id", "=", harnessId)
         .forShare()
         .executeTakeFirst()
@@ -2693,7 +2771,7 @@ async function lockThreadInputPreconditions(
   return {
     reopensDone,
     thread,
-    ...(harness ? { driver: harness.driverKind } : {}),
+    ...(harness ? { account: harness } : {}),
     prelockedActiveRunId: active?.id ?? null,
     executionValid,
     ...(!executionValid &&
@@ -3075,6 +3153,9 @@ export async function enqueueThreadInputInTransaction(
   let execution = request.execution;
   const ahead = automatic || execution ? await nextExecution(transaction, thread) : null;
   if (execution && executionValid) {
+    // An agent hears it now. Whose the chat is counts as the message starts (`inputPick`).
+    if (request.source.kind !== "human")
+      await assertAccountOwnerStays(transaction, thread, execution.harnessInstanceId);
     const mode = execution.accessMode ?? ahead?.accessMode ?? thread.accessMode;
     if (
       request.authority &&
@@ -3092,7 +3173,7 @@ export async function enqueueThreadInputInTransaction(
     );
     const validated = request.validateExecution?.(
       thread.environmentId,
-      preconditions.driver!,
+      preconditions.account!,
       mode,
       catalog,
     );
@@ -3100,12 +3181,16 @@ export async function enqueueThreadInputInTransaction(
     execution = { ...execution, modelSelection };
     if (request.source.kind === "human")
       await rememberExecutionChoice(transaction, request.requestedBy, {
-        selection: {
-          environmentId: thread.environmentId,
-          harnessInstanceId: execution.harnessInstanceId,
-          modelSelection,
-        },
-        picked: !request.startsTask,
+        ...(request.notPicked
+          ? {}
+          : {
+              selection: {
+                environmentId: thread.environmentId,
+                harnessInstanceId: execution.harnessInstanceId,
+                modelSelection,
+              },
+              picked: !request.startsTask,
+            }),
         accessMode: mode,
         offeredModes: validated?.accessModes,
       });
@@ -3514,8 +3599,8 @@ export async function enqueueThreadInputInTransaction(
     policy === "queue" &&
     activeRun?.phase === "background" &&
     (!isPersonsMessage({ authoritySource: facts.authoritySource, policy }) ||
-      (runFollowsTaskChoice(activeRun, thread) &&
-        runFollowsTaskChoice(activeRun, selectedChoice))) &&
+      (runFollowsTaskChoice(transaction, activeRun, thread) &&
+        runFollowsTaskChoice(transaction, activeRun, selectedChoice))) &&
     !(await inputLeaseBarrier(transaction, thread.id, thread.nextMessageSequence));
   const joinsReply =
     automatic &&
@@ -3526,7 +3611,7 @@ export async function enqueueThreadInputInTransaction(
     (activeRun.status === "running" || activeRun.status === "starting" || declined) &&
     ((!execution && request.source.kind === "platform") ||
       (!changesEngine(activeRun, selectedChoice) &&
-        activeRun.accessMode === selectedChoice.accessMode)) &&
+        activeRun.accessMode === modeWithinCeiling(transaction, selectedChoice.accessMode))) &&
     !(await inputLeaseBarrier(transaction, thread.id, thread.nextMessageSequence));
   const steerTarget =
     (policy === "steer" || ((joinsBackground || joinsReply) && mayAct(activeRun!))) &&
@@ -3542,8 +3627,8 @@ export async function enqueueThreadInputInTransaction(
       ? activeRun.environmentId === thread.environmentId &&
         // An agent's steer is part of the turn it steers; the person's is a turn of their own.
         ((request.source.kind !== "human" && !execution) ||
-          (runFollowsTaskChoice(activeRun, thread) &&
-            runFollowsTaskChoice(activeRun, selectedChoice))) &&
+          (runFollowsTaskChoice(transaction, activeRun, thread) &&
+            runFollowsTaskChoice(transaction, activeRun, selectedChoice))) &&
         compatibleSteeringTarget(activeRun.replyTarget, facts)
       : isDeepStrictEqual(activeRun.replyTarget, facts.replyTarget))
       ? await resolveSteerTarget(
@@ -4370,7 +4455,14 @@ async function startRunOnTaskChoice(
   transaction: Transaction<DatabaseSchema>,
   run: RunRow,
   thread: ThreadRow,
-  seed: Selectable<ThreadInputTable>,
+  {
+    freshContext,
+    pick,
+  }: {
+    readonly freshContext: boolean;
+    /** What its message chooses, as it counts now (`inputPick`). */
+    readonly pick: Selectable<ThreadInputTable>["execution"];
+  },
 ): Promise<{
   run: RunRow;
   executionChange?: RunReportContext["executionChange"];
@@ -4378,14 +4470,13 @@ async function startRunOnTaskChoice(
   /** The last Run the session already knows, when it is one the task comes back to. */
   returnedAfter?: number;
 }> {
-  const { freshContext, execution } = seed;
-  if (execution) {
+  if (pick) {
     thread = await transaction
       .updateTable("threads")
       .set({
-        harnessInstanceId: execution.harnessInstanceId,
-        modelSelection: jsonValue(execution.modelSelection),
-        accessMode: execution.accessMode ?? thread.accessMode,
+        harnessInstanceId: pick.harnessInstanceId,
+        modelSelection: jsonValue(pick.modelSelection),
+        accessMode: pick.accessMode ?? thread.accessMode,
         ...(thread.limitRecovery?.autoResume ? { limitRecovery: null } : {}),
         updatedAt: new Date(),
       })
@@ -4483,8 +4574,10 @@ async function startRunOnTaskChoice(
         personLineage: lineage.personLineage,
       }));
   }
+  // The Run says what it may do; the task keeps what the person chose.
+  const accessMode = modeWithinCeiling(transaction, thread.accessMode);
   const runChoiceUnchanged =
-    run.accessMode === thread.accessMode &&
+    run.accessMode === accessMode &&
     run.harnessInstanceId === thread.harnessInstanceId &&
     run.providerSessionId === providerSessionId &&
     isDeepStrictEqual(run.modelSelection, thread.modelSelection);
@@ -4493,7 +4586,7 @@ async function startRunOnTaskChoice(
     : await transaction
         .updateTable("runs")
         .set({
-          accessMode: thread.accessMode,
+          accessMode,
           harnessInstanceId: thread.harnessInstanceId,
           modelSelection: jsonValue(thread.modelSelection),
           providerSessionId,
@@ -4501,7 +4594,7 @@ async function startRunOnTaskChoice(
         .where("id", "=", run.id)
         .returningAll()
         .executeTakeFirstOrThrow();
-  if (execution || providerSessionId !== session?.id || transition === "rebind")
+  if (pick || providerSessionId !== session?.id || transition === "rebind")
     await publishThreadSummary(transaction, thread.id);
   // Freeze the actual transition with portable history, once at claim.
   // A fresh start, a new lineage or a same-session rebind is distinct.
@@ -4770,7 +4863,7 @@ export async function ensureQueuedRun(
     break;
   }
   if (!seed) return { command: null, run: null };
-  thread = inputChoice(thread, seed.execution);
+  thread = inputChoice(thread, await inputPick(transaction, thread, seed));
   const connectionId = thread.originConnectionId ?? seed.connectionId;
   // Until it starts, a Run shows the task's choice and the session it would continue; it starts
   // on the choice then (`startRunOnTaskChoice`). Compaction is of its own session.
@@ -4782,7 +4875,7 @@ export async function ensureQueuedRun(
     .insertInto("runs")
     .values({
       ...(connectionId ? { connectionId } : {}),
-      accessMode: thread.accessMode,
+      accessMode: modeWithinCeiling(transaction, thread.accessMode),
       ...(options.maintenance ? { maintenance: options.maintenance } : {}),
       activationInputId: seed.messageId,
       assignmentId: seed.assignmentId,
@@ -6360,7 +6453,15 @@ export async function delegateThreadInTransaction(
   );
   const lockedThreads = await transaction
     .selectFrom("threads")
-    .select(["id", "lineageRootThreadId", "purpose", "doneAt", "folder", "environmentId"])
+    .select([
+      "id",
+      "lineageRootThreadId",
+      "purpose",
+      "doneAt",
+      "folder",
+      "environmentId",
+      "harnessInstanceId",
+    ])
     .where("id", "in", [input.origin.parentThreadId, ...(input.threadId ? [input.threadId] : [])])
     .orderBy("id", "asc")
     .forNoKeyUpdate()
@@ -6378,6 +6479,8 @@ export async function delegateThreadInTransaction(
       message: "Parent task changed during delegation",
     });
   }
+  // For a new task, and for one it has, whose account `harnessInstanceId` is then.
+  await assertAccountOwnerStays(transaction, parent, input.harnessInstanceId);
   // The task's first input re-reads its Trigger under lock. Taking that lock
   // here keeps it after the Threads and before the projection parents below,
   // in the declared order, rather than after them.

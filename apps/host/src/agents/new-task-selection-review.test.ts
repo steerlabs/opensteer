@@ -39,6 +39,7 @@ it("starts the Home's own task on an account that can run it when the one last u
     isDefault: enabled,
     sourceId: "codex",
     enabled,
+    providedBy: null,
     removedAt: null,
   });
   const store = {
@@ -92,6 +93,7 @@ it("starts the Home's own task on the model set for new tasks, wherever an accou
           isDefault: true,
           sourceId: "anthropic",
           enabled: true,
+          providedBy: null,
           removedAt: null,
         },
       ],

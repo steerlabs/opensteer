@@ -1,3 +1,4 @@
+import { impossibleOnWindows } from "@opensteer/core";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { createHash } from "node:crypto";
@@ -31,10 +32,7 @@ export class PluginPackageMismatchError extends Error {
   }
 }
 
-// Keep component rules in sync with the native filesystem's validWindowsComponent.
-const device = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])$/iu;
 function checkPaths(files: readonly SnapshotFile[], portable: boolean) {
-  const names = new Map<string, string>();
   const leaves = new Set<string>();
   for (const { path, mode } of files) {
     const parts = path.split("/");
@@ -48,27 +46,16 @@ function checkPaths(files: readonly SnapshotFile[], portable: boolean) {
       throw new Error(`Plugin package file ${path} has an invalid mode`);
     if (leaves.has(path)) throw new Error(`Plugin package lists ${path} twice`);
     leaves.add(path);
-    if (!portable) continue;
-    if (parts[0]!.toLowerCase() === snapshotManifestName)
+    if (portable && parts[0]!.toLowerCase() === snapshotManifestName)
       throw new Error(`${snapshotManifestName} is reserved for the package manifest`);
-    let prefix = "";
-    for (const part of parts) {
-      if (
-        part.length > 255 ||
-        !part.isWellFormed() ||
-        /[<>:"|?*]|[. ]$/u.test(part) ||
-        [...part].some((c) => c.charCodeAt(0) < 32) ||
-        device.test(part.split(".", 1)[0]!.replace(/ +$/u, ""))
-      )
-        throw new Error(`Plugin package path ${JSON.stringify(path)} is invalid on Windows`);
-      prefix = prefix ? prefix + "/" + part : part;
-      const key = prefix.toLowerCase();
-      const previous = names.get(key);
-      if (previous !== undefined && (previous !== prefix || prefix === path || leaves.has(prefix)))
-        throw new Error(`Plugin package paths ${previous} and ${path} collide on Windows`);
-      names.set(key, prefix);
-    }
   }
+  const wrong = portable && impossibleOnWindows([...leaves]);
+  if (wrong)
+    throw new Error(
+      wrong.like === undefined
+        ? `Plugin package path ${JSON.stringify(wrong.path)} is invalid on Windows`
+        : `Plugin package paths ${wrong.like} and ${wrong.path} collide on Windows`,
+    );
 }
 
 function manifest(

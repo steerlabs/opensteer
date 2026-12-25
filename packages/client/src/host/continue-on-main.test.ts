@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
-import type { EnvironmentSummary } from "./client.js";
-import { continueOnMainOffer } from "./continue-on-main.js";
+import { AccountOwnerChanges, createId } from "@opensteer/core";
+import { HostClientRequestError, type EnvironmentSummary } from "./client.js";
+import { accountToldOf, continueOnMainOffer } from "./continue-on-main.js";
+import { unwrapRpcResult } from "./rpc-result.js";
 
 const environment = (id: string, patch: Partial<EnvironmentSummary> = {}) =>
   ({
@@ -74,4 +76,25 @@ it("offers to go on at the main computer while a task's own computer is away", (
   );
   expect(offer(environment("Studio Mac"))).toBeNull();
   expect(offer(mac, { environmentId: main.id })).toBeNull();
+});
+
+it("names the account of a refusal only where that is what was refused", () => {
+  const id = createId("harnessInstance");
+  const { account, code, message, reason, retryable } = new AccountOwnerChanges(
+    { byCompany: true, id, name: "Acme AI" },
+    false,
+  );
+  const refused = (error: object) => {
+    try {
+      unwrapRpcResult({ ok: false, error: { code, message, retryable, ...error } } as never);
+    } catch (thrown) {
+      return accountToldOf(thrown);
+    }
+    throw new Error("It was not refused");
+  };
+  expect(refused({ account, reason })).toBe(id);
+  // A Home that says no account, and any other refusal: there is nothing to name.
+  expect(refused({ reason })).toBeNull();
+  expect(refused({ account, reason: "another" })).toBeNull();
+  expect(accountToldOf(new HostClientRequestError({ code, message, status: 409 }))).toBeNull();
 });

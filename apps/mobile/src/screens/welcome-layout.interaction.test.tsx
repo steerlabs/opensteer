@@ -195,6 +195,7 @@ describe("the signed-out Welcome screen", () => {
         expect(controls.map((control) => control.textContent)).toEqual([
           "Continue with Apple",
           "Continue with Google",
+          "Use your company sign-in",
           "Other ways to sign in",
         ]);
         const page = { height: Number.POSITIVE_INFINITY, width: size.width, x: 0, y: 0 };

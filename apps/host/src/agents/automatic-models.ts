@@ -2,13 +2,18 @@ import {
   backgroundModelWants,
   catalogDefaultModelSelection,
   DEFAULT_THREAD_ACCESS_MODE,
+  enforceableAccessMode,
   excludedBackgroundAccounts,
   ExecutionPreferencesSchema,
   isPersonsChoice,
   modelEffortLabel,
+  givenAccount,
+  ownAccount,
   resolveModelCandidates,
+  sameAccountOwner,
   type AgentHomeSettings,
   type AuthorizedModelAccountSnapshot,
+  type CompanyPolicy,
   type EnvironmentId,
   type ExecutionPreferences,
   type ModelRunEligibility,
@@ -36,6 +41,7 @@ import {
 export interface AutomaticModelDependencies {
   readonly store: Pick<
     OpensteerStore,
+    | "company"
     | "getAgentHomeSettings"
     | "listEnvironmentsForUser"
     | "listHarnessInstances"
@@ -70,27 +76,20 @@ export function personalExecution(
   boundary: {
     readonly environmentId: EnvironmentId;
     readonly accessMode: ThreadAccessMode;
+    /** The company's ceiling: the engine must have this mode or a stricter one then. */
+    readonly ceiling: ThreadAccessMode | null;
   },
 ): ModelRunPredicate {
-  return (account) =>
-    account.environmentId !== boundary.environmentId
-      ? {
-          ok: false,
-          reason: "wrong-computer",
-        }
-      : !runners.canRunHarness(account.environmentId, account.driverKind)
-        ? {
-            ok: false,
-            reason: "unsupported-capability",
-          }
-        : runners
-              .harnessAccessModes(account.environmentId, account.driverKind)
-              ?.includes(boundary.accessMode)
-          ? ok
-          : {
-              ok: false,
-              reason: "unsupported-access-mode",
-            };
+  return (account) => {
+    if (account.environmentId !== boundary.environmentId)
+      return { ok: false, reason: "wrong-computer" };
+    if (!runners.canRunHarness(account.environmentId, account.driverKind))
+      return { ok: false, reason: "unsupported-capability" };
+    const modes = runners.harnessAccessModes(account.environmentId, account.driverKind);
+    return modes && enforceableAccessMode(modes, boundary.accessMode, boundary.ceiling)
+      ? ok
+      : { ok: false, reason: "unsupported-access-mode" };
+  };
 }
 function usageFacts(catalog: HarnessInstanceCatalog | null): ModelUsageFact[] {
   if (!catalog) return [];
@@ -150,9 +149,10 @@ function usageFacts(catalog: HarnessInstanceCatalog | null): ModelUsageFact[] {
       }),
   );
 }
-export type HostModelAccount = AuthorizedModelAccountSnapshot & {
-  readonly catalog: HarnessInstanceCatalog | null;
-};
+type HostModelAccount = AuthorizedModelAccountSnapshot &
+  Pick<HarnessInstanceRecord, "providedBy"> & {
+    readonly catalog: HarnessInstanceCatalog | null;
+  };
 export interface AuthorizedModelAccounts {
   readonly accounts: readonly HostModelAccount[];
   readonly harnesses: readonly HarnessInstanceRecord[];
@@ -189,6 +189,8 @@ export async function readAuthorizedModelAccounts(
       harnessRevision: harness.runtimeRevision,
       driverKind: harness.driverKind,
       sourceId: harness.sourceId,
+      providedBy: harness.providedBy,
+      ...givenAccount(harness),
       isDefault: harness.isDefault,
       enabled: harness.enabled,
       reportedSignedOut: harness.reportedSignedOut === true,
@@ -206,6 +208,11 @@ export async function readAuthorizedModelAccounts(
 }
 export interface AutomaticModelRequest {
   readonly userId: UserId;
+  /**
+   * The AI account of the chat the work is about, or `ownAccount` for work on the person's own
+   * things: it runs on accounts of the same owner only, whatever else would be the better model.
+   */
+  readonly about: Pick<HarnessInstanceRecord, "providedBy">;
   readonly wants: (settings: AgentHomeSettings) => readonly ModelWant[];
   readonly original?: OriginalModelSelection | undefined;
   readonly canRun: ModelRunPredicate;
@@ -234,7 +241,7 @@ function resolveWithin(
   const resolved = resolveModelCandidates({
     wants: request.wants(settings),
     ...(original ? { original } : {}),
-    accounts: snapshot.accounts,
+    accounts: snapshot.accounts.filter((account) => sameAccountOwner(request.about, account)),
     excludedAccounts: excludedBackgroundAccounts(settings),
     canRun: request.canRun,
     now: Date.now(),
@@ -271,9 +278,12 @@ export function memoryPassModelRequest(input: {
   readonly environmentId: EnvironmentId;
   readonly accessMode?: ThreadAccessMode;
   readonly preferences?: ExecutionPreferences | undefined;
+  readonly company: CompanyPolicy | null;
   readonly runners: Pick<Runners, "canRunHarness" | "harnessAccessModes">;
 }): Omit<AutomaticModelRequest, "userId"> {
   return {
+    // A pass reads the person's own chats, notes and mail, so none runs on the company's account.
+    about: ownAccount,
     wants: (settings) => backgroundModelWants(settings, input.role),
     original:
       input.role === "deep" && input.preferences
@@ -282,6 +292,7 @@ export function memoryPassModelRequest(input: {
     canRun: personalExecution(input.runners, {
       environmentId: input.environmentId,
       accessMode: input.accessMode ?? DEFAULT_THREAD_ACCESS_MODE,
+      ceiling: input.company?.access ?? null,
     }),
   };
 }
@@ -294,7 +305,7 @@ export function memoryPassModelRequest(input: {
  */
 export async function readAutomaticModelPreview(
   dependencies: AutomaticModelDependencies & {
-    readonly store: Pick<OpensteerStore, "database">;
+    readonly store: Pick<OpensteerStore, "company" | "database">;
     readonly runners: Pick<
       Runners,
       "canRunHarness" | "harnessAccessModes" | "identityForEnvironment"
@@ -354,10 +365,13 @@ export async function readAutomaticModelPreview(
       usageLimited: chosen.usageLimited,
     };
   };
+  // A chat is named on an account of its own owner: here, of the one new tasks start on.
+  const startsOn = preferences.history[0]?.harnessInstanceId;
   return {
     file,
     excludedAccounts: [...excludedBackgroundAccounts(settings)],
     naming: inUse({
+      about: snapshot.harnesses.find(({ id }) => id === startsOn) ?? ownAccount,
       wants: (current) => backgroundModelWants(current, "naming"),
       canRun: backgroundTextSupport(runners),
     }),
@@ -365,6 +379,7 @@ export async function readAutomaticModelPreview(
       memoryPassModelRequest({
         role: "light",
         ...memoryBoundary("memory-light"),
+        company: store.company.policy,
         runners,
       }),
     ),
@@ -373,6 +388,7 @@ export async function readAutomaticModelPreview(
         role: "deep",
         ...memoryBoundary("memory-nightly"),
         preferences,
+        company: store.company.policy,
         runners,
       }),
     ),

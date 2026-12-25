@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { companyGateReason } from "@opensteer/protocol";
 import type {
   DesktopMainComputerStanding,
   DesktopPersonalAccountLinkStatus,
@@ -462,20 +463,24 @@ export function nextMainComputerStep(
   return { kind: "converged" };
 }
 
-/** Whether a failure is the account refusing a second Opensteer. */
-export function isSecondOpensteerRefusal(error: unknown): boolean {
+/** Whether a failure, or what caused it, was refused for this reason. */
+function refusedBecause(error: unknown, reason: string): boolean {
   for (let cause: unknown = error, depth = 0; cause && depth < 6; depth += 1) {
     if (
       typeof cause === "object" &&
       cause !== null &&
       "reason" in cause &&
-      (cause as { reason: unknown }).reason === "account-deployment-quota-exceeded"
+      (cause as { reason: unknown }).reason === reason
     )
       return true;
     cause = cause instanceof Error ? cause.cause : undefined;
   }
   return false;
 }
+
+/** Whether a failure is the account refusing a second Opensteer. */
+export const isSecondOpensteerRefusal = (error: unknown): boolean =>
+  refusedBecause(error, "account-deployment-quota-exceeded");
 
 /**
  * Who a pass works for: the account signed in and this Mac's own Opensteer when it began. A
@@ -527,6 +532,8 @@ export interface MainComputerReconcilerPorts {
 
 const firstBackoffMilliseconds = 5_000;
 const maxBackoffMilliseconds = 5 * 60_000;
+/** How often a Home that waits for its company is asked again: the person joins at any moment. */
+const companyGateMilliseconds = 15_000;
 
 /**
  * Runs `nextMainComputerStep` until it says converged or idle. One run at a time: a nudge while
@@ -751,16 +758,22 @@ export class MainComputerReconciler {
 
   #fail(error: unknown): void {
     this.#settledKey = null;
-    this.#ports.log?.("desktop.main-computer.reconcile-failed", error);
+    // Waiting for its company is a state of this Mac's Opensteer and no failure of it.
+    const waits = refusedBecause(error, companyGateReason);
+    if (!waits) this.#ports.log?.("desktop.main-computer.reconcile-failed", error);
     if (this.#disposed || this.#holds > 0) return;
-    this.#backoff =
-      this.#backoff === 0
+    this.#backoff = waits
+      ? 0
+      : this.#backoff === 0
         ? firstBackoffMilliseconds
         : Math.min(this.#backoff * 2, maxBackoffMilliseconds);
     this.#cancelTimer?.();
-    this.#cancelTimer = this.#setTimer(() => {
-      this.#cancelTimer = null;
-      void this.nudge();
-    }, this.#backoff);
+    this.#cancelTimer = this.#setTimer(
+      () => {
+        this.#cancelTimer = null;
+        void this.nudge();
+      },
+      waits ? companyGateMilliseconds : this.#backoff,
+    );
   }
 }

@@ -342,6 +342,20 @@ it.each(["ios", "android"])(
   },
 );
 
+it("adds no Messaging account while the company lets no agents connect, and says why", async () => {
+  state.os = "ios";
+  await open("messaging");
+  const add = () =>
+    [...state.pages.values()]
+      .flatMap(({ sections }) => sections)
+      .find(({ key }) => key === "providers")!;
+  await vi.waitFor(() => expect(add().rows.length).toBeGreaterThan(0));
+  expect(add().rows.some((entry) => entry.kind === "button" && !entry.disabled)).toBe(true);
+  await act(async () => host.mockCompany("limited"));
+  expect(add().rows.some((entry) => entry.kind === "button" && !entry.disabled)).toBe(false);
+  expect(add().footer).toEqual({ text: "Not allowed by Acme." });
+});
+
 it.each(["ios", "android"])("says an account with no chat has none yet, on %s", async (os) => {
   state.os = os;
   host = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("chats-empty") });

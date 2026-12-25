@@ -718,6 +718,15 @@ const RootStack = createNativeStackNavigator({
       ),
       options: { title: "Account" },
     },
+    SettingsCompany: {
+      screen: lazyScreen(
+        () =>
+          (
+            require("./company/settings-company-controller.js") as typeof import("./company/settings-company-controller.js")
+          ).SettingsCompanyScreen,
+      ),
+      options: { title: "Company" },
+    },
     YourName: {
       screen: lazyScreen(
         () =>
@@ -1042,6 +1051,7 @@ type OpensteerRootParamList = {
   readonly SettingsAiSharing: undefined;
   readonly SettingsGeneral: { readonly deploymentId: string };
   readonly SettingsAccount: { readonly deploymentId: string };
+  readonly SettingsCompany: { readonly deploymentId: string };
   readonly YourName: YourNameParams;
   readonly SettingsSessionDetail: { readonly deploymentId: string; readonly sessionId: string };
   readonly SettingsAccess: AccessPageParams;

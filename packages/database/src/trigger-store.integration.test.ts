@@ -1,3 +1,4 @@
+import { ofNoCompany, putCompanyInForce } from "./company.test-support.js";
 import { scheduleRanLateAfterMs } from "./trigger-store.js";
 import { personTaskReader } from "./task-reader.js";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
@@ -51,11 +52,13 @@ integration.sequential("Trigger failure auto-pause", () => {
     const clone = await cloneTestDatabase("host");
     const databaseUrl = clone.url;
     const { database } = await ownTestDatabaseProducer(databaseUrl, async () => {
-      const database = createDatabase({
-        applicationName: "opensteer-trigger-failure-integration-test",
-        connectionString: databaseUrl,
-        maxConnections: 4,
-      });
+      const database = ofNoCompany(
+        createDatabase({
+          applicationName: "opensteer-trigger-failure-integration-test",
+          connectionString: databaseUrl,
+          maxConnections: 4,
+        }),
+      );
       return {
         database,
         close: () => database.destroy(),
@@ -3911,7 +3914,7 @@ integration.sequential("Trigger failure auto-pause", () => {
 
     // Race: anchor becomes held in seam.afterDueRead -> claimDueSchedules holds without firing or pausing.
     const secondDue = advanced.nextFireAt!;
-    await using other = createDatabase({ connectionString: storeFixture.databaseUrl });
+    await using other = ofNoCompany(createDatabase({ connectionString: storeFixture.databaseUrl }));
     const raceClaim = await triggers.claimDueSchedules(new Date(secondDue.getTime() + 1_000), 64, {
       afterDueRead: async () => {
         await other
@@ -4027,6 +4030,254 @@ integration.sequential("Trigger failure auto-pause", () => {
         triggerId: activation.triggerId,
       }),
     ).rejects.toThrow("Watch activation is no longer active");
+  });
+
+  const noProgram =
+    "Acme wants you asked before every command, and an automation runs with nobody there to ask. So none runs here until that limit goes.";
+  /** A Home whose company sets this access, and one automation of the person's for each way to run. */
+  async function limitedHome(storeFixture: StoreFixture, suffix: string) {
+    const { createFixture, database, store, triggers } = storeFixture;
+    const fixture = await createFixture(suffix);
+    const create = (name: string, source: Parameters<typeof triggers.create>[0]["source"]) =>
+      triggers.create({
+        actorThreadId: null,
+        anchorThreadId: fixture.threadId,
+        createdBy: fixture.userId,
+        idempotencyKey: name,
+        name,
+        script: { interpreter: null, text: "console.log('ok')" },
+        source,
+        ...(source.kind === "webhook" ? { webhookRouteKey: `whk_${randomUUID()}` } : {}),
+      });
+    return {
+      fixture,
+      create,
+      limit: (access: string | null) =>
+        putCompanyInForce(database, { name: "Acme", ...(access ? { limits: { access } } : {}) }),
+      /** What the automation's page and the list of them say. */
+      said: async (id: Awaited<ReturnType<typeof create>>["trigger"]["id"]) => {
+        const detail = await triggers.getForOwner(id, fixture.userId, 25, personTaskReader);
+        const listed = await triggers.listForOwner({
+          reader: personTaskReader,
+          ownerId: fixture.userId,
+        });
+        const row = listed.find((trigger) => trigger.id === id);
+        expect(row?.waitingReason).toBe(detail!.trigger.waitingReason);
+        expect(detail!.trigger.status).toBe("active");
+        return detail!.trigger.waitingReason;
+      },
+      pending: async () =>
+        (await store.listPendingCommands()).filter(({ type }) => type === "trigger.execute").length,
+    };
+  }
+
+  it("runs none below Auto, says why, and runs them again when the limit goes", async ({
+    storeFixture,
+  }) => {
+    const { database, store, triggers } = storeFixture;
+    const { create, fixture, limit, pending, said } = await limitedHome(
+      storeFixture,
+      "programs-held",
+    );
+    const schedule = await create("Every minute", {
+      kind: "schedule",
+      schedule: { expression: "* * * * *", kind: "cron", timezone: "UTC" },
+    });
+    const webhook = await create("From outside", { kind: "webhook" });
+    const due = new Date("2026-06-01T10:00:00.000Z");
+    const nextFireAt = async () =>
+      (
+        await database
+          .selectFrom("triggers")
+          .select("nextFireAt")
+          .where("id", "=", schedule.trigger.id)
+          .executeTakeFirstOrThrow()
+      ).nextFireAt?.toISOString();
+    await database
+      .updateTable("triggers")
+      .set({ nextFireAt: due })
+      .where("id", "=", schedule.trigger.id)
+      .execute();
+    const manual = (key: string, { trigger } = webhook) =>
+      triggers.enqueueManual({
+        actorThreadId: null,
+        idempotencyKey: key,
+        ownerId: fixture.userId,
+        payload: null,
+        triggerId: trigger.id,
+      });
+    const send = () =>
+      triggers.enqueueWebhook({
+        headers: {},
+        method: "POST",
+        payload: null,
+        routeKey: webhook.trigger.webhookRouteKey!,
+      });
+    // One that waited for its computer as the limit came.
+    const occurrence = await manual("before the limit");
+    expect(await pending()).toBe(1);
+
+    for (const access of ["approval-required", "auto-accept-edits"]) {
+      limit(access);
+      for (const { trigger } of [schedule, webhook]) expect(await said(trigger.id)).toBe(noProgram);
+      // No program reaches a computer, whatever starts it.
+      expect(await pending()).toBe(0);
+      expect(await triggers.nextScheduleAt()).toBeNull();
+      expect(
+        (await triggers.claimDueSchedules(new Date(due.getTime() + 60_000))).occurrences,
+      ).toEqual([]);
+      await expect(manual(`under ${access}`, schedule)).rejects.toMatchObject({
+        message: noProgram,
+      });
+      // Whoever sends a webhook tries again later, and hears nothing of the company.
+      await expect(send()).rejects.toMatchObject({
+        code: "resource_exhausted",
+        message: "This webhook takes nothing right now",
+      });
+      // One listed in the moment the limit came is not handed out either, and not lost.
+      expect(await store.claimCommand(occurrence.commandId, access)).toBeNull();
+      // A new one may be made, and says it at once.
+      expect((await create(`Made under ${access}`, { kind: "webhook" })).trigger).toMatchObject({
+        status: "active",
+        waitingReason: noProgram,
+      });
+    }
+
+    // Under Auto, and without a limit, everything is as it always was.
+    for (const access of ["auto", null]) {
+      limit(access);
+      expect(await said(schedule.trigger.id)).toBeNull();
+      expect(await said(webhook.trigger.id)).toBeNull();
+    }
+    expect(await nextFireAt()).toBe(due.toISOString());
+    expect(await pending()).toBe(1);
+    expect((await send()).occurrence.status).toBe("pending");
+    const { occurrences } = await triggers.claimDueSchedules(new Date(due.getTime() + 60_000));
+    expect(occurrences.map(({ triggerId }) => triggerId)).toEqual([schedule.trigger.id]);
+    await store.claimCommand(occurrence.commandId, "after");
+    expect(
+      await triggers.startExecution({
+        commandId: occurrence.commandId,
+        runnerBootId: "boot",
+        runnerId: fixture.runnerId,
+      }),
+    ).toBeTruthy();
+  });
+
+  it("stops a watch while it may not run, and starts it again after", async ({ storeFixture }) => {
+    const { createWatchTrigger, detail, triggers } = storeFixture;
+    const { fixture, limit, said } = await limitedHome(storeFixture, "programs-watch");
+    const { trigger } = await createWatchTrigger(fixture, "programs-watch");
+    const running = async () => {
+      const { activations } = await triggers.reconcileWatchesForRunner({
+        environmentId: fixture.environmentId,
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+        runnerBootId: "watch-boot",
+        runnerConnectionGeneration: 1,
+        runnerId: fixture.runnerId,
+      });
+      return activations.length;
+    };
+    expect(await running()).toBe(1);
+    limit("auto-accept-edits");
+    // Its computer ends what it is not told of; the person's choice stays.
+    expect(await running()).toBe(0);
+    expect(await said(trigger.id)).toBe(noProgram);
+    expect((await detail(trigger.id, fixture.userId)).activation).toMatchObject({
+      desired: "active",
+    });
+    limit(null);
+    expect(await running()).toBe(1);
+  });
+
+  it("ends another agent's program and watch as the company allows none, and starts the watch again after", async ({
+    storeFixture,
+  }) => {
+    const { createFixture, database, store, triggers } = storeFixture;
+    const fixture = await createFixture("company-agent-programs");
+    const connections = new AgentConnectionStore(database);
+    const connection = await connections.create({
+      userId: fixture.userId,
+      label: "Outside agent",
+      clientName: "Outside agent",
+      accessMode: "full-access",
+      resource: "http://127.0.0.1/mcp",
+      expiresAt: new Date(Date.now() + 60 * 60_000),
+      grant: everythingAgentGrant,
+    });
+    await connections.connect(connection.id, { accessHash: "outside-programs" });
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: connection.id })
+      .where("id", "=", fixture.threadId)
+      .execute();
+    const create = (name: string, source: Parameters<typeof triggers.create>[0]["source"]) =>
+      triggers.create({
+        actorConnectionId: connection.id,
+        actorThreadId: null,
+        anchorThreadId: fixture.threadId,
+        createdBy: fixture.userId,
+        idempotencyKey: name,
+        name,
+        script: { interpreter: null, text: "console.log('ok')" },
+        source,
+        ...(source.kind === "webhook" ? { webhookRouteKey: `whk_${randomUUID()}` } : {}),
+      });
+    const watch = await create("A watch", { kind: "watch" });
+    const program = await create("A program", { kind: "webhook" });
+    const watches = async () => {
+      const { activations } = await triggers.reconcileWatchesForRunner({
+        environmentId: fixture.environmentId,
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+        runnerBootId: "company-boot",
+        runnerConnectionGeneration: 1,
+        runnerId: fixture.runnerId,
+      });
+      return activations.map(({ activation }) => activation);
+    };
+    const [running] = await watches();
+    expect(running?.triggerId).toBe(watch.trigger.id);
+    const firing = await triggers.enqueueManual({
+      actorConnectionId: connection.id,
+      actorThreadId: null,
+      ownerId: fixture.userId,
+      triggerId: program.trigger.id,
+    });
+    await store.claimCommand(firing.commandId, "company-agent-programs");
+    await triggers.startExecution({
+      commandId: firing.commandId,
+      runnerBootId: "company-boot",
+      runnerId: fixture.runnerId,
+    });
+
+    const stopped: string[] = [];
+    const cleanUp = () =>
+      store.driveConnectionCleanups({
+        stopper: {
+          stop: async (attempt) => {
+            stopped.push(`${attempt.kind} ${attempt.id}`);
+            return "ended";
+          },
+        },
+      });
+    putCompanyInForce(database, { name: "Acme", limits: { companyOnly: ["agents"] } });
+    await connections.endAllWork();
+    expect((await cleanUp()).failures).toEqual([]);
+    expect(stopped.toSorted()).toEqual([`occurrence ${firing.id}`, `watch ${running!.id}`]);
+    expect(await watches()).toEqual([]);
+    // The agent's automations are as they were, and its connection stands.
+    expect((await connections.list(fixture.userId)).map(({ id }) => id)).toEqual([connection.id]);
+
+    // Whichever comes first with the limit gone, the cleanup or the watch, it runs again.
+    putCompanyInForce(database, null);
+    await cleanUp();
+    const [again] = await watches();
+    expect(again).toMatchObject({ desired: "active", triggerId: watch.trigger.id });
+    expect(again?.id).not.toBe(running!.id);
+    stopped.length = 0;
+    await cleanUp();
+    expect(stopped).toEqual([]);
+    expect((await watches()).map(({ id }) => id)).toEqual([again!.id]);
   });
 
   /**

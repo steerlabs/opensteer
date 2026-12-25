@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { threadPlacementOptions, type HostSnapshot } from "@opensteer/client/host";
-import { MockHostClient } from "@opensteer/client/mock";
+import { MockHostClient, mockCompanyState } from "@opensteer/client/mock";
 
 /*
  * How Settings → AI could show another computer's accounts than the reader thinks:
@@ -17,7 +17,10 @@ import { MockHostClient } from "@opensteer/client/mock";
  */
 
 const shell = vi.hoisted(() => ({ current: null as unknown, hereId: null as string | null }));
-vi.mock("../../app-shell.js", () => ({ useShell: () => shell.current }));
+vi.mock("../../app-shell.js", () => ({
+  useOptionalShell: () => shell.current,
+  useShell: () => shell.current,
+}));
 vi.mock("../../computers/here.js", () => ({ useHereId: () => shell.hereId }));
 
 const { AiEnginesSection } = await import("./ai-engines.js");
@@ -314,6 +317,14 @@ describe("choosing between computers", () => {
     const page = await mount();
     const link = page.container.querySelector<HTMLAnchorElement>('a[href="/settings/devices"]');
     expect(link?.getAttribute("aria-label")).toBe("Connect another computer");
+    // The company allows no others: nothing leads on, and it says so.
+    page.client.mockCompany("limited");
+    await page.render([macBookId, studioId, mainId]);
+    expect(page.container.querySelector('a[href="/settings/devices"]')).toBeNull();
+    const off = page.container.querySelector<HTMLButtonElement>(
+      '[aria-label="Connect another computer: Not allowed by Acme."]',
+    );
+    expect(off).toMatchObject({ disabled: true, title: off!.getAttribute("aria-label") });
   });
 
   it("keeps the selected computer in detail URLs and clears invalid detail parameters", async () => {
@@ -539,6 +550,19 @@ describe("many computers", () => {
       );
     return { ...page, rows: options };
   }
+
+  it("say in their list that the company allows no others", async () => {
+    const page = await mountMany();
+    const { snapshot } = shell.current as { snapshot: HostSnapshot };
+    const company = mockCompanyState("limited");
+    shell.current = { ...(shell.current as object), snapshot: { ...snapshot, company } };
+    await page.follow(mainId);
+    await page.openList();
+    expect(page.list()!.querySelector("a")).toBeNull();
+    const add = [...page.list()!.querySelectorAll("button")].at(-1)!;
+    expect(add).toMatchObject({ disabled: true, textContent: "Connect another computer" });
+    expect(page.list()!.textContent).toContain("Not allowed by Acme.");
+  });
 
   it("take one button, marked when another of them has an account to sign in to", async () => {
     const page = await mountMany();

@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -299,7 +300,7 @@ interface Expected {
 /** What an old Home may hold and no Home makes now. None of it keeps the person from their Home. */
 it.each(Object.keys(damages))("starts an old Home with %s, and loosens nothing", async (damage) => {
   const clone = await cloneTestDatabase("host");
-  const db = createDatabase({ connectionString: clone.url });
+  const db = ofNoCompany(createDatabase({ connectionString: clone.url }));
   let host: Awaited<ReturnType<typeof start>> | undefined;
   try {
     await loadReleasedHome(clone.url, "0.1.808");

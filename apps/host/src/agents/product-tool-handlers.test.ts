@@ -1,3 +1,4 @@
+import { standInModelAccess } from "@opensteer/database/test-support/model-access";
 import { BrowserSurfaceIdSchema } from "@opensteer/protocol";
 import { messageItem } from "../mcp/thread-items.js";
 import type { AgentTriggerManager } from "../mcp/handlers/triggers.js";
@@ -1332,7 +1333,7 @@ function makeService(options: {
     },
     readAgentTaskWork: async () => new Map(),
     listEnvironmentsForUser,
-    getAllowedModels: async () => undefined,
+    ...standInModelAccess(),
     getHarnessCatalog: async () =>
       options.harnessCatalog === undefined ? readyCatalog() : options.harnessCatalog,
     listHarnessCatalogs: async () => [],

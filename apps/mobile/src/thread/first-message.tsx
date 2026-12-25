@@ -125,10 +125,13 @@ export function firstMessageBlocker(input: {
   readonly attachmentsReady: boolean;
   /** The first accounts read has landed; before it, none listed means not known yet. */
   readonly accountsKnown?: boolean;
+  /** The company that allows no AI accounts but its own. */
+  readonly accountsOnlyFrom?: string | null;
   readonly execution: NewTaskExecution;
 }): FirstMessageBlocker | null {
   const wait = (reason: string): FirstMessageBlocker => ({ choose: false, reason });
-  const { blocked, blockedPlacement, computers, placements, runnable, selection } = input.execution;
+  const { blocked, blockedPlacement, blockedReason, computers, placements, runnable, selection } =
+    input.execution;
   if (computers.selected && !canStartTaskOnComputer(computers.selected)) {
     return wait(
       computers.options.some(canStartTaskOnComputer)
@@ -160,6 +163,7 @@ export function firstMessageBlocker(input: {
         reason: `${accountGettingReady(preparing.accountName)}. You can send as soon as it is done. What you write here is kept.`,
       };
     }
+    if (blockedReason !== null) return wait(blockedReason);
     if (blockedPlacement !== null)
       return wait(`${blockedPlacement.accountName}: ${blockedPlacement.detail}`);
     if (blocked !== null)
@@ -175,10 +179,15 @@ export function firstMessageBlocker(input: {
       return wait(
         `Tap the message field, then Choose AI to sign in on ${signIn.whereLabel}. What you write here is kept.`,
       );
+    if (input.accountsOnlyFrom)
+      return wait(
+        `No AI account from ${input.accountsOnlyFrom} is ready yet. What you write here is kept.`,
+      );
     return wait(
       "Connect an AI account in Opensteer on your computer or the web to start. What you write here is kept.",
     );
   }
+  if (blockedReason !== null) return { choose: true, reason: blockedReason };
   if (blockedPlacement !== null) {
     return {
       choose: true,
@@ -617,6 +626,7 @@ export function FirstMessageComposer(props: {
     <ComposerPills
       accessMode={props.execution.accessMode}
       accessModes={placement?.accessModes ?? null}
+      withheldAccessModes={placement?.withheldAccessModes}
       disabledReason={started || sending ? "Wait for the current change to finish." : null}
       blockedReason={
         props.execution.accessReason ??

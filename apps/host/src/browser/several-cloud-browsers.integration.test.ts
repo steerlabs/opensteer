@@ -1,7 +1,13 @@
 import { checkAttachment, checkDepartedInput } from "./attachment-contract.test-support.js";
 import { once } from "node:events";
-import { createId } from "@opensteer/core";
-import { AgentConnectionStore, TriggerStore } from "@opensteer/database";
+import { createId, everythingAgentGrant } from "@opensteer/core";
+import {
+  AgentConnectionStore,
+  agentWorkBinding,
+  openAgentWork,
+  TriggerStore,
+} from "@opensteer/database";
+import { putCompanyInForce } from "@opensteer/database/test-support/company";
 import { describeStore, type StoreFixture } from "@opensteer/database/test-support/store";
 import { BrowserPlacementSchema } from "@opensteer/protocol";
 import { sql } from "kysely";
@@ -314,6 +320,97 @@ describeStore("Several cloud browsers of one Home", (it) => {
       const before = await refusal();
       f.home.main.missing = "unlisted";
       expect(await refusal()).toEqual(before);
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("lets another agent do nothing more over what it has open once the company allows none", async ({
+    storeFixture,
+  }) => {
+    const f = await twoBrowsers(storeFixture, "agent-with-a-browser-and-a-limit");
+    const { browser, database, ownerId, personal } = f;
+    try {
+      const connections = new AgentConnectionStore(database);
+      const { id: connectionId } = await connections.create({
+        userId: ownerId,
+        label: "Outside agent",
+        clientName: "Outside agent",
+        accessMode: "full-access",
+        resource: "http://127.0.0.1/mcp",
+        expiresAt: new Date(Date.now() + 60 * 60 * 1_000),
+        grant: everythingAgentGrant,
+      });
+      await connections.connect(connectionId, { accessHash: "outside-agent" });
+      const { generation } = await openAgentWork(database, { connectionId, userId: ownerId });
+      const authority = { ownerId, agentBindingId: agentWorkBinding(connectionId, generation) };
+      const session = { ...authority, sessionId: personal.sessionId };
+      await browser.openAgentSession(session);
+      const { tabId } = await browser.openAgentTab(
+        { ...authority, owner: { kind: "agent", connectionId } },
+        { identity: { kind: "profile", profile: personal.profileId }, operationKey: "its own" },
+      );
+      const { ticket } = await browser.issueStandardCdpTicket({
+        authority,
+        browserSessionId: personal.sessionId,
+        mode: "session",
+        seedTabId: tabId,
+      });
+      const client = await browser.attachStandardCdpForAgent(
+        browser.standardCdpTickets.consume(ticket)!,
+        new AbortController().signal,
+      );
+      const relay = await browser.attachCdpForAgent(session, () => {});
+      const roads = {
+        "its open client": () => client.reauthorize(),
+        "a command over its open connection": () => relay.request({ method: "Target.getTargets" }),
+        "a new session": () => browser.openAgentSession(session),
+      };
+      const answers = () =>
+        Promise.all(
+          Object.values(roads).map((road) =>
+            road().then(
+              () => "goes on",
+              () => "refused",
+            ),
+          ),
+        );
+      const all = (answer: string) => Object.values(roads).map(() => answer);
+      const limited = (limits: object) =>
+        putCompanyInForce(database, { name: "Acme", limits: { ...limits } });
+      expect(await answers()).toEqual(all("goes on"));
+      limited({ companyOnly: ["computers"] });
+      expect(await answers()).toEqual(all("goes on"));
+      limited({ companyOnly: ["agents"] });
+      expect(await answers()).toEqual(all("refused"));
+      // Its work ends as a narrowed grant ends it: what it had open is over for good. With the limit
+      // gone its next call opens new work, in the same browser and without signing in again.
+      await connections.endAllWork();
+      await f.store.driveConnectionCleanups();
+      putCompanyInForce(database, null);
+      expect(await answers()).toEqual(all("refused"));
+      const next = await openAgentWork(database, { connectionId, userId: ownerId });
+      expect(next.generation).toBeGreaterThan(generation);
+      const anew = { ownerId, agentBindingId: agentWorkBinding(connectionId, next.generation) };
+      await browser.openAgentSession({ ...anew, sessionId: personal.sessionId });
+      const another = await browser.attachCdpForAgent(
+        { ...anew, sessionId: personal.sessionId },
+        () => {},
+      );
+      expect(titles(await another.request({ method: "Target.getTargets" }))).toContain("T-mail");
+      const { ticket: nextTicket } = await browser.issueStandardCdpTicket({
+        authority: anew,
+        browserSessionId: personal.sessionId,
+        mode: "session",
+        seedTabId: tabId,
+      });
+      const reopened = await browser.attachStandardCdpForAgent(
+        browser.standardCdpTickets.consume(nextTicket)!,
+        new AbortController().signal,
+      );
+      await reopened.reauthorize();
+      reopened.close();
+      client.close();
     } finally {
       await f.close();
     }

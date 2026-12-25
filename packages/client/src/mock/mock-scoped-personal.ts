@@ -803,32 +803,35 @@ export function mockInputQueue(
     paused: queue.paused,
     steerRunId: queue.steerRunId,
     revision,
-    items: queue.items.map(({ message, input, lease, execution, waitsFor, ...actions }, index) => ({
-      message: {
-        id: message.id,
-        revision: message.edit?.revision ?? 0,
-        ...(message.edit ? { edit: message.edit } : {}),
-        author: message.author,
-        createdAt: message.createdAt,
-        preview: messageBody(message.content),
-        attachments: message.content.filter((part) => part.type === "artifact").slice(0, 6),
-        truncated: false,
-      },
-      input: {
-        messageId: input.messageId,
-        queueRank: String(index),
-        state: input.state,
-        ...(execution ? { execution: MessageExecutionViewSchema.parse(execution) } : {}),
-        ...(waitsFor ? { waitsFor } : {}),
-      },
-      lease: lease
-        ? {
-            deviceLabel: lease.deviceLabel,
-            expiresAt: lease.expiresAt,
-            ownedBySession: ownsLease(lease.leaseId, message.id),
-          }
-        : null,
-      ...actions,
-    })),
+    items: queue.items.map(
+      ({ message, input, lease, execution, waitsFor, waitingReason, ...actions }, index) => ({
+        message: {
+          id: message.id,
+          revision: message.edit?.revision ?? 0,
+          ...(message.edit ? { edit: message.edit } : {}),
+          author: message.author,
+          createdAt: message.createdAt,
+          preview: messageBody(message.content),
+          attachments: message.content.filter((part) => part.type === "artifact").slice(0, 6),
+          truncated: false,
+        },
+        input: {
+          messageId: input.messageId,
+          queueRank: String(index),
+          state: input.state,
+          ...(execution ? { execution: MessageExecutionViewSchema.parse(execution) } : {}),
+          ...(waitsFor ? { waitsFor } : {}),
+          ...(waitingReason ? { waitingReason } : {}),
+        },
+        lease: lease
+          ? {
+              deviceLabel: lease.deviceLabel,
+              expiresAt: lease.expiresAt,
+              ownedBySession: ownsLease(lease.leaseId, message.id),
+            }
+          : null,
+        ...actions,
+      }),
+    ),
   };
 }

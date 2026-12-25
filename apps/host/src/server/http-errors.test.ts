@@ -1,9 +1,24 @@
-import { hostApi } from "@opensteer/protocol";
+import { AccountOwnerChanges, createId } from "@opensteer/core";
+import { hostApi, HostApiErrorSchema } from "@opensteer/protocol";
 import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import { normalizeHostError } from "./http-errors.js";
 
 describe("normalizeHostError", () => {
+  it("names the AI account a chat would go on with", () => {
+    const account = createId("harnessInstance");
+    const { error } = normalizeHostError(
+      new AccountOwnerChanges({ byCompany: true, id: account, name: "Acme AI" }, false),
+    );
+    expect(HostApiErrorSchema.parse(error)).toEqual({
+      account,
+      code: "conflict",
+      message: "This chat would go on with Acme AI, your company's account.",
+      reason: "company-account-changes",
+      retryable: false,
+    });
+  });
+
   it("identifies the field that failed request validation", () => {
     const schema = z.strictObject({
       input: z.strictObject({

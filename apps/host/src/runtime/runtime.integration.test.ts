@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { asRemoteAccessStep } from "../access/remote-access-operation.test-support.js";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import { testResourceData } from "../server/test-host-api-request.js";
@@ -598,7 +599,7 @@ integration("Host vertical slice", () => {
     await runtime.close();
     runtime = undefined;
 
-    const seedDatabase = createDatabase({ connectionString: config.databaseUrl });
+    const seedDatabase = ofNoCompany(createDatabase({ connectionString: config.databaseUrl }));
     const seedStore = new OpensteerStore(seedDatabase);
     const connections = new AgentConnectionStore(seedDatabase);
     const triggers = new TriggerStore(seedDatabase);
@@ -2014,9 +2015,11 @@ integration("Host vertical slice", () => {
     dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-restart-integration-"));
     const hostPort = await freePort();
     const hostInstance = await loadOrCreateHostInstance(dataDirectory);
-    const seedDatabase = createDatabase({
-      connectionString: databaseUrl ?? "postgres://unconfigured",
-    });
+    const seedDatabase = ofNoCompany(
+      createDatabase({
+        connectionString: databaseUrl ?? "postgres://unconfigured",
+      }),
+    );
     const seedStore = new OpensteerStore(seedDatabase);
     const ownerId = await seedStore.createUser("Alex");
     await seedStore.ensureDeployment({

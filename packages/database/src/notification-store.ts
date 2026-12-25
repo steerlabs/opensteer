@@ -940,7 +940,7 @@ async function connectionFloor(
 ): Promise<{ readonly minimumGrantRevision: number | null } | null> {
   const connection = await tx
     .selectFrom("agentConnections")
-    .select(["cleanupMinimumGrantRevision", liveConnection().as("live")])
+    .select(["cleanupMinimumGrantRevision", liveConnection(tx).as("live")])
     .where("id", "=", connectionId)
     .forShare()
     .executeTakeFirst();

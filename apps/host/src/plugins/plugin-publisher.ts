@@ -12,6 +12,9 @@ import {
 } from "@opensteer/core";
 import {
   admitPluginPublisher,
+  assertHomeTakesChanges,
+  assertPluginSourceAllowed,
+  assertPluginAllowed,
   commandNotFoundMessage,
   type AgentConnectionStore,
   type AuthoritySubject,
@@ -49,7 +52,7 @@ import type {
   ServerPublishInput,
   StagedServer,
 } from "./parts/server-part.js";
-import type { CatalogRelease, PluginCatalog } from "./plugin-catalog.js";
+import type { CatalogRelease, PluginCatalog, ReleaseDocument } from "./plugin-catalog.js";
 import type { PluginComputer } from "./plugin-computers.js";
 import type { PluginHosting } from "./plugin-hosting.js";
 
@@ -58,6 +61,10 @@ type Install = Extract<PluginCommand, { type: "plugins.install" }>;
 type Activate = Extract<PluginCommand, { type: "plugins.version.activate" }>;
 type Remove = Extract<PluginCommand, { type: "plugins.remove" }>;
 type Update = Extract<PluginCommand, { type: "plugins.update" }>;
+type Added = { pluginId: string } & (
+  | (Extract<SandboxInstall, { status: "installed" }> & { readonly version: number })
+  | Exclude<SandboxInstall, { status: "installed" }>
+);
 /** A signed Mac app from the catalog: `ServerPart` places it without starting anything. */
 type AppServer = Extract<CatalogDocument, { server: unknown }>["server"] & {
   readonly targetDeviceId: DeviceId;
@@ -80,6 +87,8 @@ export interface PublisherContext {
    */
   readonly readmit?: PluginAdmission;
   readonly signal?: AbortSignal;
+  /** The Home carrying out its company's rules, which alone may touch a plugin the company gave. */
+  readonly company?: true;
 }
 
 /** The Host supplies this from dispatch. The store verifies the parent and its grant at commit. */
@@ -333,9 +342,10 @@ export class PluginPublisher {
     context: PublisherContext,
     command: Install,
     release?: CatalogRelease,
-  ): Promise<{ pluginId: string } & SandboxInstall> {
+  ): Promise<Added> {
     const { source } = command;
     if (source.kind !== "catalog")
+      // A plugin of the person's own: refused by the reservation where only the company's may be.
       return this.#add(context, command, {
         name: source.name,
         upstream: { origin: source.kind, url: source.url },
@@ -343,8 +353,11 @@ export class PluginPublisher {
       });
     const { owner } = context;
     await beforeEffect(this.#admission(context, command, false)(this.#options.database));
+    // The company's is another one than the person's of the same name in the catalog.
+    const given = release?.company?.key;
     const has = (await this.#plugins.fromCatalog(owner)).find(
-      (plugin) => plugin.source.id === source.catalogId,
+      ({ source: from }) =>
+        from.id === (release?.id ?? source.catalogId) && from.company?.key === given,
     );
     const placed = has && (await this.#plugins.get(owner, has.id));
     const platforms = placed?.version?.server?.platforms;
@@ -362,7 +375,7 @@ export class PluginPublisher {
         pluginId,
         deviceId,
       });
-      return { pluginId, status: "installed" };
+      return { pluginId, version: has.activeVersion, status: "installed" };
     }
     const listed = release ?? (await this.#options.catalog.release(source.catalogId));
     const { name } = listed;
@@ -429,30 +442,30 @@ export class PluginPublisher {
     command: Install | Update,
     input: {
       readonly name: string;
-      readonly document:
-        | { readonly source: SandboxSource }
-        | Pick<Extract<CatalogDocument, { files: unknown }>, "files">
-        | Omit<Extract<CatalogDocument, { server: unknown }>, "package">;
+      readonly document: ReleaseDocument;
       readonly release?: CatalogRelease;
       /** Where a document that is not the catalog's comes from. */
-      readonly upstream?: Exclude<PluginSource, { origin: "catalog" }>;
+      readonly upstream?: Exclude<PluginSource, { origin: "catalog" | "company" }>;
       readonly deviceId?: DeviceId;
       readonly automatic?: true;
     },
-  ): Promise<
-    | { pluginId: string; version: number; status: "installed"; warnings?: readonly string[] }
-    | ({ pluginId: string } & Exclude<SandboxInstall, { status: "installed" }>)
-  > {
+  ): Promise<Added> {
     const { owner } = context;
     const { release, document, automatic } = input;
     const key = publishKey(context, command);
     const admit = this.#admission(context, command, false);
     const execution = await beforeEffect(admit(this.#options.database));
+    // Only the company's own files and servers are nobody else's; what it gives of ours stays ours.
+    const given = release?.company;
+    const onlyTheirs = !!given && !("package" in document);
     const upstream: PluginUpstream | undefined = release && {
       id: release.id,
+      ...(onlyTheirs ? { origin: "company" as const } : {}),
+      ...(given ? { company: { key: given.key } } : {}),
       digest: release.digest,
       ...(release.default ? { default: true } : {}),
-      ...(automatic ? {} : { asked: true }),
+      // The company's word goes over a version somebody made, as the person's own update does.
+      ...(automatic && !given ? {} : { asked: true }),
     };
     const reservation = await beforeEffect(
       this.#plugins.reserve({
@@ -461,12 +474,14 @@ export class PluginPublisher {
         name: input.name,
         ...key,
         originConnectionId: execution.agentConnection?.agentConnectionId ?? null,
+        ...(given ? { company: true as const } : {}),
         ...(release
           ? {
               source: {
-                origin: "catalog" as const,
+                origin: onlyTheirs ? ("company" as const) : ("catalog" as const),
                 id: release.id,
                 installed: { version: 1, digest: release.digest },
+                ...(given && !onlyTheirs ? { company: { key: given.key } } : {}),
               },
             }
           : input.upstream
@@ -583,6 +598,9 @@ export class PluginPublisher {
     // Chosen already, it is tried again on a Mac that could not take it.
     if (target.version === current.version!.version) return onMacs();
     if (current.version!.sandbox && !target.sandbox) throw sandboxStays();
+    await beforeEffect(
+      (async () => assertPluginSourceAllowed(this.#options.database, current.source, "changed"))(),
+    );
     // Kept for 0.1.808: refuse activating a version with a server part on an unsupported computer
     // before stopping a waiting server or committing the version switch.
     if (target.sandbox && target.server && current.installations.length > 1)
@@ -668,12 +686,17 @@ export class PluginPublisher {
   async remove(context: PublisherContext, command: Remove): Promise<void> {
     const { owner } = context;
     const { pluginId } = command;
-    const admit = this.#admission(context, command, false);
+    // What the company takes back is no new work: it goes also from a Home that may start none.
+    const admit = context.company
+      ? (database: Kysely<DatabaseSchema>) => beforeEffect(assertHomeTakesChanges(database))
+      : this.#admission(context, command, false);
     const versions = await beforeEffect(
       (async () => {
         await admit(this.#options.database);
         const versions = await this.#plugins.versions(owner, pluginId);
         if (versions.length === 0) throw notFound();
+        if (!context.company)
+          await assertPluginAllowed(this.#options.database, pluginId, "removed");
         return versions;
       })(),
     );
@@ -681,6 +704,7 @@ export class PluginPublisher {
       await this.#options.sandbox.remove(
         pluginId,
         async () => void (await admit(this.#options.database)),
+        context.company,
       );
     else await this.#plugins.markDeleting(owner, pluginId, async (tx) => void (await admit(tx)));
     this.#options.hosting.endVisits(pluginId);

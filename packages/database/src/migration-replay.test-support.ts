@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { companyConnectionMigrationName } from "./company-connection-migration.js";
 import { onePluginMigrationName } from "./one-plugin-migration.js";
 import {
   IdentifierNode,
@@ -235,6 +236,7 @@ const fixtureSchemaMigrations = new Set<string>([
   aiSetupMigrationName,
   causalChainsWithoutBudgetsMigrationName,
   hostedNameMigrationName,
+  companyConnectionMigrationName,
 ]);
 
 export async function initializePluginHistory(

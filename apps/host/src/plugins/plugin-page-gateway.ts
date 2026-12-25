@@ -9,12 +9,14 @@ import {
 import { Readable, type Duplex } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import {
+  notAllowedByCompany,
   AppIdSchema,
   AuthSessionIdSchema,
   OpensteerError,
   UserIdSchema,
   appMaxBytes,
   type AuthenticatedSession,
+  type AuthSessionId,
   type DeploymentId,
   type UserId,
 } from "@opensteer/core";
@@ -251,6 +253,8 @@ interface PluginPageGatewayOptions {
   /** The bridge a phone interface's screens have instead: plugin calls as the person, nothing more. */
   screensBridge?: Pick<AppBridgeService, "info" | "rpc" | "openEvents">;
   identity: Pick<IdentityService, "isSessionCurrent">;
+  /** Whether a login of the person's other devices may open a page now. */
+  devicesAllowed?: () => boolean;
   signingKey: Uint8Array;
   canonicalOrigin: string;
   /** This Home's own Deployment id, used to admit its custom desktop UI origin as a frame ancestor. */
@@ -273,7 +277,10 @@ interface PluginPageGatewayOptions {
 export class PluginPageGateway {
   readonly #tickets = new Map<string, { identity: AppIdentity; expiry: number }>();
   readonly #sockets = new Map<Duplex, number>();
-  readonly #admitted = new Map<string, Set<{ controller: AbortController; socket: Duplex }>>();
+  readonly #admitted = new Map<
+    string,
+    Set<{ controller: AbortController; socket: Duplex; sessionId: string; check: () => void }>
+  >();
   readonly #options: PluginPageGatewayOptions;
   /** Desktop UI origins permitted to frame this Home's apps: stock desktop plus this Home's own UI. */
   readonly #desktopParents: readonly string[];
@@ -289,6 +296,12 @@ export class PluginPageGateway {
       entry.socket.destroy();
     }
     this.#admitted.delete(pluginId);
+  }
+
+  /** A login ended, or may not be used now. What it has open is asked about at once. */
+  recheck(sessionId: AuthSessionId): void {
+    for (const entries of this.#admitted.values())
+      for (const entry of entries) if (entry.sessionId === sessionId) entry.check();
   }
 
   /**
@@ -1093,7 +1106,10 @@ export class PluginPageGateway {
   /** Confirms the owner's session and the page's activation on every request: one statement. */
   async #authorize(identity: AppIdentity): Promise<Admitted> {
     if (identity.expiry <= Date.now()) throw new Error("App session ended");
-    if (!(await this.#options.identity.isSessionCurrent(identity.sessionId, identity.userId)))
+    const local = this.#options.devicesAllowed?.() === false ? { remote: false } : undefined;
+    if (
+      !(await this.#options.identity.isSessionCurrent(identity.sessionId, identity.userId, local))
+    )
       throw new Error("App session ended");
     const page = await this.#options.pages.page(identity.userId, identity.appId);
     if (
@@ -1125,7 +1141,12 @@ export class PluginPageGateway {
   #recheck(identity: AppIdentity, controller: AbortController, socket: Duplex): void {
     if (controller.signal.aborted) return;
     const admitted = this.#admitted.get(identity.appId) ?? new Set();
-    const entry = { controller, socket };
+    const end = () => {
+      controller.abort();
+      socket.destroy();
+    };
+    const check = () => void this.#authorize(identity).catch(end);
+    const entry = { controller, socket, sessionId: identity.sessionId, check };
     admitted.add(entry);
     this.#admitted.set(identity.appId, admitted);
     controller.signal.addEventListener(
@@ -1141,10 +1162,7 @@ export class PluginPageGateway {
     const schedule = () => {
       if (controller.signal.aborted) return;
       timer = setTimeout(() => {
-        void this.#authorize(identity).then(schedule, () => {
-          controller.abort();
-          socket.destroy();
-        });
+        void this.#authorize(identity).then(schedule, end);
       }, 30_000);
       timer.unref();
     };
@@ -1247,6 +1265,8 @@ export class PluginPages {
       page = screensPage("Phone interface", screens.activation);
     } else {
       const resolved = await this.#options.catalogue.pageView(user, plugin);
+      if (resolved.kind === "off" && resolved.refused !== null)
+        throw notAllowedByCompany(resolved.refused);
       if (resolved.kind !== "page")
         throw unavailable(resolved.kind === "off" ? pluginOffReason : pluginNoPageReason);
       page = resolved.page;

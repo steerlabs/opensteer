@@ -3,6 +3,7 @@ import { sql, type Kysely, type Transaction } from "kysely";
 import { changedTasksSubquery } from "./changed-tasks.js";
 import { lineageHasPersonalContext } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
+import { ownAccountSql } from "./task-reader.js";
 
 export const lightSourceCheck = 2 * 60 * 60 * 1000;
 
@@ -38,9 +39,9 @@ export function memoryPassWakes(
 }
 
 export function memoryChanges(transaction: Transaction<DatabaseSchema>, since: Date) {
-  return changedTasksSubquery(transaction, since, { excludeSystemWorkers: true }).where(
-    lineageHasPersonalContext(sql.ref("threads.origin_connection_id")),
-  );
+  return changedTasksSubquery(transaction, since, { excludeSystemWorkers: true })
+    .where(lineageHasPersonalContext(sql.ref("threads.origin_connection_id")))
+    .where(ownAccountSql(sql.ref("threads.harness_instance_id")));
 }
 
 /**

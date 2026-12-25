@@ -1,0 +1,1407 @@
+{
+  "about": [
+    "Rules as a Home gets them, good and bad. Opensteer's reader and this server's composer run the same cases.",
+    "files: each path with its text, as rules.files in a check-in. A long text is { start, repeat, times, end }: start, then repeat that many times, then end. In repeat, # is 1 the first time, 2 the second and so on. start and end can be missing. Many files are one path with a # and { each, times }: the # stands for 1, 2, 3 and so on up to times, and each file has the text each.",
+    "home: what a Home says of the whole. accept: it applies them. refuse: it applies nothing of them and keeps the rules it had. either: the contract leaves it open, because this server never sends it. A Home must not crash on it.",
+    "server: whether this server lets a company save files that lead to them. Whatever it accepts, a Home accepts. Absent: they cannot come from it.",
+    "source: folder is the System folder, which IT installs. There settings.json can be the lock, and secrets/<name> are the secrets. Absent: the rules come from the server.",
+    "at, why: where the mistake is, and the reason in words. They explain, and are no text to compare with.",
+    "means: what a Home understands. Only what is named has to match. access null: no limit. models null: every model. secrets: the names that the rules use. given: the secrets that the folder has for them. lock: the company's server. later: what only a later version of a Home can apply, as it tells this server in the detail of the problem opensteer-outdated.",
+    "keys: what this server answers to one key and another, step by step. The Home has joined with first, and has made second and third itself. A step is a check-in with key, and with newKey if it trades. answer 200: it goes on, and hears whom it joined as. ended: it loses what the company gave. unknown: it loses nothing, and asks its person to join again. leave: the Home gives that key back. end: the company ends the computer. restore: this server comes back from a backup of that moment."
+  ],
+  "keys": [
+    {
+      "name": "no key, or one that this server never knew",
+      "steps": [
+        { "key": null, "answer": "unknown" },
+        { "key": "second", "answer": "unknown" },
+        { "key": "second", "newKey": "third", "answer": "unknown" },
+        { "key": "first", "answer": 200 }
+      ]
+    },
+    {
+      "name": "a move, and then a copy of the Home from before it",
+      "steps": [
+        { "key": "first", "newKey": "second", "answer": 200 },
+        { "key": "first", "answer": "unknown" },
+        { "key": "second", "answer": 200 },
+        { "key": "first", "answer": "unknown" },
+        { "key": "first", "newKey": "third", "answer": "unknown" },
+        { "key": "second", "answer": 200 }
+      ]
+    },
+    {
+      "name": "a move whose answers are lost, until the new key is used by itself",
+      "steps": [
+        { "key": "first", "newKey": "second", "answer": 200 },
+        { "key": "first", "newKey": "second", "answer": 200 },
+        { "key": "second", "newKey": "second", "answer": 200 },
+        { "key": "first", "newKey": "second", "answer": 200 },
+        { "key": "second", "answer": 200 },
+        { "key": "first", "newKey": "second", "answer": "unknown" },
+        { "key": "second", "newKey": "second", "answer": 200 }
+      ]
+    },
+    {
+      "name": "two copies that both want a key of their own",
+      "steps": [
+        { "key": "first", "newKey": "second", "answer": 200 },
+        { "key": "first", "newKey": "third", "answer": "unknown" },
+        { "key": "third", "answer": "unknown" },
+        { "key": "second", "answer": 200 }
+      ]
+    },
+    {
+      "name": "one move after another",
+      "steps": [
+        { "key": "first", "newKey": "second", "answer": 200 },
+        { "key": "second", "newKey": "third", "answer": 200 },
+        { "key": "first", "newKey": "second", "answer": "unknown" },
+        { "key": "second", "newKey": "third", "answer": 200 },
+        { "key": "second", "answer": "unknown" },
+        { "key": "third", "answer": 200 }
+      ]
+    },
+    {
+      "name": "a computer that is ended while it moves",
+      "steps": [
+        { "key": "first", "newKey": "second", "answer": 200 },
+        { "end": true },
+        { "key": "first", "newKey": "second", "answer": "ended" },
+        { "key": "second", "newKey": "second", "answer": "ended" },
+        { "key": "second", "answer": "ended" }
+      ]
+    },
+    {
+      "name": "a key that is given back, and one from before a move that takes nothing with it",
+      "steps": [
+        { "key": "first", "newKey": "second", "answer": 200 },
+        { "leave": "first" },
+        { "key": "second", "answer": 200 },
+        { "leave": "second" },
+        { "leave": "second" },
+        { "key": "second", "answer": "ended" }
+      ]
+    },
+    {
+      "name": "a server that is restored to the middle of a move",
+      "steps": [
+        { "key": "first", "newKey": "second", "answer": 200 },
+        { "restore": true },
+        { "key": "first", "newKey": "second", "answer": "unknown" },
+        { "key": "first", "answer": "unknown" },
+        { "key": "second", "answer": "unknown" }
+      ]
+    },
+    {
+      "name": "a server that is restored to after a computer had ended",
+      "steps": [
+        { "end": true },
+        { "key": "first", "answer": "ended" },
+        { "restore": true },
+        { "key": "first", "answer": "ended" }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "everything at once",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "AGENTS.md": "## Acme\n\nBe kind.\n",
+        "skills/report/SKILL.md": "---\nname: report\ndescription: Write the weekly report\n---\n\nStart with the numbers.\n",
+        "plugins/crm/index.ts": "export {};\n",
+        "plugins/crm/package.json": "{ \"name\": \"crm\" }\n",
+        "settings.json": "{\n  \"name\": \"Acme\",\n  \"supportUrl\": \"https://help.acme.com\",\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"pi\",\n      \"source\": \"openai-compatible\",\n      \"secret\": \"acme-ai\",\n      \"baseUrl\": \"https://ai.acme.com/v1\",\n      \"models\": {\n        \"gpt-6-luna\": {},\n        \"acme-large\": {\n          \"contextWindow\": 128000,\n          \"maxOutputTokens\": 8192\n        }\n      },\n      \"default\": true\n    }\n  },\n  \"plugins\": {\n    \"crm\": {\n      \"name\": \"CRM\",\n      \"required\": true,\n      \"accounts\": {\n        \"crm\": {\n          \"token\": \"crm-key\"\n        }\n      },\n      \"privateOrigins\": [\n        \"https://crm.acme.com\"\n      ]\n    },\n    \"google-calendar\": {\n      \"name\": \"Calendar\",\n      \"catalog\": \"google-calendar\",\n      \"required\": true\n    },\n    \"jira\": {\n      \"name\": \"Jira\",\n      \"mcp\": \"https://mcp.jira.acme.com\"\n    }\n  },\n  \"limits\": {\n    \"access\": \"auto\",\n    \"companyOnly\": [\n      \"accounts\",\n      \"plugins\",\n      \"agents\",\n      \"computers\"\n    ]\n  },\n  \"offlineHours\": 24\n}\n"
+      },
+      "means": {
+        "instructions": true,
+        "skills": ["report"],
+        "accounts": {
+          "acme-ai": {
+            "models": ["acme-large", "gpt-6-luna"],
+            "default": true
+          }
+        },
+        "plugins": {
+          "crm": {
+            "kind": "files",
+            "required": true
+          },
+          "google-calendar": {
+            "kind": "catalog",
+            "required": true
+          },
+          "jira": {
+            "kind": "mcp",
+            "required": false
+          }
+        },
+        "access": "auto",
+        "companyOnly": ["accounts", "plugins", "agents", "computers"],
+        "offlineHours": 24,
+        "secrets": ["acme-ai", "crm-key"]
+      }
+    },
+    {
+      "name": "nothing at all",
+      "home": "accept",
+      "server": "accept",
+      "files": {},
+      "means": {
+        "instructions": false,
+        "skills": [],
+        "accounts": {},
+        "plugins": {},
+        "access": null,
+        "companyOnly": [],
+        "offlineHours": 24,
+        "secrets": []
+      }
+    },
+    {
+      "name": "only instructions",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "AGENTS.md": "## Company\n\nBe kind.\n"
+      },
+      "means": {
+        "instructions": true,
+        "access": null,
+        "companyOnly": [],
+        "offlineHours": 24
+      }
+    },
+    {
+      "name": "only a name",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "settings.json": "{\n  \"name\": \"Acme\"\n}\n"
+      },
+      "means": {
+        "access": null,
+        "companyOnly": [],
+        "offlineHours": 24
+      }
+    },
+    {
+      "name": "as many files as there may be, a thousand",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "plugins/a/index.ts": "export {};\n",
+        "plugins/a/part-#.txt": { "each": "x\n", "times": 499 },
+        "plugins/b/index.ts": "export {};\n",
+        "plugins/b/part-#.txt": { "each": "x\n", "times": 498 },
+        "settings.json": "{\n  \"plugins\": {\n    \"a\": {\n      \"name\": \"A\"\n    },\n    \"b\": {\n      \"name\": \"B\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "as many secrets as there may be, a thousand",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "plugins/a/index.ts": "export {};\n",
+        "settings.json": {
+          "start": "{\n  \"plugins\": {\n    \"a\": {\n      \"name\": \"A\",\n      \"accounts\": {\n        \"a\": {\n",
+          "repeat": "          \"field-#\": \"secret-#\",\n",
+          "times": 999,
+          "end": "          \"last\": \"secret-last\"\n        }\n      }\n    }\n  }\n}\n"
+        }
+      }
+    },
+    {
+      "name": "instructions as long as they may be",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "AGENTS.md": {
+          "start": "## Acme\n\nHello.\n",
+          "repeat": "0123456789abcde\n",
+          "times": 4095
+        },
+        "settings.json": "{\n  \"name\": \"Acme\"\n}\n"
+      },
+      "means": {
+        "instructions": true
+      }
+    },
+    {
+      "name": "the most freedom is approval-required",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "settings.json": "{\n  \"limits\": {\n    \"access\": \"approval-required\"\n  }\n}\n"
+      },
+      "means": {
+        "access": "approval-required",
+        "companyOnly": [],
+        "offlineHours": 24
+      }
+    },
+    {
+      "name": "the most freedom is auto-accept-edits",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "settings.json": "{\n  \"limits\": {\n    \"access\": \"auto-accept-edits\"\n  }\n}\n"
+      },
+      "means": {
+        "access": "auto-accept-edits",
+        "companyOnly": [],
+        "offlineHours": 24
+      }
+    },
+    {
+      "name": "the most freedom is auto",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "settings.json": "{\n  \"limits\": {\n    \"access\": \"auto\"\n  }\n}\n"
+      },
+      "means": {
+        "access": "auto",
+        "companyOnly": [],
+        "offlineHours": 24
+      }
+    },
+    {
+      "name": "the most freedom is full-access",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "settings.json": "{\n  \"limits\": {\n    \"access\": \"full-access\"\n  }\n}\n"
+      },
+      "means": {
+        "access": "full-access",
+        "companyOnly": [],
+        "offlineHours": 24
+      }
+    },
+    {
+      "name": "one kind only from the company",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "settings.json": "{\n  \"limits\": {\n    \"companyOnly\": [\n      \"agents\"\n    ]\n  }\n}\n"
+      },
+      "means": {
+        "access": null,
+        "companyOnly": ["agents"],
+        "offlineHours": 24
+      }
+    },
+    {
+      "name": "no end without the server",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "settings.json": "{\n  \"offlineHours\": null\n}\n"
+      },
+      "means": {
+        "access": null,
+        "companyOnly": [],
+        "offlineHours": null
+      }
+    },
+    {
+      "name": "one hour without the server",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "settings.json": "{\n  \"offlineHours\": 1\n}\n"
+      },
+      "means": {
+        "access": null,
+        "companyOnly": [],
+        "offlineHours": 1
+      }
+    },
+    {
+      "name": "a limit nobody knows",
+      "home": "accept",
+      "server": "refuse",
+      "at": "settings.json limits.network",
+      "why": "A Home of an older version does not know it. The rest counts, and it tells this server with opensteer-outdated. The server does not save it, so that a typing mistake is noticed.",
+      "files": {
+        "settings.json": "{\n  \"limits\": {\n    \"access\": \"auto\",\n    \"network\": []\n  }\n}\n"
+      },
+      "means": {
+        "access": "auto",
+        "companyOnly": [],
+        "later": ["limits.network"]
+      }
+    },
+    {
+      "name": "a limit of an older version",
+      "home": "accept",
+      "server": "refuse",
+      "at": "settings.json limits.models",
+      "why": "To a Home it is a word it does not know, like one of a later version.",
+      "files": {
+        "settings.json": "{\n  \"limits\": {\n    \"models\": []\n  }\n}\n"
+      },
+      "means": {
+        "access": null,
+        "companyOnly": [],
+        "later": ["limits.models"]
+      }
+    },
+    {
+      "name": "a mode nobody knows",
+      "home": "accept",
+      "server": "refuse",
+      "at": "settings.json limits.access",
+      "why": "Nobody can say how much freedom it means, so a Home takes the least, and tells this server with opensteer-outdated.",
+      "files": {
+        "settings.json": "{\n  \"limits\": {\n    \"access\": \"supervised\"\n  }\n}\n"
+      },
+      "means": {
+        "access": "approval-required",
+        "companyOnly": [],
+        "later": ["limits.access supervised"]
+      }
+    },
+    {
+      "name": "no mode",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json limits.access",
+      "why": "Expected a text. No limit is written by leaving it out, or as full-access.",
+      "files": {
+        "settings.json": "{\n  \"limits\": {\n    \"access\": null\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a kind nobody knows",
+      "home": "accept",
+      "server": "refuse",
+      "at": "settings.json limits.companyOnly",
+      "why": "A Home of an older version does not know it. The rest counts, and it tells this server with opensteer-outdated. The server does not save it, so that a typing mistake is noticed.",
+      "files": {
+        "settings.json": "{\n  \"limits\": {\n    \"companyOnly\": [\n      \"accounts\",\n      \"browsers\"\n    ]\n  }\n}\n"
+      },
+      "means": {
+        "access": null,
+        "companyOnly": ["accounts"],
+        "later": ["limits.companyOnly browsers"]
+      }
+    },
+    {
+      "name": "news for a Home that is older than it",
+      "home": "accept",
+      "server": "refuse",
+      "at": "settings.json limits.companyOnly",
+      "why": "What gets stricter, and what goes, counts at once: a word it does not know holds back nothing else.",
+      "files": {
+        "AGENTS.md": "Be kind.\n",
+        "settings.json": "{\n  \"accounts\": {\n    \"b\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"b\"\n    }\n  },\n  \"limits\": {\n    \"access\": \"approval-required\",\n    \"companyOnly\": [\n      \"accounts\",\n      \"browsers\"\n    ]\n  },\n  \"offlineHours\": 1\n}\n"
+      },
+      "means": {
+        "instructions": true,
+        "accounts": {
+          "b": {
+            "models": null,
+            "default": false
+          }
+        },
+        "access": "approval-required",
+        "companyOnly": ["accounts"],
+        "offlineHours": 1,
+        "secrets": ["b"],
+        "later": ["limits.companyOnly browsers"]
+      }
+    },
+    {
+      "name": "a kind that is not in a list",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json limits.companyOnly",
+      "why": "Expected a list.",
+      "files": {
+        "settings.json": "{\n  \"limits\": {\n    \"companyOnly\": \"accounts\"\n  }\n}\n"
+      }
+    },
+    {
+      "name": "limits that are a list",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json limits",
+      "why": "Expected an object.",
+      "files": {
+        "settings.json": "{\n  \"limits\": [\n    \"auto\"\n  ]\n}\n"
+      }
+    },
+    {
+      "name": "no hours",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json offlineHours",
+      "why": "Expected a positive number, or null for no end.",
+      "files": {
+        "settings.json": "{\n  \"offlineHours\": 0\n}\n"
+      }
+    },
+    {
+      "name": "hours before zero",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json offlineHours",
+      "why": "Expected a positive number, or null for no end.",
+      "files": {
+        "settings.json": "{\n  \"offlineHours\": -1\n}\n"
+      }
+    },
+    {
+      "name": "hours as text",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json offlineHours",
+      "why": "Expected a positive number, or null for no end.",
+      "files": {
+        "settings.json": "{\n  \"offlineHours\": \"24\"\n}\n"
+      }
+    },
+    {
+      "name": "a setting of a later version",
+      "home": "accept",
+      "server": "refuse",
+      "at": "settings.json theme",
+      "why": "Only what is malformed makes rules invalid. A Home goes on without this one, and names it. The server does not save it, so that a typing mistake is noticed.",
+      "files": {
+        "settings.json": "{\n  \"name\": \"Acme\",\n  \"theme\": {\n    \"dark\": true\n  }\n}\n"
+      },
+      "means": {
+        "access": null,
+        "companyOnly": [],
+        "offlineHours": 24,
+        "later": ["theme"]
+      }
+    },
+    {
+      "name": "a field of an account of a later version",
+      "home": "accept",
+      "server": "refuse",
+      "at": "settings.json accounts.acme-ai.region",
+      "why": "Only what is malformed makes rules invalid. A Home ignores this one. The server does not save it, so that a typing mistake is noticed.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\",\n      \"region\": \"eu\"\n    }\n  }\n}\n"
+      },
+      "means": {
+        "accounts": {
+          "acme-ai": {
+            "models": null,
+            "default": false
+          }
+        },
+        "later": []
+      }
+    },
+    {
+      "name": "a field of a plugin of a later version",
+      "home": "accept",
+      "server": "refuse",
+      "at": "settings.json plugins.jira.color",
+      "why": "Only what is malformed makes rules invalid. A Home ignores this one. The server does not save it, so that a typing mistake is noticed.",
+      "files": {
+        "settings.json": "{\n  \"plugins\": {\n    \"jira\": {\n      \"name\": \"Jira\",\n      \"mcp\": \"https://mcp.jira.acme.com\",\n      \"color\": \"red\"\n    }\n  }\n}\n"
+      },
+      "means": {
+        "plugins": {
+          "jira": {
+            "kind": "mcp",
+            "required": false
+          }
+        },
+        "later": []
+      }
+    },
+    {
+      "name": "an account with every model it has",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\"\n    }\n  }\n}\n"
+      },
+      "means": {
+        "accounts": {
+          "acme-ai": {
+            "models": null,
+            "default": false
+          }
+        },
+        "secrets": ["acme-ai"]
+      }
+    },
+    {
+      "name": "two accounts with one secret",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"a\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\"\n    },\n    \"b\": {\n      \"name\": \"Other\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\",\n      \"default\": true\n    }\n  }\n}\n"
+      },
+      "means": {
+        "accounts": {
+          "a": {
+            "models": null,
+            "default": false
+          },
+          "b": {
+            "models": null,
+            "default": true
+          }
+        },
+        "secrets": ["acme-ai"]
+      }
+    },
+    {
+      "name": "an engine that this Home may not have",
+      "home": "accept",
+      "server": "accept",
+      "why": "The rules are fine. That account has the problem account-engine-missing, and everything else is applied.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"tomorrow\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\"\n    }\n  }\n}\n"
+      },
+      "means": {
+        "accounts": {
+          "acme-ai": {
+            "models": null,
+            "default": false
+          }
+        }
+      }
+    },
+    {
+      "name": "an account with an empty list of models",
+      "home": "accept",
+      "server": "refuse",
+      "at": "settings.json accounts.acme-ai.models",
+      "why": "Only these models means none. The server does not save it. A Home that gets it offers no model of that account.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\",\n      \"models\": {}\n    }\n  }\n}\n"
+      },
+      "means": {
+        "accounts": {
+          "acme-ai": {
+            "models": [],
+            "default": false
+          }
+        }
+      }
+    },
+    {
+      "name": "an account without its name",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json accounts.acme-ai.name",
+      "why": "It is needed.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "an account without its engine",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json accounts.acme-ai.engine",
+      "why": "It is needed.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "an account without its source",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json accounts.acme-ai.source",
+      "why": "It is needed.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"secret\": \"acme-ai\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "an account without its secret",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json accounts.acme-ai.secret",
+      "why": "It is needed.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "an account that only a later version can sign in to",
+      "home": "accept",
+      "server": "refuse",
+      "at": "settings.json accounts.acme-ai.signIn",
+      "why": "What is needed is missing, and a field nobody knows says why. Nothing runs on that account, with the problem opensteer-outdated. A later version that signs in to an account in another way must say so in a field of its own.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"signIn\": {\n        \"with\": \"workload\"\n      }\n    },\n    \"b\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"b\"\n    }\n  }\n}\n"
+      },
+      "means": {
+        "accounts": {
+          "acme-ai": {
+            "models": [],
+            "default": false
+          },
+          "b": {
+            "models": null,
+            "default": false
+          }
+        },
+        "secrets": ["b"],
+        "later": ["accounts.acme-ai.signIn"]
+      }
+    },
+    {
+      "name": "a gateway without its address",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json accounts.acme-ai.baseUrl",
+      "why": "A source that ends in -compatible needs it.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai-compatible\",\n      \"secret\": \"acme-ai\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "an address for a source that has its own",
+      "home": "accept",
+      "server": "refuse",
+      "at": "settings.json accounts.acme-ai.baseUrl",
+      "why": "A source of a later version may have one. A Home sends no key there unless its engine takes an address for that source: else that account has the problem account-engine-outdated.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\",\n      \"baseUrl\": \"https://ai.acme.com/v1\"\n    }\n  }\n}\n"
+      },
+      "means": {
+        "accounts": {
+          "acme-ai": {
+            "models": null,
+            "default": false
+          }
+        }
+      }
+    },
+    {
+      "name": "a gateway without encryption",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json accounts.acme-ai.baseUrl",
+      "why": "The key would be readable on the way.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai-compatible\",\n      \"secret\": \"acme-ai\",\n      \"baseUrl\": \"http://ai.acme.com/v1\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a gateway with a password in its address",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json accounts.acme-ai.baseUrl",
+      "why": "An address is no place for a secret.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai-compatible\",\n      \"secret\": \"acme-ai\",\n      \"baseUrl\": \"https://me:pw@ai.acme.com/v1\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "two first choices",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json accounts",
+      "why": "Only one account can be the default.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"a\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\",\n      \"default\": true\n    },\n    \"b\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\",\n      \"default\": true\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "more output than the window",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json accounts.acme-ai.models.m",
+      "why": "maxOutputTokens has to be below contextWindow.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"pi\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\",\n      \"models\": {\n        \"m\": {\n          \"contextWindow\": 100,\n          \"maxOutputTokens\": 100\n        }\n      }\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a window that is no whole number",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json accounts.acme-ai.models.m.contextWindow",
+      "why": "Expected a positive whole number.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"pi\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\",\n      \"models\": {\n        \"m\": {\n          \"contextWindow\": 1.5\n        }\n      }\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "an account with a name that is no key",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json accounts.Acme AI",
+      "why": "A key is lower-case letters, digits and -, at most 40.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"Acme AI\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "an account with the name of every object's parent",
+      "home": "either",
+      "server": "refuse",
+      "at": "settings.json accounts.__proto__",
+      "why": "The server refuses it. A Home may refuse it or leave it out, and must not change every object with it.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"__proto__\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a secret with a name that is a path",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json accounts.acme-ai.secret",
+      "why": "A secret's name is lower-case letters, digits and -, at most 40.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"../key\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "an account that is nothing",
+      "home": "refuse",
+      "at": "settings.json accounts.acme-ai",
+      "why": "Expected an object. In a company's own files null takes an account away, and then it is not in the rules at all.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": null\n  }\n}\n"
+      }
+    },
+    {
+      "name": "accounts that are a list",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json accounts",
+      "why": "Expected an object.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": [\n    {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\"\n    }\n  ]\n}\n"
+      }
+    },
+    {
+      "name": "a plugin that is offered",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "plugins/crm/index.ts": "export {};\n",
+        "plugins/crm/package.json": "{ \"name\": \"crm\" }\n",
+        "settings.json": "{\n  \"plugins\": {\n    \"crm\": {\n      \"name\": \"CRM\"\n    }\n  }\n}\n"
+      },
+      "means": {
+        "plugins": {
+          "crm": {
+            "kind": "files",
+            "required": false
+          }
+        },
+        "secrets": []
+      }
+    },
+    {
+      "name": "a remote server with a token",
+      "home": "accept",
+      "server": "accept",
+      "why": "It is sent as a bearer token.",
+      "files": {
+        "settings.json": "{\n  \"plugins\": {\n    \"jira\": {\n      \"name\": \"Jira\",\n      \"mcp\": \"https://mcp.jira.acme.com\",\n      \"accounts\": {\n        \"server\": {\n          \"token\": \"jira\"\n        }\n      },\n      \"privateOrigins\": [\n        \"https://mcp.jira.acme.com\"\n      ]\n    }\n  }\n}\n"
+      },
+      "means": {
+        "plugins": {
+          "jira": {
+            "kind": "mcp",
+            "required": false
+          }
+        },
+        "secrets": ["jira"]
+      }
+    },
+    {
+      "name": "a catalog plugin with a secret",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "settings.json": "{\n  \"plugins\": {\n    \"tickets\": {\n      \"name\": \"Tickets\",\n      \"catalog\": \"tickets\",\n      \"required\": true,\n      \"accounts\": {\n        \"tickets\": {\n          \"key\": \"tickets-key\"\n        }\n      }\n    }\n  }\n}\n"
+      },
+      "means": {
+        "plugins": {
+          "tickets": {
+            "kind": "catalog",
+            "required": true
+          }
+        },
+        "secrets": ["tickets-key"]
+      }
+    },
+    {
+      "name": "a plugin with a key that the server made",
+      "home": "accept",
+      "server": "accept",
+      "why": "To a Home it is a secret like any other.",
+      "files": {
+        "plugins/crm/index.ts": "export {};\n",
+        "plugins/crm/package.json": "{ \"name\": \"crm\" }\n",
+        "settings.json": "{\n  \"plugins\": {\n    \"crm\": {\n      \"name\": \"CRM\",\n      \"required\": true,\n      \"accounts\": {\n        \"crm\": {\n          \"token\": \"company-key-crm\"\n        }\n      }\n    }\n  }\n}\n"
+      },
+      "means": {
+        "secrets": ["company-key-crm"]
+      }
+    },
+    {
+      "name": "a private address on this computer",
+      "home": "accept",
+      "server": "accept",
+      "files": {
+        "plugins/crm/index.ts": "export {};\n",
+        "plugins/crm/package.json": "{ \"name\": \"crm\" }\n",
+        "settings.json": "{\n  \"plugins\": {\n    \"crm\": {\n      \"name\": \"CRM\",\n      \"privateOrigins\": [\n        \"http://localhost:4317\"\n      ]\n    }\n  }\n}\n"
+      },
+      "means": {
+        "plugins": {
+          "crm": {
+            "kind": "files",
+            "required": false
+          }
+        }
+      }
+    },
+    {
+      "name": "a remote server with another account",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json plugins.jira.accounts",
+      "why": "A remote server has at most one secret: { \"server\": { \"token\": \"<secret>\" } }.",
+      "files": {
+        "settings.json": "{\n  \"plugins\": {\n    \"jira\": {\n      \"name\": \"Jira\",\n      \"mcp\": \"https://mcp.jira.acme.com\",\n      \"accounts\": {\n        \"jira\": {\n          \"token\": \"jira\"\n        }\n      }\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a remote server with two secrets",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json plugins.jira.accounts",
+      "why": "A remote server has at most one secret.",
+      "files": {
+        "settings.json": "{\n  \"plugins\": {\n    \"jira\": {\n      \"name\": \"Jira\",\n      \"mcp\": \"https://mcp.jira.acme.com\",\n      \"accounts\": {\n        \"server\": {\n          \"token\": \"a\",\n          \"id\": \"b\"\n        }\n      }\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a remote server without encryption",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json plugins.jira.mcp",
+      "why": "Expected https.",
+      "files": {
+        "settings.json": "{\n  \"plugins\": {\n    \"jira\": {\n      \"name\": \"Jira\",\n      \"mcp\": \"http://mcp.jira.acme.com\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a remote server with a password in its address",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json plugins.jira.mcp",
+      "why": "An address is no place for a secret.",
+      "files": {
+        "settings.json": "{\n  \"plugins\": {\n    \"jira\": {\n      \"name\": \"Jira\",\n      \"mcp\": \"https://me:pw@mcp.jira.acme.com\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "from the catalog and from a server",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json plugins.jira",
+      "why": "A plugin comes from one place.",
+      "files": {
+        "settings.json": "{\n  \"plugins\": {\n    \"jira\": {\n      \"name\": \"Jira\",\n      \"mcp\": \"https://mcp.jira.acme.com\",\n      \"catalog\": \"jira\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a private address without encryption",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json plugins.crm.privateOrigins",
+      "why": "Expected https, or http on this same computer.",
+      "files": {
+        "plugins/crm/index.ts": "export {};\n",
+        "plugins/crm/package.json": "{ \"name\": \"crm\" }\n",
+        "settings.json": "{\n  \"plugins\": {\n    \"crm\": {\n      \"name\": \"CRM\",\n      \"privateOrigins\": [\n        \"http://crm.acme.com\"\n      ]\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a private address with a path",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json plugins.crm.privateOrigins",
+      "why": "Expected an origin.",
+      "files": {
+        "plugins/crm/index.ts": "export {};\n",
+        "plugins/crm/package.json": "{ \"name\": \"crm\" }\n",
+        "settings.json": "{\n  \"plugins\": {\n    \"crm\": {\n      \"name\": \"CRM\",\n      \"privateOrigins\": [\n        \"https://crm.acme.com/api\"\n      ]\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a private address for every host",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json plugins.crm.privateOrigins",
+      "why": "Expected one origin, without a star.",
+      "files": {
+        "plugins/crm/index.ts": "export {};\n",
+        "plugins/crm/package.json": "{ \"name\": \"crm\" }\n",
+        "settings.json": "{\n  \"plugins\": {\n    \"crm\": {\n      \"name\": \"CRM\",\n      \"privateOrigins\": [\n        \"https://*.acme.com\"\n      ]\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a plugin with a name that is no key",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json plugins.CRM",
+      "why": "A key is lower-case letters, digits and -, at most 40.",
+      "files": {
+        "settings.json": "{\n  \"plugins\": {\n    \"CRM\": {\n      \"name\": \"CRM\",\n      \"mcp\": \"https://crm.acme.com\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a plugin's secret with a name that is no key",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json plugins.crm.accounts.crm.token",
+      "why": "A secret's name is lower-case letters, digits and -, at most 40.",
+      "files": {
+        "plugins/crm/index.ts": "export {};\n",
+        "plugins/crm/package.json": "{ \"name\": \"crm\" }\n",
+        "settings.json": "{\n  \"plugins\": {\n    \"crm\": {\n      \"name\": \"CRM\",\n      \"accounts\": {\n        \"crm\": {\n          \"token\": \"CRM key\"\n        }\n      }\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a plugin that only a later version can get",
+      "home": "accept",
+      "server": "refuse",
+      "at": "settings.json plugins.crm.archive",
+      "why": "The same as with an account. One that is there stays as it is.",
+      "files": {
+        "settings.json": "{\n  \"plugins\": {\n    \"crm\": {\n      \"name\": \"CRM\",\n      \"required\": true,\n      \"archive\": \"https://crm.acme.com/crm.zip\"\n    },\n    \"jira\": {\n      \"name\": \"Jira\",\n      \"mcp\": \"https://mcp.jira.acme.com\"\n    }\n  }\n}\n"
+      },
+      "means": {
+        "plugins": {
+          "crm": {
+            "kind": "later",
+            "required": true
+          },
+          "jira": {
+            "kind": "mcp",
+            "required": false
+          }
+        },
+        "later": ["plugins.crm.archive"]
+      }
+    },
+    {
+      "name": "a plugin required in a way that only a later version can read",
+      "home": "accept",
+      "server": "refuse",
+      "at": "settings.json plugins.mail.required",
+      "why": "Whom it is required for nobody here can say, so it is for everybody: an entry that can't be read gives nothing and lifts nothing.",
+      "files": {
+        "settings.json": "{\n  \"plugins\": {\n    \"mail\": {\n      \"catalog\": \"mail\",\n      \"required\": {\n        \"for\": \"sales\"\n      },\n      \"audience\": \"sales\"\n    }\n  }\n}\n"
+      },
+      "means": {
+        "plugins": {
+          "mail": {
+            "kind": "later",
+            "required": true
+          }
+        },
+        "later": ["plugins.mail.audience"]
+      }
+    },
+    {
+      "name": "a plugin of files that has none",
+      "home": "either",
+      "server": "refuse",
+      "at": "plugins/crm/",
+      "why": "The server never sends it. A Home may refuse the rules, or say plugin-invalid and apply the rest.",
+      "files": {
+        "settings.json": "{\n  \"plugins\": {\n    \"crm\": {\n      \"name\": \"CRM\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a catalog plugin that has files too",
+      "home": "either",
+      "server": "refuse",
+      "at": "plugins/crm/index.ts",
+      "why": "The server never sends it.",
+      "files": {
+        "plugins/crm/index.ts": "export {};\n",
+        "plugins/crm/package.json": "{ \"name\": \"crm\" }\n",
+        "settings.json": "{\n  \"plugins\": {\n    \"crm\": {\n      \"name\": \"CRM\",\n      \"catalog\": \"crm\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "settings that are no JSON",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json",
+      "why": "It cannot be read.",
+      "files": {
+        "settings.json": "{ \"name\": \"Acme\""
+      }
+    },
+    {
+      "name": "settings that are a list",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json",
+      "why": "Expected an object.",
+      "files": {
+        "settings.json": "[]"
+      }
+    },
+    {
+      "name": "settings that are nothing",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json",
+      "why": "Expected an object.",
+      "files": {
+        "settings.json": "null"
+      }
+    },
+    {
+      "name": "a long company name",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json name",
+      "why": "At most 80 characters.",
+      "files": {
+        "settings.json": "{\n  \"name\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"\n}\n"
+      }
+    },
+    {
+      "name": "help without encryption",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json supportUrl",
+      "why": "Expected https.",
+      "files": {
+        "settings.json": "{\n  \"supportUrl\": \"http://help.acme.com\"\n}\n"
+      }
+    },
+    {
+      "name": "help that is a script",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json supportUrl",
+      "why": "Expected https. It is shown as a link.",
+      "files": {
+        "settings.json": "{\n  \"supportUrl\": \"javascript:alert(1)\"\n}\n"
+      }
+    },
+    {
+      "name": "a file above the folder",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "plugins/crm/../../../x.ts",
+      "why": "A path never leaves the rules.",
+      "files": {
+        "plugins/crm/index.ts": "export {};\n",
+        "plugins/crm/package.json": "{ \"name\": \"crm\" }\n",
+        "plugins/crm/../../../x.ts": "x",
+        "settings.json": "{\n  \"plugins\": {\n    \"crm\": {\n      \"name\": \"CRM\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a path with a backslash",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "plugins/crm/..\\x.ts",
+      "why": "On Windows it would leave the folder.",
+      "files": {
+        "plugins/crm/index.ts": "export {};\n",
+        "plugins/crm/package.json": "{ \"name\": \"crm\" }\n",
+        "plugins/crm/..\\x.ts": "x",
+        "settings.json": "{\n  \"plugins\": {\n    \"crm\": {\n      \"name\": \"CRM\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "a file name with a question mark",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "skills/calls/how?.md",
+      "why": "Windows cannot have it, and a company's people have computers of every kind.",
+      "files": {
+        "skills/calls/SKILL.md": "---\nname: calls\ndescription: How we call customers back.\n---\nBe kind.\n",
+        "skills/calls/how?.md": "x"
+      }
+    },
+    {
+      "name": "a file name that is a device on Windows",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "skills/calls/aux.md",
+      "why": "Windows cannot have it, whatever follows the first dot.",
+      "files": {
+        "skills/calls/SKILL.md": "---\nname: calls\ndescription: How we call customers back.\n---\nBe kind.\n",
+        "skills/calls/aux.md": "x"
+      }
+    },
+    {
+      "name": "two file names that differ only in letter case",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "skills/calls/notes.md",
+      "why": "They are one file on a Mac and on Windows.",
+      "files": {
+        "skills/calls/SKILL.md": "---\nname: calls\ndescription: How we call customers back.\n---\nBe kind.\n",
+        "skills/calls/Notes.md": "x",
+        "skills/calls/notes.md": "y"
+      }
+    },
+    {
+      "name": "two folders that differ only in letter case",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "skills/calls/help/b.md",
+      "why": "They are one folder on a Mac and on Windows, with what is in both.",
+      "files": {
+        "skills/calls/SKILL.md": "---\nname: calls\ndescription: How we call customers back.\n---\nBe kind.\n",
+        "skills/calls/Help/a.md": "x",
+        "skills/calls/help/b.md": "y"
+      }
+    },
+    {
+      "name": "a file from the root of the disk",
+      "home": "refuse",
+      "at": "/etc/x",
+      "why": "A path never leaves the rules.",
+      "files": {
+        "/etc/x": "x"
+      }
+    },
+    {
+      "name": "a skill without its guide",
+      "home": "either",
+      "server": "refuse",
+      "at": "skills/report/",
+      "why": "The server never sends it. A Home may refuse the rules, or leave out the skill.",
+      "files": {
+        "skills/report/notes.md": "x"
+      }
+    },
+    {
+      "name": "a skill that calls itself something else",
+      "home": "either",
+      "server": "refuse",
+      "at": "skills/report/SKILL.md",
+      "why": "The server never sends it. A Home may refuse the rules, or leave out the skill.",
+      "files": {
+        "skills/report/SKILL.md": "---\nname: other\ndescription: Write the weekly report\n---\n\nStart with the numbers.\n"
+      }
+    },
+    {
+      "name": "one file too many",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "files",
+      "why": "At most 1000 files, settings.json among them.",
+      "files": {
+        "plugins/a/index.ts": "export {};\n",
+        "plugins/a/part-#.txt": { "each": "x\n", "times": 499 },
+        "plugins/b/index.ts": "export {};\n",
+        "plugins/b/part-#.txt": { "each": "x\n", "times": 499 },
+        "settings.json": "{\n  \"plugins\": {\n    \"a\": {\n      \"name\": \"A\"\n    },\n    \"b\": {\n      \"name\": \"B\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "one secret too many",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "settings.json",
+      "why": "Its rules name at most 1000 secrets.",
+      "files": {
+        "plugins/a/index.ts": "export {};\n",
+        "settings.json": {
+          "start": "{\n  \"plugins\": {\n    \"a\": {\n      \"name\": \"A\",\n      \"accounts\": {\n        \"a\": {\n",
+          "repeat": "          \"field-#\": \"secret-#\",\n",
+          "times": 1000,
+          "end": "          \"last\": \"secret-last\"\n        }\n      }\n    }\n  }\n}\n"
+        }
+      }
+    },
+    {
+      "name": "instructions one byte too long",
+      "home": "refuse",
+      "server": "refuse",
+      "at": "AGENTS.md",
+      "why": "At most 64 KB, which is 65536 bytes, because every task carries them.",
+      "files": {
+        "AGENTS.md": {
+          "start": "## Acme\n\nHello!!\n",
+          "repeat": "0123456789abcde\n",
+          "times": 4095
+        },
+        "settings.json": "{\n  \"name\": \"Acme\"\n}\n"
+      }
+    },
+    {
+      "name": "a plugin without a name",
+      "source": "folder",
+      "home": "accept",
+      "why": "A name is optional. Without one the plugin's own is shown, or its key.",
+      "files": {
+        "settings.json": "{\n  \"plugins\": {\n    \"jira\": {\n      \"mcp\": \"https://mcp.jira.acme.com\"\n    }\n  }\n}\n"
+      },
+      "means": {
+        "plugins": {
+          "jira": {
+            "kind": "mcp",
+            "required": false
+          }
+        }
+      }
+    },
+    {
+      "name": "rules with their secret",
+      "source": "folder",
+      "home": "accept",
+      "why": "The secrets are not part of the rules, so another one does not change their revision.",
+      "files": {
+        "secrets/acme-ai": "sk-made-up",
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\"\n    }\n  }\n}\n"
+      },
+      "means": {
+        "secrets": ["acme-ai"],
+        "given": {
+          "acme-ai": "sk-made-up"
+        }
+      }
+    },
+    {
+      "name": "a secret with a line break at its end",
+      "source": "folder",
+      "home": "accept",
+      "why": "An editor adds one. A secret is one line, so the break is never a part of it.",
+      "files": {
+        "secrets/acme-ai": "sk-made-up\n",
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\"\n    }\n  }\n}\n"
+      },
+      "means": {
+        "given": {
+          "acme-ai": "sk-made-up"
+        }
+      }
+    },
+    {
+      "name": "rules without their secret",
+      "source": "folder",
+      "home": "accept",
+      "why": "The rules are fine. That account has the problem account-secret-missing.",
+      "files": {
+        "settings.json": "{\n  \"accounts\": {\n    \"acme-ai\": {\n      \"name\": \"Acme AI\",\n      \"engine\": \"codex\",\n      \"source\": \"openai\",\n      \"secret\": \"acme-ai\"\n    }\n  }\n}\n"
+      },
+      "means": {
+        "secrets": ["acme-ai"],
+        "given": {}
+      }
+    },
+    {
+      "name": "the lock",
+      "source": "folder",
+      "home": "accept",
+      "files": {
+        "settings.json": "{\n  \"company\": \"https://opensteer.acme.com\"\n}\n"
+      },
+      "means": {
+        "lock": "https://opensteer.acme.com"
+      }
+    },
+    {
+      "name": "the lock beside a field of a later version",
+      "source": "folder",
+      "home": "accept",
+      "why": "It is no rule beside the lock.",
+      "files": {
+        "settings.json": "{\n  \"company\": \"https://opensteer.acme.com\",\n  \"region\": \"eu\"\n}\n"
+      },
+      "means": {
+        "lock": "https://opensteer.acme.com"
+      }
+    },
+    {
+      "name": "the lock beside a limit",
+      "source": "folder",
+      "home": "refuse",
+      "at": "settings.json limits",
+      "why": "A locked computer gets its rules from the server, so nothing else may be there.",
+      "files": {
+        "settings.json": "{\n  \"company\": \"https://opensteer.acme.com\",\n  \"limits\": {\n    \"access\": \"auto\"\n  }\n}\n"
+      }
+    },
+    {
+      "name": "the lock beside instructions",
+      "source": "folder",
+      "home": "refuse",
+      "at": "AGENTS.md",
+      "why": "A locked computer gets its rules from the server, so nothing else may be there.",
+      "files": {
+        "AGENTS.md": "Be kind.\n",
+        "settings.json": "{\n  \"company\": \"https://opensteer.acme.com\"\n}\n"
+      }
+    },
+    {
+      "name": "the lock beside a secret",
+      "source": "folder",
+      "home": "refuse",
+      "at": "secrets/acme-ai",
+      "why": "A locked computer gets its rules from the server, so nothing else may be there.",
+      "files": {
+        "secrets/acme-ai": "sk-made-up",
+        "settings.json": "{\n  \"company\": \"https://opensteer.acme.com\"\n}\n"
+      }
+    },
+    {
+      "name": "a lock without encryption",
+      "source": "folder",
+      "home": "refuse",
+      "at": "settings.json company",
+      "why": "Expected https.",
+      "files": {
+        "settings.json": "{\n  \"company\": \"http://opensteer.acme.com\"\n}\n"
+      }
+    },
+    {
+      "name": "a lock with a path",
+      "source": "folder",
+      "home": "refuse",
+      "at": "settings.json company",
+      "why": "A company server is an origin.",
+      "files": {
+        "settings.json": "{\n  \"company\": \"https://acme.com/opensteer\"\n}\n"
+      }
+    },
+    {
+      "name": "a lock that is empty",
+      "source": "folder",
+      "home": "refuse",
+      "at": "settings.json company",
+      "why": "A lock that names no company must not count as no lock.",
+      "files": {
+        "settings.json": "{\n  \"company\": \"\"\n}\n"
+      }
+    },
+    {
+      "name": "a lock that is nothing",
+      "source": "folder",
+      "home": "refuse",
+      "at": "settings.json company",
+      "why": "A lock that names no company must not count as no lock.",
+      "files": {
+        "settings.json": "{\n  \"company\": null\n}\n"
+      }
+    }
+  ]
+}

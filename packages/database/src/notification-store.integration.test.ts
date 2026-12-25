@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { projectLastReply, projectThreadState } from "./thread-status.js";
 import { DeviceIdSchema } from "@opensteer/core";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
@@ -69,11 +70,13 @@ integration("notification decision boundary", () => {
     const clone = await cloneTestDatabase("host");
     const databaseUrl = clone.url;
     const { database } = await ownTestDatabaseProducer(databaseUrl, async () => {
-      const database = createDatabase({
-        applicationName: "opensteer-notification-integration-test",
-        connectionString: databaseUrl,
-        maxConnections: 4,
-      });
+      const database = ofNoCompany(
+        createDatabase({
+          applicationName: "opensteer-notification-integration-test",
+          connectionString: databaseUrl,
+          maxConnections: 4,
+        }),
+      );
       return {
         database,
         close: () => database.destroy(),

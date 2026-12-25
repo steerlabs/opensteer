@@ -442,6 +442,23 @@ describe("AddPhoneDialog setup lifecycle", () => {
     await vi.waitFor(() => expect(finished(page.container)).toContain("Android phone"));
   });
 
+  it("offers no Try again where the company lets no phone be added", async () => {
+    const client = new MockHostClient({ latencyMs: 0 });
+    client.mockCompany("limited");
+    vi.mocked(setupAgentPhone).mockImplementationOnce(async () => {
+      await client.dispatch({
+        idempotencyKey: "phone",
+        name: "Pixel",
+        type: "runner.enrollment.createPhone",
+      });
+      throw new Error("The Home answered.");
+    });
+    const page = await mount(null, { client });
+    await click(page.container, "Choose the phone");
+    await vi.waitFor(() => expect(status(page.container)).toContain("Not allowed by Acme."));
+    expect(buttonNames(page.container)).not.toContain("Try again");
+  });
+
   it("Try again continues the dialog's enrollments", async () => {
     vi.mocked(setupAgentPhone).mockResolvedValueOnce({
       issue: { code: "host-unreachable", detail: null },

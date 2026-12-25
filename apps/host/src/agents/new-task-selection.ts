@@ -2,6 +2,8 @@ import {
   catalogDefaultCandidate,
   catalogDefaultModelSelection,
   excludedBackgroundAccounts,
+  givenAccount,
+  needsEndpointChoice,
   selectionForExecutionComputer,
   selectionForModel,
   type EnvironmentId,
@@ -10,7 +12,7 @@ import {
   type TaskPlacement,
   type UserId,
 } from "@opensteer/core";
-import type { OpensteerStore } from "@opensteer/database";
+import type { HarnessInstanceRecord, OpensteerStore } from "@opensteer/database";
 
 type SelectionStore = Pick<
   OpensteerStore,
@@ -25,16 +27,12 @@ type SelectionStore = Pick<
  * out of automatic choices.
  */
 export function automaticallyEligible(
-  harness: {
-    readonly id: HarnessInstanceId;
-    readonly sourceId: string;
-    readonly reportedSignedOut?: boolean;
-  },
+  harness: Pick<HarnessInstanceRecord, "id" | "providedBy" | "reportedSignedOut" | "sourceId">,
   excluded: readonly HarnessInstanceId[],
 ): boolean {
   return (
     !harness.reportedSignedOut &&
-    harness.sourceId !== "openai-compatible" &&
+    !needsEndpointChoice({ ...harness, ...givenAccount(harness) }) &&
     !excluded.includes(harness.id)
   );
 }
@@ -57,6 +55,7 @@ export async function automaticTaskDefault(
     accounts: harnesses.map((harness) => ({
       harnessInstanceId: harness.id,
       isDefault: harness.isDefault,
+      ...givenAccount(harness),
       sourceId: harness.sourceId,
       enabled: harness.enabled,
       reportedSignedOut: harness.reportedSignedOut === true,

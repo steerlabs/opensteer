@@ -129,3 +129,22 @@ test("an agent's mark is styled by its own rules alone, at every size it comes i
     expect(body).toMatch(new RegExp(`(?:^|;)\\s*height:\\s*${size}px`, "u"));
   }
 });
+
+/** What a company rules out has a look of its own, and never changes the look of anything else. */
+test("only a button a company turned off looks off, and only its list cuts a long line", () => {
+  const css = (file: string) =>
+    readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8").replace(
+      /\/\*[\s\S]*?\*\//gu,
+      "",
+    );
+  const selectors = [...css("plugins.css").matchAll(/([^{}]+)\{/gu)]
+    .flatMap(([, selector]) => selector!.split(","))
+    .map((selector) => selector.trim())
+    .filter((selector) => selector.includes(".plugins-link-row"));
+  // A link to an account waits for the plugin's consent, and looks as it always did meanwhile.
+  expect(selectors).toContain(".plugins-link-row:hover");
+  expect(selectors.filter((selector) => selector.includes("disabled"))).toEqual([]);
+  const list = /\n\.ai-group__accounts \{([^}]*)\}/u.exec(css("views.css"))?.[1];
+  expect(list).toContain("display: grid");
+  expect(list).not.toContain("grid-template-columns");
+});

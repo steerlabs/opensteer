@@ -822,7 +822,7 @@ async function opencodeCompatibleModels(
       ...(dependencies.fetchModels ? { fetchModels: dependencies.fetchModels } : {}),
       ...(nativeModelId === undefined ? {} : { nativeModelId }),
       signal,
-      timeoutMs: opencodeCompatibleModelsTimeoutMs,
+      timeoutMs: config.answerTimeoutMs ?? opencodeCompatibleModelsTimeoutMs,
     },
   );
   const normalized = normalizeReadyCatalogPayload({

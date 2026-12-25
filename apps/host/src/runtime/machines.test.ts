@@ -1,4 +1,4 @@
-import { createId, DeviceIdSchema, type DeviceId } from "@opensteer/core";
+import { createId, DeviceIdSchema, RunnerIdSchema, type DeviceId } from "@opensteer/core";
 import {
   MachineListSummarySchema,
   DeviceMachineSummarySchema,
@@ -11,6 +11,7 @@ import {
 } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import {
+  deviceRefused,
   projectDeviceDrivers,
   projectMachines,
   type MachinePendingRunnerInput,
@@ -44,6 +45,39 @@ function runner(overrides: Partial<MachineRunnerInput> = {}): MachineRunnerInput
     ...overrides,
   };
 }
+
+const refusal = "Not allowed by Acme.";
+const driver = (runnerId: string, role: "self" | "screen", attached = true) => ({
+  runnerId: RunnerIdSchema.parse(runnerId),
+  role,
+  attached,
+  generation: 1,
+  runnerName: "Computer",
+});
+
+it("says why a device may not come in by what lets it in: its Runner, its app or its Mac", () => {
+  const [own, mac, main] = [createId("runner"), createId("runner"), createId("runner")];
+  const refused = (login: string | null) => ({
+    login,
+    runner: (id: string) => (id === main ? null : refusal),
+  });
+  const [desktop, hosted] = [refused(refusal), refused(null)];
+  for (const home of [desktop, hosted]) {
+    expect(deviceRefused("computer", [driver(own, "self")], home)).toBe(refusal);
+    expect(deviceRefused("home", [driver(main, "self")], home)).toBeNull();
+    // A phone known only by its screen comes through a Mac, or through the helper on it.
+    expect(deviceRefused("phone", [driver(mac, "screen")], home)).toBe(refusal);
+    expect(deviceRefused("phone", [driver(main, "screen")], home)).toBeNull();
+    expect(deviceRefused("agent-phone", [driver(own, "self"), driver(own, "screen")], home)).toBe(
+      refusal,
+    );
+    expect(deviceRefused("computer", [driver(own, "self", false)], home)).toBeNull();
+  }
+  // With the Opensteer app it is let in where that may sign in, whatever drives its screen.
+  const phone = [driver(own, "self"), driver(main, "screen")];
+  expect(deviceRefused("phone", phone, desktop)).toBe(refusal);
+  expect(deviceRefused("phone", phone, hosted)).toBeNull();
+});
 
 function agentsModule(): NonNullable<MachineRunnerInput["modules"]["agents"]> {
   const agents = runner().modules.agents;

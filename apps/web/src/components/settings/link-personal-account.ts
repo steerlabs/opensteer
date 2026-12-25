@@ -1,6 +1,7 @@
 import {
   linkPersonalHostAccount,
   RemoteAccessPortError,
+  type HomeAccountLinkCourier,
   type HostClient,
 } from "@opensteer/client/host";
 import { declareAccountUnderstanding } from "@opensteer/control-plane-protocol";
@@ -9,6 +10,50 @@ import {
   CompletePersonalHostAccountLinkResponseSchema,
 } from "@opensteer/protocol";
 import type { PersonalRemoteAdministrationStatus } from "@opensteer/protocol";
+import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
+
+interface AccountLinkFrom {
+  readonly bridge: OpensteerDesktopBridge | null;
+  readonly hostClient: Pick<HostClient, "dispatch">;
+  readonly name: string;
+  /** The app and the Opensteer it links are on the same computer. */
+  readonly ownComputer?: boolean;
+  readonly portalOrigin: string | null;
+}
+
+/** Whether an Opensteer can be signed in to its account from here. */
+export function canLinkAccount({ bridge, ownComputer, portalOrigin }: AccountLinkFrom): boolean {
+  if (portalOrigin !== null) return true;
+  if (!bridge) return false;
+  return Boolean(
+    ownComputer || (bridge.issuePersonalAccountLinkChallenge && bridge.completePersonalAccountLink),
+  );
+}
+
+/**
+ * Whatever this app reaches the person's Account through. The app signs in to the Account itself,
+ * and links the Opensteer of its own computer whole; a browser links in the Account's own page.
+ */
+export function homeAccountCourier(from: AccountLinkFrom): HomeAccountLinkCourier {
+  const { bridge, hostClient, name, portalOrigin } = from;
+  if (bridge && from.ownComputer) return () => bridge.linkPersonal();
+  const issue = bridge?.issuePersonalAccountLinkChallenge;
+  const complete = bridge?.completePersonalAccountLink;
+  return bridge && issue && complete
+    ? (authorityEnvelope) =>
+        linkPersonalHostAccount(
+          hostClient,
+          {
+            issuePersonalHostAccountLinkChallenge: (request) => issue.call(bridge, request),
+            completePersonalHostAccountLink: (_challengeId, request) =>
+              complete.call(bridge, request),
+          },
+          authorityEnvelope,
+          name,
+        )
+    : (authorityEnvelope) =>
+        linkAccountThroughPortal({ authorityEnvelope, hostClient, name, portalOrigin });
+}
 
 /**
  * A plain browser links through the Account portal in a popup: the portal

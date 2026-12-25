@@ -57,6 +57,17 @@ export class OwnerProfileStore {
     return ownerProfile(database);
   }
 
+  /**
+   * The email of the Account this Home is in; null while it is in none, or on its way out of one.
+   * In a transaction it stays in that Account until the end of it.
+   */
+  async accountEmail(database = this.#database): Promise<string | null> {
+    const link = await activeLink(database);
+    const account = link && (await ownerProfile(database))?.account;
+    if (!account || account.issuer !== link.issuer || account.subject !== link.subject) return null;
+    return account.email;
+  }
+
   /** A name the owner chose while no Account owns it. */
   async setLocal(input: { readonly userId: UserId; readonly name: PersonName | null }) {
     const name = input.name === null ? null : PersonNameSchema.parse(input.name);
@@ -231,8 +242,8 @@ async function ownerProfile(
  * The Account link this Host may speak for its owner through: active, and not being unlinked.
  * Shared-locked, so no unlink or relink commits until this transaction does.
  */
-async function activeLink(transaction: Transaction<DatabaseSchema>) {
-  const link = await transaction
+async function activeLink(database: Kysely<DatabaseSchema>) {
+  const link = await database
     .selectFrom("personalRemoteAccountLink")
     .select(["accountOperation", "issuer", "linkGeneration", "state", "subject"])
     .where("singletonKey", "=", "opensteer-account")

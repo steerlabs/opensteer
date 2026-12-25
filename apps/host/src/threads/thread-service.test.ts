@@ -1,7 +1,9 @@
-import { createId, ModelSelectionSchema, type Thread } from "@opensteer/core";
+import { withoutCompany } from "@opensteer/database/test-support/company";
+import { standInModelAccess } from "@opensteer/database/test-support/model-access";
+import { createId, ModelSelectionSchema, parseCompanyRules, type Thread } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentCaller, ConnectionCaller } from "../mcp/agent-caller.js";
-import { commandSubject } from "@opensteer/database";
+import { commandSubject, companyInForce } from "@opensteer/database";
 import { dispatchCommand, type CommandAuthority } from "../commands/dispatch.js";
 import { ThreadService } from "./thread-service.js";
 describe("new Thread access ceilings", () => {
@@ -27,9 +29,10 @@ describe("new Thread access ceilings", () => {
     const startThread = vi.fn(async () => result);
     const service = new ThreadService({
       store: {
-        getAllowedModels: async () => undefined,
+        ...standInModelAccess(),
         hasAcceptedThreadInput: async () => false,
         getHarnessInstance: async () => ({
+          providedBy: null,
           id: command.execution.harnessInstanceId,
           environmentId: command.environmentId,
           enabled: true,
@@ -134,5 +137,70 @@ describe("new Thread access ceilings", () => {
       code: "forbidden",
     });
     expect(startThread).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a task that a released app opens before its first message", () => {
+  it("starts on no account and no model that the company rules out", async () => {
+    const company = withoutCompany();
+    const limit = (limits: object) => {
+      const rules = parseCompanyRules({
+        revision: "1",
+        files: { "settings.json": JSON.stringify({ name: "Acme", limits }) },
+      });
+      if (!rules.ok) throw new Error(rules.problem);
+      company.set(companyInForce({ rules: rules.rules }));
+    };
+    const command = {
+      type: "thread.create" as const,
+      environmentId: createId("environment"),
+      harnessInstanceId: createId("harnessInstance"),
+      idempotencyKey: "created",
+      modelSelection: ModelSelectionSchema.parse({
+        providerId: "openai",
+        modelId: "test",
+        options: {},
+      }),
+      title: "First question",
+    };
+    const modes = ["approval-required", "auto", "full-access"];
+    const createThread = vi.fn(async () => ({ thread: { id: createId("thread") } }));
+    const service = new ThreadService({
+      store: {
+        ...standInModelAccess(null, company),
+        findThreadCreationByIdempotency: async () => undefined,
+        getAgentHomeSettings: async () => ({ settings: {} }),
+        getExecutionPreferences: async () => ({ history: [] }),
+        getHarnessCatalog: async () => ({
+          status: "ready",
+          models: [{ ...command.modelSelection, displayName: "Test", options: [] }],
+        }),
+        getHarnessInstance: async () => ({
+          providedBy: null,
+          id: command.harnessInstanceId,
+          environmentId: command.environmentId,
+          enabled: true,
+          driverKind: "native",
+        }),
+        listHarnessCatalogs: async () => [],
+        listHarnessInstances: async () => [],
+      },
+      runners: {
+        canRunHarness: () => true,
+        harnessAccessModes: () => modes,
+        takesWork: () => true,
+      },
+      commands: { createThread },
+    } as unknown as ThreadService["options"]);
+    const open = () => service.create(createId("user"), command as never);
+    await open();
+    expect(createThread).toHaveBeenCalledOnce();
+    limit({ companyOnly: ["accounts"] });
+    await expect(open()).rejects.toThrow("Not allowed by Acme.");
+    // An engine without a mode as strict as the company asks for.
+    limit({ access: "approval-required" });
+    modes.shift();
+    await expect(open()).rejects.toThrow("Not allowed by Acme.");
+    expect(createThread).toHaveBeenCalledOnce();
   });
 });

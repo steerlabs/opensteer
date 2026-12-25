@@ -1,6 +1,6 @@
 import { refuseConnection } from "@opensteer/shared/httpServer";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { IncomingMessage, Server } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { WebSocket } from "ws";
@@ -25,6 +25,15 @@ export function trackIdleConnections(server: Server): void {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
   });
+}
+
+/** Every connection open now, with the answer it is waiting for or receiving, if any. */
+export function openConnections(server: Server): (readonly [Socket, ServerResponse | null])[] {
+  // Node keeps it there for as long as the answer is not whole, and says so nowhere else.
+  return [...(trackedSockets.get(server) ?? [])].map((socket) => [
+    socket,
+    (socket as { readonly _httpMessage?: ServerResponse | null })._httpMessage ?? null,
+  ]);
 }
 
 function closeUnusedConnections(server: Server): void {

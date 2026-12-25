@@ -705,6 +705,8 @@ interface RunnerRegistryOptions {
   /** How long a Run's execution lease lasts without renewal; it paces heartbeats. */
   readonly executionLeaseMs?: number;
   readonly hooks: RunnerRegistryHooks;
+  /** Whether a computer the Home wakes may come in now: one that may not takes no work either. */
+  readonly mayWake?: () => boolean;
   readonly now?: () => number;
 }
 
@@ -842,6 +844,7 @@ export class RunnerRegistry {
    * newer one came and went is still refused.
    */
   readonly #highestGeneration = new Map<RunnerId, number>();
+  readonly #mayWake: () => boolean;
   /** Disconnected Runners that reported sleep. */
   readonly #asleep = new Map<RunnerId, RunnerSleep>();
   /**
@@ -858,6 +861,7 @@ export class RunnerRegistry {
   #closePromise: Promise<void> | undefined;
   constructor(options: RunnerRegistryOptions) {
     this.#hooks = options.hooks;
+    this.#mayWake = options.mayWake ?? (() => true);
     this.#commandAckTimeoutMs = options.commandAckTimeoutMs ?? 15_000;
     this.#connectionLeaseMs = options.connectionLeaseMs ?? defaultConnectionLeaseMs;
     if (this.#connectionLeaseMs < 1 || this.#connectionLeaseMs > maximumConnectionLeaseMs) {
@@ -1234,7 +1238,11 @@ export class RunnerRegistry {
   }
   /** The computer sleeps and its Home can wake it: work for it is taken now, and starts it. */
   wakesForWork(runnerId: RunnerId): boolean {
-    return this.isRunnerAsleep(runnerId) && this.#asleep.get(runnerId)?.wakeable === true;
+    return (
+      this.isRunnerAsleep(runnerId) &&
+      this.#asleep.get(runnerId)?.wakeable === true &&
+      this.#mayWake()
+    );
   }
 
   /**
@@ -1571,6 +1579,21 @@ export class RunnerRegistry {
         .filter((connection) => connection.identity.personalRemoteAccessGeneration !== null)
         // Not the revoked code: every session riding this connection would then
         // end as `machine-revoked` rather than as the disconnection this is.
+        .map((connection) => {
+          connection.sleepAnnouncedAtMs = undefined;
+          return this.#disconnect(connection, new Error(reason), 1001);
+        }),
+    );
+  }
+
+  /**
+   * Drops the person's other computers, the main one and the cloud's workers excepted. Nothing is
+   * remembered: admission decides whether each may come back.
+   */
+  async disconnectOtherComputers(reason: string): Promise<void> {
+    await Promise.all(
+      [...this.#byRunner.values()]
+        .filter((connection) => connection.identity.runnerKind === "local")
         .map((connection) => {
           connection.sleepAnnouncedAtMs = undefined;
           return this.#disconnect(connection, new Error(reason), 1001);

@@ -291,6 +291,16 @@ describe("WaitingInputs", () => {
     ]);
   });
 
+  it("says in the Home's words why a message doesn't start, and calls it next only when it is", () => {
+    const [held, next] = [item("held", "Go on"), item("next", "Go on")];
+    Object.assign(held, { waitingReason: "Not allowed by Acme." });
+    const row = (waiting: typeof held) =>
+      mount(render({} as HostClient, inputsOf([waiting]))).querySelector(".queued__status")!
+        .textContent;
+    expect(row(held)).toBe("Queued · Not allowed by Acme.");
+    expect(row(next)).toBe("Up next");
+  });
+
   it("keeps one image read when a queued message is taken before download finishes", async () => {
     const client = new HttpHostClient({ baseUrl: "http://127.0.0.1" });
     const bytes = {

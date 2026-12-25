@@ -1,3 +1,4 @@
+export { shareCompany } from "./company.js";
 export { collectPersonalCommits, commitPersonalMutation } from "./personal-mutation.js";
 export { findPersonalSettings } from "./personal-settings-store.js";
 export { configurePluginSchedule } from "./plugin-schedule-store.js";

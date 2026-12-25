@@ -3,6 +3,7 @@ import {
   type GrantId,
   type ModelSelection,
   type RunId,
+  type RunFailure,
   type RunInterruptedCause,
   type RunnerId,
 } from "@opensteer/core";
@@ -151,25 +152,52 @@ export async function runWasStopped(
   );
 }
 
-/** The cause a stop by this authority gives the Run it ends; none for a stop someone asked for. */
-export function stopCause(authorityKind: unknown): RunInterruptedCause | undefined {
-  return authorityKind === "request-hold" ? "request-hold" : undefined;
+/** The kind of a stop because the company took back the Run's AI account. */
+export const accountWithdrawnStop = "account-withdrawn";
+/** The company allows no other agents any more (`agentsHeld`). */
+export const agentsHeldStop = "agents-not-allowed";
+
+/** What a stop says of the Run it ends; nothing for a stop someone asked for. */
+export interface RunStopReason {
+  readonly cause?: RunInterruptedCause;
+  /** The Run ends failed, with this to read. */
+  readonly failure?: RunFailure;
+}
+
+export function stopReason(authority: {
+  readonly kind?: unknown;
+  readonly message?: unknown;
+}): RunStopReason {
+  if (authority.kind === "request-hold") return { cause: "request-hold" };
+  if (
+    (authority.kind === accountWithdrawnStop || authority.kind === agentsHeldStop) &&
+    typeof authority.message === "string"
+  )
+    return {
+      failure: {
+        code: authority.kind,
+        message: authority.message,
+        retryable: false,
+        status: "failed",
+      },
+    };
+  return {};
 }
 
 /**
  * Why a Run's stops ended it, when they all agree. A stop someone asked for
- * has no cause, so a Run a person also stopped reads as stopped.
+ * has no reason, so a Run a person also stopped reads as stopped.
  */
-export async function runStopCause(
+export async function runStopReason(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
-): Promise<RunInterruptedCause | undefined> {
-  const causes = new Set(
-    (
-      await runStops(transaction, runId)
-        .select(sql<unknown>`commands.authority_source->>'kind'`.as("kind"))
-        .execute()
-    ).map((stop) => stopCause(stop.kind)),
-  );
-  return causes.size === 1 ? [...causes][0] : undefined;
+): Promise<RunStopReason> {
+  const stops = await runStops(transaction, runId)
+    .select([
+      sql<unknown>`commands.authority_source->>'kind'`.as("kind"),
+      sql<unknown>`commands.authority_source->>'message'`.as("message"),
+    ])
+    .execute();
+  const [first] = stops;
+  return first && stops.every(({ kind }) => kind === first.kind) ? stopReason(first) : {};
 }

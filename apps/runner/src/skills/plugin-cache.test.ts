@@ -1,5 +1,6 @@
 import { readdir, readFile, rm, utimes, lstat, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { companySkillsNamespace, companySkillsPackageId } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchPluginPackage, prunePluginCache, resolveCachedRunPlugins } from "./plugin-cache.js";
 import { fixture, fixtureDirectories, launchFixture } from "./plugin-cache.test-support.js";
@@ -97,6 +98,32 @@ describe("plugin package cache", () => {
     await prunePluginCache(f.stateDirectory, Date.now() + 31 * 24 * 60 * 60 * 1000);
     await expect(lstat(root)).rejects.toMatchObject({ code: "ENOENT" });
   });
+});
+
+it("waits for a company's skills, and says when they never come", async () => {
+  const f = await fixture();
+  const company = { pluginId: companySkillsPackageId, name: companySkillsNamespace };
+  const plan = { versions: [{ ...company, digest: f.digest }] };
+  // Asked for as a missing package is, and the Run goes on once it is here.
+  const run = await resolveCachedRunPlugins({
+    ...f,
+    onMissing: () => void fetchPluginPackage({ ...f, fetchSnapshot: async () => f.snapshot }),
+    plan,
+  });
+  try {
+    expect(run.missing).toEqual([]);
+    expect(run.skills.map(({ fullName }) => fullName)).toEqual(["company_skills:test"]);
+  } finally {
+    await run.release();
+  }
+  const now = vi.spyOn(Date, "now");
+  await expect(
+    resolveCachedRunPlugins({
+      ...f,
+      onMissing: () => now.mockReturnValue(Number.MAX_SAFE_INTEGER),
+      plan: { versions: [{ ...company, digest: "b".repeat(64) }] },
+    }),
+  ).rejects.toMatchObject({ retryable: true, message: /company's skills haven't reached/u });
 });
 
 it("launches an approved MCP server from a private copy of its verified package, one per session", async () => {

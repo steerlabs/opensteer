@@ -5,7 +5,7 @@ import type { ClientCommandInput } from "./device-commands.js";
 import type { IphoneScreenAttachInput } from "./device-commands.js";
 import type { TabsClient } from "./tabs-contract.js";
 import type { AgentConnectionId, AnsweredQuestion } from "@opensteer/core";
-import type { PluginEngineStateView } from "@opensteer/protocol";
+import type { GivenByCompany, PluginEngineStateView } from "@opensteer/protocol";
 import type { DesktopUpdates } from "../connections/desktop-updates-contract.js";
 import type { ChannelAccount, IntegrationConnection } from "@opensteer/channel-core";
 import type {
@@ -171,6 +171,8 @@ export type HarnessDriverSummary =
   | {
       /** The Thread access modes this engine can enforce; the Host refuses the rest. */
       accessModes: ThreadAccessMode[];
+      /** The modes it enforces that the Home lets nobody choose now, and why. */
+      withheldAccessModes?: import("./access-modes.js").WithheldAccessModes | undefined;
       voiceCalls?: boolean | undefined;
       /** The engine reports the person's own MCP servers and can leave one out. */
       mcpServers?: string[] | undefined;
@@ -188,6 +190,8 @@ export type HarnessDriverSummary =
       installation?: import("@opensteer/protocol").HarnessInstallation | undefined;
       readiness: "unavailable";
       reason: string;
+      /** The Home rules it out: asking the engine again changes nothing. */
+      withheld?: true | undefined;
     };
 
 export interface HarnessSummary {
@@ -214,6 +218,9 @@ export interface HarnessSummary {
   /** The Host's word on whether this viewer's defaults may use it; absent means they may. */
   automaticEligible?: boolean | undefined;
   reportedSignedOut?: boolean | undefined;
+  company?: GivenByCompany | undefined;
+  /** Why the Home lets nothing run on it, whatever its state: signing in would change nothing. */
+  refused?: string | undefined;
 }
 
 /** The revision belongs to the request body returned by the same Host read. */
@@ -1073,6 +1080,13 @@ export interface HostSnapshot {
   quietTaskDays: QuietTaskDays | null;
   /** The person's groups of tasks; null until the Host says, or from one without them. */
   taskGroups: readonly TaskGroup[] | null;
+  /**
+   * The company this Home works for, as the Home says it; null without one. Its times are as of
+   * the last change: `company.get` has them now.
+   */
+  company?: import("@opensteer/protocol").CompanyState | null;
+  /** The Home serves `company-v1`: a person can join a company here. */
+  companyAvailable?: boolean;
   identityConfig: IdentityConfig | null;
   machines: MachineSummary[];
   /** Active "new device connected" notices, ordered newest first. */
@@ -1166,7 +1180,7 @@ export interface HostSnapshot {
 /** A fixture's waiting messages, with what the Home says of each one's own pick. */
 export type FixtureInputQueue = Omit<ThreadInputQueue, "items"> & {
   readonly items: readonly (ThreadInputQueue["items"][number] &
-    Pick<import("@opensteer/protocol").WaitingInputView["input"], "waitsFor"> & {
+    Pick<import("@opensteer/protocol").WaitingInputView["input"], "waitsFor" | "waitingReason"> & {
       readonly execution?: import("./execution-preferences.js").SentExecution;
     })[];
 };
@@ -1423,8 +1437,11 @@ export interface HostClient extends TabsClient {
    * while `threadRenameAvailable`.
    */
   renameThread(threadId: string, title: string): Promise<ThreadSummary>;
-  /** Has a task that waits for another computer go on at the main one. */
-  continueOnMainComputer(threadId: string): Promise<void>;
+  /**
+   * Has a task that waits for another computer go on at the main one. `account` is the one the
+   * person was told of (`accountToldOf`).
+   */
+  continueOnMainComputer(threadId: string, account?: string): Promise<void>;
   /** The exact assignment; a 403 or 404 also drops whatever this client held for it. */
   getAssignment(assignmentId: string): Promise<AssignmentView>;
   cancelAssignment(assignmentId: string): Promise<AssignmentSummary>;
@@ -1785,6 +1802,8 @@ export class HostClientRequestError extends Error {
   readonly reason: string | undefined;
   /** The Host's own word on whether the same call may succeed later. */
   readonly retryable: boolean;
+  /** The AI account the refusal is about. */
+  readonly account: string | undefined;
   readonly status: number;
   readonly provenance: import("../connections/operation-error.js").ClientFailureProvenance;
 
@@ -1793,6 +1812,7 @@ export class HostClientRequestError extends Error {
     readonly message: string;
     readonly reason?: string;
     readonly retryable?: boolean;
+    readonly account?: string | undefined;
     readonly status: number;
     readonly provenance?: import("../connections/operation-error.js").ClientFailureProvenance;
   }) {
@@ -1801,6 +1821,7 @@ export class HostClientRequestError extends Error {
     this.code = options.code;
     this.reason = options.reason;
     this.retryable = options.retryable ?? false;
+    this.account = options.account;
     this.status = options.status;
     this.provenance = options.provenance ?? failureProvenance(options.reason ?? "");
   }
@@ -1832,6 +1853,7 @@ export const resourceBackedFields = {
   taskGroups: ["settings"],
   executionPreferences: ["settings"],
   voiceThreadId: ["settings"],
+  company: ["settings"],
   identityConfig: ["identity"],
   ownerProfile: ["owner-profile"],
   environments: ["environment", "harness-catalog"],

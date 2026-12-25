@@ -85,12 +85,14 @@ function linkedComputer() {
   });
   const { fetch, reread, signal } = scenario();
   const attached = vi.fn(() => false);
+  const mayWake = vi.fn(() => true);
   const refused = vi.fn();
   const computer = managedWorkspaceComputer({
     ...options,
     database,
     fetch,
     reread,
+    mayWake,
     refused,
     runners: {
       isAttached: attached,
@@ -99,7 +101,19 @@ function linkedComputer() {
       isRunnerConnected: () => false,
     },
   });
-  return { attached, computer, database, fetch, refused, reread, signal, owner, row, fingerprint };
+  return {
+    attached,
+    computer,
+    database,
+    fetch,
+    mayWake,
+    refused,
+    reread,
+    signal,
+    owner,
+    row,
+    fingerprint,
+  };
 }
 
 it("only offers the approved enrollment and sends a single wake on the owner's request", async () => {
@@ -139,6 +153,25 @@ it("only offers the approved enrollment and sends a single wake on the owner's r
   expect(fetch).toHaveBeenCalledTimes(3);
   expect(refused).toHaveBeenCalledOnce();
   expect(reread).not.toHaveBeenCalled();
+});
+
+it("starts no computer that the company would turn away, whoever asks", async () => {
+  const { computer, database, fetch, mayWake, signal, owner, row, fingerprint } = linkedComputer();
+  row.requestFingerprint = fingerprint(300);
+  mayWake.mockReturnValue(false);
+  expect(await computer.identify(database, owner)).toEqual({ environmentId, canWake: false });
+  await expect(computer.request(owner, environmentId, signal.signal)).rejects.toMatchObject({
+    code: "conflict",
+  });
+  await computer.wakeWatch(environmentId, signal.signal, async () => owner);
+  computer.onPending([run], signal.signal);
+  await setImmediate();
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(fetch).not.toHaveBeenCalled();
+  // The limit went.
+  mayWake.mockReturnValue(true);
+  await computer.request(owner, environmentId, signal.signal);
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it("only wakes a matching approved watch and respects a manual stop or canceled retry", async () => {

@@ -82,6 +82,8 @@ export interface AiAccountsForm {
   /** The account whose action is under way; every other action waits for it. */
   readonly busyId: string | null;
   readonly confirmation: string | null;
+  /** Why the Home would add no account, said once in place of Add account and its setup. */
+  readonly addRefused: string | null;
   /** The last action's outcome or a sign-in that didn't finish. */
   readonly line: NativeSettingsFooter | null;
   /** The engines installed on the chosen computer, each with its accounts. */

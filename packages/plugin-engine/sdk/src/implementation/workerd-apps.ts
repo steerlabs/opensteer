@@ -46,6 +46,8 @@ import {
   type EvaluatedCommand,
 } from "@opensteer/plugin-engine-app-data/evaluated";
 
+import type { OwnAddress } from "@opensteer/plugin-engine-utils/safe-fetch";
+import { isLoopbackHostname } from "@opensteer/plugin-engine-utils/url-policy";
 import { RuntimeBuildFailed, RuntimeProtocolFailed } from "../contracts/runtime.ts";
 import type { PluginEngine } from "../contracts/pluginEngine.ts";
 import type { DurableDeclarations } from "../contracts/declarations.ts";
@@ -57,6 +59,7 @@ import {
   workerdHostHandler,
   type WorkflowStepHome,
 } from "./workerd-client.ts";
+import { privateFetchHandler, type PrivateOrigins } from "./private-fetch.ts";
 import { fileConfig, workerdHostArtifact } from "./workerd-artifact.ts";
 import { appWorkerIdleSeconds, appWorkerLimit } from "./app-worker-residency.ts";
 import { runtimeHops, type SocketRecord } from "./runtime-hop.ts";
@@ -169,6 +172,10 @@ export const workerdApps = (options: {
    * 127.0.0.1. Self-host leaves it off unless an operator opts in for an internal service.
    */
   readonly allowPrivateAppFetch?: boolean;
+  /** The exact private origins the host gave one app, read at each invocation and request. */
+  readonly privateOrigins?: PrivateOrigins;
+  /** The host's own addresses, which no private origin reaches; this runtime's are added. */
+  readonly ownAddress?: OwnAddress;
   /**
    * The dashboard origin and the local address that serves it. App requests for that origin
    * go straight to the address, so the bundled PluginEngine app works when the origin's name
@@ -220,6 +227,13 @@ export const workerdApps = (options: {
     };
     const startFailureCooldownMs = 2_000;
     let started: StartedWorkerd | undefined;
+    const privateFetch =
+      options.privateOrigins &&
+      (yield* privateFetchHandler(options.privateOrigins, (address) => {
+        if (options.ownAddress?.(address)) return true;
+        const { hostname, port } = new URL(address);
+        return port === started?.origin.port && isLoopbackHostname(hostname);
+      }));
     let inFlight:
       Deferred.Deferred<StartedWorkerd, RuntimeBuildFailed | WorkflowFailure> | undefined;
     let lastFailure:
@@ -352,6 +366,15 @@ export const workerdApps = (options: {
                   name: "pluginEngine-workflow-host",
                   handler,
                 }),
+                ...(privateFetch
+                  ? [
+                      Loopback.local({
+                        binding: "PRIVATE_FETCH",
+                        name: "pluginEngine-private-fetch",
+                        handler: privateFetch,
+                      }),
+                    ]
+                  : []),
               ],
               // Raw authored console output is not a host log. Apps return bounded telemetry through their protocol.
               logging: { onOutput: () => {} },
@@ -597,6 +620,7 @@ export const workerdApps = (options: {
         ).pipe(Effect.mapError(protocolFailure)),
       );
     const connected = yield* connectedWorkerdApps(options.blobs, {
+      ...(options.privateOrigins ? { privateOrigins: options.privateOrigins } : {}),
       rpc,
       changes,
       evaluated,

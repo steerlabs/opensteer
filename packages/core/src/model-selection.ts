@@ -1,6 +1,50 @@
 import type { ModelSelection } from "./models.js";
 import type { SelectionModelDescriptor as HarnessModelDescriptor } from "./model-candidates.js";
-import { modelAccessReason, type AllowedModels } from "./execution-preferences.js";
+import { usable } from "./company-policy.js";
+
+/** What `usable` asks about besides the model: the account and every limit in force. */
+export type ModelAccess = Omit<Parameters<typeof usable>[0], "model">;
+
+type ListedModel = Pick<
+  HarnessModelDescriptor,
+  "isDefault" | "modelId" | "providerId" | "unavailableReason"
+> & { readonly needsContextWindow?: true | undefined; readonly withheld?: true | undefined };
+
+/**
+ * A catalog as everyone reads it: each model this account may not run says why. What the company
+ * withholds says so whatever else is wrong with the model: putting that right would change nothing.
+ * Onto a copy: the Runner's own catalog stays intact, so lifting a limit needs no new answer from
+ * the computer.
+ */
+export function applyModelAccess<T extends { models: readonly ListedModel[] }>(
+  catalog: T,
+  access: ModelAccess,
+): T {
+  let limited = false;
+  const models = catalog.models.map((model) => {
+    const answer = usable({ ...access, model });
+    if (answer.ok || (model.unavailableReason && !answer.withheld)) return model;
+    limited = true;
+    if (!answer.withheld) return { ...model, unavailableReason: answer.reason };
+    const { needsContextWindow: _notItsOnlyBlocker, ...rest } = model;
+    return { ...rest, unavailableReason: answer.reason, withheld: true as const };
+  });
+  return limited ? { ...catalog, models: withCompanyDefault(models, access) } : catalog;
+}
+
+/**
+ * The company's list may leave out the model the engine starts on. The account then starts on the
+ * first model the company names that runs.
+ */
+function withCompanyDefault(
+  models: readonly ListedModel[],
+  { account }: ModelAccess,
+): readonly ListedModel[] {
+  const runs = models.filter((model) => !model.unavailableReason);
+  if (!account.models || !runs.length || runs.some((model) => model.isDefault)) return models;
+  const named = [...account.models].flatMap((id) => runs.filter((model) => model.modelId === id));
+  return models.map((model) => ({ ...model, isDefault: model === named[0] }));
+}
 
 /** Compare the person's choice, independent of the endpoint's catalog-owned native id. */
 export function sameModelSelection(left: ModelSelection, right: ModelSelection): boolean {
@@ -33,7 +77,7 @@ export type ModelSelectionMatch<T extends HarnessModelDescriptor = HarnessModelD
   | { readonly kind: "offered"; readonly model: T; readonly selection: ModelSelection }
   /** Nobody lists this id. The engine gets it as it is and says no in its own words. */
   | { readonly kind: "unlisted"; readonly model?: undefined; readonly selection: ModelSelection }
-  /** The person turned this model off, it needs setting up, or the account has none of its lab. */
+  /** A limit rules it out (`usable`), it needs setting up, or the account has none of its lab. */
   | { readonly kind: "model-unavailable"; readonly reason: string }
   | {
       readonly kind: "option-unavailable";
@@ -43,7 +87,8 @@ export type ModelSelectionMatch<T extends HarnessModelDescriptor = HarnessModelD
 
 /**
  * Finds the model a choice names in an account's catalog. The list is advice and the engine
- * decides, so an id nobody lists is passed on. The person's own limits always apply.
+ * decides, so an id nobody lists is passed on where `usable` allows it. `access` is null only for a
+ * list that already carries the limits (`applyModelAccess`), and there an unlisted id is refused.
  *
  * A `new` choice was just made against this catalog, so an option or value the model does not have
  * is refused, as is a lab the account has no models of. A `saved` choice was right when it was made:
@@ -54,24 +99,26 @@ export function matchModelSelection<T extends HarnessModelDescriptor>(
   models: readonly T[],
   selection: ModelSelection,
   choice: "saved",
-  allowed: AllowedModels | undefined,
+  access: ModelAccess | null,
 ): Exclude<ModelSelectionMatch<T>, { readonly kind: "option-unavailable" }>;
 export function matchModelSelection<T extends HarnessModelDescriptor>(
   models: readonly T[],
   selection: ModelSelection,
   choice: "new" | "saved",
-  allowed: AllowedModels | undefined,
+  access: ModelAccess | null,
 ): ModelSelectionMatch<T>;
 export function matchModelSelection<T extends HarnessModelDescriptor>(
   models: readonly T[],
   selection: ModelSelection,
   choice: "new" | "saved",
-  allowed: AllowedModels | undefined,
+  access: ModelAccess | null,
 ): ModelSelectionMatch<T> {
   const model = findModel(models, selection);
-  const refusal = modelAccessReason(allowed, model ?? selection);
-  if (refusal) return { kind: "model-unavailable", reason: refusal };
+  const answer = access && usable({ ...access, model: model ?? selection });
+  if (answer?.ok === false) return { kind: "model-unavailable", reason: answer.reason };
   if (!model) {
+    if (!access)
+      return { kind: "model-unavailable", reason: "This account does not list this model" };
     if (
       choice === "new" &&
       !models.some((candidate) => candidate.providerId === selection.providerId)

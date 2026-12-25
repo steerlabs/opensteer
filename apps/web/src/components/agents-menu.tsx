@@ -17,6 +17,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { agentActionLabel } from "./agent-work.js";
 import { ActionLine } from "./action-line.js";
+import { AddButton } from "./add-button.js";
 import { AgentRowContent, AgentRowState } from "./agent-row.js";
 import { useShell } from "./app-shell.js";
 import { Icon } from "./icon.js";
@@ -116,7 +117,7 @@ export function AgentsMenu({
 }
 
 /** What the arrow keys move between: each row and the two controls at its foot. */
-const roving = "[data-rove]";
+const roving = "[data-rove]:not(:disabled)";
 
 function AgentsPanel({
   client,
@@ -214,10 +215,10 @@ function AgentsPanel({
         </ul>
       )}
       <div className="agents-menu__foot">
-        <button className="agents-menu__connect" data-rove onClick={onConnect} type="button">
+        <AddButton className="agents-menu__connect" data-rove kind="agents" onClick={onConnect}>
           <Icon name="plus" />
           Connect
-        </button>
+        </AddButton>
         <Link
           aria-label="Manage agents"
           className="icon-btn agents-menu__manage"

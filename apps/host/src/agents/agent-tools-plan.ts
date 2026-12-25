@@ -12,6 +12,7 @@ import {
   platformGuideForRun,
 } from "@opensteer/agent-tools";
 import { type AgentGrant, type TaskPurpose, type ThreadAccessMode } from "@opensteer/core";
+import type { CompanyInForce } from "@opensteer/database";
 import {
   agentHomeSettingsErrorText,
   type AgentHomeSettingsError,
@@ -31,6 +32,8 @@ export function agentToolsPlanForRun(input: {
   readonly grant?: AgentGrant;
   /** How this Run's MCP server advertises its tools (e.g. `deferred-proxy` for Antigravity). */
   readonly toolExposure?: ToolExposureMode | undefined;
+  /** The company's rules in force: its AGENTS.md is part of every Run's startup context. */
+  readonly company?: CompanyInForce | null;
 }): RunAgentToolsPlan {
   const runTools = toolsFor({
     kind: "run",
@@ -58,7 +61,8 @@ export function agentToolsPlanForRun(input: {
     (input.toolExposure === "deferred-proxy" ? `\n\n${DEFERRED_PROXY_GUIDE}` : "") +
     (input.settingsError
       ? `\n\nsettings.json is invalid, so background models still use its last valid version: ${agentHomeSettingsErrorText(input.settingsError)}`
-      : "");
+      : "") +
+    companyInstructions(input.company ?? null);
   const skills = [
     ...opensteerAgentSkillsFor({
       tools,
@@ -79,6 +83,12 @@ export function agentToolsPlanForRun(input: {
     )
     .digest("hex");
   return { tools, toolsRevision, instructions, skills };
+}
+
+/** Before the person's own AGENTS.md, which the computer adds after all of this. */
+function companyInstructions(company: CompanyInForce | null): string {
+  const text = company?.rules?.instructions;
+  return text ? `\n\nInstructions from ${company.policy!.by}, for all work here:\n${text}` : "";
 }
 
 /**

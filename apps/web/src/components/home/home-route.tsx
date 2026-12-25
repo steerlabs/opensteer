@@ -4,6 +4,7 @@ import { normalizeThreadFolder, type TaskGroupView } from "@opensteer/core";
 import {
   accountGettingReady,
   assertMessageLogin,
+  companyRefuses,
   enqueueDraft,
   localRow,
   placementForSelection,
@@ -42,6 +43,7 @@ import { homeChoice } from "../workspace/navigation.js";
 import { SheetHandle } from "../workspace/sheet-handle.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { useComposerContext } from "../workspace/composer-context.js";
+import { CompanyHeldNotice } from "../company/company-lazy.js";
 import { MainComputerHeldNotice } from "../devices/main-computer-card.js";
 import { HomeAsks, useHomeAsks } from "../asks-in-place.js";
 import { AddDeviceCards } from "./add-device-cards.js";
@@ -140,6 +142,7 @@ function HomeDraft(props: HomeDraftProps) {
         <ComposerNoticeArea>
           <HomeAsks />
           <MainComputerHeldNotice />
+          <CompanyHeldNotice />
           <NewTaskComposer
             {...props}
             onSuggestionApplied={(key) =>
@@ -168,6 +171,7 @@ function HomeDraft(props: HomeDraftProps) {
       needsAccount={
         snapshot.loadedResources.includes("harness") &&
         snapshot.harnesses.length === 0 &&
+        companyRefuses(snapshot.company, "accounts") === null &&
         !cloudComputerStarting(snapshot)
       }
       onConnectAccount={() => void navigate("/settings/ai")}
@@ -256,8 +260,9 @@ function NewTaskComposer({
   const startingSelection = wake && !wake.sends ? null : selection;
   const canCreateThread = canCreate && startingSelection !== null;
   const inputRef = useRef<HTMLElement | null>(null);
+  const blockedReason = wake ? null : execution.blockedReason;
   const sendBlocked = outbox
-    ? execution.accessReason
+    ? (execution.accessReason ?? blockedReason)
     : presentClientIssue({ code: "storage-unavailable" }).title;
   /** Where the task would work, once it is started. */
   const workPlace = activeEnvironmentId
@@ -342,6 +347,7 @@ function NewTaskComposer({
           accessMode: execution.accessMode,
           folder,
           groupId: group?.id,
+          picked: execution.picked,
           selection: startingSelection,
         },
       ),
@@ -422,7 +428,9 @@ function NewTaskComposer({
           onWrite={wakeWhileWriting}
           placeContext={placeContext}
           placeholder={
-            wake ? "Write a task…" : placeholderFor(selection !== null, blockedPlacement, canCreate)
+            wake || blockedReason
+              ? "Write a task…"
+              : placeholderFor(selection !== null, blockedPlacement, canCreate)
           }
           references={(query) => personalReferenceCandidates(hostClient, query)}
           commands={

@@ -1,7 +1,14 @@
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Link } from "react-router";
 import type { ExecutionPreferences, HarnessAccentColor } from "@opensteer/core";
-import type { HarnessAuthKind, HarnessObservedConnection, McpServer } from "@opensteer/protocol";
 import {
+  companyPath,
+  type HarnessAuthKind,
+  type HarnessObservedConnection,
+  type McpServer,
+} from "@opensteer/protocol";
+import {
+  isDefaultAccount,
   signInExpired,
   updateRequiredWords,
   type AiEngineAccountRow,
@@ -32,6 +39,8 @@ export interface DescribedAccount {
   readonly engineName: string;
   /** What tells it apart, after its name: its email, its source, its plan. */
   readonly facts: readonly string[];
+  /** "From Acme", when the company gave it. */
+  readonly given: string | null;
   readonly placement: ThreadPlacementOption | undefined;
   readonly primary: AiEngineAction | null;
   readonly profile: HarnessSummary;
@@ -337,12 +346,20 @@ export function AccountDetail({
                 >
                   {row.name}
                 </h1>
-                {(engine?.profiles.length ?? 0) > 1 && profile.isDefault ? (
+                {(engine?.profiles.length ?? 0) > 1 && isDefaultAccount(profile) ? (
                   <span className="ai-pill">Default</span>
                 ) : null}
               </div>
             )}
-            <p className="ai-detail__meta">{meta.join(" · ")}</p>
+            <p className="ai-detail__meta">
+              {account.given ? (
+                <>
+                  <Link to={companyPath}>{account.given}</Link>
+                  {meta.length > 0 ? " · " : null}
+                </>
+              ) : null}
+              {meta.join(" · ")}
+            </p>
           </div>
           <div className="ai-detail__controls">
             <AccountMenu disabled={busy} groups={menu} label={`More actions for ${row.name}`} />
@@ -440,7 +457,9 @@ export function AccountDetail({
       ) : sizes ? (
         <ModelsCard actions={sizes} />
       ) : null}
-      {changeable && client.getSnapshot().messageExecutionAvailable ? (
+      {changeable &&
+      profile.refused === undefined &&
+      client.getSnapshot().messageExecutionAvailable ? (
         <ExtraModels account={profile} client={client} />
       ) : null}
       {catalog?.status === "ready" ? (
@@ -534,7 +553,7 @@ function Connections({
 
 /** The backends of this engine that are signed out on their own, such as one of fx's. */
 function SignedOutBackends({
-  account: { catalog, placement },
+  account: { catalog, placement, profile },
   busy,
   onSignIn,
 }: {
@@ -555,7 +574,7 @@ function SignedOutBackends({
           <p className="ai-strip__words">
             <strong>{backend.label}</strong> · {backend.unavailableReason}
           </p>
-          {method && placement?.harnessAuthenticationAllowed ? (
+          {method && placement?.harnessAuthenticationAllowed && profile.refused === undefined ? (
             <button
               aria-label={`Sign in to ${backend.label}`}
               className="btn btn--small"

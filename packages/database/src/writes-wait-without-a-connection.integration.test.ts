@@ -1,6 +1,7 @@
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { sql } from "kysely";
 import { expect, it } from "vitest";
+import { ofNoCompany } from "./company.test-support.js";
 import { createDatabase } from "./connection.js";
 import { withDatabaseOperationSignal } from "./operation-budget.js";
 import { seedPersonalFixture } from "./personal-fixture.test-support.js";
@@ -12,10 +13,12 @@ it("reads while more Personal writes wait for their row than the pool has connec
   const clone = await cloneTestDatabase("host");
   const { database } = await ownTestDatabaseProducer(clone.url, async () => {
     // As many connections as a Cloud Computer's Home has.
-    const database = createDatabase({ connectionString: clone.url, maxConnections: 8 });
+    const database = ofNoCompany(
+      createDatabase({ connectionString: clone.url, maxConnections: 8 }),
+    );
     return { database, close: () => database.destroy() };
   });
-  const holder = createDatabase({ connectionString: clone.url, maxConnections: 1 });
+  const holder = ofNoCompany(createDatabase({ connectionString: clone.url, maxConnections: 1 }));
   const held = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   let holding: Promise<void> | undefined;

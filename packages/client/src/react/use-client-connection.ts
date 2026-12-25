@@ -53,3 +53,24 @@ export function useMainComputerAway(
     [key],
   );
 }
+
+/**
+ * Whether the Home refuses this app because it waits for its company, so the company's screen
+ * takes the whole window. It stays while the app tries again, so a try never flashes another
+ * screen, and gives way once the Home answers or can't be reached at all.
+ */
+export function useCompanyGated(connection: ClientConnection | null): boolean {
+  const read = useMemo(() => {
+    let gated = false;
+    return () => {
+      const state = connection?.getSnapshot();
+      const trying =
+        state !== undefined &&
+        state.phase !== "ready" &&
+        (state.issue === null ||
+          (state.issue.code === "connection" && state.issue.reason === "reconnecting"));
+      return (gated = state?.issue?.code === "company" || (gated && trying));
+    };
+  }, [connection]);
+  return useSyncExternalStore(connection?.subscribe ?? noConnection, read, read);
+}

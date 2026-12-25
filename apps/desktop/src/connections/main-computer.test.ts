@@ -1,3 +1,4 @@
+import { companyGateReason } from "@opensteer/protocol";
 import type { AccountOpensteer } from "@opensteer/client/connections";
 import type { DeploymentId } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
@@ -596,6 +597,18 @@ describe("the reconciler", () => {
       "desktop.main-computer.reconcile-failed",
       expect.any(Error),
     );
+  });
+
+  it("asks a Home that waits for its company again at one steady pace, which is no failure", async () => {
+    const mac = world();
+    const gate = Object.assign(new Error("Join."), { reason: companyGateReason });
+    mac.ports.turnOnReach.mockRejectedValueOnce(gate).mockRejectedValueOnce(gate);
+    await mac.reconciler.nudge();
+    mac.timers[0]!.run();
+    await vi.waitFor(() => expect(mac.timers.map((timer) => timer.ms)).toEqual([15_000, 15_000]));
+    expect(mac.ports.log).not.toHaveBeenCalled();
+    mac.timers[1]!.run();
+    await vi.waitFor(() => expect(mac.calls).toEqual(["link", "reach", "record-owner"]));
   });
 
   it("waits quietly offline, and goes on as soon as the network is back", async () => {

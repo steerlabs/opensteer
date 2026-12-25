@@ -1,4 +1,5 @@
 import { cantOpenText } from "@opensteer/control-plane-protocol";
+import { companyGateReason } from "@opensteer/protocol";
 import {
   classifyClientFailure,
   isMissingClientResource,
@@ -8,6 +9,8 @@ import {
 export type ClientIssueCode =
   | "connection"
   | "sign-in"
+  /** A locked computer waits for its company: the Home answers nothing else until then. */
+  | "company"
   | "unsupported"
   | "update-app"
   | "update-server"
@@ -49,7 +52,20 @@ export interface ClientIssue {
   readonly done?: string;
   /** The full clause "Couldn't confirm {happened}." says: "your answer was sent". */
   readonly happened?: string;
+  /** The Home's own sentence, said as it is: what the company doesn't allow, and who can. */
+  readonly said?: string;
 }
+
+/**
+ * A refusal in the Home's own words that it doesn't call retryable: asked again, it answers the
+ * same, so no Try again stands beside it. Takes a `ClientIssue` or a `ClientFailure`.
+ */
+export function refusalStands(
+  refusal: Pick<ClientIssue, "retryable" | "said"> | null | undefined,
+): boolean {
+  return refusal?.said !== undefined && refusal.retryable !== true;
+}
+
 export interface ClientIssuePresentation {
   readonly title: string;
   readonly detail: string | null;
@@ -91,6 +107,15 @@ export function clientIssueFromFailure(
     return { code: "draft-limit", reason: failure.reason };
   if (failure.reason === "queue-full") return { code: "queue-full" };
   if (failure.code === "unauthorized") return { code: "sign-in" };
+  if (failure.reason === companyGateReason) return { code: "company" };
+  if (failure.said)
+    return {
+      code: "rejected",
+      reason: failure.reason,
+      action: context.label,
+      retryable: failure.retryable,
+      said: failure.said,
+    };
   if (failure.reason === "unsupported" || failure.reason === "unknown-method")
     return { code: "unsupported", reason: failure.reason };
   if (isClientTooOldReason(failure.reason)) return { code: "update-app" };
@@ -362,6 +387,8 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
       return issue.reason === "first-sign-in"
         ? result("Sign in", "sign-in")
         : result("Signed out", "sign-in");
+    case "company":
+      return result("Opensteer is waiting for your company");
     case "unsupported":
       return result("This feature isn’t available on the computer your agents run on.");
     case "update-app":
@@ -421,6 +448,7 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
         unreachableSource(issue.reason) ?? rejectionDetail(issue.reason) ?? null,
       );
     case "rejected": {
+      if (issue.said) return result(issue.said);
       const reason = rejectionDetail(issue.reason);
       return result(
         reason
@@ -478,6 +506,7 @@ export function presentMessageDelivery(issue?: ClientIssue, computer?: string | 
 
 export function presentMessageRejection(issue?: ClientIssue): string {
   return (
+    issue?.said ??
     rejectionDetail(issue?.reason) ??
     `${clientDisplayName(issue?.name, issue?.target, true)} didn't accept it.`
   );

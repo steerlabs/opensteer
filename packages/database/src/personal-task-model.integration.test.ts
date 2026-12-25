@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { personTaskReader } from "./task-reader.js";
 import { sql } from "kysely";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -70,7 +71,7 @@ async function fixture() {
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const clone = await cloneTestDatabase("host");
   cleanups.push(clone.drop);
-  const database = createDatabase({ connectionString: clone.url, maxConnections: 4 });
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url, maxConnections: 4 }));
   cleanups.push(() => database.destroy());
   const personal = await seedPersonalFixture(database, directory);
   const harnessInstanceId = createId("harnessInstance");

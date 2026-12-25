@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { OpensteerError, type AuthSessionId, type UserId } from "@opensteer/core";
 import {
+  assertAccountStays,
   requestSettlementActor,
   requirePersonalOwner,
   type DatabaseSchema,
@@ -124,7 +125,10 @@ export class PersonalRemoteAdministration {
   ): Promise<PersonalRemoteAdministrationOperation> {
     await requirePersonalAdministrator(this.#database, session);
     const intent = PersonalRemoteAdministrationIntentSchema.parse(intentInput);
-    if (intent.action === "unlink") await refuseManagedAccountUnlink(this.#database);
+    if (intent.action === "unlink") {
+      await refuseManagedAccountUnlink(this.#database);
+      await assertAccountStays(this.#database);
+    }
     if (
       (intent.action === "rotate" ||
         intent.action === "repair" ||

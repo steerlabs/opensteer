@@ -1,4 +1,5 @@
 import type { NativeWindowTarget, PhoneScreenEnrollment } from "@opensteer/protocol";
+import { runnerRefused } from "../company/company-limits.js";
 import { computerRunnerGrant, serviceRunnerGrant } from "./runner-enrollment-grant.js";
 import {
   createHash,
@@ -10,7 +11,12 @@ import {
   type KeyObject,
 } from "node:crypto";
 import type { RunnerId, UserId } from "@opensteer/core";
-import { mainComputerDefaultName, OpensteerError, RunnerIdSchema } from "@opensteer/core";
+import {
+  mainComputerDefaultName,
+  notAllowedByCompany,
+  OpensteerError,
+  RunnerIdSchema,
+} from "@opensteer/core";
 import {
   phoneRunnerGrant,
   personalComputerGrant,
@@ -163,6 +169,7 @@ export class RunnerAuthenticator {
   readonly #store: Pick<
     OpensteerStore,
     | "authenticateRunnerConnection"
+    | "company"
     | "createRunnerEnrollment"
     | "enrollRunnerConnection"
     | "runnerForAuthentication"
@@ -181,6 +188,7 @@ export class RunnerAuthenticator {
     readonly store: Pick<
       OpensteerStore,
       | "authenticateRunnerConnection"
+      | "company"
       | "createRunnerEnrollment"
       | "enrollRunnerConnection"
       | "runnerForAuthentication"
@@ -554,6 +562,9 @@ export class RunnerAuthenticator {
     wireProof: RunnerWireProof,
   ): Promise<RunnerIdentity> {
     const proof = await this.verifyProof(challenge, wireProof);
+    // It keeps its place, asks again by itself and is let in when the limit goes.
+    const refused = runnerRefused(this.#store.company.policy, proof.descriptor.runnerKind);
+    if (refused) throw notAllowedByCompany(refused);
     const record =
       proof.type === "runner.enroll" ? await this.#enroll(proof) : await this.#authenticate(proof);
     if (record.ephemeral)

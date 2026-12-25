@@ -18,6 +18,7 @@ import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
 import { normalizeThreadFolder, type UserId } from "@opensteer/core";
 import {
   assertMessageLogin,
+  companyRefuses,
   engineAccessMode,
   enqueueDraft,
   hostMessageOutbox,
@@ -39,6 +40,7 @@ import {
   mainComputerWords,
   waitingCloudComputer,
 } from "@opensteer/client/computers";
+import { CompanyHeldNotice } from "../company/company-lazy.js";
 import { MainComputerHoldNotice } from "./change-main-computer.js";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -277,6 +279,7 @@ function NewTask(
         : firstMessageBlocker({
             attachmentsReady: staged.settled,
             accountsKnown: snapshot.accountsKnown,
+            accountsOnlyFrom: snapshot.accountsOnlyFrom,
             execution,
           });
 
@@ -367,6 +370,7 @@ function NewTask(
           ],
           environmentId: chosen.environmentId,
           execution: { accessMode, harnessInstanceId, modelSelection },
+          picked: live.picked,
           ...(activeFolder ? { folder: activeFolder } : {}),
           ...(groupId ? { groupId } : {}),
           idempotencyKey: mutationIdempotencyKey("message"),
@@ -561,6 +565,8 @@ function NewTask(
             }
             title={hold.title}
           />
+        ) : sent === null && snapshot.companyWaits ? (
+          <CompanyHeldNotice deploymentId={deploymentId} hostClient={hostClient} />
         ) : sent === null && snapshot.cloudStarting ? (
           <MainComputerHoldNotice
             detail={mainComputerWords("starting.detail")}
@@ -660,6 +666,11 @@ class NotStarted extends Error {
 function selectNewTaskHost(snapshot: HostSnapshot) {
   return {
     accountsKnown: snapshot.loadedResources.includes("harness"),
+    accountsOnlyFrom: companyRefuses(snapshot.company, "accounts")
+      ? (snapshot.company?.name ?? null)
+      : null,
+    /** The company may have a line to say here (`useCompanyHeld`): in force or over it has none. */
+    companyWaits: !["active", "ended", undefined].includes(snapshot.company?.status),
     canCreate: snapshot.can?.createTasks === true,
     cloudStarting: cloudComputerStarting(snapshot),
     environments: snapshot.environments,
@@ -684,6 +695,8 @@ function sameNewTaskHost(
 ): boolean {
   return (
     left.accountsKnown === right.accountsKnown &&
+    left.accountsOnlyFrom === right.accountsOnlyFrom &&
+    left.companyWaits === right.companyWaits &&
     left.canCreate === right.canCreate &&
     left.cloudStarting === right.cloudStarting &&
     left.environments === right.environments &&

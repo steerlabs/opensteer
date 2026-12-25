@@ -59,6 +59,23 @@ it("calls it an Opensteer account on sign-in and deletion pages", () => {
   expect(accountDeletedBody()).toContain("Your Opensteer account is deleted");
 });
 
+it("adds one quiet link under the two buttons, and nothing where there is no company sign-in", () => {
+  const link = (href: string) => `<a class="foot-link" href="${href}">Use your company sign-in</a>`;
+  const signIn = {
+    googleSignIn: true,
+    appleSignIn: true,
+    hiddenFields: "",
+    reauthorization: false,
+  };
+  const offered = signInBody({ ...signIn, companySignInHref: "/sign-in/company?a=1&b=2" });
+  expect(offered.replace(link("/sign-in/company?a=1&amp;b=2"), "")).toBe(signInBody(signIn));
+
+  const welcome = { googleSignIn: true, appleSignIn: true, signInPath: "/auth/sign-in" };
+  const website = welcomeBody({ ...welcome, companySignIn: true });
+  expect(website.replace(link("/auth/sign-in?provider=company"), "")).toBe(welcomeBody(welcome));
+  expect(website.indexOf("Continue with Google")).toBeLessThan(website.indexOf("company sign-in"));
+});
+
 describe("sign-in provider hint", () => {
   it("ignores hints for an unavailable Google sign-in and exposes the sole email form", () => {
     const input = {

@@ -1,3 +1,4 @@
+import { ofNoCompany } from "../packages/database/src/company.test-support.js";
 import { beforeEach, describe, expect, test, vi, type TestContext } from "vitest";
 import Fastify from "fastify";
 import { EventEmitter, once } from "node:events";
@@ -254,7 +255,7 @@ beforeEach(async (testContext) => {
   url = clone.url;
   directory = await mkdtemp(join(tmpdir(), "opensteer-plugin-features-"));
   testContext.onTestFinished(() => rm(directory, { recursive: true, force: true }));
-  database = createDatabase({ connectionString: clone.url });
+  database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   testContext.onTestFinished(() => database.destroy());
   personal = await seedPersonalFixture(database, directory);
   records = new PluginAgentStore(database);

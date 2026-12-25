@@ -576,21 +576,33 @@ export async function sandboxScreen(
         cardinality: r.cardinality,
         readiness: readiness.state,
         consent: readiness.consent,
-        links: detail.links
-          .filter((link) => link.requirement === name && link.scope === r.scope)
-          .slice(0, 50)
-          .map((link) => {
-            const account = accounts.find((entry) => entry.id === link.account);
-            return {
+        links: [
+          ...(detail.provided ?? [])
+            .filter((link) => link.requirement === name && link.scope === r.scope)
+            .map((link) => ({
               account: {
                 id: link.account,
                 provider: r.provider,
-                label: (account?.label || link.account).slice(0, 240),
-                ...accountMetadata(account),
+                label: r.definition.name.slice(0, 240),
+                company: { required: true },
               },
-              current: link.current,
-            };
-          }),
+              current: true,
+            })),
+          ...detail.links
+            .filter((link) => link.requirement === name && link.scope === r.scope)
+            .map((link) => {
+              const account = accounts.find((entry) => entry.id === link.account);
+              return {
+                account: {
+                  id: link.account,
+                  provider: r.provider,
+                  label: (account?.label || link.account).slice(0, 240),
+                  ...accountMetadata(account),
+                },
+                current: link.current,
+              };
+            }),
+        ].slice(0, 50),
       };
     });
   const skills = skillsOf(detail);

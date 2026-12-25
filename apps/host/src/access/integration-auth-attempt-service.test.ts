@@ -366,6 +366,19 @@ class MemoryAttemptStore implements IntegrationAuthAttemptStore {
       : null;
   }
 
+  async cancelAuthAttempts(input: { readonly flow: string }) {
+    if (this.created?.flow !== input.flow) return;
+    if (this.#status !== "pending" && this.#status !== "launched") return;
+    this.created = { ...this.created, encryptedPayload: erasedIntegrationAuthAttemptPayload };
+    this.#status = "failed";
+  }
+
+  async completeAuthAttempt(input: { readonly id: string }) {
+    if (this.created?.id !== input.id || this.#status !== "claimed") return;
+    this.created = { ...this.created, encryptedPayload: erasedIntegrationAuthAttemptPayload };
+    this.#status = "completed";
+  }
+
   async deleteExpiredAuthAttempts(now: Date) {
     if (this.created && this.created.expiresAt <= now) {
       this.created = undefined;

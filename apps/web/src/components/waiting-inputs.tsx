@@ -721,6 +721,7 @@ function WaitingRow({
                   held ? "Held" : input.next ? "Up next" : "Queued",
                   switchesTo,
                   input.waitsForBackgroundWork ? "after background work ends" : null,
+                  input.waitingReason,
                 ]
                   .filter(Boolean)
                   .join(" · ")}

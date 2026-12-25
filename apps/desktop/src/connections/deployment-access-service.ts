@@ -1,5 +1,6 @@
-import type { AccountSignInProvider } from "@opensteer/core";
 import { presentActionFailure } from "@opensteer/client/feedback";
+import { DeploymentIdSchema, type DeploymentId } from "@opensteer/core";
+import { CompanyAttachRefusal } from "../company/company-attach.js";
 import {
   deploymentStatusFromPersonalStack,
   deploymentStatusSelectable,
@@ -7,6 +8,7 @@ import {
 } from "@opensteer/protocol/deployment-status";
 import {
   DeploymentAccessSnapshotSchema,
+  type AccountSignInChoice,
   type DeploymentAccessFailure,
   type DeploymentAccessSnapshot,
   type DeploymentAccessUnavailable,
@@ -57,8 +59,8 @@ interface AccountPort {
   /** The Opensteer website this build's account is managed on, where checkout happens. */
   readonly portalOrigin?: string | null;
   beginReauthorization(): Promise<DesktopAccountAuthState>;
-  /** `provider`: the one the person chose in the app, which the sign-in page goes straight to. */
-  beginSignIn(provider?: AccountSignInProvider): Promise<DesktopAccountAuthState>;
+  /** `provider`: what the person chose in the app, which the sign-in page goes straight to. */
+  beginSignIn(provider?: AccountSignInChoice): Promise<DesktopAccountAuthState>;
   /** The waiting sign-in's address in the browser; null when none is waiting. */
   signInUrl?(): string | null;
   /** Opens the waiting sign-in in the browser again. */
@@ -183,6 +185,10 @@ export interface DeploymentAccessPorts {
   readonly account: AccountPort;
   readonly moves?: MainComputerMoveStandingPort;
   readonly catalog: CatalogPort;
+  /** Whether this computer may join an Opensteer: IT can have tied it to one company. */
+  readonly company?: {
+    assertMayAttach(deploymentId: DeploymentId, signal: AbortSignal): Promise<void>;
+  };
   readonly devices: DevicesPort;
   readonly direct: DirectPort;
   readonly directory: DirectoryPort;
@@ -851,7 +857,7 @@ export class DeploymentAccessService {
     await this.#select(deploymentId);
   }
 
-  async signIn(provider?: AccountSignInProvider): Promise<void> {
+  async signIn(provider?: AccountSignInChoice): Promise<void> {
     this.#assertActive();
     if (this.#operation?.kind === "sign-out-of-app") throw operationUnavailable("signIn");
     if (this.#ports.askKeychainAgain) return this.#ports.askKeychainAgain();
@@ -1111,6 +1117,9 @@ export class DeploymentAccessService {
    * account, if it has one, is retired (stopped, never shown or started again, its files kept)
    * only once the target is validated and either opened, or known but not openable now because
    * its computer is asleep or away. Opening it failing for any other reason retires nothing.
+   *
+   * On a computer IT tied to a company the target says first whether it joined that company. One
+   * that did not, or can't say now, is refused with everything here as it was.
    */
   async addThisMac(deploymentId: string): Promise<{ readonly opened: boolean }> {
     this.#assertActive();
@@ -1145,6 +1154,10 @@ export class DeploymentAccessService {
       throw new DeploymentAccessRefusal(homeGoneSentence(this.#nameOf(deploymentId)));
     const local = standing.here === "unlinked" ? this.#local : null;
     const who = accountIdentity(this.#account);
+    await this.#assertCompanyAllows(deploymentId);
+    // Asking took a while, and another account may have signed in: this was not its request.
+    const asker = accountIdentity(this.#account);
+    if (who && !(asker && sameIdentity(who, asker))) throw operationUnavailable("addThisMac");
     const deployment = this.#catalog.deployments.find(({ id }) => id === deploymentId);
     const openable =
       deployment !== undefined &&
@@ -1170,6 +1183,19 @@ export class DeploymentAccessService {
       this.#publish();
     }
     return { opened: openable };
+  }
+
+  async #assertCompanyAllows(deploymentId: string): Promise<void> {
+    try {
+      await this.#ports.company?.assertMayAttach(
+        DeploymentIdSchema.parse(deploymentId),
+        AbortSignal.timeout(companyAnswerMilliseconds),
+      );
+    } catch (error) {
+      if (error instanceof CompanyAttachRefusal)
+        throw new DeploymentAccessRefusal(error.message, error.stands);
+      throw new DeploymentAccessRefusal(companyUnansweredSentence(this.#nameOf(deploymentId)));
+    }
   }
 
   async unlinkPersonal(): Promise<void> {
@@ -2254,6 +2280,9 @@ export class DeploymentAccessService {
   }
 }
 
+/** How long the other Opensteer has to say which company it joined. */
+const companyAnswerMilliseconds = 20_000;
+
 /** How long a foreground request waits for the one running before it is refused. */
 const foregroundTurnWaitMilliseconds = 2 * 60_000;
 
@@ -2264,11 +2293,19 @@ const foregroundTurnWaitMilliseconds = 2 * 60_000;
  */
 export class DeploymentAccessRefusal extends Error {
   readonly words: string;
-  constructor(words: string) {
+  /** Asked again, it answers the same: the window offers no Try again. */
+  readonly stands: boolean;
+  constructor(words: string, stands = false) {
     super(words);
     this.name = "DeploymentAccessRefusal";
     this.words = words;
+    this.stands = stands;
   }
+}
+
+/** Said when an Opensteer that must belong to this computer's company can't be asked. */
+function companyUnansweredSentence(name: string | null): string {
+  return `This computer belongs to a company, and ${name ?? "that Opensteer"} can’t say right now whether it joined it. Nothing changed here.`;
 }
 
 /** Said of a Home the ask named that was gone by the time its turn came. */

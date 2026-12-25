@@ -41,6 +41,8 @@ export const FacetInvocation = Schema.Struct({
    * facet Worker's network is bound to it, so `identity` names the revision too.
    */
   hostApi: Schema.optionalKey(HostApiCheck),
+  /** The private origins the facet's network may reach, which `identity` names too. */
+  privateOrigins: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   write: Schema.Boolean,
   /**
    * The bundle's calls may run alongside other calls of the same execution context. Bundles built
@@ -218,7 +220,11 @@ export const makeFacetSupervisor = (
    * cache belongs to, when it reads its host's API. It substitutes credential handles and applies
    * the host's routing rules.
    */
-  globalOutbound: (app: string, hostApi: HostApiCheck | undefined) => Fetcher,
+  globalOutbound: (
+    app: string,
+    hostApi: HostApiCheck | undefined,
+    privateOrigins?: readonly string[],
+  ) => Fetcher,
   /**
    * Whether this object is the supervisor named for `app`, from its own ID (for example
    * `state.id.equals(namespace.idFromName(app))`). Its storage is that app's, so it refuses an
@@ -431,7 +437,7 @@ export const makeFacetSupervisor = (
       });
     const select = (
       name: string,
-      invocation: Pick<typeof FacetInvocation.Type, "app" | "hostApi">,
+      invocation: Pick<typeof FacetInvocation.Type, "app" | "hostApi" | "privateOrigins">,
       load: () => Promise<typeof FacetBundle.Type>,
       starts: FacetStarts,
     ) =>
@@ -451,7 +457,11 @@ export const makeFacetSupervisor = (
                   compatibilityDate: "2026-07-30",
                   // The strictly-public flag would override this outbound and bypass it.
                   compatibilityFlags: ["nodejs_compat", "no_brotli_content_encoding"],
-                  globalOutbound: globalOutbound(invocation.app, invocation.hostApi),
+                  globalOutbound: globalOutbound(
+                    invocation.app,
+                    invocation.hostApi,
+                    invocation.privateOrigins,
+                  ),
                 };
               });
               return { class: worker.getDurableObjectClass("PluginEngineAppData") };

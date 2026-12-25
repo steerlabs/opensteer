@@ -231,6 +231,56 @@ export interface MainComputerTable {
   updatedAt: Generated<Date>;
 }
 
+/**
+ * One row on a Home that works for a company: joined to its server (`server`), or given its rules
+ * by IT in the System folder (`folder`); absent on every other Home. A computer locked to a server
+ * this Home has not joined has the row too, with no key.
+ * Written only by `apps/host/src/company`. What is in force is read from memory (`companyOf`),
+ * never from here, except whether new work is held.
+ */
+export interface CompanyConnectionTable {
+  singletonKey: "primary";
+  source: Generated<"server" | "folder">;
+  /** The company server's origin, which is the company's identity. */
+  server: Generated<string | null>;
+  /** What the company calls itself: as its rules say, else as it said when this Home joined. */
+  name: Generated<string | null>;
+  supportUrl: Generated<string | null>;
+  /** Joined under a lock. Only the company ends it: moving the Home does not. */
+  locked: Generated<boolean>;
+  person: ColumnType<CompanyPerson | null, CompanyPerson | null | undefined, CompanyPerson | null>;
+  /** The Host instance `keySealed` was made for: another one trades it for its own first. */
+  instance: Generated<string | null>;
+  /** The key this Home checks in with, sealed with its credential key; erased when it ends. */
+  keySealed: Generated<Buffer | null>;
+  /** A key to trade that one for, sent and not answered yet: either may be the live one. */
+  nextKeySealed: Generated<Buffer | null>;
+  /** The last good rules, as sent (`CompanyBundle`), in JSON. */
+  rules: Generated<string | null>;
+  /** Always those of `rules`, stored in the same step. */
+  secretsVersion: Generated<string | null>;
+  secretsSealed: Generated<Buffer | null>;
+  /** Why new work waits, a finished sentence. */
+  heldBecause: Generated<string | null>;
+  /** New work waits from then on without a further good answer. Null: no such limit. */
+  freshUntil: NullableTimestamp;
+  /** What the server last said of this key. A failure to answer is not kept. */
+  lastAnswer: Generated<"ok" | "no-rules" | "unknown" | "ended" | null>;
+  /** When it last answered well. */
+  lastAnswerAt: NullableTimestamp;
+  /** Since when this Home belongs to it. Joining the same one again keeps it. */
+  joinedAt: NullableTimestamp;
+  /** The person left: the key goes back to the server and what the company gave is taken away. */
+  leftAt: NullableTimestamp;
+  /** The latest moment this Home's clock has shown here. */
+  updatedAt: Generated<Date>;
+}
+interface CompanyPerson {
+  readonly id: string;
+  readonly name: string;
+  readonly email: string;
+}
+
 export interface UserTable {
   id: UserId;
   displayName: string;
@@ -752,6 +802,12 @@ interface HarnessInstanceTable {
   sourceId: string;
   /** Models the person says this account runs that its engine does not list. */
   extraModels: Generated<readonly HarnessModelDescriptor[]>;
+  /** The company's key of an account it gave (`CompanyRules.accounts`); null for the person's own. */
+  providedBy: Generated<string | null>;
+  /** What of the company's entry and secret the account was last set up with. */
+  providedDigest: Generated<string | null>;
+  /** The company starts new tasks on it, and the Home took it as the person's last choice, once. */
+  providedStart: Generated<boolean>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
   removedAt: NullableTimestamp;
@@ -2635,6 +2691,7 @@ export interface DatabaseSchema {
   deployments: DeploymentTable;
   deploymentPredecessors: DeploymentPredecessorTable;
   mainComputer: MainComputerTable;
+  companyConnection: CompanyConnectionTable;
   users: UserTable;
   authAccounts: AuthAccountTable;
   authSessions: AuthSessionTable;

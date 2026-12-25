@@ -43,7 +43,9 @@ import {
   parseIpcMessage,
   jsonBytes,
   interactionBytes,
+  noCompanyInEngine,
   pluginResultTooLarge,
+  type EngineCompany,
   type PluginBrokerOperation,
   type PluginBrokerInput,
   type PluginBrokerOutput,
@@ -100,6 +102,10 @@ export interface PluginServiceOptions {
   readonly origin: string;
   readonly webhookOrigin?: () => Promise<string | undefined>;
   readonly agentWorkStopped?: () => boolean;
+  /** What the company has in force now, for the engine. Absent: there is no company. */
+  readonly company?: () => Promise<EngineCompany>;
+  /** The plugins that may run nothing now for the company, so that nothing of theirs is due. */
+  readonly refusedPlugins?: () => Promise<readonly string[]>;
   readonly bridge?: string;
   readonly processEntry?: URL;
   readonly processSupervisorPath?: string;
@@ -206,7 +212,7 @@ interface Pending {
 /** Host-owned Promise boundary. Its callbacks are the only route back to Host authority and tools. */
 export class PluginService {
   readonly skillCache: PluginSkillCache;
-  readonly #config: EngineInit;
+  readonly #config: Omit<EngineInit, "company">;
   readonly #devices: ReturnType<typeof deviceDispatch>;
   readonly #options: PluginServiceOptions;
   readonly #pending = new Map<string, Pending>();
@@ -249,6 +255,8 @@ export class PluginService {
   #changed = Promise.withResolvers<void>();
   #idleCheck: ReturnType<typeof setInterval> | undefined;
   #wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** How often it looked, while the engine rests, for work that is due. */
+  #looks = 0;
   #idleStop: { child: ChildProcess; dueInMs: number | null } | undefined;
   #stopping: Promise<void> | undefined;
   #streams = 0;
@@ -353,18 +361,23 @@ export class PluginService {
     });
     return this.#starting;
   }
+  async #demand() {
+    return engineDemand(this.#options.databaseUrl, await this.#options.refusedPlugins?.());
+  }
   async #wake() {
     const stopped = () =>
       !this.#closed &&
       !this.#starting &&
       (this.#state.status === "stopped" || this.#state.status === "idle");
     if (!stopped()) return;
+    const look = (this.#looks += 1);
     // Unreadable engine tables start the engine, which owns and migrates them.
-    const demand = await engineDemand(this.#options.databaseUrl).catch(() => ({
+    const demand = await this.#demand().catch(() => ({
       busy: true,
       dueInMs: null,
     }));
-    if (!stopped()) return;
+    // A look begun since knows more: this one may be from before the company let work go on.
+    if (look !== this.#looks || !stopped()) return;
     if (demand.busy || (demand.dueInMs !== null && demand.dueInMs < keepForMs))
       return this.#launchOnce();
     if (this.#state.status === "stopped")
@@ -398,7 +411,7 @@ export class PluginService {
     if (this.#state.status === "idle" || this.#state.status === "stopped") return true;
     if (!child || this.#state.status !== "ready" || this.#stopping || !this.#quiet()) return false;
     const activity = this.#activity;
-    const demand = await engineDemand(this.#options.databaseUrl).catch(() => undefined);
+    const demand = await this.#demand().catch(() => undefined);
     if (!demand || demand.busy || (demand.dueInMs !== null && demand.dueInMs < keepForMs))
       return false;
     if (
@@ -468,9 +481,10 @@ export class PluginService {
     if (this.#options.restorePending?.())
       throw new PluginServiceError("unavailable", "Resume this restored Home to start plugins.");
     await this.#cleaning;
-    const [namespace, machineId] = await Promise.all([
+    const [namespace, machineId, company] = await Promise.all([
       (this.#namespace ??= engineProcessNamespace()),
       (this.#machineId ??= engineProcessMachineId()),
+      this.#company(),
     ]);
     if (this.#closed) return;
     if (this.#wakeTimer) clearTimeout(this.#wakeTimer);
@@ -722,6 +736,7 @@ export class PluginService {
           ...(this.#options.agentWorkStopped
             ? { agentWorkStopped: this.#options.agentWorkStopped() }
             : {}),
+          company,
         },
       });
     };
@@ -1301,7 +1316,34 @@ export class PluginService {
   readonly skillFiles = this.#method("skillFiles");
   readonly manage = this.#method("manage");
   readonly agentWork = this.#method("agentWork");
-  readonly webhook = this.#method("webhook");
+  readonly provideAccounts = this.#method("provideAccounts");
+  async #company(): Promise<EngineCompany> {
+    return (await this.#options.company?.()) ?? noCompanyInEngine;
+  }
+  /**
+   * The company changed what plugins may do. A running engine knows it once this is done, and the
+   * next start reads it itself; for one that rests, other work may be due now.
+   */
+  async companyChanged(): Promise<void> {
+    if (!this.#options.company) return;
+    // One that starts now may have read what was before.
+    await this.#starting?.catch(() => undefined);
+    if (this.#state.status !== "ready") return this.#idleCheck ? this.#wake() : undefined;
+    await this.request("company", await this.#company(), {
+      caller: this.#options.owner,
+      mode: "automatic",
+    });
+  }
+  /** For one that may run nothing it starts no engine; the sender hears to try again later. */
+  async webhook(
+    input: PluginInput<"webhook">,
+    context: PluginCaller,
+    signal?: AbortSignal,
+  ): Promise<PluginOutput<"webhook">> {
+    if ((await this.#options.refusedPlugins?.())?.includes(input.plugin))
+      throw new PluginServiceError("forbidden", "Plugin operation is not authorized");
+    return this.request("webhook", input, context, signal);
+  }
   readonly page = this.#method("page");
   deviceExecutions() {
     return this.#devices.active();

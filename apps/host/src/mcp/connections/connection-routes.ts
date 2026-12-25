@@ -9,7 +9,7 @@ import {
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type { ConnectionCaller } from "../agent-caller.js";
 import type { AgentConnectionId, AuthSessionId, UserId } from "@opensteer/core";
-import { AgentConnectionIdSchema, OpensteerError } from "@opensteer/core";
+import { companyNotAllowedReason, AgentConnectionIdSchema, OpensteerError } from "@opensteer/core";
 import {
   AgentConnectionConsentSchema,
   rpcSuccess,
@@ -199,7 +199,10 @@ export function registerConnectionRoutes(
         scopes: [],
         extra: { caller, connectionOrigin: origin },
       };
-    } catch {
+    } catch (error) {
+      // Its sign-in is good, so asking for another one would only send the agent around in circles.
+      if (error instanceof OpensteerError && error.reason === companyNotAllowedReason)
+        return reply.code(403).send({ error: "access_denied", error_description: error.message });
       await recordAttempt("rejected-credential");
       return reply
         .code(401)

@@ -1,7 +1,7 @@
 import { DeploymentIdSchema, DeviceIdSchema } from "@opensteer/core";
 import { deviceWords, isPhoneMachine } from "@opensteer/client/computers";
 import { mainComputerAwayWords } from "@opensteer/client/feedback";
-import { dismissDeviceConnectedNotice } from "@opensteer/client/host";
+import { companyRefuses, dismissDeviceConnectedNotice } from "@opensteer/client/host";
 import { phonePlatform, type PhonePlatform } from "@opensteer/client/integrations";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -94,6 +94,26 @@ export function AddDeviceDialog({
   const iphoneSetup = hostClient.iphoneSetup;
   const deploymentId = DeploymentIdSchema.safeParse(snapshot.deploymentId);
 
+  const refused = companyRefuses(snapshot.company, "phones");
+  /** Nor is a phone's screen for agents then, which counts as a computer. */
+  const computerRefused = companyRefuses(snapshot.company, "computers");
+  if (refused)
+    return (
+      <Dialog
+        footer={
+          <button className="btn" onClick={onClose} type="button">
+            Close
+          </button>
+        }
+        labelledBy={titleId}
+        onClose={onClose}
+        title="Add a device"
+      >
+        <p className="notice" role="status">
+          {refused}
+        </p>
+      </Dialog>
+    );
   if (step.kind === "screen" && step.platform === "android")
     return (
       <AddPhoneDialog
@@ -122,6 +142,7 @@ export function AddDeviceDialog({
     );
 
   const joined = step.kind === "joined" ? step : null;
+  const offersScreen = joined !== null && computerRefused === null;
   return (
     <Dialog
       continued={steps.length > 1}
@@ -129,22 +150,24 @@ export function AddDeviceDialog({
         joined ? (
           <>
             <Link className="btn" onClick={onClose} to={deviceRoute(joined.phone.id)}>
-              Not now
+              {offersScreen ? "Not now" : "Done"}
             </Link>
-            <button
-              className="btn btn--primary"
-              onClick={() =>
-                // A phone that doesn't say which it is still has one: the chooser asks.
-                go(
-                  joined.platform
-                    ? { kind: "screen", phone: joined.phone, platform: joined.platform }
-                    : { kind: "cable" },
-                )
-              }
-              type="button"
-            >
-              Set up screen control
-            </button>
+            {offersScreen ? (
+              <button
+                className="btn btn--primary"
+                onClick={() =>
+                  // A phone that doesn't say which it is still has one: the chooser asks.
+                  go(
+                    joined.platform
+                      ? { kind: "screen", phone: joined.phone, platform: joined.platform }
+                      : { kind: "cable" },
+                  )
+                }
+                type="button"
+              >
+                Set up screen control
+              </button>
+            ) : null}
           </>
         ) : step.kind === "choose" ? (
           <button className="btn" onClick={onClose} type="button">
@@ -182,7 +205,7 @@ export function AddDeviceDialog({
       ) : step.kind === "phone" ? (
         <AddPhone
           homeName={homeName}
-          onCable={() => go({ kind: "cable" })}
+          onCable={computerRefused === null ? () => go({ kind: "cable" }) : null}
           onJoined={(phone) => {
             // This dialog says it joined, so the passing notice would say it twice.
             void dismissDeviceConnectedNotice(hostClient, phone.id).catch(() => undefined);
@@ -192,13 +215,15 @@ export function AddDeviceDialog({
       ) : joined ? (
         <SetupStage
           body={
-            <div className="phone-setup__more add-device__offer">
-              <p className="add-device__offer-title">Also let agents control its screen?</p>
-              <p>
-                Plug {joined.phone.name} into this computer with a cable to set up screen control.
-                It takes about 2 minutes.
-              </p>
-            </div>
+            offersScreen ? (
+              <div className="phone-setup__more add-device__offer">
+                <p className="add-device__offer-title">Also let agents control its screen?</p>
+                <p>
+                  Plug {joined.phone.name} into this computer with a cable to set up screen control.
+                  It takes about 2 minutes.
+                </p>
+              </div>
+            ) : undefined
           }
           detail="You can use Opensteer on it now."
           steps={0}
@@ -217,7 +242,8 @@ export function AddDeviceDialog({
           {choices.map((option) => (
             <OptionRow
               as="button"
-              detail={option.detail}
+              detail={(option.id === "mac" && computerRefused) || option.detail}
+              disabled={option.id === "mac" && computerRefused !== null}
               framed
               key={option.id}
               leading={
@@ -374,7 +400,8 @@ function AddPhone({
   onJoined,
 }: {
   readonly homeName: string;
-  readonly onCable: () => void;
+  /** Null where no phone's screen may be set up. */
+  readonly onCable: (() => void) | null;
   readonly onJoined: (phone: MachineSummary) => void;
 }) {
   const { deploymentAccess, hostClient, snapshot } = useShell();
@@ -429,22 +456,26 @@ function AddPhone({
           {waiting}
         </>
       )}
-      <p aria-hidden="true" className="add-device__or">
-        or
-      </p>
-      <OptionRow
-        as="button"
-        detail={deviceWords("add.phone.cableDetail")}
-        framed
-        leading={
-          <span className="option-row__glyph option-row__glyph--outline">
-            <Icon name="plug" />
-          </span>
-        }
-        onClick={onCable}
-        title={deviceWords("add.phone.cable")}
-        trailing={<Icon name="chevron-right" />}
-      />
+      {onCable ? (
+        <>
+          <p aria-hidden="true" className="add-device__or">
+            or
+          </p>
+          <OptionRow
+            as="button"
+            detail={deviceWords("add.phone.cableDetail")}
+            framed
+            leading={
+              <span className="option-row__glyph option-row__glyph--outline">
+                <Icon name="plug" />
+              </span>
+            }
+            onClick={onCable}
+            title={deviceWords("add.phone.cable")}
+            trailing={<Icon name="chevron-right" />}
+          />
+        </>
+      ) : null}
     </div>
   );
 }

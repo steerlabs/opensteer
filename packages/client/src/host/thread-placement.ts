@@ -1,5 +1,6 @@
 import type { EnvironmentSummary, HarnessSummary, ThreadSummary } from "./client.js";
 import { accountDisplayName } from "./account-name.js";
+import type { WithheldAccessModes } from "./access-modes.js";
 import { observedAccountConnection } from "./connection-usage.js";
 import {
   automaticallyRunnable,
@@ -57,6 +58,10 @@ export interface ThreadPlacementOption {
   readonly availability: ThreadPlacementAvailability;
   /** ISO timestamp when this account's catalog was last observed by the Host, if ever. */
   readonly capturedAt?: string | null | undefined;
+  /** The Home rules it out, for the reason in `detail`: checking again changes nothing. */
+  readonly withheld?: boolean | undefined;
+  /** Modes this engine has and the Home withholds, with its reason. */
+  readonly withheldAccessModes?: WithheldAccessModes | undefined;
   /** Whether the engine reported a full catalog or a partial subset (e.g. one backend failed). */
   /** What `/` runs in a message here: the engine's own commands and skills. */
   readonly commands?: readonly HarnessCommand[] | undefined;
@@ -290,10 +295,13 @@ function placementOption(
     catalog?.status === "ready" && Array.isArray(catalog.updateRequiredModels)
       ? catalog.updateRequiredModels
       : [];
+  const withheld =
+    advertised?.readiness === "unavailable" ? undefined : advertised?.withheldAccessModes;
   const base = {
     accentColor: harness.accentColor ?? null,
     accessModes:
       advertised && advertised.readiness !== "unavailable" ? advertised.accessModes : null,
+    ...(withheld ? { withheldAccessModes: withheld } : {}),
     accountName: accountDisplayName({
       name: harness.name,
       engineName: harnessDriverLabel(harness.driverKind),
@@ -313,7 +321,8 @@ function placementOption(
     engineName: harnessDriverLabel(harness.driverKind),
     environmentId: environment.id,
     environmentKind: environment.kind,
-    harnessAuthenticationAllowed: environment.harnessAuthenticationAllowed,
+    // The company signs in its own.
+    harnessAuthenticationAllowed: environment.harnessAuthenticationAllowed && !harness.company,
     harnessInstanceId: harness.id,
     lastReadyAt: catalog?.lastReadyAt ?? null,
     retained: catalog?.status === "ready" && catalog.retained === true,
@@ -332,6 +341,18 @@ function placementOption(
     options: {},
     providerId: "unavailable",
   });
+  // Before anything its state would have the person do about it.
+  if (harness.refused !== undefined) {
+    return {
+      ...base,
+      availability: "unavailable",
+      available: false,
+      detail: harness.refused,
+      withheld: true,
+      models: catalog?.status === "ready" ? catalog.models : [],
+      modelSelection: unavailableSelection,
+    };
+  }
   // It takes tasks while it sleeps, and says what it offered when it was here.
   const asleep = environmentWakesForTask(environment);
   // A sign-in needs the computer itself.
@@ -385,6 +406,7 @@ function placementOption(
       availability: "unavailable",
       available: false,
       detail: advertised.reason,
+      withheld: advertised.withheld === true,
       models: [],
       modelSelection: unavailableSelection,
     };
@@ -448,6 +470,7 @@ function placementOption(
           : allModelsUnavailable
             ? catalog.models[0]!.unavailableReason!
             : (catalog.detail ?? "This AI engine did not report any models"),
+      withheld: allModelsUnavailable && catalog.models.every((model) => model.withheld),
       models: catalog.models,
       observedConnections: catalog.connections,
       ...setup(catalog.setupMethods),

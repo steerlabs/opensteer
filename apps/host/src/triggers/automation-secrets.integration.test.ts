@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import { commandRequestView, commandRequestWords } from "@opensteer/client/host";
@@ -2240,7 +2241,7 @@ describe("0119_automation_secret_names upgrade from an already-applied 0113 data
     "preserves a pre-0119 trigger holding sealed secrets, backfills secret_names on first read, and supports replace and remove",
     async () => {
       const clone = await cloneTestDatabase("host");
-      const database = createDatabase({ connectionString: clone.url });
+      const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
       try {
         await sql`drop schema public cascade; create schema public`.execute(database);
         const all = await migrationProvider().getMigrations();

@@ -3,7 +3,7 @@ import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { DeviceIdSchema } from "@opensteer/core";
-import { MockHostClient } from "@opensteer/client/mock";
+import { MockHostClient, mockCompanyState } from "@opensteer/client/mock";
 import { HostClientRequestError, type HostClient } from "@opensteer/client/host";
 import type { InstalledPluginView } from "@opensteer/protocol";
 import { homeOff } from "./home-off.test-support.js";
@@ -470,6 +470,41 @@ it("lists only the plugins on one computer, from its page", async () => {
   expect(has(undefined, "Connected accounts")).toBe(false);
 });
 
+it("offers what the company gives while the catalog can't be reached, and says so once", async () => {
+  const client = await host();
+  const found = await client.rpc["plugins.catalog.list"]({ limit: 30, search: "reminders" });
+  if (!found.ok) throw new Error("catalog read failed");
+  let company: { required: boolean } | undefined = { required: false };
+  const list = vi.fn(async () => ({
+    ...found,
+    data: {
+      items: found.data.items.map((entry) => ({
+        ...entry,
+        ...(company ? { company } : {}),
+      })),
+      cursor: null,
+      catalog: "unavailable" as const,
+    },
+  }));
+  Object.defineProperty(client.rpc, "plugins.catalog.list", { value: list });
+  const catalog = () => page().sections.find(({ key }) => key === "catalog");
+  const line = "The plugin catalog can't be reached right now.";
+  const open = () =>
+    render(<PluginCatalogScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />);
+  await open();
+  await until(() => has(undefined, "Reminders"), "the company's entry");
+  expect(catalog()!.footer).toMatchObject({ text: line, link: { label: "Try again" } });
+  await press(undefined, "Reminders");
+  await until(() => page("Install Reminders?") !== null, "the install opened");
+  // Whoever has no company sees what they always did, also with entries the Home still has.
+  company = undefined;
+  act(() => root!.unmount());
+  state.pages = [];
+  await open();
+  await until(() => JSON.stringify(state.pages.at(-1)).includes(line), "the catalog said so");
+  expect(has(undefined, "Reminders")).toBe(false);
+});
+
 it("says what a catalog plugin needs before installing it, on the Mac chosen for it", async () => {
   const client = await host();
   await render(
@@ -877,6 +912,39 @@ it("limits a plugin's tools on every computer, and says so on each", async () =>
   expect(labels()).toContain("All tools");
 });
 
+it.each([
+  ["requires", true, "Acme set this up, so it can’t be changed or removed here."],
+  ["offers", false, "Acme set this up, so it can’t be changed here."],
+])(
+  "says of a plugin that the company %s whose it is, and offers no rename or version",
+  async (_, required, kept) => {
+    const client = await host();
+    const { provides } = mockCompanyState("joined")!;
+    const item = { ...provides.plugins[0]!, required };
+    client.mockCompany("joined", { provides: { ...provides, plugins: [item] } });
+    await render(<PluginsScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />);
+    await until(
+      () =>
+        rows(page()).some(
+          (candidate) => "detail" in candidate && candidate.detail?.includes("From Acme"),
+        ),
+      "the company's plugin was listed",
+    );
+    act(() => root?.unmount());
+    state.pages = [];
+    await render(detail(item.id!));
+    await until(() => rows(page()).some(({ key }) => key === "kept"), "the page loaded");
+    expect(row(page(), ({ key }) => key === "state")).toMatchObject({
+      detail: expect.stringMatching(/^From Acme/u),
+    });
+    expect(row(page(), ({ key }) => key === "kept")?.label).toBe(kept);
+    expect(rows(page()).some(({ key }) => key === "rename")).toBe(false);
+    expect(page().sections.some(({ key }) => key === "versions")).toBe(false);
+    // Only one it requires stays whatever the person does.
+    expect(rows(page()).some(({ key }) => key === "remove")).toBe(!required);
+  },
+);
+
 it("removes a plugin, saying what the person would miss", async () => {
   const client = await host();
   const dispatch = vi.spyOn(client, "dispatch");
@@ -971,4 +1039,42 @@ it("manages the computers a plugin runs on: add, stop, secrets, remove and refus
     () => page(add).sections.some((section) => section.footer?.text === refusal),
     "the Home's refusal was said",
   );
+});
+
+it("installs nothing from an address while the company takes no plugin of the person's own", async () => {
+  const client = await host();
+  await render(
+    <PluginCatalogScreen route={{ params: { deploymentId: "dep_fixture" } } as never} />,
+  );
+  const address = () => page().sections.find(({ key }) => key === "address")!;
+  expect(address()).toMatchObject({ rows: [{ label: "Add by address" }] });
+  expect(address().rows[0]).not.toHaveProperty("disabled");
+  await act(async () => client.mockCompany("limited"));
+  expect(address()).toMatchObject({
+    rows: [{ kind: "text", label: "Add by address" }],
+    footer: { text: "Not allowed by Acme." },
+  });
+});
+
+it("says that the company doesn't allow a plugin, and offers only what the Home still does with it", async () => {
+  const client = await host();
+  const { provides } = mockCompanyState("limited")!;
+  client.mockCompany("limited", { provides: { ...provides, plugins: [] } });
+  await render(detail("plg_linear"));
+  await until(() => has(undefined, "Remove Linear"), "the plugin loaded");
+  expect(row(page(), ({ key }) => key === "state")).toMatchObject({
+    label: "Not allowed by Acme.",
+  });
+  const pressable = () => rows(page()).filter(({ kind }) => kind === "button");
+  const labels = pressable().map(({ label }) => label);
+  for (const refused of ["Start Import backlog", "Finish setting up Project updates"])
+    expect(labels).not.toContain(refused);
+  expect(labels.filter((label) => label.startsWith("Version"))).toEqual([]);
+  expect(page().sections.map(({ key }) => key)).not.toContain("needs");
+  for (const kept of ["Rename", "Work workspace", "Remove Linear"]) expect(labels).toContain(kept);
+  // A webhook that waits for its setup can only be removed.
+  await press(undefined, "Project updates");
+  const sheet = "Set up Project updates";
+  await until(() => has(sheet, "Remove webhook"), "its sheet opened");
+  expect(has(sheet, "Done")).toBe(false);
 });

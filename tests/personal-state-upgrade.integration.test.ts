@@ -1,3 +1,4 @@
+import { ofNoCompany } from "../packages/database/src/company.test-support.js";
 import { sql } from "kysely";
 import { expect, test } from "vitest";
 import { createId, RequestSchema, TeamMessageIdSchema } from "../packages/core/src/index.js";
@@ -52,6 +53,7 @@ import {
   hostedNameMigrationName,
   onePluginMigrationName,
   mainComputerStayedMigrationName,
+  companyConnectionMigrationName,
 } from "../packages/database/src/migrations.js";
 import { deviceAccessRulesMigrationName } from "../packages/database/src/device-access-rules-migration.js";
 import { seedPersonalFixture } from "../packages/database/src/personal-fixture.test-support.js";
@@ -97,7 +99,7 @@ import { runFromRow } from "../packages/database/src/thread-row-mappers.js";
 
 test("preserves message bodies and Request outcomes from a real 0029 database, and leaves its team delivery out", async () => {
   const fixture = await cloneTestDatabase("host");
-  const database = createDatabase({ connectionString: fixture.url });
+  const database = ofNoCompany(createDatabase({ connectionString: fixture.url }));
   try {
     await sql`drop schema public cascade; create schema public`.execute(database);
     await migrateToLatest(database, {
@@ -306,7 +308,7 @@ test("preserves message bodies and Request outcomes from a real 0029 database, a
 
 test("carries a person's work from a database the released Home last migrated through this lineage's migrations", async () => {
   const fixture = await cloneTestDatabase("host");
-  const database = createDatabase({ connectionString: fixture.url });
+  const database = ofNoCompany(createDatabase({ connectionString: fixture.url }));
   try {
     await sql`drop schema public cascade; create schema public`.execute(database);
     // The released lineage ends at main's newest migration; everything after it is this one's.
@@ -450,6 +452,7 @@ test("carries a person's work from a database the released Home last migrated th
       onePluginMigrationName,
       mainComputerStayedMigrationName,
       "0264_history_indexes",
+      companyConnectionMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

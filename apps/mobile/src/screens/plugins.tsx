@@ -16,6 +16,7 @@ import {
   type PluginTone,
 } from "@opensteer/client/plugins";
 import {
+  useCompany,
   useDebouncedValue,
   useHostSelector,
   usePagedList,
@@ -23,6 +24,8 @@ import {
   usePluginsList,
 } from "@opensteer/client/react";
 import {
+  companyRefuses,
+  fromCompany,
   isHostRefusal,
   mutationIdempotencyKey,
   type HostClient,
@@ -37,6 +40,7 @@ import { settingsFooter, useScreenAction } from "../ui/client-feedback.js";
 import type { ActionLineValue } from "../ui/action-line.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { accessLink, detail, note, useOpenAccess } from "./access-settings.js";
+import { addSection } from "./add-section.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { HostSettingsPage } from "./host-settings-page.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
@@ -148,6 +152,7 @@ function Plugins(props: {
   const navigation = useNavigation();
   const deviceId = DeviceIdSchema.safeParse(props.deviceId).data;
   const machines = useHostSelector(host, selectMachines);
+  const company = useCompany(host);
   const device = machines.find(({ id }) => id === deviceId);
   const off = computersOff(machines);
   const open = useOpenAccess(deploymentId);
@@ -220,7 +225,9 @@ function Plugins(props: {
           key: "empty",
           kind: "text",
           label: device ? `No plugins on ${device.name}` : "No plugins yet",
-          detail: "Add one from the catalog, or ask your agent to build one for you.",
+          detail: companyRefuses(company, "plugins")
+            ? "Add one from the catalog."
+            : "Add one from the catalog, or ask your agent to build one for you.",
         },
         { key: "catalog", kind: "button", label: "Add a plugin", symbol: "plus", onPress: add },
       ],
@@ -232,11 +239,16 @@ function Plugins(props: {
       rows: [
         ...plugins.map((plugin): NativeSettingsRow => {
           const view = pluginView(plugin, { hereId: here, off, deviceId });
+          const given = fromCompany(company, plugin);
           return {
             key: plugin.id,
             kind: "button",
             label: view.title,
-            detail: detail(view.summary.label, view.description ?? view.facts[0]),
+            detail: detail(
+              view.summary.label,
+              given,
+              view.description ?? (given ? null : view.facts[0]),
+            ),
             ...(view.summary.tone === "attention" || view.summary.tone === "error"
               ? { tone: "attention" }
               : {}),
@@ -408,6 +420,7 @@ export function PluginCatalogScreen({ route }: Params): ReactNode {
 function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClient }) {
   const navigation = useNavigation();
   const openInstalled = useOpenInstalled(deploymentId);
+  const refused = companyRefuses(useCompany(host), "plugins");
   const [query, setQuery] = useState("");
   // Each pause in typing is one read of the Host, not each keystroke.
   const search = useDebouncedValue(query.trim());
@@ -489,21 +502,27 @@ function Catalog({ deploymentId, host }: { deploymentId: string; host: HostClien
         }
       : {}),
   });
-  sections.push({
-    key: "address",
-    title: "",
-    rows: [
+  // What the company offers is in the list above: the Home leaves the rest out of it.
+  sections.push(
+    addSection(
       {
         key: "address",
-        kind: "button",
-        label: "Add by address",
-        detail: "An MCP server, OpenAPI document or GraphQL API",
-        opens: true,
-        symbol: "link",
-        onPress: () => setAdding("address"),
+        title: "",
+        rows: [
+          {
+            key: "address",
+            kind: "button",
+            label: "Add by address",
+            detail: "An MCP server, OpenAPI document or GraphQL API",
+            opens: true,
+            symbol: "link",
+            onPress: () => setAdding("address"),
+          },
+        ],
       },
-    ],
-  });
+      refused,
+    ),
+  );
   // Once it was listed, a search that can't be asked keeps the page and its field.
   const listed = useRef(false);
   listed.current ||= view.kind === "entries" || view.kind === "empty";

@@ -203,6 +203,8 @@ function deviceRowStatus(
   machine: MachineSummary,
   now: Date,
 ): { readonly status: string; readonly tone: DeviceRowTone } {
+  // The Home lets it in no more, however it is itself.
+  if (machine.refused) return { status: machine.refused, tone: "offline" };
   if (
     machine.status === "needs-update" ||
     machine.status === "updating" ||

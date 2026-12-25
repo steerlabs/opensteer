@@ -25,8 +25,9 @@ import {
   type SentencePart,
   agentSentence,
   consentFinePrintId,
+  companyRefuses,
 } from "@opensteer/client/host";
-import { useAgentSignIns, useConnectedAgents } from "@opensteer/client/react";
+import { useAgentSignIns, useConnectedAgents, useHostSelector } from "@opensteer/client/react";
 import type { ThreadAccessMode } from "@opensteer/core";
 import type { AgentConnectionConsent } from "@opensteer/protocol";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -74,6 +75,7 @@ function AgentAuthorization(props: {
   const { deploymentId, host, requestId } = props;
   const signIns = useAgentSignIns(host);
   const agents = useConnectedAgents(host);
+  const refused = useHostSelector(host, ({ company }) => companyRefuses(company, "agents"));
   const [attempt, setAttempt] = useState(0);
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [label, setLabel] = useState("");
@@ -214,7 +216,8 @@ function AgentAuthorization(props: {
       }
       setBusy(null);
       const classified = classifyClientFailure(failure);
-      if (classified.code === "conflict") setLoad({ kind: "answered" });
+      if (classified.said) setError(classified.said);
+      else if (classified.code === "conflict") setLoad({ kind: "answered" });
       else if (classified.code === "not_found")
         setLoad(approve && wrongCodes.current > 0 ? { kind: "ended" } : { kind: "expired" });
       // A lost answer may have decided it; only a refusal says it didn't.
@@ -314,7 +317,7 @@ function AgentAuthorization(props: {
     <>
       <AgentAuthorizationForm
         kind="ready"
-        selectionInvalid={!editor.valid(chosen, mode)}
+        selectionInvalid={refused !== null || !editor.valid(chosen, mode)}
         busy={busy}
         code={{
           value: code,
@@ -342,7 +345,7 @@ function AgentAuthorization(props: {
               )
             : null
         }
-        error={error}
+        error={error ?? refused}
         finePrint={phoneSentence(agentSentence(consentFinePrintId(chosen.scope, mode), { agent }))}
         label={label}
         mark={

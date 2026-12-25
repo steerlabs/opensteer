@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import type { AgentGrant, UserId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { Client, Pool } from "pg";
@@ -40,7 +41,9 @@ async function connected(storeFixture: StoreFixture, userId: UserId, label: stri
 async function oneSession(storeFixture: StoreFixture) {
   return ownTestDatabaseProducer(storeFixture.databaseUrl, async () => {
     const pool = new Pool({ connectionString: storeFixture.databaseUrl, max: 1 });
-    const database = createDatabase({ connectionString: storeFixture.databaseUrl }, pool);
+    const database = ofNoCompany(
+      createDatabase({ connectionString: storeFixture.databaseUrl }, pool),
+    );
     return { database, close: () => database.destroy() };
   });
 }

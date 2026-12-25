@@ -35,6 +35,7 @@ const harness: HarnessInstanceRecord = {
   id: harnessInstanceId,
   isDefault: true,
   name: "Codex",
+  providedBy: null,
   removedAt: null,
   runtimeRevision: 1,
   sourceId: "openai",

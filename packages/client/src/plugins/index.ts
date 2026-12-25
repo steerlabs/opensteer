@@ -29,7 +29,7 @@ import { isHostRefusal, type HostClient } from "../host/client.js";
 import { hostSnapshotStore } from "../host/host-snapshot-store.js";
 import { clientScopeKey } from "../connections/connection-controller.js";
 import { ClientOperationError } from "../connections/operation-error.js";
-import { presentClientIssue, type ClientIssue } from "../feedback/client-issue.js";
+import { clientIssue, presentClientIssue, type ClientIssue } from "../feedback/client-issue.js";
 import { mutationIdempotencyKey, unwrapRpcResult } from "../host/host-session-client.js";
 import type { KeysetPage } from "../reads/paged-list.js";
 import { pluginInputForm, type PluginInputForm } from "./input-form.js";
@@ -128,12 +128,16 @@ export const pluginCatalogPageSize = 30;
  * The catalog read page by page for one search. The Host pages it; a blank
  * search lists everything in the catalog's own order. A catalog the Host
  * can't reach fails the read with `pluginCatalogUnavailable`, so it is never
- * shown as an empty catalog.
+ * shown as an empty catalog; what the company gives is there all the same, with
+ * that as the page's `issue`.
  */
+interface PluginCatalogPage extends KeysetPage<PluginCatalogEntryView> {
+  readonly issue: ClientIssue | null;
+}
 export function pluginCatalogReader(
   client: PluginsHost,
   search: string,
-): (cursor: string | null) => Promise<KeysetPage<PluginCatalogEntryView>> {
+): (cursor: string | null) => Promise<PluginCatalogPage> {
   const text = search.trim();
   return async (cursor) => {
     const page = await client.rpc["plugins.catalog.list"]({
@@ -141,15 +145,25 @@ export function pluginCatalogReader(
       ...(text ? { search: text } : {}),
       ...(cursor ? { cursor } : {}),
     }).then(unwrapRpcResult);
-    if (page.catalog === "unavailable")
-      throw new ClientOperationError("The plugin catalog can't be reached.", "blocked", {
+    if (page.catalog !== "unavailable")
+      return { items: page.items, nextCursor: page.cursor, issue: null };
+    const unreachable = new ClientOperationError(
+      "The plugin catalog can't be reached.",
+      "blocked",
+      {
         kind: "service",
         provenance: "host",
         code: "unavailable",
         reason: pluginCatalogUnavailable,
         retryable: false,
-      });
-    return { items: page.items, nextCursor: page.cursor };
+      },
+    );
+    const given = page.items.filter(({ company }) => company);
+    if (!given.length) throw unreachable;
+    // The company's come first, so another page has more of them only after a whole one.
+    const nextCursor = given.length === page.items.length ? page.cursor : null;
+    const issue = clientIssue(unreachable, { operation: "read", label: "the catalog" });
+    return { items: given, nextCursor, issue };
   };
 }
 
@@ -181,7 +195,7 @@ export const pluginCatalogUnavailable = "plugin-catalog-unavailable";
  * What the catalog list shows, the same on every screen: loading, a failed
  * read with nothing to show (with Try again when trying again can help), an
  * empty result, or the entries, with a line when a later read failed and the
- * entries shown are the ones already loaded.
+ * entries shown are the ones already loaded, or the company's alone.
  */
 export type PluginCatalogListView =
   | { readonly kind: "loading" }
@@ -191,18 +205,25 @@ export type PluginCatalogListView =
       readonly kind: "entries";
       readonly issue: { readonly text: string; readonly retry: boolean } | null;
     };
+interface PluginCatalogList {
+  readonly loading: boolean;
+  readonly items: readonly unknown[];
+  readonly error: ClientIssue | null;
+  readonly first?: Pick<PluginCatalogPage, "issue"> | null;
+}
+/** Why the list is not the whole catalog: its last read failed, or the Home can't reach it. */
+export const pluginCatalogIssue = (
+  list: Pick<PluginCatalogList, "error" | "first">,
+): ClientIssue | null => list.error ?? list.first?.issue ?? null;
 export function pluginCatalogListView(
-  list: {
-    readonly loading: boolean;
-    readonly items: readonly unknown[];
-    readonly error: ClientIssue | null;
-  },
+  list: PluginCatalogList,
   search: string,
 ): PluginCatalogListView {
   if (list.loading) return { kind: "loading" };
-  const issue = list.error
+  const missing = pluginCatalogIssue(list);
+  const issue = missing
     ? (() => {
-        const presented = presentClientIssue({ ...list.error, resource: "the catalog" });
+        const presented = presentClientIssue({ ...missing, resource: "the catalog" });
         return { text: presented.title, retry: presented.action === "retry" };
       })()
     : null;
@@ -682,6 +703,8 @@ export function pluginScheduleSkipped(
 
 /** Whether to say why background work can't run: only for a plugin that has some. */
 export function pluginBackgroundNotice(data: InstalledPluginView): string | null {
+  // The plugin's own state says it of all of it.
+  if (data.plugin.refused) return null;
   const background =
     data.schedules.length > 0 || data.webhooks.length > 0 || (data.workflows?.length ?? 0) > 0;
   return background ? data.backgroundUnavailable : null;

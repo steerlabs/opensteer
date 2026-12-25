@@ -1,4 +1,5 @@
-import type { AccountSignInProvider, IdentityConfig } from "@opensteer/core";
+import type { IdentityConfig } from "@opensteer/core";
+import type { AccountSignInChoice } from "@opensteer/protocol/desktop";
 
 export function accountPortalHref(input: {
   readonly desktop: boolean;
@@ -33,12 +34,12 @@ export function accountPortalAccountUrl(portalOrigin: string): string {
 }
 
 /**
- * Signing in on the Opensteer website, straight to one provider's sign-in. The website then opens
+ * Signing in on the Opensteer website, straight to what the person chose. The website then opens
  * this Opensteer again, signed in, as it does from its Welcome.
  */
 export function accountPortalSignInUrl(
   portalOrigin: string,
-  provider: AccountSignInProvider,
+  provider: AccountSignInChoice,
 ): string {
   const url = new URL("/auth/sign-in", portalOrigin);
   url.searchParams.set("provider", provider);

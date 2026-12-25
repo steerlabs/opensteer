@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { deviceAccessRulesMigrationName } from "./device-access-rules-migration.js";
 import {
   beforePluginCutover,
@@ -135,7 +136,7 @@ async function withTemplateDatabase<T>(
   run: (db: Kysely<DatabaseSchema>) => Promise<T>,
 ): Promise<T> {
   const template = templateDatabasePool(snapshot.url);
-  const db = createDatabase({ connectionString: snapshot.url }, template.pool);
+  const db = ofNoCompany(createDatabase({ connectionString: snapshot.url }, template.pool));
   try {
     return await run(db);
   } finally {
@@ -146,7 +147,7 @@ async function withTemplateDatabase<T>(
 async function useSnapshot(snapshot: TestDatabase): Promise<void> {
   if (clone) throw new Error("Snapshot already active for this test");
   clone = await cloneTestDatabase("host", { fromSnapshotOf: snapshot });
-  database = createDatabase({ connectionString: clone.url });
+  database = ofNoCompany(createDatabase({ connectionString: clone.url }));
 }
 
 async function startBefore(name: string): Promise<void> {
@@ -1601,7 +1602,7 @@ describe("fresh personal/team lineage", () => {
       ),
     ).toEqual([]);
     await database.destroy();
-    database = createDatabase({ connectionString: clone!.url });
+    database = ofNoCompany(createDatabase({ connectionString: clone!.url }));
     await migrateToLatest(database);
     expect(await catalog()).toEqual(before);
     expect(
@@ -1859,7 +1860,7 @@ describe("fresh personal/team lineage", () => {
   it("publishes one authority generation per owner at commit and rolls invalidations back", async () => {
     await startBefore(onePluginMigrationName);
     const owner = await createOwner();
-    await using other = createDatabase({ connectionString: clone!.url });
+    await using other = ofNoCompany(createDatabase({ connectionString: clone!.url }));
     const generation = () =>
       other
         .withTables<import("./schema.js").PrePluginTables>()

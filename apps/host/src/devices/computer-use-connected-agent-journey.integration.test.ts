@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { discoverHandler } from "../mcp/handlers/discover.js";
 import {
   AgentConnectionStore,
@@ -70,11 +71,13 @@ integration.sequential("Computer use for a connected agent, in its own work", ()
   beforeEach(async () => {
     // A refused call can leave a parallel inventory read in flight. Drain this test's
     // pool before the next test takes exclusive locks to reset the shared tables.
-    database = createDatabase({
-      applicationName: "host-computer-use-session-test",
-      connectionString: isolated.url,
-      maxConnections: 4,
-    });
+    database = ofNoCompany(
+      createDatabase({
+        applicationName: "host-computer-use-session-test",
+        connectionString: isolated.url,
+        maxConnections: 4,
+      }),
+    );
     mcp.callHandler = undefined;
     mcp.listHandler = undefined;
     mcp.registrations = 0;

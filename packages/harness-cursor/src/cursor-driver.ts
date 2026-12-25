@@ -126,6 +126,7 @@ const cursorSources: readonly HarnessSourceDescriptor[] = [
     label: "Cursor",
     quota: "windows",
     sourceId: cursorSourceId,
+    unattended: { methodId: "api-key" },
     stateKinds: ["isolated", "ambient"],
   },
 ] as const satisfies readonly HarnessSourceDescriptor[];

@@ -13,6 +13,11 @@ import type {
   CloudBrowserTable,
   ExitDeviceTable,
 } from "../cloud-computers/tables.js";
+import type {
+  CompanyAllowanceTable,
+  CompanyDomainTable,
+  CompanyTable,
+} from "../companies/tables.js";
 import type { NotificationPreviewEnvelope } from "@opensteer/core";
 import type { DeploymentLifecycle } from "@opensteer/core";
 import type {
@@ -70,6 +75,10 @@ export interface UserTable {
   deletionAttemptId: string | null;
   /** Set only when the synthetic purchase's sign-in made this Account; see app-review-sign-in. */
   syntheticAt: Generated<Date | null>;
+  /** The company whose sign-in opens this Account; see `company-sign-in.ts`. */
+  companyId: Generated<string | null>;
+  /** The email domain that a removed company of this Account had proven; see `CompanyStore.allow`. */
+  formerCompanyDomain: Generated<string | null>;
   deletionFencedUntil: NullableTimestamp;
   /** Bumped by every name change; see `AccountProfiles`. */
   nameRevision: ColumnType<string, never, string>;
@@ -627,6 +636,9 @@ export interface ControlPlaneDatabaseSchema {
     nativeClientId: Generated<string | null>;
     authorizationCodeId: string | null;
   };
+  companies: CompanyTable;
+  companyDomains: CompanyDomainTable;
+  companyAllowances: CompanyAllowanceTable;
   cloudComputers: CloudComputerTable;
   cloudComputerBackupTargets: CloudComputerBackupTargetTable;
   cloudComputerBackupNamespaces: CloudComputerBackupNamespaceTable;

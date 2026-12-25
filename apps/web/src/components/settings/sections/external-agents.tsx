@@ -39,6 +39,7 @@ import {
   SettingsUnreadable,
   type SettingsView,
 } from "../primitives.js";
+import { AddButton } from "../../add-button.js";
 import { AgentRowContent, AgentRowState, type AgentRowLineTone } from "../../agent-row.js";
 import { ConnectAgentDialog, ConnectHero, ReachStrip } from "./connect-agent-dialog.js";
 import { ConnectedAgentPage } from "./connected-agent-page.js";
@@ -254,15 +255,15 @@ function ConnectedAgentsList({
         lead={empty ? words.noAgents : words.agentsNote}
         action={
           agents.connections !== null && !empty ? (
-            <button
+            <AddButton
               className="btn btn--primary btn--small"
               disabled={readFailed}
+              kind="agents"
               onClick={() => openConnect(null)}
-              type="button"
             >
               <Icon name="plus" />
               {agentWords("agents.connect.action")}
-            </button>
+            </AddButton>
           ) : null
         }
       />

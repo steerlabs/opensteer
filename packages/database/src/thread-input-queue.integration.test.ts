@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { transcriptRuns, describeTranscriptRun } from "./execution-changes.js";
 import { readTranscriptItem } from "./personal-sync-store.js";
 import { readTranscriptPage } from "./personal-sync-store.js";
@@ -56,11 +57,13 @@ integration.sequential("thread input queue promotion", () => {
     const clone = await cloneTestDatabase("host");
     const databaseUrl = clone.url;
     const { database } = await ownTestDatabaseProducer(databaseUrl, async () => {
-      const database = createDatabase({
-        applicationName: "opensteer-thread-input-queue-test",
-        connectionString: databaseUrl,
-        maxConnections: 4,
-      });
+      const database = ofNoCompany(
+        createDatabase({
+          applicationName: "opensteer-thread-input-queue-test",
+          connectionString: databaseUrl,
+          maxConnections: 4,
+        }),
+      );
       return {
         database,
         close: () => database.destroy(),
@@ -1670,7 +1673,11 @@ integration.sequential("thread input queue promotion", () => {
       harnessInstanceId: f.harness.id,
     };
     const catalog = await store.getHarnessCatalog(f.environmentId, f.harness.id);
-    const execution = { accessModes: ["approval-required"] as const, models: catalog!.models };
+    const execution = {
+      account: { providedBy: null },
+      accessModes: ["approval-required"] as const,
+      models: catalog!.models,
+    };
     const unavailable = { reason: "voice-configuration-unavailable" };
     await expect(
       store.openVoiceThread({ ...account, accessMode: "auto", execution }),

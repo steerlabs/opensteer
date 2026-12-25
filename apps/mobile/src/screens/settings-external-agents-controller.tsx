@@ -24,6 +24,7 @@ import { useConnectedAgentRoster } from "@opensteer/client/react";
 import { useNavigation } from "@react-navigation/native";
 import { useMemo, useState, type ReactNode } from "react";
 import { useMobileState } from "../ui/mobile-client-context.js";
+import { addSection } from "./add-section.js";
 import { rosterAgentRow } from "./agent-row-model.js";
 import { useConnectAgentFlow } from "./connect-agent-flow.js";
 import { ExternalAgentMark } from "./external-agent-mark.js";
@@ -99,7 +100,8 @@ function ExternalAgentsSettings(props: {
         quoteNames: false,
       });
       const grant =
-        !row.connection.bridge && access.view && row.phase === "active"
+        // One the Home refuses says only that: what it could use here is on its page.
+        !row.connection.bridge && !row.connection.refused && access.view && row.phase === "active"
           ? agentAccessView(
               access.view,
               draftFromGrant(row.connection.grant),
@@ -137,23 +139,26 @@ function ExternalAgentsSettings(props: {
     view.connected.length === 0 &&
     view.disconnected.length === 0;
   const sections: NativeSettingsSection[] = [
-    {
-      key: "connect",
-      title: "",
-      rows: [
-        {
-          key: "connect",
-          kind: "button",
-          label: agentWords("agents.connect.action"),
-          opens: true,
-          disabled: connectDisabled,
-          // Every lead keeps a working ring's room, so the rows' marks stand in one column.
-          lead: <ExternalAgentMark providerId={null} working={false} />,
-          onPress: flow.openConnect,
-        },
-      ],
-      footer: { text: empty ? words.noAgents : words.agentsNote },
-    },
+    addSection(
+      {
+        key: "connect",
+        title: "",
+        rows: [
+          {
+            key: "connect",
+            kind: "button",
+            label: agentWords("agents.connect.action"),
+            opens: true,
+            disabled: connectDisabled,
+            // Every lead keeps a working ring's room, so the rows' marks stand in one column.
+            lead: <ExternalAgentMark providerId={null} working={false} />,
+            onPress: flow.openConnect,
+          },
+        ],
+        footer: { text: empty ? words.noAgents : words.agentsNote },
+      },
+      flow.refused,
+    ),
   ];
   if (access.failed) sections.push(...access.status);
   // Busy from the press until the Home's repair settles, not only until it is admitted.

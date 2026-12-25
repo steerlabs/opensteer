@@ -9,11 +9,14 @@ import {
 } from "@opensteer/core";
 import type {
   AutomaticModelsView,
+  CompanyState,
   HostApiCommandInput,
   MachineSummary,
   McpServer,
 } from "@opensteer/protocol";
 import {
+  companyRefuses,
+  fromCompany,
   accountAppearanceRequest,
   accountCreateRequest,
   accountRefreshRequest,
@@ -41,7 +44,9 @@ import {
   startHarnessAuthentication,
   unwrapRpcResult,
   type AddAccountChoice,
+  isDefaultAccount,
   signInExpired,
+  waitsForSignIn,
   type AutomaticUpdatesView,
   type EngineGroup,
   type HarnessAuthenticationRun,
@@ -67,6 +72,7 @@ import {
 } from "../primitives.js";
 import { useSettingsRead } from "../use-settings-read.js";
 import { AccentDot } from "./accent-color-picker.js";
+import { AddButton } from "../../add-button.js";
 import { AddAccountDialog } from "./add-account-dialog.js";
 import {
   AccountDetail,
@@ -125,6 +131,7 @@ export function AiEnginesSection({ children = null }: { readonly children?: Reac
           : null
       }
       client={hostClient}
+      company={snapshot.company ?? null}
       environments={snapshot.environments}
       footer={children}
       harnesses={snapshot.harnesses}
@@ -353,6 +360,7 @@ export function AiEngineSettings({
   background = null,
   children = null,
   client,
+  company = null,
   environments,
   footer = null,
   harnesses,
@@ -372,6 +380,8 @@ export function AiEngineSettings({
   readonly background?: BackgroundModels | null;
   readonly children?: ReactNode;
   readonly client: HostClient;
+  /** The company this Opensteer works for: whose accounts are named, and what it rules out. */
+  readonly company?: CompanyState | null;
   readonly environments: readonly EnvironmentSummary[];
   /** Under everything else on the list. */
   readonly footer?: ReactNode;
@@ -463,11 +473,14 @@ export function AiEngineSettings({
   const serverProfiles = environment
     ? profiles.filter((profile) => isModelServerSource(accountSource(environment, profile)))
     : [];
-  const servers = useModelServers(client, environment, serverProfiles);
+  // The company takes no accounts of the person's own: said where they are added.
+  const addRefused = companyRefuses(company, "accounts");
+  const servers = useModelServers(client, environment, serverProfiles, addRefused);
   const engines = environment
     ? engineGroups(
         environment,
         profiles.filter((profile) => !serverProfiles.includes(profile)),
+        addRefused,
       )
     : [];
   // Connect on a server the computer found copies its key in with no dialog;
@@ -1071,6 +1084,7 @@ export function AiEngineSettings({
       facts: [...new Set(facts)].filter(
         (fact): fact is string => !!fact && fact !== row.name && fact !== engineName,
       ),
+      given: fromCompany(company, profile),
       metered: source?.quota === "windows",
       placement,
       primary,
@@ -1157,7 +1171,7 @@ export function AiEngineSettings({
 
   const accounts = profiles.map(describe);
   const accountsByProfile = new Map(accounts.map((account) => [account.profile, account]));
-  const waits = ({ catalog }: DescribedAccount) => catalog?.status === "authentication-required";
+  const waits = ({ catalog, profile }: DescribedAccount) => waitsForSignIn(profile, catalog);
   /** One engine's accounts in one of the page's lists, in the engine's own order. */
   const groupsOf = (waiting: boolean) =>
     engines.flatMap((engine) => {
@@ -1171,7 +1185,10 @@ export function AiEngineSettings({
   const waitingGroups = groupsOf(true);
   const connectedServers = serverAccounts.filter((account) => !waits(account));
   const waitingServers = serverAccounts.filter(waits);
-  const unused = installed.filter((engine) => engine.profiles.length === 0);
+  // An engine with no account waits for one, which the Home may refuse whichever it is.
+  const useful = (engine: EngineGroup) => addRefused === null || engine.profiles.length > 0;
+  const unused = installed.filter((engine) => engine.profiles.length === 0 && useful(engine));
+  const available = installable.filter(useful);
   const connectedKinds = new Set(connectedGroups.map(({ engine }) => engine.driverKind));
 
   /** What an engine waits on, said once however many lines it has. */
@@ -1200,6 +1217,7 @@ export function AiEngineSettings({
       (status?.action != null && row.status?.label === "Update available");
     const several = (engine?.profiles.length ?? 0) > 1;
     const sub = [
+      account.given,
       expired ? "Sign-in expired" : null,
       row.name === title || row.name === engineName ? null : row.name,
       ...facts,
@@ -1219,7 +1237,9 @@ export function AiEngineSettings({
           )
         }
         onOpen={() => open({ account: profile.id }, environment.id)}
-        pills={several && profile.isDefault ? <span className="ai-pill">Default</span> : null}
+        pills={
+          several && isDefaultAccount(profile) ? <span className="ai-pill">Default</span> : null
+        }
         sub={sub.join(" · ")}
         title={title}
         warn={expired}
@@ -1273,7 +1293,10 @@ export function AiEngineSettings({
           </span>
           <span className="ai-row__end">{speaks ? engineStep(engine, rowId, true) : null}</span>
         </div>
-        <ul aria-label={`${engine.engineName} accounts`} className="ai-group__accounts">
+        <ul
+          aria-label={`${engine.engineName} accounts`}
+          className={`ai-group__accounts${company ? " ai-group__accounts--company" : ""}`}
+        >
           {listed.map((account) => accountRow(account, false, null))}
         </ul>
       </li>
@@ -1374,6 +1397,7 @@ export function AiEngineSettings({
             engines={addable.map((engine) => ({ engine, working: statusOf(engine).working }))}
             onEngine={addAccount}
             onServer={servers.manageable ? () => setAddingServer(true) : null}
+            refused={addRefused !== null}
           />
         </div>
       </div>
@@ -1402,9 +1426,9 @@ export function AiEngineSettings({
           {unused.map(engineRow)}
         </AiList>
       ) : null}
-      {installable.length > 0 || servers.found.length > 0 || servers.discovery.kind === "failed" ? (
+      {available.length > 0 || servers.found.length > 0 || servers.discovery.kind === "failed" ? (
         <AiList id="ai-available" title="Available">
-          {installable.map(engineRow)}
+          {available.map(engineRow)}
           <FoundServers
             connecting={connectingServer}
             disabled={addDisabled}
@@ -1467,16 +1491,19 @@ function AddAccountMenu({
   engines,
   onEngine,
   onServer,
+  refused,
 }: {
   readonly disabled: boolean;
   readonly engines: readonly { readonly engine: EngineGroup; readonly working: boolean }[];
   readonly onEngine: (engine: EngineGroup) => void;
   /** Null where this computer can't use one. */
   readonly onServer: (() => void) | null;
+  /** The company takes none, which the button says itself. */
+  readonly refused: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement | null>(null);
-  if (engines.length === 0 && onServer === null) return null;
+  if (engines.length === 0 && onServer === null && !refused) return null;
   const item = (key: string, mark: ReactNode, label: string, held: boolean, add: () => void) => (
     <button
       className="picker__row"
@@ -1497,18 +1524,18 @@ function AddAccountMenu({
   );
   return (
     <>
-      <button
+      <AddButton
         aria-expanded={open}
         aria-haspopup="menu"
         className="btn btn--primary btn--small"
         disabled={disabled}
+        kind="accounts"
         onClick={() => setOpen((value) => !value)}
         ref={anchorRef}
-        type="button"
       >
         <Icon name="plus" />
         Add account
-      </button>
+      </AddButton>
       {open && anchorRef.current ? (
         <Popover
           align="end"

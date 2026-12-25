@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import {
@@ -149,11 +150,13 @@ function managedLinuxConfig(
 }
 
 async function emptyDatabase(url: string) {
-  const empty = createDatabase({
-    connectionString: url,
-    applicationName: "opensteer-agent-home-destination",
-    maxConnections: 1,
-  });
+  const empty = ofNoCompany(
+    createDatabase({
+      connectionString: url,
+      applicationName: "opensteer-agent-home-destination",
+      maxConnections: 1,
+    }),
+  );
   try {
     await sql`drop schema public cascade; create schema public`.execute(empty);
   } finally {

@@ -197,6 +197,7 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
   "packages/client/src/auth/host-session.ts": { count: 3, reason: reasons.signin },
   "packages/client/src/auth/host-sign-in-outcome.ts": { count: 1, reason: reasons.signin },
   "packages/client/src/auth/native-oauth.ts": { count: 1, reason: reasons.signin },
+  "packages/client/src/company/company-join.ts": { count: 1, reason: reasons.local },
   "packages/client/src/connections/account-cloud-computers.ts": {
     count: 3,
     reason: reasons.account,

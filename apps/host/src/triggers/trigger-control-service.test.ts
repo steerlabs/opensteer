@@ -1,3 +1,4 @@
+import { standInModelAccess } from "@opensteer/database/test-support/model-access";
 import { mcpToolCallId } from "../mcp/call-id.js";
 import { TriggerToolsTestClient } from "../mcp/product-tools.test-support.js";
 import {
@@ -118,7 +119,7 @@ describe("TriggerControlService", () => {
       store: {
         environmentIsAvailableToUser: vi.fn(async () => true),
         getEnvironment: vi.fn(async (id: EnvironmentId) => environment(id)),
-        getAllowedModels: vi.fn(async () => undefined),
+        ...standInModelAccess(),
         getHarnessCatalog: vi.fn(async () => ({
           detail: "Ready",
           models: [
@@ -144,6 +145,7 @@ describe("TriggerControlService", () => {
           status: "ready",
         })),
         getHarnessInstance: vi.fn(async () => ({
+          providedBy: null,
           config: {},
           createdAt: now,
           driverKind: "native" as const,
@@ -154,6 +156,7 @@ describe("TriggerControlService", () => {
         listHarnessInstances: vi.fn(async () => [
           {
             config: {},
+            providedBy: null,
             createdAt: now,
             driverKind: "native" as const,
             enabled: true,
@@ -162,6 +165,7 @@ describe("TriggerControlService", () => {
           },
           {
             config: {},
+            providedBy: null,
             createdAt: now,
             driverKind: "native" as const,
             enabled: true,
@@ -295,10 +299,12 @@ function makeService(options: {
       })),
   );
   const store = {
+    ...standInModelAccess(),
     admitTriggerControlRequest,
     findDelegatedThreadByIdempotency: vi.fn(async () => null),
     getEnvironment: vi.fn(async () => environment(environmentId)),
     getHarnessInstance: vi.fn(async () => ({
+      providedBy: null,
       config: {},
       createdAt: now,
       driverKind: "native" as const,

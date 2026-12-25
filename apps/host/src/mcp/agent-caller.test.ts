@@ -1,3 +1,4 @@
+import { withoutCompany } from "@opensteer/database/test-support/company";
 import { createId, type Thread } from "@opensteer/core";
 import { expect, it, vi } from "vitest";
 import { AgentCallerResolver } from "./agent-caller.js";
@@ -19,6 +20,7 @@ function resolver(lineage: {
     requestedBy: userId,
   };
   const store = {
+    company: withoutCompany(),
     getThreadForOwner: vi.fn(async () => thread),
     admitExecution: vi.fn(async () => ({
       agentConnection: {
@@ -83,7 +85,7 @@ it("refuses a token whose execution ended before the caller's authority was fold
     throw new Error("Task authority is no longer available");
   });
   const callers = new AgentCallerResolver({
-    store: { getThreadForOwner: async () => thread, admitExecution },
+    store: { company: withoutCompany(), getThreadForOwner: async () => thread, admitExecution },
     runs: {
       authenticate: async () =>
         ({

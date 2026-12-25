@@ -57,7 +57,7 @@ export function usePluginShareSections(input: {
   const sections: NativeSettingsSection[] = [];
   if (share) {
     const shared = choosing ?? view.shared;
-    const blocked = !view.shared && view.blocker !== null;
+    const blocked = !view.shared && (view.refused !== null || view.blocker !== null);
     const busy = action.pending !== null;
     const rows: NativeSettingsRow[] = [
       {
@@ -75,7 +75,9 @@ export function usePluginShareSections(input: {
         key: "link",
         kind: "choice",
         label: "Anyone with the link",
-        detail: blocked ? blockerWords(view.blocker!) : "No Opensteer account needed",
+        detail: blocked
+          ? (view.refused ?? blockerWords(view.blocker!))
+          : "No Opensteer account needed",
         selected: shared,
         disabled: busy || blocked,
         onPress: () => {
@@ -89,7 +91,7 @@ export function usePluginShareSections(input: {
       hosted !== null && hosted.live !== null,
     );
     if (status) rows.push(status);
-    if (shared && view.status === "failed" && view.failure && !busy) {
+    if (shared && view.status === "failed" && view.failure && !view.refused && !busy) {
       const { version } = view.failure;
       rows.push({
         key: "retry",
@@ -133,7 +135,8 @@ export function usePluginShareSections(input: {
   }
   if (hosted && input.cloud !== false) {
     const server = hosted.kind ? hosted.kind === "server" : plugin.plugin.server?.kind === "start";
-    const archived = hosted.status === "archived";
+    // One the Home refuses is only taken away, like one that is archived.
+    const archived = hosted.status === "archived" || view.refused !== null;
     const current = hosted.releases?.current;
     const rows: NativeSettingsRow[] = [];
     if (server && current && !hosted.operation && !archived)

@@ -25,6 +25,7 @@ import {
 import {
   cantOpenText,
   cloudWords,
+  companySignInHint,
   type CantOpenCase,
   type CantOpenReason,
   type Opensteer,
@@ -112,12 +113,17 @@ export function accountFrontDoorBody(): string {
 function providerButtons(input: {
   readonly apple: string | null;
   readonly google: string | null;
+  /** The page that asks for a work email: one quiet link under the buttons. */
+  readonly companySignInHref: string | undefined;
   readonly first: AccountSignInProvider | undefined;
 }): string {
-  if (!input.google && !input.apple) return "";
+  if (!input.google && !input.apple && !input.companySignInHref) return "";
   const google = input.google ?? "";
   const apple = input.apple ?? "";
-  return `<div class="providers">${input.first === "google" ? `${google}${apple}` : `${apple}${google}`}</div>`;
+  const company = input.companySignInHref
+    ? `<a class="foot-link" href="${escapeHtml(input.companySignInHref)}">Use your company sign-in</a>`
+    : "";
+  return `<div class="providers">${input.first === "google" ? `${google}${apple}` : `${apple}${google}`}${company}</div>`;
 }
 
 export function signInBody(input: {
@@ -128,6 +134,7 @@ export function signInBody(input: {
   readonly appleSignIn?: boolean;
   /** The App Review account's email form, folded away under the providers. */
   readonly appReviewSignIn?: boolean;
+  readonly companySignInHref?: string;
   readonly providerHint?: AccountSignInProvider;
 }): string {
   const hinted = input.providerHint === "apple" ? input.appleSignIn : input.googleSignIn;
@@ -155,6 +162,7 @@ export function signInForms(
     readonly googleSignIn?: boolean;
     readonly appleSignIn?: boolean;
     readonly appReviewSignIn?: boolean;
+    readonly companySignInHref?: string;
   },
   first?: AccountSignInProvider,
 ): string {
@@ -164,11 +172,95 @@ export function signInForms(
   const google = input.googleSignIn
     ? `<form method="post" action="/sign-in/google">${input.hiddenFields}<button class="btn" type="submit">${googleMark()}Continue with Google</button></form>`
     : null;
-  const providers = providerButtons({ apple, google, first });
+  const providers = providerButtons({
+    apple,
+    google,
+    companySignInHref: input.companySignInHref,
+    first,
+  });
   if (!input.appReviewSignIn) return providers || noSignIn;
   // App Review must be reachable from a sheet without an address bar.
-  if (!providers) return appReviewSignInForm(input.hiddenFields, "btn btn--primary btn--large");
+  if (!apple && !google)
+    return `${appReviewSignInForm(input.hiddenFields, "btn btn--primary btn--large")}${providers}`;
   return `${providers}<details class="fold"><summary>${icon("chevron")}Sign in with email</summary>${appReviewSignInForm(input.hiddenFields, "btn btn--large")}</details>`;
+}
+
+/** "Use your company sign-in": the work email decides whose provider comes next. */
+export function companySignInBody(input: {
+  readonly hiddenFields: string;
+  /** The email that was tried, and why it led nowhere. */
+  readonly tried?: { readonly email: string; readonly failure: string };
+  /** The choice of sign-ins. */
+  readonly backHref: string;
+}): string {
+  return frame({
+    art: brandMark("large"),
+    title: "Use your company sign-in",
+    description: "Enter your work email to continue to your company’s sign-in page.",
+    content: `${signInFailure(input.tried?.failure)}<form class="form providers" method="post" action="/sign-in/company">${input.hiddenFields}<label class="field"><input type="email" name="email" aria-label="Work email" placeholder="Work email" autocomplete="username" maxlength="320" value="${escapeHtml(input.tried?.email ?? "")}" required autofocus></label><button class="btn btn--primary btn--large" type="submit">Continue</button><a class="foot-link" href="${escapeHtml(input.backHref)}">Sign in another way</a></form>`,
+  });
+}
+
+/**
+ * The person's company vouched for them, and an Account with their email is already there. It is
+ * theirs only if they can sign in to it: they do that once, and connect the two.
+ */
+export function companyAccountExistsBody(input: {
+  readonly hiddenFields: string;
+  readonly googleSignIn: boolean;
+  readonly appleSignIn: boolean;
+}): string {
+  return frame({
+    art: brandMark("large"),
+    title: "You already have an Opensteer account",
+    description:
+      "Sign in once the way you did before. Then connect your company sign-in to that account.",
+    content: signInForms(input),
+  });
+}
+
+/** Signed in the old way a moment ago: the one question before the company sign-in opens it too. */
+export function connectCompanyBody(input: {
+  readonly company: string;
+  readonly email: string;
+  readonly hiddenFields: string;
+}): string {
+  return frame({
+    art: avatar(input.email, "large"),
+    title: `Connect ${input.company}?`,
+    description: `You’re signed in as ${input.email}. Your ${input.company} sign-in will open this account too.`,
+    content: `<form class="providers" method="post" action="/sign-in/company/connect">${input.hiddenFields}<button class="btn btn--primary" type="submit">Connect ${escapeHtml(input.company)}</button></form>`,
+  });
+}
+
+export interface CompanySignInProblem {
+  readonly title: string;
+  readonly detail: string;
+  /** What the button back to the company sign-in says. */
+  readonly label: string;
+}
+export const companySignInProblems = {
+  unreachable: {
+    title: "Can’t reach your company",
+    detail: "Opensteer can’t reach your company’s sign-in right now. Ask your company’s IT team.",
+    label: "Try again",
+  },
+  refused: {
+    title: "Sign-in didn’t finish",
+    detail:
+      "Your company’s sign-in page didn’t confirm a work account of that company. Try again with your work account, or ask your IT team.",
+    label: "Try again",
+  },
+  companyAccount: {
+    title: "Use your company sign-in",
+    detail: "This account signs in with your company, not with Apple or Google.",
+    label: "Continue",
+  },
+} as const satisfies Record<string, CompanySignInProblem>;
+
+export function companySignInProblemBody(problem: CompanySignInProblem, href: string): string {
+  const { title, detail, label } = problem;
+  return statusPageBody({ title, detail, mark: "alert", tone: "warn", action: { href, label } });
 }
 
 export function unavailableSignInBody(back: string): string {
@@ -178,6 +270,10 @@ export function unavailableSignInBody(back: string): string {
     tone: "warn",
     action: { href: back, label: "Back to sign in" },
   });
+}
+
+function signInFailure(failure: string | undefined): string {
+  return failure ? `<p class="alert alert__title" role="alert">${escapeHtml(failure)}</p>` : "";
 }
 
 function appReviewSignInForm(hiddenFields: string, buttonClass: string): string {
@@ -196,7 +292,7 @@ export function appReviewSignInBody(input: {
   return frame({
     art: brandMark("large"),
     title: "Sign in to Opensteer",
-    content: `${input.failure ? `<p class="alert alert__title" role="alert">${escapeHtml(input.failure)}</p>` : ""}${appReviewSignInForm(input.hiddenFields, "btn btn--primary btn--large")}`,
+    content: `${signInFailure(input.failure)}${appReviewSignInForm(input.hiddenFields, "btn btn--primary btn--large")}`,
   });
 }
 
@@ -320,6 +416,7 @@ export function welcomeBody(input: {
   readonly googleSignIn: boolean;
   readonly appReviewSignIn?: boolean;
   readonly appleSignIn: boolean;
+  readonly companySignIn?: boolean;
   /** Where "Get the app" points; without it there is no link. */
   readonly getAppHref?: string;
   readonly signInPath: string;
@@ -333,13 +430,15 @@ export function welcomeBody(input: {
     google: input.googleSignIn
       ? `<a class="btn" href="${href("google")}">${googleMark()}Continue with Google</a>`
       : null,
+    companySignInHref: input.companySignIn
+      ? `${input.signInPath}?${new URLSearchParams({ provider: companySignInHint })}`
+      : undefined,
     first: undefined,
   });
   const signIn =
-    providers ||
-    (input.appReviewSignIn
+    input.appReviewSignIn && !input.googleSignIn && !input.appleSignIn
       ? `<div class="providers"><a class="btn" href="${escapeHtml(input.signInPath)}">Sign in with email</a></div>`
-      : noSignIn);
+      : providers || noSignIn;
   return frame({
     step: 0,
     art: brandMark("large"),

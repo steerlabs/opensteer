@@ -73,6 +73,12 @@ import {
 } from "@opensteer/core";
 import { AutomaticModelsViewSchema } from "./automatic-models.js";
 import {
+  CompanyAnswerSchema,
+  CompanyCommandResultSchema,
+  CompanyCommandSchema,
+  GivenByCompanySchema,
+} from "./company.js";
+import {
   AgentConnectionAttemptSchema,
   AgentConnectionListingSchema,
   AgentConnectionSchema,
@@ -370,6 +376,8 @@ export const HostApiErrorSchema = z.object({
   provenance: z.enum(["transport", "host", "proxy", "protocol", "local"]).optional(),
   machineId: DeviceRefusalContextSchema.shape.machineId.optional(),
   capability: DeviceRefusalContextSchema.shape.capability.optional(),
+  /** The AI account the refusal is about (`AccountOwnerChanges`). */
+  account: HarnessInstanceIdSchema.optional(),
   code: OpensteerErrorCodeSchema,
   message: z.string().min(1),
   reason: z.string().min(1).optional(),
@@ -405,6 +413,7 @@ const harnessRecordSchema = z.object({
   runtimeRevision: z.number().int().positive(),
   sourceId: z.string().min(1).max(100),
   stateKind: HarnessInstanceStateKindSchema,
+  company: GivenByCompanySchema.optional(),
 });
 
 const harnessAuthenticationEnvelopeSchema = z.object({
@@ -417,6 +426,11 @@ const ThreadStartSchema = z.strictObject({
   idempotencyKey: idempotencyKeySchema,
   content: MessageContentSchema,
   execution: MessageExecutionSchema.optional(),
+  /**
+   * Whether the person picked the account and model of `execution`, or takes what the app starts
+   * on. Absent is picked. Sent only to a Host advertising `company-v1`.
+   */
+  picked: z.boolean().optional(),
   environmentId: EnvironmentIdSchema.optional(),
   folder: ThreadFolderSchema.optional(),
   groupId: TaskGroupIdSchema.optional(),
@@ -424,7 +438,7 @@ const ThreadStartSchema = z.strictObject({
   title: ThreadTitleSchema.optional(),
   origin: MessageOriginSchema.optional(),
 });
-export const AgentThreadStartSchema = ThreadStartSchema.extend({
+export const AgentThreadStartSchema = ThreadStartSchema.omit({ picked: true }).extend({
   content: TextMessageContentSchema,
 });
 
@@ -710,9 +724,10 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   /**
    * A task that stayed on another computer goes on at the main one, with its messages so far: in
    * Agent home if its folder was elsewhere, and though its last Run there was never confirmed as
-   * stopped.
+   * stopped. `account` is the one of another owner that a refusal told the person of.
    */
   z.strictObject({
+    account: HarnessInstanceIdSchema.optional(),
     idempotencyKey: idempotencyKeySchema,
     threadId: ThreadIdSchema,
     type: z.literal("thread.continueOnMainComputer"),
@@ -1700,6 +1715,7 @@ const commandInputSchema = z.union([
   ...TabCommandSchema.options,
   SkillEnabledSetCommandSchema,
   ...PluginCommandSchema.options,
+  ...CompanyCommandSchema.options,
   ...otherCommandInputSchema.options,
 ]);
 
@@ -1714,6 +1730,7 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   ...TabCommandResultSchema.options,
   SkillEnabledSetResultSchema,
   ...PluginCommandResultSchema.options,
+  ...CompanyCommandResultSchema.options,
   ComputerViewCloseResultSchema,
   ComputerViewRenewResultSchema,
   z.object({ type: z.literal("attachment.upload.create"), attachment: AttachmentSchema }),
@@ -2852,6 +2869,12 @@ const workspaceHostApi = defineRpc({
     z.strictObject({ previewBuildId: UiBuildIdSchema.optional() }),
     UiStateSchema,
   ),
+  /**
+   * Requires company-v1. An app reads `company` from the `settings` resource, which is sent again
+   * when something about it changes. This is the same state now, for the times in it, with how the
+   * person's attempt to join stands, and all a Home that waits for its company answers.
+   */
+  "company.get": declaration("GET", z.strictObject({}), CompanyAnswerSchema),
 });
 export const hostApi: typeof hostApiGroup1 &
   typeof hostApiGroup2 &
@@ -2878,6 +2901,11 @@ export const hostFeatureCapabilities: Readonly<
   >
 > = {
   "rpc automaticModels.get": "automatic-models-v1",
+  "rpc company.get": "company-v1",
+  "command company.join": "company-v1",
+  "command company.cancel": "company-v1",
+  "command company.leave": "company-v1",
+  "command company.check": "company-v1",
   "rpc browser.searchSuggestions.get": "browser-search-suggestions-v1",
   "command browser.sign-in.copy": "browser-sign-in-copy-v1",
   "command device.exit.enable": "hosted-browser-exit-v1",

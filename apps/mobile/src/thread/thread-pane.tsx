@@ -35,6 +35,7 @@ import {
   executionComputerForEnvironment,
   groupTranscriptEntries,
   sameTranscriptGroup,
+  accountToldOf,
   continueOnMainOffer,
   passwordsSetupOffer,
   incomingTranscriptMessages,
@@ -197,6 +198,7 @@ import { useListScrolling } from "../lib/use-list-scrolling.js";
 import { bubble } from "./bubble.js";
 import type { ThreadMutationOwner } from "./thread-mutation-gate.js";
 import { useThreadMutation } from "./thread-mutation-registry.js";
+import { CompanyHeldNotice } from "../company/company-lazy.js";
 import { UsageNotice } from "./usage-notice.js";
 import { ComposerNotice, ComposerOutcome } from "./composer-notice.js";
 
@@ -734,11 +736,17 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           thread,
         })
       : null;
+  /** The AI account of another owner that the line says the chat would go on with. */
+  const toldOfAccount = useRef<string | null>(null);
   const continueOnMain = useScreenAction(hostClient, "continue-on-main", {
     label: "continue this task there",
     done: "moved",
     happened: "the task moved",
-    execute: (threadId: string) => hostClient.continueOnMainComputer(threadId),
+    execute: ({ id, account }: { readonly id: string; readonly account: string | null }) =>
+      hostClient.continueOnMainComputer(id, account ?? undefined).catch((error: unknown) => {
+        toldOfAccount.current = accountToldOf(error);
+        throw error;
+      }),
   });
 
   const entries = threadDetail.entries;
@@ -2082,11 +2090,17 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
             </ComposerDockRow>
           ) : (
             <>
+              <CompanyHeldNotice deploymentId={props.deploymentId} hostClient={hostClient} />
               {continueOffer ? (
                 <ComposerNotice
                   action={{
                     label: continueOffer.action,
-                    onPress: () => void continueOnMain.run(thread!.id),
+                    onPress: () => {
+                      // Only while the line that says it is there to read.
+                      const account = continueOnMain.line ? toldOfAccount.current : null;
+                      toldOfAccount.current = null;
+                      void continueOnMain.run({ id: thread!.id, account });
+                    },
                   }}
                   tone="waiting"
                 >

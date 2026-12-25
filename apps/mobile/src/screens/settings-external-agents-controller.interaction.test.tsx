@@ -48,6 +48,7 @@ vi.mock("../ui/mobile-client-context.js", () => ({
 }));
 vi.mock("./use-settings-host.js", () => ({
   useSettingsHost: () => ({
+    company: (state.host as MockHostClient | null)?.getSnapshot().company,
     machines: [],
     identityConfig: {
       exposure: state.exposure,
@@ -157,6 +158,21 @@ describe("Connected agents on the phone", () => {
       deploymentId: "deployment-a",
       connectionId: "mcn_00000000-0000-4000-8000-000000000001",
     });
+  });
+
+  it("says of each connected agent that the company refuses it, and nothing else", async () => {
+    const client = new MockHostClient({
+      latencyMs: 0,
+      connections: mockConnectedAgents("seeded").connections,
+    });
+    client.mockCompany("limited");
+    await open(client);
+    await vi.waitFor(() => expect(section("connected")?.rows.length).toBe(6));
+    await vi.waitFor(() =>
+      expect(new Set(lines("connected")!.map(([, detail]) => detail))).toEqual(
+        new Set(["Not allowed by Acme."]),
+      ),
+    );
   });
 
   it("reads each agent as the list of agents does: ringed while it works, told apart by a word", async () => {
@@ -519,6 +535,17 @@ describe("Connected agents on the phone", () => {
     await act(async () => client.useConnection(created.id));
     await vi.waitFor(() => expect(state.sheet?.madeConnected).toBe("Claude Code"));
     expect(state.sheet?.made).toEqual({ token: expect.stringMatching(/^ost_mcp_/u), url: address });
+  });
+
+  it("says at once that the company lets no agents connect", async () => {
+    const client = new MockHostClient({ latencyMs: 0 });
+    client.mockCompany("limited");
+    await open(client);
+    await vi.waitFor(() => expect(client.getSnapshot().company).not.toBeNull());
+    expect(section("connect")).toMatchObject({
+      rows: [{ kind: "text", label: "Connect an agent" }],
+      footer: { text: "Not allowed by Acme." },
+    });
   });
 
   it("keeps the token it made through tab switches, an expected sign-in and a failed refresh, until Done", async () => {

@@ -6,7 +6,7 @@ import type { CloudComputerReport } from "@opensteer/control-plane-protocol";
  * The Account service gives each failure one stable `jsonPayload.event` name for
  * operators to alert on. The fields have the same names in every event:
  * `computerId`, `code`, `phase`, `minutes`, `step`, `waitedMs`, `pool`, `free`, `codes`,
- * `status` and a redacted `error`. A name here is a contract with the alert files: rename one
+ * `status`, `company`, `accountId` and a redacted `error`. A name here is a contract with the alert files: rename one
  * only with its alert.
  */
 export const accountEvents = {
@@ -33,12 +33,16 @@ export const accountEvents = {
   "account.backup.erasure_pending": "error",
   /** The settings of an instance leave out a native browser app that is registered. */
   "account.browser_apps.paused": "warn",
+  /** A sign-in used the one the operator allowed with `company-operator-main.js allow`. */
+  "account.company.allowance_used": "info",
   /** A heartbeat request was not answered with success. */
   "account.heartbeat.failed": "warn",
 } as const satisfies Record<string, "error" | "warn" | "info">;
 export type AccountEvent = keyof typeof accountEvents;
 
 export interface AccountEventFields {
+  readonly company?: string;
+  readonly accountId?: string;
   readonly computerId?: string;
   readonly code?: string;
   readonly phase?: string;

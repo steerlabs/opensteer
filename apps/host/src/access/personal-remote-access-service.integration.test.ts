@@ -1396,6 +1396,7 @@ function configureDatabase(
   const transaction = {
     deleteFrom: vi.fn(() => deleteQuery),
     getExecutor: () => ({
+      adapter: {},
       compileQuery: () => ({}),
       executeQuery: vi.fn(async () => ({ rows: [] })),
       transformQuery: (node: unknown) => node,
@@ -1539,6 +1540,7 @@ function projectionDatabase(
         run({
           deleteFrom: vi.fn(() => deleteQuery),
           getExecutor: () => ({
+            adapter: {},
             compileQuery: () => ({}),
             executeQuery: vi.fn(async () => ({ rows: [] })),
             transformQuery: (node: unknown) => node,
@@ -1710,6 +1712,7 @@ function accountMutationDatabase(
           : authSessionDeleteQuery,
     ),
     getExecutor: () => ({
+      adapter: {},
       compileQuery: () => ({}),
       executeQuery: vi.fn(async () => ({ rows: [] })),
       transformQuery: (node: unknown) => node,

@@ -10,7 +10,7 @@ let cached: Promise<string> | undefined;
 
 /**
  * The name a person gave this machine, which is what a Deployment should call
- * the computer they just added. On macOS that name lives in the dynamic store
+ * the computer they just added, and what a company's IT knows it by. On macOS that name lives in the dynamic store
  * and `os.hostname()` only ever returns its DNS-safe approximation
  * ("example-mac.local"), so the real one is worth one child process. It
  * cannot change under a running app in any way worth following, so it is read

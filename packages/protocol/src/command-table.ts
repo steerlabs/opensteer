@@ -2,6 +2,7 @@ import {
   approvedCommandResult,
   isLoopbackHostname,
   isOpensteerCommandTool,
+  type CompanyOnly,
   type ToolIdentity,
 } from "@opensteer/core";
 import { parseHttpEndpointBaseUrl } from "@opensteer/shared/httpEndpoint";
@@ -169,15 +170,38 @@ export interface CommandAnsweredAsk {
   readonly id: string;
 }
 
-export interface CommandRow<K extends CommandType = CommandType> {
-  readonly family: CommandFamily;
+export type CommandRow<K extends CommandType = CommandType> = CommandFacts<K> &
+  (AddingRow<K> | OtherRow<K>);
+/** What a company may keep the person's own of out (`limits.companyOnly`), or null for none of it. */
+type Adds<K extends CommandType> =
+  CompanyOnly | null | ((command: Command<K>) => CompanyOnly | null);
+interface AddingRow<K extends CommandType> {
   readonly scope: CommandScope;
+  /** `faces[0]` is the primary class. */
+  readonly faces: readonly [CommandFace, ...CommandFace[]];
+  /**
+   * What it adds of the person's own, which their company may not allow. Every row that makes a new
+   * thing, gives somebody else authority or says who something is has to say it. Stopping, removing,
+   * signing out and reducing add nothing. Plugins have a door of their own, since the company's come
+   * through it too.
+   */
+  readonly adds: Adds<K>;
+}
+interface OtherRow<K extends CommandType> {
+  readonly scope: Exclude<CommandScope, "new" | "other-connection">;
+  readonly faces: readonly [OwnFace, ...OwnFace[]];
+  readonly adds?: Adds<K>;
+}
+type OwnFace = CommandFace & {
+  readonly class: Exclude<EffectClass, "identity" | "widen-other">;
+};
+
+interface CommandFacts<K extends CommandType> {
+  readonly family: CommandFamily;
   /** Changes the interface that runs with the person's session on the Home. */
   readonly personOnHome?: true;
   /** A narrower input than the personal command, for both discovery and execution. */
   readonly agentSchemas?: (selected: boolean) => readonly z.ZodObject[];
-  /** `faces[0]` is the primary class. */
-  readonly faces: readonly [CommandFace, ...CommandFace[]];
   /**
    * Which face the input shows. Undefined when only the stored state can tell: then the store
    * decides at commit and the caller is held to the strictest face until it does.
@@ -265,10 +289,11 @@ function sendsTasksElsewhere(config: Readonly<Record<string, string>> | undefine
   return url === null || !isLoopbackHostname(url.hostname);
 }
 const home = (area: string) => () => resource("home", area);
-const one = (cls: EffectClass, extra: Omit<CommandFace, "class"> = {}) =>
+const one = <Class extends EffectClass>(cls: Class, extra: Omit<CommandFace, "class"> = {}) =>
   [{ class: cls, ...extra }] as const;
 const personView = { class: "person-view" } as const;
-const two = (first: CommandFace, second: CommandFace) => [first, second] as const;
+const two = <First extends CommandFace, Second extends CommandFace>(first: First, second: Second) =>
+  [first, second] as const;
 /** The store's view decides (the stored policy, revision or Request kind). */
 const stored = () => undefined;
 
@@ -682,6 +707,7 @@ export const commandTable: CommandTable = {
     family: "settings",
     scope: "home",
     faces: one("identity"),
+    adds: null,
     governsKinds: ["home"],
     governs: home("name"),
   },
@@ -723,6 +749,7 @@ export const commandTable: CommandTable = {
     // this device's own (or a Google Cloud project it names) is another principal.
     faces: two({ class: "widen-self" }, { class: "widen-other" }),
     face: (c) => (sendsTasksElsewhere(c.config) ? 1 : 0),
+    adds: "accounts",
     governsKinds: ["engine"],
     governs: () => resource("engine"),
     effect: "database",
@@ -745,6 +772,7 @@ export const commandTable: CommandTable = {
     family: "engines",
     scope: "home",
     faces: one("identity"),
+    adds: null,
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.driverKind),
   },
@@ -805,6 +833,7 @@ export const commandTable: CommandTable = {
       next: "The person signs in from the Request on their device. Starting sign-in leaves it pending. opensteer_state engines shows the account’s connection status.",
     },
     faces: one("secret"),
+    adds: "accounts",
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
   },
@@ -828,6 +857,7 @@ export const commandTable: CommandTable = {
     scope: "home",
     // Only the person supplies a sign-in response. Agents use harness.authentication.begin.
     faces: one("secret", { personOnly: true }),
+    adds: "accounts",
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
     secretFields: ["value"],
@@ -844,6 +874,7 @@ export const commandTable: CommandTable = {
     scope: "home",
     // Only the sign-in client can open a live challenge. Agents use harness.authentication.begin.
     faces: one("secret", { personOnly: true }),
+    adds: "accounts",
     governsKinds: ["engine"],
     governs: (c) => resource("engine", c.harnessInstanceId),
   },
@@ -925,6 +956,7 @@ export const commandTable: CommandTable = {
     },
     // Pairing a phone's screen with a Mac names a physical device: the person's own identity.
     faces: one("identity"),
+    adds: (c) => (c.target.kind === "new" ? "computers" : null),
     governsKinds: ["device"],
     governs: (c) => resource("device", c.target.kind === "existing" ? c.target.deviceId : null),
     requiresHumanApproval: true,
@@ -941,6 +973,8 @@ export const commandTable: CommandTable = {
     scope: "home",
     // Naming which phone a plugged-in screen helper is: the person's own identity, set up by cable.
     faces: one("identity"),
+    // Its helper is one of the devices already (`runner.enrollment.createPhone`).
+    adds: null,
     governsKinds: ["device"],
     governs: (c) => resource("device", c.target.kind === "phone" ? c.target.deviceId : null),
     requiresHumanApproval: true,
@@ -971,6 +1005,7 @@ export const commandTable: CommandTable = {
     scope: "home",
     // The new device must consume its own one-use enrollment material.
     faces: one("widen-other", { also: "secret", personOnly: true }),
+    adds: "computers",
     governsKinds: ["enrollment"],
     governs: () => resource("enrollment"),
     requiresHumanApproval: true,
@@ -980,6 +1015,7 @@ export const commandTable: CommandTable = {
     scope: "home",
     // The phone must consume its own one-use enrollment material.
     faces: one("widen-other", { also: "secret", personOnly: true }),
+    adds: "computers",
     governsKinds: ["enrollment"],
     governs: () => resource("enrollment"),
     requiresHumanApproval: true,
@@ -1013,6 +1049,7 @@ export const commandTable: CommandTable = {
       (c.intent.action === "configure" && c.intent.mode === "off")
         ? 1
         : 0,
+    adds: null,
     governsKinds: ["home"],
     governs: home("remote-access"),
   },
@@ -1021,6 +1058,7 @@ export const commandTable: CommandTable = {
     scope: "home",
     // Proof exchanged by the Account service and the person’s signed-in app.
     faces: one("identity", { personOnly: true }),
+    adds: null,
     governsKinds: ["home"],
     governs: home("account-link"),
   },
@@ -1029,6 +1067,7 @@ export const commandTable: CommandTable = {
     scope: "home",
     // Proof exchanged by the Account service and the person’s signed-in app.
     faces: one("identity", { personOnly: true }),
+    adds: null,
     governsKinds: ["home"],
     governs: home("account-link"),
   },
@@ -1036,6 +1075,7 @@ export const commandTable: CommandTable = {
     family: "home",
     scope: "home",
     faces: one("identity"),
+    adds: null,
     governsKinds: ["home"],
     governs: home("account-link"),
   },
@@ -1044,6 +1084,7 @@ export const commandTable: CommandTable = {
     family: "home",
     scope: "home",
     faces: one("identity"),
+    adds: null,
     governsKinds: ["home"],
     governs: home("account-link"),
   },
@@ -1051,6 +1092,7 @@ export const commandTable: CommandTable = {
     family: "home",
     scope: "home",
     faces: one("identity", { personOnly: true }),
+    adds: null,
     governsKinds: ["home"],
     governs: home("main-computer"),
 
@@ -1061,6 +1103,7 @@ export const commandTable: CommandTable = {
     family: "home",
     scope: "home",
     faces: one("identity", { personOnly: true }),
+    adds: null,
     governsKinds: ["home"],
     governs: home("main-computer"),
   },
@@ -1068,6 +1111,7 @@ export const commandTable: CommandTable = {
     family: "home",
     scope: "home",
     faces: one("identity", { personOnly: true }),
+    adds: null,
     governsKinds: ["home"],
     governs: home("main-computer"),
     effect: "database",
@@ -1076,8 +1120,42 @@ export const commandTable: CommandTable = {
     family: "home",
     scope: "home",
     faces: one("identity", { personOnly: true }),
+    adds: null,
     governsKinds: ["home"],
     governs: home("main-computer"),
+  },
+  // Who the Home works for is the person's alone. Leaving also lifts the company's limits.
+  "company.join": {
+    family: "home",
+    scope: "home",
+    faces: one("identity", { personOnly: true }),
+    adds: null,
+    governsKinds: ["home"],
+    governs: home("company"),
+  },
+  "company.cancel": {
+    family: "home",
+    scope: "home",
+    faces: one("identity", { personOnly: true }),
+    adds: null,
+    governsKinds: ["home"],
+    governs: home("company"),
+  },
+  "company.leave": {
+    family: "home",
+    scope: "home",
+    faces: one("identity", { personOnly: true }),
+    adds: null,
+    governsKinds: ["home"],
+    governs: home("company"),
+  },
+  "company.check": {
+    family: "home",
+    scope: "home",
+    faces: one("identity", { personOnly: true }),
+    adds: null,
+    governsKinds: ["home"],
+    governs: home("company"),
   },
   "session.revoke": {
     family: "home",
@@ -1095,6 +1173,7 @@ export const commandTable: CommandTable = {
     // Only the person sees this consent, which is not a Home Request.
     faces: two({ class: "widen-other", personOnly: true }, { class: "narrow", personOnly: true }),
     face: (c) => (c.decision.kind === "deny" ? 1 : 0),
+    adds: (c) => (c.decision.kind === "deny" ? null : "agents"),
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.requestId),
     answersAsk: { faces: [0, 1], of: (c) => ({ kind: "consent", id: c.requestId }) },
@@ -1107,6 +1186,7 @@ export const commandTable: CommandTable = {
     scope: "other-connection",
     // Only the person says what they are connecting; it approves nothing.
     faces: [personView],
+    adds: "agents",
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.agent),
   },
@@ -1115,6 +1195,7 @@ export const commandTable: CommandTable = {
     scope: "other-connection",
     // A new principal's credential, shown once to the person who made it: never an agent's, not even to ask.
     faces: [personView],
+    adds: "agents",
     governsKinds: ["connection"],
     governs: () => resource("connection"),
     effect: "database",
@@ -1126,6 +1207,7 @@ export const commandTable: CommandTable = {
     // Narrow when the store finds the grant a subset and the mode no higher (its `narrowed`).
     faces: two({ class: "narrow" }, { class: "widen-other" }),
     face: stored,
+    adds: null,
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.connectionId),
     requiresHumanApproval: true,
@@ -1150,6 +1232,7 @@ export const commandTable: CommandTable = {
     scope: "connection",
     // Only the person lifts their own Stop: never an agent, its own or another, not even to ask.
     faces: one("widen-other", { personOnly: true }),
+    adds: null,
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.connectionId),
     effect: "database",
@@ -1158,6 +1241,7 @@ export const commandTable: CommandTable = {
     family: "connections",
     scope: "other-connection",
     faces: one("preference"),
+    adds: null,
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.connectionId),
     effect: "database",
@@ -1195,6 +1279,7 @@ export const commandTable: CommandTable = {
     scope: "new",
     // A new plugin belongs to the installer's lineage, like a new publication (X11).
     faces: one("widen-self", { lineage: true }),
+    adds: null,
     governsKinds: ["plugin"],
     governs: () => resource("plugin"),
   },
@@ -1492,6 +1577,7 @@ export const commandTable: CommandTable = {
     family: "chats",
     scope: "other-connection",
     faces: one("widen-other", { also: "secret" }),
+    adds: "agents",
     governsKinds: ["chat-account"],
     governs: () => resource("chat-account"),
     secretFields: ["credentials"],
@@ -1500,6 +1586,7 @@ export const commandTable: CommandTable = {
     family: "chats",
     scope: "other-connection",
     faces: one("secret"),
+    adds: null,
     governsKinds: ["chat-account"],
     governs: (c) => resource("chat-account", c.connectionId),
     secretFields: ["credentials"],
@@ -1508,6 +1595,7 @@ export const commandTable: CommandTable = {
     family: "chats",
     scope: "other-connection",
     faces: one("widen-other"),
+    adds: "agents",
     governsKinds: ["chat-account"],
     governs: () => resource("chat-account"),
   },
@@ -1517,6 +1605,7 @@ export const commandTable: CommandTable = {
     // Paused or revoked narrows; connected lets the chat's senders reach the Home again.
     faces: two({ class: "narrow" }, { class: "widen-other" }),
     face: (c) => (c.status === "connected" ? 1 : 0),
+    adds: null,
     governsKinds: ["chat-account"],
     governs: (c) => resource("chat-account", c.connectionId),
   },
@@ -1524,6 +1613,7 @@ export const commandTable: CommandTable = {
     family: "chats",
     scope: "other-connection",
     faces: one("widen-other"),
+    adds: "agents",
     governsKinds: ["chat-account"],
     governs: (c) => resource("chat-account", c.accountId),
     // A chat is a new connection with its own grant, made on its consent: it always asks.
@@ -1537,6 +1627,7 @@ export const commandTable: CommandTable = {
       next: "The person links their identity from the Request. opensteer_state chats shows the account’s me entry.",
     },
     faces: one("identity"),
+    adds: null,
     governsKinds: ["chat-account"],
     governs: (c) => resource("chat-account", c.accountId),
   },
@@ -1564,6 +1655,7 @@ export const commandTable: CommandTable = {
     family: "browser",
     scope: "new",
     faces: one("widen-self"),
+    adds: null,
     governsKinds: ["browser-profile"],
     governs: () => resource("browser-profile"),
   },
@@ -1612,6 +1704,7 @@ export const commandTable: CommandTable = {
       next: "The person opens the Request on the computer with Chrome to pair it. opensteer_state browser-sources shows the paired source and its connection status.",
     },
     faces: one("widen-other", { also: "secret" }),
+    adds: null,
     governsKinds: ["chrome"],
     governs: () => resource("chrome"),
   },
@@ -1672,6 +1765,8 @@ export const commandTable: CommandTable = {
     scope: "home",
     requiresHumanApproval: true,
     faces: one("identity"),
+    // The Cloud Browser's way out through one of the person's other computers uses that computer.
+    adds: "computers",
     governsKinds: ["device"],
     governs: (c) => resource("device", c.deviceId),
   },
@@ -1680,6 +1775,7 @@ export const commandTable: CommandTable = {
     scope: "home",
     requiresHumanApproval: true,
     faces: one("identity", { personOnly: true }),
+    adds: null,
     governsKinds: ["device"],
     governs: (c) => resource("device", c.deviceId),
   },
@@ -1688,6 +1784,7 @@ export const commandTable: CommandTable = {
     scope: "home",
     requiresHumanApproval: true,
     faces: one("identity"),
+    adds: (c) => (c.setting.kind === "device" ? "computers" : null),
     governsKinds: ["home", "device"],
     governs: (c) =>
       c.setting.kind === "device"
@@ -1874,6 +1971,12 @@ export const commandTable: CommandTable = {
 
 export function commandRow<K extends CommandType>(type: K): CommandRow<K> {
   return commandTable[type] as CommandRow<K>;
+}
+
+/** What a command would add of the person's own that a company may keep out; null for nothing. */
+export function commandAdds(command: Command): CompanyOnly | null {
+  const { adds } = commandRow(command.type) as CommandRow;
+  return (typeof adds === "function" ? adds(command) : adds) ?? null;
 }
 
 /** The face the input shows, or undefined when only the stored state can decide. */

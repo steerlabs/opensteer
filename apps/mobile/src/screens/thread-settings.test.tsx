@@ -6,6 +6,7 @@ import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
   accessModeOptions,
+  accountGettingReady,
   connectionModeDescriptions,
   executionComputers,
   selectionForExecutionComputer,
@@ -637,6 +638,53 @@ describe("Expo engine/account/model journeys", () => {
     );
     expect(picked()).toBeUndefined();
     expect(execution).not.toHaveBeenCalled();
+  });
+
+  it("says of an AI that can't start a task what it always said, and the Home's words for a company's limit", () => {
+    const next = newTaskExecution(base, undefined);
+    const blocked = {
+      environmentId: codex.environmentId,
+      harnessInstanceId: codex.harnessInstanceId,
+      modelSelection: { modelId: "gone", options: {}, providerId: "openai" },
+    } as ExecutionSelection;
+    const says = (
+      placement: Partial<typeof codex> | null,
+      runnable: typeof next.runnable,
+      blockedReason: string | null = null,
+    ) =>
+      firstMessageBlocker({
+        attachmentsReady: true,
+        execution: {
+          ...next,
+          blocked,
+          blockedPlacement: placement && { ...codex, ...placement },
+          blockedReason,
+          runnable,
+          selection: null,
+        },
+      })?.reason;
+    const name = codex.accountName;
+    const out = { available: false, availability: "unavailable", detail: "Sign in again" } as const;
+    expect([
+      says(out, []),
+      says({}, []),
+      says(null, []),
+      says(out, [second]),
+      says({}, [second]),
+      says({ ...out, availability: "preparing" }, [second]),
+      says(null, [second]),
+    ]).toEqual([
+      `${name}: Sign in again`,
+      `${name}: ${codex.detail}`,
+      "The chosen AI account is no longer here. Choose another AI to start.",
+      `${name}: Sign in again. Choose another AI to start.`,
+      `${name} no longer offers gone. Choose another model to start.`,
+      `${accountGettingReady(name)}. Wait for it, or choose another AI to start.`,
+      "Choose which AI runs this task to start.",
+    ]);
+    const limit = `${name}: Not allowed by Acme.`;
+    expect(says(out, [], limit)).toBe(limit);
+    expect(says(out, [second], limit)).toBe(limit);
   });
 
   it("greys out an account that signed out after it was picked, keeping the pick", async () => {

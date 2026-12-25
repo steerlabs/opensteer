@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import {
   canonicalDesktopAppIdentity,
   createId,
@@ -26,7 +27,7 @@ const observe = { name: "observe", readOnly: true };
 
 async function fixture(test: TestContext) {
   const clone = await cloneTestDatabase("host");
-  const database = createDatabase({ connectionString: clone.url });
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   test.onTestFinished(async () => {
     await database.destroy();
     await clone.drop();

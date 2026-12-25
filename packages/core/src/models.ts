@@ -406,9 +406,33 @@ export const ThreadAccessModeSchema = z.enum([
   "full-access",
 ]);
 export type ThreadAccessMode = z.infer<typeof ThreadAccessModeSchema>;
+/** The kinds of things of which a company can allow only its own. */
+export const CompanyOnlySchema = z.enum(["accounts", "plugins", "agents", "computers"]);
+export type CompanyOnly = z.infer<typeof CompanyOnlySchema>;
 export function threadAccessModeAtMost(mode: ThreadAccessMode, ceiling: ThreadAccessMode): boolean {
   return (
     ThreadAccessModeSchema.options.indexOf(mode) <= ThreadAccessModeSchema.options.indexOf(ceiling)
+  );
+}
+/**
+ * The mode an engine runs work in, or null when it can't keep the promise. The person's own choice
+ * is never swapped: the engine has it or not. Under the company's ceiling, which lowers it, the
+ * engine's next stricter mode does. `offered` is undefined for an engine that has not said.
+ */
+export function enforceableAccessMode(
+  offered: readonly ThreadAccessMode[] | undefined,
+  mode: ThreadAccessMode,
+  ceiling: ThreadAccessMode | null,
+): ThreadAccessMode | null {
+  const has = (candidate: ThreadAccessMode) => !offered || offered.includes(candidate);
+  if (ceiling === null) return has(mode) ? mode : null;
+  return (
+    ThreadAccessModeSchema.options.findLast(
+      (candidate) =>
+        has(candidate) &&
+        threadAccessModeAtMost(candidate, mode) &&
+        threadAccessModeAtMost(candidate, ceiling),
+    ) ?? null
   );
 }
 /** A direct connection's Auto still asks about every write. A task's Auto has its own reviewer. */

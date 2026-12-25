@@ -572,6 +572,22 @@ describe("Connected agents: connecting one", () => {
     expect(dialog()).toBeNull();
   });
 
+  it("is off with the reason while the company lets no agents connect, also from a link", async () => {
+    host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
+    host.mockCompany("limited");
+    const page = await mount(host);
+    const hero = page.querySelector(".connect-hero")!;
+    const connect = buttonIn(hero, "Connect an agent");
+    expect(document.getElementById(connect.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "Not allowed by Acme.",
+    );
+    expect([...hero.querySelectorAll("button")].every(({ disabled }) => disabled)).toBe(true);
+    act(() => root?.unmount());
+    await mount(host, `${base}?connect=any`);
+    expect(dialog()!.querySelector('[role="status"]')?.textContent).toBe("Not allowed by Acme.");
+    expect(dialog()!.querySelector('[role="tab"], input')).toBeNull();
+  });
+
   it("keeps a token being made busy through a tab switch, and makes no second one", async () => {
     host = new MockHostClient({ latencyMs: 0, exposure: "networked" });
     const dispatch = host.dispatch.bind(host);

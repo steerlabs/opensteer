@@ -51,7 +51,7 @@ export async function readAgentTaskWork(
           ? sql``
           : sql`and visible.origin_connection_id = ${options.lineageConnectionId}`
       }
-      and ${readerSees(options.reader, sql.ref("visible.origin_connection_id"))}
+      and ${readerSees(options.reader, "visible")}
   )`,
     requests
       ? sql<boolean>`t.pending_request_count > 0 and exists (

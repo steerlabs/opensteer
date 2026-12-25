@@ -5010,6 +5010,25 @@ describe("Codex sources", () => {
     });
   });
 
+  it("waits for a compatible endpoint as long as the account's settings say", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-compatible-slow-"));
+    temporaryDirectories.push(directory);
+    const driver = compatibleDriver(
+      (_input, init) =>
+        new Promise((_, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        }),
+    );
+    const { config, ...context } = await signedInCompatibleContext(driver, directory);
+
+    await expect(
+      driver.inspect({ ...context, config: { ...config, answerTimeoutMs: 1_000 } }),
+    ).resolves.toMatchObject({
+      detail: "openrouter.ai did not return a model list: it did not answer within 1 seconds",
+      status: "unavailable",
+    });
+  });
+
   it("reports a non-JSON endpoint answer rather than any other catalog", async () => {
     const directory = await mkdtemp(join(tmpdir(), "opensteer-codex-compatible-html-"));
     temporaryDirectories.push(directory);

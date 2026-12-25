@@ -18,6 +18,7 @@ import {
   HostRequirementsError,
   HostResponse,
   HostAccounts,
+  NetworkRefused,
   OpensteerCallFailed,
   OpensteerReply,
   WorkflowRunId,
@@ -66,11 +67,14 @@ import {
 } from "../contracts/workerd-host.ts";
 import { LoadedWorkerBuild } from "../contracts/worker-build.ts";
 import { HostApiCheck } from "../contracts/host-api.ts";
+import { PrivateFetch, privateFetchHeader } from "../contracts/private-fetch.ts";
 import { describeBuildCause, RuntimeBuildFailed } from "../contracts/runtime.ts";
 import {
   decodeWorkflowFailure,
+  isWorkflowHeld,
   workflowFailureFinish,
   workflowFailureMessage,
+  workflowHeld,
 } from "../contracts/workflow-errors.ts";
 
 declare const WebSocketPair: { new (): { 0: NativeWebSocket; 1: NativeWebSocket } };
@@ -124,6 +128,8 @@ interface Environment {
   readonly APPS_PRIVATE_FETCH: boolean;
   /** workerd network service that refuses private, loopback and link-local destinations. */
   readonly PUBLIC_FETCH: HttpService;
+  /** The host's own way to the private origins it gives an app; see `privateFetchHeader`. */
+  readonly PRIVATE_FETCH?: HttpService;
   /** This instance's own dashboard origin, or empty when the host serves none. */
   readonly SELF_ORIGIN: string;
   /** Reaches the product that serves `SELF_ORIGIN` without the network. */
@@ -152,6 +158,7 @@ const buildFailed = (stage: RuntimeBuildFailed["stage"], cause: unknown) =>
 const OutboundProps = Schema.Struct({
   app: Schema.NonEmptyString,
   hostApi: Schema.optionalKey(HostApiCheck),
+  privateOrigins: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 type OutboundProps = typeof OutboundProps.Type;
 /** Handles are sealed with a key derived from the secret only this host and its runner share. */
@@ -163,22 +170,30 @@ const credentials = (env: Environment) => credentialKey(env.CREDENTIAL_SECRET);
  * `global_fetch_strictly_public` cannot do this here: it routes global fetch through workerd's
  * `internet` service, which this runtime configures to allow private addresses. Requests for this
  * instance's own dashboard origin go to the product through a service binding, so the bundled
- * PluginEngine app works when that origin resolves to a private address. Everything else uses the
- * public-only network service unless the operator allows private fetch. Redirects return to the
- * isolate, which sends each hop back here.
+ * PluginEngine app works when that origin resolves to a private address. A private origin the host
+ * gave this app goes through the host, which never lets it reach the host itself. Everything else
+ * uses the public-only network service unless the operator allows private fetch. Redirects return to
+ * the isolate, which sends each hop back here.
  */
 export class AppOutbound extends WorkerEntrypoint<Environment> {
   async fetch(request: Request): Promise<Response> {
     const self = this.env.SELF === undefined ? undefined : URL.parse(this.env.SELF_ORIGIN)?.origin;
     const props = Schema.decodeUnknownSync(OutboundProps)(this.ctx.props);
+    const given = (url: string) => props.privateOrigins?.includes(new URL(url).origin) === true;
     return credentialFetch(request, {
       app: props.app,
       ...(props.hostApi === undefined ? {} : { hostApi: props.hostApi }),
       key: await Effect.runPromise(credentials(this.env)),
       // Refuse a private destination by name, before the public-only network refuses its
       // address with an error app code cannot tell apart from any other connection failure.
-      egress: { refusePrivateAddresses: !this.env.APPS_PRIVATE_FETCH, selfOrigin: self },
+      egress: {
+        refusePrivateAddresses: !this.env.APPS_PRIVATE_FETCH && !given(request.url),
+        selfOrigin: self,
+      },
       send: (request) => {
+        // Asked again of the address it is sent to: what was filled in may have changed it.
+        if (this.env.PRIVATE_FETCH !== undefined && given(request.url))
+          return sendPrivately(this.env.PRIVATE_FETCH, props.app, request);
         if (this.env.SELF !== undefined && new URL(request.url).origin === self)
           return this.env.SELF.fetch(request);
         return this.env.APPS_PRIVATE_FETCH ? fetch(request) : this.env.PUBLIC_FETCH.fetch(request);
@@ -186,6 +201,36 @@ export class AppOutbound extends WorkerEntrypoint<Environment> {
     });
   }
 }
+/** Sends a request through the host, and reads what became of it. */
+const sendPrivately = async (host: HttpService, app: string, request: Request) => {
+  const headers = new Headers(request.headers);
+  // The way to the host has headers of its own, with its secret.
+  const names = [...headers.keys()].filter((name) => !name.startsWith("loopback-"));
+  headers.set(
+    privateFetchHeader,
+    Schema.encodeSync(PrivateFetch)({ app, url: request.url, headers: names }),
+  );
+  const response = await host.fetch(
+    new Request(new Request("https://host.internal/private-fetch", request), {
+      headers,
+      redirect: "manual",
+    }),
+  );
+  const outcome = response.headers.get(privateFetchHeader);
+  if (outcome === "refused")
+    throw new NetworkRefused({
+      host: new URL(request.url).host,
+      refusal: { reason: "private_address" },
+    });
+  if (outcome !== "answered") throw new Error("The private service did not answer");
+  const answered = new Headers(response.headers);
+  answered.delete(privateFetchHeader);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: answered,
+  });
+};
 type OutboundLoopback = (options: { readonly props: OutboundProps }) => Fetcher;
 const OutboundExports = Schema.Struct({
   AppOutbound: Schema.declare((value): value is OutboundLoopback => typeof value === "function"),
@@ -193,9 +238,13 @@ const OutboundExports = Schema.Struct({
 /** The loopback binding to `AppOutbound` that workerd supplies on every context's exports. */
 const appOutbound =
   (context: { readonly exports: unknown }) =>
-  (app: string, hostApi: HostApiCheck | undefined): Fetcher =>
+  (app: string, hostApi: HostApiCheck | undefined, privateOrigins?: readonly string[]): Fetcher =>
     Schema.decodeUnknownSync(OutboundExports)(context.exports).AppOutbound({
-      props: hostApi === undefined ? { app } : { app, hostApi },
+      props: {
+        app,
+        ...(hostApi === undefined ? {} : { hostApi }),
+        ...(privateOrigins === undefined ? {} : { privateOrigins }),
+      },
     });
 const rpcOptions = { onSendError: () => new Error("App runtime request failed") };
 const json = Schema.decodeUnknownSync(Schema.Json);
@@ -213,6 +262,23 @@ const hostRequest = (env: Environment, command: WorkflowHostCommand) =>
     Effect.flatMap(Schema.decodeUnknownEffect(WorkflowRpcResult)),
     Effect.mapError(failure),
     Effect.flatMap((reply) => (reply.ok ? Effect.succeed(reply.value) : Effect.fail(reply.error))),
+  );
+
+/** Ends when the host takes the run's next step, however long that is. It waits on no step's clock. */
+const released = (env: Environment, run: WorkflowRunId): Effect.Effect<void> =>
+  hostRequest(env, { operation: "held", run }).pipe(
+    Effect.catch(() => Effect.as(Effect.sleep("5 seconds"), true)),
+    Effect.flatMap((held) => (held === true ? released(env, run) : Effect.void)),
+  );
+/** Asks the host for what a run needs outside its steps, once the host takes new work. */
+const whenReleased = (
+  env: Environment,
+  command: WorkflowHostCommand,
+): ReturnType<typeof hostRequest> =>
+  hostRequest(env, command).pipe(
+    Effect.catchIf(isWorkflowHeld, () =>
+      released(env, command.run).pipe(Effect.andThen(whenReleased(env, command))),
+    ),
   );
 
 const unanswered = (command: OpensteerCommand) =>
@@ -544,41 +610,76 @@ export class AppWorkflows extends WorkflowEntrypoint<Environment, { run: string 
             });
           // Preparing reads the run's context as each step does: a refusal there ends the run
           // with that failure, not a bare engine error.
-          const prepared = yield* hostRequest(this.env, { operation: "prepare", run }).pipe(
+          const prepared = yield* whenReleased(this.env, { operation: "prepare", run }).pipe(
             Effect.flatMap(Schema.decodeUnknownEffect(PreparedWorkflow)),
             Effect.catch((error) => fail(decodeWorkflowFailure(error))),
           );
           if (prepared.state === "complete") return prepared.output;
-          const { seed, accounts } = prepared;
+          const { seed, accounts, privateOrigins } = prepared;
           const native = <A>(work: () => Promise<A>) =>
             Effect.tryPromise({ try: work, catch: decodeWorkflowFailure });
-          const execution: WorkflowExecution = {
-            runId: seed.runId,
-            driver: {
-              do: (name, options, work) =>
-                native(() =>
-                  nativeStep.do(name, options, () =>
-                    Effect.runPromise(
-                      work().pipe(
-                        Effect.catch((error) =>
-                          Effect.die(
-                            error.retryable
-                              ? new Error(workflowFailureMessage(error))
-                              : new NonRetryableError(workflowFailureMessage(error)),
-                          ),
-                        ),
+          // An app built by an older framework passes on that a step was refused, not why.
+          let held = false;
+          const noticing = <A>(asked: Effect.Effect<A, WorkflowFailure>) =>
+            asked.pipe(
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  held ||= isWorkflowHeld(error);
+                }),
+              ),
+            );
+          const orHeld = (error: WorkflowFailure) =>
+            held && error.reason === "unavailable" && !error.retryable && !error.errorName
+              ? workflowHeld()
+              : error;
+          /**
+           * A step that was held failed for good, and the native engine keeps that: a run that
+           * starts again waits here again, and then does the step under its next name.
+           */
+          const doStep = (
+            name: string,
+            options: WorkflowStepOptions,
+            work: () => Effect.Effect<Schema.Json, WorkflowFailure>,
+            holds = 0,
+          ): Effect.Effect<Schema.Json, WorkflowFailure> =>
+            native(() =>
+              nativeStep.do(holds === 0 ? name : `${name}:held:${holds}`, options, () =>
+                Effect.runPromise(
+                  work().pipe(
+                    Effect.mapError(orHeld),
+                    Effect.catch((error) =>
+                      Effect.die(
+                        error.retryable
+                          ? new Error(workflowFailureMessage(error))
+                          : new NonRetryableError(workflowFailureMessage(error)),
                       ),
                     ),
                   ),
-                ).pipe(
-                  Effect.flatMap(Schema.decodeUnknownEffect(WorkflowValue)),
-                  Effect.mapError(decodeWorkflowFailure),
                 ),
+              ),
+            ).pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(WorkflowValue)),
+              Effect.mapError(decodeWorkflowFailure),
+              Effect.catchIf(isWorkflowHeld, () =>
+                released(this.env, run).pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      held = false;
+                    }),
+                  ),
+                  Effect.andThen(doStep(name, options, work, holds + 1)),
+                ),
+              ),
+            );
+          const execution: WorkflowExecution = {
+            runId: seed.runId,
+            driver: {
+              do: (name, options, work) => doStep(name, options, work),
               sleep: (name, duration) => native(() => nativeStep.sleep(name, duration)),
               sleepUntil: (name, timestamp) => native(() => nativeStep.sleepUntil(name, timestamp)),
             },
             resolve: () =>
-              hostRequest(this.env, { operation: "context", run: seed.runId }).pipe(
+              noticing(hostRequest(this.env, { operation: "context", run: seed.runId })).pipe(
                 Effect.flatMap(Schema.decodeUnknownEffect(HostAccounts)),
                 Effect.map(
                   (accounts) => ({ accounts: Redacted.make(accounts) }) satisfies HostContext,
@@ -586,7 +687,7 @@ export class AppWorkflows extends WorkflowEntrypoint<Environment, { run: string 
                 Effect.mapError(decodeWorkflowFailure),
               ),
             invoke: (input) =>
-              hostRequest(this.env, { operation: "invoke", run: seed.runId, ...input }),
+              noticing(hostRequest(this.env, { operation: "invoke", run: seed.runId, ...input })),
             opensteer: (step) => stepHomeControls(this.env, seed.runId, step),
           };
           const controls: WorkflowRpc = (input) =>
@@ -603,6 +704,7 @@ export class AppWorkflows extends WorkflowEntrypoint<Environment, { run: string 
                 app: seed.app,
                 build: seed.build,
                 ...(seed.hostApi === undefined ? {} : { hostApi: seed.hostApi }),
+                ...(privateOrigins === undefined ? {} : { privateOrigins }),
                 database: false,
                 accounts,
                 command: { operation: "workflow-run", name: seed.name, input: seed.input },
@@ -612,7 +714,7 @@ export class AppWorkflows extends WorkflowEntrypoint<Environment, { run: string 
                 // Only a cold start of the run's Worker reads its build from the product.
                 load: () =>
                   Effect.runPromise(
-                    hostRequest(this.env, { operation: "load", run: seed.runId }).pipe(
+                    whenReleased(this.env, { operation: "load", run: seed.runId }).pipe(
                       Effect.flatMap(Schema.decodeUnknownEffect(LoadedWorkerBuild)),
                     ),
                   ),

@@ -9,6 +9,7 @@ import { TriggerScheduleLoop } from "../triggers/trigger-service.js";
 import { assignmentReturnPass } from "./assignment-return-pass.js";
 import { DeadlineDrain } from "./deadline-drain.js";
 import { executionLeaseDrain } from "./execution-leases.js";
+import { unheldHome } from "../company/company.test-support.js";
 
 /*
  * Every durable owner, when the read of what it owes throws: the error is
@@ -68,12 +69,7 @@ const owners: readonly [string, () => { owner: Owner; read: ReturnType<typeof vi
         bridgeTools: () => ({ callTool: async () => ({}) }),
         relay: {} as never,
         store: {
-          // No main computer row: this Home is not account-managed and is never held.
-          database: {
-            selectFrom: () => ({
-              selectAll: () => ({ where: () => ({ executeTakeFirst: async () => undefined }) }),
-            }),
-          },
+          database: unheldHome(),
           listEnvironments: async () => [],
         } as never,
       });

@@ -1,4 +1,5 @@
 import {
+  enforceableAccessMode,
   ExecutionSelectionSchema,
   harnessDriverLabel,
   isFreeModel,
@@ -59,19 +60,33 @@ const strictness = accessModeOptions.map(({ mode }) => mode);
 
 /**
  * The mode work would run in on this engine: the one in force when the engine enforces it, else
- * the strictest one it has. Null when that would be wider, which nobody agreed to. An engine that
- * has not said which modes it enforces rules nothing out.
+ * the strictest one it has. Null when that would be wider, which nobody agreed to. Under a limit
+ * of the Home's it is the next stricter one the engine still has, by the Home's own rule. An
+ * engine that has not said which modes it enforces rules nothing out.
  */
 export function engineAccessMode(
   mode: ThreadAccessMode,
-  engine: Pick<ThreadPlacementOption, "accessModes">,
+  engine: Pick<ThreadPlacementOption, "accessModes" | "withheldAccessModes">,
 ): ThreadAccessMode | null {
   const { accessModes } = engine;
   if (accessModes === null || accessModes.includes(mode)) return mode;
+  // What is left is within the Home's limit already, so only the mode itself bounds it.
+  if (engine.withheldAccessModes) return enforceableAccessMode(accessModes, mode, mode);
   const strictest = strictness.find((candidate) => accessModes.includes(candidate));
   return strictest !== undefined && strictness.indexOf(strictest) < strictness.indexOf(mode)
     ? strictest
     : null;
+}
+
+/**
+ * The mode a task's work runs in now: the task's own, lowered where the Home lowers it. The task
+ * keeps its mode, so this is only what to show.
+ */
+export function homeAccessMode(
+  mode: ThreadAccessMode,
+  engine: Pick<ThreadPlacementOption, "accessModes" | "withheldAccessModes"> | null,
+): ThreadAccessMode {
+  return engine?.withheldAccessModes ? (engineAccessMode(mode, engine) ?? mode) : mode;
 }
 
 export function accessModeLabel(mode: ThreadAccessMode): string {
@@ -178,8 +193,26 @@ export interface NewTaskExecution extends ComposerExecutionState {
   readonly accessMode: ThreadAccessMode;
   /** The mode asked for, which every engine is measured against. */
   readonly keptAccessMode: ThreadAccessMode;
+  /** Whether the person picked it for this task. Send says so (`thread.start`). */
+  readonly picked: boolean;
   /** Why the engine cannot run it at all: it only offers more access. */
   readonly accessReason: string | null;
+  /** The Home's reason and the way on, only where a company rules out what the person chose. */
+  readonly blockedReason: string | null;
+}
+
+function blockedReason({
+  blocked,
+  blockedPlacement,
+  runnable,
+}: ReturnType<typeof resolveComposerExecution>): string | null {
+  if (!blockedPlacement) return null;
+  const { accountName, detail, models, withheld } = blockedPlacement;
+  const model = models.find(({ modelId }) => modelId === blocked?.modelSelection.modelId);
+  const why = withheld ? detail : model?.withheld && model.unavailableReason;
+  if (!why) return null;
+  const wayOn = `Choose another ${withheld ? "AI" : "model"} to start.`;
+  return [`${accountName}: ${why}`, ...(runnable.length > 0 ? [wayOn] : [])].join(" ");
 }
 
 /** The pick over what the person last chose, on the computer they chose for it. */
@@ -207,7 +240,9 @@ export function newTaskExecution(
       enforced === null && selectedPlacement
         ? accessModeConflict(keptAccessMode, selectedPlacement)
         : null,
+    blockedReason: blockedReason(resolved),
     keptAccessMode,
+    picked: chosen !== null,
   };
 }
 

@@ -149,6 +149,26 @@ describeStore("what tasks consumed", (it) => {
     await task("Nested", { parentThreadId: thread.id, lineageRootThreadId: thread.id });
     await task("Open room", { originConnectionId: chat.bridge.id });
     await task("Removed", { removedAt: new Date() });
+    // What is said on an account a company gave is none of a memory pass's sources either.
+    const { id: _own, ...account } = await database
+      .selectFrom("harnessInstances")
+      .selectAll()
+      .where("id", "=", harnessInstance.id)
+      .executeTakeFirstOrThrow();
+    const given = createId("harnessInstance");
+    await database
+      .insertInto("harnessInstances")
+      .values({
+        ...account,
+        config: jsonValue(account.config),
+        extraModels: jsonValue(account.extraModels),
+        id: given,
+        isDefault: false,
+        name: "Acme AI",
+        providedBy: "ai",
+      })
+      .execute();
+    await task("For Acme", { harnessInstanceId: given });
     const memory = await task("Memory pass");
     const { trigger } = await new TriggerStore(database).create({
       actorThreadId: null,
@@ -209,7 +229,9 @@ describeStore("what tasks consumed", (it) => {
       return names;
     };
     const everything = await seen(person);
-    expect(everything).toEqual(expect.arrayContaining(["Memory pass", "Nested", "Open room"]));
+    expect(everything).toEqual(
+      expect.arrayContaining(["For Acme", "Memory pass", "Nested", "Open room"]),
+    );
     expect(everything).not.toContain("Removed");
     const plugin = await seen({ reader: { kind: "connection" }, listedOnly: true });
     expect(plugin).toContain("Open room");
@@ -218,5 +240,6 @@ describeStore("what tasks consumed", (it) => {
     const pass = await seen({ reader: { kind: "work", threadId: memory } });
     expect(pass).toContain("Nested");
     expect(pass).not.toContain("Open room");
+    expect(pass).not.toContain("For Acme");
   });
 });

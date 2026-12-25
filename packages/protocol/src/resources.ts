@@ -23,6 +23,7 @@ import {
   BrowserProfileHomesViewSchema,
   BrowserProfilesViewSchema,
 } from "./browser.js";
+import { CompanyStateSchema } from "./company.js";
 import { PluginEngineStateViewSchema } from "./plugins.js";
 import { DeviceConnectedNoticeSchema, RemovedDeviceSummarySchema } from "./machines.js";
 import { TabBootstrapSchema } from "./tabs.js";
@@ -87,6 +88,8 @@ export const PersonalResourceDataSchema = z.discriminatedUnion("kind", [
     executionPreferences: ExecutionPreferencesViewSchema,
     /** The person's task groups in their order. Absent from Homes without `task-groups-v1`. */
     taskGroups: TaskGroupListSchema.optional(),
+    /** Absent without a company. Its times are as of the last change: `company.get` has them now. */
+    company: CompanyStateSchema.optional(),
   }),
   z.object({ kind: z.literal("identity"), identity: IdentityConfigViewSchema }),
   z.object({

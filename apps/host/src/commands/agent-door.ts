@@ -1,5 +1,5 @@
 import { OpensteerError } from "@opensteer/core";
-import type { DatabaseSchema } from "@opensteer/database";
+import { companyOf, type DatabaseSchema } from "@opensteer/database";
 import type { HostApiCommand, HostApiCommandOutput } from "@opensteer/protocol";
 import { commandTable, type Command, type CommandType } from "@opensteer/protocol/command-table";
 import type { Kysely } from "kysely";
@@ -284,6 +284,7 @@ export function agentCommandDoor(input: {
 }): AgentCommandDoor {
   return {
     registry: input.registry,
+    company: companyOf(input.database),
     admit: agentCommandAdmission(input.database),
     scope: agentCommandScope(input.database),
     attempts: commandAttempts(input.database),

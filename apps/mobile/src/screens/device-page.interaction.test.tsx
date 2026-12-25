@@ -282,6 +282,24 @@ describe("one page for every kind of device", () => {
     });
   });
 
+  it("says why the Home lets a device in no more, before that it sleeps, and still removes it", async () => {
+    await open(
+      macBook,
+      async () => {
+        const name = state.page!.sections.find(({ key }) => key === "name");
+        expect(name?.footer?.text).toBe("Not allowed by Acme.");
+        expect(keys()).toContain("remove");
+        expect(rows().some(({ key }) => key === "asleep")).toBe(false);
+      },
+      listed(macBook, (machine) => ({
+        ...machine,
+        asleepSince: new Date().toISOString(),
+        status: "offline",
+        refused: "Not allowed by Acme.",
+      })),
+    );
+  });
+
   it("warns before removing managed Linux, without changing ordinary device removal", async () => {
     await open(macBook, async (host) => {
       const remove = row("remove");

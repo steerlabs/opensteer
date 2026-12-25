@@ -1,3 +1,5 @@
+import { classifyClientFailure } from "../connections/operation-error.js";
+import { refusalStands } from "../feedback/client-issue.js";
 import { homeFailureText } from "./failure-text.js";
 import {
   harnessChallengeReturnsToLoopback,
@@ -166,7 +168,8 @@ export function startHarnessAuthentication({
   readonly environmentId: string;
   readonly harnessInstanceId: string;
   readonly now?: () => number;
-  readonly onError: (message: string) => void;
+  /** `stands`: the Home refused, and would again (`refusalStands`). */
+  readonly onError: (message: string, stands?: boolean) => void;
   readonly onReady: () => void;
   readonly onSession: (session: HarnessAuthenticationSession) => void;
   readonly sleep?: (ms: number) => Promise<void>;
@@ -267,7 +270,11 @@ export function startHarnessAuthentication({
         }
       }
     } catch (cause) {
-      if (!stopped) onError(homeFailureText(cause, "Opensteer couldn’t complete that action."));
+      if (!stopped)
+        onError(
+          homeFailureText(cause, "Opensteer couldn’t complete that action."),
+          ...(refusalStands(classifyClientFailure(cause)) ? [true] : []),
+        );
     } finally {
       if (lifetimeTimer !== undefined) clearTimeout(lifetimeTimer);
     }
@@ -487,6 +494,8 @@ export type AccountSignInState =
       readonly methodId: string;
       readonly session: HarnessAuthenticationSession | null;
       readonly error: string | null;
+      /** The Home refused, and would again: nothing to try again. */
+      readonly stands?: boolean;
       /** True when the sign-in returns to a loopback listener on THIS computer. */
       readonly isLocalLoopback: boolean;
       /**
@@ -510,7 +519,7 @@ export type AccountSignInState =
       readonly accountLabel: string | null;
     }
   | { readonly kind: "cancelled" }
-  | { readonly kind: "failed"; readonly message: string };
+  | { readonly kind: "failed"; readonly message: string; readonly stands?: boolean };
 
 export interface AccountSignInFlow {
   getState(): AccountSignInState;
@@ -602,7 +611,12 @@ export function startAccountSignIn({
     if (["done", "duplicate", "failed", "cancelled"].includes(next.kind)) stopWatching();
     for (const listener of listeners) listener();
   };
-  const fail = (cause: unknown) => publish({ kind: "failed", message: errorMessage(cause) });
+  const fail = (cause: unknown) =>
+    publish({
+      kind: "failed",
+      message: errorMessage(cause),
+      ...(refusalStands(classifyClientFailure(cause)) ? { stands: true } : {}),
+    });
   /** What was wrong with a code or address, as the Home put it. */
   const answerRefused = (cause: unknown) => homeFailureText(cause, errorMessage(cause));
   const catalog = () =>
@@ -779,24 +793,22 @@ export function startAccountSignIn({
         : { mcpServer }),
       now,
       ...(sleep ? { sleep } : {}),
-      onError: (message) => {
+      onError: (message, stands = false) => {
         if (!cancelling && token === generation && state.kind === "signing-in")
-          publish({ ...state, error: message });
+          publish({ ...state, error: message, stands });
       },
       onReady: () => {
         if (!cancelling && token === generation) finish();
       },
       onSession: (session) => {
         if (cancelling || token !== generation || state.kind !== "signing-in") return;
+        // What was wrong with the last answer stands while the same page waits for another.
+        const kept = samePage(state.session, session);
         publish({
           ...state,
           session,
-          error:
-            session.view.kind === "failed"
-              ? session.view.detail
-              : samePage(state.session, session)
-                ? state.error
-                : null,
+          error: session.view.kind === "failed" ? session.view.detail : kept ? state.error : null,
+          stands: kept && state.stands === true,
           isLocalLoopback: isLocalLoopbackFor(session),
           loopbackRelay: loopbackRelayFor(session, state.loopbackRelay),
           homeBrowser: homeBrowserFor(session, state.homeBrowser),
@@ -1129,7 +1141,11 @@ export function startAccountSignIn({
         await run?.submit(value);
       } catch (cause) {
         if (!cancelling && token === generation && state.kind === "signing-in")
-          publish({ ...state, error: answerRefused(cause) });
+          publish({
+            ...state,
+            error: answerRefused(cause),
+            stands: refusalStands(classifyClientFailure(cause)),
+          });
       }
     },
     retry: () => {

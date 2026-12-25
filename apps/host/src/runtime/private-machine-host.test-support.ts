@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { builtPluginEngine, builtReplWorkerEntry } from "./machine-access-protocol.test-support.js";
 import { createDatabase } from "@opensteer/database";
 import { sql } from "kysely";
@@ -122,7 +123,12 @@ export async function startPrivateMachineHost(
     | "runCapabilityNow"
     | "temporaryComputerGraceMs"
     | "agentOperationHoldMs"
+    | "company"
+    | "accountDirectoryFetch"
+    | "personalAccountGrantFetch"
   > & {
+    /** The Opensteer Account this Home may be linked to; omitted, there is none. */
+    readonly personalAccountIssuer?: URL;
     readonly remoteAccess?: boolean;
     readonly deploymentName?: string;
     /** Points the built plugin engine elsewhere, such as at a fixture npm registry and catalog. */
@@ -131,6 +137,8 @@ export async function startPrivateMachineHost(
     >;
     readonly canonicalOrigin?: URL;
     readonly webDistribution?: HostConfig["webDistribution"];
+    /** `production` with a web app, unless a plugin has to reach a service of the test's. */
+    readonly mode?: HostConfig["mode"];
   } = {},
 ): Promise<PrivateMachineHost> {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "private-machine-test-")));
@@ -138,9 +146,12 @@ export async function startPrivateMachineHost(
     ...privateMachineHostConfig(await freePort(), directory, databaseUrl),
     ...(options.deploymentName ? { deploymentName: options.deploymentName } : {}),
     ...(options.webDistribution
-      ? { mode: "production" as const, webDistribution: options.webDistribution }
+      ? { mode: options.mode ?? "production", webDistribution: options.webDistribution }
       : {}),
     ...(options.canonicalOrigin ? { canonicalOrigin: options.canonicalOrigin } : {}),
+    ...(options.personalAccountIssuer
+      ? { personalAccountIssuer: options.personalAccountIssuer }
+      : {}),
   };
   await mkdir(config.personal!.agentHome, { recursive: true });
   let runtime: PersonalHostRuntime | undefined;
@@ -1033,7 +1044,8 @@ export function waitForExecute(
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(
       () => reject(new Error("timed out waiting for run.execute")),
-      15_000,
+      // A first Run took 28 seconds to be sent on a computer with much other work.
+      60_000,
     );
     const receive = (frame: WebSocket.RawData) => {
       const message = JSON.parse(frame.toString()) as HostToRunnerMessage;
@@ -1162,7 +1174,7 @@ export async function steerRun(
 }
 
 export async function clearPersonalMachineFixture(databaseUrl: string): Promise<void> {
-  const database = createDatabase({ connectionString: databaseUrl });
+  const database = ofNoCompany(createDatabase({ connectionString: databaseUrl }));
   try {
     await sql`truncate table credential_vault_canaries, deployments, users, runners restart identity cascade`.execute(
       database,

@@ -2,6 +2,7 @@ import {
   ModelSelectionSchema,
   OpensteerError,
   TimeZoneSchema,
+  type CompanyPolicy,
   type Thread,
   type TriggerOccurrenceId,
 } from "@opensteer/core";
@@ -31,6 +32,14 @@ import { agentInstructionsUnusable } from "../threads/agent-home-files.js";
 
 export const memoryPassWaitingReason =
   "Waiting for an AI account on the hosting computer. Connect one there, or turn one on for automatic work in AI settings; it resumes by itself.";
+/** The same where the company's account is there and no pass runs on it. */
+function waitingReason(policy: CompanyPolicy | null): string {
+  if (!policy) return memoryPassWaitingReason;
+  const why = `Memory reads your own chats and mail, so it runs only on an AI account of your own, never on one from ${policy.by}.`;
+  return policy.only.has("accounts")
+    ? `${why} ${policy.by} doesn't allow one here.`
+    : `${why} Connect one on the hosting computer, or turn one on for automatic work in AI settings; it resumes by itself.`;
+}
 interface MemoryPassServiceOptions {
   readonly store: OpensteerStore;
   readonly runners: Pick<RunnerRegistry, "isAvailable" | "canRunHarness" | "harnessAccessModes">;
@@ -295,6 +304,7 @@ export class MemoryPassService {
           accessMode: worker.accessMode,
           preferences:
             role === "deep" ? await store.getExecutionPreferences(settings.ownerId) : undefined,
+          company: store.company.policy,
           runners,
         }),
       },
@@ -304,7 +314,7 @@ export class MemoryPassService {
       occurrenceId,
       triggerId: trigger.id,
       workerId: worker.id,
-      waitingReason: chosen ? null : memoryPassWaitingReason,
+      waitingReason: chosen ? null : waitingReason(store.company.policy),
     });
     if (changed) this.options.onChanged();
     if (accepted) return undefined;

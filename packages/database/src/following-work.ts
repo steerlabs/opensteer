@@ -88,6 +88,8 @@ export interface FollowedAccount {
   readonly harnessInstanceId: HarnessInstanceId;
   readonly driverKind: string;
   readonly sourceId: string;
+  /** The company's key for it; null for one of the person's own. */
+  readonly providedBy: string | null;
 }
 
 /**
@@ -108,7 +110,7 @@ export async function followedAccounts(
       );
   return database
     .selectFrom("harnessInstances")
-    .select(["id as harnessInstanceId", "driverKind", "sourceId"])
+    .select(["id as harnessInstanceId", "driverKind", "sourceId", "providedBy"])
     .where((eb) =>
       eb.or([
         eb("id", "in", tasks().select("threads.harnessInstanceId")),
@@ -149,46 +151,71 @@ export async function placeFollowingTasks(
   input: {
     readonly environmentId: EnvironmentId;
     readonly accounts: ReadonlyMap<HarnessInstanceId, FollowingAccount>;
+    /** A task that names one of these, itself or in a message that waits, stays where it is. */
+    readonly staying?: readonly HarnessInstanceId[];
     readonly after: ThreadId | null;
   },
 ): Promise<{ readonly last: ThreadId | null; readonly placed: number }> {
-  return commitPersonalMutation(database, async (tx) => {
+  const { staying = [] } = input;
+  const { home, last, placed } = await commitPersonalMutation(database, async (tx) => {
     const candidates = await tx
       .selectFrom("threads")
       .select(["id", "environmentId", "harnessInstanceId", "unconfirmedStopRunId"])
       .where("followsMainComputer", "=", true)
       .$if(input.after !== null, (query) => query.where("id", ">", input.after!))
+      .$if(staying.length > 0, (query) =>
+        query.select((eb) =>
+          eb
+            .or([
+              eb("threads.harnessInstanceId", "in", staying),
+              eb.exists(
+                eb
+                  .selectFrom("threadInputs")
+                  .select("threadInputs.messageId")
+                  .whereRef("threadInputs.threadId", "=", "threads.id")
+                  .where("threadInputs.state", "=", "pending")
+                  .where(pickedAccount, "in", staying),
+              ),
+            ])
+            .as("stays"),
+        ),
+      )
       .orderBy("id")
       .limit(placedAtOnce)
       .execute();
     const last = candidates.at(-1)?.id ?? null;
+    // Those the computer they are on is the place for: it became the main one again, or they stay.
+    const home = candidates.filter(
+      (task) => task.stays === true || task.environmentId === input.environmentId,
+    );
     const placed = await placeTasks(
       tx,
       input.environmentId,
       candidates.flatMap((task) => {
         const account = input.accounts.get(task.harnessInstanceId);
-        return task.environmentId !== input.environmentId && !task.unconfirmedStopRunId && account
+        return !home.includes(task) && !task.unconfirmedStopRunId && account
           ? [{ threadId: task.id, account }]
           : [];
       }),
       input.accounts,
     );
-    // The computer it is on became the main one again.
-    const home = candidates.filter((task) => task.environmentId === input.environmentId);
-    for (const { id } of home) {
-      await tx
-        .updateTable("threads")
-        .set({ followsMainComputer: false })
-        .where("id", "=", id)
-        .execute();
-      await publishRunQueue(tx, id);
-    }
-    if (home.length > 0) {
-      await wakeTriggerSchedules(tx);
-      await wakeWatches(tx, input.environmentId);
-    }
-    return { last, placed: placed + home.length };
+    return { home, last, placed };
   });
+  // By itself: beside those that moved, the tasks would not be taken in the order of their IDs.
+  if (home.length > 0)
+    await commitPersonalMutation(database, async (tx) => {
+      for (const { id } of home) {
+        await tx
+          .updateTable("threads")
+          .set({ followsMainComputer: false })
+          .where("id", "=", id)
+          .execute();
+        await publishRunQueue(tx, id);
+      }
+      await wakeTriggerSchedules(tx);
+      for (const id of new Set(home.map((task) => task.environmentId))) await wakeWatches(tx, id);
+    });
+  return { last, placed: placed + home.length };
 }
 
 /**

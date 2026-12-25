@@ -28,6 +28,7 @@ import {
   type WebSocketClient,
 } from "@opensteer/client/host";
 import { createDatabase } from "@opensteer/database";
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { preparePersonalConversion } from "@opensteer/database/test-support/personal-state";
 import { createHostRuntime, type PersonalHostRuntime } from "../runtime/runtime.js";
 import { expect, it, vi } from "vitest";
@@ -1276,7 +1277,7 @@ it("keeps an idle detail and shell at zero statements and bytes during unrelated
         return result;
       },
     };
-    const db = createDatabase({ connectionString: database.url });
+    const db = ofNoCompany(createDatabase({ connectionString: database.url }));
     const idleDb = db.withPlugin(plugin);
     const store = new OpensteerStore(idleDb);
     const resources = { initial: async () => [] } as unknown as PersonalResources;

@@ -1,3 +1,4 @@
+import { putCompanyInForce } from "@opensteer/database/test-support/company";
 import { commandRequestView } from "@opensteer/client/host";
 import { AccessAsk } from "../access/access-ask.js";
 import { connectionGrantsAsHeld, setAccessRule } from "@opensteer/database";
@@ -657,8 +658,8 @@ describeStore("command Requests at the Home", (it) => {
           schedule: { kind: "cron", expression: "0 9 * * *", timezone: "UTC" },
         },
       },
-    } as unknown as HostApiCommand;
-    const gives = async (homeKind: "mac" | "server" | "cloud-computer") => {
+    } as unknown as Extract<HostApiCommand, { type: "trigger.create" }>;
+    const gives = async (homeKind: "mac" | "server" | "cloud-computer", name = "Daily") => {
       const service = new CommandRequestService({
         store: commandStore,
         database,
@@ -667,7 +668,11 @@ describeStore("command Requests at the Home", (it) => {
       });
       const proposed = (await service.propose({
         ownerUserId: f.userId,
-        command: { ...create, idempotencyKey: randomUUID() } as HostApiCommand,
+        command: {
+          ...create,
+          idempotencyKey: randomUUID(),
+          input: { ...create.input, name },
+        } as HostApiCommand,
         ask: { status: "ask", reason: "approval" },
         face: 0,
         proposer: {
@@ -712,6 +717,17 @@ describeStore("command Requests at the Home", (it) => {
       .where("id", "=", runner.id)
       .execute();
     expect(await gives("server")).toBe("Its script runs on your Mac “Work laptop”, as you.");
+    // Where the company wants every command asked, it says too that nothing runs for now.
+    const limited = (access: string) =>
+      putCompanyInForce(database, { name: "Acme", limits: { access } });
+    limited("approval-required");
+    expect(await gives("server", "Under the limit")).toBe(
+      "Its script runs on your Mac “Work laptop”, as you. Acme wants you asked before every command, and an automation runs with nobody there to ask. So none runs here until that limit goes.",
+    );
+    limited("auto");
+    expect(await gives("server", "Under Auto")).toBe(
+      "Its script runs on your Mac “Work laptop”, as you.",
+    );
   });
 
   it("rejects an exit proposal on an unpooled Home before writing a Request", async ({

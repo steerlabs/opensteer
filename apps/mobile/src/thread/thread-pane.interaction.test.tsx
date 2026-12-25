@@ -2341,6 +2341,47 @@ describe("a conversation with a page", () => {
   });
 });
 
+it("moves a task to an account of another owner only once its notice said which", async () => {
+  const snap = snapshotFor({ entries: [], offline: true, run: null, threadId: workId });
+  const host = fakeHost({
+    ...snap,
+    environments: [
+      ...snap.environments.map((item) =>
+        item.status === "disconnected"
+          ? { ...item, connected: false, kind: "local" as const }
+          : item,
+      ),
+      { ...snap.environments[0]!, id: "env_main", kind: "main" as const, name: "Studio Mac" },
+    ],
+    workFollowsMainComputerAvailable: true,
+  });
+  const sentence = "This chat would go on with Acme AI, your company's account.";
+  const go = vi
+    .fn()
+    .mockRejectedValueOnce(
+      new HostClientRequestError({
+        account: "hin_acme",
+        code: "conflict",
+        message: sentence,
+        reason: "company-account-changes",
+        status: 409,
+      }),
+    )
+    .mockResolvedValue(undefined);
+  Object.assign(host.client, { continueOnMainComputer: go });
+  const { container } = await mount(host, workId);
+  expect(text(container)).not.toContain(sentence);
+  await press(container, "Continue on Studio Mac");
+  await settle();
+  expect(text(container)).toContain(sentence);
+  await press(container, "Continue on Studio Mac");
+  await settle();
+  expect(go.mock.calls).toEqual([
+    [workId, undefined],
+    [workId, "hin_acme"],
+  ]);
+});
+
 it("does not render the pane for another thread's durable event or streaming append", async () => {
   let snapshot = snapshotFor({
     entries: [said("Keep this conversation", null)],

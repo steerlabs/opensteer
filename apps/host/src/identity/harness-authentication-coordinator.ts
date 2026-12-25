@@ -252,7 +252,10 @@ export class HarnessAuthenticationCoordinator {
       : this.#envelope(target, false, { status: "not-started" });
   }
 
-  async remove(target: HarnessAuthenticationTarget, signal: AbortSignal): Promise<void> {
+  async remove(
+    target: HarnessAuthenticationTarget,
+    signal: AbortSignal,
+  ): Promise<HarnessAuthenticationEnvelope> {
     if (!this.#runners.identityForEnvironment(target.environment.id)) {
       throw new OpensteerError({
         code: "conflict",
@@ -274,6 +277,7 @@ export class HarnessAuthenticationCoordinator {
       });
     }
     if (attempt && authentication.status === "not-started") this.#deleteAttempt(attempt);
+    return this.#envelope(target, true, authentication);
   }
 
   /** Recheck accepted attempts on any reconnect. Only a managed Runner

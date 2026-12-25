@@ -108,28 +108,6 @@ export function modelAccessReason(
     : "This model is disabled in AI settings.";
 }
 
-/** Project onto a copy. Runner catalogs stay intact so lifting a limit needs no reinspection. */
-export function applyModelAccess<
-  T extends {
-    models: readonly {
-      providerId: string;
-      modelId: string;
-      unavailableReason?: string | undefined;
-    }[];
-  },
->(catalog: T, allowed: AllowedModels | undefined): T {
-  if (!allowed) return catalog;
-  return {
-    ...catalog,
-    models: catalog.models.map((model) => {
-      const unavailableReason = modelAccessReason(allowed, model);
-      return !unavailableReason || model.unavailableReason
-        ? model
-        : { ...model, unavailableReason };
-    }),
-  };
-}
-
 /** How many distinct execution choices a person's history keeps. */
 export const executionHistoryLimit = 64;
 /** Maximum pinned favorite models per person. */
@@ -147,8 +125,8 @@ export const executionHiddenModelsLimit = 512;
  * model lands on when picked; the first entry naming a model on an account
  * carries the option values that model comes back with there. A free model nobody `picked` says
  * only which computer was used (`chosenOn`). History is a hint about
- * intent. The Home applies allowedModels to every catalog and rechecks
- * the live model before dispatch.
+ * intent. The Home applies allowedModels to every catalog (`usable`) and
+ * rechecks the live model before dispatch.
  */
 const executionPreferencesShape = {
   allowedModels: AllowedModelsSchema.optional(),

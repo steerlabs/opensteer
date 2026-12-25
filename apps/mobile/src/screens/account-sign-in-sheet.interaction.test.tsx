@@ -283,6 +283,13 @@ describe("the account sign-in sheet", () => {
     expect(document.body.textContent).toContain("Copied");
   });
 
+  it("offers no Try again for a refusal that would be the same again", async () => {
+    const { flow } = fakeFlow({ kind: "failed", message: "Not allowed by Acme.", stands: true });
+    await render(flow);
+    expect(document.body.textContent).toContain("Not allowed by Acme.");
+    expect(document.body.textContent).not.toContain("Try again");
+  });
+
   it("offers Try again when the wait for a code fails, rather than waiting forever", async () => {
     const { flow, move } = fakeFlow(signingIn());
     await render(flow);

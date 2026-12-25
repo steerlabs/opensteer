@@ -1,8 +1,8 @@
 import type { UserId } from "@opensteer/core";
 import type { IntegrationOAuthAttemptId } from "./ids.js";
 
-/** Plugin sign-in is the one flow; the name binds each sealed attempt payload. */
-export type IntegrationAuthAttemptFlow = "provider-oauth";
+/** Plugin sign-in, and joining a company. The name binds each sealed attempt payload. */
+export type IntegrationAuthAttemptFlow = "provider-oauth" | "company";
 export type IntegrationAuthAttemptId = IntegrationOAuthAttemptId;
 export type IntegrationAuthAttemptSurface = "desktop" | "native" | "web";
 export type IntegrationAuthAttemptFailureReason =
@@ -73,6 +73,16 @@ export interface IntegrationAuthAttemptStore {
     readonly ownerUserId: UserId;
     readonly stateHash: string;
     readonly surface: IntegrationAuthAttemptSurface;
+  }): Promise<void>;
+  /** Ends all of one kind that no browser came back from. */
+  cancelAuthAttempts(input: {
+    readonly flow: IntegrationAuthAttemptFlow;
+    readonly ownerUserId: UserId;
+  }): Promise<void>;
+  /** The browser is back and all is done: the payload is erased. */
+  completeAuthAttempt(input: {
+    readonly id: IntegrationAuthAttemptId;
+    readonly now: Date;
   }): Promise<void>;
   deleteExpiredAuthAttempts(now: Date): Promise<void>;
   failAuthAttempt(input: {

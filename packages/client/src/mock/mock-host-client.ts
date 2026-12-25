@@ -20,6 +20,7 @@ import { hostApiVersion } from "@opensteer/deployment-authority";
 import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { chatParityProvider } from "./chat-parity.js";
+import { companyRefuses } from "../host/from-company.js";
 import { ItemTextStore } from "../host/item-text-store.js";
 import { listRowId, type TaskGroup } from "../host/task-groups.js";
 import { taskOriginEndedMessage } from "../host/connected-agents-copy.js";
@@ -94,8 +95,12 @@ import {
   type PhoneScreenAccess,
   type PhoneScreenEnrollment,
   type PhoneScreenTarget,
+  type CompanyState,
 } from "@opensteer/protocol";
-import { PersonalRemoteAccessStatusSchema } from "@opensteer/protocol";
+import {
+  PersonalRemoteAccessStatusSchema,
+  PersonalRemoteAccountLinkSchema,
+} from "@opensteer/protocol";
 import {
   agentConnectionConsentRefusals,
   agentConnectionVerificationChangedMessage,
@@ -213,6 +218,8 @@ import {
   mockPluginRequests,
   mockSuggestionsPluginId,
 } from "./mock-plugins.js";
+import { MockCompany } from "./mock-company.js";
+import type { MockCompanyScene } from "./scenes.js";
 import { MockSettingsFixtures } from "./settings-fixtures.js";
 import { MockPhoneInterface, mockPhoneLayout } from "./mock-phone-layout.js";
 import { InventoryHistory } from "@opensteer/protocol/inventory-history";
@@ -503,6 +510,12 @@ async function* binaryChunks(body: Blob, signal?: AbortSignal): AsyncIterable<Ui
 // account-scoped device preferences and drafts behave like a real attachment.
 const mockUserId = UserIdSchema.parse("usr_0192f4a1-0000-4000-8000-000000000001");
 const mockMainDeploymentId = "dep_00000000-0000-4000-8000-000000000001";
+const mockAccountLink = PersonalRemoteAccountLinkSchema.parse({
+  issuer: "https://account.opensteer.invalid",
+  subject: "acct_00000000-0000-4000-8000-000000000001",
+  generation: "A".repeat(43),
+  state: "active",
+});
 
 /** Where the preview is served; a pairing names it as the address Chrome connects to. */
 function mockPreviewOrigin(): string {
@@ -1986,6 +1999,13 @@ export interface MockHostClientOptions {
   /** Apps a computer's agents may use without asking, beside the ones the preview starts with. */
   allowedApps?: { readonly deviceId: string; readonly apps: readonly ComputerAppIdentity[] };
   modelAccessAvailable?: boolean;
+  /** How a join behaves; the scenes are `mockCompany`'s. */
+  company?: {
+    readonly away?: boolean;
+    readonly joinMs?: number;
+    /** `none`: this Home is in no Opensteer account, which joining a locked one needs. */
+    readonly account?: "none";
+  };
   places?: "seeded" | "absent";
 
   world?: "seeded" | "first-run" | "busy" | "stress";
@@ -2319,8 +2339,11 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     "personal.remoteAccess.get": async () => rpcSuccess(client.remoteAdministration),
     "personal.accountLink.get": async () =>
       rpcSuccess({
-        accountIssuer: client.remoteAdministration.accountIssuer,
-        accountLink: client.remoteAdministration.access.accountLink,
+        accountIssuer: client.remoteAdministration.accountIssuer ?? client.accountIssuer,
+        // A Home that waits for its company is in an account, unless the scene says it isn't.
+        accountLink:
+          client.remoteAdministration.access.accountLink ??
+          (client.company.gated && client.company.hasAccount() ? mockAccountLink : null),
         authorityEnvelope: client.remoteAdministration.authorityEnvelope,
         managed: false,
       }),
@@ -2740,6 +2763,7 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         .catch(mockRefusal),
     "harness.authentication.get": async (input) =>
       rpcSuccess(await client.getHarnessAuthentication(input)),
+    "company.get": async () => rpcSuccess(client.company.answer()),
     "ui.get": async () =>
       rpcSuccess({
         sourceRevision: null,
@@ -3702,6 +3726,15 @@ async function executeMockCommand(
     }
     case "mainComputer.restore.resume":
       return rpcNotFound("No restored Home is waiting.");
+    case "company.cancel":
+    case "company.join":
+    case "company.leave":
+    case "company.check":
+      try {
+        return rpcSuccess(client.company.command(command));
+      } catch (error) {
+        return mockRefusal(error);
+      }
     case "mainComputer.change.start":
     case "mainComputer.change.notNow":
     case "mainComputer.change.cancel": {
@@ -4378,6 +4411,8 @@ export class MockHostClient implements HostClient {
     // Its own connection is ready only with its state: a reader keyed on that moment sees both.
     else this.#state.markConnected();
     attempt.signal.throwIfAborted();
+    const { company } = this.#state;
+    if (company.gated) throw company.gateError();
     const snapshot = this.getSnapshot();
     if (snapshot.session !== "authenticated" || !snapshot.user || !snapshot.deploymentId)
       throw new HostClientRequestError({
@@ -4404,19 +4439,22 @@ export class MockHostClient implements HostClient {
       const next = this.getSnapshot();
       if (next.connection === "connected") wasConnected = true;
       if (
+        company.gated ||
         next.session !== "authenticated" ||
         next.connection === "offline" ||
         (wasConnected && next.connection !== "connected")
       ) {
         const failure = classifyClientFailure(
-          next.session !== "authenticated"
-            ? new HostClientRequestError({
-                code: "unauthorized",
-                status: 401,
-                message: "Sign in to continue.",
-                retryable: false,
-              })
-            : new HostTransportError("unreachable"),
+          company.gated
+            ? company.gateError()
+            : next.session !== "authenticated"
+              ? new HostClientRequestError({
+                  code: "unauthorized",
+                  status: 401,
+                  message: "Sign in to continue.",
+                  retryable: false,
+                })
+              : new HostTransportError("unreachable"),
         );
         unsubscribe();
         attempt.fail?.(failure);
@@ -4651,9 +4689,11 @@ export class MockHostClient implements HostClient {
       editing: this.#places.input.editing,
     };
     this.browserWatchFrames = frames;
-    this.rpc = createInMemoryHostApiClient(
-      mockHostApiHandlers(this.#state, options.referenceResolveFailureId),
-      mockRpcContext(),
+    this.rpc = this.#state.company.wrap(
+      createInMemoryHostApiClient(
+        mockHostApiHandlers(this.#state, options.referenceResolveFailureId),
+        mockRpcContext(),
+      ),
     );
     this.assetUrls = new AssetUrlStore(
       async (input, signal) =>
@@ -4790,12 +4830,7 @@ export class MockHostClient implements HostClient {
     const authority = this.#state.remoteAdministration.authorityEnvelope;
     this.setPersonalRemoteAccessStatus(
       PersonalRemoteAccessStatusSchema.parse({
-        accountLink: {
-          issuer: "https://account.opensteer.invalid",
-          subject: "acct_00000000-0000-4000-8000-000000000001",
-          generation: "A".repeat(43),
-          state: "active",
-        },
+        accountLink: mockAccountLink,
         generation: 1,
         mode: "connect",
         route: {
@@ -5673,6 +5708,11 @@ export class MockHostClient implements HostClient {
     this.#state.mockMainComputer(scene);
   }
 
+  /** How the Home stands with a company; a gated scene closes the connection as the Home does. */
+  mockCompany(scene: MockCompanyScene, change?: Partial<CompanyState>): void {
+    this.#state.company.scene(scene, change);
+  }
+
   /** The mock Home's export: a small file standing in for everything. */
   async exportEverything(): Promise<{ readonly blob: Blob; readonly filename: string }> {
     return {
@@ -5957,8 +5997,9 @@ export class MockHostClient implements HostClient {
     );
   }
 
-  async continueOnMainComputer(threadId: string): Promise<void> {
+  async continueOnMainComputer(threadId: string, account?: string): Promise<void> {
     await this.dispatch({
+      ...(account ? { account: HarnessInstanceIdSchema.parse(account) } : {}),
       idempotencyKey: `mock-continue-on-main:${crypto.randomUUID()}`,
       threadId: ThreadIdSchema.parse(threadId),
       type: "thread.continueOnMainComputer",
@@ -8167,6 +8208,26 @@ class MockHostState {
   }
 
   constructor(options: MockHostClientOptions = {}) {
+    if (options.company?.account === "none")
+      this.accountIssuer = "https://account.opensteer.invalid";
+    this.company = new MockCompany({
+      ...options.company,
+      hasAccount: () =>
+        options.company?.account !== "none" ||
+        this.remoteAdministration.access.accountLink !== null,
+      changed: () => {
+        const { state } = this.company;
+        this.enginePlugins.companyRules({
+          gives: new Map(
+            (state?.provides.plugins ?? []).flatMap(({ id, required }) =>
+              id ? [[id, { required }] as const] : [],
+            ),
+          ),
+          refuses: companyRefuses(state, "plugins"),
+        });
+        this.update(this.company.apply(this.snapshot));
+      },
+    });
     this.enginePlugins = new MockPlugins({
       changed: (change) => {
         this.pluginsChanged(change);
@@ -9300,6 +9361,10 @@ class MockHostState {
       ),
     });
   }
+
+  readonly company: MockCompany;
+  /** The account service this Home could be signed in to, before it is. */
+  accountIssuer: string | null = null;
 
   /** `mainComputer.change.start` and `.cancel`, as the Home answers them. */
   mainComputerCommand(
@@ -15948,7 +16013,7 @@ function storedModelSelection(
   selection: ModelSelection,
   model: HarnessModelDescriptor,
 ): ModelSelection {
-  if (matchModelSelection([model], selection, "new", undefined).kind !== "offered")
+  if (matchModelSelection([model], selection, "new", null).kind !== "offered")
     throw new Error(`Model options are not available for ${model.displayName}`);
   return coreStoredModelSelection(selection, model);
 }
@@ -17052,6 +17117,8 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     searchSuggestionsAvailable: true,
     ownerViewWindowsAvailable: true,
     voiceAvailable: true,
+    companyAvailable: true,
+    company: null,
 
     threads: withMockThreadMarks([
       {

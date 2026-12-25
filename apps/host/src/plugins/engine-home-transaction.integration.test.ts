@@ -1,6 +1,12 @@
 import { createId, ModelSelectionSchema } from "@opensteer/core";
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { createDatabase, PluginStore, type DatabaseSchema } from "@opensteer/database";
+import {
+  companyElsewhere,
+  companyFromElsewhere,
+  createDatabase,
+  PluginStore,
+  type DatabaseSchema,
+} from "@opensteer/database";
 import { sql, type Kysely } from "kysely";
 import {
   commitPersonalMutation,
@@ -10,12 +16,17 @@ import {
   type PersonalCommit,
   type PersonalCommitReaction,
 } from "@opensteer/database/personal-mutation";
+import {
+  ofNoCompany,
+  putCompanyInForce,
+  withoutCompany,
+} from "@opensteer/database/test-support/company";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { Effect, ManagedRuntime, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { beforeEach, expect, it } from "vitest";
-import { engineHomeTransaction, HomeCommits } from "./engine-home-transaction.js";
+import { engineHomeTransaction, HomeCommits, HomeCompany } from "./engine-home-transaction.js";
 import { EngineMessageSchema, parseIpcMessage } from "./engine-protocol.js";
 
 /** A Home store's personal mutation in the engine's transaction, and what the Host hears of it. */
@@ -71,6 +82,7 @@ function settingsChangeInEngine(afterHome: Effect.Effect<void, Error>) {
         }),
       );
     }).pipe(
+      Effect.provideService(HomeCompany, withoutCompany()),
       Effect.provideService(HomeCommits, (commits: readonly PersonalCommit[]) => {
         const message = parseIpcMessage(
           EngineMessageSchema,
@@ -213,6 +225,7 @@ it("delivers transcript card changes from settlePageDeclaration on commit and no
           }),
         );
       }).pipe(
+        Effect.provideService(HomeCompany, withoutCompany()),
         Effect.provideService(HomeCommits, (commits: readonly PersonalCommit[]) => {
           const message = parseIpcMessage(
             EngineMessageSchema,
@@ -251,4 +264,86 @@ it("delivers transcript card changes from settlePageDeclaration on commit and no
       .where("id", "=", cardId)
       .executeTakeFirstOrThrow(),
   ).toEqual({ visible: false });
+});
+
+it("asks what is in force once it holds the plugin, which the rules may have taken over meanwhile", async () => {
+  ofNoCompany(database);
+  const pluginId = `app_${crypto.randomUUID()}`;
+  const now = new Date();
+  await database.transaction().execute(async (tx) => {
+    await tx
+      .insertInto("plugins")
+      .values({
+        id: pluginId,
+        ownerId: seeded.userId,
+        name: "Mail",
+        namespace: null,
+        description: null,
+        source: { origin: "catalog", id: "mail", installed: { version: 1, digest: "one" } },
+        originConnectionId: null,
+        creationKey: null,
+        runId: null,
+        threadId: null,
+        activeVersion: 1,
+        activeVersionBase: 1,
+        latestVersion: 2,
+        createdAt: now,
+        updatedAt: now,
+      } as never)
+      .execute();
+    for (const version of [1, 2])
+      await tx
+        .insertInto("pluginVersions")
+        .values({
+          pluginId,
+          version,
+          sandbox: {
+            deploymentId: `deployment-${version}`,
+            buildId: "build",
+            sourceCommit: "0".repeat(40),
+            sourceRef: "source",
+            hasPage: false,
+          },
+          createdAt: now,
+        } as never)
+        .execute();
+  });
+  const heard = withoutCompany();
+  /** The Host's side of new rules: the engine hears of them, and then the plugin changes hands. */
+  const rulesCome = async () => {
+    const plugins = { mail: { catalog: "mail", required: true } };
+    const said = companyElsewhere(putCompanyInForce(database, { name: "Acme", plugins }));
+    heard.set(companyFromElsewhere(said));
+    expect(await new PluginStore(database).followCompany(seeded.userId)).toEqual([pluginId]);
+  };
+  const activated = engine.runPromise(
+    Effect.gen(function* () {
+      const client = yield* SqlClient.SqlClient;
+      yield* client.withTransaction(
+        engineHomeTransaction(client, async (home, stores) => {
+          // It is under way, and holds nothing yet.
+          await rulesCome();
+          return stores.commitPersonalMutation(home, (tx) =>
+            new stores.PluginStore(tx).activateVersion(tx, {
+              ownerId: seeded.userId,
+              pluginId,
+              version: 2,
+              expectedVersion: 1,
+              binding: { originConnectionId: null, subject: { kind: "person" }, widening: "none" },
+            }),
+          );
+        }),
+      );
+    }).pipe(
+      Effect.provideService(HomeCompany, heard),
+      Effect.provideService(HomeCommits, () => {}),
+    ),
+  );
+  await expect(activated).rejects.toThrow("Acme manages this plugin, so it can't be changed here.");
+  const { activeVersion } = await database
+    .selectFrom("plugins")
+    .select("activeVersion")
+    .where("id", "=", pluginId)
+    .executeTakeFirstOrThrow();
+  expect(activeVersion).toBe(1);
 });

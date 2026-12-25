@@ -41,6 +41,7 @@ import {
   consentFinePrintId,
   waitForAgentSignIn,
   isPresenceCancelled,
+  companyRefuses,
 } from "@opensteer/client/host";
 import { useAgentSignIns, useConnectedAgents, useHostSelector } from "@opensteer/client/react";
 import { SentenceText } from "../ui/address-text.js";
@@ -162,6 +163,7 @@ export function AgentConsent({
   const machines = useHostSelector(client, selectMachines);
   const signIns = useAgentSignIns(client);
   const agents = useConnectedAgents(client);
+  const refused = useHostSelector(client, ({ company }) => companyRefuses(company, "agents"));
   const browser = agentBrowserOptions({
     browserProfiles: profiles,
     ...(profileHomes === undefined ? {} : { browserProfileHomes: profileHomes }),
@@ -320,14 +322,15 @@ export function AgentConsent({
         await reviewAgain(consent.requestId, ownCode, stale);
         return;
       }
-      const failure = failureCode(reason);
-      if (failure === "conflict") setLoad({ kind: "answered" });
+      const { code: failure, kind, said } = classifyClientFailure(reason);
+      if (said) setError(said);
+      else if (failure === "conflict") setLoad({ kind: "answered" });
       else if (failure === "not_found")
         setLoad(approve && wrongCodes.current > 0 ? { kind: "ended" } : { kind: "expired" });
       else
         setError(
           agentWords(
-            classifyClientFailure(reason).kind === "rejection"
+            kind === "rejection"
               ? approve
                 ? "consent.error.approve"
                 : "consent.error.deny"
@@ -412,7 +415,8 @@ export function AgentConsent({
               : null
           }
           consent={load.consent}
-          error={error}
+          error={error ?? refused}
+          refused={refused !== null}
           facts={agentSignInFacts(signIns, load.consent.requestId)}
           browser={browser}
           client={client}
@@ -533,6 +537,7 @@ function ConsentForm({
   onDraft,
   onLabel,
   onMode,
+  refused,
   embedded,
 }: {
   readonly embedded: boolean;
@@ -558,6 +563,8 @@ function ConsentForm({
   readonly onDraft: (draft: AgentGrantDraft) => void;
   readonly onLabel: (label: string) => void;
   readonly onMode: (mode: ThreadAccessMode) => void;
+  /** The company takes no agents from outside, as `error` says: it can only be denied. */
+  readonly refused: boolean;
 }) {
   // Who asked, in the Home's words where it said; never a provider guessed from a domain.
   const identity = connectedAgentIdentity(
@@ -700,7 +707,11 @@ function ConsentForm({
         <button
           className="btn btn--primary"
           disabled={
-            disabled || !rulesReady || !label.trim() || (code !== null && code.value.length !== 6)
+            disabled ||
+            refused ||
+            !rulesReady ||
+            !label.trim() ||
+            (code !== null && code.value.length !== 6)
           }
           onClick={() => onDecide(true)}
           type="button"

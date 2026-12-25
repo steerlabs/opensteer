@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { asRemoteAccessStep } from "./remote-access-operation.test-support.js";
 import { sealOAuthBrokerPayload } from "@opensteer/control-plane-protocol/broker-sealing";
 import {
@@ -79,11 +80,13 @@ function service(
 describe("Personal remote administration intents", () => {
   beforeAll(async () => {
     clone = await cloneTestDatabase("host", { serverUrl: databaseUrl });
-    database = createDatabase({
-      applicationName: "remote-administration-test",
-      connectionString: clone.url,
-      maxConnections: 4,
-    });
+    database = ofNoCompany(
+      createDatabase({
+        applicationName: "remote-administration-test",
+        connectionString: clone.url,
+        maxConnections: 4,
+      }),
+    );
     await database
       .insertInto("users")
       .values({

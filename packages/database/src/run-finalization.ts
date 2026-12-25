@@ -58,7 +58,7 @@ import type { CommandRow, DatabaseSchema, RunRow, ThreadRow } from "./schema.js"
 import { settleAssignmentAfterRun, threadOrAssignmentHasPendingWork } from "./assignment-store.js";
 import { endLiveExecutionNodes } from "./execution-nodes.js";
 import { endOpenAttempts } from "./run-attempts.js";
-import { runStopCause, runWasStopped } from "./run-grants.js";
+import { runStopReason, runWasStopped } from "./run-grants.js";
 import { isOfflineSettlement } from "./personal-transaction.js";
 import { completeRunReplacement } from "./run-recovery.js";
 import { pendingReplacementAttempt } from "./run-attempts.js";
@@ -595,7 +595,7 @@ export async function drainRunFinish(
 
 async function finalizeRunOutcome(
   transaction: Transaction<DatabaseSchema>,
-  input: FinalizeRunRequest,
+  requested: FinalizeRunRequest,
   run: Pick<
     RunRow,
     | "assignmentId"
@@ -620,10 +620,15 @@ async function finalizeRunOutcome(
   const offline = mutation === null;
   // What a Runner says ended its Run stands; otherwise the stops that ended it
   // say why, as one fact every surface reads.
+  const stop =
+    requested.status === "interrupted" && !requested.interruptedCause
+      ? await runStopReason(transaction, run.id)
+      : {};
+  const input: FinalizeRunRequest = stop.failure
+    ? { ...requested, status: "failed", failure: stop.failure }
+    : requested;
   const interruptedCause =
-    input.status === "interrupted"
-      ? (input.interruptedCause ?? (await runStopCause(transaction, run.id)))
-      : undefined;
+    input.status === "interrupted" ? (input.interruptedCause ?? stop.cause) : undefined;
   // A person who started this from a channel never sees the Thread, so how it
   // ended has to reach them where they wrote: the Run's reply when it
   // completed, which is all they are sent of what the agent wrote, and a

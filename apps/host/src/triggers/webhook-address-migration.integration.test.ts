@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { randomUUID } from "node:crypto";
 import { createId, type TriggerId, type UserId } from "@opensteer/core";
 import {
@@ -24,7 +25,7 @@ const model = '{"providerId":"openai","modelId":"fixture","options":{}}';
 
 beforeEach(async () => {
   clone = await cloneTestDatabase("host");
-  database = createDatabase({ connectionString: clone.url });
+  database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   // Main's last migration, as main's own code made it.
   await loadReleasedHome(clone.url);
 });

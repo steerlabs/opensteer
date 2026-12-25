@@ -44,6 +44,7 @@ export type SettingsSectionId =
   | "messaging"
   | "sign-ins"
   | "account"
+  | "company"
   | "ai-engines"
   | "apps"
   | "browser-profiles"
@@ -130,6 +131,11 @@ export const settingsItems: Readonly<Record<SettingsSectionId, SettingsRailItem>
     label: "Account",
     description: "Opensteer sign-in",
   },
+  company: {
+    id: "company",
+    label: "Company",
+    description: "What yours gives and limits",
+  },
   general: {
     id: "general",
     label: "General",
@@ -145,8 +151,10 @@ export const settingsGroups = [
   { label: "Connections", sections: ["devices", "plugins", "external-agents"] },
 ] as const satisfies readonly { label: string | null; sections: readonly SettingsSectionId[] }[];
 
+/** Company stands in the list, and in what a search finds, only with one. */
 export const settingsSections = [
   ...settingsGroups.flatMap((group) => group.sections),
+  "company",
   "setup",
 ] as const;
 export type SettingsSection = (typeof settingsSections)[number];

@@ -27,6 +27,7 @@ import {
   TriggerStore,
   type MemoryPassExecution,
 } from "@opensteer/database";
+import { ofNoCompany, putCompanyInForce } from "@opensteer/database/test-support/company";
 import {
   seedPersonalFixture,
   writeAgentHomeSettings,
@@ -491,7 +492,9 @@ async function moveHome(f: StoreFixture) {
     .select(["id", "activeHostInstanceId", "epoch"])
     .executeTakeFirstOrThrow();
   // Adoption runs on its own connection before the Host installs Personal mutation hooks.
-  const database = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
+  const database = ofNoCompany(
+    createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 }),
+  );
   try {
     await sql`create table deployment_adoption_in_progress (archive_id text not null)`.execute(
       database,
@@ -2307,6 +2310,129 @@ describeStore("managed memory passes", (it) => {
       { caller: ownCaller, operationKey: "tools-own-list" },
     )) as { readonly tasks: readonly { readonly id: string }[] };
     expect(ownListed.tasks.map(({ id }) => id)).toContain(fromStrangers.id);
+  });
+
+  it("runs on no account of a company, and never reads what was said on one", async ({
+    storeFixture: f,
+  }) => {
+    const base = await fixture(f, "memory-company", { light: false });
+    // The company's account has the better model for it, and new tasks start there.
+    const { account: given, catalog } = await claudeAccount(f, base);
+    await f.database
+      .updateTable("harnessInstances")
+      .set({ providedBy: "ai" })
+      .where("id", "=", given.id)
+      .execute();
+    const accounts = {
+      ai: { name: "Acme AI", engine: "claude", source: "anthropic", secret: "acme-ai" },
+    };
+    const secrets = { "acme-ai": "sk-acme" };
+    const apply = (limits: object = {}) =>
+      putCompanyInForce(f.database, { name: "Acme", accounts, limits }, { secrets });
+    apply();
+    const { providerId, modelId } = catalog.models[0]!;
+    const claude = ModelSelectionSchema.parse({ providerId, modelId, options: {} });
+    await f.store.rememberExecutionChoice(base.userId, {
+      selection: {
+        environmentId: base.environmentId,
+        harnessInstanceId: given.id,
+        modelSelection: claude,
+      },
+    });
+    const { instance } = service(f);
+    await instance.ensureForPersonal();
+    const light = await role(f, base.userId);
+    const nightly = await role(f, base.userId, "memory-nightly");
+    const chosen = async (due: typeof light) => {
+      const { occurrence } = await tick(f, base, due.trigger);
+      const selection = instance.admissionSelection(occurrence.id, due.anchorThread!);
+      return { occurrence, selection: (await selection)! };
+    };
+    const waiting = async (due: typeof light) => {
+      await expect(chosen(due)).rejects.toThrow(MANAGED_MEMORY_WAKE_SKIPPED);
+      return (await detail(f, base.userId, due.trigger.id)).trigger.waitingReason;
+    };
+    // Without an account of the person's own that may do it, no pass runs, and its page says why.
+    const why =
+      "Memory reads your own chats and mail, so it runs only on an AI account of your own, never on one from Acme.";
+    expect(await waiting(light)).toBe(
+      `${why} Connect one on the hosting computer, or turn one on for automatic work in AI settings; it resumes by itself.`,
+    );
+    apply({ companyOnly: ["accounts"] });
+    for (const due of [light, nightly])
+      expect(await waiting(due)).toBe(`${why} Acme doesn't allow one here.`);
+    apply();
+
+    // With one it runs there, and what the company's account was used for is none of its sources.
+    const { account: mine } = await claudeAccount(f, base);
+    const task = async (title: string, harnessInstanceId: HarnessInstanceId) => {
+      const { thread } = await f.store.createThread({
+        createdBy: base.userId,
+        environmentId: base.environmentId,
+        harnessInstanceId,
+        idempotencyKey: `memory-company-${title}`,
+        modelSelection: claude,
+        title,
+      });
+      await delivered(f, base, thread.id, `memory-company-${title}`);
+      return thread;
+    };
+    const own = await task("Own work", mine.id);
+    const forAcme = await task("Work for Acme", given.id);
+    const { occurrence, selection } = await chosen(light);
+    expect(selection.harnessInstanceId).toBe(mine.id);
+    const pass = await wake(f, light.trigger, occurrence.id, "memory-company", selection);
+    const sources = wakeText(pass).join("\n");
+    expect(sources).toContain(own.id);
+    expect(sources).not.toContain(forAcme.id);
+
+    // Nor can a pass look for it: that task reads like one that does not exist. This one is on the
+    // person's last choice, once that is an account of their own.
+    await writeAgentHomeSettings(f.database, {
+      backgroundModels: { excludedAccounts: [mine.id] },
+    });
+    const { environmentId, harnessInstance, thread } = base;
+    await f.store.rememberExecutionChoice(base.userId, {
+      selection: {
+        environmentId,
+        harnessInstanceId: harnessInstance.id,
+        modelSelection: thread.modelSelection,
+      },
+    });
+    const night = await chosen(nightly);
+    expect(night.selection.harnessInstanceId).toBe(harnessInstance.id);
+    const searching = await wake(
+      f,
+      nightly.trigger,
+      night.occurrence.id,
+      "memory-company-night",
+      night.selection,
+    );
+    await serveMcp(f);
+    const { anchorThreadId } = nightly.trigger;
+    const { run, command } = searching;
+    const caller = await runCaller(f, base, run!.id, command!.id, anchorThreadId);
+    const call = (name: string, args: Record<string, unknown>) =>
+      lastService!.callTool("", name, args, { caller, operationKey: crypto.randomUUID() });
+    const { tasks } = (await call("opensteer_task_list", { limit: 50 })) as {
+      readonly tasks: readonly { readonly id: string }[];
+    };
+    const ids = tasks.map(({ id }) => id);
+    expect(ids).toContain(own.id);
+    expect(ids).not.toContain(forAcme.id);
+    const read = (taskId: string) =>
+      call("opensteer_task_read", { taskId }).catch((error: unknown) => error);
+    expect(await read(own.id)).toMatchObject({ task: { id: own.id } });
+    expect(await read(forAcme.id)).toEqual(await read(createId("thread")));
+    // It reads its own history, and the person all of theirs.
+    expect(await call("opensteer_task_read", {})).toMatchObject({
+      task: { id: anchorThreadId },
+    });
+    expect(JSON.stringify(await f.store.listThreadsForOwner(base.userId))).toContain(forAcme.id);
+
+    // It ended: what was said there is still the company's.
+    putCompanyInForce(f.database, null);
+    expect(await read(forAcme.id)).toBeInstanceOf(OpensteerError);
   });
 
   it("lists what a light pass must read, with no old wakes, and skips an idle wake", async ({

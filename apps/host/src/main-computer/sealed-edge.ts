@@ -95,6 +95,12 @@ export const routesWhileSealed: ReadonlyMap<string, WhileSealed> = new Map([
   ...["DELETE", "GET", "PATCH", "POST", "PUT", "QUERY", "TRACE"].map(
     (method) => [`${method} /hooks/v1/plugins/:plugin/:subscription`, outsideEvent] as const,
   ),
+  [
+    "GET /v1/company/callback",
+    refused(
+      "joins a company, which the other computer would not know; the person starts again there",
+    ),
+  ],
   ["GET /v1/auth/oidc/callback", signingIn],
   ["GET /v1/auth/session", reads("reads the signed-in session")],
   ["GET /v1/browser-sessions/:sessionId/connect", viewerLane],

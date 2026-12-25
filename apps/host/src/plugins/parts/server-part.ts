@@ -21,6 +21,8 @@ import {
   admitCommand,
   admitExecution,
   admitPluginServerCommand,
+  assertPluginAllowed,
+  companyRefusal,
   admitServerPlacement,
   commandNotFoundMessage,
   directDriverSlot,
@@ -198,6 +200,12 @@ export class ServerPart {
   readonly #actual = new Map<string, Observation>();
   /** The live connections of a computer whose servers were brought up to what they should be. */
   readonly #reconciled = new Map<RunnerId, ReadonlySet<string>>();
+  /**
+   * The generation of each server the company keeps from running. It takes no call until it was
+   * started again: one taken as soon as the company allows it, before the start, would be open for
+   * good, and the start would wait for it.
+   */
+  readonly #withheld = new Map<string, number>();
   readonly #httpIds = new Map<string, { owner: UserId; installationId: string }>();
   readonly #staging = new Set<string>();
   readonly #unconfirmedMcpStops = new Map<string, string>();
@@ -676,6 +684,7 @@ export class ServerPart {
     if (
       row!.desiredState !== "running" ||
       row!.lastError ||
+      this.#withheld.get(installationId) === server.generation ||
       this.observed(installationId, server.generation) !== "running"
     )
       throw refused("conflict", "This plugin's server is stopped or offline.");
@@ -773,6 +782,18 @@ export class ServerPart {
             this.online(row.computerId),
         )
         .map((row) => this.reconcile(row.computerId, pluginId)),
+    );
+  }
+
+  /** Every connected computer stops the servers it may not run now, and starts those it may again. */
+  async reconcileAll(): Promise<void> {
+    const computers = new Set(
+      (await this.#options.store.list()).map(({ computerId }) => computerId),
+    );
+    await Promise.all(
+      [...computers].flatMap((runnerId) =>
+        this.online(runnerId) ? [this.reconcile(runnerId)] : [],
+      ),
     );
   }
 
@@ -1032,6 +1053,18 @@ export class ServerPart {
         const row = await this.#options.store.get(named.ownerId, named.installationId);
         if (!row) return;
         if (!row.staged) this.#staging.delete(row.installationId);
+        // What the company does not allow stops here. That the person had it running stays saved.
+        if ((await companyRefusal(this.#options.store.database, row.pluginId)) !== null) {
+          this.#withheld.set(row.installationId, row.generation);
+          const server = currentGeneration(row);
+          if (
+            server?.runnerId === runnerId &&
+            this.online(runnerId) &&
+            (await this.#attempts({ pluginId: row.installationId, computerId: runnerId })).length
+          )
+            await this.#haltGeneration(server).catch(() => undefined);
+          return;
+        }
         if (row.staged?.computerId === runnerId && !this.#staging.has(row.installationId)) {
           try {
             await this.#haltStaged(stagedGeneration(row), false);
@@ -1110,11 +1143,15 @@ export class ServerPart {
           (lastError && !cameBack) ||
           // An app opens at its first call.
           row.descriptor.kind === "app" ||
-          (row.descriptor.kind === "start"
-            ? !httpReady
-            : !this.#options.computer.mcpServerFence(runnerId))
+          (row.descriptor.kind === "start" ? !httpReady : !this.#stillConnected(runnerId, mcpFence))
         )
           return;
+        if (this.#withheld.get(row.installationId) === row.generation) {
+          // It ends what is left of the one before, and then starts.
+          await this.#start(row).catch(() => undefined);
+          this.#withheld.delete(row.installationId);
+          return;
+        }
         const observed = this.#actual.get(row.installationId);
         if (
           observed?.state === "running" &&
@@ -1143,6 +1180,15 @@ export class ServerPart {
       await this.deliverDataRemovals(runnerId);
     }
     return httpReady || Boolean(this.#options.computer.mcpServerFence(runnerId));
+  }
+
+  /**
+   * Whether a computer's plugin connection is still the one a pass began with. One that came since
+   * has a pass of its own, which first ends what the connection before it left running.
+   */
+  #stillConnected(runnerId: RunnerId, began: PluginServerFence | undefined): boolean {
+    const now = this.#options.computer.mcpServerFence(runnerId);
+    return now !== undefined && began !== undefined && sameFence(now, began);
   }
 
   async onRunnerDisconnected(
@@ -1490,6 +1536,7 @@ export class ServerPart {
         sourceDigest: serverSnapshotDigest(before.descriptor),
         activeVersion: before.version,
         admit: async (tx) => {
+          await assertPluginAllowed(tx, before.pluginId);
           if (input) {
             execution = await this.#admit(tx, input, before.runnerId);
             return;
@@ -1601,7 +1648,9 @@ export class ServerPart {
         throw unknown("The computer did not confirm the plugin server started.");
     } catch (error) {
       if (error instanceof OperationOutcomeUnknown) {
-        await store.fenceAttempt(attempt, submitted ? "preserve" : "stop");
+        // Only a person's or an agent's own Start ends as stopped: they read why. The Home's own never
+        // takes back what they chose, and the next pass tries again.
+        await store.fenceAttempt(attempt, submitted || !input ? "preserve" : "stop");
         if (!submitted) await this.#confirmAttempt(attempt);
         throw error;
       }
@@ -1864,12 +1913,13 @@ export class ServerPart {
 
   async #admit(
     database: Kysely<DatabaseSchema>,
-    input: ServerCommandContext,
+    input: ServerCommand,
     runnerId: RunnerId,
     server?: ServerPublishInput | AppServerInput,
     purpose?: "files" | "stop",
   ): Promise<Execution | undefined> {
     input.signal?.throwIfAborted();
+    if (purpose !== "stop") await assertPluginAllowed(database, input.pluginId);
     if (database.isTransaction && input.readmit)
       await input.readmit(database as Transaction<DatabaseSchema>);
     const subject = input.authority?.subject ?? input.subject;
@@ -2178,6 +2228,7 @@ export class ServerPart {
   }
 
   async #authorizeTool(tx: Kysely<DatabaseSchema>, server: ServerGeneration) {
+    await assertPluginAllowed(tx, server.pluginId);
     const current = await new PluginServerStore(tx).get(server.owner, server.installationId);
     const app = server.descriptor.kind === "app";
     // Another version took over there since this call was taken: the call is looked at again.
@@ -2201,6 +2252,8 @@ export class ServerPart {
     )
       throw notFound();
     if (app && takingOver(current)) throw new AppUpdating();
+    if (!app && this.#withheld.get(server.installationId) === server.generation)
+      throw refused("conflict", "This plugin's server is stopped or offline.");
     await this.availability(server.runnerId, server.descriptor.kind, tx);
     return { lastError: current.lastError !== null };
   }

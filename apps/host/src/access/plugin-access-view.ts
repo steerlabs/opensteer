@@ -12,6 +12,7 @@ import {
 } from "@opensteer/core";
 import {
   AgentConnectionStore,
+  companyProvides,
   PluginAgentStore,
   PluginStore,
   coveredPluginServers,
@@ -139,7 +140,12 @@ export async function pluginAccessView(
     const saved = settings.find((row) => row.pluginId === pluginId);
     const rules = saved ?? defaultPluginRules;
     const sandbox = linked.find((row) => row.id === pluginId);
-    const accounts = sandbox?.accounts.filter((row) => given(grant, pluginId, row.accountId)) ?? [];
+    // An account the company provides is not the person's to see or to rule on.
+    const provided = companyProvides(database, plugin.source);
+    const accounts =
+      sandbox?.accounts.filter(
+        (row) => !provided(row.requirement) && given(grant, pluginId, row.accountId),
+      ) ?? [];
     /** The tools there now, each as its own version has it. */
     const installed = (installation: PluginInventoryInstallation): OfferedTool[] =>
       servers.flatMap((row) => {

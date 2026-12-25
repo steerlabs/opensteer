@@ -8,6 +8,7 @@ export default defineConfig(
       "src/migrate-main.ts",
       "src/cloud-computers/cloud-computer-operator-main.ts",
       "src/agent-directory/agent-directory-operator-main.ts",
+      "src/companies/company-operator-main.ts",
     ],
     external: [
       // One schema registry per process: bundled copies fail instanceof checks.

@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { cantOpenWords, mainComputerWords, moveHereProblemLine } from "@opensteer/client/computers";
-import type {
-  DeploymentAccessSnapshot,
-  DesktopMainComputerStanding,
+import {
+  desktopRefusalStands,
+  type DeploymentAccessSnapshot,
+  type DesktopMainComputerStanding,
 } from "@opensteer/protocol/desktop";
 import { DeploymentIdSchema } from "@opensteer/core";
 import { usePlaceChecks, type DesktopPlaces } from "../../desktop/places-context.js";
-import { act, failureWords } from "../use-action.js";
+import { act, failureStands, failureWords } from "../use-action.js";
 import { AwayScreen } from "../away-screen.js";
 import { Dialog, DialogFacts } from "../dialog.js";
 import { SetupFrame } from "../first-run/setup-frame.js";
@@ -14,7 +15,8 @@ import { Icon } from "../icon.js";
 import { ErrorNotice } from "../onboarding-card.js";
 import { useStandingPopUp } from "../pop-up.js";
 import { SignInScreen } from "./sign-in-screens.js";
-import { addThisMacWish, rememberAddThisMac } from "./add-this-mac.js";
+import { addThisMacWish, forgetAddThisMac, rememberAddThisMac } from "./add-this-mac.js";
+import { notUsedHereTitle } from "./desktop-first-screen-words.js";
 
 /**
  * The screens the account decides before anything else on this computer: sign in (it is
@@ -95,17 +97,23 @@ export function entryGate(snapshot: DeploymentAccessSnapshot): EntryGate | null 
 
 function useRun() {
   const [error, setError] = useState<string | null>(null);
+  /** The error is a refusal that would be the same again. */
+  const [stands, setStands] = useState(false);
   const [pending, setPending] = useState(false);
   const run = (operation: () => Promise<unknown>, fallback = "That didn’t work. Try again.") => {
     setPending(true);
     setError(null);
+    setStands(false);
     void act(null, { label: "do this", done: "done" }, async () => {
       await operation();
     })
-      .catch((reason: unknown) => setError(failureWords(reason) ?? fallback))
+      .catch((reason: unknown) => {
+        setError(failureWords(reason) ?? fallback);
+        setStands(failureStands(reason));
+      })
       .finally(() => setPending(false));
   };
-  return { error, pending, run, setError };
+  return { error, pending, run, setError, stands };
 }
 
 /**
@@ -173,7 +181,7 @@ export function AddThisMacScreen({
   const [confirmed, setConfirmed] = useState(
     () => !replacing || (wish !== null && wish.deploymentId === target),
   );
-  const { error, pending, run } = useRun();
+  const { error, pending, run, stands } = useRun();
   // Start new, confirmed in the dialog that takes over from "Can't wake it?".
   const [startingNew, setStartingNew] = useState(false);
   usePlaceChecks(bridge, true);
@@ -195,8 +203,14 @@ export function AddThisMacScreen({
     rememberAddThisMac({ deploymentId: target, issuer: account.issuer, subject: account.subject });
     const deploymentId = DeploymentIdSchema.parse(target);
     run(async () => {
-      if (bridge.addThisMac) await bridge.addThisMac({ deploymentId });
-      else await bridge.select({ deploymentId });
+      try {
+        if (bridge.addThisMac) await bridge.addThisMac({ deploymentId });
+        else await bridge.select({ deploymentId });
+      } catch (reason) {
+        // It can't be used here, so nothing waits for it to answer.
+        if (desktopRefusalStands(reason)) forgetAddThisMac();
+        throw reason;
+      }
     });
   };
   // Opens by itself once that computer answers, and once only: a failure waits for Try again.
@@ -261,15 +275,26 @@ export function AddThisMacScreen({
           (computer ? `Your agents run on ${computer}.` : "Your agents run on your other computer.")
         }
         footer={
-          error ? (
+          !error ? null : !stands ? (
             <button className="btn btn--primary" disabled={pending} onClick={open} type="button">
               Try again
+            </button>
+          ) : replacing ? (
+            <button
+              className="btn"
+              onClick={() => {
+                opened.current = false;
+                setConfirmed(false);
+              }}
+              type="button"
+            >
+              Back
             </button>
           ) : null
         }
         progress={{ journey: "join", step: 1 }}
-        stepKey={error ? "open-failed" : "opening"}
-        title={error ? "Opensteer couldn’t open" : "Opening Opensteer…"}
+        stepKey={stands ? "refused" : error ? "open-failed" : "opening"}
+        title={stands ? notUsedHereTitle : error ? "Opensteer couldn’t open" : "Opening Opensteer…"}
       />
     );
 

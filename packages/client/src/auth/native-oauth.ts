@@ -27,8 +27,10 @@ import {
   verifyHostIdentityProof,
 } from "@opensteer/deployment-authority";
 import {
+  AccountSignInChoiceSchema,
   DesktopAccountAuthStateSchema,
   hasAsciiControl,
+  type AccountSignInChoice,
   type DesktopAccountAuthState,
 } from "@opensteer/protocol/desktop";
 import { z } from "zod";
@@ -108,11 +110,12 @@ type NativeOAuthFlow =
       /** Optional advice for the sign-in screen (`apple` or `google`); never identity. */
       readonly loginHint?: AccountSignInProvider;
       /**
-       * The provider the person chose in the app (`apple` or `google`): the account server sends
-       * the browser straight to that provider's own sign-in, with no page of choices between.
+       * What the person chose in the app: the account server sends the browser straight to that
+       * provider's own sign-in, or to its question for the work email (`company`), with no page of
+       * choices between.
        * Never identity, and never set from a remembered hint.
        */
-      readonly provider?: AccountSignInProvider;
+      readonly provider?: AccountSignInChoice;
       /**
        * Present only when the flow re-verifies one already signed-in subject.
        * The pinned subject is what the callback must return; the issuer is
@@ -425,9 +428,9 @@ export class NativeOAuthManager implements HostCredentialProvider {
 
   async beginAccountSignIn(options?: {
     readonly loginHint?: AccountSignInProvider;
-    readonly provider?: AccountSignInProvider;
+    readonly provider?: AccountSignInChoice;
   }): Promise<DesktopAccountAuthState> {
-    const provider = AccountSignInProviderSchema.safeParse(options?.provider);
+    const provider = AccountSignInChoiceSchema.safeParse(options?.provider);
     const parsedHint = AccountSignInProviderSchema.safeParse(
       options?.provider ?? options?.loginHint,
     );
@@ -518,7 +521,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     loginHint?: AccountSignInProvider,
     /** Told the flow's state before the browser opens, so its answer cannot arrive first. */
     started?: (state: string) => void,
-    provider?: AccountSignInProvider,
+    provider?: AccountSignInChoice,
   ): Promise<DesktopAccountAuthState> {
     await this.#beforeAccountChange();
     await this.#assertStorageWritable();

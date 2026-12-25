@@ -4,6 +4,7 @@ import {
   appFacts,
   appNoticeTitle,
   appStatus,
+  companyRefuses,
   type AppActionFailure,
   type HostClient,
   type PluginsList,
@@ -28,7 +29,7 @@ import { openAppTab, ownAppsFilter } from "./own-apps.js";
 import { InlineFailure, Notice } from "../notice.js";
 
 export function AppsPage() {
-  const { hostClient, openMobileNavigation } = useShell();
+  const { hostClient, openMobileNavigation, snapshot } = useShell();
   const workspace = useOptionalWorkspace();
   const now = useMinuteClock();
   const [search, setSearch] = useState("");
@@ -81,7 +82,11 @@ export function AppsPage() {
         ))}
         {apps?.length === 0 ? (
           <p className="apps-empty">
-            {query ? "No apps match your search." : "No apps yet. Ask your agent to build one."}
+            {query
+              ? "No apps match your search."
+              : companyRefuses(snapshot.company, "plugins")
+                ? "No apps yet."
+                : "No apps yet. Ask your agent to build one."}
           </p>
         ) : null}
         {apps && apps.length > 0 ? (

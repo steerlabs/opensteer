@@ -53,7 +53,7 @@ import { DesktopSupervisor } from "./connections/desktop-supervisor.js";
 import { DesktopUpdateExecutor } from "./connections/desktop-update-executor.js";
 import { DesktopIntegrationAuthorizations } from "./app/integration-authorizations.js";
 import { desktopBridgeChannels } from "./bridge/desktop-bridge-channels.js";
-import { McpAuthorizationLinks } from "./app/mcp-authorization-links.js";
+import { HeldLink } from "./app/held-link.js";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import {
   loadDesktopUpdateFollowRecord,
@@ -165,7 +165,12 @@ import { DesktopAccessProjection } from "./connections/access-projection.js";
 import { DesktopDeploymentProbe } from "./connections/deployment-probe.js";
 import { DeploymentCatalogStore, DesktopUpdatesService } from "@opensteer/client/connections";
 import type { DeploymentId } from "@opensteer/core";
-import { computerUseIconMaxBase64Length } from "@opensteer/protocol";
+import {
+  companyJoinPath,
+  computerUseIconMaxBase64Length,
+  parseAgentConnectionDeepLink,
+  parseCompanyDeepLink,
+} from "@opensteer/protocol";
 import {
   desktopComputerUseOffInTrial,
   resolveDesktopAppBranding,
@@ -304,7 +309,6 @@ import {
   portableComputerUseHelperLocation,
   resolvePortableComputerUseHelper,
 } from "./computer-use/platform/sidecar.js";
-import { computerName } from "./supervisor/computer-name.js";
 import { desktopComputerUseTeamId } from "./computer-use/release-identity.js";
 import { bundledPasswordsBrokerPath } from "./passwords/paths.js";
 import { PasswordsService } from "./passwords/passwords-service.js";
@@ -335,6 +339,10 @@ import { desktopBrowserExit } from "./browser-exit/macos.js";
 import { PowerKeepAwakeService, keepAwakePreferenceFileStore } from "./app/power-keep-awake.js";
 import { DesktopMenuBar } from "./app/menu-bar.js";
 import { homeHostApi, hostApiData } from "./connections/desktop-host-api.js";
+import { computerName } from "@opensteer/shared/computerName";
+import { SystemFolder } from "@opensteer/shared/systemFolder";
+import { systemFolderPlace } from "@opensteer/shared/systemFolderTrust";
+import { CompanyAttachRule } from "./company/company-attach.js";
 import {
   bundledChromeNativeHostPath,
   chromeNativeHostSocketPath,
@@ -373,9 +381,10 @@ const integrationAuthorizations = new DesktopIntegrationAuthorizations(
 const desktopOAuthLinks = {
   accept: (url: string) => integrationAuthorizations.accept(url) || oauthDeepLinks.accept(url),
 };
-const mcpAuthorizationLinks = new McpAuthorizationLinks(
-  new URL(embeddedRelease.oauth.hostCallback).protocol.slice(0, -1),
-);
+const linkScheme = new URL(embeddedRelease.oauth.hostCallback).protocol.slice(0, -1);
+const mcpAuthorizationLinks = new HeldLink((url) => parseAgentConnectionDeepLink(url, linkScheme));
+const companyLinks = new HeldLink((url) => parseCompanyDeepLink(url, linkScheme));
+const opensPage = (url: string) => mcpAuthorizationLinks.accept(url) || companyLinks.accept(url);
 const webLinks = new DesktopWebLinks((message) => {
   void app
     .whenReady()
@@ -470,7 +479,7 @@ app.on("window-all-closed", () => {
   // notification streams until Quit Opensteer Completely is requested.
 });
 app.on("open-url", (event, url) => {
-  if (mcpAuthorizationLinks.accept(url)) {
+  if (opensPage(url)) {
     event.preventDefault();
     if (!shutdown.requested) void activeMainProcess?.activate().catch(reportFatal);
     return;
@@ -485,8 +494,7 @@ app.on("open-url", (event, url) => {
   event.preventDefault();
 });
 app.on("second-instance", (_event, argv) => {
-  for (const url of argv)
-    if (!mcpAuthorizationLinks.accept(url)) routeDesktopUrl(url, desktopOAuthLinks, webLinks);
+  for (const url of argv) if (!opensPage(url)) routeDesktopUrl(url, desktopOAuthLinks, webLinks);
   if (!shutdown.requested) void activeMainProcess?.activate().catch(reportFatal);
 });
 
@@ -579,7 +587,7 @@ async function startDesktop(): Promise<void> {
   if (loaded.config.updates && (await offerMoveToApplications(reportEvent))) return;
   shutdown.signal.throwIfAborted();
   for (const url of process.argv)
-    if (!mcpAuthorizationLinks.accept(url)) routeDesktopUrl(url, desktopOAuthLinks, webLinks);
+    if (!opensPage(url)) routeDesktopUrl(url, desktopOAuthLinks, webLinks);
   await runDesktop(loaded, privateFiles);
 }
 
@@ -1478,6 +1486,14 @@ async function runDesktop(
   // Main reads and writes each Home under that Home's own sign-in, selected or not.
   const homeApi = homeHostApi(hostTransport);
   const ownerHost = (deploymentId: string) => homeApi(DeploymentIdSchema.parse(deploymentId));
+  // Before anything starts here: which company IT tied this computer to, if any.
+  const systemFolder = new SystemFolder(systemFolderPlace(processSupervisorExecutable));
+  const companyAttach = new CompanyAttachRule({
+    folder: () => systemFolder.read(),
+    own: async () => (await personalFiles.load())?.deploymentId ?? null,
+    api: homeApi,
+  });
+  await companyAttach.read();
   const powerKeepAwake = new PowerKeepAwakeService({
     powerSaveBlocker,
     powerMonitor,
@@ -1535,6 +1551,7 @@ async function runDesktop(
   }
   const localRunner = new LocalRunnerService(loaded.config, {
     ...(browserExit ? { browserExit } : {}),
+    assertMayAttach: (deploymentId) => companyAttach.assertMayAttach(deploymentId),
     onFinishingSignIn: (ms) => shutdown.allowLonger(ms),
     agentsStoppedSince: () => localStop.agentsStoppedSince,
     onUncontainedBoot: (mode: string) => localStop.noteUncontainedBoot(mode),
@@ -2267,12 +2284,13 @@ async function runDesktop(
         };
       },
     },
-    hostSession: {
+    company: companyAttach,
+    hostSession: companyAttach.guard({
       abandonAuthorization: (deploymentId) => hostSessions.abandonAuthorization(deploymentId),
       closeCurrent: async () => hostTransport.closeAllConnections(),
       establish: (deploymentId, interactive) => hostSessions.establish(deploymentId, interactive),
       subscribe: (listener) => hostSessions.subscribe(listener),
-    },
+    }),
     // This computer as the account's main computer: the one reconciler that links it and lets the
     // person's other devices reach it, and Sign out stopping it. Remote access is no longer a
     // switch anyone sets; the reconciler asks for it whenever it is not on, which is also how an
@@ -2934,7 +2952,23 @@ async function runDesktop(
         desktopNotifications.setWindowOpen(false);
       });
       let detachMcpAuthorization = () => {};
+      let detachCompany = () => {};
       contents.on("did-finish-load", () => {
+        detachCompany();
+        detachCompany = companyLinks.attach((server) => {
+          const page = contents.isDestroyed()
+            ? null
+            : admittedDesktopUi(contents.getURL(), admitsHomeUi);
+          if (!page) return;
+          companyLinks.clear();
+          // Signed out or in setup, the app opens at this address once it is ready.
+          const route = companyJoinPath(server);
+          void (
+            page.kind === "home"
+              ? desktopHomeUi.openStandard(route)
+              : contents.executeJavaScript(appRouteScript(route))
+          ).catch((error: unknown) => reportNonFatal("desktop.company-link", error));
+        });
         detachMcpAuthorization();
         detachMcpAuthorization = mcpAuthorizationLinks.attach((target) => {
           if (contents.isDestroyed()) return;
@@ -2954,6 +2988,7 @@ async function runDesktop(
           workspaceContents = null;
         }
         detachMcpAuthorization();
+        detachCompany();
       });
       // Electron never tells main's Host route its page went away, so neither does the page's
       // cancel; what that page asked for ends with it. The bundled app runs in this one window,
@@ -3840,7 +3875,8 @@ async function runDesktop(
   // Opened at login or back from a background update: straight to the menu bar.
   if (!openWindow) background.windowVisibility(false);
   const starting = mainProcess.start({ openWindow });
-  if (webLinks.pending || mcpAuthorizationLinks.pending) void mainProcess.activate();
+  if (webLinks.pending || mcpAuthorizationLinks.pending || companyLinks.pending)
+    void mainProcess.activate();
   await starting;
   if (!shutdown.requested) {
     // Pre-warm the hidden encoder renderer and codec probe off the launch critical path so

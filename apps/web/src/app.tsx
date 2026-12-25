@@ -23,7 +23,7 @@ import {
   type InitialOwnerClaimInput,
   type PasswordSignInInput,
 } from "@opensteer/client/host";
-import { useHostSnapshot } from "@opensteer/client/react";
+import { useCompanyGated, useHostSnapshot } from "@opensteer/client/react";
 import { useConnectionGate, useConnectionInterrupted } from "./components/connection-shell.js";
 import { authorizationErrorScreen, consumeOAuthErrorQuery } from "./account/auth-error-query.js";
 import { NativeOAuthConsent, useNativeOAuthQuery } from "./account/native-oauth-consent.js";
@@ -45,6 +45,7 @@ import {
   subscribePluginSignInReturns,
 } from "./integrations/plugin-sign-in-surface.js";
 import { UnreachableHomeLine } from "./components/asleep-moment.js";
+import { CompanyGate } from "./components/company/company-lazy.js";
 import { BrowserAccount, SignInAgain, useGateHome } from "./components/browser-account.js";
 import { websiteSignInOrigin } from "./portal/account-portal.js";
 
@@ -179,6 +180,8 @@ function AppScreens({
     home: gateHome,
   });
   const gate = continuingSetup && !interrupted ? null : appGate;
+  // The Home waits for its company: its screen takes the window, whatever was open in it.
+  const companyGated = useCompanyGated(hostClient.connection);
   const [recoveryToken] = useState(takeRecoveryToken);
   const nativeOAuthQuery = useNativeOAuthQuery();
   const [authorizationError, setAuthorizationError] = useState(() =>
@@ -414,6 +417,18 @@ function AppScreens({
       />
     );
   }
+
+  if (companyGated)
+    return (
+      <Suspense fallback={null}>
+        <CompanyGate
+          bridge={desktopBridge}
+          hostClient={hostClient}
+          onSignOut={requestSignOut}
+          ownComputer={desktopDeployment?.onThisComputer === true}
+        />
+      </Suspense>
+    );
 
   if (
     snapshot.session === "authentication-required" &&
