@@ -1776,27 +1776,6 @@ export class BrowserController {
     message: Extract<BrowserClientMessage, { type: "input.cancel" }>,
   ): Promise<void> {
     await Promise.all(this.cancelProducerOperations(message).map(({ done }) => done));
-    if (producerLeft(message)) await this.endHover(inputProducer(message), message.surfaceId);
-  }
-
-  /**
-   * Takes the pointer of a viewer that is gone off the pages it was the last to point at, in turn
-   * with everybody's input. One that only pointed holds nothing else by now. An agent's stays: each
-   * of its programs lets go of the page at its end, and the next goes on in the menu it opened.
-   */
-  private async endHover(producer: string, only?: BrowserSurfaceId): Promise<void> {
-    await Promise.all(
-      [...this.hoverOwners].flatMap(([surfaceId, { owner }]) =>
-        owner === producer && (!only || only === surfaceId)
-          ? [
-              this.inputLane(surfaceId).enqueue(
-                { type: "input.cancel", producerId: producer, ended: true },
-                true,
-              ),
-            ]
-          : [],
-      ),
-    );
   }
 
   private cancelProducerOperations(
@@ -1807,9 +1786,20 @@ export class BrowserController {
     this.canceledGenerations.set(producer, message.inputGeneration ?? 0);
     if (this.canceledGenerations.size > 256)
       this.canceledGenerations.delete(this.canceledGenerations.keys().next().value!);
+    // The pointer of a viewer that is gone leaves the page, before anything sent after this. One that
+    // only pointed may have no lane by now. An agent's stays: each of its programs lets go of the
+    // page at its end, and the next goes on in the menu it opened.
+    const pointedAt = new Set<BrowserSurfaceId>();
+    if (producerLeft(message))
+      for (const [surfaceId, { owner }] of this.hoverOwners)
+        if (owner === producer) {
+          pointedAt.add(surfaceId);
+          this.inputLane(surfaceId);
+        }
     return [...this.lanes].flatMap(([surfaceId, lane]) => {
       if (message.surfaceId && message.surfaceId !== surfaceId) return [];
       const concerned =
+        pointedAt.has(surfaceId) ||
         lane.contains((entry) => inputProducer(entry) === producer) ||
         this.liveGesture(surfaceId)?.owner === producer ||
         this.keyOwners.get(surfaceId) === producer;

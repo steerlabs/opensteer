@@ -5120,6 +5120,31 @@ describe("BrowserController", () => {
       Object.assign(page, { ownPointerHovers: () => true });
       await cancel(second, { ended: true });
       expect(left()).toBe(2);
+      Object.assign(page, { ownPointerHovers: undefined });
+      // It lost focus and left while its own move was still under way.
+      await Promise.all([move(first), cancel(first), cancel(first, { ended: true })]);
+      expect(left()).toBe(3);
+      // It comes back and presses at once: the press is of the page it came back to, and is held.
+      await move(first);
+      await vi.advanceTimersByTimeAsync(250);
+      const leaving = cancel(first, { releaseViewport: true });
+      const back = controller.handle({
+        type: "input.pointer",
+        action: "down",
+        button: "left",
+        surfaceId,
+        viewportWidth: 1280,
+        viewportHeight: 720,
+        x: 0.5,
+        y: 0.5,
+        producerId: first,
+        inputGeneration: ++inputGeneration,
+      });
+      await Promise.all([leaving, back]);
+      expect(left()).toBe(4);
+      expect(commandsNamed("Input.dispatchMouseEvent", page).at(-1)?.parameters).toMatchObject({
+        type: "mousePressed",
+      });
     } finally {
       vi.useRealTimers();
       Object.assign(page, { ownPointerHovers: undefined });
