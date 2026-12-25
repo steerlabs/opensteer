@@ -785,12 +785,12 @@ integration.sequential("Run recovery acceptance", () => {
     expect(textOf(message.content)).toContain("Started, completion unknown:");
     expect(textOf(message.content)).toContain("sleep 600 # recovery acceptance");
     expect(textOf(message.content)).toMatch(/Check before repeating anything with side effects/iu);
-    // An update lets the engine finish its writing: nothing is quoted again.
+    // The computer ran on, so what the engine had written is there: nothing is quoted again.
     expect(textOf(message.content)).not.toContain("Quoted input");
     expect(alive(child.pid)).toBe(false);
     await finish(current, runId);
   }, 120_000);
-  it("4a. says after a crash what a conversation without its last minute lacks", async () => {
+  it("4a. says after a power loss what a conversation without its last minute lacks", async () => {
     const current = await start({ child: true, engineArguments: ["--recovery-tool"] });
     const { runId } = await held(current);
     await current.active.waitForToolStart(runId);
@@ -801,6 +801,14 @@ integration.sequential("Run recovery acceptance", () => {
       .select("messages.content")
       .where("threadInputs.runId", "=", runId)
       .executeTakeFirstOrThrow();
+    // What a new start of the computer itself looks like to the Home.
+    const powerLoss = () =>
+      database
+        .updateTable("runAttempts")
+        .set({ machineBootId: "before-the-loss" })
+        .where("runId", "=", runId)
+        .execute();
+    await powerLoss();
     // The Home saw this step end, and the engine's own file may not have it.
     const open = await database
       .selectFrom("toolCalls")
@@ -836,6 +844,7 @@ integration.sequential("Run recovery acceptance", () => {
       async () => (await inputState(current.active, first)).state === "delivered",
       "the note is read",
     );
+    await powerLoss();
     await current.active.crashRunner(async () => {}, { killSupervisors: true });
     const again = textOf((await recovery(current, runId, 3)).content);
     expect(again).toContain(textOf(input.content));
@@ -1744,9 +1753,14 @@ integration.sequential("Run recovery acceptance", () => {
         "initial conversation opened",
       );
       await current.active.restartRunner();
-      const said = textOf((await recovery(current, runId)).content);
-      expect(said).toContain("Quoted input");
+      await recovery(current, runId);
       await finish(current, runId);
+      // What the new conversation reads first holds the person's own words.
+      expect(
+        textOf(
+          (await current.captures()).filter((e) => e.recoveryTurn).at(-1)!.recoveryTurn!.input,
+        ),
+      ).toContain("Finish the recovery acceptance task.");
       expect(
         (await current.captures()).filter((entry) => entry.method === "thread/start"),
       ).toHaveLength(2);

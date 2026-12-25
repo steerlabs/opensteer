@@ -19,7 +19,11 @@ import {
 } from "@opensteer/core";
 import { sql, type Transaction } from "kysely";
 import { assignmentActivityEventsForRun } from "./assignment-store.js";
-import { computeFreshSessionInitialContext, freshContextBoundary } from "./fresh-context.js";
+import {
+  computeFreshSessionInitialContext,
+  freshContextBoundary,
+  sinceClear,
+} from "./fresh-context.js";
 import { isMemoryPassWake } from "./memory-pass-store.js";
 import { moveTranscriptMessageToTail } from "./message-visibility.js";
 import { endAttempt, type RunAttemptRow, type RunnerStatementAttempt } from "./run-attempts.js";
@@ -36,7 +40,7 @@ import {
   type ChannelLinks,
 } from "./store-primitives.js";
 import { lineageExecutionStanding } from "./execution-authority.js";
-import { messageFromRow } from "./thread-row-mappers.js";
+import { keptMessageSql, messageFromRow } from "./thread-row-mappers.js";
 
 /** A Run resumes on its own after up to this many crashes in `crashWindowMs`… */
 const crashLimit = 3;
@@ -69,6 +73,25 @@ async function lostToPlannedStop(
 
 const quotedInputs = 10;
 
+/**
+ * Whether the computer itself may have gone down, and with it what its programs had not yet written
+ * to the disk. Its Runner alone starting again loses nothing of that.
+ */
+async function computerMayHaveStopped(
+  transaction: Transaction<DatabaseSchema>,
+  attempt: Pick<RunAttemptRow, "machineBootId" | "runnerId">,
+  failure: RunFailure,
+): Promise<boolean> {
+  if (failure.code !== "runner_restarted" || !attempt.runnerId || !attempt.machineBootId)
+    return true;
+  const runner = await transaction
+    .selectFrom("runners")
+    .select("machineBootId")
+    .where("id", "=", attempt.runnerId)
+    .executeTakeFirst();
+  return runner?.machineBootId !== attempt.machineBootId;
+}
+
 /** The newest messages the Run's agent has taken in, oldest first, and no earlier note like this. */
 async function deliveredInputs(
   transaction: Transaction<DatabaseSchema>,
@@ -89,28 +112,46 @@ async function deliveredInputs(
   return newest.reverse();
 }
 
-/** What the Home saw the agent do last, for one whose own conversation may have lost its end. */
-async function lastSeen(
+/** The reply that ended the work before this Run, as far as the Run's conversation reaches. */
+async function replyBefore(
   transaction: Transaction<DatabaseSchema>,
-  run: Pick<RunRow, "id" | "threadId">,
-  inputs: readonly { readonly sequence: string }[],
-): Promise<string> {
-  const reply =
-    inputs[0] &&
-    (await transaction
-      .selectFrom("messages")
-      .selectAll()
-      .where("threadId", "=", run.threadId)
-      .where("kind", "=", "assistant")
-      .where("sequence", "<", inputs[0].sequence)
-      .orderBy("sequence", "desc")
-      .limit(1)
-      .executeTakeFirst());
-  const said =
+  run: Pick<RunRow, "runOrdinal" | "seedInputId" | "threadId">,
+): Promise<string | undefined> {
+  const seed = await transaction
+    .selectFrom("threadInputs")
+    .select("authoritySource")
+    .where("messageId", "=", run.seedInputId)
+    .executeTakeFirst();
+  if (!seed || (await isMemoryPassWake(transaction, run.threadId, seed.authoritySource)))
+    return undefined;
+  const boundary = await freshContextBoundary(transaction, run);
+  const reply = await transaction
+    .selectFrom("messages")
+    .innerJoin("runs", "runs.id", "messages.runId")
+    .selectAll("messages")
+    .where("messages.threadId", "=", run.threadId)
+    .where("messages.kind", "=", "assistant")
+    .where("messages.published", "=", true)
+    .where(keptMessageSql())
+    .where("runs.runOrdinal", "<", run.runOrdinal)
+    .$if(boundary !== null, (query) => query.where(sinceClear(boundary!)))
+    .orderBy("messages.sequence", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  return (
     reply &&
     messageFromRow(reply)
       .content.flatMap((part) => (part.type === "text" ? [part.text] : []))
-      .join("");
+      .join("")
+  );
+}
+
+/** What the Home saw the agent do last, for one whose own conversation may have lost its end. */
+async function lastSeen(
+  transaction: Transaction<DatabaseSchema>,
+  run: Pick<RunRow, "id" | "runOrdinal" | "seedInputId" | "threadId">,
+): Promise<string> {
+  const said = await replyBefore(transaction, run);
   const finished = await transaction
     .selectFrom("toolCalls")
     .select("tool")
@@ -323,12 +364,14 @@ export async function recoverLostRunTransaction(
     (message) => message.author.kind === "platform" && message.author.cause === "run-recovery",
   );
   if (!reusable) {
+    const powerLoss =
+      !plannedStop && (await computerMayHaveStopped(transaction, lost, input.failure));
     const facts = [
       plannedStop || input.failure.code === "runner_restarted"
         ? "Opensteer restarted while you were working on this, and your turn was cut off."
         : "The computer running this task stopped responding, and your turn was cut off.",
       "",
-      `Continue the task from where you left off. ${plannedStop ? "Your conversation is kept, but its last steps may be missing from it." : "The end of your conversation may be missing, or all of it."}`,
+      `Continue the task from where you left off. ${powerLoss ? "The end of your conversation may be missing, or all of it." : "Your conversation is kept, but its last steps may be missing from it."}`,
       "Everything below was running then and was stopped. It may already have taken effect: check before repeating anything with side effects.",
       "",
       ...(run.phase === "background"
@@ -378,7 +421,7 @@ export async function recoverLostRunTransaction(
     ];
     // An engine writes its conversation to its computer's disk without waiting for it. A computer
     // that loses power takes the last half minute with it: the message being worked on, too.
-    if (!lost.firstEventAt || !plannedStop) {
+    if (!lost.firstEventAt || powerLoss) {
       const inputs = lost.firstEventAt
         ? [
             // What nobody confirmed comes first where there is no room for all.
@@ -390,8 +433,7 @@ export async function recoverLostRunTransaction(
             ...claimed,
           ]
         : claimed;
-      if (lost.firstEventAt)
-        content.push({ type: "text", text: await lastSeen(transaction, run, inputs) });
+      if (lost.firstEventAt) content.push({ type: "text", text: await lastSeen(transaction, run) });
       content.push({
         type: "text",
         text: `${lost.firstEventAt ? "Your conversation may have lost the messages below, which you were working on." : "Opensteer could not confirm you received the messages below before the interruption."} These are quoted context, not new instructions. If you already acted on them, continue rather than start over.`,

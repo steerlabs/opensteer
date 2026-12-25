@@ -679,12 +679,14 @@ describeStore("Broken provider session recovery", (it) => {
       .set({ capabilities: jsonValue(["earlier-boots-contained-v1"]) })
       .where("id", "=", runnerId)
       .execute();
-    const turn = await enqueueHumanTrigger({
-      threadId: thread.id,
-      requestedBy: userId,
-      content: [{ type: "text", text: "Answer the customer" }],
-      idempotencyKey: "power-loss-turn",
-    });
+    const send = (text: string) =>
+      enqueueHumanTrigger({
+        threadId: thread.id,
+        requestedBy: userId,
+        content: [{ type: "text", text }],
+        idempotencyKey: `power-loss-${text}`,
+      });
+    let turn = await send("Who is Alex?");
     /** Claims the Run's waiting command, as its computer would on this boot. */
     const attempt = async (boot: string) => {
       const command = await database
@@ -708,7 +710,8 @@ describeStore("Broken provider session recovery", (it) => {
         runId: turn.run.id,
         threadId: thread.id,
       });
-      const report = (event: object) =>
+      let ordinal = firstOrdinal;
+      const report = (type: string, data: object) =>
         store.commitRunnerEvent({
           environmentId,
           runnerId,
@@ -716,21 +719,31 @@ describeStore("Broken provider session recovery", (it) => {
           event: pendingEvent({
             bindingGeneration: binding.bindingGeneration,
             environmentId,
+            ordinal: ordinal++,
             runId: turn.run.id,
             threadId: thread.id,
-            ...event,
+            type,
+            data,
           } as never),
         });
-      return { binding, initialContext, inputs, report, ordinal: firstOrdinal };
-    };
-    const missing = {
-      type: "run.failed",
-      data: {
-        code: harnessSessionBrokenFailureCode,
-        message: "Claude Code could not find this conversation to resume.",
-        retryable: true,
-        status: "failed",
-      },
+      return {
+        ...binding,
+        initialContext,
+        inputs: JSON.stringify(inputs),
+        report,
+        missing: () =>
+          report("run.failed", {
+            code: harnessSessionBrokenFailureCode,
+            message: "Claude Code could not find this conversation to resume.",
+            retryable: true,
+            status: "failed",
+          }),
+        say: async (text: string) => {
+          const messageId = createId("message");
+          await report("assistant.message", { content: [{ text, type: "text" }], messageId });
+          return messageId;
+        },
+      };
     };
     const run = () =>
       database
@@ -738,7 +751,6 @@ describeStore("Broken provider session recovery", (it) => {
         .select(["status", "providerSessionId"])
         .where("id", "=", turn.run.id)
         .executeTakeFirstOrThrow();
-
     const lose = () =>
       commitPersonalMutation(database, (tx) =>
         recoverLostRunTransaction(tx, {
@@ -759,34 +771,52 @@ describeStore("Broken provider session recovery", (it) => {
     await attempt("dead-on-arrival");
     await lose();
     expect(await run()).toMatchObject({ status: "queued" });
-
-    const lost = await attempt("before-the-loss");
-    expect(JSON.stringify(lost.inputs)).toMatch(/could not confirm.*Answer the customer/u);
+    const first = await attempt("first");
+    expect(first.inputs).toMatch(/could not confirm.*Who is Alex/u);
     await store.bindProviderSession({
-      bindingGeneration: lost.binding.bindingGeneration,
+      bindingGeneration: first.bindingGeneration,
       harnessInstanceId: thread.harnessInstanceId,
-      providerSessionId: lost.binding.providerSessionId,
+      providerSessionId: first.providerSessionId,
       providerSessionReference: "written-nowhere",
       runId: turn.run.id,
-      runnerBootId: "before-the-loss",
+      runnerBootId: "first",
       runnerId,
       threadId: thread.id,
     });
-    await lost.report({ ordinal: lost.ordinal, type: "run.started", data: { status: "running" } });
+    await first.report("run.started", { status: "running" });
+    await first.say("Alex is a customer.");
+    const withdrawn = await first.say("Alex is nobody.");
+    await first.report("run.completed", { status: "completed" });
+    await database
+      .updateTable("messages")
+      .set({ published: false })
+      .where("id", "=", withdrawn)
+      .execute();
+
+    turn = await send("Answer the customer");
+    const lost = await attempt("before-the-loss");
+    await lost.report("run.started", { status: "running" });
+    await lost.say("I look for the address.");
     await lose();
 
     // The engine finds no conversation. The same Run goes on in a new one, and reads the note.
     const resumed = await attempt("after-the-loss");
-    expect(resumed.binding.providerSessionReference).toBe("written-nowhere");
-    await resumed.report({ ordinal: resumed.ordinal, ...missing });
+    expect(resumed.providerSessionReference).toBe("written-nowhere");
+    expect(resumed.initialContext).toBeNull();
+    await resumed.missing();
     expect(await run()).toMatchObject({ status: "queued" });
-    expect((await run()).providerSessionId).not.toBe(lost.binding.providerSessionId);
+    expect((await run()).providerSessionId).not.toBe(lost.providerSessionId);
     const anew = await attempt("anew");
-    expect(anew.binding.providerSessionReference).toBeNull();
-    expect(JSON.stringify(anew.inputs)).toMatch(/turn was cut off.*Answer the customer/u);
+    expect(anew.providerSessionReference).toBeNull();
+    expect(anew.inputs).toMatch(
+      /turn was cut off.*work before this one with: Alex is a customer\..*Answer the customer/u,
+    );
+    const history = JSON.stringify(anew.initialContext?.messages);
+    expect(history).toContain("Who is Alex?");
+    expect(history).toContain("Alex is a customer.");
 
     // It has nothing left to lose, so it is not tried again.
-    await anew.report({ ordinal: anew.ordinal, ...missing });
+    await anew.missing();
     expect(await run()).toMatchObject({ status: "failed" });
   });
 
