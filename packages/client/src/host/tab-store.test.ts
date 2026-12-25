@@ -538,6 +538,31 @@ describe("TabStore", () => {
     expect(store.pendingLocalCloseCount).toBe(0);
   });
 
+  it("keeps a closed reopened tab hidden against a stale list even before the Home listed it", () => {
+    const store = new TabStore();
+    const first = tab("first");
+    const reopened = tab("reopened", "Third", { generation: 3 });
+    const later = tab("reopened", "Fifth", { generation: 5 });
+    store.seed({ tabs: [first], layout: layout(5, "first"), complete: false });
+    store.upsertLocalTab(reopened);
+    store.markLocalClosed(reopened.tabId);
+    // A stale snapshot from before the close arrives with the same generation that was closed.
+    store.replaceCurrent({
+      tabs: [first, reopened],
+      layout: layout(5, "first", "reopened"),
+      complete: true,
+    });
+    expect(store.strip.ordered).toEqual(["first"]);
+    // Only a later generation shows it again.
+    store.replaceCurrent({
+      tabs: [first, later],
+      layout: layout(7, "first", "reopened"),
+      complete: true,
+    });
+    expect(store.strip.ordered).toEqual(["first", "reopened"]);
+    expect(store.get(later.tabId)?.title).toBe("Fifth");
+  });
+
   it("keeps place snapshots stable across navigation patches and reprojects display changes", () => {
     const tabs = new TabStore();
     const row = tab("place");

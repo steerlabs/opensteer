@@ -403,8 +403,11 @@ export class TabStore implements TabsReadModel {
     return true;
   }
   #hide(tabId: TabId, revision: number, generation?: number): void {
-    const known = this.#authoritativeRows.get(tabId)?.generation;
-    this.#localClosed.set(tabId, { revision, generation: generation ?? known ?? 1 });
+    const known = Math.max(
+      this.#rows.get(tabId)?.generation ?? 1,
+      this.#authoritativeRows.get(tabId)?.generation ?? 1,
+    );
+    this.#localClosed.set(tabId, { revision, generation: generation ?? known });
   }
 
   /** Apply a partial sync atomically, preserving every untouched row and newer stream layout. */
