@@ -1043,7 +1043,7 @@ fetch_recipe() {
       args=(--noproxy '*' --resolve "$name")
     fi
     url=$(curl -q --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 120 \
-      --max-filesize 16777216 "${args[@]}" --output "$bundle" --write-out '%{redirect_url}' -- "$url") ||
+      --max-filesize 16777216 "${args[@]}" --output "$bundle" --write-out '%{redirect_url}' --globoff -- "$url") ||
       { echo 'The recipe could not be downloaded.' >&2; return 1; }
     [[ -n $url ]] || break
     [[ $hop == first && ${#url} -le 4096 && $url =~ ^https://[^@/?#[:space:]]+/[^#[:space:]]*$ ]] ||

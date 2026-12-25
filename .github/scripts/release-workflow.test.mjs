@@ -295,7 +295,7 @@ test("read-only preflight, secret-free discovery and only stable publication app
       contents: ["discover", "draft", "publish-insider", "publish-stable"].includes(name)
         ? "write"
         : "read",
-      ...(name === "preflight" ? { actions: "read" } : {}),
+      ...(["preflight", "home-publish"].includes(name) ? { actions: "read" } : {}),
       // Account and Windows signing federate the run's identity; neither holds a secret.
       ...(["account", "build-windows"].includes(name) ? { "id-token": "write" } : {}),
       ...(name === "home-publish" ? { packages: "write" } : {}),
@@ -2003,16 +2003,24 @@ test("the Home's images are built without a right, named in the draft, and pushe
   const { "home-images": build, draft, "home-publish": push } = workflow.jobs;
   const enabled = (job, context) =>
     Boolean(runInNewContext(unwrap(job.if), { cancelled: () => false, ...context }));
-  const discovered = (outputs, preview = "") => ({
+  const discovered = (outputs, preview = "", event = "workflow_run", publish = false) => ({
     needs: { preflight: { outputs: { preview } }, discover: { outputs } },
+    github: { event_name: event },
+    inputs: { publish },
   });
   assert.equal(enabled(build, discovered({ skip: "false", reuse: "false" })), true);
   for (const context of [
     discovered({ skip: "true", reuse: "false" }),
     discovered({ skip: "false", reuse: "true" }),
     discovered({ skip: "false", reuse: "false" }, "true"),
+    // A run that stops at the draft would leave one naming images nobody pushed.
+    discovered({ skip: "false", reuse: "false" }, "", "workflow_dispatch"),
   ])
     assert.equal(enabled(build, context), false);
+  assert.equal(
+    enabled(build, discovered({ skip: "false", reuse: "false" }, "", "workflow_dispatch", true)),
+    true,
+  );
   assert.ok(build["timeout-minutes"] <= 25);
   // The build holds no token: only a Stable reads its insider's public release with one.
   for (const step of build.steps)
@@ -2020,21 +2028,33 @@ test("the Home's images are built without a right, named in the draft, and pushe
       JSON.stringify(step).includes("github.token"),
       step.env?.INSIDER_TAG !== undefined,
     );
-  assert.doesNotMatch(JSON.stringify(build), /docker login|skopeo login|publish/u);
+  assert.doesNotMatch(JSON.stringify(build.steps), /login|publish/u);
 
-  const pushing = (published, home) =>
-    enabled(push, {
-      needs: { "publish-insider": { result: published }, draft: { outputs: { home } } },
-    });
-  assert.equal(pushing("success", "true"), true);
+  // Also when it publishes the draft an earlier run left: that one's archives are still there.
+  const pushing = (published) =>
+    enabled(push, { needs: { "publish-insider": { result: published } } });
+  assert.equal(pushing("success"), true);
   for (const result of ["failure", "skipped", "cancelled"])
-    assert.equal(pushing(result, "true"), false, result);
-  assert.equal(pushing("success", ""), false);
+    assert.equal(pushing(result), false, result);
+  const archives = build.steps.find((step) => step.with?.["retention-days"]);
+  assert.equal(archives.with.name, "home-images-${{ needs.preflight.outputs.version }}");
+  // An Insider is built from its own source; pushing and promoting take main's tooling.
+  const ref = (job) => job.steps[0].with.ref;
+  const outputs = { sha: "source", tooling_sha: "tooling" };
+  for (const [channel, expected] of [
+    ["beta", "source"],
+    ["stable", "tooling"],
+  ])
+    assert.equal(
+      render(ref(build), { needs: { preflight: { outputs: { ...outputs, channel } } } }),
+      expected,
+    );
+  assert.equal(ref(push), "${{ needs.preflight.outputs.tooling_sha }}");
   // Nobody waits for the push.
   for (const job of Object.values(workflow.jobs))
     assert.ok(![job.needs ?? []].flat().includes("home-publish"));
 
-  const name = draft.steps.find((step) => step.id === "home");
+  const name = draft.steps.find((step) => step.name === "Name the Home's images in the release");
   const download = draft.steps[draft.steps.indexOf(name) - 1];
   assert.equal(download["continue-on-error"], true);
   for (const step of [download, name])
@@ -2045,7 +2065,6 @@ test("the Home's images are built without a right, named in the draft, and pushe
       mkdirSync(path.join(dir, "bin"));
       mkdirSync(path.join(dir, "prepared"));
       writeFileSync(path.join(dir, "prepared", "release.json"), "apps");
-      writeFileSync(path.join(dir, "output"), "");
       writeFileSync(
         path.join(dir, "bin", "pnpm"),
         works
@@ -2054,17 +2073,12 @@ test("the Home's images are built without a right, named in the draft, and pushe
         { mode: 0o755 },
       );
       execFileSync("bash", ["-eo", "pipefail", "-c", name.run], {
-        env: {
-          PATH: `${path.join(dir, "bin")}:${process.env.PATH}`,
-          RUNNER_TEMP: dir,
-          GITHUB_OUTPUT: path.join(dir, "output"),
-        },
+        env: { PATH: `${path.join(dir, "bin")}:${process.env.PATH}`, RUNNER_TEMP: dir },
       });
       assert.equal(
         readFileSync(path.join(dir, "prepared", "release.json"), "utf8").trim(),
         works ? "home" : "apps",
       );
-      assert.equal(readFileSync(path.join(dir, "output"), "utf8"), works ? "added=true\n" : "");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

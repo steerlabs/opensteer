@@ -25,12 +25,17 @@ const image = (name) => `ghcr.io/steerlabs/opensteer-home-${name}:${version}@${d
 const images = Object.fromEntries(names.map((name) => [name, image(name)]));
 
 /** Runs the script where docker, skopeo, curl and gh are stand-ins that write down what they were asked. */
-function run(t, args, { release, env = {}, readable = true } = {}) {
+function run(t, args, { release, env = {}, readable = true, artifacts = [artifact(1)] } = {}) {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "opensteer-home-images-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(path.join(dir, "bin"));
-  mkdirSync(path.join(dir, "in"));
-  for (const name of names) writeFileSync(path.join(dir, "in", `${name}.tar`), name);
+  writeFileSync(path.join(dir, "artifacts.json"), JSON.stringify({ artifacts }));
+  for (const { id, holds = names } of artifacts) {
+    mkdirSync(path.join(dir, `${id}`));
+    names.forEach((name, index) =>
+      writeFileSync(path.join(dir, `${id}`, `${name}.tar`), holds[index]),
+    );
+  }
   if (release) writeFileSync(path.join(dir, "release.json"), JSON.stringify(release));
   writeFileSync(path.join(dir, "opensteer-home.sh"), "installer");
   const stand = (name, body) =>
@@ -58,24 +63,27 @@ function run(t, args, { release, env = {}, readable = true } = {}) {
   );
   stand(
     "gh",
-    `while (($#)); do case $1 in --pattern) p=$2 ;; --dir) d=$2 ;; esac; shift; done; cp "${dir}/$p" "$d/$p"`,
+    `if [[ $1 == api ]]; then
+      case $* in
+        */zip) id=\${2%/zip}; cd "${dir}/\${id##*/}" && zip -q - *.tar ;;
+        *) while [[ $1 != --jq ]]; do shift; done; jq -r "$2" "${dir}/artifacts.json" ;;
+      esac
+      exit
+    fi
+    while (($#)); do case $1 in --pattern) p=$2 ;; --dir) d=$2 ;; esac; shift; done; cp "${dir}/$p" "$d/$p"`,
   );
   const out = path.join(dir, "out");
-  const result = spawnSync(
-    "bash",
-    [script, ...args.map((arg) => arg.replace("OUT", out).replace("IN", path.join(dir, "in")))],
-    {
-      cwd: root,
-      encoding: "utf8",
-      env: {
-        PATH: `${path.join(dir, "bin")}:${process.env.PATH}`,
-        HOME: dir,
-        VERSION: version,
-        SHA: sha,
-        ...env,
-      },
+  const result = spawnSync("bash", [script, ...args.map((arg) => arg.replace("OUT", out))], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      PATH: `${path.join(dir, "bin")}:${process.env.PATH}`,
+      HOME: dir,
+      VERSION: version,
+      SHA: sha,
+      ...env,
     },
-  );
+  });
   const calls = existsSync(path.join(dir, "calls"))
     ? readFileSync(path.join(dir, "calls"), "utf8")
     : "";
@@ -85,6 +93,16 @@ function run(t, args, { release, env = {}, readable = true } = {}) {
     calls,
     out,
     home: existsSync(part) ? JSON.parse(readFileSync(part, "utf8")) : undefined,
+  };
+}
+/** An artifact as GitHub lists it: what a run on main left, unless `change` says otherwise. */
+function artifact(id, change = {}) {
+  return {
+    id,
+    created_at: `2026-12-25T00:00:0${id}Z`,
+    expired: false,
+    workflow_run: { head_branch: "main", repository_id: 7, head_repository_id: 7 },
+    ...change,
   };
 }
 const published = (change = {}) => ({
@@ -98,7 +116,7 @@ const published = (change = {}) => ({
 const publishEnv = {
   TAG: `v${version}-insider`,
   GITHUB_ACTOR: "actor",
-  GITHUB_TOKEN: "secret-token",
+  GH_TOKEN: "secret-token",
 };
 
 test("build names each image by version and digest, packs the installer and pushes nothing", (t) => {
@@ -123,7 +141,7 @@ test("build names each image by version and digest, packs the installer and push
 });
 
 test("publish pushes exactly the images the published release names, then reads them without a login", (t) => {
-  const { status, stderr, calls } = run(t, ["publish", "IN"], {
+  const { status, stderr, calls } = run(t, ["publish", "OUT"], {
     release: published(),
     env: publishEnv,
   });
@@ -146,19 +164,57 @@ test("publish refuses another source or another image before it signs in", (t) =
   for (const release of [
     published({ sourceSha: "b".repeat(40) }),
     published({ tag: "v9.9.9-insider" }),
-    published({ home: undefined }),
+    published({ version: "9.9.9" }),
     published({
       home: { images: { ...images, gateway: image("host").replace("home-host", "home-gateway") } },
     }),
   ]) {
-    const { status, calls } = run(t, ["publish", "IN"], { release, env: publishEnv });
+    const { status, calls } = run(t, ["publish", "OUT"], { release, env: publishEnv });
     assert.notEqual(status, 0);
     assert.doesNotMatch(calls, /login|copy/u);
   }
 });
 
+test("publish takes the archives an earlier run on main left, and nobody else's", (t) => {
+  const foreign = {
+    workflow_run: { head_branch: "main", repository_id: 7, head_repository_id: 8 },
+  };
+  const branch = {
+    workflow_run: { head_branch: "other", repository_id: 7, head_repository_id: 7 },
+  };
+  const others = ["x", "y", "z"];
+  const found = run(t, ["publish", "OUT"], {
+    release: published(),
+    env: publishEnv,
+    artifacts: [
+      artifact(1, { holds: others }),
+      artifact(2),
+      artifact(3, { ...foreign, holds: others }),
+      artifact(4, { ...branch, holds: others }),
+      artifact(5, { expired: true, holds: others }),
+    ],
+  });
+  assert.equal(found.status, 0, found.stderr);
+  assert.match(found.calls, /artifacts\?name=home-images-0\.2\.160&/u);
+  assert.match(found.calls, /artifacts\/2\/zip/u);
+
+  const none = run(t, ["publish", "OUT"], { release: published(), env: publishEnv, artifacts: [] });
+  assert.notEqual(none.status, 0);
+  assert.match(none.stderr, /No run left the images/u);
+  assert.doesNotMatch(none.calls, /login|copy/u);
+});
+
+test("publish leaves a release without Home images alone", (t) => {
+  const { status, stderr, calls } = run(t, ["publish", "OUT"], {
+    release: published({ home: undefined }),
+    env: publishEnv,
+  });
+  assert.equal(status, 0, stderr);
+  assert.doesNotMatch(calls, /^gh|skopeo/mu);
+});
+
 test("publish says so when nobody can fetch an image without a login", (t) => {
-  const { status, stderr } = run(t, ["publish", "IN"], {
+  const { status, stderr } = run(t, ["publish", "OUT"], {
     release: published(),
     env: publishEnv,
     readable: false,
@@ -178,6 +234,10 @@ test("a Stable takes its insider's images and installer, and none when the insid
     installerSha256: digest("installer").slice(7),
   });
   assert.doesNotMatch(taken.calls, /docker|skopeo/u);
+  const missing = run(t, ["promote", "OUT"], { release: published(), env, readable: false });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /nobody can fetch/u);
+  assert.equal(missing.home, undefined);
   const none = run(t, ["promote", "OUT"], { release: published({ home: undefined }), env });
   assert.equal(none.status, 0, none.stderr);
   assert.equal(none.home, undefined);
