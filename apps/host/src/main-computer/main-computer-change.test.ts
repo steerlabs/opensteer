@@ -512,6 +512,26 @@ describe("a move whose files travel first", () => {
     expect(mainComputerStatus(await state.read())?.stayed?.reason).toBe("write-failed");
   });
 
+  it("hears a Stop that lands between reading what to do and doing it", async () => {
+    const { change, state, account } = await harness({ copies: fakeCopies() });
+    const read = state.read.bind(state);
+    let stopping: Promise<unknown> | undefined;
+    vi.spyOn(state, "read").mockImplementation(async () => {
+      const row = await read();
+      if (!stopping && (row?.change as { step?: string } | null)?.step === "copying") {
+        // The person presses Stop, and it is written down, while this answer is on its way.
+        stopping = change.cancel();
+        await vi.waitFor(() => expect(recorded(state).step).toBe("cancelling"));
+      }
+      return row;
+    });
+    await change.start(cloud);
+    await change.idle();
+    await stopping;
+    expect(state.row!.change).toBeNull();
+    expect(account.transfer?.state).toBe("cancelled");
+  });
+
   it("stops at once when the person stops it, with nothing to unseal", async () => {
     const copies = fakeCopies();
     const { change, state, removed } = await harness({ copies });

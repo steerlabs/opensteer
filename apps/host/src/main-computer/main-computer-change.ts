@@ -517,12 +517,13 @@ export class MainComputerChange {
     for (;;) {
       if (this.#closed) return;
       this.#again = false;
-      const change = await this.#read().catch(() => undefined);
-      if (change === null || change?.step === "waiting") return;
+      // Before the record is read: a Stop that is recorded right after that ends the step too.
       const controller = new AbortController();
       this.#step = controller;
       try {
+        const change = await this.#read().catch(() => undefined);
         if (change === undefined) throw new Error("The main computer's record could not be read");
+        if (change === null || change.step === "waiting") return;
         await this.#advance(change, controller.signal);
         this.#retry.succeeded();
       } catch (error) {
@@ -539,7 +540,11 @@ export class MainComputerChange {
   }
 
   async #pause(ms: number): Promise<void> {
-    if (this.#again) return;
+    if (this.#again) {
+      // Heard once. A step that waits here again and again would otherwise never wait any more.
+      this.#again = false;
+      return;
+    }
     await Promise.race([
       this.#sleep(ms),
       new Promise<void>((resolve) => {
