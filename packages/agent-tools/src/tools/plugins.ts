@@ -35,7 +35,7 @@ const executionOutput = z.object({
   truncated: z.literal(true).optional(),
 });
 const pending =
-  "If the plugin returns a pending executionId, wait for the person to answer in Opensteer, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.";
+  "With a pending executionId, wait for the person's answer in Opensteer, then call plugin_resume with that id. Never answer for them or rerun the plugin. Earlier effects are not rolled back.";
 const discoveryCallers = ["run", "program", "connection"] as const;
 const executionCallers = ["run", "program", "connection"] as const;
 const directExecutionOutput = z
