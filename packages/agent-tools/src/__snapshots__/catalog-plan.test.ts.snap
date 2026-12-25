@@ -3089,7 +3089,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "additionalProperties": false,
       "properties": {
         "accessMode": {
-          "description": "New tasks inherit your access mode. You can narrow it.",
+          "description": "New tasks inherit your access mode. You can narrow it; below full access the task may stop and wait for the person's approval. For advice only, say so in message instead.",
           "enum": [
             "approval-required",
             "auto-accept-edits",
@@ -3483,7 +3483,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "additionalProperties": false,
       "properties": {
         "accessMode": {
-          "description": "New tasks inherit your access mode. You can narrow it.",
+          "description": "New tasks inherit your access mode. You can narrow it; below full access the task may stop and wait for the person's approval. For advice only, say so in message instead.",
           "enum": [
             "approval-required",
             "auto-accept-edits",
