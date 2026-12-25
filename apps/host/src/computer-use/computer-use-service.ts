@@ -511,8 +511,7 @@ export interface ComputerUseServiceOptions {
   /**
    * Which apps an agent is acting in now changed for some of a Mac owner's
    * sessions. It is that person's to know, and to see at once. Acting on in the
-   * same apps changes nothing. `began` when an agent started in one, not when it
-   * has only been quiet for a while.
+   * same apps changes nothing.
    */
   readonly onPresenceChanged?: (
     ownerUserId: UserId,
@@ -521,7 +520,6 @@ export interface ComputerUseServiceOptions {
       readonly actingDisplay?: boolean;
       readonly sessionId: ComputerUseSessionId;
     }[],
-    began: boolean,
   ) => void;
   readonly actingWindowMs?: number;
   /** Who a Run's work acts for: its task, while the Run is still attached and live. */
@@ -1404,7 +1402,13 @@ export class ComputerUseService {
           !mayHaveEffect,
         );
       }
-      if (outcome.code === "busy") releaseApp();
+      // These the computer refuses before it takes the app for this session.
+      if (
+        outcome.code === "busy" ||
+        outcome.code === "app-not-found" ||
+        outcome.code === "app-not-allowed"
+      )
+        releaseApp();
       this.#forgetAfter(session, outcome.code);
       throw new ComputerUseError(
         outcome.code,
@@ -1498,7 +1502,7 @@ export class ComputerUseService {
     const wasUnconfirmed = !session.confirmed;
     session.confirmed = true;
     session.lastUsedAt = this.#now();
-    if (wasUnconfirmed || windowChanged) this.#onSessionsChanged();
+    if (wasUnconfirmed || addedApp || windowChanged) this.#onSessionsChanged();
     const owners = this.#appOwners.get(session.deviceId) ?? new Map<string, Session>();
     owners.set(computerUseHolderKey(holdingOf(target)), session);
     this.#appOwners.set(session.deviceId, owners);
@@ -1583,8 +1587,6 @@ export class ComputerUseService {
       );
     }
     session.apps.push(app);
-    // Told here, not once the computer answers: an app whose first call fails is held all the same.
-    if (session.confirmed) this.#onSessionsChanged();
     return true;
   }
 
@@ -2735,7 +2737,7 @@ export class ComputerUseService {
   #noteActing(session: Session, appKey: string): void {
     session.actedAt.set(appKey, this.#now());
     if (!session.actingTimer) this.#scheduleActingEnd(session, this.#actingWindowMs);
-    this.#announceActing(session, true);
+    this.#announceActing(session);
   }
 
   /**
@@ -2864,7 +2866,7 @@ export class ComputerUseService {
         for (const [appKey, at] of session.actedAt) {
           if (now - at >= this.#actingWindowMs) session.actedAt.delete(appKey);
         }
-        this.#announceActing(session, false);
+        this.#announceActing(session);
         if (session.actedAt.size > 0) {
           const oldest = Math.min(...session.actedAt.values());
           this.#scheduleActingEnd(session, this.#actingWindowMs - (now - oldest));
@@ -2880,7 +2882,7 @@ export class ComputerUseService {
    * session nobody can see yet is announced whole by the machines list once
    * the Mac confirms it, so only a confirmed one is announced here.
    */
-  #announceActing(session: Session, began: boolean): void {
+  #announceActing(session: Session): void {
     if (!session.confirmed || !holdsAnything(session)) return;
     const actingAppKeys = this.#actingAppKeys(session);
     const actingDisplay =
@@ -2889,12 +2891,13 @@ export class ComputerUseService {
     const announced = JSON.stringify([actingAppKeys, actingDisplay]);
     if (announced === session.announcedActing) return;
     session.announcedActing = announced;
-    const change = {
-      actingAppKeys,
-      ...(session.display === null ? {} : { actingDisplay }),
-      sessionId: session.sessionId,
-    };
-    this.#onPresenceChanged(session.ownerUserId, [change], began);
+    this.#onPresenceChanged(session.ownerUserId, [
+      {
+        actingAppKeys,
+        ...(session.display === null ? {} : { actingDisplay }),
+        sessionId: session.sessionId,
+      },
+    ]);
   }
 
   /**

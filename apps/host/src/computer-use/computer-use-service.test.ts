@@ -809,33 +809,27 @@ describe("ComputerUseService", () => {
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(2);
   });
 
-  // Failure mode: an agent that acts every twenty seconds makes every app read the list twice for
-  // each act, once as it begins and once as it goes quiet.
-  it("tells an agent that begins in an app apart from one that only went quiet there", async () => {
+  // Failure mode: one app runs out while the agent goes on in another, nobody is told, and Watch
+  // stays on the one it left.
+  it("tells which apps an agent is still acting in as each one goes quiet", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const told: [readonly string[], boolean][] = [];
-      const slow = harness({
-        onPresenceChanged: (_owner, [session], began) => {
-          told.push([session!.actingAppKeys, began]);
-        },
+      const told: number[] = [];
+      const two = harness({
+        onPresenceChanged: (_owner, [session]) => told.push(session!.actingAppKeys.length),
       });
-      const batch = { actions: [{ keys: "Escape", type: "key" as const }], snapshot: "obs-1" };
-      await observe(slow.service, callable, context);
-      const [[acting]] = told as [[readonly string[], boolean]];
-      expect(acting).toHaveLength(1);
-      for (let acts = 0; acts < 2; acts += 1) {
-        slow.now += computerUseActingWindowMs;
-        await vi.advanceTimersByTimeAsync(computerUseActingWindowMs);
-        await act(slow.service, callable, batch, context);
-      }
-      expect(told).toEqual([
-        [acting, true],
-        [[], false],
-        [acting, true],
-        [[], false],
-        [acting, true],
-      ]);
+      const pass = async (milliseconds: number) => {
+        two.now += milliseconds;
+        await vi.advanceTimersByTimeAsync(milliseconds);
+      };
+      await observe(two.service, callable, context);
+      await pass(computerUseActingWindowMs - 1_000);
+      await observe(two.service, { ...callable, app: calendar }, context);
+      expect(told).toEqual([1, 2]);
+      await pass(1_000);
+      expect(told).toEqual([1, 2, 1]);
+      await pass(computerUseActingWindowMs);
+      expect(told).toEqual([1, 2, 1, 0]);
     } finally {
       vi.useRealTimers();
     }
@@ -894,47 +888,38 @@ describe("ComputerUseService", () => {
     await act(service, callable, { ...batch, window: "window-unknown" }, context);
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(2);
 
-    test.outcomes.push({
-      code: "busy",
-      kind: "error",
-      message: "This app is already being used by another task.",
-      retryable: false,
-    });
-    await expect(observe(service, { ...callable, app: calendar }, context)).rejects.toMatchObject({
-      code: "busy",
-    });
-    expect(service.sessionsForRunner(runnerId)[0]?.apps).toEqual([notes]);
-    // Taken with its first call, and given back.
-    expect(test.onSessionsChanged).toHaveBeenCalledTimes(4);
+    // Refused before the computer took the app: the card gives it back.
+    for (const [index, code] of (["busy", "app-not-found", "app-not-allowed"] as const).entries()) {
+      test.outcomes.push({ code, kind: "error", message: "Not this app.", retryable: false });
+      await expect(observe(service, { ...callable, app: calendar }, context)).rejects.toMatchObject(
+        { code },
+      );
+      expect(service.sessionsForRunner(runnerId)[0]?.apps).toEqual([notes]);
+      expect(test.onSessionsChanged).toHaveBeenCalledTimes(3 + index);
+    }
   });
 
   // Failure mode: an app stays in the session when its first call fails, and the call that works
-  // no longer finds it new, so the list never shows an app the agent goes on using.
-  it("publishes an app whose first call failed", async () => {
-    const { service } = test;
-    const published: (readonly unknown[] | undefined)[] = [];
-    await observe(service, callable, context);
-    test.onSessionsChanged.mockImplementation(() => {
-      published.push(service.sessionsForRunner(runnerId)[0]?.apps);
+  // no longer finds it new, so nobody is told of an app the agent goes on using.
+  it("tells of an app whose first call failed", async () => {
+    const told: (readonly unknown[] | undefined)[] = [];
+    const failing = harness({
+      onPresenceChanged: () => told.push(failing.service.sessionsForRunner(runnerId)[0]?.apps),
     });
-    const listWindows = async () => {
-      const target = { ...callable, app: calendar };
-      const lease = await service.prepare(target, context);
-      try {
-        const sent = await service.sendWindowOperation(lease, target, "windows", {});
-        return await sent.settle();
-      } finally {
-        service.release(lease);
-      }
-    };
-    test.outcomes.push(
-      { code: "failed", kind: "error", message: "The window list failed.", retryable: true },
-      { kind: "ok", value: { windows: [] } },
-    );
-    await expect(listWindows()).rejects.toMatchObject({ code: "failed" });
-    expect((await listWindows()).error).toBeNull();
-    expect(service.sessionsForRunner(runnerId)[0]?.apps).toEqual([notes, calendar]);
-    expect(published.at(-1)).toEqual([notes, calendar]);
+    await observe(failing.service, callable, context);
+    const target = { ...callable, app: calendar };
+    const lease = await failing.service.prepare(target, context);
+    failing.outcomes.push({
+      code: "failed",
+      kind: "error",
+      message: "The window list failed.",
+      retryable: true,
+    });
+    const sent = await failing.service.sendWindowOperation(lease, target, "windows", {});
+    await expect(sent.settle()).rejects.toMatchObject({ code: "failed" });
+    failing.service.release(lease);
+    expect(failing.service.sessionsForRunner(runnerId)[0]?.apps).toEqual([notes, calendar]);
+    expect(told.at(-1)).toEqual([notes, calendar]);
   });
 
   // Failure mode: the first bind's presence fires before the tab row exists and is dropped, and

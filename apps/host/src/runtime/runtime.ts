@@ -1689,14 +1689,8 @@ export async function createHostRuntime(
         announceResources("machine");
         tabs?.changed();
       },
-      // The notice shows it at once. The list moves too, so that a client that was away for it
-      // reads it again. An agent that begins in another app is announced there as well, or an
-      // answer read before it could keep showing the app the agent left.
-      onPresenceChanged: (ownerUserId, sessions, began) => {
-        notifyComputerPresence(realtime, ownerUserId, sessions);
-        if (began) announceResources("machine");
-        else resourceRevisions.advance("machine");
-      },
+      onPresenceChanged: (ownerUserId, sessions) =>
+        notifyComputerPresence(realtime, resourceRevisions, ownerUserId, sessions),
       authorizer: store,
       stops: {
         clear: (runId) => store.clearComputerUseStops(runId),

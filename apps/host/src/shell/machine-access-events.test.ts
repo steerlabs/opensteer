@@ -1,7 +1,12 @@
 import { createId, type UserId } from "@opensteer/core";
-import type { HostToClientMessage, ShellSessionSummary } from "@opensteer/protocol";
+import {
+  mintComputerUseSessionId,
+  type HostToClientMessage,
+  type ShellSessionSummary,
+} from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { machineAccessNotifier } from "./machine-access-events.js";
+import { ResourceRevisions } from "../runtime/personal-resource-revisions.js";
+import { machineAccessNotifier, notifyComputerPresence } from "./machine-access-events.js";
 
 function summary(): ShellSessionSummary {
   return {
@@ -87,4 +92,35 @@ describe("machine access session notifications", () => {
 
     expect(sendToUsers).not.toHaveBeenCalled();
   });
+});
+
+// Failure mode: an app reads the machines list while an agent moves to another app, the answer comes
+// last, and Watch shows the app it left for as long as it goes on in the other.
+it("moves the machines list with who acts where, and wakes every client only while someone acts", () => {
+  const told: HostToClientMessage[] = [];
+  const woken = vi.fn();
+  const revisions = new ResourceRevisions(woken);
+  const owner = createId("user");
+  const notify = (actingAppKeys: string[], actingDisplay?: boolean) => {
+    const before = revisions.get("machine");
+    woken.mockClear();
+    notifyComputerPresence(
+      { sendToUsers: (_users, message) => void told.push(message) },
+      revisions,
+      owner,
+      [
+        {
+          actingAppKeys,
+          ...(actingDisplay === undefined ? {} : { actingDisplay }),
+          sessionId: mintComputerUseSessionId(),
+        },
+      ],
+    );
+    return { moved: revisions.get("machine") !== before, woke: woken.mock.calls.length > 0 };
+  };
+  expect(notify(["com.apple.ical", "com.apple.notes"])).toEqual({ moved: true, woke: true });
+  expect(notify(["com.apple.ical"])).toEqual({ moved: true, woke: true });
+  expect(notify([], true)).toEqual({ moved: true, woke: true });
+  expect(notify([])).toEqual({ moved: true, woke: false });
+  expect(told).toHaveLength(4);
 });
