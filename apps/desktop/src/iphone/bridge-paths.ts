@@ -49,7 +49,7 @@ export async function verifyIphoneBridge(input: {
   arch?: string;
   verifySignature?: (binary: string, requirement: string) => Promise<void>;
   /** Told why the helper was refused: the person is only told to reinstall. */
-  log?: (line: string) => void;
+  log: (line: string) => void;
 }): Promise<string> {
   try {
     if (!path.isAbsolute(input.binary) || (await realpath(input.binary)) !== input.binary)
@@ -91,9 +91,7 @@ export async function verifyIphoneBridge(input: {
     }
     return input.binary;
   } catch (error) {
-    input.log?.(
-      `The iPhone helper was refused: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    input.log(`The iPhone helper was refused: ${String(error)}`);
     throw new IphoneServiceError(input.packaged ? "bridge-signature-invalid" : "bridge-not-built");
   }
 }
