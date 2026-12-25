@@ -738,7 +738,6 @@ class AcpHarnessSession implements HarnessSession {
       entry.checkOutcome && !interrupted() && !this.#processEnded
         ? await entry.checkOutcome(result, {
             assistantText: this.#heldAssistantText(active),
-            reply: this.#redactSecrets(active.openAssistant?.text ?? ""),
           })
         : undefined;
     if (active.terminal || superseded()) return;

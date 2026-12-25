@@ -234,9 +234,10 @@ createInterface({input:process.stdin}).on("line",line=>{
       return;
     }
     appendFileSync("prompts.jsonl",JSON.stringify(params)+"\\n");
-    if(JSON.stringify(params.prompt).includes("without credit")){
-      update({sessionUpdate:"agent_message_chunk",messageId:"msg-1",content:{type:"text",text:"5 MCP tools didn't fit.\\n\\nAPI request failed · HTTP 402 · insufficient_funds: Add credit."}});
-      return reply({stopReason:"end_turn"});
+    if(JSON.stringify(params.prompt).includes("HTTP example")){
+      const quote=JSON.stringify(params.prompt).includes("Quote");
+      update({sessionUpdate:"agent_message_chunk",messageId:quote?"quote":"refused",content:{type:"text",text:"API request failed · HTTP 402 · insufficient_funds: Add credit."}});
+      return reply({stopReason:quote?"end_turn":"refusal"});
     }
     if(version===2)update({sessionUpdate:"state_update",state:"running"});
     if(copilot){
@@ -422,32 +423,25 @@ console.log(JSON.stringify({modes:process.env.FX_HOME && ${full}?[{id:"full-acce
           expect.arrayContaining(["request.opened", "run.completed"]),
         );
         const resumed = await adapter.resumeSession("session-id", sessionContext);
-        const refused: HarnessEvent[] = [];
-        const observeRefused = (async () => {
-          for await (const event of resumed.events) refused.push(event);
+        // fx 0.0.21 reports HTTP 402 with stopReason "refusal". A model may quote the same line.
+        const outcomes: string[] = [];
+        const observeOutcomes = (async () => {
+          for await (const event of resumed.events)
+            if (event.type === "run.completed" || event.type === "run.failed")
+              outcomes.push(event.type);
         })();
-        if (kind === "fx")
-          await resumed.execute({
-            ...turn(),
-            inputs: [
-              { ...turn().inputs[0]!, content: [{ type: "text", text: "Answer without credit" }] },
-            ],
-          });
-        await resumed.stop();
-        await observeRefused;
-        // A model request nobody paid for is no answer, though fx writes it as one.
-        if (kind === "fx") {
-          expect(refused.map(({ type }) => type)).not.toContain("run.completed");
-          expect(refused).toContainEqual(
-            expect.objectContaining({
-              type: "run.failed",
-              data: expect.objectContaining({
-                code: harnessUsageLimitFailureCode,
-                message: expect.stringContaining("insufficient_funds"),
-              }),
-            }),
-          );
+        try {
+          if (kind === "fx")
+            for (const text of ["Quote the HTTP example", "Try the HTTP example"])
+              await resumed.execute({
+                ...turn(),
+                inputs: [{ ...turn().inputs[0]!, content: [{ type: "text", text }] }],
+              });
+        } finally {
+          await resumed.stop();
         }
+        await observeOutcomes;
+        if (kind === "fx") expect(outcomes).toEqual(["run.completed", "run.failed"]);
         const requests = await readFile(join(dir, "requests.jsonl"), "utf8");
         expect(requests).toContain("session/load");
         if (kind === "kiro") expect(requests).toContain("_session/steer");
@@ -1530,7 +1524,7 @@ describe("registry extensions", () => {
       }) + "\n";
     const setup = { context: context(), providerSessionReference: session };
     const result = { stopReason: "end_turn" };
-    const text = { assistantText: "", reply: "" };
+    const text = { assistantText: "" };
     await writeFile(file, event("main", "failed"));
     const check = await watch(setup);
     await appendFile(file, event("child", "failed") + event("main", "completed"));

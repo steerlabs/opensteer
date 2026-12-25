@@ -3,7 +3,6 @@ import {
   ModelSelectionSchema,
   createId,
   harnessSessionBrokenFailureCode,
-  harnessUsageLimitFailureCode,
   type HarnessInstanceId,
 } from "@opensteer/core";
 import type { HarnessSessionContext } from "@opensteer/harness";
@@ -16,7 +15,6 @@ import { copilotUpdates, isCopilotLostSessionError } from "./copilot.js";
 import { AcpAgentDriver } from "./driver.js";
 import {
   extractFxSubagentUpdate,
-  fxReplyFailure,
   fxSessionMetadata,
   fxSubagentOutcome,
   fxToolCallWasCancelled,
@@ -433,7 +431,7 @@ describe("ACP agent hooks parity (Kiro, Devin, fx, Copilot, Kimi, acp-local)", (
       });
       await appendFile(wireFile, `${failedEvent}\n${hugePadding}\n`);
 
-      const outcome = await check!({ stopReason: "end_turn" }, { assistantText: "", reply: "" });
+      const outcome = await check!({ stopReason: "end_turn" }, { assistantText: "" });
       expect(outcome?.error).toMatchObject({
         code: "harness_error",
         details: {
@@ -533,25 +531,4 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       },
     );
   });
-});
-
-it("takes fx's reply for a refused model request only where it ends on one", () => {
-  const refused = "API request failed · HTTP 402 · insufficient_funds: Add credit.";
-  expect(fxReplyFailure(`5 MCP tools didn't fit.\n${refused}`)).toMatchObject({
-    code: harnessUsageLimitFailureCode,
-    message: refused,
-    retryable: false,
-  });
-  expect(fxReplyFailure("API request failed · HTTP 429 · slow down")).toMatchObject({
-    code: harnessUsageLimitFailureCode,
-    retryable: true,
-  });
-  expect(fxReplyFailure("API request failed · HTTP 401")).toMatchObject({ code: "unauthorized" });
-  expect(fxReplyFailure("API request failed · HTTP 503 · overloaded")).toMatchObject({
-    code: "harness_error",
-    retryable: true,
-  });
-  expect(fxReplyFailure(`The log says:\n${refused}\n\nAdd credit and try again.`)).toBeUndefined();
-  expect(fxReplyFailure(`It ended with "${refused}"`)).toBeUndefined();
-  expect(fxReplyFailure("")).toBeUndefined();
 });
