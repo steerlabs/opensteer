@@ -83,7 +83,7 @@ it("says that a file waits for its computer to wake, and shows it once it is the
       openFile: () => answer.promise,
       readFile: () => Promise.reject(new Error("unused")),
     },
-    sleepingComputer: () => "Ubuntu",
+    sleepingComputer: () => "Waking Ubuntu.",
   });
   host.client = {
     connection: { getSnapshot: () => connection, subscribe: () => () => undefined },

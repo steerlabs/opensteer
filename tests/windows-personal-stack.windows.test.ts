@@ -60,7 +60,8 @@ afterAll(async () => {
     throw new Error(`Services did not stop cleanly; kept ${temporary.join(", ")}`, {
       cause: new AggregateError(failures),
     });
-  for (const directory of temporary) await rm(directory, { force: true, recursive: true });
+  for (const directory of temporary)
+    await rm(directory, { force: true, maxRetries: 10, recursive: true, retryDelay: 100 });
 }, 60_000);
 
 /**

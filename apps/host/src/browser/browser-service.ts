@@ -8095,7 +8095,8 @@ export class BrowserService {
       let jar: readonly BrowserCookie[];
       if (hosted) {
         const read = await this.#withHostedCdp(hosted, (cdp) => cdp.readCookies());
-        if (typeof read === "string") throw profileTransferError(read);
+        if (typeof read === "string")
+          throw profileTransferError(read === "runtime-outdated" ? "cloud-browser-outdated" : read);
         jar = read;
       } else {
         jar = await this.#withProfileBroker(ownerId, profileId, async (broker) => {
@@ -8158,8 +8159,14 @@ export class BrowserService {
     const hosted = this.hosted?.ofProfile(profileId);
     if (hosted) {
       const applied = await this.#applyHostedSitesCookies(hosted, entries);
-      if (typeof applied === "string") throw profileTransferError(applied);
-      if (applied.status !== "applied") throw profileTransferError(applied.status);
+      if (typeof applied === "string")
+        throw profileTransferError(
+          applied === "runtime-outdated" ? "cloud-browser-outdated" : applied,
+        );
+      if (applied.status !== "applied")
+        throw profileTransferError(
+          applied.status === "runtime-outdated" ? "cloud-browser-outdated" : applied.status,
+        );
       return { copied: applied.copied, skipped: applied.skipped };
     }
     const maxMacSiteBytes = 960 * 1_024;
@@ -10443,15 +10450,23 @@ export class BrowserService {
   }
 }
 
-function profileTransferError(status: "runtime-outdated" | "session-closed"): OpensteerError {
+function profileTransferError(
+  status: "cloud-browser-outdated" | "runtime-outdated" | "session-closed",
+): OpensteerError {
   return raisedBeforeEffect(
-    status === "runtime-outdated"
+    status === "cloud-browser-outdated"
       ? new OpensteerError({
           code: "conflict",
-          reason: "runtime-outdated",
-          message: "Update Opensteer on that computer to copy sign-ins.",
+          reason: "cloud-browser-outdated",
+          message: "This cloud browser needs an update before it can copy sign-ins.",
         })
-      : new OpensteerError({ code: "runner_offline", message: "That browser is unavailable." }),
+      : status === "runtime-outdated"
+        ? new OpensteerError({
+            code: "conflict",
+            reason: "runtime-outdated",
+            message: "Update Opensteer on that computer to copy sign-ins.",
+          })
+        : new OpensteerError({ code: "runner_offline", message: "That browser is unavailable." }),
   );
 }
 

@@ -17,7 +17,9 @@ const spawned: SupervisedProcess[] = [];
 afterEach(async () => {
   for (const supervised of spawned.splice(0)) await supervised.terminate(0).catch(() => undefined);
   await Promise.all(
-    directories.splice(0).map((path) => rm(path, { force: true, recursive: true })),
+    directories
+      .splice(0)
+      .map((path) => rm(path, { force: true, maxRetries: 10, recursive: true, retryDelay: 100 })),
   );
 });
 

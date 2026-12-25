@@ -11,6 +11,7 @@ import {
   WorkspacePermitCheckSchema,
   WorkspacePermitReceiptSchema,
   WorkspaceWakeSchema,
+  workspaceStartsAnewHeader,
   managedWorkspaceHeader,
   accountCloudComputerCheckoutPath,
   accountCloudComputersPath,
@@ -535,7 +536,12 @@ export function registerCloudComputerRoutes(
         const input = WorkspaceWakeSchema.safeParse(request.body);
         if (!input.success)
           throw new ControlPlaneError("bad_request", "Invalid workspace wake request.");
-        await store.wakeWorkspace(id, request.headers.authorization, input.data);
+        const { startsAnew } = await store.wakeWorkspace(
+          id,
+          request.headers.authorization,
+          input.data,
+        );
+        if (startsAnew) reply.header(workspaceStartsAnewHeader, "1");
         return reply.code(204).send();
       });
     }

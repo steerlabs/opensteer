@@ -44,7 +44,7 @@ export const mainComputerCopy = {
   "change.noMacs": "Add another computer to Devices to move Opensteer there.",
   "change.whatHappens": "What happens",
   "change.pause":
-    "Agents pause and running tasks stop while Opensteer moves. Keep both computers on until it’s done.",
+    "Your files go first, while you work. Then agents pause and running tasks stop until Opensteer has moved. Keep both computers on until it’s done.",
   "change.oldDevice":
     "{old} becomes one of your devices and keeps its own saved passwords and cards.",
   "change.oldCloud":

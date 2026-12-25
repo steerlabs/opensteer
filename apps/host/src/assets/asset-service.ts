@@ -58,6 +58,8 @@ const bucket = 5 * 60 * 1000;
 // session, access to the originating task and the pinned file revision.
 const playbackLifetime = 8 * 60 * 60 * 1000;
 const previewMaxBytes = 512 * 1024;
+/** Phones take photos of up to 50 megapixels. */
+const imageMaxPixels = 64_000_000;
 const unavailable = (): AssetUrl => ({ status: "unavailable", reason: "missing" });
 const updateRequiredAsset = (): AssetUrl => ({
   status: "unavailable",
@@ -243,7 +245,7 @@ export class AssetService {
         /^(?:\uFEFF)?\s*(?:<\?xml[^>]*>\s*)?<svg[\s>]/iu.test(bytes.subarray(0, 1024).toString())
         ? { type: "image/svg+xml" as const, width: null, height: null }
         : null;
-    const m = await sharp(bytes, { limitInputPixels: 40_000_000, pages: 1 }).metadata();
+    const m = await sharp(bytes, { limitInputPixels: imageMaxPixels, pages: 1 }).metadata();
     const type =
       m.format === "heif" && m.compression === "av1" ? "image/avif" : rasterTypes[m.format ?? ""];
     if (
@@ -252,7 +254,7 @@ export class AssetService {
       type === "image/svg+xml" ||
       !m.width ||
       !m.height ||
-      m.width * m.height > 40_000_000
+      m.width * m.height > imageMaxPixels
     )
       return null;
     const width = m.autoOrient.width,
@@ -297,7 +299,7 @@ export class AssetService {
       }
       let output = Buffer.alloc(0);
       for (const quality of [80, 60, 40, 20, 10, 1]) {
-        output = await sharp(bytes, { limitInputPixels: 40_000_000, pages: 1 })
+        output = await sharp(bytes, { limitInputPixels: imageMaxPixels, pages: 1 })
           .rotate()
           .resize({ width: 1280, height: 1280, fit: "inside", withoutEnlargement: true })
           .webp({ quality })

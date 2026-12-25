@@ -343,7 +343,7 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
         handle: async (_peer: unknown, message: Seen) => void seen.push(name(message)),
         handleReports: async (_peer: unknown, messages: readonly Seen[]) => {
           seen.push(messages.map(name).join("+"));
-          if (seen.length === 1) await first.promise;
+          if (seen[0] === "1" && seen.length === 1) await first.promise;
         },
         disconnect: vi.fn(),
       } as never,
@@ -365,6 +365,13 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
       });
     const thought = (ordinal: number, of = run) =>
       event(ordinal, "reasoning.completed", { blockId: `b${ordinal}`, text: "Hm." }, of);
+    const tool = (ordinal: number, of = run) =>
+      event(
+        ordinal,
+        "tool.completed",
+        { callId: `c${ordinal}`, isError: false, output: { text: "ok" } },
+        of,
+      );
     try {
       await send({
         type: "runner.authenticate",
@@ -372,7 +379,7 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
         descriptor: {},
         signature: "s".repeat(86),
       });
-      await thought(1);
+      await tool(1);
       await thought(2);
       await thought(3);
       await send({ ...fence, type: "runner.run-working", ...run });
@@ -380,11 +387,21 @@ describe("Host inbound Runner WebSocket frame limit (AB7)", () => {
       await thought(5);
       await event(6, "run.completed", { status: "completed" });
       // Another Run's report waits for none of this.
-      await thought(1, { ...run, runId: createId("run"), threadId: createId("thread") });
+      const other = { ...run, runId: createId("run"), threadId: createId("thread") };
+      await tool(1, other);
       expect(seen).toEqual(["1", "1"]);
       first.resolve();
       await new Promise((resolve) => setImmediate(resolve));
       expect(seen).toEqual(["1", "1", "2+3", "runner.run-working", "4+5", "6"]);
+      // A finished thought waits a moment for the tool it was about; alone it goes by itself.
+      seen.length = 0;
+      await thought(2, other);
+      expect(seen).toEqual([]);
+      await tool(3, other);
+      expect(seen).toEqual(["2+3"]);
+      await thought(4, other);
+      expect(seen).toEqual(["2+3"]);
+      await vi.waitFor(() => expect(seen).toEqual(["2+3", "4"]));
       expect(error).not.toHaveBeenCalled();
       expect(socket.close).not.toHaveBeenCalled();
     } finally {

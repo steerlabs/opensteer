@@ -387,11 +387,15 @@ export class ExecutionContainment {
   /**
    * Marks every process a launch starts as belonging to `executionId`, and on Linux starts it
    * first to go under memory pressure: a Run, a program or an engine several Runs share is what
-   * the kernel ends, never the Host or PostgreSQL.
+   * the kernel ends, never the Host or PostgreSQL. `asked` gives it more of a busy processor.
    */
-  wrap(executionId: string, inner: HarnessProcessLaunchWrapper): HarnessProcessLaunchWrapper {
+  wrap(
+    executionId: string,
+    inner: HarnessProcessLaunchWrapper,
+    asked = false,
+  ): HarnessProcessLaunchWrapper {
     const scope = this.scope(executionId);
-    const cgroupPath = this.#cgroups?.prepare(this.#bootId, executionId) ?? null;
+    const cgroupPath = this.#cgroups?.prepare(this.#bootId, executionId, asked) ?? null;
     const oomShell = this.#oomShell;
     return (launch) => {
       const marked = inner({

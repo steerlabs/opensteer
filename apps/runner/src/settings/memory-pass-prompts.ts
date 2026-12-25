@@ -62,7 +62,14 @@ export interface SyncMemoryPassPromptsResult {
   readonly skipped: readonly MemoryPassPromptRole[];
 }
 
-const syncQueues = new Map<string, Promise<unknown>>();
+interface SyncTurn {
+  readonly input: SyncMemoryPassPromptsInput;
+  begun: boolean;
+  readonly sync: Promise<SyncMemoryPassPromptsResult>;
+}
+
+/** The last sync of each Agent home. */
+const syncTurns = new Map<string, SyncTurn>();
 
 /**
  * Ensures `<Agent home>/memory/prompts/{light,nightly}.md` exist from the
@@ -70,18 +77,36 @@ const syncQueues = new Map<string, Promise<unknown>>();
  * upgrades (tracked by SHA-256 in the Runner's private state directory);
  * customized files are never overwritten; nothing is written while Memory is off
  * or while AGENTS.md cannot be read safely.
+ *
+ * One at a time for a home. Every Run asks before its engine starts, so whoever asks while one is
+ * under way shares the next: it begins after all of them asked. One each, in a line, kept a
+ * person's own Run from starting for 85 seconds while 300 agents woke.
  */
 export function syncMemoryPassPrompts(
   input: SyncMemoryPassPromptsInput,
 ): Promise<SyncMemoryPassPromptsResult> {
-  const previous = syncQueues.get(input.agentHomePath) ?? Promise.resolve();
-  const next = previous.catch(() => undefined).then(() => syncOnce(input));
-  syncQueues.set(input.agentHomePath, next);
-  const release = () => {
-    if (syncQueues.get(input.agentHomePath) === next) syncQueues.delete(input.agentHomePath);
+  const home = input.agentHomePath;
+  const last = syncTurns.get(home);
+  if (
+    last?.begun === false &&
+    last.input.memorySkillPath === input.memorySkillPath &&
+    last.input.stateDirectory === input.stateDirectory
+  )
+    return last.sync;
+  const turn: SyncTurn = {
+    input,
+    begun: false,
+    sync: (last?.sync.catch(() => undefined) ?? Promise.resolve()).then(() => {
+      turn.begun = true;
+      return syncOnce(input);
+    }),
   };
-  void next.then(release, release);
-  return next;
+  syncTurns.set(home, turn);
+  const release = () => {
+    if (syncTurns.get(home) === turn) syncTurns.delete(home);
+  };
+  void turn.sync.then(release, release);
+  return turn.sync;
 }
 
 async function syncOnce(input: SyncMemoryPassPromptsInput): Promise<SyncMemoryPassPromptsResult> {

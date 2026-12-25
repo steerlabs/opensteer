@@ -405,6 +405,9 @@ export class PersonalResources {
         }),
         status: runner ? "connected" : "disconnected",
         ...(managedWorkspace ? { managedWorkspace: true as const } : {}),
+        ...(environment.runnerId && this.#dependencies.runners.startsAnew(environment.runnerId)
+          ? { startsAnew: true as const }
+          : {}),
         can: {
           // Every computer of the person's that runs tasks (the rows are admitted already),
           // connected or woken by a task, and with its Agents switch on.

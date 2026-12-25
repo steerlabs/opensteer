@@ -61,6 +61,7 @@ interface Link {
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   socket: WebSocket | null;
   state: ConnectionState;
+  wire?: number | undefined;
 }
 
 interface Handshake {
@@ -301,6 +302,7 @@ function dropSocket(current: Link, state: ConnectionState, reason?: string): voi
   current.generation += 1;
   current.ready = false;
   current.bulkCopySites = undefined;
+  current.wire = undefined;
   current.state = state;
   const socket = current.socket;
   current.socket = null;
@@ -434,6 +436,7 @@ async function connectLink(current: Link): Promise<void> {
     current.generation += 1;
     current.socket = null;
     current.ready = false;
+    current.wire = undefined;
     current.state = "offline";
     // A failed check keeps the saved end intact. The next alarm can ask a newer Host.
     if (!needsEndCheck(connection)) scheduleReconnect(current);
@@ -616,6 +619,7 @@ async function receive(
       await hold(connection, current, generation, "update-required");
       return;
     }
+    current.wire = negotiated;
     const version = negotiated >= 5 ? extensionVersion() : undefined;
     const installType = negotiated >= 5 ? await extensionInstallType() : undefined;
     send(current, generation, {
@@ -777,6 +781,27 @@ async function inspectSite(sourceId: string, site: string): Promise<BrowserSourc
   }
 }
 
+/**
+ * True when Chrome's "On specific sites" host access leaves out the non-HTTPS or subdomain
+ * patterns that Chrome checks before returning non-Secure or subdomain cookies.
+ */
+async function hasLimitedSiteAccess(site: string): Promise<boolean> {
+  let domain: string;
+  try {
+    domain = browserSiteDomain(site);
+  } catch {
+    return false;
+  }
+  const origins = site.startsWith("https://")
+    ? [`http://${domain}/*`, `https://*.${domain}/*`, `http://*.${domain}/*`]
+    : [`http://*.${domain}/*`];
+  try {
+    return !(await chrome.permissions.contains({ origins }));
+  } catch {
+    return false;
+  }
+}
+
 async function exportSite(
   pinned: Connection,
   current: Link,
@@ -784,8 +809,15 @@ async function exportSite(
   site: string,
   operationId: string,
 ): Promise<void> {
-  const reply = (status: Exclude<BrowserSourceStatus, "available">): void => {
-    send(current, generation, { operationId, result: { status }, type: "source.export.result" });
+  const reply = (
+    status: Exclude<BrowserSourceStatus, "available">,
+    partialPermissions = false,
+  ): void => {
+    send(current, generation, {
+      operationId,
+      result: { status, ...(partialPermissions ? { partialPermissions: true as const } : {}) },
+      type: "source.export.result",
+    });
   };
   const connection = await loadConnection(pinned.sourceId);
   if (!connection || connection.token !== pinned.token) {
@@ -797,14 +829,18 @@ async function exportSite(
     reply(blocked);
     return;
   }
+  const partialPermissions = (current.wire ?? 4) >= 5 ? await hasLimitedSiteAccess(site) : false;
   const cookies = await readSiteCookies(site);
   if (cookies.status !== "exported") {
-    reply(cookies.status);
+    reply(cookies.status, cookies.status === "no-state" && partialPermissions);
     return;
   }
   const frame: BrowserSourceClientMessage = {
     operationId,
-    result: cookies,
+    result: {
+      ...cookies,
+      ...(partialPermissions ? { partialPermissions: true as const } : {}),
+    },
     type: "source.export.result",
   };
   if (new TextEncoder().encode(JSON.stringify(frame)).byteLength > maxBrowserSourceFrameBytes) {
@@ -877,12 +913,19 @@ function notifyCopyStarted(connection: Connection, count: number): void {
   void chrome.notifications
     .create(`${copyNotificationPrefix}${connection.sourceId}`, {
       iconUrl: new URL("icons/icon-128.png", import.meta.url).href,
-      message: "Click to view shared sites or stop.",
+      message: "Opensteer is copying from this Chrome. Click to view shared sites or stop.",
       priority: 0,
-      title: `Opensteer is copying your sign-ins from this Chrome (${count} ${count === 1 ? "site" : "sites"})`,
+      title: `Copying your sign-ins (${count} ${count === 1 ? "site" : "sites"})`,
       type: "basic",
     })
     .catch(() => undefined);
+}
+
+function popupPageUrl(): string {
+  const manifestPopup = chrome.runtime.getManifest?.().action?.default_popup;
+  return manifestPopup
+    ? chrome.runtime.getURL(manifestPopup)
+    : new URL("popup.html", import.meta.url).href;
 }
 
 async function localComputerName(): Promise<string> {
@@ -948,12 +991,9 @@ function parseShareNotification(id: string): { site: string; sourceId: string } 
 chrome.notifications?.onClicked?.addListener((id) => {
   if (!id.startsWith(copyNotificationPrefix)) return;
   void chrome.notifications?.clear(id).catch(() => undefined);
+  const openFallback = () => chrome.tabs.create({ url: popupPageUrl() });
   void (
-    chrome.action?.openPopup
-      ? chrome.action
-          .openPopup()
-          .catch(() => chrome.tabs.create({ url: chrome.runtime.getURL("popup.html") }))
-      : chrome.tabs.create({ url: chrome.runtime.getURL("popup.html") })
+    chrome.action?.openPopup ? chrome.action.openPopup().catch(openFallback) : openFallback()
   ).catch(() => undefined);
 });
 

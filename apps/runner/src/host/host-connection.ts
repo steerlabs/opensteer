@@ -3,6 +3,7 @@ import { AppServerError } from "../apps/app-server-manager.js";
 import { harnessMinimumVersion } from "@opensteer/core";
 import { meetsMinimumVersion } from "@opensteer/harness";
 import { constants } from "node:fs";
+import net, { type Socket } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 import { ChangedReports } from "./changed-reports.js";
 import { open } from "node:fs/promises";
@@ -32,6 +33,7 @@ import {
   interfaceUpdateCapability,
   interfaceUpdateTimeoutMs,
   agentHomeHandoverPath,
+  agentHomeCopyCapability,
   agentHomeTransferCapability,
   agentHomeTreeContentType,
   automaticEngineUpdatesCapability,
@@ -165,6 +167,7 @@ const handshakeTimeoutMs = 15_000;
 /** How long after a wake a connection that does not come up is tried anew instead of waited for. */
 const wokenMs = 10_000;
 const wokenAttemptMs = 2_000;
+const knockMs = 200;
 /**
  * How long a stopping Runner stays connected for the Home to record that the
  * stop was planned. Work stops meanwhile; the Home answers in milliseconds, and
@@ -510,6 +513,8 @@ export class ReconnectingHostConnection {
   /** Until it ends the computer sleeps, or is about to, and nothing connects. */
   #asleep: AbortController | undefined;
   #wokenUntil = 0;
+  /** Ends the knocking for the Home when the computer sleeps again. */
+  #knocking: AbortController | undefined;
   #wakeActiveConnection: (() => void) | undefined;
   #capabilityRecheckTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -772,7 +777,9 @@ export class ReconnectingHostConnection {
     if (active.socket.readyState !== WebSocket.OPEN || active.sleepingSent)
       return Promise.resolve();
     active.sleepingSent = true;
-    return active.sink.send({ type: "runner.power.sleeping" }).catch(() => undefined);
+    return this.#reportHeld()
+      .then(() => active.sink.send({ type: "runner.power.sleeping" }))
+      .catch(() => undefined);
   }
 
   /**
@@ -791,6 +798,7 @@ export class ReconnectingHostConnection {
     if (!active?.acceptsPlannedStop || active.socket !== this.#socket) return;
     if (active.socket.readyState !== WebSocket.OPEN || active.stoppingSent) return;
     active.stoppingSent = true;
+    await this.#reportHeld();
     const requestId = CorrelationIdSchema.parse(randomUUID());
     const recorded = new Promise<void>((resolve) => {
       this.#stoppingWaiters.set(requestId, resolve);
@@ -809,6 +817,11 @@ export class ReconnectingHostConnection {
     }
   }
 
+  /** What the Runner keeps back of its Runs is told before it leaves the Home on purpose. */
+  async #reportHeld(): Promise<void> {
+    await this.#agents?.runtime.reportHeld();
+  }
+
   notifyAwake(): void {
     if (this.#activeSink) this.#activeSink.sleepingSent = false;
   }
@@ -821,6 +834,7 @@ export class ReconnectingHostConnection {
   async sleep(): Promise<void> {
     if (this.#asleep) return;
     this.#asleep = new AbortController();
+    this.#knocking?.abort();
     const socket = this.#socket;
     if (!socket || socket.readyState === WebSocket.CLOSED) return;
     const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
@@ -970,6 +984,14 @@ export class ReconnectingHostConnection {
 
   /** Connects and serves once; `session.servedMs` says how long it served after authenticating. */
   async #connectOnce(signal: AbortSignal, session: { servedMs?: number }): Promise<void> {
+    const woken = this.#wokenUntil - performance.now();
+    if (woken > 0) {
+      const knocking = new AbortController();
+      this.#knocking = knocking;
+      const ends = [signal, knocking.signal, AbortSignal.timeout(Math.ceil(woken))];
+      await wayOut(this.#hostTransport.origin, AbortSignal.any(ends));
+      if (knocking.signal.aborted || signal.aborted) return;
+    }
     const socket = this.#hostTransport.webSocket(hostInternalRoutePaths.runners, {
       handshakeTimeout: handshakeTimeoutMs,
       maxPayload: maximumFrameBytes,
@@ -1337,6 +1359,7 @@ export class ReconnectingHostConnection {
               agentHomeFilesCapability,
               interfaceUpdateCapability,
               agentHomeTransferCapability,
+              agentHomeCopyCapability,
               taskFilesCapability,
               fileSearchCapability,
               filePiecesCapability,
@@ -2182,6 +2205,7 @@ export const stoppedWorkAllowed = {
   "host.home-files.interface": true,
   "host.home-files.pack": true,
   "host.home-files.put": false,
+  "host.home-files.copy": true,
   "host.home-files.read": true,
   "host.home-files.resolve": true,
   "host.home-files.search": true,
@@ -2550,6 +2574,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       case "host.home-files.instructions":
       case "host.home-files.interface":
       case "host.home-files.pack":
+      case "host.home-files.copy":
       case "host.home-files.cancel":
         if (!this.#options.signFileTransfer) return;
         void this.#answerHomeFileRequest(message).catch(() =>
@@ -3499,6 +3524,7 @@ function reachOnlyWorkSession(
         case "host.home-files.instructions":
         case "host.home-files.interface":
         case "host.home-files.pack":
+        case "host.home-files.copy":
         case "host.home-files.cancel":
           await sink.send({
             type: "runner.home-files.result",
@@ -4096,6 +4122,32 @@ async function waitForOpen(socket: WebSocket, signal: AbortSignal): Promise<void
     signal.addEventListener("abort", aborted, { once: true });
     if (signal.aborted) aborted();
   });
+}
+
+/**
+ * Waits until the Home can be reached after a wake, or `until` ends. A cloud lets nothing out for
+ * the first seconds after a computer wakes. What was sent then is lost and repeated only a second or
+ * more later, so this knocks anew every fifth of a second: the first to come through ends it.
+ */
+async function wayOut(origin: URL, until: AbortSignal): Promise<void> {
+  if (until.aborted) return;
+  const knocks: Socket[] = [];
+  let timer: NodeJS.Timeout | undefined;
+  await new Promise<void>((resolve) => {
+    const knock = () => {
+      const socket = net.connect({
+        host: origin.hostname.replace(/^\[|\]$/gu, ""),
+        port: Number(origin.port) || (origin.protocol === "https:" ? 443 : 80),
+      });
+      socket.once("connect", () => resolve()).on("error", () => undefined);
+      knocks.push(socket);
+    };
+    until.addEventListener("abort", () => resolve(), { once: true });
+    timer = setInterval(knock, knockMs);
+    knock();
+  });
+  clearInterval(timer);
+  for (const socket of knocks) socket.destroy();
 }
 
 export async function waitForRunnerReconnect(

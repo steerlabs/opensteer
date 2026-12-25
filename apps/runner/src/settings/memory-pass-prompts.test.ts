@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import {
   mkdtemp,
   mkdir,
@@ -319,4 +320,24 @@ it("does not erase an edit saved between reading v1 and committing a v2 upgrade"
   expect(await readFile(join(f.agentHomePath, "memory/prompts/nightly.md"), "utf8")).toBe(
     "# Nightly v2\n",
   );
+});
+
+it("checks once for all Runs that ask together, and again for one that asks after it began", async () => {
+  const f = await fixture({ light: "# Light v1\n", nightly: "# Nightly v1\n" });
+  const together = Array.from({ length: 50 }, () => syncMemoryPassPrompts(f));
+  // Under way from here on.
+  await Promise.resolve();
+  const answers = Promise.all(together);
+
+  // Memory goes off while it runs: whoever asks now is told so, by a check that begins after.
+  writeFileSync(
+    join(f.agentHomePath, "AGENTS.md"),
+    "# Agent home\n\n## Memory\nMemory: off at the person's request.\n",
+  );
+  const later = Array.from({ length: 50 }, () => syncMemoryPassPrompts(f));
+  expect(new Set(await answers).size).toBe(1);
+  const told = new Set(await Promise.all(later));
+  expect([...told]).toEqual([
+    { seeded: [], updated: [], unchanged: [], preserved: [], skipped: ["light", "nightly"] },
+  ]);
 });

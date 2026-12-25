@@ -30,9 +30,18 @@ const storageWords = {
 function signInCopyReceipt(output: ResultRecord): Receipt | undefined {
   const result = BrowserSignInCopyResultSchema.safeParse(output).data;
   if (!result) return undefined;
-  const { copied, skipped, storage = [] } = result;
+  const { copied, limitedAccess, skipped, storage = [] } = result;
   if (!storage.some(({ reason }) => reason === "unknown"))
-    return { status: "done", result: { ...result, storage } };
+    return {
+      status: "done",
+      result: {
+        type: result.type,
+        copied,
+        ...(limitedAccess ? { limitedAccess } : {}),
+        skipped,
+        storage,
+      },
+    };
   const say = (words: string, sites: readonly { site: string }[]) =>
     sites.length ? ` ${words}: ${sites.map(({ site }) => site).join(", ")}.` : "";
   const message =

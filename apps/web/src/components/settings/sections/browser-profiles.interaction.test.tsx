@@ -5,6 +5,7 @@ import { createId, RunnerIdSchema } from "@opensteer/core";
 import {
   browserProfileSettingsRows,
   browserSignInCopyDefaults,
+  HostClientRequestError,
   type HostSnapshot,
 } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
@@ -192,14 +193,16 @@ describe("Settings → Browser profiles", () => {
     await click(button(page, "Manage Cloud"));
     await click(menuItem("Copy sign-ins…"));
 
-    const fromSelect = page.querySelector<HTMLSelectElement>(
-      'select[aria-label="Copy sign-ins from"]',
-    )!;
-    const toSelect = page.querySelector<HTMLSelectElement>(
-      'select[aria-label="Copy sign-ins to"]',
-    )!;
-    expect(fromSelect.value).toBe("bpr_mac");
-    expect(toSelect.value).toBe("bpr_cloud");
+    // Uses the app's own menu controls, never bare browser <select> elements.
+    expect(page.querySelectorAll(".browser-profile-settings__copy select")).toHaveLength(0);
+    const fromTrigger = button(page, "Copy sign-ins from");
+    const toTrigger = button(page, "Copy sign-ins to");
+    expect(fromTrigger.getAttribute("aria-haspopup")).toBe("menu");
+    expect(toTrigger.getAttribute("aria-haspopup")).toBe("menu");
+    expect(fromTrigger.textContent).toBe("Mac (Desk Mac)");
+    expect(fromTrigger.title).toBe("Mac (Desk Mac)");
+    expect(toTrigger.textContent).toBe("Cloud");
+    expect(toTrigger.title).toBe("Cloud");
     // No per-site picker or checkboxes.
     expect(page.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
 
@@ -258,10 +261,8 @@ describe("Settings → Browser profiles", () => {
     // Opening on a third profile (Studio) prefers Studio as From.
     await click(button(page, "Manage Studio"));
     await click(menuItem("Copy sign-ins…"));
-    const studioFrom = page.querySelector<HTMLSelectElement>(
-      'select[aria-label="Copy sign-ins from"]',
-    )!;
-    expect(studioFrom.value).toBe("bpr_studio");
+    expect(button(page, "Copy sign-ins from").textContent).toBe("Studio (Studio Mac)");
+    expect(button(page, "Copy sign-ins from").title).toBe("Studio (Studio Mac)");
     await click(button(page, "Cancel"));
 
     // Select Mac → Cloud; pending state labels the secondary button "Close".
@@ -269,18 +270,10 @@ describe("Settings → Browser profiles", () => {
     dispatch.mockReturnValueOnce(deferred.promise as never);
     await click(button(page, "Manage Cloud"));
     await click(menuItem("Copy sign-ins…"));
-    const cloudFrom = page.querySelector<HTMLSelectElement>(
-      'select[aria-label="Copy sign-ins from"]',
-    )!;
-    const cloudTo = page.querySelector<HTMLSelectElement>('select[aria-label="Copy sign-ins to"]')!;
-    await act(async () => {
-      cloudFrom.value = "bpr_mac";
-      cloudFrom.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await act(async () => {
-      cloudTo.value = "bpr_cloud";
-      cloudTo.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await click(button(page, "Copy sign-ins from"));
+    await click(radioMenuItem("Mac (Desk Mac)"));
+    await click(button(page, "Copy sign-ins to"));
+    await click(radioMenuItem("Cloud"));
     await click(button(page, "Copy"));
     expect(button(page, "Close")).not.toBeNull();
 
@@ -352,24 +345,20 @@ describe("Settings → Browser profiles", () => {
     expect(page.textContent).not.toContain("Sign-ins copied.");
 
     // Explicit target choice is not silently redirected if that profile disappears from the snapshot.
-    const toSelect = page.querySelector<HTMLSelectElement>(
-      'select[aria-label="Copy sign-ins to"]',
-    )!;
-    await act(async () => {
-      toSelect.value = "bpr_studio";
-      toSelect.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await click(button(page, "Copy sign-ins to"));
+    await click(radioMenuItem("Studio (Studio Mac)"));
     await setProfiles(snapshot.browserProfiles.filter((p) => p.id !== "bpr_studio"));
     const copyButton = page.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(copyButton.disabled).toBe(true);
   });
 
-  it("lists connected Chromes in From, copies into the target profile, and hides Copy sign-ins… when unsupported", async () => {
+  it("lists connected Chromes in From, copies into the target profile, maps refusals and limited access plainly, and hides Copy sign-ins… when unsupported", async () => {
     const chromeId = createId("browserSource");
     const offlineChromeId = createId("browserSource");
+    const longChromeName = "Everyday Chrome on Very Long Studio Mac Profile Name";
     const { dispatch, page } = await mount({
       chromeSources: [
-        { id: chromeId, name: "Personal Chrome", connected: true },
+        { id: chromeId, name: longChromeName, connected: true },
         { id: offlineChromeId, name: "Laptop Chrome", connected: false },
       ],
     });
@@ -377,6 +366,7 @@ describe("Settings → Browser profiles", () => {
       type: "browser.sign-in.copy",
       copied: 1,
       skipped: [],
+      limitedAccess: ["https://site27.test"],
     } as never);
 
     await click(button(page, "Manage Work"));
@@ -385,23 +375,21 @@ describe("Settings → Browser profiles", () => {
       await Promise.resolve();
     });
 
-    const fromSelect = page.querySelector<HTMLSelectElement>(
-      'select[aria-label="Copy sign-ins from"]',
-    )!;
-    const toSelect = page.querySelector<HTMLSelectElement>(
-      'select[aria-label="Copy sign-ins to"]',
-    )!;
-    const offlineOption = [...fromSelect.options].find((opt) => opt.value === offlineChromeId);
-    expect(offlineOption?.disabled).toBe(true);
+    await click(button(page, "Copy sign-ins from"));
+    const offlineOption = radioMenuItem("Chrome — Laptop Chrome (offline)");
+    expect(offlineOption.disabled).toBe(true);
+    // Escape closes only the open picker menu, keeping the Copy sign-ins form open.
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.querySelectorAll('[role="menuitemradio"]')).toHaveLength(0);
+    expect(page.querySelector('form[aria-label="Copy sign-ins"]')).not.toBeNull();
 
-    await act(async () => {
-      fromSelect.value = chromeId;
-      fromSelect.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await act(async () => {
-      toSelect.value = "bpr_work";
-      toSelect.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await click(button(page, "Copy sign-ins from"));
+    await click(radioMenuItem(`Chrome — ${longChromeName}`));
+    expect(button(page, "Copy sign-ins from").title).toBe(`Chrome — ${longChromeName}`);
+    await click(button(page, "Copy sign-ins to"));
+    await click(radioMenuItem("Work"));
     await click(button(page, "Copy"));
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
@@ -411,7 +399,38 @@ describe("Settings → Browser profiles", () => {
       }),
     );
     expect(page.textContent).toContain("Copied sign-ins for 1 site.");
-    expect(page.textContent).toContain("Some sites may ask you to sign in again.");
+    expect(page.textContent).toContain(
+      "Chrome’s “On specific sites” access may have hidden some cookies for site27.test. Switch it to “On all sites” in Chrome and copy again if it asks you to sign in.",
+    );
+
+    // Mapped refusals render plain sentences, never raw Host error text.
+    dispatch.mockRejectedValueOnce(
+      new HostClientRequestError({
+        code: "conflict",
+        message: "RAW_HOST_TEXT_SHOULD_NOT_APPEAR",
+        reason: "chrome-update-required",
+        status: 409,
+      }),
+    );
+    await click(button(page, "Copy"));
+    expect(page.textContent).toContain(
+      "Not copied. Update the Opensteer extension in Chrome, then copy again.",
+    );
+    expect(page.textContent).not.toContain("RAW_HOST_TEXT_SHOULD_NOT_APPEAR");
+
+    dispatch.mockRejectedValueOnce(
+      new HostClientRequestError({
+        code: "conflict",
+        message: "RAW_CLOUD_TEXT_SHOULD_NOT_APPEAR",
+        reason: "cloud-browser-outdated",
+        status: 409,
+      }),
+    );
+    await click(button(page, "Copy"));
+    expect(page.textContent).toContain(
+      "Not copied. This cloud browser needs an update before it can copy sign-ins. Try again later.",
+    );
+    expect(page.textContent).not.toContain("RAW_CLOUD_TEXT_SHOULD_NOT_APPEAR");
 
     // A Host without browser-sign-in-copy-v1 omits "Copy sign-ins…" from the menu.
     const { page: older } = await mount({ canCopy: false });
@@ -780,6 +799,17 @@ function menuItem(label: string): HTMLElement {
     (item) => item.textContent === label,
   );
   if (!match) throw new Error(`Missing menu item ${label}: ${menuItems().join(", ")}`);
+  return match;
+}
+
+function radioMenuItem(label: string): HTMLButtonElement {
+  const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+  const match = items.find((item) => item.textContent === label);
+  if (!match) {
+    throw new Error(
+      `Missing radio menu item ${label}: ${items.map((item) => item.textContent).join(", ")}`,
+    );
+  }
   return match;
 }
 

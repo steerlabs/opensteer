@@ -389,6 +389,7 @@ describe("the one way a command acts (G4)", () => {
     const output = {
       type,
       copied: 2,
+      limitedAccess: ["https://site27.test"],
       skipped: [{ site: "https://github.io", reason: "unsupported" as const }],
       storage: [{ site: "https://open.example", reason: "open" as const }],
       leakedCookie: "secret-cookie-value",
@@ -402,6 +403,7 @@ describe("the one way a command acts (G4)", () => {
     const cleanResult = {
       type,
       copied: 2,
+      limitedAccess: ["https://site27.test"],
       skipped: [{ site: "https://github.io", reason: "unsupported" }],
       storage: [{ site: "https://open.example", reason: "open" }],
     };

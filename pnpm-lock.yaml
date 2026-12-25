@@ -616,6 +616,9 @@ importers:
       '@opensteer/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@opensteer/deployment-archive':
+        specifier: workspace:*
+        version: link:../../packages/deployment-archive
       '@opensteer/deployment-authority':
         specifier: workspace:*
         version: link:../../packages/deployment-authority

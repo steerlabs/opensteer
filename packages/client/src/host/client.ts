@@ -156,6 +156,8 @@ export interface EnvironmentSummary {
   runnerId: string | null;
   status: EnvironmentStatus;
   managedWorkspace?: true | undefined;
+  /** Asleep, and there was no room to wake it: it comes back without what was open. */
+  startsAnew?: true | undefined;
 
   can: {
     readonly executeTasks: boolean;
@@ -1141,7 +1143,8 @@ export interface HostSnapshot {
   /** The Host accepts installed-engine update commands. */
   harnessUpdateAvailable?: boolean;
   /** The Host serves `agent-images-v1`: transcript images load from the hosting computer. */
-  agentImagesAvailable?: boolean;
+  /** Undefined until the Host has said what it can do. */
+  agentImagesAvailable?: boolean | undefined;
   transcriptMediaAvailable?: boolean;
   tabReopenAvailable?: boolean;
   /** This Host keeps pinned tabs. An older one lists tabs without pins, so apps offer none. */

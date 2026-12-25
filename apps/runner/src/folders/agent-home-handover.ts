@@ -2,7 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { lstat, mkdir, open, readFile, readdir, rename, rm, rmdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { arrivedCopy, packTree, unpackTree } from "@opensteer/deployment-archive";
+import {
+  agentHomeArrival,
+  arrivedCopy,
+  clearArrivals,
+  packTree,
+  unpackTree,
+} from "@opensteer/deployment-archive";
 import {
   agentHomePackPartBytes,
   AgentHomeSeedIdSchema,
@@ -234,35 +240,6 @@ async function fetchTree(input: AgentHomeHandoverInput, staging: string) {
     await rm(staging, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   }
-}
-
-const arrivingFolder = /^\.arriving-arc_[0-9a-f-]{36}$/u;
-
-/** Removes what copies brought, but for the folder of the one that is still wanted. */
-export async function clearArrivals(agentHome: string, wanted?: string): Promise<void> {
-  const [parent, home] = [dirname(agentHome), basename(agentHome)];
-  for (const name of await readdir(parent))
-    if (
-      name.startsWith(home) &&
-      arrivingFolder.test(name.slice(home.length)) &&
-      join(parent, name) !== wanted
-    )
-      await rm(join(parent, name), { recursive: true, force: true });
-}
-
-/**
- * Where a move's Agent home arrives on this computer while the person still works on the old one:
- * beside the Agent home here, which may still hold an earlier stay's, and on its file system.
- */
-export function agentHomeArrival(agentHome: string, archiveId: string) {
-  const folder = `${agentHome}.arriving-${archiveId}`;
-  if (!arrivingFolder.test(folder.slice(agentHome.length)))
-    throw new TypeError("Not an archive's id");
-  return {
-    folder,
-    directories: { "agent-home": join(folder, "tree") },
-    stateDirectory: join(folder, "state"),
-  };
 }
 
 interface PackSession {

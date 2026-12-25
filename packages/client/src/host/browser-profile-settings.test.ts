@@ -6,6 +6,7 @@ import {
   browserProfileDeleteConsequence,
   browserProfileDeletionRows,
   browserProfileSettingsRows,
+  browserSignInCopyResultWords,
   profileHomeChoice,
   profileRoomRefusal,
 } from "./browser-profile-settings.js";
@@ -280,5 +281,29 @@ describe("browser profile settings", () => {
     } finally {
       mock.dispose();
     }
+  });
+
+  it("explains Chrome On specific sites hidden cookies in browserSignInCopyResultWords", () => {
+    expect(
+      browserSignInCopyResultWords({
+        copied: 1,
+        limitedAccess: ["https://site27.test"],
+        skipped: [],
+      }),
+    ).toEqual({
+      summary: "Copied sign-ins for 1 site.",
+      note: "Chrome’s “On specific sites” access may have hidden some cookies for site27.test. Switch it to “On all sites” in Chrome and copy again if it asks you to sign in.",
+    });
+
+    expect(
+      browserSignInCopyResultWords({
+        copied: 2,
+        limitedAccess: ["https://alpha.test", "https://beta.test"],
+        skipped: [],
+      }),
+    ).toEqual({
+      summary: "Copied sign-ins for 2 sites.",
+      note: "Chrome’s “On specific sites” access may have hidden some cookies for alpha.test and beta.test. Switch it to “On all sites” in Chrome and copy again if they ask you to sign in.",
+    });
   });
 });

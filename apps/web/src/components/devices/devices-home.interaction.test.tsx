@@ -322,7 +322,7 @@ describe("Devices: the main computer card", () => {
     expect(button("Move Opensteer")!.disabled).toBe(true);
     await act(async () => radios[0]!.click());
     expect(dialog.textContent).toContain(
-      "Agents pause and running tasks stop while Opensteer moves. Keep both computers on until it’s done.",
+      "Your files go first, while you work. Then agents pause and running tasks stop until Opensteer has moved. Keep both computers on until it’s done.",
     );
     expect(dialog.querySelectorAll("li")).toHaveLength(4);
     await act(async () => button("Move Opensteer")!.click());

@@ -1,7 +1,7 @@
 import { parseHostConfig } from "@opensteer/config";
 import { PersonalDataReset, PersonalOldDatabaseError } from "./personal-data-reset.js";
 import { nativePrivateFilesForTest } from "../test-support/native-private-files.js";
-import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -60,10 +60,11 @@ import type {
 } from "./personal-local-runtime.js";
 import { PersonalDatabaseUpgradeError } from "./personal-postgres-upgrade.js";
 import type { PersonalHomeShelf } from "./personal-home-shelf.js";
-import type {
-  PersonalChildProcess,
-  PersonalProcessPort,
-  PersonalProcessSpec,
+import {
+  PersonalProcessTimeoutError,
+  type PersonalChildProcess,
+  type PersonalProcessPort,
+  type PersonalProcessSpec,
 } from "./personal-process-port.js";
 
 describe("PersonalDeploymentSupervisor", () => {
@@ -5127,6 +5128,7 @@ describe("this Mac's own Opensteer moving", () => {
         hostInstanceId: createId("hostInstance"),
         transferId: "dtr_1",
         archivePath: "/move/archive",
+        arrivedPath: "/move/arrived",
         dataKeyPath: "/move/data-key",
         completionTokenPath: "/move/completion-token",
         fromEpoch: 4,
@@ -5156,6 +5158,8 @@ describe("this Mac's own Opensteer moving", () => {
         "adopt",
         "--input",
         "/move/archive",
+        "--arrived",
+        "/move/arrived",
         "--data-key-file",
         "/move/data-key",
         "--transfer-id",
@@ -5202,6 +5206,57 @@ describe("this Mac's own Opensteer moving", () => {
     }
   });
 
+  it("brings what travels ahead beside Agent home, for as long as one command may run", async () => {
+    const agentHome = path.join(await mkdtemp(path.join(tmpdir(), "arriving-")), "Opensteer");
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      shelf: { ...fakeShelf(), agentHome } as never,
+    });
+    const offer = {
+      transferId: "dtr_1",
+      deploymentId: createId("deployment"),
+      archiveId: "arc_1",
+      copies: [],
+    };
+    const outcomes: (number | Error)[] = [0, new PersonalProcessTimeoutError(600_000), 5, 6, 1];
+    const specs: PersonalProcessSpec[] = [];
+    fixture.processes.run = async (spec) => {
+      specs.push(spec);
+      const outcome = outcomes.shift()!;
+      if (outcome instanceof Error) throw outcome;
+      return { code: outcome, signal: null, stderr: "The line broke", stdout: "" };
+    };
+    const { signal } = new AbortController();
+    const receive = () => fixture.supervisor.receiveArriving(offer, "/move/arrived", signal);
+    for (const expected of ["done", "again", "ended", "full"])
+      await expect(receive()).resolves.toBe(expected);
+    await expect(receive()).rejects.toThrow("The line broke");
+    expect(specs[0]).toMatchObject({
+      arguments: [
+        path.join(fixture.releaseValue.directory, "services", "deployment-transfer.mjs"),
+        "receive",
+        "--into",
+        "/move/arrived",
+        "--agent-home",
+        agentHome,
+      ],
+      // What opens the copies goes by standard input alone.
+      environment: {},
+      stdin: JSON.stringify(offer),
+    });
+    // This Mac's own Home has no part in it.
+    expect(fixture.lifecycle).toEqual([]);
+
+    const left = `${agentHome}.arriving-arc_0192f4a1-1111-4000-8000-000000000001`;
+    for (const folder of [left, agentHome, `${agentHome}.before-hin_1`])
+      await mkdir(folder, { recursive: true });
+    await fixture.supervisor.forgetArriving();
+    expect((await readdir(path.dirname(agentHome))).sort()).toEqual([
+      "Opensteer",
+      "Opensteer.before-hin_1",
+    ]);
+    await rm(path.dirname(agentHome), { force: true, recursive: true });
+  });
+
   it("says so when the archive needs a newer Opensteer", async () => {
     const fixture = supervisorFixture(null, undefined, undefined, undefined, {
       shelf: fakeShelf() as never,
@@ -5223,6 +5278,7 @@ describe("this Mac's own Opensteer moving", () => {
         hostInstanceId: createId("hostInstance"),
         transferId: "dtr_1",
         archivePath: "/a",
+        arrivedPath: "/f",
         dataKeyPath: "/k",
         completionTokenPath: "/t",
         fromEpoch: 1,
@@ -5247,6 +5303,7 @@ describe("this Mac's own Opensteer moving", () => {
         hostInstanceId: createId("hostInstance"),
         transferId: "dtr_1",
         archivePath: "/a",
+        arrivedPath: "/f",
         dataKeyPath: "/k",
         completionTokenPath: "/t",
         fromEpoch: 1,

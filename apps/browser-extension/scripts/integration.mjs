@@ -1133,7 +1133,8 @@ try {
   await popup.getByRole("button", { name: "Share example.com again" }).click();
   await popup.getByRole("button", { name: "Stop sharing example.com" }).waitFor();
 
-  // 11: bulk copy of >20 new sites works without an artificial daily budget cap.
+  // 11: bulk copy of >20 new sites works without an artificial daily budget cap,
+  // notifies once with a concise title, and the popup stays free of horizontal overflow.
   const bulkSites = Array.from({ length: 22 }, (_, index) => `https://bulk${index + 1}.com`);
   await context.addCookies(
     bulkSites.map((site, index) => ({ name: `b${index}`, value: "x", url: `${site}/` })),
@@ -1141,9 +1142,39 @@ try {
   for (const site of bulkSites) {
     assert.equal((await operation(sourceId, "source.export", site)).result.status, "exported");
   }
+  const bulkNotifications = Object.keys(await worker.evaluate(() => chrome.notifications.getAll()));
+  assert.ok(
+    bulkNotifications.includes(`copy\n${sourceId}`),
+    `expected copy notification, got ${bulkNotifications.join(", ")}`,
+  );
+  await openPopup();
+  await popup.getByText("bulk22.com", { exact: true }).waitFor();
+  const listMetrics = await popup.evaluate(() => {
+    const list = document.querySelector(".sites__list");
+    const firstAction = list?.querySelector(".site__action");
+    if (!list || !firstAction) return null;
+    const listRect = list.getBoundingClientRect();
+    const actionRect = firstAction.getBoundingClientRect();
+    return {
+      clientWidth: list.clientWidth,
+      scrollWidth: list.scrollWidth,
+      actionRight: actionRect.right,
+      listRight: listRect.right,
+    };
+  });
+  assert.ok(listMetrics, "expected rendered shared-sites list");
+  assert.ok(
+    listMetrics.scrollWidth <= listMetrics.clientWidth,
+    `expected no horizontal scrollbar in popup sites list (${listMetrics.scrollWidth} > ${listMetrics.clientWidth})`,
+  );
+  assert.ok(
+    listMetrics.actionRight <= listMetrics.listRight + 0.5,
+    `expected Stop sharing to stay inside the list (${listMetrics.actionRight} > ${listMetrics.listRight})`,
+  );
+  await shoot(popup, "popup-connected-bulk-sites", "body");
   passed("more than 20 new sites can be shared in one transfer without a daily limit");
 
-  // 12: Chrome's own site access withheld for a site.
+  // 12: Chrome's own site access withheld for a site, and partialPermissions flagged under On specific sites.
   const settings = await context.newPage();
   await settings.goto("chrome://extensions");
   const setAccess = (hostAccess, hosts = []) =>
@@ -1160,17 +1191,19 @@ try {
     "chrome-blocked",
   );
   assert.equal(await exported(sourceId, "https://alice.github.io"), "chrome-blocked");
-  assert.equal(
-    (await operation(sourceId, "source.export", "https://example.com")).result.status,
-    "exported",
-  );
+  const limitedExport = await operation(sourceId, "source.export", "https://example.com");
+  assert.equal(limitedExport.result.status, "exported");
+  assert.equal(limitedExport.result.partialPermissions, true);
   await setAccess("ON_ALL_SITES");
   assert.equal(
     (await operation(sourceId, "source.inspect", "https://alice.github.io")).status,
     "available",
   );
+  const fullExport = await operation(sourceId, "source.export", "https://example.com");
+  assert.equal(fullExport.result.status, "exported");
+  assert.equal(fullExport.result.partialPermissions, undefined);
   await settings.close();
-  passed("Chrome's Site access setting is honoured as chrome-blocked");
+  passed("Chrome's Site access setting is honoured as chrome-blocked and flags partialPermissions");
 
   // 7, 17: wrong proof, pre-proof refusal, then the proven refusals.
   host.proofMode = "wrong-generation";
