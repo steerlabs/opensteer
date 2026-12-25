@@ -4,7 +4,7 @@ import {
   maximumLocalServerFolderFiles,
   packageRegisteredServer,
   pluginPackageFormat,
-  readPluginSnapshot,
+  readPluginSnapshotWithoutFormat,
   readVerifiedPluginSnapshot,
   storePluginSnapshot,
   type LocalServerPackageRegistration,
@@ -247,7 +247,7 @@ export class ServerSources {
 
   /** Stores a package's files and, for a server the computer starts, its registration. */
   async #store(
-    files: Awaited<ReturnType<typeof readPluginSnapshot>>,
+    files: Awaited<ReturnType<typeof readVerifiedPluginSnapshot>>,
     launch?: LocalServerPackageRegistration,
   ) {
     if (launch) {
@@ -279,15 +279,22 @@ export class ServerSources {
   async upgradePackages(): Promise<void> {
     const { packages, snapshotDirectory } = this.options;
     if (!packages) return;
+    const left = new Set<string>();
     for (const from of await packages.packagesWithoutFormat())
       await Promise.resolve()
-        .then(() => readPluginSnapshot(join(snapshotDirectory, digestSchema.parse(from))))
+        .then(() =>
+          readPluginSnapshotWithoutFormat(join(snapshotDirectory, digestSchema.parse(from)), from),
+        )
         .then((files) => storePluginSnapshot(snapshotDirectory, files))
         .then(
           (to) => packages.renamePackage({ from, to: basename(to), format: pluginPackageFormat }),
-          (error) => console.warn(`The plugin package ${from} could not be stored again`, error),
+          (error) => {
+            left.add(from);
+            console.warn(`The plugin package ${from} could not be stored again`, error);
+          },
         );
-    for (const { pluginId, version, digest: from, launch } of await packages.launchPackages())
+    for (const { pluginId, version, digest: from, launch } of await packages.launchPackages()) {
+      if (left.has(from)) continue;
       await this.#registered(from, launch)
         .then(async (to) => {
           if (to !== from)
@@ -302,6 +309,7 @@ export class ServerSources {
         .catch((error: unknown) =>
           console.warn(`The server package ${from} could not be registered`, error),
         );
+    }
   }
 
   /** The package itself, or, where it holds no registration, the same files with one. */

@@ -103,6 +103,38 @@ export function pluginSnapshotDigest(
   return digestOf(pluginPackageManifest(files, format));
 }
 
+const byCodeUnit = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+/** As a walk meets paths: the names in one folder compared, each folder's files at its place. */
+const byFolder = (compare: (a: string, b: string) => number) => (a: string, b: string) => {
+  const left = a.split("/");
+  const right = b.split("/");
+  const differs = left.findIndex((name, index) => name !== right[index]);
+  return compare(left[differs] ?? "", right[differs] ?? "");
+};
+const nameOrders = [
+  (a: string, b: string) => a.localeCompare(b),
+  (a: string, b: string) => a.localeCompare(b, "en"),
+  byCodeUnit,
+];
+
+/**
+ * Whether `digest` names these files for a version that recorded no format. Before 2026-11-18
+ * (#699) a digest ran each file's path, mode and bytes together, folder by folder and later by
+ * whole path, in an order that followed the computer's language: every order it can have been.
+ */
+export function namesFilesWithoutFormat(files: readonly SnapshotFile[], digest: string): boolean {
+  return (
+    nameOrders
+      .flatMap((compare) => [byFolder(compare), compare])
+      .some((order) => {
+        const hash = createHash("sha256");
+        for (const { path, mode, bytes } of files.toSorted((a, b) => order(a.path, b.path)))
+          hash.update(path).update("\0").update(String(mode)).update("\0").update(bytes);
+        return hash.digest("hex") === digest;
+      }) || legacyPackageFormats.some((format) => digestOf(manifest(files, format)) === digest)
+  );
+}
+
 /** Only portable trees and Windows filesystems need a metadata sidecar. */
 export function needsSnapshotManifest(format: Format): boolean {
   return format === portableSnapshotFormat || process.platform === "win32";

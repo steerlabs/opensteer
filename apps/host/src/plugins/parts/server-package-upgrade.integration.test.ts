@@ -79,6 +79,12 @@ integration("a package stored before its version recorded the format of its dige
       pluginSnapshotDigest,
     );
     await writeFile(join(packages, altered.digest, "server.js"), "process.exit()");
+    // Without a format, and one of its files was lost, as in a copy that was cut short.
+    const cut = await stored(
+      { "server.js": "process.stdin.resume()", "bin/tv.sh": "node server.js # cut" },
+      earlier,
+    );
+    await rm(join(packages, cut.digest, "server.js"));
     const lost = "f".repeat(64);
     expect(new Set([skills.digest, skills.today, server.digest, server.today]).size).toBe(4);
     const launch = (packageDigest: string) => ({
@@ -117,6 +123,7 @@ integration("a package stored before its version recorded the format of its dige
     await plugin("tv", { digest: server.digest, format: null, server: launch(server.digest) });
     await plugin("current", { digest: current.digest, format: pluginPackageFormat });
     await plugin("lost", { digest: lost, format: null });
+    await plugin("cut", { digest: cut.digest, format: null, server: launch(cut.digest) });
     await plugin("altered", {
       digest: altered.digest,
       format: pluginPackageFormat,
@@ -149,15 +156,18 @@ integration("a package stored before its version recorded the format of its dige
         "That item is unavailable.",
       );
       expect(await store.packagesWithoutFormat()).toEqual(
-        [lost, server.digest, skills.digest].toSorted(),
+        [cut.digest, lost, server.digest, skills.digest].toSorted(),
       );
 
       // What the Host does as it starts, and again at its next start.
       await sources([]).upgradePackages();
       // Files that are not the ones a digest names get no new digest to be accepted under.
       expect((await store.get(f.ownerId, "altered"))!.version!.packageDigest).toBe(altered.digest);
+      expect((await store.get(f.ownerId, "cut"))!.version!.packageDigest).toBe(cut.digest);
       expect(warn.mock.calls.map(([said]) => said)).toEqual([
-        `The plugin package ${lost} could not be stored again`,
+        ...[cut.digest, lost]
+          .toSorted()
+          .map((digest) => `The plugin package ${digest} could not be stored again`),
         `The server package ${altered.digest} could not be registered`,
       ]);
       await sources([]).upgradePackages();
@@ -171,6 +181,7 @@ integration("a package stored before its version recorded the format of its dige
       expect(await rows()).toEqual([
         before.find(({ pluginId }) => pluginId === "altered"),
         before.find(({ pluginId }) => pluginId === "current"),
+        before.find(({ pluginId }) => pluginId === "cut"),
         before.find(({ pluginId }) => pluginId === "lost"),
         {
           pluginId: "skills",
@@ -188,8 +199,8 @@ integration("a package stored before its version recorded the format of its dige
         },
       ]);
       // Files that are gone or altered stay named as they were, and are tried again at each start.
-      expect(await store.packagesWithoutFormat()).toEqual([lost]);
-      expect(warn).toHaveBeenCalledTimes(4);
+      expect(await store.packagesWithoutFormat()).toEqual([cut.digest, lost].toSorted());
+      expect(warn).toHaveBeenCalledTimes(6);
       expect(
         await f.database
           .selectFrom("plugins")
@@ -218,6 +229,7 @@ integration("a package stored before its version recorded the format of its dige
       expect(installed).toEqual([
         { id: "altered", name: "altered", digest: altered.digest },
         { id: "current", name: "current", digest: current.digest },
+        { id: "cut", name: "cut", digest: cut.digest },
         { id: "lost", name: "lost", digest: lost },
         { id: "skills", name: "skills", digest: skills.today },
         { id: "tv", name: "tv", digest: tvDigest },
