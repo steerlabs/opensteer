@@ -27,6 +27,7 @@ import Animated, {
 import { bottomToolbarHeight, bottomBarRim, tabDockInset } from "../shell/bottom-bar-metrics.js";
 import { color, headerFontScaleLimit, radius, space, touchTarget } from "../theme.js";
 import { NativeMenu, type NativeMenuSection } from "../thread/composer-menu.js";
+import { ProfileDisc, type ProfileMark } from "../ui/profile-disc.js";
 import { GlassSurface } from "../ui/glass.js";
 import { physicalSide } from "../ui/physical-edges.js";
 import { AppText } from "../ui/primitives.js";
@@ -203,6 +204,8 @@ export function ToolbarMenu(props: {
   readonly accessibilityHint?: string;
   readonly label: string;
   readonly sections: readonly NativeMenuSection[];
+  readonly mark?: ProfileMark | undefined;
+  readonly inOrder?: boolean;
   readonly symbol: SFSymbolName;
   readonly title?: string;
 }): ReactNode {
@@ -213,6 +216,7 @@ export function ToolbarMenu(props: {
         ? {}
         : { accessibilityHint: props.accessibilityHint })}
       accessibilityLabel={props.label}
+      inOrder={props.inOrder === true}
       onPresent={noop}
       onSettle={noop}
       options={props.sections}
@@ -220,7 +224,11 @@ export function ToolbarMenu(props: {
       {...(props.title === undefined ? {} : { title: props.title })}
     >
       <ToolbarRound>
-        <Symbol name={props.symbol} size={19} tint={tone.mark} weight="medium" />
+        {props.mark ? (
+          <ProfileDisc mark={props.mark} size={20} />
+        ) : (
+          <Symbol name={props.symbol} size={19} tint={tone.mark} weight="medium" />
+        )}
       </ToolbarRound>
     </NativeMenu>
   );
