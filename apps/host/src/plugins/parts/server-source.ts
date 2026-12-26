@@ -51,6 +51,30 @@ function pathFor(path: string) {
   return /^[A-Za-z]:[\\/]/u.test(path) || path.startsWith("\\\\") ? win32 : posix;
 }
 
+/** It holds the person's notes and every other project. */
+const agentHomeRefused = () =>
+  refused(
+    "bad_request",
+    "Agent home itself can't be published. Name the plugin's own folder in it, or for a page one HTML file.",
+  );
+
+/**
+ * A path as Agent home counts it. Agents know folders by their full path too, and one inside
+ * Agent home names the same folder. Never Agent home itself, however it is written.
+ */
+export function fromAgentHome(root: ComputerFolder, path: string): string {
+  const paths = pathFor(root.path);
+  if (!paths.relative(root.path, paths.resolve(root.path, path))) throw agentHomeRefused();
+  if (!paths.isAbsolute(path)) return path;
+  // Through a link, `link/../pages` is not `pages`: never resolved here.
+  if (path.split(/[\\/]/u).includes(".."))
+    throw refused("bad_request", `${path} must name its folder without "..".`);
+  const relative = paths.relative(root.path, path);
+  if (paths.isAbsolute(relative) || relative.split(paths.sep)[0] === "..")
+    throw refused("bad_request", `${path} is outside Agent home (${root.path}).`);
+  return relative.split(paths.sep).join("/");
+}
+
 export function serverSourceFolder(root: ComputerFolder, path: string, target?: RunnerId) {
   if (target) {
     if (!pathFor(path).isAbsolute(path) || path.includes("\0"))
@@ -109,8 +133,11 @@ export async function collectAppSources(
       cursor = page.cursor ?? undefined;
     } while (cursor);
   }
+  const segments = serverFolderRelativeSegments(input.agentHome, input.folder);
+  // A server published before that was refused is packed anew when it is moved or shared.
+  if (!segments.length) throw agentHomeRefused();
   let folderKey = "";
-  for (const segment of serverFolderRelativeSegments(input.agentHome, input.folder)) {
+  for (const segment of segments) {
     let found = false;
     for await (const entry of entries(folderKey)) {
       if (entry.name !== segment) continue;

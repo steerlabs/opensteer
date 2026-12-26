@@ -1,6 +1,6 @@
 # Running automation scripts
 
-Registered script text (at most 256 KiB) runs on the task's computer in its working folder, as a file kept elsewhere: a relative `import` of a file beside your source fails. Only such a run has the `opensteer` command and the variables below: in your own shell, test everything around those calls.
+Registered script text (at most 256 KiB) runs on the task's computer in its working folder, as a file kept elsewhere: a relative `import` of a file beside your source fails. Only such a run has the `opensteer` command and the variables below: in your own shell, test everything around those calls. A script never has Browser Harness.
 
 A script that wakes its own task, whole:
 
@@ -14,8 +14,8 @@ execFileSync(process.execPath, call, { stdio: "inherit" });
 ```
 
 - **Interpreter:** omit `script.interpreter` for Node (`.mjs`), or pass argv starting with a command on `PATH` or an absolute path, such as `["python3"]`, `["bash"]` or `["node", "--experimental-strip-types"]`. Relative paths are refused.
-- **Opensteer calls:** `opensteer tool <name> '<json>'` (`opensteer tools --names` lists tools; the launcher is on `PATH`; `OPENSTEER_CLI` is its Node module, for `node "$OPENSTEER_CLI"`), or MCP at `OPENSTEER_MCP_URL` with `Authorization: Bearer $OPENSTEER_MCP_TOKEN`. CLI exit codes: `0` done, `1` local or usage error, `2` refused (nothing happened), `3` outcome unknown (don't blindly retry side effects). Program tools include `computer_use`, `browser_*`, `plugin_*`, `ask_person`, `send_to_person`, `opensteer_task_send` and `opensteer_task_delegate`; a script can wait on a `delegationId` with `opensteer_delegation_wait` or a `taskId` with `opensteer_task_wait`.
-- **Browser CDP:** when the task has browser access, `OPENSTEER_CDP_URL` and `OPENSTEER_CDP_TOKEN` point to the Runner's local proxy.
+- **Opensteer calls:** `opensteer tool <name> '<json>'` (`opensteer tools --names` lists tools; the launcher is on `PATH`; `OPENSTEER_CLI` is its Node module, for `node "$OPENSTEER_CLI"`), or MCP at `OPENSTEER_MCP_URL` with `Authorization: Bearer $OPENSTEER_MCP_TOKEN`. CLI exit codes: `0` done, `1` local or usage error, `2` refused (nothing happened), `3` outcome unknown (don't blindly retry side effects). Program tools include `computer_use`, `tab_*`, `plugin_*`, `ask_person`, `send_to_person`, `opensteer_task_send` and `opensteer_task_delegate`, and `browser_use` only where the list has it; a script can wait on a `delegationId` with `opensteer_delegation_wait` or a `taskId` with `opensteer_task_wait`.
+- **Browser:** wake an agent to look, or connect a CDP client: when the task has browser access, `OPENSTEER_CDP_URL` and `OPENSTEER_CDP_TOKEN` point to the Runner's local proxy.
 - **Event file:** `OPENSTEER_EVENT` names a UTF-8 JSON file per firing:
   - Always `{ automationId, firingId, taskId, firedAt, kind: "schedule"|"webhook"|"manual"|"watch" }` (also `OPENSTEER_AUTOMATION_ID` and `OPENSTEER_FIRING_ID`).
   - Optionally `payload` (schedule or `run_now`), `scheduledFor` (`schedule`), or `request: { method, path, query, headers, bodyBytes, bodyPath? }` (`webhook`, raw body bytes on disk).

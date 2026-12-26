@@ -23,7 +23,7 @@ export const send_to_person = defineAgentTool({
   name: "send_to_person",
   title: "Send to the person",
   description:
-    "Send this Run’s requester a message in this task now, while work continues; it may notify their devices. It expects no answer: to get one, use ask_person. On a background wake or in a delegation, nobody is waiting for a message and this one may interrupt the person.",
+    "Send this Run’s requester a message (up to 2,000 characters) in this task now, while work continues; it may notify their devices. For an answer, use ask_person. On a background wake or in a delegation, nobody is waiting and it may interrupt the person.",
   input: z.strictObject({ message: PersonMessageSchema }),
   output: PersonMessageOutputSchema,
   access: "write",
@@ -99,7 +99,7 @@ export const ask_person = defineAgentTool({
   opensRequest: true,
   title: "Ask the person",
   description:
-    "Ask the person for a decision or answer only they can give. It shows in the task and reaches their devices. detail carries the prepared work (the exact draft or plan) so one answer settles it. They can type their own answer unless custom is false, and attach photos or files to it: ask for a document, screenshot or photo this way, and the files reach you with the answer. The call may wait for them. Other work arriving for this task ends that wait, and with it anything else running in the same step, so ask on its own; their answer then continues this task later, even days later. A dismissed question means no until something changes. Passwords, codes and access go through Request tools, never here. On a delegation, ask the delegating task instead unless told to ask the person.",
+    "Ask the person for a decision or answer only they can give. It shows in the task and reaches their devices. detail carries the prepared work (the exact draft or plan) so one answer settles it. They can type their own answer unless custom is false, and attach files: ask here for documents, screenshots or photos, which arrive with the answer. The call may wait for them. New work arriving for this task ends the wait and anything else running in this step, so ask alone; their answer then continues this task, even days later. A dismissed question means no until something changes. Passwords, codes and access go through Request tools, never here. On a delegation, ask the delegating task instead unless told to ask the person.",
   input: z.strictObject({
     title: z
       .string()
