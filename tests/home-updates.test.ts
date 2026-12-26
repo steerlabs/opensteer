@@ -249,6 +249,7 @@ it("runs a scheduled update to the release its account names and decides by the 
     // No manifest is read; going any further than the decision stops here.
     return run(
       `source "${join(recipe, "update.sh")}"
+       source "${join(recipe, "machine-status.sh")}"
        fetch_manifest() { echo "$1" > "${work}/fetched"; }
        pod_state() { echo down; }
        room_for_release() { echo "went on to update" >&2; exit 42; }
@@ -256,7 +257,7 @@ it("runs a scheduled update to the release its account names and decides by the 
     );
   };
   const same = update(selection("1.2.3", "a"), { version: "1.2.3", digit: "a" });
-  expect(same.status).toBe(0);
+  expect(same.status, same.stderr).toBe(0);
   expect(same.stdout).toContain("Already on this release (1.2.3).");
   expect(existsSync(join(work, "fetched"))).toBe(false);
   const rebuild = update(selection("1.2.3", "a"), { version: "1.2.3", digit: "b" });
