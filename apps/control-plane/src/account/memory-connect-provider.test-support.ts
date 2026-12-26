@@ -158,26 +158,10 @@ export class MemoryConnectProvider implements ConnectResourceProvider {
   async delete(input: DeleteCloudflareConnectInput): Promise<void> {
     const deploymentId = DeploymentIdSchema.parse(input.deploymentId);
     this.calls.push({ call: "delete", deploymentId });
-    const hostname = managedHostname(input.hostname);
-    const legacyHostname =
-      input.legacyHostname && input.legacyHostname !== hostname
-        ? managedHostname(input.legacyHostname)
-        : undefined;
-    const tunnelName = connectTunnelName(deploymentId);
-    if (input.expected) {
-      if (input.expected.hostname !== hostname || input.expected.tunnelName !== tunnelName) {
-        throw new TypeError("Stored Connect resource does not match the Deployment identity");
-      }
-      this.#records.delete(CloudflareIdSchema.parse(input.expected.dnsRecordId));
-      this.#tunnels.delete(TunnelIdSchema.parse(input.expected.tunnelId));
-      if (legacyHostname) {
-        await this.deleteDnsAlias({ deploymentId, hostname: legacyHostname });
-      }
-      return;
+    for (const hostname of [input.hostname, input.legacyHostname]) {
+      if (hostname) await this.deleteDnsAlias({ deploymentId, hostname });
     }
-    for (const [id, record] of this.#records)
-      if (record.hostname === hostname || (legacyHostname && record.hostname === legacyHostname))
-        this.#records.delete(id);
+    const tunnelName = connectTunnelName(deploymentId);
     for (const [id, tunnel] of this.#tunnels)
       if (tunnel.name === tunnelName) this.#tunnels.delete(id);
   }
