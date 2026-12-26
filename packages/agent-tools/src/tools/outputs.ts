@@ -8,6 +8,7 @@ import {
 import { TabIdSchema } from "@opensteer/core";
 import { AppSchema, AppListItemSchema } from "@opensteer/core";
 import {
+  WorkspaceReturnSchema,
   WorkspaceSnapshotSchema,
   WorkspaceStatusSchema,
   AgentBrowserSessionSummarySchema,
@@ -240,6 +241,8 @@ export const TaskSchema = z.object({
   finishedAt: z.string().nullable(),
 });
 export const ThreadMessageOutputSchema = z.object({
+  workspaceReturn: WorkspaceReturnSchema.optional(),
+  next: z.string().optional(),
   paused: z.boolean().optional(),
   link: AgentLinkSchema.optional(),
   delegationId: AssignmentIdSchema.nullable(),
@@ -609,6 +612,7 @@ export const ThreadItemSchema = z.object({
 export type ThreadItem = z.infer<typeof ThreadItemSchema>;
 
 export const ThreadWaitOutputSchema = z.object({
+  workspaceReturn: WorkspaceReturnSchema.optional(),
   afterMessageId: MessageIdSchema.optional(),
   next: z.string().optional(),
   work: TaskWorkSchema.optional(),

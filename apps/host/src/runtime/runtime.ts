@@ -5163,6 +5163,7 @@ export async function createHostRuntime(
     });
 
     const threadService = new ThreadService({
+      ...(managedWorkspace ? { workspaceFor: managedWorkspace.workspaceFor } : {}),
       store,
       requestResponseVault: integrationVault,
       commands,
@@ -5407,6 +5408,7 @@ export async function createHostRuntime(
       new AdministrationService(administrationServices, (id) =>
         administrationCatalogs?.schedule(id),
       ),
+      managedWorkspace?.workspaceFor,
     );
     // Only taking authority away, so the Home's own removal needs no command (AGENTS.md rule 2).
     removeTemporaryComputer = async (runnerId, connectionGeneration) =>

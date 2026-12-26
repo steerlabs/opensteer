@@ -853,6 +853,21 @@ it.each([true, false])(
             ],
           },
         });
+        const sent = await careful("opensteer_task_send", {
+          taskId,
+          message: "Check again later",
+          delivery: "queue",
+        });
+        expect(sent.structuredContent).toMatchObject({
+          workspaceReturn: { reason: "waking", expectedAt: expect.any(String) },
+          next: expect.stringMatching(/Waking.*Expected back.*opensteer_task_wait/),
+        });
+        const reply = await careful("opensteer_task_wait", { taskId, timeoutMs: 100 });
+        expect(reply.structuredContent).toMatchObject({
+          status: "timed_out",
+          workspaceReturn: { reason: "waking", expectedAt: expect.any(String) },
+          next: expect.stringMatching(/Waking.*Expected back.*opensteer_task_wait/),
+        });
       }
       const turn = await host.store.enqueueThreadInput({
         threadId: thread.id,

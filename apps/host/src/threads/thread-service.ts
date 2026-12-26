@@ -1,3 +1,5 @@
+import type { WorkspaceFor } from "../identity/managed-workspace.js";
+import { workspaceReturnLabel, type WorkspaceReturn } from "@opensteer/protocol";
 import {
   sealRequestResponse,
   type RequestResponseVault,
@@ -110,6 +112,7 @@ export type ThreadServiceStore = Pick<
 export class ThreadService {
   readonly options: {
     readonly store: ThreadServiceStore;
+    readonly workspaceFor?: WorkspaceFor;
     readonly requestResponseVault?: RequestResponseVault;
     readonly commands: CommandService;
     readonly runners: Pick<
@@ -129,6 +132,10 @@ export class ThreadService {
   };
   constructor(options: ThreadService["options"]) {
     this.options = options;
+  }
+  async returning(ownerId: UserId, environmentId: EnvironmentId) {
+    const workspace = await this.options.workspaceFor?.(ownerId);
+    return workspace?.environmentId === environmentId ? workspace.workspaceReturn : undefined;
   }
   async assertTarget(actor: ThreadActor, threadId: ThreadId) {
     const thread = await this.options.store.readTask(threadId, actor.userId);
@@ -373,12 +380,16 @@ export class ThreadService {
         code: "bad_request",
         message: "A folder given by a relative path works only on the main computer",
       });
-    if (!runners.takesWork(environmentId))
+    if (!runners.takesWork(environmentId)) {
+      const notice = actor.kind !== "person" && (await this.returning(actor.userId, environmentId));
       throw new OpensteerError({
         code: "conflict",
-        message: "The computer chosen for this work isn’t connected",
+        message: notice
+          ? `${returnHint(notice)} Wait until the computer reconnects before trying again.`
+          : "The computer chosen for this work isn’t connected",
         retryable: true,
       });
+    }
     if (!runners.canRunHarness(environmentId, account.driverKind))
       throw new OpensteerError({
         code: "conflict",
@@ -1044,4 +1055,9 @@ function doorAuthority(actor: AgentCaller, door: CommandAuthority | undefined) {
       await admit(transaction);
     },
   };
+}
+
+export function returnHint(notice: WorkspaceReturn) {
+  if (notice.reason === "checking") return "Checking whether the computer will be back.";
+  return `${workspaceReturnLabel({ ...notice, quiet: undefined })}. Expected back around ${notice.expectedAt}.`;
 }
