@@ -347,12 +347,23 @@ export class MainComputerChange {
     this.#wakeSleep?.();
   }
 
-  async start(target: MainComputerChangeTarget, press?: string): Promise<MainComputerStatus> {
+  async start(
+    target: MainComputerChangeTarget,
+    press?: string,
+    ifReady?: true,
+  ): Promise<MainComputerStatus> {
     // What goes ahead to another computer, or was just stopped, ends first: `stopForNarrowing`
     // resolves once the Account confirmed that. If it cannot say, the press may be sent again.
     for (let stopped = false; ; stopped = true) {
       const status = await this.#exclusive(async () => {
-        if (!(await this.#aheadInTheWay(target))) return this.#startNow(target, press);
+        const current = await this.#read();
+        const matches =
+          current?.ahead &&
+          current.step !== "cancelling" &&
+          isDeepStrictEqual(current.target, target);
+        if (ifReady && (!matches || current.ahead !== "copied"))
+          throw refused("This copy is no longer ready. Check your Cloud Computer in Devices.");
+        if (!current?.ahead || matches) return this.#startNow(target, press);
         if (stopped) throw couldNotStopTheMove();
         return null;
       });
@@ -388,15 +399,6 @@ export class MainComputerChange {
     } else await this.#beginMove(target);
     this.#startedBy = press;
     return mainComputerStatus(await this.#ports.state.read())!;
-  }
-
-  /** Whether files that went ahead cannot become the move to `target`. */
-  async #aheadInTheWay(target: MainComputerChangeTarget): Promise<boolean> {
-    const change = await this.#read();
-    return (
-      change?.ahead !== undefined &&
-      (change.step === "cancelling" || !isDeepStrictEqual(change.target, target))
-    );
   }
 
   /** Only the person's Get it ready, for the exact computer the Account offered. */

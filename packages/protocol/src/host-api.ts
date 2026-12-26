@@ -1309,6 +1309,8 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
       }),
     ]),
     type: z.literal("mainComputer.change.start"),
+    /** A Switch shown before Stop or expiry cannot start a new upload. */
+    ifReady: z.literal(true).optional(),
   }),
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,

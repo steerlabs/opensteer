@@ -149,6 +149,13 @@ describe("Opensteer moving or paused", () => {
     expect(view.action).toBe("prepare");
     expect(view.detail).toContain("Copy Opensteer’s files to your Cloud Computer");
     expect(view.detail).toContain("7 days");
+    expect(view.detail).toContain("connection");
+    expect(waitingCloudComputerCommand("switch", "cc_1")).toMatchObject({
+      type: "mainComputer.change.start",
+      ifReady: true,
+    });
+    expect(waitingCloudComputerCommand("move", "cc_1")).not.toHaveProperty("ifReady");
+    expect(waitingCloudComputerView({ ...waiting, copied: 1 }).detail).toContain("Recent changes");
     expect(view.detail).toContain("Devices");
     expect(view.detail).toContain("files already copied");
     expect(view.detail).toContain("subscription");

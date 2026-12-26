@@ -4785,6 +4785,7 @@
     "phone.screen.attach proof": "same class (asks); a proof names the phone and must match the target",
     "phone.screen.attach target.kind": "same class (asks): a new phone or one this Home has",
     "mainComputer.change.cancel copyTo": "Only the person can stop a move or a copy.",
+    "mainComputer.change.start ifReady": "does not decide: this only refuses an outdated Switch, and no agent runs the command (person only)",
     "mainComputer.change.start target.kind": "does not decide: every target is the same face, and no agent runs the command (person only)",
     "ui.activate expectedActiveBuildId": "Reject a stale switch.",
     "settings.usageLimitRecovery.set policy.autoResume": "same class (preference)",

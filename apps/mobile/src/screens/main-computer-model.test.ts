@@ -31,7 +31,7 @@ describe("the phone's main computer rows", () => {
     for (const scene of ["cloud-ready", "cloud-put-off"] as const)
       expect(words(rows(scene))).toEqual([
         "Studio Mac",
-        "Your Cloud Computer is ready · When you switch, running tasks stop and Opensteer is back in a minute or two. Sign in to your AI accounts there once.",
+        "Your Cloud Computer is ready · Recent changes copy first, then running tasks stop. Allow a minute or two for Opensteer to switch. Sign in to your AI accounts there once.",
         "Switch",
         "Stop",
         "Change…",
