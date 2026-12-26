@@ -2111,7 +2111,7 @@ async function runDesktop(
         localRunner.runnerIdFor(DeploymentIdSchema.parse(deploymentId)),
     },
     opened: (deploymentId) => {
-      access.movedHere(deploymentId);
+      access.openMoved(deploymentId);
       // Brought up as the Home became ready, which can be before the Account has confirmed that it
       // runs here: only now is its address sure to be this computer's.
       void personalRemote
