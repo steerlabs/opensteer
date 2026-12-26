@@ -2653,47 +2653,28 @@ export class CloudComputerStore {
   }
 
   /**
-   * The Home on a computer waiting to take over the account's Opensteer, by the same OIDC client
-   * credentials its other calls present; it has not finished booting a Home of its own. Its
-   * claimant key is derived from that secret, so its retries are recognised as the same claimer.
+   * A waiting Home can claim only the Opensteer it was bought to adopt. After the flip it
+   * can still learn that it won, using the same credentials and its proven Deployment.
    */
-  async adoptingHome(id: CloudComputerId, authorization: string | undefined) {
-    return this.#db.transaction().execute(async (tx) => {
-      const row = await tx
-        .selectFrom("cloudComputers")
-        .selectAll()
-        .where("id", "=", id)
-        .executeTakeFirst();
-      const verified = this.#verifyHomeOidcCredentials(id, row, authorization);
-      return {
-        accountId: verified.accountId,
-        deploymentId: verified.row.adoptDeploymentId
-          ? DeploymentIdSchema.parse(verified.row.adoptDeploymentId)
-          : null,
-        claimantKey: verified.claimantKey,
-      };
-    });
-  }
-
-  /**
-   * Authenticates an adopted Cloud Computer checking its transfer status, including after a flip
-   * has moved `adoptDeploymentId` onto `deploymentId` so a winning target still learns it won.
-   */
-  async transferStatusHome(id: CloudComputerId, authorization: string | undefined) {
-    return this.#db.transaction().execute(async (tx) => {
-      const row = await tx
-        .selectFrom("cloudComputers")
-        .selectAll()
-        .where("id", "=", id)
-        .executeTakeFirst();
-      const verified = this.#verifyHomeOidcCredentials(id, row, authorization);
-      const targetDeploymentId = verified.row.adoptDeploymentId ?? provenDeployment(verified.row);
-      return {
-        accountId: verified.accountId,
-        deploymentId: targetDeploymentId ? DeploymentIdSchema.parse(targetDeploymentId) : null,
-        claimantKey: verified.claimantKey,
-      };
-    });
+  async transferHome(
+    id: CloudComputerId,
+    authorization: string | undefined,
+    purpose: "claim" | "status",
+  ) {
+    const row = await this.#db
+      .selectFrom("cloudComputers")
+      .selectAll()
+      .where("id", "=", id)
+      .executeTakeFirst();
+    const verified = this.#verifyHomeOidcCredentials(id, row, authorization);
+    const target =
+      verified.row.adoptDeploymentId ??
+      (purpose === "status" ? provenDeployment(verified.row) : null);
+    return {
+      accountId: verified.accountId,
+      deploymentId: target ? DeploymentIdSchema.parse(target) : null,
+      claimantKey: verified.claimantKey,
+    };
   }
 
   /**

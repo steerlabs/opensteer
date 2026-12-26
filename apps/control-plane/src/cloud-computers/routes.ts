@@ -313,7 +313,7 @@ export function registerCloudComputerRoutes(
         .send({
           error: { code: "rate_limited", message: "Too many Cloud Computer transfer requests" },
         });
-    const adopting = await store.adoptingHome(id, request.headers.authorization);
+    const adopting = await store.transferHome(id, request.headers.authorization, "claim");
     if (!adopting.deploymentId)
       return CloudComputerTransferClaimResponseSchema.parse({ claim: null });
     if (!options.transfers)
@@ -353,7 +353,7 @@ export function registerCloudComputerRoutes(
         .send({
           error: { code: "rate_limited", message: "Too many Cloud Computer transfer requests" },
         });
-    const home = await store.transferStatusHome(id, request.headers.authorization);
+    const home = await store.transferHome(id, request.headers.authorization, "status");
     if (!home.deploymentId) throw new ControlPlaneError("not_found", "Transfer not found");
     if (!options.transfers)
       throw new ControlPlaneError(
