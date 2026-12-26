@@ -5,7 +5,7 @@ import { useAppView, usePlugin } from "@opensteer/client/react";
 import { AppFrame, AppLoadFailure, AppLoading, useAppTheme } from "../apps/app-frame.js";
 import { ShareButton } from "../apps/app-share.js";
 import { Icon } from "../icon.js";
-import { pluginPath } from "../plugins/plugins-area.js";
+import { pluginPath } from "../plugins/plugin-paths.js";
 import { usePopUpToolbar } from "../pop-up.js";
 import { useTabCloser } from "./tab-closer.js";
 import { conversationAt, type TaskDirectory } from "./task-directory.js";

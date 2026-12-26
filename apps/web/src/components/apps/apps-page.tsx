@@ -17,7 +17,7 @@ import { Icon } from "../icon.js";
 import { AppCoverMark } from "./app-cover.js";
 import { LoadingRows } from "../loading-rows.js";
 import { PageTopbar } from "../page-header.js";
-import { pluginPath } from "../plugins/plugins-area.js";
+import { pluginPath } from "../plugins/plugin-paths.js";
 import { SettingsError } from "../settings/primitives.js";
 import { readWords } from "../use-action.js";
 import { AreaLink } from "../workspace/area-link.js";

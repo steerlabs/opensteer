@@ -6,7 +6,6 @@ import { useHereId } from "./computers/here.js";
 import { RequestExtrasSlot } from "./request-extras.js";
 import { ConnectChrome } from "./chrome/connect-chrome.js";
 import { useShellChromeEnvironment } from "./chrome/use-shell-chrome-environment.js";
-import { WebhookSetup } from "./plugins/plugin-page.js";
 import {
   chatLinkAction,
   commandCardLines,
@@ -18,7 +17,16 @@ import {
   type PersonalCommandAction,
   type RequestView,
 } from "@opensteer/client/host";
-import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useNavigate } from "react-router";
 import { ActionLine } from "./action-line.js";
 import { useShell } from "./app-shell.js";
@@ -444,11 +452,19 @@ function CardLines({ lines }: { readonly lines: readonly CommandCardLine[] }) {
   );
 }
 
+const webhookPage = () => import("./plugins/plugin-page.js");
+const WebhookSetup = lazy(() =>
+  webhookPage().then(({ WebhookSetup }) => ({ default: WebhookSetup })),
+);
+
 function PluginAction({
   goal,
   disabled,
 }: ActionProps<"plugins.account.link" | "plugins.webhook.setup.complete">) {
   const { openPluginConnect } = useShell();
+  useEffect(() => {
+    if (goal.type === "plugins.webhook.setup.complete") void webhookPage().catch(() => {});
+  }, [goal.type]);
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -465,11 +481,13 @@ function PluginAction({
         {goal.type === "plugins.account.link" ? "Connect" : "Set up webhook"}
       </button>
       {open && goal.type !== "plugins.account.link" ? (
-        <WebhookSetup
-          pluginId={goal.pluginId}
-          webhookId={goal.webhookId}
-          onClose={() => setOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <WebhookSetup
+            pluginId={goal.pluginId}
+            webhookId={goal.webhookId}
+            onClose={() => setOpen(false)}
+          />
+        </Suspense>
       ) : null}
     </>
   );

@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Link, Outlet, Route, Routes, useLocation, useOutletContext } from "react-router";
+import { Link, Outlet, useLocation, useOutletContext } from "react-router";
 import { selectedDeploymentFrom } from "../../desktop/desktop-deployment-selection.js";
 import { useConnectionPillSlot } from "../connection-shell.js";
 import { useMediaQuery } from "../../ui-utils.js";
@@ -28,33 +28,18 @@ import {
 import { settingsFillQuery } from "../workspace/navigation.js";
 import { SettingsNavigation } from "./settings-navigation.js";
 import { SectionHeader, SettingsDestination, type SettingsView } from "./primitives.js";
-import { MessagingPage } from "../messaging-page.js";
-import { AccountSection } from "./sections/account.js";
-import { AiEnginesSection } from "./sections/ai-engines.js";
-import { IdleCompactionSection } from "./sections/idle-compaction.js";
-import { UsageLimitRecoverySection } from "./sections/usage-limit-recovery.js";
-import { BrowserProfilesSection } from "./sections/browser-profiles.js";
-import { ChromeSection } from "./sections/chrome.js";
 import { GeneralSection } from "./sections/general.js";
-import { PasswordsSection } from "./sections/passwords.js";
-import { SetupOpensteerSection } from "./sections/setup-opensteer.js";
-import { PluginsArea } from "../plugins/plugins-area.js";
-import { DevicesSection } from "../devices/devices-page.js";
-import { DeviceRulePage } from "../access/device.js";
-import { DevicePage } from "../devices/device-page.js";
 
-// Loaded with its page so connections cost nothing on attach.
-const ExternalAgentsSection = lazy(() =>
-  import("./sections/external-agents.js").then((module) => ({
-    default: module.ExternalAgentsSection,
-  })),
-);
+// The default section is part of the shell. Bring the other sections over when Settings
+// opens, while the person is reading General and choosing where to go.
+const loadSections = () => import("./settings-sections.js");
+const SettingsSections = lazy(loadSections);
 
 interface SettingsContext extends ShellContext {
   settingsView: SettingsView;
 }
 
-type SettingsRouteSection =
+export type SettingsRouteSection =
   SettingsSection | "ai-engines" | "chrome" | "browser-profiles" | "passwords";
 
 const titleId = "settings-title";
@@ -67,6 +52,9 @@ const titleId = "settings-title";
  */
 export function SettingsShell() {
   const shell = useShell();
+  useEffect(() => {
+    void loadSections().catch(() => {});
+  }, []);
   const voice = useVoiceValue(({ phase, notice }) => phase !== "idle" || notice !== null);
   const location = useLocation();
   const mobile = useMediaQuery(settingsFillQuery);
@@ -163,85 +151,23 @@ export function SettingsShell() {
 
 export function SettingsSectionRoute({ section }: { readonly section: SettingsRouteSection }) {
   const { settingsView: view, hostClient } = useOutletContext<SettingsContext>();
-  let content;
-  switch (section) {
-    case "setup":
-      content = <SetupOpensteerSection view={view} />;
-      break;
-    case "ai":
-    case "ai-engines":
-      content = (
-        <AiEnginesSection>
-          <UsageLimitRecoverySection />
-          <IdleCompactionSection />
-        </AiEnginesSection>
-      );
-      break;
-    case "account":
-      content = <AccountSection />;
-      break;
-    case "external-agents":
-      content = (
-        <Suspense fallback={<p role="status">Loading connected agents…</p>}>
-          <ExternalAgentsSection client={hostClient} view={view} />
-        </Suspense>
-      );
-      break;
-    case "chrome":
-      content = (
-        <>
-          <SectionHeader title={settingsItems[section].label} />
-          <ChromeSection />
-        </>
-      );
-      break;
-    case "browser-profiles":
-      content = (
-        <>
-          <SectionHeader title={settingsItems[section].label} />
-          <BrowserProfilesSection />
-        </>
-      );
-      break;
-    case "passwords":
-      content = (
-        <>
-          <SectionHeader title={settingsItems[section].label} />
-          <PasswordsSection />
-        </>
-      );
-      break;
-    case "plugins":
-      content = <PluginsArea />;
-      break;
-    case "messaging":
-      content = <MessagingPage embedded />;
-      break;
-    case "devices":
-      content = (
-        <Routes>
-          <Route index element={<DevicesSection />} />
-          <Route path=":deviceId" element={<DevicePage />} />
-          <Route path=":deviceId/apps" element={<DeviceRulePage page="apps" />} />
-          <Route path=":deviceId/files" element={<DeviceRulePage page="files" />} />
-        </Routes>
-      );
-      break;
-    case "sign-ins":
-      content = (
-        <>
-          <SectionHeader title="Sign-ins" />
-          <ChromeSection />
-          <BrowserProfilesSection />
-          <PasswordsSection />
-        </>
-      );
-      break;
-    case "general":
-      content = <GeneralSection view={view} />;
-      break;
-  }
-  return <SettingsPage>{content}</SettingsPage>;
+  return (
+    <SettingsPage>
+      <Suspense
+        fallback={
+          <div inert>
+            <SectionHeader title={settingsItems[section].label} />
+          </div>
+        }
+      >
+        {section === "general" ? (
+          <GeneralSection view={view} />
+        ) : (
+          <SettingsSections section={section} view={view} hostClient={hostClient} />
+        )}
+      </Suspense>
+    </SettingsPage>
+  );
 }
 
 /**
@@ -270,7 +196,8 @@ export function SettingsPage({ children }: { readonly children: ReactNode }) {
         }
       }
       const heading = node.querySelector<HTMLElement>("h1");
-      if (!heading) return false;
+      // The heading shown while the section arrives is replaced along with its focus.
+      if (!heading || heading.closest("[inert]")) return false;
       heading.tabIndex = -1;
       // A window opened over the page keeps the keyboard, as the one connecting a new plugin does.
       const over = document.activeElement?.closest('[role="dialog"]');

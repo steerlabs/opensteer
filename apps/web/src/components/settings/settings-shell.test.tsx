@@ -15,7 +15,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Outlet, Route, Routes, useNavigate } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ShellContext, useShell } from "../app-shell.js";
 import { defaultSettingsSection, settingsSectionForPath } from "./copy.js";
 import {
@@ -36,6 +36,13 @@ function ShellProbe() {
   shellSeenBySettings = useShell();
   return null;
 }
+
+// Static markup renders a suspended page's fallback. Let the section bundle arrive
+// once before inspecting the individual sections, leaving their own reads untouched.
+beforeAll(async () => {
+  renderSettings(placementFixtures().browser, "/settings/devices");
+  await import("./settings-sections.js");
+});
 
 describe("Settings navigation", () => {
   it("defaults to General and treats an unknown child as a real missing setting", () => {
@@ -240,6 +247,35 @@ describe("Where the agents run, at the foot of Settings", () => {
 });
 
 describe("The keyboard on a Settings page", () => {
+  it("waits for the real heading when opening a section from a link", async () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const render = (pending: boolean) =>
+      root.render(
+        <MemoryRouter initialEntries={["/settings/devices"]}>
+          <ShellContext value={{ openMobileNavigation: noOp } as unknown as ShellContext}>
+            <SettingsPage>
+              {pending ? (
+                <div inert>
+                  <h1>Devices</h1>
+                </div>
+              ) : (
+                <h1>Devices</h1>
+              )}
+            </SettingsPage>
+          </ShellContext>
+        </MemoryRouter>,
+      );
+    try {
+      await act(async () => render(true));
+      await act(async () => render(false));
+      await vi.waitFor(() => expect(document.activeElement).toBe(container.querySelector("h1")));
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it("goes to each page's heading, but stays in a window open over it", async () => {
     let go: (path: string) => void = noOp;
     function Page() {
