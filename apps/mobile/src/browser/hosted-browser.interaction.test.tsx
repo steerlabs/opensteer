@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, useImperativeHandle, type Ref } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   HostedBrowser,
   hostedBrowserHome,
@@ -596,6 +596,13 @@ it("offers a sleeping pin its saved page without opening a WebView over the wron
   }
 });
 
+// Also after a test that ran out of time, so that it takes no other one along.
+afterEach(() => {
+  native.drawn = native.foreground = true;
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
 it.each([60_000, 3_600_000])("keeps the cloud page through %i ms away from the app", async (ms) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
@@ -654,7 +661,10 @@ it.each([60_000, 3_600_000])("keeps the cloud page through %i ms away from the a
     expect.soft(browser.frame.mounted).toBe(true);
     expect(browser.frame.visible).toBe(false);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(ms);
+      // A phone stops the app's timers while it is away: jump over the middle of a long trip.
+      await vi.advanceTimersByTimeAsync(30_000);
+      vi.setSystemTime(Date.now() + ms - 60_000);
+      await vi.advanceTimersByTimeAsync(30_000);
     });
     native.foreground = true;
     await draw(true);
