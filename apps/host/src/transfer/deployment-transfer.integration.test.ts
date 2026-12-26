@@ -86,6 +86,7 @@ import { UsageLimitRecoveryService } from "../agents/usage-limit-recovery-servic
 import { FollowingWork } from "../main-computer/following-work.js";
 import { UiBuildService } from "../ui/ui-build-service.js";
 import { createHostRuntime } from "../runtime/runtime.js";
+import { MainComputerLeaseKeeper } from "../main-computer/lease-keeper.js";
 import * as power from "../main-computer/spare-network.js";
 import { archivedTreeDeletions } from "./archived-tree-deletions.js";
 import { ensureArchivedHostTrees } from "./archived-trees.js";
@@ -1576,6 +1577,7 @@ it(
       }
 
       const transferId = "dtr_mac_1";
+      let purchased = false;
       let begun: unknown = null;
       let offered: HostTransferCopyRequest | null = null;
       let ready: {
@@ -1600,7 +1602,13 @@ it(
             leaseSeconds: 3600,
             leaseGeneration: 1,
             ...(!begun
-              ? { waitingCloudComputer: { computerId: "cc_1", name: "Cloud Computer" } }
+              ? {
+                  waitingCloudComputer: {
+                    computerId: "cc_1",
+                    name: "Cloud Computer",
+                    ...(purchased ? { copyAhead: true } : {}),
+                  },
+                }
               : {}),
             transfer: begun
               ? {
@@ -1631,10 +1639,14 @@ it(
       };
 
       // Do not depend on whether the Mac running this test is plugged in.
+      const start = vi.spyOn(MainComputerLeaseKeeper.prototype, "start");
       const monitor = vi.spyOn(power, "copyPauseMonitor").mockReturnValue(async () => null);
-      const runtime = await createHostRuntime(config, { accountControlFetch }).finally(() =>
-        monitor.mockRestore(),
-      );
+      let lease: MainComputerLeaseKeeper;
+      const runtime = await createHostRuntime(config, { accountControlFetch }).finally(() => {
+        lease = start.mock.contexts[0] as MainComputerLeaseKeeper;
+        start.mockRestore();
+        monitor.mockRestore();
+      });
       try {
         // 1. Owner archive download (POST /maintenance/v1/archive) exports with the in-memory key.
         const ownerHeaders = await claimPrivateMachineOwner(runtime, config);
@@ -1651,15 +1663,9 @@ it(
           userId: owner.id,
           path: agentHome,
         });
-        const prepare = {
-          type: "mainComputer.change.prepare",
-          idempotencyKey: "prepare-cloud",
-          computerId: "cc_1",
-        };
         const move = {
           type: "mainComputer.change.start",
           idempotencyKey: "move-to-cloud",
-          ifReady: true,
           target: { kind: "cloud-computer", computerId: "cc_1" },
         };
         const token = {
@@ -1678,7 +1684,7 @@ it(
         expect(created.statusCode).toBe(200);
         expect(created.json().data.type).toBe("connection.token.create");
         const { cookie, origin, ...version } = ownerHeaders;
-        for (const payload of [undefined, prepare, move, token]) {
+        for (const payload of [undefined, move, token]) {
           for (const headers of [
             { ...version, origin },
             { ...version, origin, authorization: `Bearer ${created.json().data.token}` },
@@ -1730,18 +1736,8 @@ it(
         expect((await readMainComputer(runtime.store.database))?.waitingCloudComputerId).toBe(
           "cc_1",
         );
-        const preparing = await runtime.app.inject({
-          method: "POST",
-          url: "/v1/rpc/commands.dispatch",
-          headers: ownerHeaders,
-          payload: prepare,
-        });
-        expect(preparing.statusCode, preparing.body).toBe(200);
-        expect(preparing.json().data.mainComputer).toMatchObject({
-          state: "ok",
-          change: null,
-          waitingCloudComputer: { computerId: "cc_1", copied: 0 },
-        });
+        purchased = true;
+        await lease!.renewNow();
         await vi.waitFor(() => expect(offered).not.toBeNull(), { timeout: 10_000 });
         expect((await readMainComputer(runtime.store.database))?.sealedAt).toBeNull();
         const { archiveId, dataKey, downloadToken } = offered!;

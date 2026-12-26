@@ -83,8 +83,6 @@ describe("the computer Opensteer can switch to", () => {
       { copied: 1 },
       { copied: 1, notNow: true },
       {},
-      { preparation: "available" },
-      { preparation: "stopping" },
       { copied: 0.46, waitingFor: "battery" },
       { copied: 0.46, waitingFor: "network" },
     ])

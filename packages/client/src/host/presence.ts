@@ -126,8 +126,6 @@ export function presenceReason(
     }
     case "session.revoke":
       return "sign out another device";
-    case "mainComputer.change.prepare":
-      return "copy Opensteer’s files to your Cloud Computer";
     case "mainComputer.change.start": {
       const target = subject.input.target as
         | { readonly kind: "device"; readonly deviceId: string }

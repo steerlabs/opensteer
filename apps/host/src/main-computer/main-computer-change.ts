@@ -139,7 +139,7 @@ interface StoredChange {
    */
   readonly ahead?: "beginning" | "copying" | "copied";
   readonly waitingFor?: CopyPause | null;
-  /** Not now applies to this preparation, not a later one requested from Devices. */
+  /** An earlier app dismissed the notice for this copy. */
   readonly dismissed?: true;
   /** Ended because this computer could not write the archive, or the Account would not take it. */
   readonly failure?: "disk-full" | "write-failed" | "archive-refused";
@@ -336,8 +336,6 @@ export class MainComputerChange {
   #serial: Promise<unknown> = Promise.resolve();
   /** The press that started the last move: sent again after a Stop, it starts no other. */
   #startedBy: string | undefined;
-  /** A delayed repeat of the same press must not undo Stop. */
-  #preparedBy: string | undefined;
   /** For tests: how many failed attempts the next `idle()` lets through before it returns. */
   #failedAttempts = 0;
 
@@ -359,11 +357,7 @@ export class MainComputerChange {
     this.#wakeSleep?.();
   }
 
-  async start(
-    target: MainComputerChangeTarget,
-    press?: string,
-    ifReady?: true,
-  ): Promise<MainComputerStatus> {
+  async start(target: MainComputerChangeTarget, press?: string): Promise<MainComputerStatus> {
     // What goes ahead to another computer, or was just stopped, ends first: `stopForNarrowing`
     // resolves once the Account confirmed that. If it cannot say, the press may be sent again.
     for (let stopped = false; ; stopped = true) {
@@ -373,8 +367,6 @@ export class MainComputerChange {
           current?.ahead &&
           current.step !== "cancelling" &&
           isDeepStrictEqual(current.target, target);
-        if (ifReady && (!matches || current.ahead !== "copied"))
-          throw refused("This copy is no longer ready. Check your Cloud Computer in Devices.");
         if (!current?.ahead || matches) return this.#startNow(target, press);
         if (stopped) throw couldNotStopTheMove();
         return null;
@@ -430,28 +422,6 @@ export class MainComputerChange {
         { kind: "cloud-computer", computerId: computer.computerId },
         { step: "waiting", ahead: "beginning" },
       );
-    });
-  }
-
-  /** Only the person's Get it ready, for the exact computer the Account offered. */
-  async copyAhead(computerId: string, press: string): Promise<MainComputerStatus> {
-    return this.#exclusive(async () => {
-      const row = await this.#ports.state.read();
-      if (
-        !this.#ports.copies ||
-        !row ||
-        row.change ||
-        row.waitingCloudComputerId !== computerId ||
-        press === this.#preparedBy ||
-        mainComputerStanding(row, new Date(this.#now())) !== "ok"
-      )
-        throw refused("Check the Cloud Computer in Devices before getting it ready.");
-      await this.#beginMove(
-        { kind: "cloud-computer", computerId },
-        { step: "waiting", ahead: "beginning" },
-      );
-      this.#preparedBy = press;
-      return mainComputerStatus(await this.#ports.state.read())!;
     });
   }
 
@@ -590,9 +560,6 @@ export class MainComputerChange {
         this.#now() - Date.parse(change.pausedSince) > pausedAtMostMs;
       if (!ended && !late) return;
       if (!ended) this.#ports.onError?.(staysHere("The other computer took too long to take over"));
-      // Leave an expired preparation in Devices until the person asks again.
-      if (change.ahead === "copied" && change.target.kind === "cloud-computer")
-        await this.#ports.state.recordDeclinedCloudComputer(change.target.computerId);
       await this.#ports.state.writeChange({
         ...change,
         step: "cancelling",
@@ -737,8 +704,11 @@ export class MainComputerChange {
           // Refused: no transfer is open and nothing here was sealed.
           await this.#exclusive(async () => {
             const current = await this.#read();
-            if (current && stepOf(current) === "beginning")
+            if (current && stepOf(current) === "beginning") {
+              if (current.ahead && current.target.kind === "cloud-computer")
+                await this.#ports.state.recordDeclinedCloudComputer(current.target.computerId);
               await this.#ports.state.writeChange(null);
+            }
           });
           throw error;
         }
@@ -1073,6 +1043,9 @@ export class MainComputerChange {
     const ended = await this.#exclusive(async () => {
       const current = await this.#read();
       if (!current || current.step !== "cancelling") return false;
+      // A late lease answer for this purchase cannot restart a failed or expired copy.
+      if (current.ahead && current.target.kind === "cloud-computer")
+        await this.#ports.state.recordDeclinedCloudComputer(current.target.computerId);
       if (transferId) await this.#ports.seal.unseal(transferId);
       if (change.transferId && change.transferId !== transferId)
         await this.#ports.seal.unseal(change.transferId);

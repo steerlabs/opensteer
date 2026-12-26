@@ -176,7 +176,6 @@ describe("dispatchCommand", () => {
         "phone.screen.attach",
         "runner.enrollment.createLocal",
         "runner.enrollment.createPhone",
-        "mainComputer.change.prepare",
         "mainComputer.change.start",
         "session.revoke",
         "connection.authorize",
