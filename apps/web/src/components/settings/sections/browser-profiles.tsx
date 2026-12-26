@@ -1,10 +1,14 @@
 import { BrowserExitChoice } from "../browser-exit.js";
-import { useUnreadableResources } from "@opensteer/client/react";
+import {
+  useBrowserSignInCopy,
+  useNewProfileSignIns,
+  useSignInSources,
+  useUnreadableResources,
+} from "@opensteer/client/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
 import {
   browserSignInCopyDefaults,
-  browserSignInCopyResultWords,
   profileHomeChoice,
   profileRoomRefusal,
   browserProfileDeleteConsequence,
@@ -12,11 +16,9 @@ import {
   browserProfileSettingsRows,
   engineSignInSettingsRows,
   mutationIdempotencyKey,
-  unwrapRpcResult,
   type BrowserProfileSettingsRow,
   type ProfileHomeChoice,
 } from "@opensteer/client/host";
-import type { BrowserSourceSummary } from "@opensteer/protocol/browser-sources";
 import { act, failureWords } from "../../use-action.js";
 import { SettingsUnreadable } from "../primitives.js";
 import { useShell } from "../../app-shell.js";
@@ -49,6 +51,11 @@ export function BrowserProfilesSection() {
   // "Add profile…" elsewhere lands here with the name field open.
   const [params] = useSearchParams();
   const [creating, setCreating] = useState(() => params.has("new"));
+  const signIns = useNewProfileSignIns(
+    hostClient,
+    copyRows,
+    creating && snapshot.browserSignInCopyAvailable === true,
+  );
   return (
     <>
       <BrowserExitChoice client={hostClient} machines={snapshot.machines} />
@@ -77,6 +84,7 @@ export function BrowserProfilesSection() {
                   hereId={hereId}
                   key={row.profile.id}
                   row={row}
+                  copied={signIns.result?.to === row.profile.id ? signIns.result : null}
                 />
               ))
             )}
@@ -106,16 +114,21 @@ export function BrowserProfilesSection() {
                 <NewProfileForm
                   homes={profileHomeChoice(snapshot, hereId)}
                   noRoom={profileRoomRefusal(snapshot)}
-                  onDone={() => setCreating(false)}
+                  signIns={signIns}
+                  onDone={() => {
+                    signIns.choose("");
+                    setCreating(false);
+                  }}
                 />
               ) : (
                 <button
                   className="btn btn--small browser-profile-settings__new"
+                  disabled={signIns.pending}
                   onClick={() => setCreating(true)}
                   type="button"
                 >
                   <Icon name="plus" />
-                  New profile
+                  {signIns.pending ? "Copying sign-ins…" : "New profile"}
                 </button>
               )}
             </div>
@@ -128,11 +141,13 @@ export function BrowserProfilesSection() {
 
 function NewProfileForm({
   homes,
+  signIns,
   noRoom,
   onDone,
 }: {
   /** Null when there is nothing to choose, and the Host keeps it where it can. */
   readonly homes: ProfileHomeChoice | null;
+  readonly signIns: ReturnType<typeof useNewProfileSignIns>;
   /** Why none can be made, while there is room nowhere. */
   readonly noRoom: string | null;
   readonly onDone: () => void;
@@ -151,18 +166,13 @@ function NewProfileForm({
   const create = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed || pending || noRoom) return;
+    if (!trimmed || pending || noRoom || signIns.unavailable) return;
     setPending(true);
     setError(null);
     void act(
       hostClient,
       { label: "create this profile", done: "created", happened: "this profile was created" },
-      () =>
-        hostClient.dispatch({
-          idempotencyKey: mutationIdempotencyKey("browser-profile"),
-          input: { name: trimmed, ...(home ? { homeRunnerId: home } : {}) },
-          type: "browser.profile.create",
-        }),
+      (signal) => signIns.create(trimmed, home, signal),
     )
       .then(onDone)
       .catch((reason: unknown) => {
@@ -172,7 +182,7 @@ function NewProfileForm({
   };
   return (
     <>
-      <form className="settings-item__rename" onSubmit={create}>
+      <form className="settings-item__rename browser-profile-settings__create" onSubmit={create}>
         <span className="text-input profile-name-field">
           <input
             aria-label="New profile name"
@@ -201,16 +211,31 @@ function NewProfileForm({
             />
           ) : null}
         </span>
-        <button className="btn btn--small" onClick={onDone} type="button">
-          Cancel
-        </button>
-        <button
-          className="btn btn--small btn--primary"
-          disabled={pending || !name.trim() || !!noRoom}
-          type="submit"
-        >
-          {pending ? "Creating…" : "Create profile"}
-        </button>
+        {signIns.choices.length > 1 || signIns.unavailable ? (
+          <div className="browser-profile-settings__copy-field">
+            <span>With sign-ins from</span>
+            <CopySignInSelect
+              ariaLabel="With sign-ins from"
+              disabled={pending}
+              onChoose={signIns.choose}
+              options={signIns.choices}
+              value={signIns.from}
+            />
+            {signIns.hint ? <span role="status">{signIns.hint}</span> : null}
+          </div>
+        ) : null}
+        <div className="settings-item__confirm-actions">
+          <button className="btn btn--small" disabled={pending} onClick={onDone} type="button">
+            Cancel
+          </button>
+          <button
+            className="btn btn--small btn--primary"
+            disabled={pending || !name.trim() || !!noRoom || signIns.unavailable}
+            type="submit"
+          >
+            {pending ? "Creating…" : "Create profile"}
+          </button>
+        </div>
       </form>
       {noRoom ? (
         <p className="card__row-detail" role="status">
@@ -226,11 +251,13 @@ function NewProfileForm({
 
 function BrowserProfileRow({
   allRows,
+  copied,
   engineSignIn = false,
   hereId,
   row,
 }: {
   readonly allRows: readonly BrowserProfileSettingsRow[];
+  readonly copied?: ReturnType<typeof useBrowserSignInCopy>["result"];
   /** What a device keeps from signing its AI engines in: erased here, never browsed with or named. */
   readonly engineSignIn?: boolean;
   readonly hereId: string | null;
@@ -437,6 +464,16 @@ function BrowserProfileRow({
           ) : null}
         </Popover>
       ) : null}
+      {copied && mode === "view" ? (
+        <div className="browser-profile-settings__copy">
+          <CopyResult result={copied} />
+          {copied.retry && canCopy ? (
+            <button className="btn btn--small" type="button" onClick={copied.retry}>
+              Retry copy
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {mode === "copy" && canCopy ? (
         <CopySignInsForm
           allRows={allRows}
@@ -511,7 +548,9 @@ function CopySignInSelect({
         title={selected?.label}
         type="button"
       >
-        <span className="browser-profile-settings__copy-select-value">{selected?.label ?? ""}</span>
+        <span className="browser-profile-settings__copy-select-value">
+          {selected?.label ?? "Unavailable"}
+        </span>
         <Icon className="browser-profile-settings__copy-select-chevron" name="chevron-down" />
       </button>
       {open && anchorRef.current ? (
@@ -551,6 +590,21 @@ function CopySignInSelect({
   );
 }
 
+function CopyResult({
+  result,
+}: {
+  readonly result: NonNullable<ReturnType<typeof useBrowserSignInCopy>["result"]>;
+}) {
+  return result.outcome ? (
+    <div className="browser-profile-settings__copy-status" role="status">
+      <p>{result.outcome.summary}</p>
+      {result.outcome.note ? <p className="card__row-detail">{result.outcome.note}</p> : null}
+    </div>
+  ) : (
+    <InlineFailure>{result.error}</InlineFailure>
+  );
+}
+
 function CopySignInsForm({
   allRows,
   hereId,
@@ -563,32 +617,12 @@ function CopySignInsForm({
   readonly rowProfileId: string;
 }) {
   const { hostClient, snapshot } = useShell();
-  const [chromeSources, setChromeSources] = useState<readonly BrowserSourceSummary[]>([]);
+  const { chrome: chromeSources, profiles, options } = useSignInSources(hostClient, allRows, true);
+  const { copy, clear, pending, result } = useBrowserSignInCopy(hostClient);
   const [chosenFrom, setChosenFrom] = useState<string | null>(null);
   const [chosenTo, setChosenTo] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [outcome, setOutcome] = useState<{
-    readonly summary: string;
-    readonly note: string | null;
-  } | null>(null);
   const fromRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    fromRef.current?.focus();
-    let active = true;
-    void hostClient.rpc["browser.sources.get"]({})
-      .then((reply) => {
-        if (!active) return;
-        setChromeSources(unwrapRpcResult(reply).sources);
-      })
-      .catch(() => {
-        // Connected Chromes are optional sources; profile-to-profile transfer still works.
-      });
-    return () => {
-      active = false;
-    };
-  }, [hostClient]);
+  useEffect(() => fromRef.current?.focus(), []);
 
   const defaults = browserSignInCopyDefaults(
     allRows,
@@ -612,40 +646,10 @@ function CopySignInsForm({
   const to = chosenTo ?? fallbackTo;
   const canSubmit = !pending && validFromIds.has(from) && validToIds.has(to) && from !== to;
 
-  const profileOptionLabel = (entry: BrowserProfileSettingsRow) =>
-    entry.device ? `${entry.profile.name} (${entry.device.name})` : entry.profile.name;
-
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!canSubmit) return;
-    setPending(true);
-    setError(null);
-    setOutcome(null);
-    const targetName = allRows.find((entry) => entry.profile.id === to)?.profile.name;
-    void act(
-      hostClient,
-      {
-        label: "copy sign-ins",
-        done: "copied",
-        happened: "the sign-ins were copied",
-      },
-      () =>
-        hostClient.dispatch({
-          from: from as never,
-          idempotencyKey: mutationIdempotencyKey(`browser-sign-in-copy:${from}:${to}`),
-          to: to as never,
-          type: "browser.sign-in.copy",
-        }),
-    )
-      .then((result) => {
-        if (result && result.type === "browser.sign-in.copy") {
-          setOutcome(browserSignInCopyResultWords(result, targetName));
-        } else {
-          setError("Couldn’t confirm the sign-ins were copied.");
-        }
-      })
-      .catch((reason: unknown) => setError(failureWords(reason)))
-      .finally(() => setPending(false));
+    const target = allRows.find((entry) => entry.profile.id === to);
+    if (canSubmit && target) void copy(from, target.profile);
   };
 
   if (!defaults && !chosenFrom && !chosenTo) {
@@ -684,26 +688,13 @@ function CopySignInsForm({
             disabled={pending}
             onChoose={(nextFrom) => {
               setChosenFrom(nextFrom);
-              setOutcome(null);
-              setError(null);
+              clear();
               if (nextFrom === to) {
                 const other = allRows.find((entry) => entry.profile.id !== nextFrom);
                 if (other) setChosenTo(other.profile.id);
               }
             }}
-            options={[
-              ...allRows.map((entry) => ({
-                id: entry.profile.id,
-                label: profileOptionLabel(entry),
-              })),
-              ...chromeSources.map((source) => ({
-                disabled: !source.connected,
-                id: source.id,
-                label: source.connected
-                  ? `Chrome — ${source.name}`
-                  : `Chrome — ${source.name} (offline)`,
-              })),
-            ]}
+            options={options}
             value={from}
           />
         </div>
@@ -714,33 +705,22 @@ function CopySignInsForm({
             disabled={pending}
             onChoose={(nextTo) => {
               setChosenTo(nextTo);
-              setOutcome(null);
-              setError(null);
+              clear();
             }}
-            options={allRows.map((entry) => ({
-              disabled: entry.profile.id === from,
-              id: entry.profile.id,
-              label: profileOptionLabel(entry),
-            }))}
+            options={profiles.map((option) => ({ ...option, disabled: option.id === from }))}
             value={to}
           />
         </div>
       </div>
       <div className="settings-item__confirm-actions">
         <button className="btn btn--small" onClick={onClose} type="button">
-          {outcome ? "Done" : pending ? "Close" : "Cancel"}
+          {result?.outcome ? "Done" : pending ? "Close" : "Cancel"}
         </button>
         <button className="btn btn--small btn--primary" disabled={!canSubmit} type="submit">
           {pending ? "Copying…" : "Copy"}
         </button>
       </div>
-      {outcome ? (
-        <div className="browser-profile-settings__copy-status" role="status">
-          <p>{outcome.summary}</p>
-          {outcome.note ? <p className="card__row-detail">{outcome.note}</p> : null}
-        </div>
-      ) : null}
-      {error ? <InlineFailure>{error}</InlineFailure> : null}
+      {result ? <CopyResult result={result} /> : null}
     </form>
   );
 }
