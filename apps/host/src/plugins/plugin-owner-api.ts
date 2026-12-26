@@ -61,7 +61,7 @@ import {
   type PluginScreenSources,
 } from "./plugin-catalogue.js";
 import type { PluginCatalog } from "./plugin-catalog.js";
-import type { PluginHosting } from "./plugin-hosting.js";
+import type { HostingActor, PluginHosting } from "./plugin-hosting.js";
 import type { PluginPageGateway, PluginPages } from "./plugin-page-gateway.js";
 import {
   pluginBindingWidening,
@@ -120,7 +120,15 @@ export interface PluginOwnerApiOptions {
   /** Who a page is shared with, and its cloud copy. */
   readonly hosting: Pick<
     PluginHosting,
-    "grantAccess" | "revokeAccess" | "deploy" | "cancel" | "remove" | "logs" | "inspect" | "exec"
+    | "grantAccess"
+    | "revokeAccess"
+    | "deploy"
+    | "stopUpload"
+    | "cancel"
+    | "remove"
+    | "logs"
+    | "inspect"
+    | "exec"
   >;
   readonly server: Pick<
     ServerPart,
@@ -407,9 +415,8 @@ export class PluginOwnerApi {
         : `${session.user.id}:${command.type}:${command.idempotencyKey}`;
     const existing = this.#recent.get(key);
     if (existing) return existing;
-    const run = async (release?: () => void) => {
-      const { user, id } = session;
-      const result = await this.#run(command, user.id, id, proposal, undefined, release);
+    const run = async () => {
+      const result = await this.#run(command, session.user.id, session.id, proposal);
       return proposal ? pluginAgentReceipt(command, result) : result;
     };
     // One change at a time per plugin; a new plugin's publish is alone under its own key.
@@ -417,7 +424,8 @@ export class PluginOwnerApi {
       queuedForPerson.has(command.type) &&
       (("pluginId" in command && command.pluginId) ||
         (command.type === "plugins.publish" && `new:${session.user.id}:${command.idempotencyKey}`));
-    const result = queueKey ? this.#versions.run(queueKey, run) : run();
+    const actor = { kind: "person", ownerId: session.user.id } as const;
+    const result = this.#inTurn(queueKey, actor, command, run);
     this.#recent.set(key, result);
     result.catch(() => this.#recent.delete(key));
     if (this.#recent.size > 200) this.#recent.delete(this.#recent.keys().next().value!);
@@ -430,16 +438,31 @@ export class PluginOwnerApi {
    * on; any other acts as the owner, its attempt recorded by the door under that admission.
    */
   async agentCommand(command: PluginCommand, authority: CommandAuthority) {
-    const run = async (release?: () => void) => {
-      const { userId } = authority.caller;
-      const result = await this.#run(command, userId, null, undefined, authority, release);
+    const run = async () => {
+      const result = await this.#run(command, authority.caller.userId, null, undefined, authority);
       return pluginAgentReceipt(command, result);
     };
     const queueKey =
       ("pluginId" in command && command.pluginId) ||
       (command.type === "plugins.publish" &&
         `new:${authority.caller.key}:${command.idempotencyKey}`);
-    return queueKey ? this.#versions.run(queueKey, run) : run();
+    return this.#inTurn(queueKey, { kind: "agent", authority }, command, run);
+  }
+
+  #inTurn<Result>(
+    queueKey: string | false,
+    actor: HostingActor,
+    command: PluginCommand,
+    run: () => Promise<Result>,
+  ): Promise<Result> {
+    if (command.type !== "plugins.hosted.cancel")
+      return queueKey ? this.#versions.run(queueKey, run) : run();
+    // It would wait for the very upload it ends. A refusal is told in its turn.
+    const stopped = this.#options.hosting.stopUpload(actor, command).catch(() => undefined);
+    return this.#versions.run(command.pluginId, async () => {
+      await stopped;
+      return run();
+    });
   }
 
   /**
@@ -523,8 +546,6 @@ export class PluginOwnerApi {
     sessionId: string | null,
     proposal?: CommandProposal,
     authority?: CommandAuthority,
-    /** Gives the plugin's turn up, for a command that only waits for the cloud from there on. */
-    release?: () => void,
   ): Promise<PluginCommandResult> {
     const { service, settings, publisher, hosting, server } = this.#options;
     const context = this.#context(userId, authority, proposal);
@@ -625,7 +646,7 @@ export class PluginOwnerApi {
                 pluginId: command.pluginId,
                 shared: true,
                 next: appShareNext,
-                ...(await hosting.grantAccess(actor, command, release)),
+                ...(await hosting.grantAccess(actor, command)),
               }
             : { type: command.type, ...(await hosting.revokeAccess(actor, command)) };
         this.#options.changed(userId, { pluginIds: [command.pluginId] });
@@ -689,7 +710,7 @@ export class PluginOwnerApi {
         // A plugin's cloud copy: the page source of its active version is what ships.
         let result: PluginCommandResult;
         if (command.type === "plugins.hosted.deploy")
-          result = { type: command.type, ...(await hosting.deploy(actor, command, release)) };
+          result = { type: command.type, ...(await hosting.deploy(actor, command)) };
         else {
           await (command.type === "plugins.hosted.cancel"
             ? hosting.cancel(actor, command)

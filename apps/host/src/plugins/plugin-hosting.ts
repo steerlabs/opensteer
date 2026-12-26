@@ -88,10 +88,6 @@ type HostedInspectCommand = Command<"plugins.hosted.inspect">;
 type HostedDeployCommand = Extract<Command, { readonly type: "plugins.hosted.deploy" }>;
 type HostedCancelCommand = Extract<Command, { readonly type: "plugins.hosted.cancel" }>;
 type HostedRemoveCommand = Extract<Command, { readonly type: "plugins.hosted.remove" }>;
-interface HostedDeployResult {
-  readonly version: number;
-  readonly operationId: string;
-}
 type HostedPlugin = PluginRecord & { readonly version: PluginVersion };
 /** A version's pinned hosted source, with the exact archive that ships it. */
 interface PinnedHostedSource {
@@ -131,10 +127,6 @@ export class PluginHosting {
   readonly #hostedJobs = new Set<Promise<unknown>>();
   readonly #hostedControllers = new Map<AppId, AbortController>();
   readonly #hostedClosing = new AbortController();
-  /** The answers of static publishes still uploading, by operation, for a repeat of the request. */
-  readonly #uploads = new Map<string, Promise<HostedDeployResult>>();
-  /** Shares that publish their app first. Turning sharing off meanwhile takes one out. */
-  readonly #sharing = new Map<AppId, object>();
   #hostedCleanupRetryTimer: ReturnType<typeof setTimeout> | undefined;
   #following: Promise<void> | null = null;
   #followAgain = false;
@@ -165,36 +157,10 @@ export class PluginHosting {
   async grantAccess(
     actor: HostingActor,
     command: AccessCommand<"plugins.share.grant">,
-    release?: () => void,
   ): Promise<PluginAccessGrant> {
-    const appId = parseAppId(command.pluginId);
-    const share = {};
-    try {
-      const granted =
-        (await this.#grantInTurn(actor, command, share, { release })) ??
-        (await this.#grantInTurn(actor, command, share));
-      if (!granted) throw outcomeUnknown("Opensteer could not confirm the cloud copy.");
-      // A copy kept from an earlier share may serve an older version: bring it to the active one.
-      this.followShared();
-      return granted;
-    } finally {
-      if (this.#sharing.get(appId) === share) this.#sharing.delete(appId);
-    }
-  }
-
-  /**
-   * One turn of a share. The first publishes the app when it has no copy; a publish that gives the
-   * turn up answers null, and the link is made in a second one, unless sharing was turned off.
-   */
-  async #grantInTurn(
-    actor: HostingActor,
-    command: AccessCommand<"plugins.share.grant">,
-    share: object,
-    first?: { readonly release: (() => void) | undefined },
-  ): Promise<PluginAccessGrant | null> {
     const { ownerId, identity } = accessIdentity(actor, command);
     const appId = parseAppId(command.pluginId);
-    return this.#locks.run(appId, async (releaseLock) => {
+    const granted = await this.#locks.run(appId, async () => {
       await this.#readmitCommandActor(actor, ownerId, command);
       const replay = await this.#replayAccessCommand<PluginAccessGrant>(identity);
       if (replay) return replay;
@@ -213,20 +179,10 @@ export class PluginHosting {
       // The cloud's own state: a copy it archived while unshared wakes rather than sleeps.
       const cloud = hosted ? await hostedApps.get(appId).catch(() => null) : null;
       const status = cloud?.status ?? hosted?.status;
-      if (!first) {
-        if (this.#sharing.get(appId) !== share)
-          throw confirmedCommandFailure(
-            new OpensteerError({
-              code: "conflict",
-              message: "Sharing was turned off while this app was being published.",
-            }),
-          );
-      } else if (!hosted || status === "archived" || (!hosted.live && !hosted.operation)) {
+      if (!hosted || status === "archived" || (!hosted.live && !hosted.operation)) {
         const blocker = await hostedApps.blocker();
         if (blocker) throw raisedBeforeEffect(hostedAppsBlocked(blocker));
         const version = current.version.version;
-        let released = false;
-        this.#sharing.set(appId, share);
         await this.#deployLocked(
           { kind: "person", ownerId },
           {
@@ -236,13 +192,7 @@ export class PluginHosting {
             version,
             ...retainedRelease(cloud?.releases, version),
           },
-          () => {
-            released = true;
-            releaseLock();
-            first.release?.();
-          },
         );
-        if (released) return null;
         current = await this.#plugin(ownerId, appId, "shareable");
       }
       const copy = current.hosted;
@@ -285,6 +235,9 @@ export class PluginHosting {
       this.#options.changed(ownerId, appId);
       return grant;
     });
+    // A copy kept from an earlier share may serve an older version: bring it to the active one.
+    this.followShared();
+    return granted;
   }
 
   /** Ends one entry of an app's access list, or every one: the app is private again. */
@@ -298,7 +251,6 @@ export class PluginHosting {
       await this.#readmitCommandActor(actor, ownerId, command);
       const replay = await this.#replayAccessCommand<{ revoked: readonly string[] }>(identity);
       if (replay) return { revoked: replay.revoked.length };
-      if (!command.accessId) this.#sharing.delete(appId);
       const current = await this.#plugin(ownerId, appId, "linked");
       const hostedApps = this.#options.hostedApps;
       let remote: HostedAppSummary | null | undefined;
@@ -327,51 +279,34 @@ export class PluginHosting {
    * Publishes one exact version to Opensteer's cloud. The version's source is
    * pinned once, and its attempt is recorded, under the agent connection's lock when an agent
    * asks, before `register()` or any upload leaves the Home. A static version is live before this
-   * answers, and gives the plugin's turn up once its upload began, here and with `release`; a
-   * server version is built and started in the cloud while this Host follows the attempt by its
-   * operation ID to the service's terminal answer.
+   * answers; a server version is built and started in the cloud while this Host follows the
+   * attempt by its operation ID to the service's terminal answer.
    */
   async deploy(
     actor: HostingActor,
     command: HostedDeployCommand,
-    release?: () => void,
-  ): Promise<HostedDeployResult> {
-    return this.#locks.run(parseAppId(command.pluginId), (releaseLock) =>
-      this.#deployLocked(
-        actor,
-        command,
-        () => {
-          releaseLock();
-          release?.();
-        },
-        { followsActive: true },
-      ),
+  ): Promise<{ readonly version: number; readonly operationId: string }> {
+    const appId = parseAppId(command.pluginId);
+    return this.#locks.run(appId, () =>
+      this.#deployLocked(actor, command, { followsActive: true }),
     );
   }
 
   /**
    * `deploy` under the app's lock, which sharing and following hold already. A shared app's links
    * serve its active version, so with `followsActive` a publish naming another version is refused:
-   * making that version active is what publishes it. A static publish calls `release` when only
-   * its upload is left. From there its recorded operation orders it: another publish is refused
-   * while it is open, and a cancel or removal takes the turn and ends exactly that operation.
+   * making that version active is what publishes it.
    */
   async #deployLocked(
     actor: HostingActor,
     command: HostedDeployCommand,
-    release: () => void,
     options?: { readonly followsActive?: boolean },
-  ): Promise<HostedDeployResult> {
+  ): Promise<{ readonly version: number; readonly operationId: string }> {
     const ownerId = accessOwner(actor);
     const appId = parseAppId(command.pluginId);
     const hostedApps = this.#options.hostedApps;
     const database = this.#database;
     const operationId = hostedOperationId(ownerId, appId, actor, command);
-    const uploading = this.#uploads.get(operationId);
-    if (uploading) {
-      release();
-      return uploading;
-    }
     const prepared = await (async () => {
       const app = await this.#plugin(ownerId, appId);
       const version = command.version ?? app.version.version;
@@ -471,25 +406,15 @@ export class PluginHosting {
         throw confirmedCommandFailure(error);
       });
     this.#options.changed(ownerId, app.id);
-    const answer = async () => {
-      const attempt = await hostedAttempt(database, operationId);
-      if (!attempt) throw outcomeUnknown("Opensteer could not confirm the cloud publish finished.");
-      return this.#hostedAnswer(ownerId, app.id, attempt, { shipped: true });
-    };
-    if (!open) return answer();
-    const ship = (signal: AbortSignal) =>
-      this.#shipHosted(ownerId, app, registered, pinned, command, operation, signal);
-    if (pinned.source.kind === "server") {
-      this.#startHostedJob(app.id, ship);
-      return answer();
+    if (open) {
+      const ship = (signal: AbortSignal) =>
+        this.#shipHosted(ownerId, app, registered, pinned, command, operation, signal);
+      if (pinned.source.kind === "server") this.#startHostedJob(app.id, ship);
+      else await this.#runHostedJob(app.id, ship);
     }
-    // A cancel or removal that stops the upload has the turn, so this reads how it ended.
-    const uploaded = this.#runHostedJob(app.id, ship)
-      .then(() => this.#locks.run(app.id, answer))
-      .finally(() => this.#uploads.delete(operationId));
-    this.#uploads.set(operationId, uploaded);
-    release();
-    return uploaded;
+    const attempt = await hostedAttempt(database, operationId);
+    if (!attempt) throw outcomeUnknown("Opensteer could not confirm the cloud publish finished.");
+    return this.#hostedAnswer(ownerId, app.id, attempt, { shipped: true });
   }
 
   /** Writes the cloud's record of a plugin that has no cloud copy here, when the cloud has one. */
@@ -511,7 +436,7 @@ export class PluginHosting {
     appId: AppId,
     recorded: HostedAttempt,
     options?: { readonly shipped?: boolean },
-  ): Promise<HostedDeployResult> {
+  ): Promise<{ readonly version: number; readonly operationId: string }> {
     const database = this.#database;
     let attempt = recorded;
     const kind = (await hostedSource(database, attempt.pluginId, attempt.version))?.kind;
@@ -546,6 +471,20 @@ export class PluginHosting {
     if (kind === "static")
       throw outcomeUnknown("Opensteer could not confirm the cloud publish finished.");
     return answered;
+  }
+
+  /**
+   * Stops the upload a Cancel is about to end. A publish of pages keeps the plugin's turn until the
+   * cloud answers, so this comes before waiting for one; the publish then follows its own operation
+   * until the Cancel settles it. A server's publish keeps no turn, and is left to the Cancel.
+   */
+  async stopUpload(actor: HostingActor, command: HostedCancelCommand): Promise<void> {
+    const appId = parseAppId(command.pluginId);
+    const ownStopId = await this.#readmitCommandActor(actor, accessOwner(actor), command);
+    const attempt = await openHostedAttempt(this.#database, appId);
+    if (!attempt || (ownStopId !== undefined && attempt.id !== ownStopId)) return;
+    const source = await hostedSource(this.#database, appId, attempt.version);
+    if (source?.kind === "static") this.#abortHostedJob(appId);
   }
 
   /**
@@ -1689,7 +1628,7 @@ export class PluginHosting {
       if (this.#hostedClosing.signal.aborted) return;
       const appId = parseAppId(pluginId);
       await this.#locks
-        .run(appId, async (release) => {
+        .run(appId, async () => {
           const app = await this.#plugin(ownerId, appId, "shareable").catch(() => null);
           const hosted = app?.hosted;
           if (!app?.shared || !hosted || hosted.operation) return;
@@ -1712,7 +1651,6 @@ export class PluginHosting {
                 version,
               ),
             },
-            release,
           ).then(
             () => this.#followHeld.delete(appId),
             (error: unknown) => {

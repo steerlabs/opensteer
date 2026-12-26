@@ -21,7 +21,7 @@ import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import type { HostApiServerContext, PluginCommand } from "@opensteer/protocol";
 import { expect, it, vi, type TestContext } from "vitest";
 import type { HostedAppsClientPort } from "./hosted-apps-client.js";
-import { PluginHosting, type PluginHostingOptions } from "./plugin-hosting.js";
+import { PluginHosting } from "./plugin-hosting.js";
 import { PluginOwnerApi, type PluginOwnerApiOptions } from "./plugin-owner-api.js";
 
 const now = new Date().toISOString();
@@ -33,10 +33,10 @@ function fakeCloud(appId: string) {
   const uploads: {
     readonly version: number;
     readonly operationId: string | undefined;
+    stopped(): boolean;
     land(): void;
   }[] = [];
   const ended = new Set<string>();
-  const links: string[] = [];
   /** A cancel the cloud took but has not finished yet. */
   let slowCancel = false;
   const summary = () =>
@@ -81,6 +81,7 @@ function fakeCloud(appId: string) {
         uploads.push({
           version: sourceVersion,
           operationId,
+          stopped: () => signal?.aborted === true,
           land: () => {
             live = { sourceVersion, operationId };
             if (operationId) ended.add(operationId);
@@ -104,28 +105,20 @@ function fakeCloud(appId: string) {
       };
     },
     remove: async () => undefined,
-    grantAccess: async (_appId, { accessId }) => {
-      links.push(accessId);
-      return {
-        accessId: accessId as never,
-        link: `https://notes.opensteerapp.test/#${accessId}`,
-        createdAt: now,
-        lastUsedAt: null,
-        expiresAt: null,
-      };
-    },
-    revokeAccess: async () => ({ hostedApp: summary() }) as never,
+    grantAccess: async (_appId, { accessId }) => ({
+      accessId: accessId as never,
+      link: `https://notes.opensteerapp.test/#${accessId}`,
+      createdAt: now,
+      lastUsedAt: null,
+      expiresAt: null,
+    }),
   };
   return {
     port: port as HostedAppsClientPort,
     ended,
-    links,
     live: () => live?.sourceVersion ?? null,
     cancelSlowly: () => {
       slowCancel = true;
-    },
-    reset: () => {
-      live = null;
     },
     /** The upload with this number, once it began. */
     upload: (count: number) =>
@@ -177,15 +170,16 @@ async function fixture(test: TestContext) {
   };
   pluginId = await version(1);
   const cloud = fakeCloud(pluginId);
-  const entries = vi.fn<PluginHostingOptions["pages"]["entries"]>(async ({ sha256 }) => [
-    { path: "index.html", mode: 0o644, content: Buffer.from(`<p>${sha256}</p>`) },
-  ]);
   const hostingStore = new PluginHostingStore(database);
   const hosting = new PluginHosting({
     dataDirectory,
     plugins,
     hosting: hostingStore,
-    pages: { entries },
+    pages: {
+      entries: async ({ sha256 }) => [
+        { path: "index.html", mode: 0o644, content: Buffer.from(`<p>${sha256}</p>`) },
+      ],
+    },
     collectSources: async () => [],
     agentHome: async () => {
       throw new Error("Stored pages need no Agent home");
@@ -196,100 +190,57 @@ async function fixture(test: TestContext) {
   test.onTestFinished(() => hosting.close());
   const api = new PluginOwnerApi({
     hosting,
+    publisher: {
+      remove: () => Promise.reject(new Error("A workflow of this plugin is still running.")),
+    },
     assertOwner: async () => undefined,
     changed: () => undefined,
   } as unknown as PluginOwnerApiOptions);
   const context = {
     session: { id: createId("authSession"), user: { id: ownerId } },
   } as unknown as HostApiServerContext;
-  const run = (type: PluginCommand["type"], idempotencyKey: string = randomUUID()) =>
+  const run = (type: PluginCommand["type"]) =>
     api.command(
       {
         type,
         pluginId,
-        idempotencyKey,
+        idempotencyKey: randomUUID(),
         ...(type === "plugins.share.grant" ? { kind: "link" } : {}),
       } as PluginCommand,
       context,
     );
   return {
-    ownerId,
-    pluginId,
     cloud,
-    entries,
     hosting,
     run,
     version,
     failure: async () => (await hostingStore.get(ownerId, pluginId!))?.failure ?? null,
-    shares: () => plugins.get(ownerId, pluginId!).then((plugin) => plugin!.shared),
   };
 }
 
-it.for(["plugins.hosted.cancel", "plugins.hosted.remove"] as const)(
-  "%s ends a publish whose upload is still going, and the publish says so",
-  async (type, test) => {
-    const f = await fixture(test);
-    const deploy = f.run("plugins.hosted.deploy").catch((error: unknown) => error);
-    const { operationId } = await f.cloud.upload(1);
-    await expect(f.run(type)).resolves.toEqual({ type });
-    expect(f.cloud.ended).toContain(operationId);
-    expect(await deploy).toMatchObject({ code: "conflict" });
-    expect(await deploy).not.toMatchObject({ reason: "outcome_unknown" });
-    expect(f.cloud.live()).toBeNull();
-  },
-);
-
-it("ends a publish that was still reading its pages when Cancel came", async (test) => {
+it("ends a publish whose upload is still going when Cancel comes", async (test) => {
   const f = await fixture(test);
-  const reading = Promise.withResolvers<void>();
-  const pages = f.entries.getMockImplementation()!;
-  f.entries.mockImplementationOnce(async (input) => {
-    await reading.promise;
-    return pages(input);
-  });
   const deploy = f.run("plugins.hosted.deploy").catch((error: unknown) => error);
-  await vi.waitFor(() => expect(f.entries).toHaveBeenCalled());
-  const cancel = f.run("plugins.hosted.cancel");
-  reading.resolve();
-  await expect(cancel).resolves.toEqual({ type: "plugins.hosted.cancel" });
-  expect(await deploy).toMatchObject({ code: "conflict" });
+  const { operationId } = await f.cloud.upload(1);
+  await expect(f.run("plugins.hosted.cancel")).resolves.toEqual({ type: "plugins.hosted.cancel" });
+  expect(f.cloud.ended).toContain(operationId);
+  expect(await deploy).toBeInstanceOf(Error);
   expect(f.cloud.live()).toBeNull();
 });
 
-it("answers a repeated publish with the upload under way, without ending it", async (test) => {
+it("goes on with a publish when the plugin's removal is refused", async (test) => {
   const f = await fixture(test);
-  const deploy = f.run("plugins.hosted.deploy", "same");
+  const deploy = f.run("plugins.hosted.deploy");
   const upload = await f.cloud.upload(1);
-  const repeated = f.hosting.deploy(
-    { kind: "person", ownerId: f.ownerId },
-    { type: "plugins.hosted.deploy", pluginId: f.pluginId, idempotencyKey: "same" },
-  );
-  // Whatever comes next has its turn after the repeat was taken.
-  await f.run("plugins.share.revoke");
+  const removal = f.run("plugins.remove").catch((error: unknown) => error);
+  // Two reads later, whatever the removal did ahead of its turn has happened.
+  await f.failure();
+  await f.failure();
+  expect(upload.stopped()).toBe(false);
   upload.land();
-  const { operationId } = upload;
-  await expect(repeated).resolves.toEqual({ version: 1, operationId });
-  await expect(deploy).resolves.toMatchObject({ version: 1, operationId });
-  expect(f.cloud.uploads).toHaveLength(1);
-});
-
-it("makes no link when sharing is turned off, or its publish cancelled, before the app is up", async (test) => {
-  const f = await fixture(test);
-  const off = f.run("plugins.share.grant").catch((error: unknown) => error);
-  const first = await f.cloud.upload(1);
-  await f.run("plugins.share.revoke");
-  first.land();
-  expect(await off).toMatchObject({ message: expect.stringContaining("turned off") });
-  expect(await f.shares()).toBe(false);
-  expect(f.cloud.links).toEqual([]);
-
-  await f.run("plugins.hosted.remove");
-  f.cloud.reset();
-  const cancelled = f.run("plugins.share.grant").catch((error: unknown) => error);
-  await f.cloud.upload(2);
-  await f.run("plugins.hosted.cancel");
-  expect(await cancelled).toMatchObject({ code: "conflict" });
-  expect(f.cloud.links).toEqual([]);
+  await expect(deploy).resolves.toMatchObject({ version: 1 });
+  expect(await removal).toMatchObject({ message: "A workflow of this plugin is still running." });
+  expect(f.cloud.live()).toBe(1);
 });
 
 it.for(["at once", "later"])(

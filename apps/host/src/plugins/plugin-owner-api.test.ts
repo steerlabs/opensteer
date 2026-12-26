@@ -1307,12 +1307,12 @@ describe("one catalogue for every plugin", () => {
       shared: true,
       accessId,
     });
-    expect(hosting.grantAccess).toHaveBeenCalledWith(
-      person,
-      { type: "plugins.share.grant", idempotencyKey: "grant", pluginId, kind: "link" },
-      // Gives the plugin's turn up while the app is published first.
-      expect.any(Function),
-    );
+    expect(hosting.grantAccess).toHaveBeenCalledWith(person, {
+      type: "plugins.share.grant",
+      idempotencyKey: "grant",
+      pluginId,
+      kind: "link",
+    });
     expect(changed).toHaveBeenLastCalledWith(ownerId, { pluginIds: [pluginId] });
     await expect(run(api, { type: "plugins.share.revoke", pluginId, accessId })).resolves.toEqual({
       type: "plugins.share.revoke",
