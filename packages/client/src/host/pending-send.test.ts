@@ -1,10 +1,11 @@
-import { DeviceIdSchema } from "@opensteer/core";
+import { DeviceIdSchema, ThreadIdSchema } from "@opensteer/core";
 import { createId } from "@opensteer/core";
 import { createBrowserSessionId, hostApi } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
 import {
   messageDraftParts,
   browserPagePart,
+  startedTaskId,
   type PendingSendCommand,
   type PendingSendScope,
 } from "./pending-send.js";
@@ -33,6 +34,13 @@ function command(included?: ReturnType<typeof page>, body = "Read this page"): P
     type: "thread.sendMessage",
   };
 }
+
+it("names the task a start makes by its key alone, so sending it again names the same task", () => {
+  const id = startedTaskId("message:draft:1");
+  expect(ThreadIdSchema.parse(id)).toBe(id);
+  expect(startedTaskId("message:draft:1")).toBe(id);
+  expect(startedTaskId("message:draft:2")).not.toBe(id);
+});
 
 describe("durable current-page sends", () => {
   it("keeps the page as its own part, so the person's words stay only their words", () => {

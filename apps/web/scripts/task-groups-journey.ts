@@ -764,6 +764,9 @@ try {
     await page.keyboard.type("Draft the renewal email");
     await page.getByRole("button", { name: "Start task" }).click();
     await page.waitForURL(/\/tasks\//u);
+    // It is open at once; its row comes when the Home has made it.
+    const made = new URL(page.url()).pathname.split("/").at(-1);
+    await page.locator(`.side-task[data-thread-id="${made}"]`).waitFor();
     await settle(page);
     const rows = await drawn(page);
     const started = rows[rows.indexOf("# Deals") + 1]!;

@@ -4,6 +4,7 @@ import type { TranscriptEntry } from "../host/client.js";
 import {
   projectMessageOutbox,
   sameTranscript,
+  taskStart,
   type MessageOutbox,
   type MessageOutboxSnapshot,
   type StoredMessage,
@@ -31,6 +32,15 @@ export function useTaskStarts(outbox: MessageOutbox | null): typeof noStarts {
       ? held
       : (last.current = { rows, started });
   }, [outbox]);
+  return useSyncExternalStore(outbox?.subscribe ?? noSubscribe, read, read);
+}
+
+/** The start this device holds for the task a view shows (`taskStart`); null shows none. */
+export function useTaskStart(
+  outbox: MessageOutbox | null,
+  threadId: string | null,
+): StoredMessage | null {
+  const read = () => (outbox && threadId ? taskStart(outbox.getSnapshot(), threadId) : null);
   return useSyncExternalStore(outbox?.subscribe ?? noSubscribe, read, read);
 }
 

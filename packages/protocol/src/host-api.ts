@@ -421,6 +421,8 @@ const harnessAuthenticationEnvelopeSchema = z.object({
 const ThreadStartSchema = z.strictObject({
   type: z.literal("thread.start"),
   idempotencyKey: idempotencyKeySchema,
+  /** The new task's id, picked by the app that starts it. Sent only to a Host advertising `task-id-v1`. */
+  threadId: ThreadIdSchema.optional(),
   content: MessageContentSchema,
   execution: MessageExecutionSchema.optional(),
   environmentId: EnvironmentIdSchema.optional(),
@@ -432,7 +434,7 @@ const ThreadStartSchema = z.strictObject({
   title: ThreadTitleSchema.optional(),
   origin: MessageOriginSchema.optional(),
 });
-export const AgentThreadStartSchema = ThreadStartSchema.extend({
+export const AgentThreadStartSchema = ThreadStartSchema.omit({ threadId: true }).extend({
   content: TextMessageContentSchema,
 });
 

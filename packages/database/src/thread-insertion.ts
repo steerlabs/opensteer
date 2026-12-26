@@ -107,7 +107,7 @@ export async function prepareThreadInsertion(
       .limit(6)
       .execute();
     const createdAt = new Date();
-    return transaction
+    const row = await transaction
       .insertInto("threads")
       .values({
         ...values,
@@ -118,7 +118,12 @@ export async function prepareThreadInsertion(
         orderKey: taskOrderKeyAt(createdAt),
         color: nextMarkColor(recent.map((row) => row.color)),
       })
+      .onConflict((conflict) => conflict.column("id").doNothing())
       .returningAll()
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    // An app names the task it starts. An id in use is a refusal, not a failure to try again.
+    if (!row)
+      throw new OpensteerError({ code: "conflict", message: "Another task already has this id" });
+    return row;
   };
 }

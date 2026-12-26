@@ -4409,6 +4409,7 @@ export function advertisedCapabilities(
     "mcp-servers-v1",
     "restore-resume-v1",
     "message-execution-v1",
+    "task-id-v1",
     "automation-reschedule-v1",
     "file-pieces-v1",
     "work-follows-main-computer-v1",

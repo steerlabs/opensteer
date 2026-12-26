@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { createId } from "@opensteer/core";
 import { hostApi } from "./host-api.js";
 import {
   commandAgentOutput,
@@ -867,6 +868,16 @@ describe("the command table", () => {
     ).toBe(true);
     expect(parseCommandArguments(command).success).toBe(true);
     expect(parseCommandArguments(chosen).success).toBe(true);
+    // Only an app names the task it starts.
+    const start = {
+      type: "thread.start",
+      idempotencyKey: "start",
+      content: [{ type: "text", text: "Start task" }],
+    };
+    const named = { ...start, threadId: createId("thread") };
+    expect(app.safeParse(named).success).toBe(true);
+    expect(parseCommandArguments(start).success).toBe(true);
+    expect(parseCommandArguments(named).success).toBe(false);
   });
 
   it("has a verdict for every input that could decide a command, and none for a gone one (D0b)", () => {

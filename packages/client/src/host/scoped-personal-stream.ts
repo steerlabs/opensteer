@@ -752,6 +752,8 @@ export class ScopedPersonalStream {
           ? [...previous.tasks.keys()].filter((id) => !this.shell.getSnapshot().tasks.has(id))
           : [];
     for (const threadId of gone) this.#forgetTask(threadId);
+    // An attach names every task it holds, and reads each view anew by itself.
+    if (this.#shellReady && !firstCut) this.#readNewTasks(previous.tasks);
     this.#ack(frame);
     this.#checkpoint(shellScope);
     if (firstCut) {
@@ -840,6 +842,24 @@ export class ScopedPersonalStream {
       ((this.#shellReady && shell.synchronized) || this.showingSavedStart) &&
       shell.tasks.has(threadId)
     );
+  }
+
+  /**
+   * A view can be open before its task is made, here or on another device. It was told there is no
+   * such task, or is about to be: it asks again once the shell first lists it.
+   */
+  #readNewTasks(before: ReadonlyMap<string, unknown>) {
+    const { tasks } = this.shell.getSnapshot();
+    if (tasks === before) return;
+    let unread = false;
+    for (const detail of this.#details.values()) {
+      const { threadId } = detail.scope;
+      if (before.has(threadId) || !tasks.has(threadId)) continue;
+      if (detail.transcript.getSnapshot().synchronized) continue;
+      if (detail.slot) this.#subscribe(detail, false, true);
+      else unread = true;
+    }
+    if (unread) this.#reconcile();
   }
 
   /** A task the shell no longer holds: its saved and retained cuts go, here and on disk. */

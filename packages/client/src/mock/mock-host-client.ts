@@ -3277,6 +3277,7 @@ async function executeMockCommand(
       client.assertAttachmentSend(null, command.content);
       const { id } = await client.insertTask({
         ...selection,
+        ...(command.threadId ? { id: command.threadId } : {}),
         accessMode,
         ...(command.folder ? { folder: command.folder } : {}),
         ...(command.groupId ? { groupId: command.groupId } : {}),
@@ -4363,6 +4364,7 @@ export function mockMainComputerStatus(
 }
 
 interface MockTaskInput {
+  id?: string;
   accessMode: ThreadAccessMode;
   environmentId: string;
   folder?: string;
@@ -13772,7 +13774,7 @@ class MockHostState {
     const thread: ThreadSummary = {
       lastVisitedAt: null,
       latestRunCompletedAt: null,
-      id: this.nextId("thread"),
+      id: input.id ?? this.nextId("thread"),
       askedAt: timestamp,
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -16991,6 +16993,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     taskMarksAvailable: true,
     chatTasksAvailable: true,
     messageExecutionAvailable: true,
+    taskIdAvailable: true,
     taskArrangementAvailable: true,
     taskGroupsAvailable: true,
     taskGroupPinsAvailable: true,

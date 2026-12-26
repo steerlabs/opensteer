@@ -3,7 +3,7 @@ import { composerDrafts } from "../composer-drafts.js";
 import { act } from "react";
 
 import { describe, expect, it, vi } from "vitest";
-import { HostClientRequestError } from "@opensteer/client/host";
+import { HostClientRequestError, hostMessageOutbox } from "@opensteer/client/host";
 
 import {
   click,
@@ -11,6 +11,7 @@ import {
   deferred,
   element,
   firstTaskId,
+  forgetMessageRecords,
   goTo,
   history,
   mount,
@@ -147,6 +148,255 @@ describe("what a person has written and not sent", () => {
     expect(composerText(field())).toBe("Plan the workshop");
   });
 
+  it("opens a new task before the Home has made it, and keeps it open once it has", async () => {
+    await mounted("/");
+    const made = deferred<void>();
+    const dispatch = client.dispatch.bind(client);
+    const start = vi.spyOn(client, "dispatch").mockImplementation(async (...args) => {
+      if (args[0].type === "thread.start") await made.promise;
+      return dispatch(...args);
+    });
+    await write(field(), "Start this one\nwith care");
+    await click(element(".composer__send"));
+
+    const { path } = await until("The task never opened", () => {
+      expect(place().path).toMatch(/^\/tasks\/thr_/u);
+      expect(element('[role="log"]').textContent).toContain("with care");
+      return place();
+    });
+    const threadId = path.slice("/tasks/".length);
+    expect(client.getSnapshot().threads.some(({ id }) => id === threadId)).toBe(false);
+    // Named as the Home will name it, so its head does not change once it answers.
+    expect(element(".conv-header__title").textContent).toContain("Start this one");
+    const [bubble, composer] = [element(".msg--user"), field()];
+
+    // A reply written meanwhile goes once the task is there.
+    await write(field(), "And this");
+    await click(element(".composer__send"));
+    const sent = () =>
+      start.mock.calls.flatMap(([{ type }]) => (type.startsWith("thread.s") ? [type] : []));
+    expect(sent()).toEqual(["thread.start"]);
+
+    await act(async () => made.resolve());
+    await until("The reply never followed the task", () =>
+      expect(sent()).toEqual(["thread.start", "thread.sendMessage"]),
+    );
+    expect(place().path).toBe(path);
+    expect(client.getSnapshot().threads.some(({ id }) => id === threadId)).toBe(true);
+    expect(bubble.isConnected).toBe(true);
+    expect(field()).toBe(composer);
+  });
+
+  it("waits on Home for the task's address where the Home picks it", async () => {
+    await mounted("/");
+    const snapshot = client.getSnapshot.bind(client);
+    vi.spyOn(client, "getSnapshot").mockImplementation(() =>
+      Object.assign(snapshot(), { taskIdAvailable: false }),
+    );
+    const emptied = deferred<void>();
+    const { consume } = composerDrafts;
+    vi.spyOn(composerDrafts, "consume").mockImplementation(async (...args) => {
+      await emptied.promise;
+      return consume(...args);
+    });
+    const made = deferred<void>();
+    const dispatch = client.dispatch.bind(client);
+    vi.spyOn(client, "dispatch").mockImplementation(async (...args) => {
+      if (args[0].type === "thread.start") {
+        expect(args[0]).not.toHaveProperty("threadId");
+        await made.promise;
+      }
+      return dispatch(...args);
+    });
+    await write(field(), "Start this one");
+    await click(element(".composer__send"));
+    await until("The task never stood on Home", () =>
+      expect(element(".tasks-home__starts").textContent).toContain("Start this one"),
+    );
+    expect(place().path).toBe("/");
+    // Its answer can come before the words have left the draft.
+    await act(async () => made.resolve());
+    await until("The task was never made", () =>
+      expect(hostMessageOutbox(client)!.getSnapshot().started.size).toBe(1),
+    );
+    await act(async () => emptied.resolve());
+    await until("The task never opened", () => expect(place().path).toMatch(/^\/tasks\//u));
+  });
+
+  it.each([
+    ["with the person still in it", false, "Edit", "Do the thing\n\nAnd tell Ada"],
+    ["after the person left it", true, "Edit", "Do the thing\n\nAnd tell Ada"],
+    ["after the person left it, to be deleted", true, "Delete", "And tell Ada"],
+  ])("brings what was written in a refused task back, %s", async (_case, left, press, words) => {
+    await mounted("/?folder=/Users/person/Clients/acme");
+    const refused = deferred<void>();
+    watchStarts(async () => {
+      await refused.promise;
+      throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
+    });
+    await write(field(), "Do the thing");
+    await click(element(".composer__send"));
+    const { path } = await until("The task never opened", () => {
+      expect(place().path).toMatch(/^\/tasks\//u);
+      return place();
+    });
+    await write(field(), "And tell Ada");
+    // One file is there by then, the other is still on its way.
+    await attach("notes.txt");
+    await until("The file was never uploaded", () =>
+      expect(document.querySelector(".composer__send")?.hasAttribute("disabled")).toBe(false),
+    );
+    vi.spyOn(client, "uploadAttachment").mockReturnValue(new Promise(() => undefined));
+    await attach("budget.csv");
+    await until("The files were never saved with the words", () =>
+      expect(
+        savedDrafts().flatMap((key) => composerDrafts.read(key)?.files.map(({ name }) => name)),
+      ).toEqual(["notes.txt", "budget.csv"]),
+    );
+    if (left) await newTask();
+    await act(async () => refused.resolve());
+    const held = await until("The refused task never stood on Home", () => {
+      expect(place().path).toBe("/");
+      const starts = element(".tasks-home__starts");
+      expect(starts.textContent).toMatch(/Do the thing.*access/u);
+      return starts;
+    });
+    if (!left) expect(place().search).toContain(encodeURIComponent("/Users/person/Clients/acme"));
+    await until("The words never came along", () => {
+      expect(composerText(field())).toBe("And tell Ada");
+      expect(savedDrafts().join()).not.toContain(path.slice("/tasks/".length));
+    });
+    const files = savedDrafts().flatMap((key) => composerDrafts.read(key)?.files ?? []);
+    expect(files.map(({ name, part }) => [name, part !== null])).toEqual([
+      ["notes.txt", true],
+      ["budget.csv", false],
+    ]);
+    expect(document.body.textContent).toContain("notes.txt");
+    expect(document.body.textContent).toContain("budget.csv");
+    expect(document.body.textContent).toContain("This file has to be added again.");
+    await click([...held.querySelectorAll("button")].find((b) => b.textContent === press)!);
+    await until("The refused task never went", () => {
+      expect(document.querySelector(".tasks-home__starts")).toBeNull();
+      expect(composerText(field())).toBe(words);
+    });
+    expect(document.body.textContent).toContain("notes.txt");
+  });
+
+  it("never sends what was written in a refused task with another one", async () => {
+    await mounted("/");
+    const refused = deferred<void>();
+    const dispatch = client.dispatch.bind(client);
+    const sent: unknown[] = [];
+    vi.spyOn(client, "dispatch").mockImplementation(async (...args) => {
+      if (args[0].type !== "thread.start") return dispatch(...args);
+      sent.push(args[0].content);
+      if (sent.length > 1) return dispatch(...args);
+      await refused.promise;
+      throw new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 });
+    });
+    await write(field(), "Do the thing");
+    await click(element(".composer__send"));
+    await until("The task never opened", () => expect(place().path).toMatch(/^\/tasks\//u));
+    await write(field(), "And tell Ada");
+    await attach("notes.txt");
+    await until("The file was never uploaded", () =>
+      expect(document.querySelector(".composer__send")?.hasAttribute("disabled")).toBe(false),
+    );
+    await newTask();
+    await write(field(), "Plan the holiday");
+    await saved("Plan the holiday");
+    await act(async () => refused.resolve());
+    await until("The refused task never stood on Home", () =>
+      expect(element(".tasks-home__starts").textContent).toContain("Do the thing"),
+    );
+    const own = await until("What was written in it was never a draft of its own", () => {
+      const reopen = [
+        ...document.querySelectorAll<HTMLButtonElement>(".side-list .side-link__main"),
+      ].find((button) => button.textContent === "And tell Ada");
+      expect(reopen).toBeDefined();
+      return reopen!;
+    });
+    expect(composerText(field())).toBe("Plan the holiday");
+    await click(element(".composer__send"));
+    await until("The other task was never sent", () => expect(sent).toHaveLength(2));
+    expect(sent[1]).toEqual([{ text: "Plan the holiday", type: "text" }]);
+
+    await click(own);
+    await until("Its own draft never opened", () =>
+      expect(composerText(field())).toBe("And tell Ada"),
+    );
+    expect(document.body.textContent).toContain("notes.txt");
+  });
+
+  it("asks the Home for a task whose start this window lost sight of, and never replies to none", async () => {
+    await mounted("/");
+    const create = watchStarts(() => new Promise<never>(() => undefined));
+    await write(field(), "Do the thing");
+    await click(element(".composer__send"));
+    await until("The task never opened", () => expect(place().path).toMatch(/^\/tasks\//u));
+    const { path } = place();
+    // Another window settled it while this one was asleep: made or not, only the Home knows now.
+    const outbox = hostMessageOutbox(client)!;
+    const { localId } = outbox.getSnapshot().messages[0]!;
+    forgetMessageRecords();
+    await act(async () => void (await outbox.retry(localId)));
+    expect(outbox.getSnapshot().messages).toEqual([]);
+    expect(document.querySelector("[data-composer-input]")).toBeNull();
+    expect(place().path).toBe(path);
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it("stays where the person went while a new task was still being saved", async () => {
+    await mounted("/");
+    const create = watchStarts();
+    const outbox = hostMessageOutbox(client)!;
+    const save = deferred<void>();
+    const enqueue = outbox.enqueue;
+    vi.spyOn(outbox, "enqueue").mockImplementation(async (...args) => {
+      await save.promise;
+      return enqueue(...args);
+    });
+    await write(field(), "Start this one");
+    await click(element(".composer__send"));
+    const other = firstTaskId();
+    await openTask(other);
+    await act(async () => save.resolve());
+    await until("The task was never started", () => expect(create).toHaveBeenCalledOnce());
+    await until("The draft was never consumed", () => expect(savedDrafts()).toEqual([]));
+    expect(place().path).toBe(`/tasks/${other}`);
+  });
+
+  it("hands a start back that an older Home can't read, to be sent as it can", async () => {
+    await mounted("/");
+    const dispatch = client.dispatch.bind(client);
+    const start = vi.spyOn(client, "dispatch").mockImplementation(async (...args) => {
+      // Its contract is strict: a field it does not know refuses the whole command.
+      if (args[0].type === "thread.start" && args[0].threadId)
+        throw new HostClientRequestError({ code: "bad_request", message: "Invalid", status: 400 });
+      return dispatch(...args);
+    });
+    await write(field(), "Start this one");
+    await click(element(".composer__send"));
+    const edit = await until("It was never refused", () =>
+      element("button", element(".tasks-home__starts [role=status]")),
+    );
+    const snapshot = client.getSnapshot.bind(client);
+    vi.spyOn(client, "getSnapshot").mockImplementation(() =>
+      Object.assign(snapshot(), { taskIdAvailable: false }),
+    );
+    await click(edit);
+    await until("Edit never brought the words back", () => {
+      expect(place().path).toBe("/");
+      expect(composerText(field())).toBe("Start this one");
+    });
+    await click(element(".composer__send"));
+    await until("It never opened", () => expect(place().path).toMatch(/^\/tasks\//u));
+    const sent = start.mock.calls.flatMap(([command]) =>
+      command.type === "thread.start" ? [Boolean(command.threadId)] : [],
+    );
+    expect(sent).toEqual([true, false]);
+  });
+
   it("keeps a refused new task on Home with its reason, and Edit brings all of it back", async () => {
     await mounted("/?folder=/Users/person/Clients/acme");
     const create = watchStarts(async () => {
@@ -233,7 +483,7 @@ describe("what a person has written and not sent", () => {
     await write(field(), "Do the thing");
     await click(element(".composer__send"));
     await openTask(firstTaskId());
-    await back();
+    await newTask();
     await write(field(), "Something else");
     await act(async () => refused.resolve());
     await until("The refusal was never said", () =>
