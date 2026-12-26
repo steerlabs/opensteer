@@ -11,7 +11,7 @@ import {
   type MainComputerPausedView,
   type MainComputerView,
 } from "@opensteer/client/computers";
-import { mutationIdempotencyKey } from "@opensteer/client/host";
+import { mutationIdempotencyKey, signInsAfterSwitch } from "@opensteer/client/host";
 import { useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useShell } from "../app-shell.js";
@@ -81,7 +81,8 @@ export function MainComputerSwitchRow() {
   const [error, setError] = useState<string | null>(null);
   const view = mainComputerSwitch(snapshot.mainComputer, computer);
   if (!view) return null;
-  const { cloud, line, name, now, stops, target } = view;
+  const { cloud, name, now, stops, target } = view;
+  const line = view.line ?? (target && signInsAfterSwitch(snapshot, null));
   const press = (
     words: { readonly label: string; readonly done: string; readonly happened: string },
     command: Parameters<typeof hostClient.dispatch>[0],
@@ -228,6 +229,7 @@ export function RunAgentsHere({ machineId }: { readonly machineId: string }) {
   const view = runAgentsHere(snapshot, machineId);
   if (!view) return null;
   const { line, question, target } = view;
+  const detail = line ?? signInsAfterSwitch(snapshot, machineId);
   const start = () => {
     setPending(true);
     setError(null);
@@ -256,7 +258,7 @@ export function RunAgentsHere({ machineId }: { readonly machineId: string }) {
               </button>
             )
           }
-          detail={error ? <InlineFailure>{error}</InlineFailure> : line}
+          detail={error ? <InlineFailure>{error}</InlineFailure> : detail}
           title={mainComputerWords("switch.here")}
         />
       </SettingsGroup>

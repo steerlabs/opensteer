@@ -284,7 +284,8 @@ describe("Devices: the main computer card", () => {
 
   it.each([
     ["cloud-copying", "Cloud ComputerCopying your filesStopSwitch"],
-    ["cloud-ready", "Cloud ComputerSwitch"],
+    // The mock's tasks use it, and a sign-in stays where it was made.
+    ["cloud-ready", "Cloud ComputerAfter the switch, sign in to Codex againSwitch"],
     ["cloud-stayed", /^Cloud ComputerCouldn’t switch\. .+ is out of space\.Switch$/u],
   ] as const)("%s: one row, and nothing above the message box", async (main, words) => {
     const { container } = await render(both, { main, onThisComputer: true });
