@@ -406,6 +406,29 @@ describe.runIf(windows)("a process the stack test started", () => {
   });
 });
 
+// MEASUREMENT ONLY, removed before merging: how far apart Node's clock and Windows' are.
+describe.runIf(windows)("two clocks", () => {
+  it("measures them", async () => {
+    const all = [];
+    for (let i = 0; i < 60; i += 1) {
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      await once(child, "spawn");
+      all.push({ child, at: Date.now() });
+      await new Promise((resolve) => setTimeout(resolve, 37));
+    }
+    const printed = execFileSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command",
+        `Get-Process -Id ${all.map(({ child }) => child.pid).join(",")} | ForEach-Object { "$($_.Id) $(($_.StartTime.ToUniversalTime().Ticks - 621355968000000000) / 10000)" }`],
+      { encoding: "utf8" },
+    );
+    const started = new Map(printed.trim().split(/\r?\n/).map((line) => line.trim().split(" ") as [string, string]));
+    const apart = all.map(({ child, at }) => Number(started.get(String(child.pid))) - at).sort((x, y) => x - y);
+    for (const { child } of all) child.kill();
+    console.log(`CLOCKS n=${apart.length} late=${apart.filter((ms) => ms > 0).length} all=${apart.map((ms) => ms.toFixed(1)).join(" ")}`);
+  }, 60_000);
+});
+
 describe("the personal stack from source", () => {
   it("serves engines, a task, an app and an automation, and keeps them across a restart", async () => {
     if (!postgresBin)
