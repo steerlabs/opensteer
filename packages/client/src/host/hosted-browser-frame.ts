@@ -4,6 +4,7 @@ import {
   type HostedBrowserEvent,
   type HostedBrowserShortcut,
 } from "@opensteer/protocol/hosted-browser";
+import { classifyClientFailure, hostUnanswered } from "../connections/operation-error.js";
 import { HostClientRequestError } from "./client.js";
 import { hostedIdentity, type HostedBrowserHome, type HostedOpen } from "./hosted-browser-home.js";
 
@@ -85,7 +86,7 @@ export interface HostedFrameHost {
   clear(): void;
 }
 
-type Reason = Extract<HostedBrowserEvent, { t: "open" }>["reason"] | "initial";
+type Reason = Extract<HostedBrowserEvent, { t: "open" }>["reason"] | "initial" | "waiting";
 const minute = 60_000;
 const handshakeMs = 10_000;
 const admissionMs = 90_000;
@@ -100,6 +101,7 @@ export class HostedBrowserFrame {
   #host: HostedFrameHost | undefined;
   #request: AbortController | undefined;
   #retry: ReturnType<typeof setTimeout> | undefined;
+  #pause = 1000;
   #heartbeat: ReturnType<typeof setTimeout> | undefined;
   #admission: ReturnType<typeof setTimeout> | undefined;
   #startup: ReturnType<typeof setTimeout> | undefined;
@@ -167,6 +169,7 @@ export class HostedBrowserFrame {
     };
   }
   private cancel() {
+    this.#pause = 1000;
     clearTimeout(this.#retry);
     this.#retry = undefined;
     this.#request?.abort();
@@ -234,7 +237,10 @@ export class HostedBrowserFrame {
   }
   visibility(visible: boolean, focused: boolean, resume?: string) {
     if (this.#terminal || !this.#host) return;
-    if (!this.watch && resume) this.#resume = resume;
+    if (!this.watch && resume) {
+      this.#resume = resume;
+      this.stopAdmission();
+    }
     focused = visible && focused && !this.watch;
     const changed = this.#visible !== visible || this.#focused !== focused;
     this.#visible = visible;
@@ -369,9 +375,9 @@ export class HostedBrowserFrame {
     const host = this.#host;
     if (!host || !this.#visible || this.#terminal || !this.#reason || this.#request) return;
     if (this.watch && !this.#resume) return;
-    // One visible admission includes every wait, a stalled last call and
-    // the handshake. A sleeping Watch has no person waiting to press Retry.
-    if (!this.watch)
+    // An unsent launch has a total budget. An existing page can outlast a
+    // host change. Keep asking while it is visible, with a limit per call.
+    if (!this.watch && !this.#resume)
       this.#admission ??= setTimeout(() => this.requireRetry("offline"), admissionMs);
     const request = (this.#request = new AbortController());
     const started = Date.now();
@@ -394,6 +400,7 @@ export class HostedBrowserFrame {
         return;
       }
       if ("waiting" in answer) {
+        if (this.#reason === "initial") this.#reason = "waiting";
         if (answer.waiting === "full") {
           // Room comes when somebody else is done, so this wait has no end of its own.
           this.stopAdmission();
@@ -451,6 +458,7 @@ export class HostedBrowserFrame {
         return;
       }
       this.#reason = undefined;
+      this.#pause = 1000;
       if (this.#origin) this.unload();
       this.#permit = permit;
       this.#passkeysAvailable = passkeysAvailable;
@@ -483,6 +491,17 @@ export class HostedBrowserFrame {
             error.reason === "incompatible-browser-reply"
           ) {
             this.requireRetry("updateRequired");
+            return;
+          }
+          // After a wait or a lost run, the Home may be back before Account.
+          // Keep a first refusal and protocol errors under the person's control.
+          const resuming =
+            this.#reason !== "initial" &&
+            error instanceof HostClientRequestError &&
+            error.code === "runner_offline" &&
+            !error.reason;
+          if (this.#resume && (hostUnanswered(classifyClientFailure(error)) || resuming)) {
+            this.again("offline");
             return;
           }
           // A failed probe must not discard a shell still awaiting its first list.
@@ -527,9 +546,10 @@ export class HostedBrowserFrame {
       this.reopen("startup");
     }, remaining);
   }
-  private again(phase: HostedPhase, pause = 1000) {
+  private again(phase: HostedPhase, pause = this.#pause) {
     this.#phase(phase);
     if (!this.#visible || this.#terminal) return;
+    if (this.#resume && !this.watch) this.#pause = Math.min(pause * 2, 5000);
     clearTimeout(this.#retry);
     this.#retry = setTimeout(() => {
       void this.open();
