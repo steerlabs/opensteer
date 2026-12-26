@@ -741,7 +741,7 @@ export const makeOAuth = (
   const brokerProtocolFailure = (error: OAuthBrokerFailed) =>
     new OAuthProtocolFailed({
       reason:
-        error.reason === "grant_rejected" || error.reason === "binding_changed"
+        error.reason === "grant_rejected"
           ? "invalid_grant"
           : error.reason === "client_rejected"
             ? "invalid_client"
@@ -759,7 +759,14 @@ export const makeOAuth = (
     );
   const brokerCurrent = (id: FirstPartyOAuthClientId, broker: BrokeredOAuthAttempt) =>
     Effect.gen(function* () {
-      const client = firstPartyClients().get(id);
+      let clients = firstPartyClients();
+      // A Home can start before its Account link is active. Re-read an empty configuration
+      // on demand, never from the transaction that checks a result before committing it.
+      if (!clients.size && options?.broker?.loadClients && !(yield* inTransaction)) {
+        yield* options.broker.loadClients();
+        clients = firstPartyClients();
+      }
+      const client = clients.get(id);
       return (
         client !== undefined &&
         client.broker !== undefined &&
@@ -893,10 +900,7 @@ export const makeOAuth = (
           attributes: { "oauth.client.kind": "first_party" },
           request: port
             .refresh({ ...broker, resultId, refreshToken: Redacted.make(grant.refreshToken) })
-            .pipe(
-              Effect.flatMap((result) => brokerTokens(broker, result)),
-              Effect.mapError(brokerProtocolFailure),
-            ),
+            .pipe(Effect.flatMap((result) => brokerTokens(broker, result))),
           acknowledge: acknowledgeBroker(broker, "refresh", resultId),
         };
       }
@@ -2884,11 +2888,20 @@ export const makeOAuth = (
         const recorded: { claimedAt?: Date; lost?: "tokens" | OAuthFailureCause } = {};
         /** Renew under the claim and save the outcome; undefined when the claim was lost. */
         const settle = Effect.gen(function* () {
-          const result = yield* renewal.request.pipe(
+          const request: Effect.Effect<
+            Effect.Success<typeof renewal.request>,
+            OAuthProtocolFailed | OAuthBrokerFailed
+          > = renewal.request;
+          const result = yield* request.pipe(
             Effect.annotateSpans("oauth.provider.id", account.provider),
-            Effect.mapError((error) => {
+            Effect.mapError((failure) => {
+              // A different or unavailable Account link says nothing about the provider grant.
+              // Keep the grant but do not use even an unexpired token across a changed binding.
+              const broker = failure._tag === "OAuthBrokerFailed";
+              const error = broker ? brokerProtocolFailure(failure) : failure;
               const outcome = renewalOutcome(error);
               return {
+                bindingChanged: broker && failure.reason === "binding_changed",
                 outcome,
                 cause: causeOf(stage, error),
                 retry: retryAfterOf(outcome, error),
@@ -3032,6 +3045,7 @@ export const makeOAuth = (
             // expired, cannot be used, so the failure stands.
             if (
               !refused &&
+              !("bindingChanged" in result.failure && result.failure.bindingChanged) &&
               (grant.expiresAt === undefined || grant.expiresAt > (yield* Clock.currentTimeMillis))
             ) {
               yield* Effect.annotateCurrentSpan({

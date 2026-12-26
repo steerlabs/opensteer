@@ -1104,12 +1104,15 @@ async function linkExpired() {
   });
   const slug = (await service.detail({ plugin: target.plugin }, ownerContext)).plugin.slug;
   const calls = { path: `${slug}.probe`, input: {} };
-  return async () => (await service.call({ calls }, ownerContext)).result?.execution?.value;
+  return {
+    account,
+    use: async () => (await service.call({ calls }, ownerContext)).result?.execution?.value,
+  };
 }
 
 test("a refresh the provider could not answer is asked for anew once it can", async () => {
   refreshAnswer = () => new Response(null, { status: 503 });
-  const use = await linkExpired();
+  const { use } = await linkExpired();
   expect(await use()).toMatchObject({ ok: false });
   const failed = [...refreshIds];
   const asked = providerRefreshes;
@@ -1123,7 +1126,7 @@ test("a refresh whose answer was lost for longer than Account keeps it does not 
   loseRefresh = true;
   onTestFinished(() => void vi.useRealTimers());
   vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 121_000 });
-  const use = await linkExpired();
+  const { use } = await linkExpired();
   expect(await use()).toMatchObject({ ok: false });
   const asked = providerRefreshes;
   const lost = [...refreshIds];
@@ -1134,9 +1137,61 @@ test("a refresh whose answer was lost for longer than Account keeps it does not 
   expect(lost).not.toContain(refreshIds.at(-1));
 });
 
+test.each(["activating", "relinked", "starting", "early"] as const)(
+  "a renewal while the Account link is interrupted keeps the service signed in (%s)",
+  async (during) => {
+    renewedFor = during === "early" ? 20 : 0;
+    const { account, use } = await linkExpired();
+    expect(await use()).toMatchObject({ ok: true });
+    const asked = providerRefreshes;
+    const saved = async () =>
+      (
+        await sql<{ encrypted: Buffer; credentials: Buffer; ready: boolean }>`
+        select g.encrypted, a.encrypted_credentials as credentials, g.status like 'ready_%' as ready
+        from plugin_engine.plugin_engine_oauth_grants g join plugin_engine.plugin_engine_accounts a on a.id = g.id
+        where g.id = ${account}`.execute(database)
+      ).rows[0]!;
+    const before = await saved();
+    const setState = (state: "activating" | "active") =>
+      database.updateTable("personalRemoteAccountLink").set({ state }).execute();
+    if (during === "relinked") await link("r".repeat(43));
+    else await setState("activating");
+    try {
+      if (during === "starting") {
+        // Restart even with work scheduled. It must read its configuration while the link is down.
+        const storage = await import("../apps/host/src/plugins/engine-storage.js");
+        const demand = vi
+          .spyOn(storage, "engineDemand")
+          .mockResolvedValue({ busy: false, dueInMs: null });
+        try {
+          await vi.waitFor(async () => expect(await service.stopIfIdle()).toBe(true), {
+            timeout: 5000,
+          });
+        } finally {
+          demand.mockRestore();
+        }
+        await service.health({}, ownerContext);
+      } else {
+        expect(await use()).toMatchObject({ ok: false });
+        expect(providerRefreshes).toBe(asked);
+        const after = await saved();
+        expect(after.ready).toBe(true);
+        expect(after.encrypted.equals(before.encrypted)).toBe(true);
+        expect(after.credentials.equals(before.credentials)).toBe(true);
+      }
+    } finally {
+      renewedFor = 3600;
+      if (during === "relinked") await link();
+      else await setState("active");
+    }
+    expect(await use()).toMatchObject({ ok: true });
+    expect(providerRefreshes).toBe(asked + 1);
+  },
+);
+
 test("a refresh the provider refuses asks the person to sign in again", async () => {
   refreshAnswer = () => Response.json({ error: "invalid_grant" }, { status: 400 });
-  const use = await linkExpired();
+  const { use } = await linkExpired();
   const signIn = { ok: false, error: { response: { code: "OAuthReconnectRequired" } } };
   expect(await use()).toMatchObject(signIn);
   const asked = providerRefreshes;
@@ -1177,7 +1232,7 @@ test("a service linked before a move renews on the computer that has the Openste
   });
   // Every token has run out when it arrives, so each use renews.
   renewedFor = 0;
-  const use = await linkExpired();
+  const { use } = await linkExpired();
   expect(await use()).toMatchObject({ ok: true });
 
   const [cloud, third] = [another("cloud"), another("third")];
