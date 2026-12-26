@@ -1126,9 +1126,8 @@ describe("add-home", () => {
       out: dir,
     });
     const out = path.join(root, "prepared");
-    const restore = { database: "0269_a_step", postgres: `postgres:18-alpine@${digest("e")}` };
-    const manifest = await addHome({ dir, homeDir: await homePart(root, { restore }), out });
-    expect(manifest).toEqual({ ...apps, home: { images, restore }, assets: manifest.assets });
+    const manifest = await addHome({ dir, homeDir: await homePart(root), out });
+    expect(manifest).toEqual({ ...apps, home: { images }, assets: manifest.assets });
     expect(Object.keys(manifest.assets)).toEqual(assetsFor("beta", COMBINED_PLATFORMS, true));
     for (const name of assetsFor("beta", COMBINED_PLATFORMS))
       if (name !== "SHA256SUMS") expect(manifest.assets[name]).toBe(apps.assets[name]);
@@ -1167,7 +1166,6 @@ describe("add-home", () => {
       [{ images: { ...images, host: images.host.split("@")[0] } }, /host/u],
       [{ images: { ...images, host: images.host.replace("ghcr.io", "example.com") } }, /host/u],
       [{ images: { ...images, runner: image("runner", "d") } }, /runner/u],
-      [{ restore: { database: "0269_a_step", postgres: "postgres:18-alpine" } }, /postgres/u],
     ] as const) {
       await expect(addHome({ dir, homeDir: await homePart(root, change), out })).rejects.toThrow(
         refusal,

@@ -87,12 +87,6 @@ export function assetsFor(
 }
 /** The installer a Cloud Computer's machine runs, one self-contained script. */
 export const HOME_INSTALLER_NAME = "opensteer-home.sh";
-/**
- * GitHub's signature under release.json: which workflow, on which branch, drafted it. It joins the
- * finished draft, so no manifest can name it. The Account gives Cloud Computers no release
- * without it (apps/control-plane/src/cloud-computers/home-release-follower.ts).
- */
-export const PROOF_NAME = "release.json.sigstore.json";
 const homeImage = z
   .string()
   .regex(
@@ -108,14 +102,6 @@ const homeSchema = z.strictObject({
     gateway: homeImage,
     "channel-runtime": homeImage,
   }),
-  // What it takes to bring this Home back from a copy: its newest database step and its PostgreSQL.
-  // Absent in a Stable made from an insider that did not say. No Cloud Computer is given such a one.
-  restore: z
-    .strictObject({
-      database: z.string().regex(/^\d{4}_[a-z0-9_]+$/u),
-      postgres: z.string().regex(/^postgres:[\w.-]+@sha256:[0-9a-f]{64}$/u),
-    })
-    .optional(),
 });
 function namesHomeImages(home: z.infer<typeof homeSchema>, version: string) {
   const images = Object.entries(home.images);
@@ -931,7 +917,7 @@ async function writeRelease(
 const homePartSchema = z.strictObject({
   version: versionSchema,
   sourceSha: sourceShaSchema,
-  ...homeSchema.shape,
+  images: homeSchema.shape.images,
   installerSha256: hashSchema,
 });
 
@@ -958,7 +944,7 @@ export async function addHome(input: {
     throw new Error("The Home and the apps disagree on version/source");
   return writeRelease(
     out,
-    { ...apps, home: { images: home.images, ...(home.restore ? { restore: home.restore } : {}) } },
+    { ...apps, home: { images: home.images } },
     assetsFor(apps.channel, platformsOf(apps), true),
     (name) =>
       name === HOME_INSTALLER_NAME
@@ -996,7 +982,6 @@ export function releaseManifest(
     release.prerelease !== manifest.prerelease ||
     release.assets
       .map((asset) => asset.name)
-      .filter((name) => name !== PROOF_NAME)
       .sort()
       .join("\n") !== releaseFiles(manifest).sort().join("\n")
   )
@@ -1020,19 +1005,14 @@ const releaseTransferTimeoutMs = 900_000;
 async function verifyDraftAssets(repo: string, tag: string, run: Run, expectedBytes?: Buffer) {
   const temp = await mkdtemp(path.join(tmpdir(), "opensteer-draft-check-"));
   try {
-    // Only the files the list names: a half-finished signature beside them must not stop a release.
-    const download = ["release", "download", tag, "--repo", repo, "--dir", temp];
-    const fetchFiles = (names: readonly string[]) =>
-      run("gh", [...download, ...names.flatMap((name) => ["--pattern", name])], {
-        timeoutMs: releaseTransferTimeoutMs,
-      });
-    await fetchFiles(["release.json"]);
+    await run("gh", ["release", "download", tag, "--repo", repo, "--dir", temp], {
+      timeoutMs: releaseTransferTimeoutMs,
+    });
     const bytes = await readFile(path.join(temp, "release.json"));
     if (expectedBytes && !bytes.equals(expectedBytes))
       throw new Error("Existing release.json differs");
     const manifest = manifestSchema.parse(JSON.parse(bytes.toString("utf8")));
     if (manifest.tag !== tag) throw new Error("Manifest tag disagrees");
-    await fetchFiles(Object.keys(manifest.assets));
     await verifyAssets(temp, manifest);
     return { manifest, bytes };
   } finally {

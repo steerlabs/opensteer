@@ -30,20 +30,10 @@ public() { # NAME DIGEST
       "https://ghcr.io/v2/steerlabs/opensteer-home-$1/manifests/$2" | shasum -a 256 | cut -d' ' -f1) == "$2" ]]
 }
 
-write_home() { # HOME_JSON HOME_DIR
-  jq -n --arg version "$VERSION" --arg sha "$SHA" --argjson home "$1" \
+write_home() { # IMAGES_JSON HOME_DIR
+  jq -n --arg version "$VERSION" --arg sha "$SHA" --argjson images "$1" \
     --arg installer "$(shasum -a 256 "$2/opensteer-home.sh" | cut -d' ' -f1)" \
-    '{version: $version, sourceSha: $sha, installerSha256: $installer} + $home' > "$2/home.json"
-}
-
-# What it takes to bring this Home back from a copy, as this checkout says it.
-restore_facts() {
-  local database postgres
-  database=$(sed -nE 's/^export const restoreReadThrough = "([0-9]{4}_[a-z0-9_]+)";$/\1/p' packages/database/src/deployment-adoption.ts)
-  postgres=$(sed -nE 's/^    image: (postgres:[^ ]+@sha256:[0-9a-f]{64})$/\1/p' deploy/home/compose.yaml)
-  [[ $database =~ ^[0-9]{4}_[a-z0-9_]+$ ]] || fail "No single restoreReadThrough in this checkout."
-  [[ $postgres =~ ^postgres:[a-z0-9.-]+@sha256:[0-9a-f]{64}$ ]] || fail "No single PostgreSQL image in the Home's recipe."
-  jq -cn --arg database "$database" --arg postgres "$postgres" '{database: $database, postgres: $postgres}'
+    '{version: $version, sourceSha: $sha, images: $images, installerSha256: $installer}' > "$2/home.json"
 }
 
 build() {
@@ -64,7 +54,7 @@ build() {
       '. + {($name): $image}' <<< "$images")
   done
   bash deploy/home/package-installer.sh "$out/home/opensteer-home.sh"
-  write_home "$(jq -c --argjson restore "$(restore_facts)" '{images: ., restore: $restore}' <<< "$images")" "$out/home"
+  write_home "$images" "$out/home"
 }
 
 promote() {
@@ -84,7 +74,7 @@ promote() {
   mkdir -p "$out/home"
   gh release download "$INSIDER_TAG" --repo "$repo" --pattern opensteer-home.sh --dir "$out/home"
   (cd "$out/home" && jq -r '.assets["opensteer-home.sh"] + "  opensteer-home.sh"' "$work/release.json" | shasum -a 256 --check --strict)
-  write_home "$(jq -c .home "$work/release.json")" "$out/home"
+  write_home "$(jq -c .home.images "$work/release.json")" "$out/home"
 }
 
 # The archives may come from an earlier run: when the Account failed after the draft, a later run

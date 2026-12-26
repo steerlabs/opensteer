@@ -122,17 +122,10 @@ const publishEnv = {
 test("build names each image by version and digest, packs the installer and pushes nothing", (t) => {
   const { status, stderr, calls, out, home } = run(t, ["build", "OUT"]);
   assert.equal(status, 0, stderr);
-  const source = (file) => readFileSync(path.join(root, file), "utf8");
-  // What it takes to bring this Home back from a copy, as this very source has it.
-  const [, database] = /restoreReadThrough = "(\d{4}_\w+)"/u.exec(
-    source("packages/database/src/deployment-adoption.ts"),
-  );
-  const [postgres] = /postgres:\S+@sha256:[0-9a-f]{64}/u.exec(source("deploy/home/compose.yaml"));
   assert.deepEqual(home, {
     version,
     sourceSha: sha,
     images,
-    restore: { database, postgres },
     installerSha256: createHash("sha256")
       .update(readFileSync(path.join(out, "home", "opensteer-home.sh")))
       .digest("hex"),
