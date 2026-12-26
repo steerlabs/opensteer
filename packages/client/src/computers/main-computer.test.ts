@@ -161,13 +161,15 @@ describe("Opensteer resting, starting or paused", () => {
       ...patch,
     } as unknown as Parameters<typeof mainComputerNotice>[0]);
 
+  const goesOn = "Your agents go on in a moment.";
+
   it("says one line while agents rest, and nothing before: everything still works then", () => {
     for (const scene of ["ok", "cloud-copying", "cloud-ready", "moving", "moving-copying"] as const)
       expect(line({ mainComputer: status(scene) })).toBeNull();
     expect(line({ mainComputer: undefined })).toBeNull();
     expect(line({ mainComputer: status("moving-packing") })).toEqual({
       title: "Switching to Alex's MacBook Pro.",
-      detail: null,
+      detail: goesOn,
     });
     expect(
       line({ mainComputer: { ...status("moving-waiting"), target: { kind: "cloud-computer" } } }),
@@ -175,7 +177,7 @@ describe("Opensteer resting, starting or paused", () => {
   });
 
   it("goes on with one line until the Cloud Computer's own computer can work", () => {
-    const starting = { title: "Starting your Cloud Computer.", detail: null };
+    const starting = { title: "Starting your Cloud Computer.", detail: goesOn };
     const cloud = { identityConfig: { homeKind: "cloud-computer" } };
     expect(line(cloud)).toEqual(starting);
     const machines = [machine("own", { kind: "home" })];
