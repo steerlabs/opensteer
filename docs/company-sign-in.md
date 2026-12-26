@@ -48,7 +48,8 @@ doesn't start on a database that has it.
    ```
 
 3. Delete the file. Have the IT team publish the TXT records, then run `check acme`.
-   Only a domain that says `proven` signs anybody in.
+   Only a domain that says `proven` signs anybody in. `changed` means that somebody else
+   checked or changed it at the same time: run it again.
 
 `list` shows every company with its records and how many accounts use it. `change <id>
 <file>` takes a new name, client secret or list of domains, and reads the provider's

@@ -78,7 +78,8 @@ interface CompanyAllowance {
 }
 const allowanceMilliseconds = 7 * 24 * 60 * 60 * 1_000;
 
-type DomainCheck = "proven" | "not-found" | "no-answer";
+/** `changed`: while DNS was asked, somebody else checked or changed the domain. That one counts. */
+type DomainCheck = "proven" | "not-found" | "no-answer" | "changed";
 interface CompanyCheck {
   readonly id: string;
   /** `reachable`, or which address of the provider the Account can't use and why. */
@@ -268,15 +269,16 @@ export class CompanyStore {
     return Promise.all(
       domains.map(async ({ domain, provenAt, record }) => {
         const result = await this.#look(record);
-        if (result !== "no-answer")
-          await this.#database
-            .updateTable("companyDomains")
-            .set({ provenAt: result === "proven" ? (provenAt ?? new Date()) : null })
-            .where("id", "=", domain)
-            // The record that was looked for: the domain may have changed hands meanwhile.
-            .where("token", "=", record.value.slice(recordPrefix.length))
-            .execute();
-        return { domain, result };
+        if (result === "no-answer") return { domain, result };
+        const written = await this.#database
+          .updateTable("companyDomains")
+          .set({ provenAt: result === "proven" ? (provenAt ?? new Date()) : null })
+          .where("id", "=", domain)
+          // The record that was looked for: the domain may have changed hands meanwhile.
+          .where("token", "=", record.value.slice(recordPrefix.length))
+          .where("provenAt", provenAt ? "=" : "is", provenAt)
+          .executeTakeFirst();
+        return { domain, result: written.numUpdatedRows === 1n ? result : "changed" };
       }),
     );
   }

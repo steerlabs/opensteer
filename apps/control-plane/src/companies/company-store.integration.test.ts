@@ -20,12 +20,17 @@ integration("The operator's companies", () => {
   });
   /** What DNS answers for a name: its TXT values, or the error it fails with. */
   let dns: Record<string, readonly string[] | string> = {};
+  /** Runs once, after DNS has answered the next question and before anybody hears of it. */
+  let meanwhile: (() => Promise<void>) | undefined;
   const secrets = new CloudComputerSecretCipher(randomBytes(32).toString("base64url"));
   const companies = new CompanyStore(database, {
     publicOrigin: new URL("https://accounts.operator.test.invalid"),
     secrets,
     resolveTxt: async (name) => {
       const answer = dns[name] ?? "ENOTFOUND";
+      const run = meanwhile;
+      meanwhile = undefined;
+      await run?.();
       if (typeof answer === "string") throw Object.assign(new Error(answer), { code: answer });
       return answer.map((value) => [value]);
     },
@@ -245,6 +250,28 @@ integration("The operator's companies", () => {
       ]);
     expect(await proven()).toEqual([]);
     await expect(companies.check("nobody")).rejects.toThrow("Company nobody was not found");
+  });
+
+  it("lets an answer of DNS that came late change nothing, and says so", async () => {
+    const one = { domains: ["acme.example"] };
+    const [before] = (await companies.add(input(one))).domains;
+    const result = async () => (await companies.check("acme"))[0]!.domains[0]!.result;
+    // The record comes up while an earlier question is still under way.
+    meanwhile = async () => {
+      dns = { [before!.record.name]: [before!.record.value] };
+      expect(await result()).toBe("proven");
+    };
+    expect(await result()).toBe("changed");
+    expect(await companies.forEmail("ada@acme.example")).toMatchObject({ id: "company.acme" });
+
+    // The domain is taken off and put back: the record that was found is no proof for it any more.
+    meanwhile = async () => {
+      await companies.change("acme", { domains: ["acme.test"] });
+      await companies.change("acme", one);
+    };
+    expect(await result()).toBe("changed");
+    expect(await companies.forEmail("ada@acme.example")).toBeNull();
+    expect(await result()).toBe("not-found");
   });
 
   it("changes what may change, and keeps the proof of a domain that stays", async () => {
