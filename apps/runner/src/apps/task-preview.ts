@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { stat } from "node:fs/promises";
 import { connect, type Socket } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -56,15 +57,23 @@ async function peer(socket: Socket, signal: AbortSignal): Promise<Owner | undefi
     };
   }
   if (process.platform === "linux") {
-    const { stdout } = await run(
-      "/usr/bin/ss",
-      ["-Htnp", "state", "established", `( sport = :${port} and dport = :${client} )`],
-      options,
-    );
-    const pid = linuxPeerPid(stdout, host, port, client);
-    if (!pid) return;
-    const { uid } = await stat("/proc/" + pid);
-    return { pid, user: uid };
+    // TCP can connect while the socket is still in the listen queue. Give the server
+    // a moment to accept this socket. Never reconnect, send a byte or retry a known owner.
+    for (const wait of [0, 20, 60]) {
+      if (wait) await delay(wait, undefined, { signal });
+      if (socket.destroyed) return;
+      const { stdout } = await run(
+        "/usr/bin/ss",
+        ["-Htnp", "state", "established", `( sport = :${port} and dport = :${client} )`],
+        options,
+      );
+      const pid = linuxPeerPid(stdout, host, port, client);
+      if (pid) {
+        const { uid } = await stat("/proc/" + pid);
+        return { pid, user: uid };
+      }
+      if (stdout.includes("users:")) return;
+    }
   }
   return undefined;
 }

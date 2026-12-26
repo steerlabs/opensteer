@@ -1,8 +1,9 @@
 import { spawnSupervised } from "@opensteer/harness";
+import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { connectTaskPreview, linuxPeerPid } from "./task-preview.js";
 import { ExecutionContainment, executionScopeVariable } from "../runtime/execution-containment.js";
 
@@ -131,3 +132,32 @@ it("recognizes the exact Linux loopback pair including a dual-stack listener", (
   expect(pid(row("127.0.0.1") + "\n" + row("127.0.0.1"))).toBeUndefined();
   expect(pid(row("127.0.0.1").split("users:")[0]!)).toBeUndefined();
 });
+
+it.runIf(process.platform === "linux")(
+  "waits for a busy dev server to accept the same socket before checking ownership",
+  async () => {
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        `
+    const server = require("node:net").createServer(s => s.on("error", () => {}));
+    server.listen(0,"127.0.0.1",()=>{
+      console.log(server.address().port);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,65);
+    });
+  `,
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    try {
+      const port = Number((await once(child.stdout, "data"))[0]);
+      const owns = vi.fn(async (pid: number) => pid === child.pid);
+      const socket = await connectTaskPreview(port, owns, AbortSignal.timeout(3000));
+      socket.destroy();
+      expect(owns).toHaveBeenCalledExactlyOnceWith(child.pid);
+    } finally {
+      child.kill();
+    }
+  },
+);
