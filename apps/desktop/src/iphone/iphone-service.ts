@@ -114,6 +114,9 @@ type DisplayStream = {
   inputSequence: number;
 };
 
+/** Fewer than the wrong tries after which an iPhone locks itself for a while. */
+const maxUnclearUnlocks = 3;
+
 function displayRefusal(reason: string | undefined) {
   if (reason === undefined) return {};
   const parsed = DisplayInputRefusalSchema.safeParse(reason);
@@ -173,8 +176,12 @@ export class IphoneService {
   readonly #listeners = new Set<(deploymentId: string, event: IphoneRunnerEvent) => void>();
   readonly #cleanups = new Set<Promise<unknown>>();
   readonly #wifiWork = new Map<string, Promise<void>>();
-  /** What each iPhone refused last, kept here in case the vault could not write it down. */
-  readonly #refusedPasscodes = new Map<string, string>();
+  /**
+   * How the passcode saved last fared on each iPhone, which locks itself after a few wrong tries.
+   * `refused` is kept here too, in case the vault could not write it down. `unclear` counts the
+   * tries it never answered since it was last seen unlocked.
+   */
+  readonly #passcodeTries = new Map<string, { saved: string; refused: boolean; unclear: number }>();
   readonly #probeWork = new Map<string, ProbeWork>();
   readonly #probedImageRevision = new Map<string, number>();
   #records: IphoneMapping[] = [];
@@ -1068,6 +1075,8 @@ export class IphoneService {
       );
       if (this.#sessions.get(record.udid) !== session || signal.aborted)
         throw new IphoneServiceError("no-session");
+      const tries = this.#passcodeTries.get(record.udid);
+      if (tries && result.state.lock === "unlocked") tries.unclear = 0;
       return result;
     }
     if (method === "iphone.perform") {
@@ -1101,21 +1110,30 @@ export class IphoneService {
       if (p.nativeEpoch !== binding.epoch) throw new IphoneServiceError("stale-native-epoch");
       const timeoutMs = Math.min(maxTimeoutMs, Math.floor(options.deadline - Date.now()));
       if (timeoutMs <= 0) throw new IphoneServiceError("deadline-exceeded");
-      const receipt = await native.request(
-        "phone.unlock",
-        {
-          bindingToken: binding.token,
-          sessionId: p.sessionId,
-          nativeEpoch: p.nativeEpoch,
-          passcode: saved.value,
-        },
-        iphoneRunnerResults[method],
-        { timeoutMs, signal },
-      );
-      if ("error" in receipt && receipt.error.code === "passcode-rejected") {
-        this.#refusedPasscodes.set(record.udid, saved.saved);
-        await this.#passcodeRefused(record.udid, saved.saved);
-      }
+      const { tries } = saved;
+      tries.unclear += 1;
+      const receipt = await native
+        .request(
+          "phone.unlock",
+          {
+            bindingToken: binding.token,
+            sessionId: p.sessionId,
+            nativeEpoch: p.nativeEpoch,
+            passcode: saved.value,
+          },
+          iphoneRunnerResults[method],
+          { timeoutMs, signal },
+        )
+        .catch((error: unknown) => {
+          if (error instanceof IphoneServiceError && error.effect === "not-started")
+            tries.unclear -= 1;
+          throw error;
+        });
+      if (!("error" in receipt)) tries.unclear = 0;
+      else if (receipt.error.code === "passcode-rejected") {
+        tries.refused = true;
+        await this.#passcodeRefused(record.udid, tries.saved);
+      } else if (receipt.error.effect === "not-started") tries.unclear -= 1;
       if (!authorized() || this.#sessions.get(record.udid) !== session || signal.aborted)
         throw new IphoneServiceError("no-session", "unknown");
       return receipt;
@@ -1128,10 +1146,18 @@ export class IphoneService {
       ?.read(udid, signal)
       .catch(() => ({ released: false, reason: "unavailable" }) as const);
     if (!saved?.released) throw new IphoneServiceError(`passcode-${saved?.reason ?? "not-saved"}`);
-    if (this.#refusedPasscodes.get(udid) !== saved.saved) return saved;
-    // The vault has not heard of the refusal yet.
-    await this.#passcodeRefused(udid, saved.saved);
-    throw new IphoneServiceError("passcode-refused");
+    let tries = this.#passcodeTries.get(udid);
+    if (tries?.saved !== saved.saved) {
+      tries = { saved: saved.saved, refused: false, unclear: 0 };
+      this.#passcodeTries.set(udid, tries);
+    }
+    if (tries.refused) {
+      // The vault has not heard of the refusal yet.
+      await this.#passcodeRefused(udid, saved.saved);
+      throw new IphoneServiceError("passcode-refused");
+    }
+    if (tries.unclear >= maxUnclearUnlocks) throw new IphoneServiceError("passcode-unclear");
+    return { value: saved.value, tries };
   }
   async #passcodeRefused(udid: string, saved: string): Promise<void> {
     await this.#options.passcodes

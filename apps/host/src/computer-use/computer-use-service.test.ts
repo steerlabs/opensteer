@@ -2815,9 +2815,8 @@ describe("iPhone agent readiness", () => {
     } as const;
     const dispatch = async (
       operation: (lease: ComputerUseLease) => Promise<ComputerUseDispatch>,
-      by: ComputerUseContext = context,
     ) => {
-      const lease = await host.service.prepare(callable, by);
+      const lease = await host.service.prepare(callable, context);
       try {
         return await (await operation(lease)).settle();
       } finally {
@@ -2834,50 +2833,18 @@ describe("iPhone agent readiness", () => {
         dispatch((lease) =>
           host.service.sendAct(lease, target, { observationId: "phone-obs-1", actions }, false),
         ),
-      unlock: (by?: ComputerUseContext) =>
-        dispatch(
-          (lease) =>
-            host.service.sendAct(
-              lease,
-              target,
-              { observationId: null, actions: [{ type: "unlock" }] },
-              false,
-            ),
-          by,
+      unlock: () =>
+        dispatch((lease) =>
+          host.service.sendAct(
+            lease,
+            target,
+            { observationId: null, actions: [{ type: "unlock" }] },
+            false,
+          ),
         ),
       observe: () => dispatch((lease) => host.service.sendObserve(lease, target, false)),
     };
   }
-
-  it("unlocks for the person's own agents and automations, not for a connected agent", async () => {
-    const [own, automation, connected] = [iphone(), iphone(), iphone()];
-    const connectionId = createId("agentConnection");
-    const binding = {
-      kind: "binding",
-      runId: createId("run"),
-      bindingGeneration: 0,
-      owner: { kind: "task", threadId: createId("thread") },
-      assertActive: async () => undefined,
-    } as const satisfies ComputerUseContext;
-    try {
-      expect((await own.unlock()).error).toBeNull();
-      expect((await automation.unlock(binding)).error).toBeNull();
-      for (const f of [own, automation])
-        expect(f.host.sent.map(({ params }) => params)).toEqual([
-          expect.objectContaining({ actions: [{ type: "unlock" }] }),
-        ]);
-      await expect(
-        connected.unlock({
-          ...binding,
-          owner: { kind: "agent", connectionId },
-          work: { connectionId, generation: 1 },
-        }),
-      ).rejects.toMatchObject({ code: "permission-required" });
-      expect(connected.host.sent).toEqual([]);
-    } finally {
-      for (const f of [own, automation, connected]) await f.host.service.shutdown();
-    }
-  });
 
   it("asks for an update when an older Mac cannot read the unlock", async () => {
     const f = iphone();

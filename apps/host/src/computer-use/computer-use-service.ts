@@ -953,18 +953,6 @@ export class ComputerUseService {
       this.release(lease);
       throw new ComputerUseError("failed", unusableActions(parsed.error, target));
     }
-    const authority = this.#leases.get(lease)?.authority;
-    if (
-      authority &&
-      bindingAuthority(authority)?.work &&
-      parsed.data.actions.some((action) => action.type === "unlock")
-    ) {
-      this.release(lease);
-      throw new ComputerUseError(
-        "permission-required",
-        "Only the person's own agents can unlock an iPhone. Ask the person to unlock it.",
-      );
-    }
     return this.#dispatch(
       lease,
       target,

@@ -2484,6 +2484,12 @@ function iphoneFailureDetail(code: string): {
     case "passcode-refused":
     case "passcode-rejected":
       return { code: "permission-required", message: iphonePasscodeRefused };
+    case "passcode-unclear":
+      return {
+        code: "permission-required",
+        message:
+          "This iPhone did not say whether the saved passcode was right, so it is not typed again for now. Ask the person to unlock it.",
+      };
     case "passcode-passwords-off":
       return {
         code: "permission-required",

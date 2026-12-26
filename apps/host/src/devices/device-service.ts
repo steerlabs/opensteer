@@ -238,6 +238,11 @@ type ComputerCaller =
       readonly program?: undefined;
     };
 
+/** A connected agent's own calls, and those of the tasks and automations it started. */
+function worksForConnection(caller: ComputerCaller): boolean {
+  return caller.agent !== undefined || caller.connectionWork === true;
+}
+
 /**
  * The key one generation of a connected agent's work keeps its computer work under in the REPL
  * and the computer-use service, in the shape those keys take: derived from its binding, so each
@@ -953,6 +958,15 @@ export class DeviceService {
         : ["windows", "bind", "observe"].includes(operation)
           ? "observe"
           : "act";
+    if (
+      worksForConnection(caller) &&
+      Array.isArray(args.actions) &&
+      args.actions.some((action: { type?: unknown } | null) => action?.type === "unlock")
+    )
+      throw refused(
+        "forbidden",
+        "Only the person's own agents can unlock this iPhone. Ask the person to unlock it.",
+      );
     const known = await this.readThing(owner, target);
     const grant = await this.requesterGrant({
       ownerUserId: owner,
@@ -1913,8 +1927,7 @@ export class DeviceService {
         navigation: status?.navigationButtons.map(({ id }) => id) ?? [],
         actions: [
           ...(status?.actions ?? []).filter((action) => action !== "wake" || status?.wake === true),
-          // A connected agent asks the person instead.
-          ...(status?.unlock === true && !caller.agent ? (["unlock"] as const) : []),
+          ...(status?.unlock === true && !worksForConnection(caller) ? (["unlock"] as const) : []),
         ],
       };
     }
