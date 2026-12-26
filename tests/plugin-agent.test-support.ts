@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
   createId,
@@ -235,7 +236,7 @@ export function createPluginService(dataDirectory = directory) {
     npmRegistry: registry.origin,
     selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
-    bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
+    bridge: fileURLToPath(new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url)),
     authorize: async (input, signal) => {
       const result = await wired.authority.authorize(input, signal);
       await wired.authorizationWait?.(input);
