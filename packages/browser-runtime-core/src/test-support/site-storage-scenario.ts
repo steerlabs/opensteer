@@ -188,7 +188,10 @@ export async function checkSiteStorage(
   const asked: string[] = [];
   const fixture = createServer((request, response) => {
     asked.push(`${request.headers.host}${request.url}`);
-    response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html>");
+    // Without an icon of its own Chromium asks for one some time later, by itself.
+    response
+      .writeHead(200, { "content-type": "text/html" })
+      .end('<!doctype html><link rel="icon" href="data:,">');
   });
   fixture.on("connection", () => asked.push("a connection"));
   fixture.listen(0, "127.0.0.1");
