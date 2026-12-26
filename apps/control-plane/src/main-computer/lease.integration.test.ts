@@ -3,6 +3,8 @@ import {
   hostLeaseLifetimeMilliseconds,
 } from "@opensteer/control-plane-protocol/main-computer";
 import { createId } from "@opensteer/core";
+import { sql } from "kysely";
+import { statementsSent } from "../database/statements.test-support.js";
 import { createHostCredential, hashCredential } from "../auth/credentials.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createControlPlaneDatabase } from "../database/database.js";
@@ -102,6 +104,50 @@ integration("main computer lease", () => {
       leaseExpired: false,
       mainComputer: { kind: "mac", name: "Tim's MacBook Pro", lastSeenAt: clock.toISOString() },
     });
+  });
+
+  it("locks by credential and checks it again in one more read for both renewal and release", async () => {
+    const { host, credential } = await insertMacDeployment(database, await insertAccount(database));
+    const sent = await statementsSent(async () => {
+      await lease.renew(bearer(credential), request(host));
+      await lease.release(bearer(credential), {
+        deploymentId: host.deploymentId,
+        hostInstanceId: host.hostInstanceId,
+        epoch: 1,
+        leaseGeneration: 1,
+      });
+    });
+    const reads = sent.filter((q) =>
+      /^select .*from "(deployments|deployment_credentials)"/iu.test(q),
+    );
+    expect(reads).toHaveLength(4);
+  });
+
+  it("checks a rotation committed while renewal waited for the Deployment lock", async () => {
+    const { host, credential } = await insertMacDeployment(database, await insertAccount(database));
+    let renewal: ReturnType<typeof lease.renew> | undefined;
+    await database.transaction().execute(async (tx) => {
+      await tx
+        .selectFrom("deployments")
+        .select("id")
+        .where("id", "=", host.deploymentId)
+        .forNoKeyUpdate()
+        .execute();
+      renewal = lease.renew(bearer(credential), request(host));
+      await expect
+        .poll(async () => {
+          const { rows } = await sql`select 1 from pg_locks
+          where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`.execute(tx);
+          return rows.length;
+        })
+        .toBe(1);
+      await tx
+        .updateTable("deploymentCredentials")
+        .set({ tokenHash: hashCredential(createHostCredential()) })
+        .where("deploymentId", "=", host.deploymentId)
+        .execute();
+    });
+    await expect(renewal).rejects.toMatchObject({ code: "unauthorized" });
   });
 
   it("refuses another instance, another Deployment, a wrong epoch and an unknown credential", async () => {

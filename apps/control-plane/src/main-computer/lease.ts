@@ -22,6 +22,7 @@ import { sql, type Kysely, type Transaction } from "kysely";
 import { hashCredential } from "../auth/credentials.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
+import { lockCurrentMainComputer, lockMainComputerByCredential } from "./authority.js";
 
 type Executor = Kysely<ControlPlaneDatabaseSchema> | Transaction<ControlPlaneDatabaseSchema>;
 
@@ -182,50 +183,8 @@ export class MainComputerLeaseStore {
     const credentialHash = presentedHostCredentialHash(authorization);
     const request = HostLeaseRequestSchema.parse(requestInput);
     return this.#database.transaction().execute(async (transaction) => {
-      const current = await transaction
-        .selectFrom("deploymentCredentials")
-        .innerJoin("deployments", "deployments.id", "deploymentCredentials.deploymentId")
-        .select("deployments.id as id")
-        .where("deploymentCredentials.tokenHash", "=", credentialHash)
-        .executeTakeFirst();
-      if (!current) return this.#superseded(transaction, credentialHash, request);
-      const deployment = await transaction
-        .selectFrom("deployments")
-        .select([
-          "id",
-          "ownerAccountId",
-          "activeHostInstanceId",
-          "epoch",
-          "lifecycle",
-          "mainComputerSignedOutAt",
-          "mainComputerLeaseGeneration",
-          "mainComputerLeaseStart",
-          "mainComputerLeaseStartsEnded",
-        ])
-        .where("id", "=", current.id)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      // Read the credential after locking `deployments` so a racing flip is visible in this
-      // statement's snapshot rather than masked by an unlocked join.
-      const credential = deployment
-        ? await transaction
-            .selectFrom("deploymentCredentials")
-            .select("tokenHash")
-            .where("deploymentId", "=", deployment.id)
-            .executeTakeFirst()
-        : undefined;
-      if (!deployment || !credential || credential.tokenHash !== credentialHash)
-        return this.#superseded(transaction, credentialHash, request);
-      if (
-        deployment.lifecycle !== "active" ||
-        deployment.id !== request.deploymentId ||
-        deployment.activeHostInstanceId !== request.hostInstanceId
-      )
-        throw new ControlPlaneError("forbidden", "Host authority fence is stale");
-      if (deployment.epoch !== request.epoch)
-        throw new ControlPlaneError("conflict", "This Opensteer is at another epoch", {
-          reason: "main-computer-epoch-moved",
-        });
+      const deployment = await lockMainComputerByCredential(transaction, credentialHash, request);
+      if (!deployment) return this.#superseded(transaction, credentialHash, request);
       // The generation is the Account's: a Host's first renewal after it starts asks for a new
       // one, and only the current one renews. A released one never renews again, so a renewal
       // sent before Sign out, even one still in flight, cannot undo the release.
@@ -355,45 +314,7 @@ export class MainComputerLeaseStore {
     const credentialHash = presentedHostCredentialHash(authorization);
     const request = HostLeaseReleaseRequestSchema.parse(requestInput);
     return this.#database.transaction().execute(async (transaction) => {
-      const current = await transaction
-        .selectFrom("deploymentCredentials")
-        .innerJoin("deployments", "deployments.id", "deploymentCredentials.deploymentId")
-        .select("deployments.id as id")
-        .where("deploymentCredentials.tokenHash", "=", credentialHash)
-        .executeTakeFirst();
-      if (!current) throw new ControlPlaneError("unauthorized", "Host credential is invalid");
-      const deployment = await transaction
-        .selectFrom("deployments")
-        .select([
-          "id",
-          "activeHostInstanceId",
-          "epoch",
-          "lifecycle",
-          "mainComputerLeaseGeneration",
-          "mainComputerSignedOutAt",
-        ])
-        .where("id", "=", current.id)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-      const credential = deployment
-        ? await transaction
-            .selectFrom("deploymentCredentials")
-            .select("tokenHash")
-            .where("deploymentId", "=", deployment.id)
-            .executeTakeFirst()
-        : undefined;
-      if (!deployment || !credential || credential.tokenHash !== credentialHash)
-        throw new ControlPlaneError("unauthorized", "Host credential is invalid");
-      if (
-        deployment.lifecycle !== "active" ||
-        deployment.id !== request.deploymentId ||
-        deployment.activeHostInstanceId !== request.hostInstanceId
-      )
-        throw new ControlPlaneError("forbidden", "Host authority fence is stale");
-      if (deployment.epoch !== request.epoch)
-        throw new ControlPlaneError("conflict", "This Opensteer is at another epoch", {
-          reason: "main-computer-epoch-moved",
-        });
+      const deployment = await lockCurrentMainComputer(transaction, credentialHash, request);
       // Only the current generation is released; any other was ended already (a later start of
       // this Host took a newer one, or it was released before) and is answered so.
       if (
