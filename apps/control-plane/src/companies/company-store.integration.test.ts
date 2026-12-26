@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { CloudComputerSecretCipher } from "../cloud-computers/secret-cipher.js";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
+import { openOidcConfig } from "./company-sign-in.js";
 import { checkProblems, CompanyStore } from "./company-store.js";
 import { answerLookups } from "./lookups.test-support.js";
 import { ScriptedProvider } from "./scripted-provider.test-support.js";
@@ -19,9 +20,10 @@ integration("The operator's companies", () => {
   });
   /** What DNS answers for a name: its TXT values, or the error it fails with. */
   let dns: Record<string, readonly string[] | string> = {};
+  const secrets = new CloudComputerSecretCipher(randomBytes(32).toString("base64url"));
   const companies = new CompanyStore(database, {
     publicOrigin: new URL("https://accounts.operator.test.invalid"),
-    secrets: new CloudComputerSecretCipher(randomBytes(32).toString("base64url")),
+    secrets,
     resolveTxt: async (name) => {
       const answer = dns[name] ?? "ENOTFOUND";
       if (typeof answer === "string") throw Object.assign(new Error(answer), { code: answer });
@@ -139,6 +141,23 @@ integration("The operator's companies", () => {
       .select("oidcConfig")
       .executeTakeFirstOrThrow();
     expect(JSON.parse(oidcConfig)).toMatchObject({ tokenEndpoint: provider.shape.token });
+  });
+
+  it("never brings back a client secret that was replaced while it asked the provider", async () => {
+    await companies.add(input());
+    const answer = provider.answer.bind(provider);
+    vi.spyOn(provider, "answer").mockImplementationOnce(async (request) => {
+      await companies.change("acme", { clientSecret: "the-new-secret" });
+      return answer(request);
+    });
+    const rename = () => companies.change("acme", { name: "Acme Corp" });
+    await expect(rename()).rejects.toThrow("Company acme was changed meanwhile. Run this again.");
+    expect(await rename()).toMatchObject({ name: "Acme Corp" });
+    const { oidcConfig } = await database
+      .selectFrom("companies")
+      .select("oidcConfig")
+      .executeTakeFirstOrThrow();
+    expect(openOidcConfig(secrets, oidcConfig).clientSecret).toBe("the-new-secret");
   });
 
   it("adds a company and prints what its IT team sets up, never its secret", async () => {

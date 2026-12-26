@@ -206,15 +206,15 @@ export class CompanyStore {
   async change(key: string, input: unknown): Promise<CompanyView> {
     const change = parse(ChangeCompanySchema, input);
     const id = idPrefix + key;
-    const stored = await this.#config(id);
+    const stored = await this.#storedConfig(id);
     if (!stored) throw notFound(key);
     const config = await discover({
-      ...stored,
+      ...openOidcConfig(this.#secrets, stored),
       ...(change.clientSecret ? { clientSecret: change.clientSecret } : {}),
     });
     await this.#database.transaction().execute(async (transaction) => {
       if (!(await lockCompany(transaction, id))) throw notFound(key);
-      await transaction
+      const changed = await transaction
         .updateTable("companies")
         .set({
           ...(change.name ? { name: change.name } : {}),
@@ -222,7 +222,14 @@ export class CompanyStore {
           updatedAt: new Date(),
         })
         .where("id", "=", id)
-        .execute();
+        // Another change while the provider was asked may have brought a newer client secret.
+        .where("oidcConfig", "=", stored)
+        .executeTakeFirst();
+      if (changed.numUpdatedRows !== 1n)
+        throw new ControlPlaneError(
+          "conflict",
+          `Company ${key} was changed meanwhile. Run this again.`,
+        );
       if (change.domains) await setDomains(transaction, id, change.domains);
     });
     return this.#view(key);
@@ -237,8 +244,10 @@ export class CompanyStore {
     const companies = key === undefined ? await this.list() : [await this.#view(key)];
     return Promise.all(
       companies.map(async ({ id, domains }) => {
-        const config = await this.#config(idPrefix + id);
-        const problem = config && (await unreachableProvider(providerAddresses(config)));
+        const stored = await this.#storedConfig(idPrefix + id);
+        const problem =
+          stored &&
+          (await unreachableProvider(providerAddresses(openOidcConfig(this.#secrets, stored))));
         return { id, provider: problem ?? "reachable", domains: await this.#prove(domains) };
       }),
     );
@@ -265,8 +274,9 @@ export class CompanyStore {
    * Lets the company's provider open the Account with this email once, for whichever subject it
    * next vouches for: IT made the person anew, or the company changed its provider. Only an
    * Account that signs in with this company, or did with one since removed that had proven the
-   * same domain. Everybody is signed out of it first, so nobody who had it open stays beside
-   * whoever opens it next. `otherSignIns` are the ways into it that this leaves.
+   * same domain. The company's subject so far loses it and everybody is signed out of it first, so
+   * nobody who had it open stays beside whoever opens it next. `otherSignIns` are the ways into it
+   * that this leaves.
    */
   async allow(
     key: string,
@@ -290,6 +300,16 @@ export class CompanyStore {
           "bad_request",
           `${domain || email} is not a proven domain of company ${key}`,
         );
+      // Before the Account is held: the order of locks.
+      await transaction
+        .deleteFrom("authAccounts")
+        .where("providerId", "=", id)
+        .where(
+          "userId",
+          "in",
+          transaction.selectFrom("users").select("id").where("email", "=", email),
+        )
+        .execute();
       const account = await transaction
         .selectFrom("users")
         .select(["id", "companyId", "formerCompanyDomain"])
@@ -394,13 +414,13 @@ export class CompanyStore {
     return { removed: key, signedOut };
   }
 
-  async #config(id: string): Promise<CompanyOidcConfig | null> {
+  async #storedConfig(id: string): Promise<string | null> {
     const row = await this.#database
       .selectFrom("companies")
       .select("oidcConfig")
       .where("id", "=", id)
       .executeTakeFirst();
-    return row ? openOidcConfig(this.#secrets, row.oidcConfig) : null;
+    return row?.oidcConfig ?? null;
   }
 
   async #view(key: string): Promise<CompanyView> {

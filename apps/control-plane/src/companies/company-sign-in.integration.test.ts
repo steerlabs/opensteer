@@ -905,6 +905,32 @@ integration("Company sign-in", () => {
       expect(allowancesUsed).toHaveLength(1);
     });
 
+    it("leaves nobody who opened the Account before beside whoever opens it next", async () => {
+      const okta = await acme();
+      const before = await companyTokens(browse(), okta, ada);
+      await companies.allow("acme", ada.email);
+      // The person so far, renamed by IT, gets an Account of their own and leaves the email alone.
+      const renamed = await companyTokens(browse(), okta, {
+        ...ada,
+        email: "ada.old@acme.example",
+      });
+      expect(subject(renamed.access_token)).not.toBe(subject(before.access_token));
+      expect(allowancesUsed).toEqual([]);
+      const after = await companyTokens(browse(), okta, again);
+      expect(subject(after.access_token)).toBe(subject(before.access_token));
+
+      // Whoever is quicker uses it up. Allowed once more, the Account is the next one's alone.
+      const third = { ...again, sub: "okta-third" };
+      await companies.allow("acme", ada.email);
+      const quicker = await companyTokens(browse(), okta, again);
+      expect((await companySignIn(browse(), okta, third)).body).toContain(refusedTitle);
+      await companies.allow("acme", ada.email);
+      expect((await ask(accountProfilePath, quicker.access_token)).statusCode).toBe(401);
+      await companyTokens(browse(), okta, third);
+      expect((await companySignIn(browse(), okta, again)).body).toContain(refusedTitle);
+      expect((await ask(accountProfilePath, quicker.access_token)).statusCode).toBe(401);
+    });
+
     it("lapses after its seven days", async () => {
       const okta = await acme();
       await companyTokens(browse(), okta, ada);

@@ -95,8 +95,9 @@ was removed and added again.
 
 - It works only for an account that already signs in with this company, or that did with
   a removed one which had proven the same domain.
-- Everybody is signed out of the account at once. Whoever signs in with that email next
-  gets it with everything in it, so allow it only for the same person.
+- Everybody is signed out of the account at once, and the company sign-in that opened it so
+  far no longer does. Whoever signs in with that email next gets it with everything in it,
+  so allow it only for the same person.
 - `otherSignIns` in the answer names the Apple or Google sign-ins that still open the
   account.
 - `list` shows it, and the service logs `account.company.allowance_used` when it is used.
