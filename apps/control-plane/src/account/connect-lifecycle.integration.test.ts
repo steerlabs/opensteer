@@ -199,6 +199,7 @@ integration("Opensteer Connect lifecycle PostgreSQL boundary", () => {
       {
         deploymentId: fixture.deploymentId,
         hostname: expect.stringMatching(/^connect-/u),
+        tunnelId: null,
       },
     ]);
   });
@@ -954,15 +955,31 @@ integration("Opensteer Connect lifecycle PostgreSQL boundary", () => {
     expect(provider.deleteInputs).toEqual([
       {
         deploymentId,
-        expected: {
-          dnsRecordId: "e".repeat(32),
-          hostname: "connect-gone.connect.test.opensteer.invalid",
-          tunnelId: "22222222-2222-4222-8222-222222222222",
-          tunnelName: "opensteer-gone",
-        },
         hostname: "connect-gone.connect.test.opensteer.invalid",
+        tunnelId: "22222222-2222-4222-8222-222222222222",
       },
     ]);
+    const left = await database.selectFrom("deploymentConnectOrphans").selectAll().execute();
+    expect(left).toEqual([]);
+  });
+
+  it("leaves the resources of a Deployment that was linked again before they were revoked", async () => {
+    const fixture = await deploymentFixture(database, ownerAccountId);
+    await lifecycle.provision(
+      ownerAccountId,
+      fixture.deploymentId,
+      provisionRequest(fixture, connectOperationId()),
+    );
+    await sql`
+      insert into public.deployment_connect_orphans(
+        deployment_id, hostname, legacy_hostname, tunnel_name, tunnel_id, dns_record_id
+      ) values (
+        ${fixture.deploymentId}, 'connect-again.connect.test.opensteer.invalid', null,
+        'opensteer-again', ${provider.resource.tunnelId}, ${provider.resource.dnsRecordId}
+      )
+    `.execute(database);
+    expect(await lifecycle.revokeOrphanedResources()).toBe(1);
+    expect(provider.deleteInputs).toEqual([]);
     const left = await database.selectFrom("deploymentConnectOrphans").selectAll().execute();
     expect(left).toEqual([]);
   });
