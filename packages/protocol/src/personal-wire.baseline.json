@@ -31314,6 +31314,18 @@
     {
      "type": "object",
      "properties": {
+      "waiting": {
+       "type": "boolean",
+       "const": true
+      }
+     },
+     "required": [
+      "waiting"
+     ]
+    },
+    {
+     "type": "object",
+     "properties": {
       "closed": {
        "type": "boolean",
        "const": true
