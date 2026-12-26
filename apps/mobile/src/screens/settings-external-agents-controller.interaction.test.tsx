@@ -792,15 +792,40 @@ it("lists grants and creates a token with the same selected access form", async 
   const field = get("name");
   if (field?.kind !== "input") throw new Error("no field");
   await act(async () => field.onChange("CI script"));
-  const create = get("create");
-  if (create?.kind !== "primary" || create.disabled) throw new Error("cannot create");
-  await act(async () => create.onPress());
+  const home = "rnr_11111111-1111-4111-8111-111111111111";
+  const device = get(`device:${home}`);
+  if (device?.kind !== "button") throw new Error("no browser device");
+  await act(async () => device.onPress());
+  const profile = get(`device:${home}/new`);
+  if (profile?.kind !== "toggle") throw new Error("no profile switch");
+  await act(async () => profile.onChange(true));
+  const create = async () => {
+    const button = get("create");
+    if (button?.kind !== "primary" || button.disabled) throw new Error("cannot create");
+    await act(async () => button.onPress());
+  };
+  dispatch.mockRejectedValueOnce(new Error("Profile unavailable"));
+  await create();
+  expect(dispatch.mock.calls.map(([cmd]) => cmd.type)).toEqual(["browser.profile.create"]);
+  const id = "bpr_00000000-0000-4000-8000-0000000000aa";
+  dispatch
+    .mockResolvedValueOnce({ type: "browser.profile.create", profile: { id } } as never)
+    .mockRejectedValueOnce(new Error("Try again"));
+  await create();
+  await create();
   await vi.waitFor(() => expect(state.sheet?.made).toBeTruthy());
-  expect(
-    dispatch.mock.calls.find(([cmd]) => cmd.type === "connection.token.create")?.[0],
-  ).toMatchObject({
+  const commands = dispatch.mock.calls.map(([command]) => command);
+  expect(commands.map(({ type }) => type)).toEqual([
+    "browser.profile.create",
+    "browser.profile.create",
+    "connection.token.create",
+    "connection.token.create",
+  ]);
+  expect(commands[1]).toMatchObject({ input: { name: "CI script", homeRunnerId: home } });
+  expect(commands[3]).toEqual(commands[2]);
+  expect(commands[3]).toMatchObject({
     label: "CI script",
-    grant: { scope: "selected", resources: [] },
+    grant: { scope: "selected", resources: [{ kind: "browser-profile", profileId: id }] },
     accessMode: "approval-required",
   });
 });
