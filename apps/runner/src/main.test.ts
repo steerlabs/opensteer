@@ -169,29 +169,42 @@ it("contains the Runner, reports shutdown proof, and releases the lock when plug
   expect((await stat(join(directory, ".runner.lock"))).mtimeMs).toBe(0);
 });
 
-it.runIf(process.platform === "linux")(
-  "hands the supervisor an update only after the Runner releases its folder",
-  async () => {
+it.runIf(process.platform === "linux").each(["update", "restart-for-update"])(
+  "hands the supervisor %s only after the Runner releases its folder",
+  async (action) => {
     const directory = await temporaryDirectory();
     const receipt = join(directory, "control.json");
     const updated = vi.fn(() => {
       expect(statSync(join(directory, ".runner.lock")).mtimeMs).toBe(0);
     });
+    const notice = Promise.withResolvers<void>();
+    const planned = vi
+      .spyOn(ReconnectingHostConnection.prototype, "notifyStopping")
+      .mockReturnValue(notice.promise);
+    const drain = vi.spyOn(RunnerRuntime.prototype, "drainTerminalJournals");
+    const connected = vi
+      .spyOn(ReconnectingHostConnection.prototype, "canPlanStop")
+      .mockReturnValue(false);
     const idle = vi
       .spyOn(ExecutionContainment.prototype, "serviceCgroupOnlyContains")
       .mockReturnValue(false);
     vi.spyOn(ReconnectingHostConnection.prototype, "run").mockImplementationOnce(async (signal) => {
       const { port, token } = JSON.parse(await readFile(receipt, "utf8"));
       const update = () =>
-        fetch(`http://127.0.0.1:${port}/update`, {
+        fetch(`http://127.0.0.1:${port}/${action}`, {
           method: "POST",
           headers: { authorization: "Bearer " + token },
         });
       expect((await update()).status).toBe(409);
       expect(signal.aborted).toBe(false);
-      idle.mockReturnValue(true);
+      if (action === "update") idle.mockReturnValue(true);
+      else connected.mockReturnValue(true);
       expect((await update()).status).toBe(204);
+      expect(planned).toHaveBeenCalledExactlyOnceWith(true);
+      expect(drain).not.toHaveBeenCalled();
+      notice.resolve();
       await vi.waitFor(() => expect(signal.aborted).toBe(true));
+      expect(drain).toHaveBeenCalledOnce();
       expect(updated).not.toHaveBeenCalled();
     });
     await runRunnerDaemon(

@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+var shellStopSignals = []os.Signal{syscall.SIGTERM, syscall.SIGUSR1}
+
 func validShellSharePath(value string) bool {
 	return value != "/" && path.IsAbs(value) && path.Clean(value) == value && !strings.Contains(value, "//")
 }

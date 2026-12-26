@@ -247,6 +247,7 @@ type PostAuthenticationHostMessage = Exclude<
 interface RunnerModuleHandler {
   readonly maxPayloadBytes: number;
   busy?(): boolean;
+  endForUpdate?(): Promise<void>;
   /** Kept for 0.1.808: what this connection's Home advertised in its challenge. */
   hostChallenge?(challenge: { readonly mcpClosedConfirmed: boolean }): void;
   attach(stream: RunnerModuleStream): Promise<void> | void;
@@ -593,6 +594,16 @@ export class ReconnectingHostConnection {
     });
   }
 
+  canPlanStop(): boolean {
+    const active = this.#activeSink;
+    return (
+      !!active?.acceptsPlannedStop &&
+      active.socket === this.#socket &&
+      active.socket.readyState === WebSocket.OPEN &&
+      !active.stoppingSent
+    );
+  }
+
   idleForUpdate(): boolean {
     const serving = this.#work;
     const localIdle = () =>
@@ -811,6 +822,8 @@ export class ReconnectingHostConnection {
     } finally {
       this.#stoppingWaiters.delete(requestId);
     }
+    if (updating)
+      await Promise.allSettled(this.#updateModules.map((module) => module.endForUpdate?.()));
   }
 
   /** What the Runner keeps back of its Runs is told before it leaves the Home on purpose. */
@@ -1860,6 +1873,7 @@ export class ReconnectingHostConnection {
       handleFrame: (frame, isBinary) => handler.handleFrame(frame, isBinary),
       maxPayloadBytes: handler.maxPayloadBytes,
       busy: () => handler.busy,
+      endForUpdate: () => handler.endForUpdate(),
     };
   }
 
@@ -2095,7 +2109,8 @@ export class ReconnectingHostConnection {
           default:
             if (stoppedReplies && !stoppedWorkAllowed[message.type])
               await stoppedReplies.handle(message);
-            else if (this.#updateHeld()) await updateReplies.handle(message);
+            else if (this.#updateHeld() && !finishingWork(message))
+              await updateReplies.handle(message);
             else await work.handle(message);
         }
       },
@@ -2168,6 +2183,28 @@ type RunnerWorkMessage = Exclude<
       | "host.stopping.recorded";
   }
 >;
+
+// A planned restart can have live Runs. Keep their receipts, lease decisions
+// and Stop commands flowing while admission is closed to new work.
+function finishingWork(message: RunnerWorkMessage): boolean {
+  switch (message.type) {
+    case "host.command":
+      return (
+        message.command.type === "run.interrupt" ||
+        message.command.type === "trigger.interrupt" ||
+        message.command.type === "node.stop"
+      );
+    case "host.executions.acked":
+    case "host.executions.attached":
+    case "host.executions.renewed":
+    case "host.runs.revoked":
+    case "host.thread.stop.recheck":
+    case "host.background-report.ack":
+      return true;
+    default:
+      return false;
+  }
+}
 
 export const stoppedWorkAllowed = {
   "host.app.cancel": false,

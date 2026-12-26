@@ -87,6 +87,7 @@ type shellSession struct {
 	channels    atomic.Int32
 	cleanup     sync.Once
 	closing     atomic.Bool
+	updating    atomic.Bool
 	connMu      sync.Mutex
 	connection  io.Closer
 	cleanupDone chan struct{}
@@ -159,11 +160,12 @@ func runShellServe(input io.Reader, output io.Writer) error {
 	}
 
 	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGTERM)
+	signal.Notify(signals, shellStopSignals...)
 	defer signal.Stop(signals)
 	go func() {
 		select {
-		case <-signals:
+		case reason := <-signals:
+			session.updating.Store(reason != syscall.SIGTERM)
 			session.cleanupSession()
 		case <-session.idle.done:
 		}
@@ -510,6 +512,11 @@ func (session *shellSession) runCommand(channelID uint32, channel ssh.Channel, r
 
 	status, signalName := process.wait()
 	close(process.done)
+	// Only after Wait has copied the command's final bytes. The usual cleanup
+	// deadline also bounds a client that stopped reading its diagnostic stream.
+	if session.updating.Load() {
+		_, _ = io.WriteString(channel.Stderr(), "\nOpensteer is updating. This shell closed. Check what ran before trying again.\n")
+	}
 	if !process.channelClosed.Load() {
 		if signalName != "" {
 			session.sendExitSignal(channel, signalName)

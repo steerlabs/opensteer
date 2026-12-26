@@ -163,7 +163,7 @@ export async function runRunnerDaemon(
      * when the daemon starts. A Runner that runs no agents never calls it.
      */
     readonly onStarted?: (ready: DesktopRunnerReady) => void | Promise<void>;
-    /** A workspace supervisor can replace this process after a proven, idle exit. */
+    /** A workspace supervisor can replace this process after a proven shutdown. */
     readonly onUpdate?: () => void;
     readonly onShutdown?: (proof: RunnerShutdownProof) => void | Promise<void>;
     /**
@@ -228,14 +228,14 @@ export async function runRunnerDaemon(
       stop();
       return;
     }
-    // Being told to stop is a planned stop (losing the lock below is not). Work
-    // stops at once, but the Runner stays connected until the Home has recorded
-    // it, so the Runs this stop interrupts resume as a restart, not a crash.
+    // Stay connected for the Home to record a planned stop. Losing the lock
+    // below is different and aborts immediately.
     const runtime = started?.agents?.runtime;
-    void Promise.allSettled([
-      connection.notifyStopping(updating),
-      runtime?.drainTerminalJournals(),
-    ]).then(stop);
+    const notice = connection.notifyStopping(updating);
+    // We control the deadline for an update. Give the Home the held events
+    // and planned-stop notice before interrupting an engine.
+    const drain = () => runtime?.drainTerminalJournals();
+    void Promise.allSettled([notice, updating ? notice.then(drain, drain) : drain()]).then(stop);
   };
   if (signal?.aborted) externalAbort();
   else signal?.addEventListener("abort", externalAbort, { once: true });
@@ -452,6 +452,8 @@ export async function runRunnerDaemon(
     }
     if (options.onStarted) {
       const workspace = isLinuxWorkspace(config, applicationConfig);
+      const mayExchange = () =>
+        !!options.onUpdate && proveShutdown && !shutdown.signal.aborted && !signal?.aborted;
       desktopControl = await startDesktopRunnerControl(
         () =>
           earlierBootsContained &&
@@ -477,12 +479,13 @@ export async function runRunnerDaemon(
               sleep: () => running.sleep(),
               wake: () => running.wakeFromSleep(),
               canUpdate: () =>
-                !!options.onUpdate &&
-                proveShutdown &&
-                !shutdown.signal.aborted &&
-                !signal?.aborted &&
-                running.idleForUpdate() &&
-                runtime?.canRestart() === true,
+                mayExchange() && running.idleForUpdate() && runtime?.canRestart() === true,
+              canRestartForUpdate: () =>
+                mayExchange() &&
+                running.canPlanStop() &&
+                !!runtime &&
+                !runtime.hasActiveAuthenticationAttempts() &&
+                signInRenewalsUnderWay().length === 0,
               update: () => {
                 updating = true;
                 externalAbort();

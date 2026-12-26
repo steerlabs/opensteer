@@ -43,6 +43,7 @@ export async function startDesktopRunnerControl(
     readonly sleep: () => Promise<void>;
     readonly wake: () => void;
     readonly canUpdate?: () => boolean;
+    readonly canRestartForUpdate?: () => boolean;
     readonly update?: () => void;
   },
 ) {
@@ -73,14 +74,16 @@ export async function startDesktopRunnerControl(
       response.writeHead(409).end();
       return;
     }
-    if (request.url === "/update") {
+    // Only the guest knows how long this verified release has waited. It
+    // explicitly requests a planned restart when the quiet period runs out.
+    const restart = request.url === "/restart-for-update";
+    if (request.url === "/update" || restart) {
       if (
         !held() &&
         !sleeping &&
         earlierBootsContained &&
         power?.update &&
-        power.canUpdate?.() &&
-        cgroupIdle?.()
+        (restart ? power.canRestartForUpdate?.() : power.canUpdate?.() && cgroupIdle?.())
       ) {
         until = Infinity;
         response.writeHead(204).end();

@@ -302,7 +302,9 @@ describe("ReconnectingHostConnection planned stop notification", () => {
     try {
       await ready;
       expect(host.descriptors[0]?.capabilities).toContain(runnerPowerStateCapability);
+      expect(connection.canPlanStop()).toBe(true);
       const stopping = connection.notifyStopping(updating);
+      expect(connection.canPlanStop()).toBe(false);
       const said = () =>
         host.received
           .map((frame) => frame.type)
@@ -362,6 +364,7 @@ describe("ReconnectingHostConnection planned stop notification", () => {
     const running = connection.run(abort.signal);
     try {
       await ready;
+      expect(connection.canPlanStop()).toBe(false);
       await connection.notifyStopping();
       await host.flushSocket(host.sockets[0]);
       expect(host.received.filter((frame) => frame.type === "runner.stopping")).toHaveLength(0);

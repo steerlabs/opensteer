@@ -231,3 +231,42 @@ it("closes admission for the whole exchange, even if the caller loses the answer
     control.close();
   }
 });
+
+it("reserves a busy exchange for a connected Runner that can make a planned stop", async () => {
+  let connected = false;
+  const update = vi.fn();
+  const control = await startDesktopRunnerControl(
+    () => false,
+    true,
+    true,
+    () => false,
+    undefined,
+    {
+      sleep: async () => {},
+      wake: vi.fn(),
+      canUpdate: () => false,
+      canRestartForUpdate: () => connected,
+      update,
+    },
+  );
+  const post = async (action: string) =>
+    (
+      await fetch(`http://127.0.0.1:${control.ready.port}/${action}`, {
+        method: "POST",
+        headers: { authorization: "Bearer " + control.ready.token },
+      })
+    ).status;
+  try {
+    expect(await post("restart-for-update")).toBe(409);
+    connected = true;
+    expect(await post("update")).toBe(409);
+    expect(control.held()).toBe(false);
+    expect(await post("restart-for-update")).toBe(204);
+    expect(control.held()).toBe(true);
+    expect(await post("release")).toBe(409);
+    expect(await post("restart-for-update")).toBe(409);
+    expect(update).toHaveBeenCalledOnce();
+  } finally {
+    control.close();
+  }
+});
