@@ -7,6 +7,7 @@ import {
   environmentAgentsOff,
   assertHomeMayStartWork,
   connectionIsWaiting,
+  isDatabaseUnavailable,
   isHomeWorkWaiting,
   triggerAnchorStopIsHeld,
   triggerChatIsWaiting,
@@ -34,6 +35,7 @@ import {
   ThreadIdSchema,
   type ComputerFolder,
   type EnvironmentId,
+  type HarnessInstanceId,
   type RunnerCapability,
   type RunnerId,
   type ThreadId,
@@ -57,6 +59,7 @@ import {
 import {
   CommandDispatchError,
   type DurableCommandDispatcher,
+  type HarnessWait,
   type RunnerRegistry,
 } from "@opensteer/orchestration";
 import {
@@ -74,6 +77,8 @@ import {
   type RunWorkspace,
   type RunAttachmentPlan,
   runAttachmentInventoryMaxEntries,
+  codeSkillCapability,
+  managerSkillCapability,
   taskTitleCapability,
 } from "@opensteer/protocol";
 import { createHash, randomBytes } from "node:crypto";
@@ -186,6 +191,9 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     agentHome: ComputerFolder,
     signal: AbortSignal,
   ) => Promise<string | null>;
+  /** The waiting Runs whose task has asked for the sign-in, for as long as that one is needed. */
+  readonly #askedToSignIn = new WeakMap<HarnessWait, Set<CommandRow["id"]>>();
+  readonly #askToSignIn: (runId: RunId, account: HarnessInstanceId) => Promise<boolean>;
   readonly #dispatchingTriggers = new Map<
     TriggerOccurrenceId,
     { readonly runnerBootId: string; readonly runnerId: RunnerId }
@@ -222,6 +230,11 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     readonly runnerRegistrationPending?: (environmentId: EnvironmentId) => boolean;
     readonly onRunBound?: (runId: RunId, bindingGeneration: number) => Promise<void>;
     readonly onRunAdmitted?: (threadId: ThreadId) => void;
+    /**
+     * Asks in the Run's task for the sign-in the AI account it waits for needs. False when the Run
+     * doesn't wait for that, as far as the Home has it on record.
+     */
+    readonly askToSignIn?: (runId: RunId, account: HarnessInstanceId) => Promise<boolean>;
     readonly onConnectedRunDispatch?: (
       runId: RunId,
       bindingGeneration: number,
@@ -250,6 +263,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     this.#runnerRegistrationPending = options.runnerRegistrationPending ?? (() => false);
     this.#onRunBound = options.onRunBound;
     this.#onRunAdmitted = options.onRunAdmitted ?? (() => undefined);
+    this.#askToSignIn = options.askToSignIn ?? (async () => true);
     this.#onConnectedRunDispatch = options.onConnectedRunDispatch;
     this.#executionLeaseMs = options.executionLeaseMs;
     this.#executionNow = options.executionClock?.now ?? (() => Date.now());
@@ -328,16 +342,34 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     if (command.type !== "run.execute") return this.#runners.isAttached(command.environmentId);
     // Attachment can wake dispatch before this connection's first account inspection answers.
     if (this.#runnerRegistrationPending(command.environmentId)) return false;
-    // An account still preparing waits without dispatch attempts; its Runner
-    // says when preparation settles.
-    if (
-      command.runHarnessInstanceId &&
-      this.#runners.isHarnessPreparing(command.environmentId, command.runHarnessInstanceId)
-    ) {
-      return false;
+    // An account still preparing, or that nobody is signed in to, waits without
+    // dispatch attempts, so its Run starts on whatever its task has chosen by
+    // then; its Runner says when that is over.
+    const account = command.runHarnessInstanceId;
+    if (account && command.runId) {
+      const wait = this.#runners.harnessWait(command.environmentId, account);
+      if (wait?.status === "preparing") return false;
+      if (wait && !command.runCannotWait) {
+        this.#askOnceToSignIn(wait, account, command.id, command.runId);
+        return false;
+      }
     }
     // No count of Runs: a Run waits only for its Runner, never for another Run to end.
     return this.#runners.takesNewRuns(command.environmentId);
+  }
+  /** The task of a Run that waits for its account asks for the sign-in, once. */
+  #askOnceToSignIn(
+    wait: HarnessWait,
+    account: HarnessInstanceId,
+    commandId: CommandRow["id"],
+    runId: RunId,
+  ): void {
+    const asked = this.#askedToSignIn.get(wait) ?? new Set();
+    if (asked.has(commandId)) return;
+    this.#askedToSignIn.set(wait, asked.add(commandId));
+    void this.#askToSignIn(runId, account)
+      .catch(() => false)
+      .then((done) => done || asked.delete(commandId));
   }
   async dispatch(command: CommandRow, signal: AbortSignal): Promise<void> {
     if (!command.environmentId) {
@@ -411,12 +443,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       cachedCatalog?.status === "ready" ? cachedCatalog : await inspectCatalog();
     // Inspection answers with nothing only once the Runner has gone.
     if (!catalog) throw new CommandDispatchError("Runner is offline", "retry");
-    if (catalog.status !== "ready") {
-      throw new CommandDispatchError(
-        catalog.detail,
-        isRetryableHarnessCatalogStatus(catalog.status) ? "retry" : "failed",
-      );
-    }
+    if (catalog.status !== "ready") throw accountNotReady(context, catalog);
     // The selection was admitted against the catalog of whichever engine
     // release answered then; the one that runs it now fills in its defaults. A
     // cached catalog that says no is read again once.
@@ -425,12 +452,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     if (admitted.kind === "model-unavailable" && catalog === cachedCatalog) {
       catalog = await inspectCatalog(true);
       if (!catalog) throw new CommandDispatchError("Runner is offline", "retry");
-      if (catalog.status !== "ready") {
-        throw new CommandDispatchError(
-          catalog.detail,
-          isRetryableHarnessCatalogStatus(catalog.status) ? "retry" : "failed",
-        );
-      }
+      if (catalog.status !== "ready") throw accountNotReady(context, catalog);
       admitted = matchModelSelection(catalog.models, chosen, "saved", allowed);
     }
     if (admitted.kind === "model-unavailable")
@@ -537,6 +559,8 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       // A chat that is only paused holds its Run until it is back; only an end fails it. The
       // read that refused it said which.
       if (runConnectionId !== null && connectionIsWaiting(error)) throw chatRunHeld();
+      // Nobody answered whether this access still stands, so nobody said that it ended.
+      if (isDatabaseUnavailable(error)) throw error;
       throw new CommandDispatchError(
         error instanceof OpensteerError ? error.message : "This task's access ended.",
         "failed",
@@ -643,8 +667,11 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       settingsError: homeSettings?.file.error,
       voiceCall: Boolean(context.voiceCall),
       purpose: context.thread.purpose,
+      chat: context.thread.chat,
       personalContext: context.personalContext,
       accessMode: runAccessMode,
+      withoutCodeSkill: !identity.capabilities.includes(codeSkillCapability),
+      managerSkill: identity.capabilities.includes(managerSkillCapability),
       ...(toolExposure ? { toolExposure } : {}),
     });
     const maintenanceSnapshot = context.run.maintenance
@@ -970,6 +997,11 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         if (isHomeWorkWaiting(error)) throw homeWorkWaitingHeld();
         if (triggerChatIsWaiting(error)) throw chatRunHeld();
         if (triggerAnchorStopIsHeld(error)) throw anchorStopHeld();
+        if (isDatabaseUnavailable(error))
+          throw new CommandDispatchError("The Host has no database connection.", "retry", {
+            cause: error,
+            provenNotStarted: true,
+          });
         throw error;
       }
     };
@@ -1315,6 +1347,22 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     }
     await this.#store.succeedCommand(command.id);
   }
+}
+
+/**
+ * A Run whose account turns out to need a sign-in only here goes back to wait for it, as
+ * `isAvailable` holds it. A call can't wait, and a compaction nobody wrote is not worth it.
+ */
+function accountNotReady(
+  { run, voiceCall }: Awaited<ReturnType<OpensteerStore["loadRunDispatchContext"]>>,
+  { detail, status }: Exclude<HarnessInstanceCatalog, { status: "ready" }>,
+): CommandDispatchError {
+  if (status === "authentication-required" && !voiceCall && !run.maintenance)
+    return new CommandDispatchError(detail, "held", { provenNotStarted: true });
+  return new CommandDispatchError(
+    detail,
+    isRetryableHarnessCatalogStatus(status) ? "retry" : "failed",
+  );
 }
 
 /** Work waits while this Home may not start work (lease, seal, moved): never failed. */

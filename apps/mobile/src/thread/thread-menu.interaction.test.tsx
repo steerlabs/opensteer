@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import type { HostClient, HostSnapshot, ThreadAutomation } from "@opensteer/client/host";
+import type { HostClient, TaskMenuRow, ThreadAutomation } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { createId, ThreadIdSchema } from "@opensteer/core";
 import { act, type ReactNode } from "react";
@@ -13,15 +13,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * empty list; it opens every automation rather than this conversation's; it
  * opens them over the menu's sheet rather than as a page.
  *
- * And for how full the conversation is, which stands nowhere else on the phone:
- * it is missing, it offers to compact where the engine can't, or it reads the
- * conversation of the engine the task is leaving.
+ * And for what every app offers for a task (`taskMenuRows`): a row does another row's work, or
+ * offers to compact where the engine can't.
  */
 
 const harness = vi.hoisted(() => ({
   alert: vi.fn(),
   dispatch: vi.fn(),
-  enqueue: vi.fn<(command: object) => Promise<void>>(),
+  find: vi.fn(),
+  rows: null as readonly TaskMenuRow[] | null,
+  setDone: vi.fn(),
 }));
 
 vi.mock("react-native", () => ({
@@ -31,10 +32,16 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   StyleSheet: { create: <T,>(styles: T) => styles },
 }));
-vi.mock("@opensteer/client/host", async (original) => ({
-  ...(await original<object>()),
-  hostMessageOutbox: () => ({ enqueue: harness.enqueue }),
-}));
+vi.mock("@opensteer/client/react", async (original) => {
+  const react = await original<typeof import("@opensteer/client/react")>();
+  return {
+    ...react,
+    useTaskMenu: (...asked: Parameters<typeof react.useTaskMenu>) => {
+      const rows = react.useTaskMenu(...asked);
+      return harness.rows ?? rows;
+    },
+  };
+});
 vi.mock("@react-navigation/native", () => ({
   StackActions: { push: (name: string, params: object) => ({ name, params, type: "PUSH" }) },
   useNavigation: () => ({ dispatch: harness.dispatch }),
@@ -42,15 +49,15 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
-vi.mock("../ui/mark-picker.js", () => ({ TaskIconPicker: () => null }));
-vi.mock("../threads/task-row.js", () => ({ setTaskDone: vi.fn() }));
-vi.mock("./rename-task-dialog.js", () => ({ RenameTaskDialog: () => null }));
+vi.mock("../threads/task-row.js", () => ({ setTaskDone: harness.setDone }));
+vi.mock("./rename-task-dialog.js", () => ({ RenameTaskDialog: () => <i data-renaming /> }));
 vi.mock("./task-line.js", () => ({
   useAssignmentStop: () => ({ ask: vi.fn(), sheet: null }),
   useLifecycleNews: () => undefined,
 }));
 vi.mock("./composer-menu.js", () => ({
   NativeMenu: (props: {
+    readonly accessibilityLabel: string;
     readonly children?: ReactNode;
     readonly options: readonly (readonly {
       readonly detail?: string;
@@ -60,7 +67,7 @@ vi.mock("./composer-menu.js", () => ({
       readonly onPress: () => void;
     }[])[];
   }) => (
-    <div>
+    <div aria-label={props.accessibilityLabel}>
       {props.children}
       {props.options.flat().map((option) => (
         <button
@@ -86,7 +93,11 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   for (const client of clients.splice(0)) client.dispose();
   document.body.replaceChildren();
-  for (const mock of [harness.alert, harness.dispatch, harness.enqueue]) mock.mockReset();
+  harness.alert.mockReset();
+  harness.dispatch.mockReset();
+  harness.find.mockReset();
+  harness.rows = null;
+  harness.setDone.mockReset();
 });
 
 const deploymentId = "deployment";
@@ -95,6 +106,7 @@ const threadId = "thr_00000000-0000-4000-8000-000000000001";
 async function menu(
   automations: readonly ThreadAutomation[] | undefined,
   earlierCalls = false,
+  chat?: Parameters<typeof ThreadMenu>[0]["chat"],
 ): Promise<HTMLElement> {
   const loaded = new MockHostClient({ latencyMs: 0 });
   clients.push(loaded);
@@ -122,13 +134,9 @@ async function menu(
   const threadAutomations = { ...snapshot.threadAutomations };
   if (automations === undefined) delete threadAutomations[threadId];
   else threadAutomations[threadId] = automations;
-  return draw(loaded, { ...snapshot, threadAutomations, ...history }, threadId);
-}
-
-function draw(loaded: MockHostClient, snapshot: HostSnapshot, id: string): HTMLElement {
   const client = new Proxy(loaded, {
     get: (target, key) => {
-      if (key === "getSnapshot") return () => snapshot;
+      if (key === "getSnapshot") return () => ({ ...snapshot, threadAutomations, ...history });
       const value: unknown = Reflect.get(target, key);
       return typeof value === "function" ? value.bind(target) : value;
     },
@@ -140,13 +148,14 @@ function draw(loaded: MockHostClient, snapshot: HostSnapshot, id: string): HTMLE
   act(() =>
     root.render(
       <ThreadMenu
+        chat={chat}
         deploymentId={deploymentId}
         hostClient={client}
         maxWidth={260}
-        onFind={() => undefined}
+        onFind={harness.find}
         onOpenThread={() => undefined}
         task={null}
-        threadId={id}
+        threadId={threadId}
         title="Build the new architecture"
       >
         Build the new architecture
@@ -171,7 +180,7 @@ describe("the conversation's menu", () => {
   it("keeps search and omits task controls from earlier Voice conversations", async () => {
     const container = await menu([automation({})], true);
     expect(container.querySelector('button[data-id="find"]')).not.toBeNull();
-    for (const id of ["rename", "icon", "done", "automations", "stop"]) {
+    for (const id of ["rename", "done", "compact", "fullness", "automations", "stop"]) {
       expect(container.querySelector(`button[data-id="${id}"]`)).toBeNull();
     }
   });
@@ -198,97 +207,78 @@ describe("the conversation's menu", () => {
   });
 });
 
-describe("how full the conversation is", () => {
-  type Thread = HostSnapshot["threads"][number];
-  const measured = { usedTokens: 54_000, windowTokens: 200_000 };
-
-  async function room(
-    over: Partial<Thread>,
-    commands: readonly string[] = ["compact"],
-  ): Promise<{ readonly container: HTMLElement; readonly thread: Thread }> {
-    const loaded = new MockHostClient({ latencyMs: 0 });
-    clients.push(loaded);
-    await loaded.load();
-    const snapshot = loaded.getSnapshot();
-    const thread = snapshot.threads.find(
-      ({ environmentId, harnessInstanceId, status }) =>
-        status !== "archived" &&
-        snapshot.environments
-          .find(({ id }) => id === environmentId)
-          ?.harnessCatalogs.some(
-            (catalog) =>
-              catalog.harnessInstanceId === harnessInstanceId && catalog.status === "ready",
-          ),
-    )!;
-    const container = draw(
-      loaded,
-      {
-        ...snapshot,
-        environments: snapshot.environments.map((environment) => ({
-          ...environment,
-          harnessCatalogs: environment.harnessCatalogs.map((catalog) =>
-            catalog.status === "ready"
-              ? { ...catalog, commands: commands.map((name) => ({ kind: "command", name })) }
-              : catalog,
-          ),
-        })),
-        threads: snapshot.threads.map((held) =>
-          held === thread ? { ...held, context: measured, ...over } : held,
-        ),
-      } as HostSnapshot,
-      thread.id,
-    );
-    return { container, thread };
-  }
+describe("what every app offers for a task", () => {
   const row = (container: HTMLElement, id: string) =>
     container.querySelector<HTMLButtonElement>(`button[data-id="${id}"]`);
+  const compacting = (compact: () => Promise<void>): readonly TaskMenuRow[] => [
+    { id: "compact", label: "Compact", detail: "Conversation 27% full", compact },
+  ];
 
-  it("stands under the choice that asks the engine to summarize", async () => {
-    harness.enqueue.mockResolvedValue();
-    const { container, thread } = await room({});
-    const compact = row(container, "compact")!;
-    expect(compact.textContent).toBe("Compact (Conversation 27% full)");
-    await act(async () => compact.click());
-    expect(harness.enqueue).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        content: [{ type: "text", text: "/compact" }],
-        delivery: "queue",
-        threadId: thread.id,
-      }),
-    );
+  it("runs each row's own work, in the order they are given", async () => {
+    const compact = vi.fn(async () => undefined);
+    harness.rows = [
+      { id: "done", label: "Mark Done", done: true, ends: false },
+      { id: "rename", label: "Rename…" },
+      { id: "find", label: "Find…" },
+      ...compacting(compact),
+    ];
+    const container = await menu([]);
+    expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+      "Mark Done",
+      "Rename…",
+      "Find…",
+      "Compact (Conversation 27% full)",
+    ]);
+    await act(async () => row(container, "done")!.click());
+    expect(harness.setDone.mock.calls[0]!.slice(1, 3)).toEqual([threadId, true]);
+    await act(async () => row(container, "find")!.click());
+    expect(harness.find).toHaveBeenCalledOnce();
+    await act(async () => row(container, "compact")!.click());
+    expect(compact).toHaveBeenCalledOnce();
     expect(harness.alert).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-renaming]")).toBeNull();
+    await act(async () => row(container, "rename")!.click());
+    expect(container.querySelector("[data-renaming]")).not.toBeNull();
   });
 
-  it("says so when the request could not be kept", async () => {
-    harness.enqueue.mockRejectedValue(new Error("disk full"));
-    const { container } = await room({});
+  it("shows a chat's other side, and leaves turning it off for last", async () => {
+    harness.rows = [
+      { id: "log", label: "Work log", whole: true },
+      { id: "rename", label: "Rename…" },
+      { id: "done", label: "Turn off…", done: true, ends: true },
+    ];
+    const show = vi.fn();
+    const container = await menu([automation({})], false, { show, whole: false });
+    expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+      "Work log",
+      "Rename…",
+      "Automations",
+      "Turn off…",
+    ]);
+    act(() => row(container, "log")!.click());
+    expect(show).toHaveBeenCalledExactlyOnceWith(true);
+    // The title says which of the two it stands over, as the line under it does.
+    const title = (within: HTMLElement) =>
+      within.querySelector('[aria-label$="Actions"]')!.getAttribute("aria-label");
+    expect(title(container)).toBe("Build the new architecture. Actions");
+    expect(title(await menu([], false, { show, whole: true }))).toBe(
+      "Build the new architecture, Work log. Actions",
+    );
+    act(() => row(container, "done")!.click());
+    expect(harness.setDone.mock.calls[0]!.slice(1, 3)).toEqual([threadId, true]);
+  });
+
+  it("says so when the request to compact could not be kept", async () => {
+    harness.rows = compacting(() => Promise.reject(new Error("disk full")));
+    const container = await menu([]);
     await act(async () => row(container, "compact")!.click());
     expect(harness.alert).toHaveBeenCalledOnce();
   });
 
-  it("is only told where the engine can't summarize when asked", async () => {
-    const { container } = await room({}, []);
+  it("only says how full it is where the engine can't summarize when asked", async () => {
+    harness.rows = [{ id: "fullness", label: "Conversation 27% full" }];
+    const container = await menu([]);
     expect(row(container, "compact")).toBeNull();
-    expect(row(container, "room")!.textContent).toBe("Conversation 27% full");
-    expect(row(container, "room")!.disabled).toBe(true);
-  });
-
-  it.each([
-    ["nothing is measured", { context: null }],
-    ["the conversation is archived", { status: "archived" }],
-    [
-      "the next message goes to another engine",
-      {
-        nextExecution: {
-          harnessInstanceId: "another-engine",
-          modelSelection: { modelId: "other", options: {}, providerId: "other" },
-        },
-      },
-    ],
-  ])("is left out when %s", async (_case, over) => {
-    const { container } = await room(over as unknown as Partial<Thread>);
-    expect(row(container, "find")).not.toBeNull();
-    expect(row(container, "compact")).toBeNull();
-    expect(row(container, "room")).toBeNull();
+    expect(row(container, "fullness")!.disabled).toBe(true);
   });
 });

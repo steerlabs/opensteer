@@ -1,8 +1,29 @@
-import { Button, HStack, LabeledContent, Picker, Section, Text, Toggle } from "@expo/ui/swift-ui";
-import { disabled, font, foregroundStyle, pickerStyle, tag } from "@expo/ui/swift-ui/modifiers";
+import {
+  Button,
+  HStack,
+  LabeledContent,
+  Picker,
+  RNHostView,
+  Section,
+  Spacer,
+  Text,
+  Toggle,
+  VStack,
+} from "@expo/ui/swift-ui";
+import {
+  accessibilityLabel,
+  buttonStyle,
+  disabled,
+  font,
+  foregroundStyle,
+  pickerStyle,
+  tag,
+} from "@expo/ui/swift-ui/modifiers";
 import { deviceWords } from "@opensteer/client/computers";
+import { managerWords } from "@opensteer/client/host";
 import type { ReactNode } from "react";
 import { Linking } from "react-native";
+import { useStackedLayout } from "../ui/stacked-layout.js";
 import {
   ActionButton,
   ErrorText,
@@ -35,6 +56,7 @@ export function GeneralSettingsForm(
     | "storageError"
     | "quietTasks"
     | "searchSuggestions"
+    | "manager"
     | "interface"
     | "version"
   >,
@@ -44,6 +66,8 @@ export function GeneralSettingsForm(
   const update = props.desktopUpdate;
   const quietTasks = props.quietTasks ?? null;
   const search = props.searchSuggestions ?? null;
+  const manager = props.manager ?? null;
+  const stacked = useStackedLayout();
   const ui = props.interface ?? null;
   return (
     <>
@@ -120,6 +144,44 @@ export function GeneralSettingsForm(
             ))}
           </Picker>
           {quietTasks.line === null ? null : <LineFooter footer={quietTasks.line} />}
+        </Section>
+      )}
+      {manager === null ? null : manager.kind === "suggest" ? (
+        <Section footer={<Footer text={managerWords.suggestDetail} />}>
+          <Toggle isOn={manager.on} label={managerWords.suggest} onIsOnChange={manager.onChange} />
+        </Section>
+      ) : (
+        <Section>
+          {manager.chats.map((chat) => {
+            const avatar = <RNHostView matchContents>{chat.avatar}</RNHostView>;
+            const lines = <Lines detail={chat.detail} title={chat.name} />;
+            const turnOff = (
+              <Button
+                label={managerWords.turnOff}
+                modifiers={[
+                  buttonStyle("bordered"),
+                  accessibilityLabel(`${managerWords.turnOff} ${chat.name}`),
+                ]}
+                onPress={chat.onTurnOff}
+              />
+            );
+            // Under the name at the largest sizes, so neither is broken inside a word.
+            return stacked ? (
+              <VStack alignment="leading" key={chat.id} spacing={8}>
+                {avatar}
+                {lines}
+                {turnOff}
+              </VStack>
+            ) : (
+              <HStack alignment="center" key={chat.id} spacing={12}>
+                {avatar}
+                {lines}
+                <Spacer />
+                {turnOff}
+              </HStack>
+            );
+          })}
+          {manager.line === null ? null : <LineFooter footer={manager.line} />}
         </Section>
       )}
       {search === null ? null : (

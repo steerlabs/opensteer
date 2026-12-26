@@ -1,4 +1,3 @@
-import { personTaskReader } from "@opensteer/database";
 import {
   opensteer_automation_list,
   opensteer_automation_read,
@@ -288,7 +287,6 @@ integration.sequential("Trigger authority through real Host services and Postgre
     expect(result.data.triggers.map((t) => t.id)).toEqual([root.trigger.id]);
     await expect(
       triggerStore.listForOwner({
-        reader: personTaskReader,
         ownerId: await store.createUser("Other automation reader"),
         anchorThreadId: f.root.id,
       }),
@@ -1015,7 +1013,7 @@ integration.sequential("Trigger authority through real Host services and Postgre
           handleTriggerCommand(triggers, runCommand, context, undefined, testDigestKey),
         ]);
         expect(retriedRun).toEqual(firstRun);
-        const runDetail = await triggers.get(f.ownerId, created.trigger.id, 25, personTaskReader);
+        const runDetail = await triggers.get(f.ownerId, created.trigger.id, 25);
         expect(runDetail.occurrences).toHaveLength(1);
         await handleTriggerCommand(
           triggers,

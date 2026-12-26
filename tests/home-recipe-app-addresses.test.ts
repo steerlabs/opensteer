@@ -277,6 +277,7 @@ it("validates OPENSTEER_HOME_APP_HOST_SUFFIX in config.env (quoted or bare) and 
   // shell's OPENSTEER_HOME_APP_HOST_SUFFIX cannot desync Host from the generated Caddyfile.
   writeConfig([`OPENSTEER_HOME_APP_HOST_SUFFIX='${separateSuffix}'`]);
   const composeStub = runCommon(`
+    machine_size() { echo 4096 2; }
     env() {
       local arg suffix='__UNSET__'
       for arg in "$@"; do

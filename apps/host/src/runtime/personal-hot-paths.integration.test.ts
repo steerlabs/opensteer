@@ -23,7 +23,6 @@ import {
 } from "@opensteer/orchestration";
 import { TabService } from "../tabs/tab-service.js";
 import { OwnerProfileService } from "../administration/owner-profile.js";
-import { MemoryPassService } from "../agents/memory-pass-service.js";
 import { ModelSelectionSchema, createId } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -154,16 +153,6 @@ it.skipIf(Boolean(reportPath))(
       if (!background.getStore()) tracing?.push(statement);
     });
     const close: (() => unknown | Promise<unknown>)[] = [() => database.drop()];
-    const reconcile = MemoryPassService.prototype.reconcileMissing;
-    const reconciling = vi
-      .spyOn(MemoryPassService.prototype, "reconcileMissing")
-      .mockImplementation(function (this: MemoryPassService) {
-        return background.run(
-          true,
-          () => Reflect.apply(reconcile, this, []) as ReturnType<typeof reconcile>,
-        );
-      });
-    close.unshift(() => reconciling.mockRestore());
     const listPending = OpensteerStore.prototype.listPendingCommands;
     const reading = vi
       .spyOn(OpensteerStore.prototype, "listPendingCommands")
@@ -319,9 +308,7 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * derivation salt. A connected agent's direct work is its own, in no task: its operation reads
  * and holds its open work (`agent_work`) and the agent's Stop where a session and its task were,
  * and writes no task. A Stop's hold no longer keeps a task holding nothing from going quiet, so the
- * quiet-task read drops it. Startup skips system memory work bound to the previous main computer
- * when it looks for due and upcoming tasks. Memory provisioning reads the rebind flag and checks
- * each existing worker's computer in the same read as its schedule.
+ * quiet-task read drops it.
  * Tab membership locks read icon references without fetching favicon bytes. The existing startup
  * preview inventory read also flags unverified non-phone browser pictures for cleanup on upgrade.
  * Shared apps follow their active versions, so Home startup reads the shared apps whose links are
@@ -352,6 +339,11 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * Startup reads the restore marker with the resource revisions in the same round trip.
  * Enrolling the main computer, once in a Home's life, reads whether it takes another one's place. A
  * start also looks once for tasks that follow the main computer ("home startup": 293 -> 295).
+ * Memory passes ended: due and upcoming schedules, and an agent's task reads, no longer carry a
+ * rule for them, and the path that provisioned them is gone. No other count changes.
+ * A chat lists with the active tasks and is never tidied away: the task windows read each task's
+ * `chat` and whether the person waits for its Run, and they and the quiet-task read ask for `chat`.
+ * No count changes.
  * A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",
@@ -413,23 +405,8 @@ it.skipIf(Boolean(reportPath))(
         return own.exit(() => markLeft.apply(this, args));
       });
     close.unshift(() => leaving.mockRestore());
-    // MemoryPassService's provisioning drain (`reconcileMissing`, run by its DeadlineDrain) is
-    // work the start leaves running: it is counted on no path, and its cost is pinned on a path
-    // of its own, "memory provisioning pass", one pass the test makes by itself. The fixture once held the first
-    // statement of its two passes at the start (`select "owner_id" from "personal_settings"`),
-    // which always ran inside the start while the rest of each pass raced its end; those two are
-    // deliberately not listed, so a raw trace of a start shows two statements more.
-    const reconcile = MemoryPassService.prototype.reconcileMissing;
-    const memoryPasses = new Set<MemoryPassService>();
-    const reconciling = vi
-      .spyOn(MemoryPassService.prototype, "reconcileMissing")
-      .mockImplementation(function (this: MemoryPassService) {
-        memoryPasses.add(this);
-        return own.exit(() => Reflect.apply(reconcile, this, []) as ReturnType<typeof reconcile>);
-      });
-    close.unshift(() => reconciling.mockRestore());
     // The execution coordinator's dispatch loop (`ExecutionCoordinator`, reading
-    // `OpensteerStore.listPendingCommands` each pass) is work the start leaves running too: a
+    // `OpensteerStore.listPendingCommands` each pass) is work the start leaves running: a
     // pass runs where it was woken, and its read is counted on no path of the start. The fixture once held
     // its three reads at the start, which usually, not always, landed inside it; they are
     // deliberately not listed, so a raw trace of a start shows them. Its cost is pinned on a path
@@ -775,10 +752,9 @@ it.skipIf(Boolean(reportPath))(
       );
       expect(ran.status).toBe("completed");
       expect(brokerControllers).toEqual([]);
-      // Each background pass, made once on purpose and measured by itself.
+      // The background dispatch pass, made once on purpose and measured by itself.
       const [dispatcher] = dispatchers;
-      const [memoryPass] = memoryPasses;
-      if (!dispatcher || !memoryPass) throw new Error("A background pass never started.");
+      if (!dispatcher) throw new Error("The dispatch pass never started.");
       // A pass with nothing pending ends with its read: what it issues is in this trace by two
       // turns of the event loop after that read.
       dispatchSql.length = 0;
@@ -789,8 +765,6 @@ it.skipIf(Boolean(reportPath))(
       for (let turn = 0; turn < 2; turn++)
         await new Promise<void>((resolve) => setImmediate(resolve));
       recorded["execution dispatch pass"] = [...dispatchSql].sort();
-      const memory = memoryPass;
-      await record("memory provisioning pass", () => Reflect.apply(reconcile, memory, []));
       // Your own agents' tool calls over MCP with their own bearer, in process (rule 7, B9): a
       // native Run's, and an automation program's from the token its Trigger was dispatched with.
       // Each opens its session first, as a real client does; only the call is the path.
@@ -907,13 +881,6 @@ it.skipIf(Boolean(reportPath))(
     const close: (() => unknown | Promise<unknown>)[] = [() => database.drop()];
     const own = new AsyncLocalStorage<string[]>();
     const trace = traceQueries((statement) => own.getStore()?.push(statement));
-    const reconcile = MemoryPassService.prototype.reconcileMissing;
-    const reconciling = vi
-      .spyOn(MemoryPassService.prototype, "reconcileMissing")
-      .mockImplementation(function (this: MemoryPassService) {
-        return own.exit(() => Reflect.apply(reconcile, this, []) as ReturnType<typeof reconcile>);
-      });
-    close.unshift(() => reconciling.mockRestore());
     const listPending = OpensteerStore.prototype.listPendingCommands;
     const reading = vi
       .spyOn(OpensteerStore.prototype, "listPendingCommands")

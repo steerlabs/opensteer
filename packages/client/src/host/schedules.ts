@@ -34,10 +34,9 @@ export interface ScheduleItem {
   readonly id: string;
   readonly name: string;
   readonly kind: TriggerSummary["kind"];
-  readonly systemRole: TriggerSummary["systemRole"];
   readonly status: TriggerSummary["status"];
   readonly pauseReason: string | null;
-  /** Why an active memory pass is not running: it has no usable model. */
+  /** Why an active one does not run now. */
   readonly waitingReason: string | null;
   readonly statusWord: string;
   readonly nextFireAt: string | null;
@@ -79,7 +78,6 @@ function scheduleItem(
     id: summary.id,
     name: summary.name,
     kind: summary.kind,
-    systemRole: summary.systemRole,
     status: summary.status,
     pauseReason: summary.pauseReason,
     waitingReason: summary.status === "active" ? (summary.waitingReason ?? null) : null,
@@ -180,9 +178,6 @@ export class ScheduleResource<Wire, Data> {
       wire: Wire,
       snapshot: HostSnapshot,
     ) => readonly ({ id: string } & ScheduleAnchorState)[] = () => [],
-    /** The threads its Runs work in; a Run starting or finishing there rereads it. */
-    relatedThreads: (wire: Wire) => readonly string[] = () => [],
-    discoverRuns: (wire: Wire) => boolean = () => false,
   ) {
     this.client = client;
     this.#present = present;
@@ -238,16 +233,10 @@ export class ScheduleResource<Wire, Data> {
                   accessMode,
                 ],
               ),
-            // Running and waiting tasks are shell rows on every client.
-            this.#wire !== undefined && (detail || discoverRuns(this.#wire))
-              ? snapshot.activeTasks
-                  .filter(
-                    ({ thread }) =>
-                      (detail && this.#wire !== undefined && discoverRuns(this.#wire)) ||
-                      this.#anchors.anchors.has(thread.id) ||
-                      (this.#wire !== undefined && relatedThreads(this.#wire).includes(thread.id)),
-                  )
-                  .map(({ thread }) => [thread.id, thread.status])
+            // Running and waiting tasks are shell rows on every client: a Run of it starting or
+            // finishing in any of them rereads it.
+            this.#wire !== undefined && detail
+              ? snapshot.activeTasks.map(({ thread }) => [thread.id, thread.status])
               : null,
           ]);
           if (next !== signature) {
@@ -371,8 +360,6 @@ export class SchedulesClient {
               id: wire.trigger.anchorThreadId,
             },
         ],
-        (wire) => wire.downstreamRuns.map(({ run }) => run.threadId),
-        (wire) => wire.trigger.systemRole == null,
       );
       this.#details.set(triggerId, resource);
     }

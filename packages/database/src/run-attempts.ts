@@ -4,6 +4,7 @@ import {
   type RunAttemptId,
   type RunId,
   type RunnerId,
+  type HarnessInstanceId,
 } from "@opensteer/core";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import type { DatabaseSchema, RunAttemptTable, RunRow } from "./schema.js";
@@ -23,6 +24,19 @@ export type RunAttemptOutcome = NonNullable<RunAttemptTable["outcome"]>;
  * Attempts rank with grants, last in ./lock-order.ts: every writer already
  * holds the Run, and writes them as its final locks.
  */
+
+/**
+ * The account a Run starts on. While it waits and no computer has had it, that is the one picked
+ * with its message, or else whatever its task has chosen by then, even if it was claimed and went
+ * back unsent. Once it is being started, its own. Reads `runs` and its `threads`.
+ */
+export const runAccount = sql<HarnessInstanceId>`case when runs.status = 'queued'
+  and runs.maintenance is null
+  and (runs.report_context is null
+    or not exists (select 1 from run_attempts where run_attempts.run_id = runs.id))
+  then coalesce((select seed.execution->>'harnessInstanceId' from thread_inputs seed
+    where seed.message_id = runs.seed_input_id and seed.state = 'pending'), threads.harness_instance_id)
+  else runs.harness_instance_id end`;
 
 /** The Run's current attempt, created as attempt 1 when it has none yet. */
 export async function currentRunAttempt(

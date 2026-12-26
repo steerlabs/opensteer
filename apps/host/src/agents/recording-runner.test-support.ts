@@ -174,6 +174,8 @@ export function recordingDriver(
   contexts: HarnessSessionContext[],
   onExecute?: (context: HarnessSessionContext) => Promise<void>,
   conversations: EngineConversation[] = [],
+  /** Who is signed in to each of its accounts. */
+  accountLabel?: string,
 ): HarnessDriver {
   const kind = HarnessIdSchema.parse("native");
   const capabilities = {
@@ -242,6 +244,13 @@ export function recordingDriver(
         startSession: async (context: HarnessSessionContext) => session(context),
       }) as unknown as HarnessAdapter,
     inspect: async () => ({
+      ...(accountLabel
+        ? {
+            connections: [
+              { accountLabel, connectionSlot: "primary", label: "Native", status: "connected" },
+            ],
+          }
+        : {}),
       models: [
         {
           displayName: "Test Model",

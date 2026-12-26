@@ -2,7 +2,6 @@ import { createId, SequenceSchema, type ThreadId } from "@opensteer/core";
 import {
   migrationProvider,
   waitingCountContractMigrationName,
-  personTaskReader,
   readAgentThreadActivity,
   readAgentThreadRecent,
   readThreadWaitSnapshot,
@@ -209,7 +208,6 @@ it("keeps a Home that used teams working: its old rows read without error and ev
     // Task-list message search, changedSince, and activity paging all omit retired teammate messages.
     const searched = await store.agentThreadPageForOwner({
       ownerId: host.ownerId,
-      reader: personTaskReader,
       scope: { kind: "personal" },
       scopeId: own.threadId,
       query: "teammate",
@@ -217,7 +215,6 @@ it("keeps a Home that used teams working: its old rows read without error and ev
     expect(searched.threads.map(({ id }) => id)).not.toContain(threadId);
     const changed = await store.agentThreadPageForOwner({
       ownerId: host.ownerId,
-      reader: personTaskReader,
       scope: { kind: "personal" },
       scopeId: own.threadId,
       changedSince: new Date(0),

@@ -1816,6 +1816,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   #targetIdPromise: Promise<string> | null = null;
   readonly #passkeyInput = new Set<() => void>();
   readonly #humanInput = new Set<(observation: HumanInputObservation) => void>();
+  /** The last pointer over the page was this window's own, not one a viewer or agent sent. */
+  #ownPointerHovers = false;
   #frameWorld: number | null = null;
   readonly #restingHost: BaseWindow;
   #requestedRestingSize: { width: number; height: number };
@@ -2173,7 +2175,20 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       this.#cursor = normalizeElectronCursor(type);
       for (const listener of this.#cursorListeners) listener(this.#mount ? null : this.#cursor);
     });
-    view.webContents.on("before-mouse-event", (_event, mouse) => {
+    view.webContents.on("before-mouse-event", (event, mouse) => {
+      // Nobody's pointer is on a page in its resting window. Showing and hiding that window still
+      // makes macOS send it this Mac's own cursor, which would end the hover a viewer elsewhere
+      // holds on the page.
+      if (
+        !this.#mount?.attached &&
+        !this.inputOutstanding() &&
+        (mouse.type === "mouseMove" || mouse.type === "mouseEnter" || mouse.type === "mouseLeave")
+      ) {
+        event.preventDefault();
+        return;
+      }
+      if (mouse.type === "mouseMove" || mouse.type === "mouseEnter" || mouse.type === "mouseLeave")
+        this.#ownPointerHovers = mouse.type !== "mouseLeave" && !this.inputOutstanding();
       // Native and injected input cannot be disambiguated while a local view
       // is mounted. Remote hints remain default until native viewing ends.
       if (this.#mount || !this.inputOutstanding()) this.#invalidateCursor();
@@ -2709,6 +2724,10 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       this.#passkeyInput.delete(listener);
     };
   }
+  ownPointerHovers(): boolean {
+    return this.#ownPointerHovers && Boolean(this.#mount?.attached);
+  }
+
   observeHumanInput(listener: (observation: HumanInputObservation) => void): () => void {
     this.#humanInput.add(listener);
     return () => this.#humanInput.delete(listener);

@@ -1,7 +1,7 @@
 import { Platform } from "react-native";
 import { useSafeAreaFrame } from "react-native-safe-area-context";
 import { space, touchTarget } from "../theme.js";
-import { useVoiceAction } from "../voice/use-voice-action.js";
+import { useBarNewTask } from "./bar-new-task.js";
 import { useNativeLayoutMetrics } from "./native-layout.js";
 import { useContentInsets } from "./pane.js";
 
@@ -21,24 +21,28 @@ export function useBarTitleWidth(trailing: number): number {
   return barTitleWidth(useBarTitleRoom(), trailing);
 }
 
-/** The bar's room for a title and whatever trails it, after Menu or Back and iOS's Talk beside it. */
+/** The bar's room for a title and whatever trails it, after Menu or Back and New task beside it. */
 export function useBarTitleRoom(): number {
   const { width } = useSafeAreaFrame();
   const insets = useContentInsets();
   const metrics = useNativeLayoutMetrics();
   const verticalBar = (metrics?.verticalBarEdge ?? "none") !== "none";
-  const voice = useVoiceAction();
-  const talk = Platform.OS === "ios" && voice !== null ? barItemWidth : 0;
-  return barTitleRoom(width - insets.left - insets.right - talk, !verticalBar);
+  const newTask = useBarNewTask();
+  // A vertical bar holds the buttons itself.
+  return barTitleRoom(width - insets.left - insets.right, verticalBar ? 0 : newTask ? 2 : 1);
 }
 
 /**
- * The room in a bar `width` wide once its edges and (on horizontal-bar devices)
- * its one leading button (the Menu, or Back) are taken, with the gaps around the
- * title. On iPhone Duo the vertical bar holds Back/Menu, leaving the full row.
+ * The room in a bar `width` wide once its edges and its leading `buttons` (the Menu or Back, and
+ * New task) are taken, with the gaps around the title. On iPhone Duo the vertical bar holds them,
+ * leaving the full row.
  */
-export function barTitleRoom(width: number, hasLeadingButton = true): number {
-  return hasLeadingButton ? width - 2 * barEdge - barItemWidth - 2 * barGap : width - 2 * barEdge;
+export function barTitleRoom(width: number, buttons: 0 | 1 | 2 = 1): number {
+  const room = width - 2 * barEdge;
+  if (buttons === 0) return room;
+  // iOS draws two buttons in one capsule, wider than both by its ends; Android stands them apart.
+  const second = barItemWidth + (Platform.OS === "ios" ? 2 * barGlassInset : barGap);
+  return room - barItemWidth - 2 * barGap - (buttons === 2 ? second : 0);
 }
 
 export function barTitleWidth(room: number, trailing: number): number {

@@ -19,6 +19,7 @@ import {
   type TransferView,
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
+  AccountDeploymentReclaimRequestSchema,
   AccountTransferClaimRequestSchema,
   CloudComputerTransferStatusRequestSchema,
   CloudComputerTransferStatusResponseSchema,
@@ -27,6 +28,8 @@ import {
   TransferClaimSchema,
   TransferCopyOfferSchema,
   mainComputerTransferProofSigningBytes,
+  type AccountDeploymentReclaimRequest,
+  type AccountDeploymentReclaimResponse,
   type AccountTransferClaimRequest,
   type AccountTransferCopyRequest,
   type CloudComputerTransferStatusRequest,
@@ -56,7 +59,12 @@ import { lockConnectSession } from "../database/advisory-locks.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
 import { lockCurrentMainComputer } from "./authority.js";
-import { flippedLease, presentedHostCredentialHash, type LeaseTransferLookup } from "./lease.js";
+import {
+  flippedLease,
+  leaseRunOut,
+  presentedHostCredentialHash,
+  type LeaseTransferLookup,
+} from "./lease.js";
 
 /** How long a claim keeps others out; the same claimer may claim again at any time. */
 export const transferClaimMilliseconds = 30 * 60 * 1_000;
@@ -576,6 +584,83 @@ export class DeploymentTransferService {
   }
 
   /**
+   * Opens a transfer for a Mac this Opensteer moved away from, from the copy it kept there: only
+   * once the main computer's lease has run out, and only for an instance that was its main computer.
+   * Asked again by the same Mac, it answers with a new token. The main computer's next renewal
+   * cancels it (`MainComputerLeaseStore.renew`), so at the flip it had not been heard from since.
+   */
+  async reclaim(
+    accountId: ControlPlaneAccountId,
+    deploymentId: DeploymentId,
+    input: AccountDeploymentReclaimRequest,
+  ): Promise<AccountDeploymentReclaimResponse> {
+    const request = AccountDeploymentReclaimRequestSchema.parse(input);
+    return this.#database.transaction().execute(async (tx) => {
+      await lockOwnedDeployment(tx, accountId, deploymentId);
+      const now = this.#now();
+      const { epoch, leaseExpiresAt } = await tx
+        .selectFrom("deployments")
+        .select(["epoch", "leaseExpiresAt"])
+        .where("id", "=", deploymentId)
+        .executeTakeFirstOrThrow();
+      const former = await tx
+        .selectFrom("deploymentFormerInstances")
+        .select("epoch")
+        .where("deploymentId", "=", deploymentId)
+        .where("hostInstanceId", "=", request.hostInstanceId)
+        .executeTakeFirst();
+      if (!former) throw transferNotFound();
+      if (!leaseRunOut(leaseExpiresAt, now))
+        return { status: "lease-active", leaseEndsAt: leaseExpiresAt.toISOString() };
+      const open = await openTransfer(tx, deploymentId);
+      if (open && open.kind !== "restore")
+        throw refusal("Another move of this Opensteer is open", "main-computer-transfer-open");
+      const id = open?.id ?? `dtr_${crypto.randomUUID()}`;
+      if (!open)
+        await tx
+          .insertInto("deploymentTransfers")
+          .values({
+            id,
+            deploymentId,
+            kind: "restore",
+            fromEpoch: epoch,
+            state: "ready",
+            target: null,
+            claimantHash: null,
+            claimerKind: null,
+            claimerComputerId: null,
+            claimExpiresAt: null,
+            completionTokenHash: null,
+            completedHostInstanceId: null,
+            sealedResult: null,
+            createdAt: now,
+            readyAt: now,
+            completedAt: null,
+            cancelledAt: null,
+          })
+          .execute();
+      const { completionToken } = await this.#hold(
+        tx,
+        await lockTransfer(tx, id, deploymentId),
+        request.claimantKey,
+        { kind: "mac", accountId },
+      );
+      const connect = await tx
+        .selectFrom("deploymentConnect")
+        .select("generation")
+        .where("deploymentId", "=", deploymentId)
+        .executeTakeFirst();
+      return {
+        status: "claimed",
+        transferId: id,
+        fromEpoch: epoch,
+        completionToken,
+        connectGeneration: Number(connect?.generation ?? 0),
+      };
+    });
+  }
+
+  /**
    * A Cloud Computer waiting to adopt claims the ready change aimed at it, or learns none is
    * ready yet. `claimantKey` is derived by the caller from the computer's own credentials.
    */
@@ -1000,6 +1085,11 @@ export class DeploymentTransferService {
         "The computer moving this Opensteer cannot be reached through Opensteer Connect",
         "main-computer-transfer-not-ready",
       );
+    return { transfer, origin, ...(await this.#hold(tx, transfer, claimantKey, claimer)) };
+  }
+
+  /** Records the claim, and the one token that completes the transfer. */
+  async #hold(tx: Tx, transfer: TransferRow, claimantKey: string, claimer: TransferClaimer) {
     const now = this.#now();
     const claimantHash = claimerHash(claimer.kind, claimantKey);
     if (
@@ -1035,7 +1125,7 @@ export class DeploymentTransferService {
       })
       .where("id", "=", transfer.id)
       .execute();
-    return { transfer, origin, completionToken, claimExpiresAt };
+    return { completionToken, claimExpiresAt };
   }
 
   #claimAnswer(claimed: {

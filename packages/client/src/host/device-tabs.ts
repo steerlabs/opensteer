@@ -7,6 +7,7 @@ import {
   TabLayoutSchema,
   TabSchema,
   tabLayoutIds,
+  tabReopenedSince,
   withTabAfter,
   withoutTabs,
   type DeviceId,
@@ -21,8 +22,9 @@ import { sameTabFields, sameValue } from "./tab-store.js";
  * The tabs of this phone, which it keeps itself so its browser works with no Home.
  *
  * The phone knows where each of its tabs is: the address and the title. The Home knows which tabs
- * exist, how often each was closed and opened again (its generation), and their places. `settle`
- * is where the two meet; `DeviceTabs` applies it whenever the Home's list or a page here changes.
+ * exist, how often each was closed, opened again or let go of its page (its generation), and their
+ * places. `settle` is where the two meet; `DeviceTabs` applies it whenever the Home's list or a
+ * page here changes.
  */
 
 /** One tab of this phone, kept as long as the tab exists and until the Home heard of its close. */
@@ -67,10 +69,14 @@ export function settle(
   layout: TabLayout | undefined,
   listed: boolean,
 ): TabRecord | undefined {
-  // Closed and opened again elsewhere: from then on it is where the Home has it.
-  if (row && (row.generation ?? 1) > record.tab.generation)
+  const { generation: since, tabId } = record.tab;
+  const now = row?.generation ?? 1;
+  // Let go of or opened again elsewhere: from then on it is where the Home has it. A close made
+  // here is of a tab the Home let go of too, but not of one opened again.
+  if (row && now > since && (!record.closed || tabReopenedSince(now, since)))
     return !layout || listed ? fromHome(row, layout) : undefined;
-  if (record.closed) return record;
+  if (record.closed)
+    return now > since ? { closed: true, tab: { tabId, generation: now } } : record;
   const known =
     row && !sameValue(row.computer, record.tab.computer)
       ? { ...record, tab: { ...record.tab, computer: row.computer } }
@@ -221,7 +227,7 @@ export class DeviceTabs {
       if (row !== before.rows.get(tabId)) this.#changed = true;
       const next = settle(record, row, layout, listed.has(tabId));
       if (next === record) continue;
-      if (!next || next.tab.generation > record.tab.generation) this.#end(tabId);
+      if (!next || (!next.closed && next.tab.generation > record.tab.generation)) this.#end(tabId);
       if (next) this.records.set(tabId, next);
     }
     // A tab of this phone that an agent or another device opened, or that an earlier run did.

@@ -1,4 +1,8 @@
-import type { CloudComputerId, ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
+import type {
+  CloudComputerId,
+  ConnectState,
+  ControlPlaneAccountId,
+} from "@opensteer/control-plane-protocol";
 import {
   HostLeaseReleaseRequestSchema,
   HostLeaseReleaseResponseSchema,
@@ -48,8 +52,8 @@ export async function deploymentTakeover(
 /**
  * Whether this Deployment keeps a lease with the Account at all, by the kind of main computer
  * recorded for it: a Cloud Computer's from its claim or a move onto it, a Mac's from its Host's
- * first lease renewal. A Home on the owner's own server never records one, so the Account never
- * abandons or moves it as a lost main computer.
+ * first lease renewal. A Home on the owner's own server never records one, and neither did a Mac
+ * from before leases; `mainComputerHoldsUntil` tells the two apart.
  */
 export function keepsLease(deployment: {
   readonly mainComputerKind: "mac" | "cloud-computer" | null;
@@ -80,6 +84,26 @@ export async function accountMovedToOneOpensteer(
 
 export function leaseRunOut(leaseExpiresAt: Date, now: Date): boolean {
   return leaseExpiresAt.getTime() <= now.getTime();
+}
+
+/**
+ * Until when this Opensteer is its main computer's alone: the end of its lease. A Mac from before
+ * leases has none, but while its Connect is on it says every minute that it is there, so it counts as
+ * holding one from when it was last heard. Null where silence says nothing, so it is never reckoned
+ * as lost: such a Mac with Connect off, and a Home on the owner's own server.
+ */
+export function mainComputerHoldsUntil(deployment: {
+  readonly mainComputerKind: "mac" | "cloud-computer" | null;
+  readonly leaseExpiresAt: Date;
+  readonly reachability: "canonical" | "routed";
+  readonly connectState: ConnectState;
+  /** When its computer last said anything of its Connect route. */
+  readonly connectHeardAt: Date;
+}): Date | null {
+  if (keepsLease(deployment)) return deployment.leaseExpiresAt;
+  const reports = deployment.connectState === "ready" || deployment.connectState === "offline";
+  if (deployment.reachability !== "routed" || !reports) return null;
+  return new Date(deployment.connectHeardAt.getTime() + hostLeaseAccountMilliseconds);
 }
 
 /** The hash of a presented Host credential, or a refusal for anything that is not one. */
@@ -239,6 +263,14 @@ export class MainComputerLeaseStore {
         });
       const transfer = await this.#openTransfer(transaction, deployment.id, deployment.epoch);
       const now = this.#now();
+      // The main computer answers again, so no Mac takes it back from an older copy.
+      await transaction
+        .updateTable("deploymentTransfers")
+        .set({ state: "cancelled", cancelledAt: now })
+        .where("deploymentId", "=", deployment.id)
+        .where("kind", "=", "restore")
+        .where("state", "in", ["preparing", "ready"])
+        .execute();
       const granted = await transaction
         .updateTable("deployments")
         .set({

@@ -13,38 +13,45 @@ import {
   type ActionReview,
   sameTaskRow,
   taskAfter,
-  taskDoneConfirmation,
+  taskDoneLabel,
+  taskDoneQuestion,
   taskList,
-  taskUnderWay,
   taskMark,
   taskRowLabel,
   type HostClient,
+  type TaskMark as TaskMarkValue,
   type TaskRow,
 } from "@opensteer/client/host";
 import type { ActionOutcome } from "@opensteer/client/actions";
-import { memo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
   Alert,
+  findNodeHandle,
   Platform,
   Pressable,
   StyleSheet,
   View,
   type AccessibilityActionEvent,
+  type HostInstance,
+  type ViewInstance,
 } from "react-native";
 import {
   color,
   controlFontScaleLimit,
+  heroFontScaleLimit,
   material,
   mix,
   radius,
   space,
   touchTarget,
 } from "../theme.js";
-import { AppText } from "../ui/primitives.js";
-import { TaskMark } from "../ui/task-mark.js";
+import { AppText, TypingDots } from "../ui/primitives.js";
+import { TaskIconPicker } from "../ui/mark-picker.js";
+import { ContactAvatar, TaskMark } from "../ui/task-mark.js";
 import { useReducedMotion } from "react-native-reanimated";
+import { placeHeight, placeStyles } from "../ui/place-row.js";
 import { menuItemAt, menuItemId } from "../ui/menu-items.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { useSelectedHostClient } from "../ui/mobile-client-context.js";
@@ -52,6 +59,8 @@ import { ActionLine, RowSubtitle, type ActionLineValue } from "../ui/action-line
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { useWorkspaceRow } from "../voice/workspace-items.js";
+import { doneIcon } from "./done-icon.js";
+import { copyThreadLink } from "./thread-link.js";
 
 /**
  * One of the reader's tasks, from the shared task list (`taskList` in `@opensteer/client/host`)
@@ -149,6 +158,8 @@ export interface TaskRowProps {
    */
   readonly plain?: boolean | undefined;
   readonly branch?: TaskBranch | undefined;
+  /** The drawer is a narrow column, whose large rows are a step smaller: a chat's is one. */
+  readonly compact?: boolean | undefined;
   readonly selected: boolean;
   readonly shelf: TaskShelf;
   /** When it stopped, from `taskTime`, read by the list as it draws; a plain row leaves it out. */
@@ -163,6 +174,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const [reminders, chooseReminder] = useState<ReturnType<typeof reminderChoices> | null>(null);
   const [custom, setCustom] = useState("");
   const [past, setPast] = useState(false);
+  const [changingIcon, setChangingIcon] = useState(false);
   const client = props.hostClient;
   const remindable = client?.getSnapshot().messageExecutionAvailable === true;
   const reportFailure = useReportFailure();
@@ -170,24 +182,47 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
     chooseReminder(null);
     void action.catch(reportFailure(words));
   };
+  // After Mark Done: when it comes back, where it stands, how it looks, and its link.
   const more: readonly TaskMenuItem[] = [
-    ...(props.menu ?? noMore),
-    ...(remindable && client && !row.unread
+    // A chat stands over the list for good, so it is never put away until later.
+    ...(remindable && client && !row.done && !row.chat
       ? [
           {
-            title: "Mark unread",
-            onPress: () => change(markTaskUnread(client, row.threadId), "mark this task unread"),
-          },
-        ]
-      : []),
-    ...(remindable && client && !row.done
-      ? [
-          {
+            icon: "clock" as const,
             title: row.snoozedUntil ? "Wake now" : "Remind me…",
             onPress: () =>
               row.snoozedUntil
                 ? change(remindTask(client, row.threadId, null), "wake this task")
                 : chooseReminder(reminderChoices(new Date())),
+          },
+        ]
+      : []),
+    ...(remindable && client && !row.unread
+      ? [
+          {
+            icon: "circle" as const,
+            title: "Mark unread",
+            onPress: () => change(markTaskUnread(client, row.threadId), "mark this task unread"),
+          },
+        ]
+      : []),
+    ...(props.menu ?? noMore),
+    ...(client?.getSnapshot().taskMarksAvailable === true
+      ? [
+          {
+            icon: "square.grid.2x2" as const,
+            title: "Change icon…",
+            onPress: () => setChangingIcon(true),
+          },
+        ]
+      : []),
+    ...(client
+      ? [
+          {
+            icon: "link" as const,
+            title: "Copy link",
+            onPress: () =>
+              void copyThreadLink(client.getSnapshot().deploymentId ?? null, row.threadId),
           },
         ]
       : []),
@@ -207,23 +242,41 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const startedBy = plain || !props.origin ? null : phoneSentence(props.origin);
   const drafted = props.drafted === true;
   // What a screen reader hears of a limit changes with the words beside it, when the limit resets.
-  useTaskUsageLimitLabel(row);
-  // One answer for the menu and a screen reader's actions alike.
+  const limit = useTaskUsageLimitLabel(row);
+  const moveItem =
+    move === null ? [] : [{ id: "move", image: doneIcon(move), title: move.label } as const];
+  // The menu and a screen reader's actions offer the same, in the same order: turning a chat off
+  // comes last.
+  const offered = [
+    ...(move?.ends ? [] : moveItem),
+    ...more.map((item, index) => ({
+      id: `more:${menuItemId(more, index)}`,
+      title: item.title,
+      ...(item.icon === undefined ? {} : { image: item.icon }),
+      ...(item.destructive === true ? { attributes: { destructive: true } } : {}),
+    })),
+    ...(move?.ends ? moveItem : []),
+  ];
   const pick = (id: string): void => {
     if (id === "move" && move !== null) props.onSetDone(row, move.done);
     else if (id.startsWith("more:")) menuItemAt(more, id.slice("more:".length))?.onPress();
   };
 
+  // Held for the voice reading of the list, and for a screen reader to come back to.
+  const node = useRef<HostInstance>(null);
+  const register = useWorkspaceRow(row.threadId);
+  const hold = useCallback(
+    (view: ViewInstance | null) => {
+      node.current = view;
+      return register?.(view);
+    },
+    [register],
+  );
+
   const pressable = {
-    ref: useWorkspaceRow(row.threadId),
-    accessibilityActions: [
-      ...(move === null ? [] : [{ label: move.label, name: "move" }]),
-      ...more.map((item, index) => ({
-        label: item.title,
-        name: `more:${menuItemId(more, index)}`,
-      })),
-    ],
-    accessibilityHint: "Opens this task",
+    ref: hold,
+    accessibilityActions: offered.map(({ id, title }) => ({ label: title, name: id })),
+    accessibilityHint: row.chat ? "Opens this chat" : "Opens this task",
     accessibilityLabel: `${ask === null ? taskRowLabel(row) : askingLabel(row, ask)}${
       drafted ? `, ${draftPenLabel}` : ""
     }${startedBy ? ` — ${startedBy}` : ""}`,
@@ -238,7 +291,48 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
     onPressIn: props.onPressIn === undefined ? undefined : () => props.onPressIn?.(row.threadId),
   } as const;
 
-  const content = plain ? (
+  const content = row.chat ? (
+    <Pressable
+      {...pressable}
+      style={({ pressed }) => [
+        plain ? placeStyles.row : styles.row,
+        plain && { minHeight: props.compact ? placeHeight.compact : placeHeight.regular },
+        inMenu && { width },
+        pressed && styles.pressed,
+      ]}
+    >
+      <ContactLine
+        mark={taskMark(row)}
+        name={row.title}
+        bright={asking || row.unread || props.selected}
+        compact={props.compact === true}
+        place={plain}
+        subtitle={
+          line ? (
+            <RowSubtitle line={line} subtitle={null} />
+          ) : limit ? (
+            <AppText
+              maxFontSizeMultiplier={controlFontScaleLimit}
+              numberOfLines={1}
+              role="caption"
+              tone="muted"
+            >
+              {limit}
+            </AppText>
+          ) : null
+        }
+      >
+        {drafted ? <DraftPen /> : null}
+        {asking || row.tone === "waiting" || row.unread ? (
+          <PlainMark live={false} row={row} />
+        ) : row.chat.typing ? (
+          <TypingDots inline still={!props.live} />
+        ) : time ? (
+          <Time text={time} />
+        ) : null}
+      </ContactLine>
+    </Pressable>
+  ) : plain ? (
     <Pressable
       {...pressable}
       style={({ pressed }) => [
@@ -348,23 +442,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   if (!held) return content;
   const wrapped = inMenu ? (
     <MenuView
-      actions={[
-        ...(move === null
-          ? []
-          : [
-              {
-                id: "move",
-                image: move.done ? ("checkmark" as const) : ("arrow.uturn.backward" as const),
-                title: move.label,
-              },
-            ]),
-        ...more.map((item, index) => ({
-          id: `more:${menuItemId(more, index)}`,
-          title: item.title,
-          ...(item.icon === undefined ? {} : { image: item.icon }),
-          ...(item.destructive === true ? { attributes: { destructive: true } } : {}),
-        })),
-      ]}
+      actions={offered}
       colorScheme="dark"
       onPressAction={({ nativeEvent }) => pick(nativeEvent.event)}
       ref={menu}
@@ -377,6 +455,17 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   );
   return (
     <>
+      {changingIcon && client ? (
+        <TaskIconPicker
+          hostClient={client}
+          threadId={row.threadId}
+          onClose={() => setChangingIcon(false)}
+          onDismiss={() => {
+            const handle = findNodeHandle(node.current);
+            if (typeof handle === "number") AccessibilityInfo.setAccessibilityFocus(handle);
+          }}
+        />
+      ) : null}
       {reminders && client ? (
         <Sheet
           title="Remind me"
@@ -515,6 +604,45 @@ export function PlainMark(props: {
   return null;
 }
 
+/**
+ * Whoever a chat is with: their avatar and name, then what the row says of them. In the drawer it
+ * is one of the large rows (`place`), beside the places it goes to; in Search, a row like the rest.
+ */
+export function ContactLine(props: {
+  /** It wants the reader, or is open. */
+  readonly bright?: boolean;
+  readonly children?: ReactNode;
+  readonly compact: boolean;
+  readonly mark: TaskMarkValue;
+  readonly name: string;
+  readonly place: boolean;
+  readonly subtitle?: ReactNode;
+}): ReactNode {
+  const { place } = props;
+  return (
+    <>
+      <View style={place && placeStyles.mark}>
+        <ContactAvatar mark={props.mark} name={props.name} size={place ? 26 : 20} />
+      </View>
+      <View style={place ? placeStyles.label : styles.grow}>
+        <AppText
+          maxFontSizeMultiplier={place ? heroFontScaleLimit : controlFontScaleLimit}
+          numberOfLines={place ? 2 : 1}
+          role={place ? "place" : "secondary"}
+          style={[
+            place && props.compact && placeStyles.labelCompact,
+            props.bright ? styles.bright : styles.title,
+          ]}
+        >
+          {props.name}
+        </AppText>
+        {props.subtitle}
+      </View>
+      <View style={placeStyles.trail}>{props.children}</View>
+    </>
+  );
+}
+
 /** What an asking row is read out with: its caller's ask, its own line, or that it waits. */
 function askOf(ask: string | null, row: TaskRow): string {
   const said = ask ?? row.line;
@@ -550,9 +678,11 @@ function titleStyle(row: TaskRow, selected: boolean): { readonly color: string }
 /**
  * The shared task state decides the action, independently of its unread shelf.
  */
-function shelfMove(row: TaskRow): { readonly done: boolean; readonly label: string } | null {
+function shelfMove(row: TaskRow) {
   if (!row.canBeDone) return null;
-  return row.done ? { done: false, label: "Reopen" } : { done: true, label: "Mark Done" };
+  const { done } = row;
+  const chat = row.chat !== undefined;
+  return { done: !done, ends: chat && !done, label: taskDoneLabel({ chat, done }) };
 }
 
 function Time(props: { readonly text: string }): ReactNode {
@@ -569,10 +699,11 @@ function sameTaskRowProps(left: TaskRowProps, right: TaskRowProps): boolean {
     left.ask === right.ask &&
     left.origin === right.origin &&
     left.plain === right.plain &&
+    left.compact === right.compact &&
     left.branch?.active === right.branch?.active &&
     left.branch?.last === right.branch?.last &&
     left.hostClient === right.hostClient &&
-    (left.row.tone !== "working" || left.live === right.live) &&
+    (left.live === right.live || !(left.row.tone === "working" || left.row.chat?.typing)) &&
     left.onOpen === right.onOpen &&
     left.onPressIn === right.onPressIn &&
     left.onSetDone === right.onSetDone &&
@@ -591,6 +722,8 @@ const taskDoneWords = {
     done: "marked Done",
     happened: "this task was marked Done",
   },
+  // A chat's Done.
+  end: { label: "turn this off", done: "turned off", happened: "this was turned off" },
   reopen: { label: "reopen this task", done: "reopened", happened: "this task was reopened" },
 } as const;
 
@@ -598,13 +731,19 @@ const doneTaskSpec = {
   ...taskDoneWords.done,
   execute: (work: () => Promise<boolean>) => work(),
 };
+const endChatSpec = {
+  ...taskDoneWords.end,
+  execute: (work: () => Promise<boolean>) => work(),
+};
 const reopenTaskSpec = {
   ...taskDoneWords.reopen,
   execute: (work: () => Promise<boolean>) => work(),
 };
 
-function taskDoneSpec(done: boolean) {
-  return done ? doneTaskSpec : reopenTaskSpec;
+function taskDoneSpec(hostClient: HostClient | null, threadId: string, done: boolean) {
+  if (!done) return reopenTaskSpec;
+  const thread = hostClient && heldThread(hostClient.getSnapshot(), threadId);
+  return thread?.chat ? endChatSpec : doneTaskSpec;
 }
 
 /** Ties Done or Reopen, run from any menu, to the task's row and its screen. */
@@ -617,8 +756,12 @@ export function useTaskDoneLine(
   hostClient: HostClient | null,
   threadId: string,
 ): ActionLineValue | null {
-  const marking = useScreenAction(hostClient, taskDoneKey(threadId, true), taskDoneSpec(true));
-  const reopening = useScreenAction(hostClient, taskDoneKey(threadId, false), taskDoneSpec(false));
+  const marking = useScreenAction(
+    hostClient,
+    taskDoneKey(threadId, true),
+    taskDoneSpec(hostClient, threadId, true),
+  );
+  const reopening = useScreenAction(hostClient, taskDoneKey(threadId, false), reopenTaskSpec);
   return marking.line ?? reopening.line;
 }
 
@@ -633,7 +776,11 @@ export function runTaskDone(
   done: boolean,
   review: ActionReview | null = reviewHostAction(hostClient, { kind: "task-done", threadId, done }),
 ): Promise<ActionOutcome<boolean>> {
-  const action = screenAction(hostClient, taskDoneKey(threadId, done), taskDoneSpec(done));
+  const action = screenAction(
+    hostClient,
+    taskDoneKey(threadId, done),
+    taskDoneSpec(hostClient, threadId, done),
+  );
   if (review === null) return action.run(() => Promise.resolve(false));
   // One change of a task at a time; the one already under way answers for both.
   if (action.getSnapshot().running) {
@@ -656,9 +803,10 @@ export function TaskDoneLine(props: { readonly threadId: string }): ReactNode {
 
 /**
  * Sets a task aside in Done or brings it back, saying so to a screen reader,
- * whose row has just left from under it. The Host's answer moves the row; any
- * other outcome is said in the row's second line and under the composer. Once it is Done, `advance` hears the
- * task that followed it in the list as it stood when confirmed.
+ * whose row has just left from under it. What `taskDoneQuestion` asks is asked here first, so no
+ * way to Done passes it by. The Host's answer moves the row; any other outcome is said in the
+ * row's second line and under the composer. Once it is Done, `advance` hears the task that
+ * followed it in the list as it stood when confirmed.
  */
 export function setTaskDone(
   hostClient: HostClient,
@@ -667,27 +815,30 @@ export function setTaskDone(
   advance?: (next: string | null) => void,
 ): void {
   const review = reviewHostAction(hostClient, { kind: "task-done", threadId, done });
-  const thread = heldThread(hostClient.getSnapshot(), threadId);
+  const thread = done ? heldThread(hostClient.getSnapshot(), threadId) : null;
   const confirm = () => {
     const next = advance ? taskAfter(taskList(hostClient.getSnapshot()), threadId) : null;
     void runTaskDone(hostClient, threadId, done, review).then((outcome) => {
       if (outcome.kind !== "confirmed" || !outcome.value) return;
-      AccessibilityInfo.announceForAccessibility(done ? "Marked Done" : "Reopened");
+      AccessibilityInfo.announceForAccessibility(
+        thread?.chat ? "Turned off" : done ? "Marked Done" : "Reopened",
+      );
       if (done) advance?.(next);
     });
   };
-  if (review === null) return confirm();
-  if (done && thread && taskUnderWay(thread)) {
-    Alert.alert(
-      "Stop and mark Done?",
-      taskDoneConfirmation,
-      [
-        { text: "Keep working", style: "cancel", onPress: review.cancel },
-        { text: "Mark Done", style: "destructive", onPress: confirm },
-      ],
-      { onDismiss: review.cancel },
-    );
-  } else confirm();
+  const question = thread && taskDoneQuestion(thread);
+  if (review === null || !question) return confirm();
+  Alert.alert(
+    question.title,
+    question.detail,
+    [
+      { text: question.keep, style: "cancel", onPress: review.cancel },
+      // Nothing of a chat is lost by it.
+      { text: question.confirm, style: thread.chat ? "default" : "destructive", onPress: confirm },
+    ],
+    // Android dismisses only what says it can be, by Back or a tap outside.
+    { cancelable: true, onDismiss: review.cancel },
+  );
 }
 
 const styles = StyleSheet.create({

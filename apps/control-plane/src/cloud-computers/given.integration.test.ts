@@ -7,8 +7,15 @@ import {
   accountCloudComputerPath,
   cloudComputerOfferPath,
 } from "@opensteer/control-plane-protocol";
+import { sql } from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { insertMacDeployment } from "../main-computer/main-computer.test-support.js";
+import { MainComputerLeaseStore } from "../main-computer/lease.js";
+import {
+  bearer,
+  endLease,
+  insertMacDeployment,
+  type TestHost,
+} from "../main-computer/main-computer.test-support.js";
 import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
 import { operateCloudComputers } from "./operator-entry.js";
 import { runCloudComputerOperator } from "./operator.js";
@@ -67,6 +74,8 @@ integration("a Cloud Computer an operator gives, with nothing for sale", () => {
     // Nobody else sees or gets anything, invited or not.
     await operator("invite", other.id);
     expect(await listed(other)).toMatchObject({ computers: [], offer: null });
+    expect(await cloud.offerFor(other.id)).toBeNull();
+    expect(cloud.salesClosed).toBe(true);
     expect((await f.http({ method: "GET", url: cloudComputerOfferPath })).json()).toEqual({
       plan: null,
     });
@@ -109,6 +118,269 @@ integration("a Cloud Computer an operator gives, with nothing for sale", () => {
     await operator("give", second.id);
     await expect(operator("give", third.id)).rejects.toMatchObject({ code: "unavailable" });
     expect(await cloud.operatorList()).toHaveLength(2);
+  });
+
+  it("goes to somebody who already has an Opensteer only when the operator says so", async () => {
+    const person = await f.createAccount();
+    await insertMacDeployment(database, person.id);
+    await expect(operator("give", person.id)).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("already has an Opensteer"),
+    });
+    expect(await cloud.operatorList()).toHaveLength(0);
+    const { id } = await operator("give", person.id, "--for-their-opensteer");
+    expect((await listed(person)).computers).toMatchObject([{ id, given: true }]);
+  });
+
+  /** An entry from before main computers: it never kept a lease, and the first one's time is over. */
+  async function oldEntry(person: Person, options: { readonly hosted?: boolean } = {}) {
+    const { host, credential } = await insertMacDeployment(database, person.id, undefined, {
+      renewed: false,
+    });
+    const now = new Date();
+    const clientId = `osh_${host.deploymentId.slice("dep_".length)}`;
+    if (options.hosted)
+      await database
+        .insertInto("oauthClients")
+        .values({
+          id: `oac_${randomUUID()}`,
+          clientId,
+          disabled: false,
+          redirectUris: JSON.stringify([`https://${clientId}.example.test/callback`]),
+          createdAt: now,
+          updatedAt: now,
+        } as never)
+        .execute();
+    await database
+      .updateTable("deployments")
+      .set({
+        leaseExpiresAt: new Date(+f.now - 16 * day),
+        ...(options.hosted
+          ? {
+              reachability: "canonical",
+              canonicalOrigin: `https://${clientId}.example.test`,
+              oidcClientId: clientId as never,
+            }
+          : {}),
+      })
+      .where("id", "=", host.deploymentId)
+      .execute();
+    return { host, credential };
+  }
+  const beside = (...entries: readonly { readonly host: TestHost }[]) =>
+    entries.map(({ host }) => `--beside=${host.deploymentId}`);
+  const renewal = ({ host }: { readonly host: TestHost }) => ({
+    deploymentId: host.deploymentId,
+    hostInstanceId: host.hostInstanceId,
+    epoch: 1,
+    leaseStart: randomUUID(),
+    mainComputer: { kind: "mac" as const, name: "An old Mac" },
+  });
+  const entriesOf = async (person: Person) =>
+    (
+      await database
+        .selectFrom("deployments")
+        .select("id")
+        .where("ownerAccountId", "=", person.id)
+        .orderBy("id")
+        .execute()
+    ).map((row) => row.id);
+
+  it("goes to somebody beside the old entries the operator names, and to nobody beside one that is not named", async () => {
+    const person = await f.createAccount();
+    const mac = await insertMacDeployment(database, person.id);
+    const old = [
+      await oldEntry(person, { hosted: true }),
+      await oldEntry(person, { hosted: true }),
+      await oldEntry(person),
+    ];
+    const before = await entriesOf(person);
+    const give = (...args: string[]) =>
+      operator("give", person.id, "--for-their-opensteer", ...args);
+
+    // Nothing tells an old trial from a Home on the owner's own server: neither ever kept a lease.
+    // So each one counts until somebody who asked the owner names it.
+    await expect(give()).rejects.toMatchObject({ code: "conflict" });
+    for (const left of old)
+      await expect(give(...beside(...old.filter((entry) => entry !== left)))).rejects.toMatchObject(
+        {
+          code: "conflict",
+          message: expect.stringContaining("already runs on another computer"),
+        },
+      );
+    expect(await cloud.operatorList()).toHaveLength(0);
+
+    const { id } = await give(...beside(...old));
+    // It is offered to the living one, and every entry is still there.
+    expect(
+      await database
+        .selectFrom("cloudComputers")
+        .select("adoptDeploymentId")
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ adoptDeploymentId: mac.host.deploymentId });
+    expect(await entriesOf(person)).toEqual(before);
+  });
+
+  it("offers it to the living Opensteer, whichever entry comes first", async () => {
+    const person = await f.createAccount();
+    const mac = await insertMacDeployment(database, person.id);
+    // Ids are drawn, and the smallest one is looked at first: make one old entry smaller.
+    let old = await oldEntry(person);
+    while (old.host.deploymentId > mac.host.deploymentId) {
+      await database.deleteFrom("deployments").where("id", "=", old.host.deploymentId).execute();
+      old = await oldEntry(person);
+    }
+    const { id } = await operator("give", person.id, "--for-their-opensteer", ...beside(old));
+    expect(
+      await database
+        .selectFrom("cloudComputers")
+        .select("adoptDeploymentId")
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ adoptDeploymentId: mac.host.deploymentId });
+  });
+
+  it("never takes a living, sleeping or foreign Opensteer for an old entry", async () => {
+    const [person, other] = [await f.createAccount(), await f.createAccount()];
+    await insertMacDeployment(database, person.id);
+    const give = (...args: string[]) =>
+      operator("give", person.id, "--for-their-opensteer", ...args);
+    const refused = { code: "conflict", message: expect.stringContaining("is not an old entry") };
+    const drop = ({ host }: { readonly host: TestHost }) =>
+      database.deleteFrom("deployments").where("id", "=", host.deploymentId).execute();
+
+    // A second living Mac, and one that sleeps: its lease ran out, but it kept one.
+    const second = await insertMacDeployment(database, person.id);
+    await expect(give(...beside(second))).rejects.toMatchObject(refused);
+    await endLease(database, second.host.deploymentId, f.now);
+    await expect(give(...beside(second))).rejects.toMatchObject(refused);
+    await drop(second);
+    // One whose first time still runs: it may only just have been set up.
+    const fresh = await oldEntry(person);
+    await database
+      .updateTable("deployments")
+      .set({ leaseExpiresAt: new Date(+f.now + day) })
+      .where("id", "=", fresh.host.deploymentId)
+      .execute();
+    await expect(give(...beside(fresh))).rejects.toMatchObject(refused);
+    await drop(fresh);
+    // One that has an address through Connect: somebody reaches it there.
+    const reached = await oldEntry(person);
+    const now = new Date();
+    await database
+      .insertInto("deploymentConnectResources")
+      .values({
+        createdAt: now,
+        credentialGeneration: 1,
+        deploymentId: reached.host.deploymentId,
+        dnsRecordId: "c".repeat(32),
+        hostname: `connect-${randomUUID()}.example.test`,
+        lastCompletedOperationId: null,
+        lastCompletedOperationKind: null,
+        localOrigin: "http://127.0.0.1:4310",
+        operationExpiresAt: null,
+        operationId: null,
+        operationKind: null,
+        provider: "cloudflare",
+        state: "ready",
+        tunnelId: randomUUID(),
+        tunnelName: `opensteer-${randomUUID()}`,
+        updatedAt: now,
+      })
+      .execute();
+    await expect(give(...beside(reached))).rejects.toMatchObject(refused);
+    await drop(reached);
+    // Somebody else's, and one that does not exist, read alike.
+    const foreign = await oldEntry(other);
+    const nowhere = { host: { deploymentId: `dep_${randomUUID()}` } as TestHost };
+    for (const entry of [foreign, nowhere])
+      await expect(give(...beside(entry))).rejects.toMatchObject(refused);
+    expect(await cloud.operatorList()).toHaveLength(0);
+
+    // Naming one is only for moving a living Opensteer; anything unreadable is refused, not skipped.
+    const old = await oldEntry(person);
+    for (const args of [
+      [...beside(old)],
+      ["--for-their-opensteer", "--beside=dep_1"],
+      ["--for-their-opensteer", "--beside"],
+      ["--for-their-opensteer", ...beside(old), "--beside="],
+    ])
+      await expect(operator("give", person.id, ...args)).rejects.toThrow();
+    expect(await cloud.operatorList()).toHaveLength(0);
+    await give(...beside(old));
+  });
+
+  it("refuses when an old entry wakes in the same moment, and lets it live as a second one later", async () => {
+    const person = await f.createAccount();
+    const mac = await insertMacDeployment(database, person.id);
+    const old = await oldEntry(person);
+    const give = () => operator("give", person.id, "--for-their-opensteer", ...beside(old));
+    const leases = new MainComputerLeaseStore(database, { now: () => f.now });
+
+    // Its Host renews first (what a renewal writes, not yet committed): the give waits for that
+    // and then sees a living one.
+    const [written, committed] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const waking = database.transaction().execute(async (tx) => {
+      await tx
+        .updateTable("deployments")
+        .set({
+          mainComputerKind: "mac",
+          mainComputerName: "An old Mac",
+          mainComputerSeenAt: f.now,
+          leaseExpiresAt: new Date(+f.now + day),
+        })
+        .where("id", "=", old.host.deploymentId)
+        .execute();
+      written.resolve();
+      await committed.promise;
+    });
+    await written.promise;
+    const waiting = give();
+    waiting.catch(() => undefined);
+    try {
+      await vi.waitFor(async () => {
+        const { rows } = await sql`
+          select 1 from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'
+            and query like '%main_computer_lease_generation%'
+        `.execute(database);
+        expect(rows).toHaveLength(1);
+      });
+    } finally {
+      committed.resolve();
+    }
+    await waking;
+    await expect(waiting).rejects.toMatchObject({
+      message: expect.stringContaining("is not an old entry"),
+    });
+    expect(await cloud.operatorList()).toHaveLength(0);
+
+    // Given first, and it wakes afterwards: it lives, as a second Opensteer does today, and takes
+    // nothing from the computer or from the one it was given for.
+    await database
+      .updateTable("deployments")
+      .set({
+        mainComputerKind: null,
+        mainComputerName: null,
+        mainComputerSeenAt: null,
+        leaseExpiresAt: new Date(+f.now - day),
+      })
+      .where("id", "=", old.host.deploymentId)
+      .execute();
+    const { id } = await give();
+    await expect(leases.renew(bearer(old.credential), renewal(old))).resolves.toMatchObject({
+      status: "current",
+    });
+    expect((await listed(person)).computers).toMatchObject([{ id, given: true }]);
+    await expect(leases.renew(bearer(mac.credential), renewal(mac))).resolves.toMatchObject({
+      status: "current",
+    });
+    // From now on it counts wherever a place is asked for.
+    await operator("take-back", id);
+    await expect(give()).rejects.toMatchObject({
+      message: expect.stringContaining("is not an old entry"),
+    });
   });
 
   it("can be ready before its person has ever signed in, for the address named twice", async () => {

@@ -49,7 +49,7 @@ export const HostBootstrapEnvironmentSchema = z.object({
   status: HostEnvironmentStatusSchema,
   /** Owner-approved workspace identity for drafts. Never permission to wake or run it. */
   managedWorkspace: z.literal(true).optional(),
-  /** Asleep, and there was no room to wake it: it comes back without what was open. */
+  /** Asleep, and its memory cannot be woken: it comes back without what was open. */
   startsAnew: z.literal(true).optional(),
   can: z.object({
     executeTasks: z.boolean(),
@@ -87,6 +87,8 @@ export const HostBootstrapHarnessSchema = z.object({
   automaticEligible: z.boolean().optional(),
   /** The provider refused a Run and the Home has not seen the account recover. */
   reportedSignedOut: z.boolean().optional(),
+  /** The address it was signed in with on the computer it came from. For the person alone. */
+  wasSignedInAs: z.string().optional(),
 });
 export type HostBootstrapHarness = z.infer<typeof HostBootstrapHarnessSchema>;
 

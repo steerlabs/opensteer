@@ -672,6 +672,30 @@ describe("managed Cloud Computer adopting boot (managed-adopt.py)", () => {
     expect(account2.getDownloadRequests()).toBe(2);
   });
 
+  it("rests before it asks again when a fresh claim's download is refused too", async () => {
+    const work = makeTempDir("adopt-refused-again-");
+    const archive = randomBytes(1024);
+    const asked: number[] = [];
+    let claim!: TransferClaim;
+    const account = await startFakeAccount(work, {
+      onClaim: () => ({ status: 200, body: { claim } }),
+      onDownload: (_path, n) => {
+        asked.push(performance.now());
+        return n < 5
+          ? { status: 403, body: Buffer.from("refused") }
+          : { status: 200, body: archive };
+      },
+    });
+    claim = makeClaim(account.origin, archive);
+    const ops = createFakeOpsScript(work, { hostStatuses: ["ok"] });
+    const result = await runAdopt(join(work, "home"), account.origin, account.cert, ops.opsPath);
+    expect(result.code, result.stderr).toBe(0);
+    const rests = asked.slice(1).map((at, index) => at - asked[index]!);
+    expect(rests).toHaveLength(4);
+    // The first refusal may be an old token, so its fresh claim is tried at once.
+    for (const rest of rests.slice(1)) expect(rest).toBeGreaterThan(190);
+  });
+
   it("rejects truncated or oversized archive downloads and retries cleanly", async () => {
     const work = makeTempDir("adopt-size-");
     const home = join(work, "home");
@@ -1628,9 +1652,11 @@ describe("managed-adopt.py download from the computer Opensteer moves from", () 
       onClaim: () => ({ status: 200, body: { claim } }),
     });
     const seen: { auth?: string; range?: string; path: string }[] = [];
+    const names = new Set<string | undefined>();
     const source = https.createServer(
       { cert: readFileSync(join(work, "cert.pem")), key: readFileSync(join(work, "key.pem")) },
       (req, res) => {
+        names.add(req.headers["user-agent"]);
         seen.push({
           path: req.url ?? "",
           ...(req.headers.authorization ? { auth: req.headers.authorization } : {}),
@@ -1671,6 +1697,8 @@ describe("managed-adopt.py download from the computer Opensteer moves from", () 
     expect(seen.some(({ path }) => path === "/elsewhere")).toBe(false);
     expect(seen.every(({ auth }) => auth === `Bearer ${claim.archive.downloadToken}`)).toBe(true);
     expect(seen.at(-1)?.range).toMatch(/^bytes=\d+-$/u);
+    // Cloudflare stands before the source's address and refuses Python's own name for its client.
+    expect([...names]).toEqual(["opensteer-home"]);
     expect(result.stderr).not.toContain(claim.archive.downloadToken);
     expect(readFileSync(ops.logPath, "utf8")).toContain("adopt ");
   });

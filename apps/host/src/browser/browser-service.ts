@@ -1068,6 +1068,8 @@ interface BrowserServiceOptions {
   readonly deploymentId: DeploymentId;
   readonly hostOrigin: URL;
   readonly personal?: boolean;
+  /** Its main computer runs no browser: only a cloud browser (`hosted`) or another computer has one. */
+  readonly cloudComputer?: boolean;
   readonly profileRequestRunner?: (runId: RunId) => Promise<RunnerId | null>;
   readonly history?: BrowserHistoryStore;
   readonly onHistoryChanged?: (ownerId: UserId, profileId: BrowserProfileId) => void;
@@ -1189,6 +1191,7 @@ export class BrowserService {
   readonly deletedProfiles = new Set<BrowserProfileId>();
   readonly #deploymentId: DeploymentId;
   readonly #personal: boolean;
+  readonly #cloudComputer: boolean;
   readonly #profileRequestRunner: BrowserServiceOptions["profileRequestRunner"];
   readonly #nativeActivity = new Map<
     string,
@@ -1454,6 +1457,7 @@ export class BrowserService {
     this.#detachRunnerAgents = options.detachRunnerAgents;
     this.#deploymentId = options.deploymentId;
     this.#personal = options.personal === true;
+    this.#cloudComputer = options.cloudComputer === true;
     this.#profileRequestRunner = options.profileRequestRunner;
     this.#localProfiles = options.localProfiles;
     this.#eraseLocalProfiles = options.eraseLocalProfiles;
@@ -2281,6 +2285,15 @@ export class BrowserService {
         profileId
           ? "Create this tab in the cloud browser."
           : "Guest is unavailable on this Cloud Computer.",
+      );
+    // There is nothing to wait for.
+    if (
+      this.#cloudComputer &&
+      homes.some((home) => home.id === intended?.runnerId && home.kind === "main")
+    )
+      throw this.#tabOpenRefusal(
+        "browser-placement-unavailable",
+        "This Cloud Computer has no browser yet. Pages open in a browser on one of your Macs.",
       );
     if (intended?.runnerId && this.#shouldWaitForBrowser(homes, intended.runnerId)) {
       if (agent) {
@@ -5681,7 +5694,7 @@ export class BrowserService {
         throw new BrowserCdpConnectionEnded("Browser access ended.");
     };
     return {
-      grant: () => hosted.agent(),
+      grant: (signal: AbortSignal) => hosted.agent(signal),
       authorize: check,
       abandonedContexts: hosted.abandonedContexts,
       connection: !!facts?.agentConnectionId,
@@ -8790,12 +8803,13 @@ export class BrowserService {
   }
 
   /**
-   * A login that ended or expired. Its viewers reconnect with whatever
-   * credential the client holds now, which is refused if there is none.
+   * A login that is over: signed out, revoked, or its device removed. Its viewers end at once and
+   * for good, with the input they take. A credential that merely ran out never comes here: its
+   * socket ends by its own deadline, and comes back with the next one.
    */
   closeAuthSession(sessionId: AuthSessionId): void {
     for (const peer of this.#authConsumers.get(sessionId) ?? []) {
-      peer.close(browserViewerCloseCodes.loginEnded, "Browser login ended");
+      peer.close(browserViewerCloseCodes.accessEnded, "Browser login ended");
     }
     this.#authConsumers.delete(sessionId);
   }
@@ -12952,18 +12966,33 @@ export class HostedBrowserBroker {
         (message.type === "passkey.cancel" && "requestId" in message)
       ) {
         if (!outlet.passkeys || outlet.mode !== "control")
-          return Promise.reject(new Error("Browser passkeys were not negotiated."));
+          return Promise.reject(
+            new OpensteerError({
+              code: "forbidden",
+              message: "Browser passkeys were not negotiated.",
+            }),
+          );
         return this.#passkeys?.viewer(outlet.clipboardToken, message) ?? Promise.resolve();
       }
       if (message.type === "passkey.result" || message.type === "passkey.cancel")
-        return Promise.reject(new Error("Viewer cannot answer a runtime ceremony."));
+        return Promise.reject(
+          new OpensteerError({
+            code: "forbidden",
+            message: "Viewer cannot answer a runtime ceremony.",
+          }),
+        );
       if (message.type === "autofill.fill" || message.type === "passwordSave.answer") {
         const needed = message.type === "passwordSave.answer" ? 2 : 1;
         if (
           outlet.mode !== "control" ||
           Math.min(this.#snapshot?.personFillVersion ?? 0, outlet.autofill) < needed
         )
-          return Promise.reject(new Error("Browser autofill was not negotiated."));
+          return Promise.reject(
+            new OpensteerError({
+              code: "forbidden",
+              message: "Browser autofill was not negotiated.",
+            }),
+          );
       }
       outlet.recordEditing(message.type);
       if (

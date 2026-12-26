@@ -92,6 +92,7 @@ it("fills in fields omitted by the command response from the same revision's soc
       returnHint: hint,
       retry: { attempt: 1, message: "Retrying", status: "retrying" },
       runQueued: true,
+      personWaiting: true,
     },
     SequenceSchema.parse("1"),
   );
@@ -104,6 +105,7 @@ it("fills in fields omitted by the command response from the same revision's soc
     retry: null,
     endedOrigin: "agent",
     runQueued: false,
+    personWaiting: false,
     originConnectionId,
     revision: sequence,
   } as const;

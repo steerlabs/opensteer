@@ -1,4 +1,8 @@
-import { windowsSupervisorDrained, writeProcessControl } from "@opensteer/shared/processControl";
+import {
+  processSupervisorExecutableVariable,
+  windowsSupervisorDrained,
+  writeProcessControl,
+} from "@opensteer/shared/processControl";
 import { isAbsolute } from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -7,6 +11,7 @@ import { createHash } from "node:crypto";
 import { readFile, readlink } from "node:fs/promises";
 import { isNodeError } from "@opensteer/shared/nodeError";
 import { promisify } from "node:util";
+import { z } from "zod";
 import type { PluginExecutionRecord } from "@opensteer/database";
 
 export type EngineProcess = NonNullable<PluginExecutionRecord["engineProcess"]>;
@@ -29,6 +34,7 @@ export async function engineProcessNamespace(): Promise<string | null> {
       const initStart = initStat.slice(initStat.lastIndexOf(")") + 2).split(" ")[19];
       if (initStart) return `${bootId.trim()}:${namespace}:${initStart}`;
     }
+    if (process.platform === "win32") return (await windowsProcesses()).namespace;
   } catch {
     return null;
   }
@@ -54,13 +60,41 @@ export async function engineProcessMachineId(): Promise<string | null> {
   return null;
 }
 
-export function engineProcessGroupGone(
+const WindowsProcessesSchema = z.object({ namespace: z.string().min(1), running: z.boolean() });
+
+/**
+ * What the process supervisor learns from Windows: which start of which computer this is, and
+ * whether a process of `tree` runs, or a child of one. It rejects when that cannot be told.
+ */
+async function windowsProcesses(...tree: string[]) {
+  const supervisor = process.env[processSupervisorExecutableVariable];
+  if (!supervisor) throw new Error(`${processSupervisorExecutableVariable} is not set`);
+  const { stdout } = await promisify(execFile)(supervisor, ["processes", ...tree], {
+    timeout: 10_000,
+    windowsHide: true,
+  });
+  return WindowsProcessesSchema.parse(JSON.parse(stdout));
+}
+
+/**
+ * Whether nothing of an earlier engine runs any more, so that what it was sent is over, however it
+ * ended. False when nobody can tell: its calls then stay open.
+ */
+export async function engineProcessGroupGone(
   engine: EngineProcess,
   namespace: string | null,
   machineId?: string | null,
-): boolean {
+): Promise<boolean> {
   if (!namespace || (engine.machineId && machineId && engine.machineId !== machineId)) return false;
   if (namespace !== engine.namespace) return Boolean(machineId && machineId === engine.machineId);
+  // Windows has no process groups, and gives an ended process's number to another.
+  if (process.platform === "win32")
+    return engine.tree
+      ? windowsProcesses(engine.tree).then(
+          (now) => now.namespace === namespace && !now.running,
+          () => false,
+        )
+      : false;
   try {
     process.kill(-engine.pid, 0);
     return false;
@@ -93,20 +127,21 @@ export function superviseEngine(
     },
   );
   const control = child.stdio[3] as Duplex;
-  const target = Promise.withResolvers<number>();
+  const target = Promise.withResolvers<{ readonly pid: number; readonly tree?: string }>();
   const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
   let report = "";
   control.on("error", () => control.destroy());
   control.setEncoding("utf8");
   control.on("data", (chunk: string) => {
     report += chunk;
-    const pid = /^target-started (\d+)\n/u.exec(report)?.[1];
-    if (pid) target.resolve(Number(pid));
+    const [, pid, tree] = /^target-started (\d+)(?: (\S+))?\n/u.exec(report) ?? [];
+    if (pid) target.resolve({ pid: Number(pid), ...(tree ? { tree } : {}) });
   });
   return {
     child,
     closed,
-    pid: target.promise,
+    /** The engine it started, and on Windows what tells its tree from any other. */
+    target: target.promise,
     killed: () => /^target-signalled 9$/mu.test(report),
     drained: (code: number | null) =>
       process.platform === "win32"

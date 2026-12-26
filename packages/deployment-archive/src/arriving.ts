@@ -27,7 +27,7 @@ export async function agentHomePlace(folder: string): Promise<string> {
   return agentHomePlace(target);
 }
 
-/** Removes what copies brought, but for the folder of the one that is still wanted. */
+/** Removes what copies brought, but for the archive that is still wanted. */
 export async function clearArrivals(folder: string, wanted?: string): Promise<void> {
   const agentHome = await agentHomePlace(folder).catch(absent);
   if (agentHome === null) return;
@@ -36,7 +36,7 @@ export async function clearArrivals(folder: string, wanted?: string): Promise<vo
     if (
       name.startsWith(home) &&
       arrivingFolder.test(name.slice(home.length)) &&
-      join(parent, name) !== wanted
+      name !== `${home}.arriving-${wanted}`
     )
       await rm(join(parent, name), { recursive: true, force: true });
 }
@@ -56,6 +56,13 @@ export function agentHomeArrival(agentHome: string, archiveId: string) {
   };
 }
 
+/** Removes what this archive's files brought beside Agent home. */
+export async function removeArrival(folder: string, archiveId: string): Promise<void> {
+  const agentHome = await agentHomePlace(folder).catch(absent);
+  if (agentHome === null) return;
+  await rm(agentHomeArrival(agentHome, archiveId).folder, { recursive: true, force: true });
+}
+
 /** One copy a move offers, and what opens it. */
 export interface OfferedCopy {
   readonly archiveId: string;
@@ -65,12 +72,15 @@ export interface OfferedCopy {
   /** Base64. */
   readonly dataKey: string;
   readonly downloadToken: string;
+  /** The newest migration this computer knows (`copyMigrationHeader`). */
+  readonly latestMigration?: string;
 }
 
 /**
  * Brings a copy into `folder` until everything of the sealed source is there; run again, it goes on
- * where it stopped. Its answer is an exit status: 0 done, 5 the source no longer offers it and what
- * arrived is gone, 6 the disk is full.
+ * where it stopped. Its answer is an exit status: 0 done, 6 the disk is full, 8 nobody offers it at
+ * the source's address now. What has arrived stays then: only whoever knows how the move ended, and
+ * that the files live on elsewhere, may give it up.
  */
 export async function arrive(
   copy: OfferedCopy,
@@ -78,29 +88,32 @@ export async function arrive(
     readonly folder: string;
   },
   signal?: AbortSignal,
-): Promise<0 | 5 | 6> {
-  const { url, downloadToken, archiveId, deploymentId, name, dataKey } = copy;
+): Promise<0 | 6 | 8> {
+  const { url, downloadToken, latestMigration, archiveId, deploymentId, name, dataKey } = copy;
   await mkdir(place.folder, { recursive: true, mode: 0o700 });
+  const receiver = await TreeCopyReceiver.open({
+    archiveId,
+    deploymentId,
+    name,
+    dataKey: Buffer.from(dataKey, "base64"),
+    directories: place.directories,
+    stateDirectory: place.stateDirectory,
+  });
   try {
     await receiveCopy({
       url,
       downloadToken,
-      receiver: await TreeCopyReceiver.open({
-        archiveId,
-        deploymentId,
-        name,
-        dataKey: Buffer.from(dataKey, "base64"),
-        directories: place.directories,
-        stateDirectory: place.stateDirectory,
-      }),
+      receiver,
+      ...(latestMigration ? { latestMigration } : {}),
       ...(signal ? { signal } : {}),
     });
     return 0;
   } catch (error) {
     if (error instanceof CopyNoRoomError) return 6;
     if (!(error instanceof CopyEndedError)) throw error;
-    await rm(place.folder, { recursive: true, force: true });
-    return 5;
+    // Not one part came: an empty folder tells nobody anything.
+    if (receiver.position.part === 0) await rm(place.folder, { recursive: true, force: true });
+    return 8;
   }
 }
 
@@ -115,13 +128,11 @@ export async function arriveAgentHome(
   folder: string,
   copy: OfferedCopy,
   signal?: AbortSignal,
-): Promise<0 | 5 | 6 | 7> {
+): Promise<0 | 6 | 7 | 8> {
   let place: ReturnType<typeof agentHomeArrival>;
   try {
     const agentHome = await agentHomePlace(folder);
     place = agentHomeArrival(agentHome, copy.archiveId);
-    // What an earlier move that ended brought is of no use to this one.
-    await clearArrivals(agentHome, place.folder);
     await mkdir(place.folder, { recursive: true, mode: 0o700 });
   } catch (error) {
     if (unreachable.has((error as NodeJS.ErrnoException).code ?? "")) return 7;

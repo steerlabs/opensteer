@@ -19,6 +19,7 @@ function accessSnapshot(
     accountStatus: "signed-in" | "signed-out" | "error";
     source: "account" | "manual" | "this-device";
     mainComputer: DeploymentAccessSnapshot["mainComputer"];
+    reach: "ready" | "offline";
   }> = {},
 ): DeploymentAccessSnapshot {
   const selectedId =
@@ -51,7 +52,7 @@ function accessSnapshot(
             ],
             source: overrides.source ?? "account",
             status: overrides.deploymentStatus ?? "connected",
-            statusInfo: { reason: null, status: "ready" },
+            statusInfo: { reason: null, status: overrides.reach ?? "ready" },
           },
         ]
       : [],
@@ -166,6 +167,34 @@ describe("homeUiSystemUiRequired", () => {
         sessionState,
       ).toBe(true);
     }
+  });
+
+  it("requires Standard Opensteer while it offers what this Mac kept of an Opensteer gone silent", () => {
+    const required = (reach: "ready" | "offline", keptFrom?: string) =>
+      homeUiSystemUiRequired({
+        access: accessSnapshot({
+          reach,
+          mainComputer: {
+            accountKnown: true,
+            elsewhere: null,
+            here: "none",
+            hereName: null,
+            joined: true,
+            online: true,
+            startNew: {
+              deploymentId,
+              computerName: "Cloud Computer",
+              computerKind: "cloud-computer",
+              lastSeenAt: "2026-12-01T12:00:00.000Z",
+              ...(keptFrom ? { keptFrom } : {}),
+            },
+          },
+        }),
+        localStatus: localStatus(),
+      });
+    expect(required("offline", "2026-11-30T12:00:00.000Z")).toBe(true);
+    expect(required("ready", "2026-11-30T12:00:00.000Z")).toBe(false);
+    expect(required("offline")).toBe(false);
   });
 
   it("requires Standard Opensteer when no deployment is selected or an account/sign-in gate holds", () => {

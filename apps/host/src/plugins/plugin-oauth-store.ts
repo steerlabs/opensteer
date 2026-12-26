@@ -11,6 +11,7 @@ export class PluginOAuthStore {
     this.database = database;
     this.vault = vault;
   }
+  /** What is kept under `id`. A record past its time counts as none. */
   async read<S extends z.ZodType>(
     id: string,
     owner: UserId,
@@ -18,7 +19,7 @@ export class PluginOAuthStore {
   ): Promise<z.infer<S> | null> {
     const result = await sql<{
       encryptedPayload: Buffer;
-    }>`select encrypted_payload from plugin_oauth_records where id = ${id} and owner_user_id = ${owner}`.execute(
+    }>`select encrypted_payload from plugin_oauth_records where id = ${id} and owner_user_id = ${owner} and (expires_at is null or expires_at > ${new Date()})`.execute(
       this.database,
     );
     const row = result.rows[0];
@@ -26,6 +27,7 @@ export class PluginOAuthStore {
     const value = await this.vault.open(row.encryptedPayload, this.context(id, owner));
     return schema.parse(JSON.parse(value.value ?? "null"));
   }
+  /** With `insert`, a record already there stays, unless it is past its time. */
   async save(
     id: string,
     owner: UserId,
@@ -35,7 +37,7 @@ export class PluginOAuthStore {
   ) {
     const sealed = await this.vault.seal({ value: JSON.stringify(value) }, this.context(id, owner));
     if (insert) {
-      await sql`insert into plugin_oauth_records (id, owner_user_id, expires_at, encrypted_payload) values (${id}, ${owner}, ${expiresAt}, ${sealed.envelope}) on conflict (id) do nothing`.execute(
+      await sql`insert into plugin_oauth_records (id, owner_user_id, expires_at, encrypted_payload) values (${id}, ${owner}, ${expiresAt}, ${sealed.envelope}) on conflict (id) do update set encrypted_payload = excluded.encrypted_payload, expires_at = excluded.expires_at where plugin_oauth_records.owner_user_id = excluded.owner_user_id and plugin_oauth_records.expires_at <= ${new Date()}`.execute(
         this.database,
       );
     } else {
@@ -59,8 +61,9 @@ export class PluginOAuthStore {
       );
     return result.rows.length === 1;
   }
-  async remove(id: string, owner: UserId) {
-    await sql`delete from plugin_oauth_records where id = ${id} and owner_user_id = ${owner}`.execute(
+  /** With `expiresAt`, only the record that has it: another may have taken its place. */
+  async remove(id: string, owner: UserId, expiresAt: string | null = null) {
+    await sql`delete from plugin_oauth_records where id = ${id} and owner_user_id = ${owner} and (${expiresAt}::timestamptz is null or expires_at = ${expiresAt}::timestamptz)`.execute(
       this.database,
     );
   }

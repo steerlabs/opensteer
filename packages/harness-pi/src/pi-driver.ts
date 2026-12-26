@@ -149,6 +149,7 @@ import {
 } from "./mcp.js";
 import {
   PiRpcClient,
+  piCommand,
   piProtocolLineBytes,
   piWriteBufferBytes,
   runPiCommand,
@@ -599,7 +600,7 @@ class PiHarnessAdapter implements HarnessAdapter {
           {
             executable: this.#dependencies.nodeExecutable,
             args: [
-              this.#dependencies.executable,
+              ...piCommand(this.#dependencies.executable),
               "--print",
               "--no-session",
               "--no-tools",
@@ -3901,9 +3902,12 @@ async function startPiDeviceCodeLogin(
       ? parsedConfig.data.enterpriseDomain
       : undefined;
   const login = (dependencies.spawnLoginProcess ?? spawnSupervised)({
-    args: enterpriseDomain
-      ? [scriptPath, entryUrl, row.provider, enterpriseDomain]
-      : [scriptPath, entryUrl, row.provider],
+    args: [
+      ...piCommand(scriptPath),
+      entryUrl,
+      row.provider,
+      ...(enterpriseDomain ? [enterpriseDomain] : []),
+    ],
     cwd: home,
     environment: await piProcessEnvironment(context.environment, context.providerState),
     executable: dependencies.nodeExecutable,

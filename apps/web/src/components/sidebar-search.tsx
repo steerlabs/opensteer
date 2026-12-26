@@ -43,7 +43,7 @@ import type { DeviceElsewhere } from "@opensteer/client/computers";
 import { DeviceLabel } from "./computers/device-label.js";
 import { useScrollEdges } from "./workspace/scroll-edges.js";
 import { tabGroupStyle } from "./workspace/tab-group.js";
-import { TaskMark, TaskState } from "./workspace/task-mark.js";
+import { ContactAvatar, TaskMark, TaskState } from "./workspace/task-mark.js";
 import { TaskOriginLine } from "./agent-work.js";
 import type { SentencePart } from "@opensteer/client/host";
 
@@ -563,7 +563,11 @@ function TaskResult({
       {...optionProps(row)}
     >
       <span className="side-task__main">
-        <TaskMark size={20} mark={taskMark(task)} quiet={quiet} />
+        {task.chat ? (
+          <ContactAvatar size={20} mark={taskMark(task)} name={task.title} />
+        ) : (
+          <TaskMark size={20} mark={taskMark(task)} quiet={quiet} />
+        )}
         <span className="side-task__text">
           <span className="side-task__title">
             <Lit ranges={match.ranges} text={task.title} />

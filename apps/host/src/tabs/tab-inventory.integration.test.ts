@@ -1,6 +1,13 @@
-import { BrowserSessionIdSchema, TabIdSchema, type TabId } from "@opensteer/core";
+import {
+  BrowserSessionIdSchema,
+  TabIdSchema,
+  tabsMaxPerOwner,
+  type TabGroupId,
+  type TabId,
+} from "@opensteer/core";
 import { HttpHostClient, type WebSocketClient } from "@opensteer/client/host";
 import { TabStore } from "@opensteer/database";
+import { authorizedSyncState, withPersonalSyncRead } from "@opensteer/database/personal-sync-store";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import type { PersonalResourceDetailSchema } from "@opensteer/protocol/resources";
 import { randomUUID } from "node:crypto";
@@ -55,6 +62,18 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("a person's tabs, read
       })),
     );
   const close = (id: TabId) => store.close(host.ownerId, [id], randomUUID());
+  async function group(tabIds: TabId[], groupId?: TabGroupId) {
+    const { layout } = await store.organize(
+      host.ownerId,
+      { tabIds, group: groupId ? { groupId } : { name: "Group", color: "blue" } },
+      randomUUID(),
+    );
+    const item = layout.items.find(
+      (each) => each.kind === "group" && each.group.tabIds.includes(tabIds[0]!),
+    );
+    if (item?.kind !== "group") throw new Error("The tabs are in no group");
+    return item.group.groupId;
+  }
 
   async function read(input: Read = {}, kind: "tab" | "tab-layout" = "tab"): Promise<Detail> {
     const answer = await host.api["resources.detail.get"]({ kind, ...input });
@@ -211,5 +230,47 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)("a person's tabs, read
       stop();
       client.dispose();
     }
+  });
+
+  it("reads a group once, however many of its tabs are listed", async () => {
+    const ids = [await open(), await open(), await open()];
+    const groupId = await group(ids);
+    let rows = 0;
+    const database = host.store.database.withPlugin({
+      transformQuery: ({ node }) => node,
+      transformResult: async ({ result }) => {
+        rows += result.rows.filter((row) => row.groupId === groupId).length;
+        return result;
+      },
+    });
+    const listed = await host.runtime.tabs.resourceTabs(host.ownerId, database, {
+      limit: tabsMaxPerOwner,
+    });
+    const groups = new Map(listed.map(({ id, tab }) => [id, tab?.groupId]));
+    expect(ids.map((id) => groups.get(id))).toEqual([groupId, groupId, groupId]);
+    expect(rows).toBe(1);
+  });
+
+  it("shows tabs that move to another group while it reads all where they were, then all moved", async () => {
+    const pair = [await open(), await open()];
+    const from = await group(pair);
+    const to = await group([await open()]);
+    const groups = (read: readonly { readonly tabId: TabId; readonly groupId: unknown }[]) =>
+      read.flatMap(({ tabId, groupId }) => (pair.includes(tabId) ? [groupId] : []));
+    const { state } = await read();
+    // Another request moves them: it holds no connection of this read.
+    const fixed = Promise.withResolvers<void>();
+    const moving = fixed.promise.then(() => group(pair, to));
+    const during = await withPersonalSyncRead(host.store.database, async (tx) => {
+      // The first statement fixes what this read sees.
+      await authorizedSyncState(tx, host.ownerId);
+      fixed.resolve();
+      await moving;
+      return host.runtime.tabs.resourceTabs(host.ownerId, tx, { limit: tabsMaxPerOwner });
+    });
+    expect(groups(during.flatMap(({ tab }) => (tab ? [tab] : [])))).toEqual([from, from]);
+    const moved = await read({ since: state! });
+    expect(new Set(tabs(moved).map(({ tabId }) => tabId))).toEqual(new Set(pair));
+    expect(groups(tabs(moved))).toEqual([to, to]);
   });
 });

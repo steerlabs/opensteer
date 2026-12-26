@@ -11,6 +11,7 @@ import {
 } from "@opensteer/control-plane-protocol/main-computer";
 import {
   AccountDeploymentAbandonResponseSchema,
+  AccountDeploymentReclaimResponseSchema,
   AccountTransferClaimRequestSchema,
   AccountTransferViewSchema,
   HostTransferArchiveResponseSchema,
@@ -147,6 +148,17 @@ export function registerMainComputerRoutes(
       : await transfers().abandon(principal.accountId, deploymentId, connectLifecycle);
     void reply.header("cache-control", "no-store");
     return AccountDeploymentAbandonResponseSchema.parse(response);
+  });
+  app.post("/v1/account/deployments/:deploymentId/reclaim", async (request, reply) => {
+    const principal = await owner(request, true);
+    const { deploymentId } = DeploymentParamsSchema.parse(request.params);
+    const response = await transfers().reclaim(
+      principal.accountId,
+      deploymentId,
+      request.body as never,
+    );
+    void reply.header("cache-control", "no-store");
+    return AccountDeploymentReclaimResponseSchema.parse(response);
   });
   app.get("/v1/account/transfers/:transferId", async (request, reply) => {
     const principal = await authenticator.authenticate(toWebHeaders(request.headers), {

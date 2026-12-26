@@ -1,6 +1,6 @@
 /**
  * What a task shows around its message box, against the mock Home, wide and narrow: the engine's commands after `/`, files after `@`, an edit's diff, the agent's to-do
- * list, the context meter and an account's plan limits.
+ * list, how full the conversation is and an account's plan limits.
  * `pnpm --filter @opensteer/web test:task-features`. Each state is a screenshot beside
  * `result.json`; OPENSTEER_JOURNEY_ARTIFACT_DIR says where.
  */
@@ -175,17 +175,28 @@ try {
       return { current, cards: await card.count() };
     });
 
-    await check(`${label}: the meter says how full it is, and compacts`, async () => {
-      const meter = page.getByRole("button", { name: /^Conversation 84% full/ });
-      await meter.waitFor();
-      await meter.click();
-      const panel = page.getByRole("dialog", { name: "Conversation and plan" });
-      await panel.waitFor();
-      await shoot("meter-open");
-      await panel.getByRole("button", { name: "Compact", exact: true }).click();
+    await check(`${label}: the title's menu says how full it is, and compacts`, async () => {
+      expectThat(
+        {
+          ring: await page
+            .locator(".composer")
+            .getByText(/% full/)
+            .count(),
+        },
+        (await page
+          .locator(".composer")
+          .getByText(/% full/)
+          .count()) === 0,
+        "The message box still says how full the conversation is",
+      );
+      await page.locator(".conv-header__menu").click();
+      const compact = page.getByRole("button", { name: "Compact Conversation 84% full" });
+      await compact.waitFor();
+      await shoot("title-menu");
+      await compact.click();
       await page.getByText("/compact", { exact: true }).first().waitFor();
       await shoot("compacted");
-      return {};
+      return { menus: await page.locator(".conversation-menu").count() };
     });
 
     await check(`${label}: accounts show every limit of their plan`, async () => {

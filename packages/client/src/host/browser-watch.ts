@@ -2,6 +2,7 @@ import type { BrowserViewerSurface } from "@opensteer/protocol/browser-tabs";
 import {
   type BrowserServerMessage,
   BrowserServerMessageSchema,
+  browserViewerCloseCodes,
   TargetedBrowserClientMessageSchema,
 } from "@opensteer/protocol";
 import { z } from "zod";
@@ -660,7 +661,6 @@ export class BrowserWatchStore {
               );
             synchronized = true;
             target.synchronized = true;
-            target.attempt = 0;
             const input = browserInputMode(message.editingVersion, message.basicInput);
             if (this.mode === "control" && this.controlRetarget()) {
               connection = {
@@ -688,6 +688,7 @@ export class BrowserWatchStore {
                 status: "connecting",
               });
             } else {
+              target.attempt = 0;
               this.#subscribeTarget(target);
               this.#set(target, {
                 ...this.#kept(target),
@@ -734,6 +735,7 @@ export class BrowserWatchStore {
                 connection.confirmedRevision = connection.subscriptionRevision;
                 connection.confirmedSurfaceId = target.surfaceId;
                 connection.retiredSurfaces.clear();
+                target.attempt = 0;
                 if (wasUnadmitted || !target.state.admitted) {
                   this.#set(target, {
                     ...this.#kept(target),
@@ -754,6 +756,7 @@ export class BrowserWatchStore {
                     status: "connecting",
                   });
                 }
+                this.#askAgain(target);
               }
             } else {
               localSubscribed = true;
@@ -847,13 +850,21 @@ export class BrowserWatchStore {
         stage: "peer-close",
         code: event.code,
         reason:
-          event.code === 4003 ? "access-ended" : event.code === 4002 ? "protocol" : "transport",
+          event.code === browserViewerCloseCodes.accessEnded
+            ? "access-ended"
+            : event.code === browserViewerCloseCodes.protocolViolation
+              ? "protocol"
+              : "transport",
       });
       this.#disconnect(target);
       target.socket = null;
       target.connection = null;
       target.synchronized = false;
-      target.terminal = event.code === 4002 || event.code === 4003 || event.code === 1008;
+      // Every other close is reconnected: a credential that ran out (1008) opens the next socket
+      // with the one this client holds now. A login that is over ends with `accessEnded`.
+      target.terminal =
+        event.code === browserViewerCloseCodes.protocolViolation ||
+        event.code === browserViewerCloseCodes.accessEnded;
       if (target.terminal) this.#revoke(target);
       this.#set(target, {
         ...(target.terminal ? empty : this.#kept(target)),
@@ -870,10 +881,27 @@ export class BrowserWatchStore {
     }
     const delay = this.retryDelay(target.attempt++, target.unreadableFrames);
     if (target.unreadableFrames > 0) target.unreadableRetryAt = Date.now() + delay;
+    if (target.timer) clearTimeout(target.timer);
     target.timer = setTimeout(() => {
       target.timer = null;
       this.#open(target);
     }, delay);
+  }
+  /**
+   * The Host says it has no such tab now, and keeps the socket. A tab that closed leaves the list,
+   * which ends this target; while the list still holds it, the answer was early, and nothing else
+   * would ask again: the view would take no input for as long as it is shown.
+   */
+  #askAgain(target: Watch): void {
+    if (target.timer) return;
+    target.timer = setTimeout(
+      () => {
+        target.timer = null;
+        if (target.connection && target.connection.confirmedSurfaceId === null)
+          this.#subscribeTarget(target);
+      },
+      this.retryDelay(target.attempt++, 0),
+    );
   }
   #subscribeTarget(target: Watch): void {
     const subscriptionRevision = target.connection

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nextAccountName, accountDisplayName } from "./account-name.js";
+import { accountDisplayName, addressBefore, nextAccountName } from "./account-name.js";
 
 describe("nextAccountName", () => {
   it("takes the engine's own name first, then the lowest free number", () => {
@@ -18,4 +18,11 @@ it.each([
   ["Codex 2", undefined, "Codex 2"],
 ])("displays %s with label %s as %s", (name, accountLabel, expected) => {
   expect(accountDisplayName({ name, engineName: "Codex", accountLabel })).toBe(expected);
+});
+
+it("says whose account it was, for one that came from another computer", () => {
+  expect(addressBefore({ wasSignedInAs: "me@example.test" })).toBe(
+    "Before the move: me@example.test",
+  );
+  expect(addressBefore({})).toBeNull();
 });

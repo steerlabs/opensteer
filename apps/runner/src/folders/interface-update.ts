@@ -1,20 +1,47 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { nodeErrorCode } from "@opensteer/shared/nodeError";
 
 const execute = promisify(execFile);
 
 /** Where the main Runner builds updated interfaces, which the Home reads as `interface-update`. */
 export const interfaceUpdates = (dataDirectory: string) => join(dataDirectory, "interface-updates");
 
+/** The end of what a failed step printed that is kept: the cause, not a whole install's progress. */
+const keptOutputCharacters = 64 * 1024;
+
+/**
+ * The Node this Runner ships with, in `directory`, able to load a library anybody signed. On a Mac
+ * the shipped one loads only our own team's, and the bundler is a native library of somebody
+ * else's. So the build runs a copy this Mac signed itself, and the Runner's own stays as strict.
+ * A Node that does not run away from its place (a package manager's) is not ours, nor strict.
+ */
+async function buildNode(directory: string, signal: AbortSignal): Promise<string[]> {
+  if (process.platform !== "darwin" || basename(process.execPath) !== "node") return [];
+  const node = join(directory, "node");
+  try {
+    await mkdir(directory);
+    await copyFile(process.execPath, node, constants.COPYFILE_FICLONE);
+    await execute("/usr/bin/codesign", ["--force", "--sign", "-", node], { signal });
+    await execute(node, ["--version"], { signal });
+    return [directory];
+  } catch {
+    signal.throwIfAborted();
+    return [];
+  }
+}
+
 /**
  * Merges the person's interface with a release and builds it. The person's checkout is only read.
  *
  * Tasks write in Agent home, so nothing there decides what runs here: commits come out of it by
  * their ids, through a repository of ours that only borrows its objects (its own settings can name
- * programs to run), and the merge goes back as a bundle, which is data. The build stays in the
- * Runner's own folder for the Home to read, until the next one.
+ * programs to run), and the merge goes back as a bundle, which is data, with what a failed build of
+ * it printed beside it. The build stays in the Runner's own folder for the Home to read, until the
+ * next one.
  */
 export async function updateInterface(
   {
@@ -44,7 +71,7 @@ export async function updateInterface(
   const work = join(room, "work");
   const source = join(room, "source.git");
   await mkdir(work);
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     // The Node this Runner ships with first: the one a computer has may be too old for the source.
     PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter),
     HOME: process.env.HOME,
@@ -57,6 +84,29 @@ export async function updateInterface(
     (
       await execute(command, args, { cwd: work, env, signal, maxBuffer: 8 * 1024 * 1024 })
     ).stdout.trim();
+  /** The pnpm this computer has. One without, as a Cloud Computer, has npm bring the release's own. */
+  const pnpm = async (...args: string[]) => {
+    try {
+      return await run("pnpm", ...args);
+    } catch (error) {
+      if (nodeErrorCode(error) !== "ENOENT") throw error;
+      const { packageManager } = JSON.parse(await git("show", `${release}:package.json`)) as {
+        readonly packageManager?: unknown;
+      };
+      const [wanted] = /^pnpm@\d+\.\d+\.\d+/u.exec(String(packageManager)) ?? [];
+      if (!wanted) throw error;
+      return run(
+        "npm",
+        "exec",
+        "--yes",
+        "--ignore-scripts",
+        `--package=${wanted}`,
+        "--",
+        "pnpm",
+        ...args,
+      );
+    }
+  };
   // The person's own hooks and commit signing are for their commits, and could stop to ask.
   const git = (...args: string[]) =>
     run("git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", ...args);
@@ -103,12 +153,12 @@ export async function updateInterface(
     }
     merged = revision;
     reason = "Couldn’t install the interface dependencies.";
-    await run("pnpm", "install", "--frozen-lockfile", "--ignore-scripts");
+    env.PATH = [...(await buildNode(join(room, "bin"), signal)), env.PATH].join(delimiter);
+    await pnpm("install", "--frozen-lockfile", "--ignore-scripts");
     reason = "The merged interface didn’t build.";
     // Beside the source, not in it: a build only names the commit it is of when nothing else is there.
     const built = join(room, "build");
-    await run(
-      "pnpm",
+    await pnpm(
       "--filter",
       "@opensteer/web",
       "exec",
@@ -118,11 +168,28 @@ export async function updateInterface(
       built,
       "--emptyOutDir",
     );
-    await Promise.all([work, source].map((path) => rm(path, { recursive: true, force: true })));
+    await Promise.all(
+      [work, source, join(room, "bin")].map((path) => rm(path, { recursive: true, force: true })),
+    );
     return { kind: "interface" as const, merged, path: `${basename(room)}/build` };
-  } catch {
+  } catch (error) {
     await rm(room, { recursive: true, force: true });
     signal.throwIfAborted();
+    if (merged)
+      await keep(
+        "ui/updates",
+        `${merged}.log`,
+        Buffer.from(`${reason}\n${printed(error)}\n`),
+      ).catch(() => undefined);
     return { kind: "interface" as const, reason, ...(merged ? { merged } : {}) };
   }
+}
+
+/** What a failed step printed, and how it ended. */
+function printed(error: unknown): string {
+  const { stdout, stderr } = (error ?? {}) as { stdout?: unknown; stderr?: unknown };
+  return [stdout, stderr, error instanceof Error ? error.message : String(error)]
+    .filter((text): text is string => typeof text === "string" && text !== "")
+    .map((text) => text.slice(-keptOutputCharacters))
+    .join("\n");
 }

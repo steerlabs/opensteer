@@ -3755,9 +3755,7 @@ describe("Runner connection registry", () => {
         const harness = definition(createId("harnessInstance"));
         const dispatchAvailable = vi.fn();
         const connection = await attached(undefined, false, () =>
-          dispatchAvailable(
-            connection.registry.isHarnessPreparing(connection.environmentId, harness.id),
-          ),
+          dispatchAvailable(connection.registry.harnessWait(connection.environmentId, harness.id)),
         );
         const { answer, catalogs, environmentId, peer, registry } = connection;
         const signal = AbortSignal.timeout(2_000);
@@ -3766,7 +3764,7 @@ describe("Runner connection registry", () => {
           await vi.waitFor(() => expect(catalogs()).toHaveLength(1));
           await answer(0, "preparing");
           await initial;
-          expect(registry.isHarnessPreparing(environmentId, harness.id)).toBe(true);
+          expect(registry.harnessWait(environmentId, harness.id)?.status).toBe("preparing");
           expect(dispatchAvailable).not.toHaveBeenCalled();
 
           if (source === "invalidation") {
@@ -3785,12 +3783,54 @@ describe("Runner connection registry", () => {
             await answer(1);
             await fresh;
           }
-          expect(dispatchAvailable).toHaveBeenCalledExactlyOnceWith(false);
+          expect(dispatchAvailable).toHaveBeenCalledExactlyOnceWith(undefined);
         } finally {
           await registry.close();
         }
       },
     );
+    it("holds a signed-out account's Runs until an answer says somebody signed in", async () => {
+      const harness = definition(createId("harnessInstance"));
+      const dispatchAvailable = vi.fn();
+      const { answer, catalogs, environmentId, peer, registry } = await attached(
+        undefined,
+        false,
+        dispatchAvailable,
+      );
+      const signal = AbortSignal.timeout(2_000);
+      const look = async (status: "authentication-required" | "ready") => {
+        const asked = catalogs().length;
+        const answered = registry.inspectHarnesses(environmentId, [harness], signal, {
+          fresh: true,
+        });
+        await vi.waitFor(() => expect(catalogs()).toHaveLength(asked + 1));
+        await answer(asked, status);
+        await answered;
+      };
+      try {
+        await look("authentication-required");
+        const wait = registry.harnessWait(environmentId, harness.id);
+        // Something changed there, which is not yet a sign-in; nor is looking again.
+        await registry.handle(peer, {
+          ...fenceOf(peer),
+          harnessInstanceId: harness.id,
+          type: "runner.harness-catalog-invalidated",
+        });
+        await look("authentication-required");
+        expect(wait?.status).toBe("authentication-required");
+        expect(registry.harnessWait(environmentId, harness.id)).toBe(wait);
+        expect(dispatchAvailable).not.toHaveBeenCalled();
+        await look("ready");
+        expect(registry.harnessWait(environmentId, harness.id)).toBeUndefined();
+        expect(dispatchAvailable).toHaveBeenCalledOnce();
+        // Signed out once more, it is another wait, which its tasks ask for anew.
+        await look("authentication-required");
+        expect(registry.harnessWait(environmentId, harness.id)).toEqual(wait);
+        expect(registry.harnessWait(environmentId, harness.id)).not.toBe(wait);
+      } finally {
+        await registry.close();
+      }
+    });
     it("starts an independent recapture when native preparation invalidates an older answer", async () => {
       let registry!: RunnerRegistry;
       let environmentId!: ReturnType<typeof createId<"environment">>;
@@ -4382,11 +4422,17 @@ describe("MCP image rendering", () => {
    * One attached Runner that has reported one account's catalog, so the gate
    * reads exactly what a Runner advertised about the engine and the model.
    */
-  async function reported(options: {
-    readonly acceptsImages?: boolean;
-    readonly mcpImageContent?: boolean;
-    readonly report?: boolean;
-  }) {
+  async function read<T>(
+    options: {
+      readonly acceptsImages?: boolean;
+      readonly mcpImageContent?: boolean;
+      readonly report?: boolean;
+    },
+    answer: (
+      registry: RunnerRegistry,
+      work: Parameters<RunnerRegistry["rendersMcpImagesForModel"]>[0],
+    ) => T,
+  ): Promise<T> {
     const registry = new RunnerRegistry({
       hooks: {
         authorize: vi.fn(async () => undefined),
@@ -4407,6 +4453,14 @@ describe("MCP image rendering", () => {
             : {
                 mcpImageContent: options.mcpImageContent,
               }),
+          messageAttachments: {
+            nativeImages: {
+              maxBytes: 100,
+              maxPixels: 100,
+              mediaTypes: ["image/png"],
+              steering: true,
+            },
+          },
           readiness: "configured",
           sources: harnessSources("native", "Native"),
           steering: false,
@@ -4471,15 +4525,38 @@ describe("MCP image rendering", () => {
       });
       await inspection;
     }
-    const renders = registry.rendersMcpImagesForModel({
+    const answered = answer(registry, {
       driverKind,
       environmentId,
       harnessInstanceId,
       modelSelection: selection,
     });
     await registry.close();
-    return renders;
+    return answered;
   }
+  const reported = (options: Parameters<typeof read>[0]) =>
+    read(options, (registry, work) => registry.rendersMcpImagesForModel(work));
+  it("refuses a person's picture only for a model whose list says it reads none", async () => {
+    const refusal = (acceptsImages?: boolean) =>
+      read(acceptsImages === undefined ? {} : { acceptsImages }, (registry, work) =>
+        registry.attachmentInputFailure({
+          ...work,
+          content: [
+            {
+              artifactId: "artifact-1",
+              mediaType: "image/png",
+              name: "picture.png",
+              sizeBytes: 10,
+              type: "artifact",
+            },
+          ],
+        }),
+      );
+    await expect(refusal(true)).resolves.toBeNull();
+    // A new model, or one on a person's own server: its list does not say.
+    await expect(refusal()).resolves.toBeNull();
+    await expect(refusal(false)).resolves.toContain("does not accept images");
+  });
   it("sends the picture only when the engine renders it and the model reads it", async () => {
     await expect(
       reported({

@@ -1,9 +1,12 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeploymentIdSchema } from "@opensteer/core";
+import { copyMigrationHeader } from "@opensteer/deployment-archive";
 import { expect, it } from "vitest";
-import { receiveCopies } from "./arrived-copies.js";
+import { receiveCopies, receiveHostCopy } from "./arrived-copies.js";
 
 it("stops the other copy when one of a Mac's two fails, and says why", async () => {
   const root = await mkdtemp(join(tmpdir(), "arrived-copies-"));
@@ -28,6 +31,65 @@ it("stops the other copy when one of a Mac's two fails, and says why", async () 
       code: expect.stringMatching(/EEXIST|ENOTDIR/u),
     });
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps what an earlier move brought until this one has everything", async () => {
+  const root = await mkdtemp(join(tmpdir(), "arrived-copies-"));
+  const nobody = createServer((_request, response) => void response.writeHead(404).end());
+  await new Promise<void>((resolve) => nobody.listen(0, "127.0.0.1", resolve));
+  try {
+    const earlier = "arc_0192f4a1-2222-4000-8000-000000000002";
+    await mkdir(join(root, earlier));
+    await expect(
+      receiveHostCopy(root, {
+        transferId: "dtr_1",
+        deploymentId: DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd"),
+        archiveId: "arc_0192f4a1-1111-4000-8000-000000000001",
+        copies: [
+          {
+            name: "host",
+            url: `http://127.0.0.1:${(nobody.address() as AddressInfo).port}/copy`,
+            dataKey: Buffer.alloc(32, 7).toString("base64"),
+            downloadToken: `otd_${"d".repeat(43)}`,
+          },
+        ],
+      }),
+    ).resolves.toBe(8);
+    expect(await readdir(root)).toEqual([earlier]);
+  } finally {
+    await new Promise((resolve) => nobody.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("says which data this computer's Opensteer can read, where it is told to", async () => {
+  const root = await mkdtemp(join(tmpdir(), "arrived-copies-"));
+  const said: unknown[] = [];
+  const nobody = createServer((request, response) => {
+    said.push(request.headers[copyMigrationHeader]);
+    response.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) => nobody.listen(0, "127.0.0.1", resolve));
+  try {
+    const copy = {
+      url: `http://127.0.0.1:${(nobody.address() as AddressInfo).port}/copy`,
+      dataKey: Buffer.alloc(32, 7).toString("base64"),
+      downloadToken: `otd_${"d".repeat(43)}`,
+    };
+    const offer = {
+      transferId: "dtr_1",
+      deploymentId: DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd"),
+      archiveId: "arc_0192f4a1-1111-4000-8000-000000000001",
+      copies: [{ name: "host" as const, ...copy }],
+    };
+    await receiveHostCopy(join(root, "cloud"), offer, undefined, "0002_second");
+    expect(said).toEqual(["0002_second"]);
+    await receiveHostCopy(join(root, "mac"), offer);
+    expect(said).toEqual(["0002_second", undefined]);
+  } finally {
+    nobody.close();
     await rm(root, { recursive: true, force: true });
   }
 });

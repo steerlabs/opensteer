@@ -18,6 +18,8 @@ import (
 const (
 	controlFileDescriptor = 3
 	pollInterval          = 25 * time.Millisecond
+	// The one command that supervises nothing: it prints an answer and ends.
+	processesCommand = "processes"
 )
 
 type controlCommand uint8
@@ -50,6 +52,9 @@ func main() {
 }
 
 func run(arguments []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
+	if len(arguments) > 0 && arguments[0] == processesCommand {
+		return printProcesses(arguments[1:], stdout, stderr)
+	}
 	target, err := parseLaunch(arguments, runtime.GOOS == "windows")
 	if err != nil {
 		fmt.Fprintf(stderr, "opensteer-process-supervisor: %v\n", err)
@@ -62,7 +67,7 @@ func run(arguments []string, stdin io.Reader, stdout io.Writer, stderr io.Writer
 	}
 	defer control.Close()
 
-	contained, err := newProcessContainment()
+	contained, err := newProcessContainment(target.gracefulInterrupt)
 	if err != nil {
 		fmt.Fprintf(stderr, "opensteer-process-supervisor: containment setup failed: %v\n", err)
 		return drainedExitCode(70)
@@ -100,7 +105,11 @@ func run(arguments []string, stdin io.Reader, stdout io.Writer, stderr io.Writer
 	// Only owners that opt in read these records. Other callers can have a
 	// write-only control pipe or expect just the target-signalled line.
 	if target.reportTree {
-		_, _ = fmt.Fprintf(control, "target-started %d\n", command.Process.Pid)
+		started := fmt.Sprintf("target-started %d", command.Process.Pid)
+		if tree := treeOf(command.Process.Pid); tree != "" {
+			started += " " + tree
+		}
+		_, _ = fmt.Fprintln(control, started)
 	}
 	commands := readControlCommands(control)
 	targetExited := containment.wait(command)
@@ -291,7 +300,9 @@ func signalNotSent(result error, sent sentStops) int {
 }
 
 type launch struct {
-	reportTree         bool
+	reportTree bool
+	// A graceful stop interrupts the target alone, as PostgreSQL's own `pg_ctl stop` does.
+	gracefulInterrupt  bool
 	executable         string
 	arguments          []string
 	windowsCommandLine string
@@ -301,6 +312,10 @@ func parseLaunch(arguments []string, onWindows bool) (launch, error) {
 	var parsed launch
 	if len(arguments) > 0 && arguments[0] == "--report-tree" {
 		parsed.reportTree = true
+		arguments = arguments[1:]
+	}
+	if len(arguments) > 0 && arguments[0] == "--graceful-interrupt" {
+		parsed.gracefulInterrupt = true
 		arguments = arguments[1:]
 	}
 	if len(arguments) > 0 && arguments[0] == "--windows-command-line" {

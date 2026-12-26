@@ -450,6 +450,9 @@ test("carries a person's work from a database the released Home last migrated th
       onePluginMigrationName,
       mainComputerStayedMigrationName,
       "0264_history_indexes",
+      "0265_account_origin",
+      "0266_chat_tasks",
+      "0267_memory_passes_end_contract",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

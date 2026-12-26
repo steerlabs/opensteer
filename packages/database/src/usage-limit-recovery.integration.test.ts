@@ -557,6 +557,10 @@ describeStore("a wake that fails in an automation's own task", (it) => {
     expect(await wake({ usageLimitResetAt: iso(Date.now() + hour) })).toEqual([]);
     expect(await wake(crash)).toHaveLength(1);
     expect(await wake()).toEqual([]);
+    // A weekly limit ends by itself too, but only after days without the work.
+    expect(await wake({ usageLimitResetAt: iso(Date.now() + 102 * hour) })).toHaveLength(1);
+    expect(await wake({ usageLimitResetAt: iso(Date.now() + 101 * hour) })).toEqual([]);
+    expect(await wake()).toEqual([]);
     // The person is asked to sign in, and the task above may be on the same account.
     expect(await wake({ code: "harness_error", message: "Account is not logged in" })).toEqual([]);
     expect(await wake(crash)).toHaveLength(1);

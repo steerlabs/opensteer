@@ -56,6 +56,7 @@ export * from "./browser-presentation.js";
 export * from "./surfaces.js";
 export * from "./task-family.js";
 export * from "./task-list.js";
+export * from "./personal-manager.js";
 export * from "./task-news.js";
 export {
   taskGroupDeletion,
@@ -156,6 +157,8 @@ export {
   noteKey,
   tabViewerStands,
   tabAskStep,
+  tabOpenWaits,
+  tabViewerWaitsMs,
   slowPictureWords,
   tabWakingWords,
   tabAsleepAfterAnswer,
@@ -189,7 +192,9 @@ export * from "./brought-file.js";
 export * from "./file-mentions.js";
 export * from "./file-diff.js";
 export * from "./task-list-view.js";
-export * from "./conversation-meter.js";
+export * from "./conversation-room.js";
+export * from "./task-menu.js";
+export * from "./plan-limits.js";
 export * from "./transcript-files.js";
 
 export * from "./tabs-contract.js";
