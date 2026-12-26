@@ -1062,7 +1062,14 @@ export class MainComputerChange {
     }
     const ended = await this.#exclusive(async () => {
       const current = await this.#read();
-      if (!current || current.step !== "cancelling") return false;
+      // Stop and a press waiting for it can both ask. The later answer may arrive while a
+      // different switch is stopping. Only its own answer can clear that switch's record.
+      if (
+        current?.step !== "cancelling" ||
+        current.transferId !== change.transferId ||
+        current.startedAt !== change.startedAt
+      )
+        return false;
       // A late lease answer for this purchase cannot restart a failed or expired copy.
       if (current.ahead && current.target.kind === "cloud-computer")
         await this.#ports.state.recordDeclinedCloudComputer(current.target.computerId);
