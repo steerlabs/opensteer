@@ -1260,7 +1260,10 @@ test("a slow answer from before activation cannot undo a concurrent renewal", as
     configuration.mockRejectedValue(new Error("No further metadata available"));
     answer.resolve();
     await first;
-    expect(order).toEqual(["reading", "renewing", "unavailable"]);
+    // Discovery may have shared the lookup, so wait for the reply itself as well.
+    await vi.waitFor(() => expect(order).toEqual(["reading", "renewing", "unavailable"]), {
+      timeout: 5000,
+    });
     finish.resolve();
     const renewed = await second;
     const grant = await sql<{ status: string }>`
@@ -1315,7 +1318,6 @@ test.each(["activating", "relinked", "starting", "early"] as const)(
     renewedFor = during === "early" ? 20 : 0;
     const { account, use } = await linkExpired();
     expect(await use()).toMatchObject({ ok: true });
-    const asked = providerRefreshes;
     const saved = async () =>
       (
         await sql<{ encrypted: Buffer; credentials: Buffer; ready: boolean }>`
@@ -1323,12 +1325,15 @@ test.each(["activating", "relinked", "starting", "early"] as const)(
         from plugin_engine.plugin_engine_oauth_grants g join plugin_engine.plugin_engine_accounts a on a.id = g.id
         where g.id = ${account}`.execute(database)
       ).rows[0]!;
-    const before = await saved();
     const setState = (state: "activating" | "active") =>
       database.updateTable("personalRemoteAccountLink").set({ state }).execute();
     if (during === "relinked") await link("r".repeat(43));
     else await setState("activating");
+    // The engine can renew in the background up to the moment the link changes.
+    // Count only requests after that change and compare against the grant it left in place.
+    const asked = providerRefreshes;
     try {
+      const before = await saved();
       if (during === "starting") {
         await restartEngine();
       }
