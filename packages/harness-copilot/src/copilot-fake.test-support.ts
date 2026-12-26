@@ -60,6 +60,7 @@ export class FakeCopilot {
   settings: Data = {};
   signIn: Data[] = [];
   tasks: FakeTask[] = [];
+  todos: Data[] = [];
   trusted = false;
   version = "1.0.129";
   readonly exit = new Deferred<{ code: number | null; signal: NodeJS.Signals | null }>();
@@ -198,7 +199,7 @@ export class FakeCopilot {
           folderTrust: { isTrusted: this.#call("trust", () => ({ trusted: this.trusted })) },
           setMode: this.#call("mode", ({ mode }) => ({ mode: this.managedMode ?? mode })),
         },
-        plan: { readSqlTodos: this.#call("todos", () => ({ rows: [] })) },
+        plan: { readSqlTodos: this.#call("todos", () => ({ rows: this.todos })) },
         provider: { add: this.#call("provider.add", () => undefined) },
         tasks: {
           cancel: this.#call("task.cancel", () => ({ cancelled: true })),

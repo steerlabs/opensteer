@@ -382,6 +382,30 @@ describe.concurrent("the installed Copilot CLI", () => {
     await session.stop();
   });
 
+  it("shows Copilot's todos as they change, and takes them away when it clears them", async () => {
+    const queries = [
+      "INSERT INTO todos (id, title, description, status) VALUES ('a', 'Look', 'd', 'in_progress')",
+      "UPDATE todos SET status = 'done' WHERE id = 'a'",
+      "DELETE FROM todos",
+    ];
+    await using world = await copilotWorld((_, call) => {
+      const query = queries[call];
+      return query ? { args: { description: "todos", query }, tool: "sql" } : { text: "Done." };
+    });
+    const session = await adapter.startSession(world.context());
+    const seen = record(session);
+    await session.execute(runInput([humanInput("plan it")]));
+    // Two changes close together can be read as one, but the last always shows.
+    const plans = seen.all("tool.started").map(({ data }) => data.arguments);
+    expect(plans[0]).toMatchObject({ plan: [{ step: "Look" }] });
+    expect(plans.at(-1)).toEqual({ plan: [] });
+    // Its own bookkeeping is not shown as a call.
+    expect(new Set(seen.all("tool.started").map(({ data }) => data.tool.name))).toEqual(
+      new Set(["update_plan"]),
+    );
+    await session.stop();
+  });
+
   it("holds the Run for a subagent that is given more work", async () => {
     let asked = 0;
     let looked = 0;

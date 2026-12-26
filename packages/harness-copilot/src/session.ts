@@ -165,6 +165,8 @@ export class CopilotHarnessSession implements HarnessSession {
   #tasksStale = false;
   #tasksUnknownAt = 0;
   #todoRevision = 0;
+  /** The latest reading of Copilot's todo list, which a Run that ends still shows. */
+  #todosReading: Promise<void> | undefined;
   #turn: CopilotTurn | undefined;
   /** Copilot compares folders by their real path, so one reached through a link would lose its trust. */
   #workspace: string;
@@ -912,7 +914,7 @@ export class CopilotHarnessSession implements HarnessSession {
         this.#modelChanged(event.data);
         return;
       case "session.todos_changed":
-        void this.#readTodos(turn);
+        this.#todosReading = this.#readTodos(turn);
         return;
       default:
         return;
@@ -984,6 +986,7 @@ export class CopilotHarnessSession implements HarnessSession {
   async #complete(turn: CopilotTurn): Promise<void> {
     const ending = this.#ending;
     await this.#refreshTasks();
+    await this.#todosReading;
     if (this.#ending === ending) this.#finish(turn, "completed");
   }
 
@@ -1036,7 +1039,11 @@ export class CopilotHarnessSession implements HarnessSession {
 
   async #readTodos(turn: CopilotTurn): Promise<void> {
     const revision = (this.#todoRevision += 1);
-    const rows = await this.#native?.rpc.plan.readSqlTodos().then(
+    const native = this.#native;
+    if (!native) return;
+    const rows = await withTimeout(native.rpc.plan.readSqlTodos(), taskListMs, {
+      timeoutError: () => new Error("GitHub Copilot did not list its todos in time"),
+    }).then(
       (result) => result.rows,
       () => undefined,
     );
@@ -1057,7 +1064,8 @@ export class CopilotHarnessSession implements HarnessSession {
           ]
         : [];
     });
-    if (plan.length > 0) for (const event of planEvents("copilot", plan)) this.#publish(event);
+    // An empty one takes away what the person still sees.
+    for (const event of planEvents("copilot", plan)) this.#publish(event);
   }
 
   #warned(turn: CopilotTurn, data: CopilotEventOf<"session.warning">["data"]): void {

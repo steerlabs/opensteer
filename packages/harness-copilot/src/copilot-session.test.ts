@@ -417,6 +417,51 @@ describe("a GitHub Copilot turn", () => {
     expect(seen.events.at(-1)?.type).toBe("run.failed");
   });
 
+  it("shows the last of Copilot's todos before the Run ends, and takes away cleared ones", async () => {
+    const copilot = new FakeCopilot();
+    const reading = Promise.withResolvers<void>();
+    copilot.onSend = ({ clientTurnId }) => {
+      copilot.read(clientTurnId);
+      copilot.emit("session.todos_changed", {});
+      copilot.emit("assistant.idle", {});
+    };
+    copilot.owes = "todos";
+    copilot.owed = reading.promise;
+    copilot.todos = [{ status: "done", title: "First step" }];
+    const { seen, session } = await start(copilot);
+    const running = session.execute(runInput([humanInput("plan it")]));
+    await vi.waitFor(() => expect(copilot.called("tasks")).toHaveLength(1));
+    await settle();
+    reading.resolve();
+    await running;
+    copilot.todos = [];
+    await session.execute(runInput([humanInput("never mind")]));
+    await settle();
+    expect(seen.all("tool.started").map(({ data }) => data.arguments)).toEqual([
+      { plan: [{ status: "completed", step: "First step" }] },
+      { plan: [] },
+    ]);
+    expect(seen.events.at(-1)?.type).toBe("run.completed");
+  });
+
+  it("ends although Copilot never lists its todos", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const copilot = new FakeCopilot();
+    copilot.owes = "todos";
+    copilot.onSend = ({ clientTurnId }) => {
+      copilot.read(clientTurnId);
+      copilot.emit("session.todos_changed", {});
+      copilot.emit("assistant.idle", {});
+    };
+    const { seen, session } = await start(copilot);
+    const running = session.execute(runInput([humanInput("plan it")]));
+    await vi.waitFor(() => expect(copilot.called("todos")).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await running;
+    await settle();
+    expect(seen.events.at(-1)?.type).toBe("run.completed");
+  });
+
   it("calls a turn that Copilot itself abandoned interrupted", async () => {
     const copilot = new FakeCopilot();
     copilot.onSend = ({ clientTurnId }) => {
