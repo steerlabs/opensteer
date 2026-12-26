@@ -473,6 +473,7 @@ export async function startEngine(
             );
           },
           broker: {
+            loadClients: () => configureOAuth(true).pipe(Effect.ignore),
             start: (input) =>
               brokerCall("oauthStart", {
                 connection: input.connection,

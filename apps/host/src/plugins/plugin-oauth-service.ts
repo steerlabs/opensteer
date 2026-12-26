@@ -1063,14 +1063,6 @@ export class PluginOAuthService {
       const refresh = raw as PluginBrokerInput<"oauthRefresh">;
       const key = `refresh:${refresh.resultId}`;
       let pending = await this.options.store.read(key, owner, refreshSchema);
-      if (
-        pending &&
-        pending.context.binding.deploymentAuthorityDigest !== broker.deploymentAuthorityDigest
-      ) {
-        // Asked before a move, with the proof of the computer it left: Account refuses that one.
-        await this.options.store.remove(key, owner, pending.context.expiresAt);
-        pending = null;
-      }
       if (!pending) {
         const keys = generateOAuthBrokerEphemeralKeyPair();
         const context = OAuthBrokerPluginRefreshContextSchema.parse({
@@ -1103,7 +1095,11 @@ export class PluginOAuthService {
         pending.context.binding.requirementDigest !== base.binding.requirementDigest
       )
         throw new PluginBrokerError("binding_changed");
-      await broker.client.refreshPlugin(pending.request);
+      // A request from before a move may already have rotated the refresh token. Its proof
+      // cannot be sent again, but the saved key can still open the Account's answer. An
+      // unanswered pull keeps the request until the same two-minute expiry as on the old Home.
+      if (pending.context.binding.deploymentAuthorityDigest === broker.deploymentAuthorityDigest)
+        await broker.client.refreshPlugin(pending.request);
       const pulled = await broker.client.pullRefresh(pending.context.transactionId);
       if (!pulled.sealedResult) {
         // The last word on this request: the next try is a new one. A request whose answer did not
