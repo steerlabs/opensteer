@@ -84,6 +84,24 @@ describe("how long a move's files still take", () => {
     expect(time.minutes(121_000, { held: 120 * 8_000_000 - 90_000, total })).toBe(minutes);
   });
 
+  it("never says a time without an end after a large file went away", () => {
+    const time = new TimeLeft();
+    const total = 6 * GB;
+    // A minute of files, most of which go away again; then little by little for minutes.
+    const held = (second: number) =>
+      second <= 60 ? second * 10_000_000 : 50_000_000 + (second - 60) * 100_000;
+    const said = new Set<number | undefined>();
+    for (let second = 2; second <= 900; second += 1) {
+      const minutes = time.minutes(second * 1_000, { held: held(second), total });
+      if (second > 60) said.add(minutes);
+    }
+    // At 0.1 MB a second it takes hours.
+    for (const minutes of said) if (minutes !== undefined) expect(minutes).toBeGreaterThan(60);
+    expect(
+      [...said].every((minutes) => minutes === undefined || Number.isSafeInteger(minutes)),
+    ).toBe(true);
+  });
+
   it("says nothing after this computer slept until it was measured again", () => {
     const move = run(8_000_000);
     expect(move.look(180)).toBeDefined();

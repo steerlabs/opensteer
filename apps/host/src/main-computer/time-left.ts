@@ -38,8 +38,12 @@ export class TimeLeft {
       this.#confirmed = [];
       this.#ending = false;
     }
-    if (progress && this.#held !== null && progress.held > this.#held)
+    if (progress && this.#held !== null && progress.held > this.#held) {
+      // Where files went away, what was confirmed above this says nothing of the speed any more.
+      while (this.#confirmed.length > 0 && this.#confirmed.at(-1)!.held >= progress.held)
+        this.#confirmed.pop();
       this.#confirmed.push({ at: now, held: progress.held });
+    }
     this.#held = progress?.held ?? null;
     while (this.#confirmed.length > 2 && now - this.#confirmed[0]!.at > windowMs)
       this.#confirmed.shift();
