@@ -986,6 +986,8 @@ export type DesktopDeploymentUnavailableReason = z.infer<
 export const DeploymentAccessUnavailableSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
   name: z.string().trim().min(1).max(120),
+  /** The computer it runs on, as the account knows it: never `name`, which stays after a move. */
+  computer: z.string().trim().min(1).max(120).nullable().optional(),
   reason: DesktopDeploymentUnavailableReasonSchema,
   /** What it runs on, so one that doesn't answer is said the right way. Absent from older apps. */
   kind: z.enum(["cloud", "computer", "server"]).optional(),
@@ -1192,6 +1194,11 @@ export const DeploymentAccessDeploymentSchema = DesktopDeploymentSummarySchema.e
    */
   heldAccount: z.string().min(1).max(1_000).nullable().optional(),
   failure: z.lazy(() => DeploymentAccessFailureSchema).nullable(),
+  /**
+   * The computer it runs on, as the account knows it, and null until it does. Never `name`: that is
+   * the Opensteer's own, and stays the one of its first computer after a move.
+   */
+  computer: z.string().trim().min(1).max(120).nullable().optional(),
   /** True when the Account listing says this routed Mac's liveness lapsed. */
   mainComputerAsleep: z.boolean().optional(),
   /** True when the Account listing says the person signed out on the main computer. */
@@ -1270,7 +1277,8 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
   elsewhere: z
     .strictObject({
       deploymentId: DeploymentIdSchema.nullable(),
-      name: z.string().min(1).max(200),
+      /** That computer's own name; null until the account knows it. */
+      name: z.string().min(1).max(200).nullable(),
       kind: z.enum(["cloud", "computer", "server"]).optional(),
       cantOpen: z
         .enum(["asleep", "paused", "unreachable", "not-responding", "cloud-stopped"])

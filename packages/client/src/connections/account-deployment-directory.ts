@@ -122,6 +122,8 @@ interface DirectoryVerificationFailure {
 export interface AccountDeploymentDirectoryUnavailable extends DirectoryVerificationFailure {
   /** The directory's name for the place, since it never entered the local catalog. */
   readonly name: string;
+  /** The computer it runs on (`Opensteer.computer`). */
+  readonly computer: string | null;
   /** What it runs on, so one that doesn't answer is said the right way: a Cloud Computer never sleeps. */
   readonly kind: Opensteer["kind"];
   /** True when the Account says the person signed out on this main computer. */
@@ -132,6 +134,8 @@ export interface AccountDeploymentDirectoryUnavailable extends DirectoryVerifica
 export interface AccountOpensteer {
   readonly deploymentId: DeploymentId;
   readonly name: string;
+  /** The computer it runs on (`Opensteer.computer`). */
+  readonly computer: string | null;
   readonly kind: Opensteer["kind"];
   /** Why it can't be opened right now; null when it can. */
   readonly cantOpen: CantOpenReason | null;
@@ -435,6 +439,7 @@ export class AccountDeploymentDirectoryService {
           unavailable.push({
             ...result,
             name: deployment.name,
+            computer: deployment.mainComputer?.name ?? null,
             kind: opensteerKind(deployment, cloudComputers),
             ...(deployment.mainComputer?.signedOut ? { signedOut: true } : {}),
           });
@@ -907,7 +912,7 @@ function stoppedReason(computer: CloudComputerView | undefined): string | null {
 }
 
 function accountOpensteer(
-  { entry, kind, reach }: Opensteer,
+  { computer, entry, kind, reach }: Opensteer,
   cloudComputers: readonly CloudComputerView[] | null,
 ): AccountOpensteer {
   const cantOpen = "cant" in reach ? reach.cant : null;
@@ -921,6 +926,7 @@ function accountOpensteer(
   return {
     deploymentId: DeploymentIdSchema.parse(entry.id),
     name: entry.name,
+    computer,
     kind,
     cantOpen,
     ...(cloudReason ? { cloudReason } : {}),

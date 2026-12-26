@@ -1950,7 +1950,8 @@ describe("MobileClient Account directory state", () => {
       unavailable: [
         {
           deploymentId: DeploymentIdSchema.parse(serverId),
-          name: "Prior Account Host",
+          computer: "Prior Account Host",
+          name: "Its first computer",
           reason: "host-unavailable",
           kind: "computer",
         },
@@ -4780,7 +4781,8 @@ describe("pending computer destination", () => {
             ? [
                 {
                   deploymentId: DeploymentIdSchema.parse(serverId),
-                  name: "Mac",
+                  computer: "Mac",
+                  name: "Its first computer",
                   reason: "host-unavailable",
                   kind: "computer",
                 },

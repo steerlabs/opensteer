@@ -2736,7 +2736,7 @@ describe("DeploymentAccessService", () => {
         },
         {
           label: "Can’t verify",
-          reason: "Something other than Moved server answered at its address.",
+          reason: "Moved server didn’t answer at its address. Something else did.",
           status: "attention",
         },
         {
@@ -3303,17 +3303,19 @@ function listedDestination(
                   Date.parse(row.accountLivenessExpiresAt) <= now)
               ? ("asleep" as const)
               : null,
+        computer: row.name,
         deploymentId: DeploymentIdSchema.parse(row.id),
         kind: "computer" as const,
-        name: row.name,
+        name: "Its first computer",
       })),
     ...unavailable
       .filter(({ deploymentId }) => !rows.some(({ id }) => id === deploymentId))
       .map(({ deploymentId, kind, name }) => ({
         cantOpen: kind === "cloud" ? ("not-responding" as const) : ("asleep" as const),
+        computer: name,
         deploymentId,
         kind: kind ?? ("computer" as const),
-        name,
+        name: "Its first computer",
       })),
   ];
   const reachable = listed.filter(({ cantOpen }) => cantOpen !== "unreachable");

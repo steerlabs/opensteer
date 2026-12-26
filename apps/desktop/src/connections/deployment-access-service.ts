@@ -1,5 +1,6 @@
 import type { AccountSignInProvider } from "@opensteer/core";
 import { presentActionFailure } from "@opensteer/client/feedback";
+import { runsOnName } from "@opensteer/control-plane-protocol";
 import {
   deploymentStatusFromPersonalStack,
   deploymentStatusSelectable,
@@ -586,6 +587,9 @@ export class DeploymentAccessService {
           } = deployment;
           return {
             ...publicDeployment,
+            ...(deployment.source === "account"
+              ? { computer: this.#runsOn(deployment.id)?.computer ?? null }
+              : {}),
             attachmentKey: deployment.key,
             heldAccount: this.#heldAccount(deployment),
             availableActions: this.#connectionActions(deployment.id, info),
@@ -1232,6 +1236,18 @@ export class DeploymentAccessService {
       { kind: "open-deployment", target: `select ${deploymentId}` },
       (operationId) => this.#selectTurn(operationId, deploymentId, name),
     );
+  }
+
+  /** What one of the account's Opensteers runs on, as its list says. */
+  #runsOn(deploymentId: string) {
+    const destination = this.#destination;
+    const listed =
+      destination?.kind === "choose"
+        ? destination.opensteers
+        : destination?.kind === "open" || destination?.kind === "cant-open"
+          ? [destination.opensteer]
+          : [];
+    return [...listed, ...this.#unavailable].find((entry) => entry.deploymentId === deploymentId);
   }
 
   /** The Home's own name while this Mac still lists it, as a person last saw it. */
@@ -1934,10 +1950,15 @@ export class DeploymentAccessService {
       return placeStatus.ready();
     }
     if (!this.#ports.places.online()) return placeStatus.noInternet();
-    const name = deployment.name;
+    // How it is, is said of the computer it runs on now, never by the Opensteer's own name.
+    const runsOn = this.#runsOn(deployment.id);
+    const name =
+      deployment.source === "account"
+        ? runsOnName(runsOn?.kind ?? "computer", runsOn?.computer).start
+        : deployment.name;
     if (deployment.source === "account") {
-      if (this.#account.status === "authorizing") return placeStatus.signingIn(name);
-      if (this.#account.status !== "signed-in") return placeStatus.signInAgain(name);
+      if (this.#account.status === "authorizing") return placeStatus.signingIn(deployment.name);
+      if (this.#account.status !== "signed-in") return placeStatus.signInAgain(deployment.name);
       const now = this.#now();
       // What the last read found about this place is only as fresh as the read.
       if (

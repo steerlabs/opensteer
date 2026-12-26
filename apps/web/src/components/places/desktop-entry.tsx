@@ -733,11 +733,12 @@ export function DesktopChooser({
       </SetupFrame>
     );
 
+  const runsOn = row.runsOn ? `Your agents run on ${row.runsOn}.` : undefined;
   if (opensItself)
     return (
       <SetupFrame
         art={<span aria-hidden className="setup-spinner" />}
-        description={`Your agents run on ${row.name}.`}
+        description={runsOn}
         stepKey="chooser-opening"
         title="Opening Opensteer…"
       />
@@ -745,7 +746,7 @@ export function DesktopChooser({
   if (waitsOnSignIn)
     return (
       <SetupFrame
-        description={`Your agents run on ${row.name}.`}
+        description={runsOn}
         footer={signInButton}
         stepKey="chooser"
         title="Sign in to open Opensteer"
@@ -756,7 +757,7 @@ export function DesktopChooser({
   const ready = plainStatus(row.status);
   return (
     <SetupFrame
-      description={ready ? `Your agents run on ${row.name}.` : row.status.reason}
+      description={ready ? runsOn : row.status.reason}
       footer={
         <>
           {ready ? null : (
@@ -777,7 +778,7 @@ export function DesktopChooser({
         </>
       }
       stepKey="chooser"
-      title={ready ? "Open Opensteer" : `${row.name} isn’t available right now`}
+      title={ready ? "Open Opensteer" : "Opensteer isn’t available right now"}
     >
       <ErrorNotice message={actionError ?? error} />
       {row.appNeedsUpdate ? <AppUpdateAction compact /> : null}

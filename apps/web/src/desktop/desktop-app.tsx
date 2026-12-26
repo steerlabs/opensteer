@@ -1162,7 +1162,7 @@ export function chooserNotice(
   if (place.source === "account" && !account.available && account.status === "error") {
     return {
       action: { label: "Try again", run: () => bridge.signIn() },
-      body: `Opensteer couldn’t read your sign-in from this computer’s password storage. If it’s locked, unlock it, then try again. Your work on ${place.name} is safe and still running.`,
+      body: `Opensteer couldn’t read your sign-in from this computer’s password storage. If it’s locked, unlock it, then try again. Your work is safe and still running.`,
       signIn: true,
       title: "Couldn’t read your sign-in",
     };
@@ -1176,7 +1176,7 @@ export function chooserNotice(
     };
     return {
       action: account.available ? { label: "Sign in again", run: signIn } : null,
-      body: `Your sign-in on this computer ended. Your work on ${place.name} is safe and still running.`,
+      body: `Your sign-in on this computer ended. Your work is safe and still running.`,
       signIn: true,
       title: `Sign in again to keep using ${place.name}`,
     };
@@ -1198,7 +1198,7 @@ export function chooserNotice(
       action: { label: "Try again", run: () => bridge.checkDeployments() },
       body: away?.detail ?? place.statusInfo.reason,
       signIn: false,
-      title: away?.title ?? `${place.name} isn’t available right now`,
+      title: away?.title ?? "Opensteer isn’t available right now",
     };
   }
   return null;

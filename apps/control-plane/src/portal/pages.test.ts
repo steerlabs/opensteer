@@ -41,7 +41,8 @@ function words(html: string): string {
 
 function opensteer(reach: Opensteer["reach"], kind: Opensteer["kind"] = "computer"): Opensteer {
   return {
-    entry: { id: "dep_1", name: "Sam’s Mac mini" } as AccountDeploymentDirectoryEntry,
+    entry: { id: "dep_1", name: "Sam’s first Mac" } as AccountDeploymentDirectoryEntry,
+    computer: "Sam’s Mac mini",
     kind,
     reach,
   };
@@ -387,7 +388,7 @@ describe("opening Opensteer", () => {
           cloudHref,
           cloudOffered,
           kind,
-          name: "Sam’s Mac mini",
+          computer: "Sam’s Mac mini",
           reason,
           ...(cloudReason ? { cloudReason } : {}),
         }),
@@ -448,10 +449,11 @@ describe("choosing an Opensteer", () => {
     });
     expect(page).toContain("Choose which Opensteer to open");
     expect(page).toContain(
-      '<form method="post" action="/deployments/dep_1/connect"><button class="row__name" type="submit">Sam’s Mac mini</button></form>',
+      '<form method="post" action="/deployments/dep_1/connect"><button class="row__name" type="submit">Sam’s first Mac</button></form>',
     );
     expect(page).toContain('<a class="row__name" href="https://studio.example.test">');
-    expect(words(page)).toContain("Sam’s Mac mini Asleep");
+    // Here it is the Opensteer that is chosen, by its own name.
+    expect(words(page)).toContain("Sam’s first Mac Asleep");
   });
 });
 
@@ -479,7 +481,7 @@ describe("how an Opensteer is", () => {
     expect(label(opensteer({ cant: "unreachable" }, "server"))).toBe("Not responding");
     expect(label(opensteer({ cant: "asleep" }))).toBe("Asleep");
     const asleep = (observedAt: string) =>
-      label({ entry: seen(observedAt), kind: "computer", reach: { cant: "asleep" } });
+      label({ computer: null, entry: seen(observedAt), kind: "computer", reach: { cant: "asleep" } });
     expect(asleep("2026-12-17T11:55:00.000Z")).toBe("Asleep · seen 5m");
     expect(asleep("2026-12-17T09:00:00.000Z")).toBe("Asleep · seen 3h");
     expect(asleep("2026-09-13T09:00:00.000Z")).toBe("Asleep · seen Sep 13");
@@ -525,7 +527,7 @@ describe("the account page", () => {
     });
     expect(words(cloud)).toContain("Plan $20.00 a month · renews January 16");
     expect(cloud).toContain('href="/cloud-computer/billing">Manage billing</a>');
-    expect(words(cloud)).toContain("Sam’s Mac mini On");
+    expect(words(cloud)).toContain("Your agents run on Your Cloud Computer On");
     expect(words(accountBody({ ...base, opensteer: null }))).toContain(
       "Your agents don’t run anywhere yet",
     );
@@ -661,7 +663,7 @@ it("never says what the product doesn't call things", () => {
             cloudHref: "/c",
             cloudOffered: true,
             kind,
-            name: "Box",
+            computer: "Box",
             reason,
           }),
         ),

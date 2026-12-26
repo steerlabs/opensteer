@@ -1959,7 +1959,8 @@ async function runDesktop(
       sync.mainComputers.map(({ deploymentId, kind }) => [deploymentId, kind]),
     );
     observeMainComputers(sync.mainComputers);
-    lastDirectoryUnavailable = sync.unavailable.map(({ deploymentId, kind, name, reason }) => ({
+    lastDirectoryUnavailable = sync.unavailable.map(({ computer, deploymentId, kind, name, reason }) => ({
+      computer,
       deploymentId,
       kind,
       name,

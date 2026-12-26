@@ -306,7 +306,8 @@ describe("the asleep Welcome", () => {
                   {
                     deploymentId: "dep_00000000-0000-4000-8000-000000000001",
                     kind: "computer",
-                    name: "Alex's Mac mini",
+                    computer: "Alex's Mac mini",
+                    name: "Its first computer",
                     reason: "host-unavailable",
                   } as never,
                 ]}
