@@ -7472,6 +7472,39 @@ test("a shell past the saved row limit can resume in memory without saving a par
   expect(f.stream.shell.checkpoint()?.recentTaskIds).toEqual(recentTaskIds);
 });
 
+test("a shell that many tasks have passed through saves the open ones, and none that finished", () => {
+  const f = fixture();
+  const start = f.shellSnapshot();
+  const tasks = Array.from({ length: 200 }, () => ({ ...task, id: createId("thread") }));
+  const visit = (id: string) => ({ threadId: id, lastVisitedAt: time, revision: "1" });
+  f.stream.receive({
+    ...start,
+    snapshot: { ...start.snapshot, tasks, visits: tasks.map(({ id }) => visit(id)) },
+  });
+  f.stream.receive({ ...f.shell, type: "host.synchronized", throughSequence: "1" });
+  const finished = [tasks[0]!, ...Array.from({ length: 100 }, () => ({ id: createId("thread") }))];
+  finished.forEach(({ id }, index) => {
+    const sequence = String(index + 2);
+    const row = { ...task, id, status: "idle" as const, revision: sequence, doneAt: time };
+    f.stream.receive({
+      ...f.shell,
+      type: "host.changes",
+      fromSequence: String(index + 1),
+      throughSequence: sequence,
+      changes: [
+        { ...upsert("task", id, row), sequence, ordinal: 0 },
+        { ...upsert("visit", id, { ...visit(id), revision: sequence }), sequence, ordinal: 1 },
+      ],
+    });
+  });
+  expect(f.stream.shell.getSnapshot().tasks.size).toBe(300);
+  const open = tasks.slice(1).map(({ id }) => id);
+  const saved = f.stream.shell.checkpoint()!;
+  expect(saved.tasks.map(({ id }) => id)).toEqual(open);
+  const visited = new Set(saved.visits.map(({ threadId }) => threadId));
+  expect(open.every((id) => visited.has(id))).toBe(true);
+});
+
 test("a pause Home ends is over in every app: at once in an open one, on resuming in a closed one", async () => {
   const cache = createPersonalStreamCache(memoryCheckpointStorage());
   const state = (stream: ScopedPersonalStream) =>
