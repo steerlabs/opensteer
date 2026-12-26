@@ -590,7 +590,7 @@ export function DesktopChooser({
   readonly places: DesktopPlaces;
 }) {
   const { bridge, snapshot } = places;
-  /** The one place this window already opened by itself; it never does that twice. */
+  /** The last place that was opened from here, by itself or by a person: never again by itself. */
   const [opened, setOpened] = useState<string | null>(null);
   usePlaceChecks(bridge, true);
   const facts = useComputerFacts(places.facts, snapshot.deployments);
@@ -607,6 +607,10 @@ export function DesktopChooser({
     setTried(place);
     void start({ label: "do this", done: "done" }, operation);
   };
+  const select = (place: string) => {
+    setOpened(place);
+    run(() => bridge.select({ deploymentId: DeploymentIdSchema.parse(place) }), place);
+  };
   const check = () => run(() => bridge.checkDeployments());
   const account = snapshot.account;
   // One that couldn't be read says it is unavailable, and signing in is how it is read again.
@@ -614,14 +618,14 @@ export function DesktopChooser({
   // The place this computer is in opens by what it waits on: the sign-in, or another try.
   const open = (row: PlaceRow) => {
     if (!row.current) {
-      run(() => bridge.select({ deploymentId: DeploymentIdSchema.parse(row.id) }), row.id);
+      select(row.id);
       return;
     }
     const selected = snapshot.deployments.find(({ id }) => id === row.id);
     if (selected?.source === "account" && account.status !== "signed-in") {
-      if (canSignIn && account.status !== "authorizing") run(() => bridge.signIn());
+      if (canSignIn && account.status !== "authorizing") run(() => bridge.signIn(), row.id);
     } else if (selected?.availableActions.includes("retry")) {
-      run(() => bridge.retry());
+      run(() => bridge.retry(), row.id);
     }
   };
   const signIn =
@@ -674,8 +678,7 @@ export function DesktopChooser({
   const openNow = opensItself && only.status.status === "ready" && opened !== only.id;
   useEffect(() => {
     if (!openNow || only === null) return;
-    setOpened(only.id);
-    run(() => bridge.select({ deploymentId: DeploymentIdSchema.parse(only.id) }), only.id);
+    select(only.id);
     // Once per place: `opened` keeps it from running again however often this redraws.
   }, [openNow, only?.id]);
 
