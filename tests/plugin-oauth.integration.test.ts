@@ -1200,7 +1200,7 @@ test("a refresh the provider refuses asks the person to sign in again", async ()
   expect(providerRefreshes).toBe(asked);
 });
 
-test("a service linked before a move renews on the computer that has the Opensteer now, and only there", async () => {
+async function computers() {
   const { deploymentId } = personal;
   const before = await control
     .selectFrom("deployments")
@@ -1230,6 +1230,50 @@ test("a service linked before a move renews on the computer that has the Openste
     await isAt(before);
     runsAt(before);
   });
+  return { isAt, runsAt, another, before };
+}
+
+test("a move recovers a lost refresh reply without spending the same token twice", async () => {
+  const { isAt, runsAt, another } = await computers();
+  const asked = providerRefreshes;
+  refreshAnswer = () =>
+    providerRefreshes === asked + 1
+      ? Response.json({
+          access_token: "rotated-access",
+          refresh_token: "rotated-refresh",
+          token_type: "Bearer",
+          scope: "read",
+          expires_in: 3600,
+        })
+      : Response.json({ error: "invalid_grant" }, { status: 400 });
+  loseRefresh = true;
+  const { use } = await linkExpired();
+  expect(await use()).toMatchObject({ ok: false });
+  expect(providerRefreshes).toBe(asked + 1);
+  loseRefresh = false;
+  const cloud = another("cloud");
+  await isAt(cloud);
+  runsAt(cloud);
+
+  // Neither an unfinished refresh nor a refusal to answer says the result is missing.
+  const pull = vi.spyOn(broker, "pullRefresh");
+  try {
+    for (const code of ["unavailable", "forbidden"] as const) {
+      pull.mockRejectedValue(new ControlPlaneError(code, "Cannot answer now"));
+      expect(await use()).toMatchObject({ ok: false });
+      expect(providerRefreshes).toBe(asked + 1);
+    }
+  } finally {
+    pull.mockRestore();
+  }
+  expect(await use()).toMatchObject({ ok: true });
+  expect(apiTokens.at(-1)).toBe("Bearer rotated-access");
+  expect(providerRefreshes).toBe(asked + 1);
+  expect(new Set(refreshIds).size).toBe(1);
+});
+
+test("a service linked before a move renews on the computer that has the Opensteer now, and only there", async () => {
+  const { isAt, runsAt, another, before } = await computers();
   // Every token has run out when it arrives, so each use renews.
   renewedFor = 0;
   const { use } = await linkExpired();
@@ -1240,10 +1284,18 @@ test("a service linked before a move renews on the computer that has the Openste
   for (const home of [cloud, before, third]) {
     await isAt(home);
     const asked = providerRefreshes;
-    // The computer that was left asks once more, before anything of it has ended.
-    expect(await use()).toMatchObject({ ok: false });
-    expect(providerRefreshes).toBe(asked);
-    runsAt(home);
+    // The computer that was left asks once more. Account refuses it and has no result.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 121_000 });
+    try {
+      expect(await use()).toMatchObject({ ok: false });
+      runsAt(home);
+      // A 403 on the pull cannot tell the new Home whether the provider has answered.
+      expect(await use()).toMatchObject({ ok: false });
+      expect(providerRefreshes).toBe(asked);
+    } finally {
+      vi.useRealTimers();
+    }
+    // Once the unanswered request expires, the new computer can ask with its own proof.
     expect(await use()).toMatchObject({ ok: true });
     expect(providerRefreshes).toBe(asked + 1);
   }
