@@ -70,6 +70,7 @@ import {
   appProxyHeaders,
   appRequestPath,
   requestAppHttp,
+  PluginTunnelError,
   type AppHttpResponse,
   type AppOriginMode,
   type PluginTunnel,
@@ -457,7 +458,7 @@ export class PluginPageGateway {
             cookieHeaders([cookie, ...[result.headers["set-cookie"] ?? []].flat()], "isolated-app"),
           );
         }
-        if (entry) headers["cache-control"] = "private, no-store";
+        if (entry || admitted.page.previewSession) headers["cache-control"] = "private, no-store";
         reply.raw.writeHead(result.status, headers);
         result.body.on("error", () => reply.raw.destroy());
         result.body.pipe(reply.raw);
@@ -986,6 +987,8 @@ export class PluginPageGateway {
         entry.identity.origin === mode.origin
       ) {
         const admitted = await this.#authorize(entry.identity);
+        if (admitted.page.previewSession && (request.method !== "GET" || request.headers.upgrade))
+          throw new Error("A preview must open as a document");
         admittedNow = {
           identity: {
             ...entry.identity,
@@ -1382,6 +1385,14 @@ export class PluginPages {
           input.originMode,
         );
       if (page.previewSession) {
+        if (!(error instanceof PluginTunnelError && error.reason === "preview_offline"))
+          return pages.errorResponse(
+            503,
+            "This preview is unavailable. Check the task’s computer and port, then reload.",
+            input.theme,
+            wantsHtml,
+            input.originMode,
+          );
         const response = pages.errorResponse(
           503,
           "The dev server isn’t running. Waiting for it to start…",

@@ -34,7 +34,9 @@ export const RunnerAppResultSchema = z.strictObject({
   ok: z.boolean(),
   generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   port: z.number().int().min(1024).max(65535).optional(),
-  reason: z.enum(["port_in_use", "termination_unknown", "data_removal_failed"]).optional(),
+  reason: z
+    .enum(["port_in_use", "termination_unknown", "data_removal_failed", "preview_offline"])
+    .optional(),
   error: z.string().max(2_000).optional(),
   logTail: z.string().max(16_384).optional(),
 });

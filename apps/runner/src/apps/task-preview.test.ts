@@ -40,8 +40,11 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
       if (!address || typeof address === "string") throw new Error("Missing port");
       const connect = (port: number, home = 443) =>
         connectTaskPreview(port, home, AbortSignal.timeout(5000));
-      await expect(connect(port, port)).rejects.toThrow();
-      await expect(connect(address.port)).rejects.toThrow();
+      await expect(connect(port, port)).rejects.toThrow("unavailable");
+      await expect(connect(5432)).rejects.toThrow("unavailable");
+      await expect(connect(address.port)).rejects.toThrow("unavailable");
+      await new Promise<void>((resolve) => runner.close(() => resolve()));
+      await expect(connect(address.port)).rejects.toMatchObject({ name: "PreviewOffline" });
       const socket = await connect(port);
       try {
         socket.write("confirmed");

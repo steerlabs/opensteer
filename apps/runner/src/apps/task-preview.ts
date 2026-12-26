@@ -5,7 +5,13 @@ import { connect, type Socket } from "node:net";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-const unavailable = () => new Error("The dev server isn't running.");
+const unavailable = () => new Error("This preview is unavailable.");
+export class PreviewOffline extends Error {
+  override readonly name = "PreviewOffline";
+  constructor() {
+    super("The dev server isn't running.");
+  }
+}
 
 type Owner = { pid: number; user: number; command: string };
 
@@ -73,14 +79,21 @@ export async function connectTaskPreview(
     socket.on("error", () => undefined);
     try {
       await once(socket, "connect", { signal });
-    } catch {
+    } catch (error) {
       socket.destroy();
+      signal.throwIfAborted();
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        code !== "ECONNREFUSED" &&
+        !(host === "::1" && (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT"))
+      )
+        throw unavailable();
       continue;
     }
     const owner = await peer(socket, signal).catch(() => undefined);
     if (!signal.aborted && !socket.destroyed && owner && previewOwner(owner)) return socket;
     socket.destroy();
-    break;
+    throw unavailable();
   }
-  throw unavailable();
+  throw new PreviewOffline();
 }

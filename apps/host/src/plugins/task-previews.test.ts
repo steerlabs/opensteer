@@ -1,3 +1,13 @@
+import { PluginTunnelError } from "./plugin-tunnel.js";
+import Fastify from "fastify";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { connect } from "node:net";
+import { WebSocket, WebSocketServer } from "ws";
+import { PluginPages, PluginPageGateway } from "./plugin-page-gateway.js";
+import { PagesPart } from "./parts/pages-part.js";
+import { closeHttpServerNow } from "@opensteer/shared/httpServer";
+
 import { createId } from "@opensteer/core";
 import { expect, it, vi } from "vitest";
 import { testHostApiContext } from "../server/test-host-api-context.js";
@@ -46,21 +56,13 @@ it("does not publish a preview when the task is unavailable and closes it on the
   expect([...previews.ids()]).toEqual([]);
 });
 
-import Fastify from "fastify";
-import { once } from "node:events";
-import { createServer } from "node:http";
-import { connect } from "node:net";
-import { WebSocket, WebSocketServer } from "ws";
-import { PluginPages, PluginPageGateway } from "./plugin-page-gateway.js";
-import { PagesPart } from "./parts/pages-part.js";
-import { closeHttpServerNow } from "@opensteer/shared/httpServer";
-
 it("isolates HTML, returns on restart, carries hot reload and closes a live socket when the owner closes the preview", async () => {
   const owner = testHostApiContext(createId("user")).session!;
   const task = createId("thread"),
     runner = createId("runner");
   const local = createServer((req, res) => {
     res.setHeader("content-type", "text/html");
+    res.setHeader("cache-control", "public, max-age=300");
     res.end("<h1>" + req.url + "</h1>");
   });
   const hot = new WebSocketServer({ server: local });
@@ -70,10 +72,12 @@ it("isolates HTML, returns on restart, carries hot reload and closes a live sock
   const dest = local.address();
   if (!dest || typeof dest === "string") throw new Error("No server");
   let listening = false;
+  let refused = true;
   const previews = new TaskPreviews(async () => runner, {
     close: () => {},
     connect: async (spec, signal) => {
-      if (!listening || !("preview" in spec)) throw new Error("offline");
+      if (refused || !("preview" in spec)) throw new Error("unavailable");
+      if (!listening) throw new PluginTunnelError("offline", "", "preview_offline");
       const stream = connect({ host: "127.0.0.1", port: spec.port, signal });
       stream.on("error", () => {});
       await once(stream, "connect");
@@ -117,11 +121,21 @@ it("isolates HTML, returns on restart, carries hot reload and closes a live sock
     const cookie = start.headers["set-cookie"]!.toString().split(";")[0]!;
     expect(start.headers.location).toBe("/work?q=1");
     expect((await get(entry.pathname + entry.search)).statusCode).toBe(403);
+    expect((await get("/", cookie)).headers.refresh).toBeUndefined();
+    refused = false;
     const down = await get("/work?q=1", cookie);
     expect(down.statusCode).toBe(503);
     expect(down.headers.refresh).toBe("3");
+    const post = await app.inject({
+      method: "POST",
+      url: "/",
+      headers: { host: entry.host, origin: entry.origin, cookie, accept: "text/html" },
+    });
+    expect(post.statusCode).toBe(503);
+    expect(post.headers.refresh).toBeUndefined();
     listening = true;
     expect((await get("/work?q=1", cookie)).body).toBe("<h1>/work?q=1</h1>");
+    expect((await get("/asset.js", cookie)).headers["cache-control"]).toBe("private, no-store");
     expect((await get("/__opensteer/api/info", cookie)).statusCode).toBe(404);
     const ws = new WebSocket(`ws://127.0.0.1:${address.port}/hot`, {
       headers: { host: entry.host, origin: entry.origin, cookie },

@@ -60,6 +60,7 @@ import {
   computerAppMaxTimeoutMs,
   type HostPluginsSync,
 } from "@opensteer/protocol";
+import { PreviewOffline } from "../apps/task-preview.js";
 import { openAppTunnel } from "../apps/app-tunnel.js";
 import type { HostAppRequest, HostAppsSync } from "@opensteer/protocol";
 import { agentHomeUnpreparedMessage } from "@opensteer/protocol/desktop";
@@ -3325,7 +3326,11 @@ export class AgentsWorkSession implements RunnerWorkSession {
       await this.#sendAppReport({
         ...echo,
         ok: false,
-        ...(error instanceof AppServerError && error.reason ? { reason: error.reason } : {}),
+        ...(error instanceof PreviewOffline
+          ? { reason: "preview_offline" as const }
+          : error instanceof AppServerError && error.reason
+            ? { reason: error.reason }
+            : {}),
         error: (error instanceof Error ? error.message : "App server failed").slice(0, 2_000),
         ...(logTail ? { logTail: logTail.slice(-16_384) } : {}),
       });
