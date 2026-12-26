@@ -2,14 +2,16 @@ import {
   hostLeaseClockMarginMilliseconds,
   hostLeaseLifetimeMilliseconds,
 } from "@opensteer/control-plane-protocol/main-computer";
-import { createId } from "@opensteer/core";
+import { createId, type DeploymentId } from "@opensteer/core";
+import { sql } from "kysely";
+import { statementsSent } from "../database/statements.test-support.js";
 import { createHostCredential, hashCredential } from "../auth/credentials.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { ControlPlaneStore } from "../database/store.js";
 import { abandonDeployment } from "./abandon.js";
-import { deploymentTakeover, MainComputerLeaseStore } from "./lease.js";
+import { leaseRunOut, MainComputerLeaseStore } from "./lease.js";
 import { leaseTransfer } from "./transfers.js";
 import {
   bearer,
@@ -53,11 +55,19 @@ integration("main computer lease", () => {
     mainComputer: { kind: "mac" as const, name: "Tim's MacBook Pro" },
   });
 
+  async function leaseEndsAt(id: DeploymentId) {
+    const row = await database
+      .selectFrom("deployments")
+      .select("leaseExpiresAt")
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+    return row.leaseExpiresAt;
+  }
+
   it("starts a Deployment at epoch 1 with a lease already held", async () => {
     const owner = await insertAccount(database);
     const { host } = await insertMacDeployment(database, owner, undefined, { renewed: false });
-    const takeover = await deploymentTakeover(database, host.deploymentId, new Date());
-    expect(takeover?.allowed).toBe(false);
+    expect(leaseRunOut(await leaseEndsAt(host.deploymentId), new Date())).toBe(false);
     const [listed] = await store.listDeployments(owner);
     expect(listed).toMatchObject({
       epoch: 1,
@@ -72,7 +82,7 @@ integration("main computer lease", () => {
     const owner = await insertAccount(database);
     const { host, credential } = await insertMacDeployment(database, owner);
     await endLease(database, host.deploymentId, clock);
-    expect((await deploymentTakeover(database, host.deploymentId, clock))?.allowed).toBe(true);
+    expect(leaseRunOut(await leaseEndsAt(host.deploymentId), clock)).toBe(true);
 
     const answer = await lease.renew(bearer(credential), request(host));
     expect(answer).toEqual({
@@ -82,19 +92,14 @@ integration("main computer lease", () => {
       leaseGeneration: 1,
       transfer: null,
     });
-    const takeover = await deploymentTakeover(database, host.deploymentId, clock);
-    expect(takeover).toEqual({
-      allowed: false,
-      leaseEndsAt: new Date(
-        clock.getTime() + hostLeaseLifetimeMilliseconds + hostLeaseClockMarginMilliseconds,
-      ),
-    });
+    const end = await leaseEndsAt(host.deploymentId);
+    expect(end).toEqual(
+      new Date(clock.getTime() + hostLeaseLifetimeMilliseconds + hostLeaseClockMarginMilliseconds),
+    );
     // Over only once lifetime and margin both passed.
-    const end = takeover!.leaseEndsAt;
-    expect(
-      (await deploymentTakeover(database, host.deploymentId, new Date(end.getTime() - 1)))?.allowed,
-    ).toBe(false);
-    expect((await deploymentTakeover(database, host.deploymentId, end))?.allowed).toBe(true);
+    expect(leaseRunOut(end, clock)).toBe(false);
+    expect(leaseRunOut(end, new Date(end.getTime() - 1))).toBe(false);
+    expect(leaseRunOut(end, end)).toBe(true);
 
     const [listed] = await store.listDeployments(owner);
     expect(listed).toMatchObject({
@@ -102,6 +107,56 @@ integration("main computer lease", () => {
       leaseExpired: false,
       mainComputer: { kind: "mac", name: "Tim's MacBook Pro", lastSeenAt: clock.toISOString() },
     });
+  });
+
+  it("locks by credential and checks it again in one more read for both renewal and release", async () => {
+    const { host, credential } = await insertMacDeployment(database, await insertAccount(database));
+    const sent = await statementsSent(async () => {
+      await lease.renew(bearer(credential), request(host));
+      await lease.release(bearer(credential), {
+        deploymentId: host.deploymentId,
+        hostInstanceId: host.hostInstanceId,
+        epoch: 1,
+        leaseGeneration: 1,
+      });
+    });
+    const reads = sent.filter((q) =>
+      /^select .*from "(deployments|deployment_credentials)"/iu.test(q),
+    );
+    expect(reads).toHaveLength(4);
+  });
+
+  it("checks a rotation committed while renewal waited for the Deployment lock", async () => {
+    const { host, credential } = await insertMacDeployment(database, await insertAccount(database));
+    // Rotation and renewal are separate requests. The renewal must be able to check out
+    // its own connection while the rotation holds the Deployment lock.
+    await using rotation = createControlPlaneDatabase({
+      connectionString: databaseUrl ?? "postgresql://unconfigured",
+      maxConnections: 1,
+    });
+    let renewal: ReturnType<typeof lease.renew> | undefined;
+    await rotation.transaction().execute(async (tx) => {
+      await tx
+        .selectFrom("deployments")
+        .select("id")
+        .where("id", "=", host.deploymentId)
+        .forNoKeyUpdate()
+        .execute();
+      renewal = lease.renew(bearer(credential), request(host));
+      await expect
+        .poll(async () => {
+          const { rows } = await sql`select 1 from pg_locks
+          where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`.execute(tx);
+          return rows.length;
+        })
+        .toBe(1);
+      await tx
+        .updateTable("deploymentCredentials")
+        .set({ tokenHash: hashCredential(createHostCredential()) })
+        .where("deploymentId", "=", host.deploymentId)
+        .execute();
+    });
+    await expect(renewal).rejects.toMatchObject({ code: "unauthorized" });
   });
 
   it("refuses another instance, another Deployment, a wrong epoch and an unknown credential", async () => {
@@ -204,14 +259,14 @@ integration("main computer lease", () => {
         leaseGeneration,
       }),
     ).resolves.toEqual({ released: true });
-    expect((await deploymentTakeover(database, host.deploymentId, clock))?.allowed).toBe(true);
+    expect(leaseRunOut(await leaseEndsAt(host.deploymentId), clock)).toBe(true);
     const [afterRelease] = await store.listDeployments(owner);
     expect(afterRelease).toMatchObject({
       leaseExpired: true,
       mainComputer: { kind: "mac", name: "Tim's MacBook Pro", signedOut: true },
     });
 
-    // Start new would go ahead now, without waiting an hour (`deploymentTakeover` above). Signed in
+    // Start new would go ahead now, without waiting an hour. Signed in
     // again instead, its Host started anew: it asks for a new lease generation, and the lease
     // clears signedOut.
     await expect(managedLease.renew(bearer(credential), request(host))).resolves.toMatchObject({
@@ -246,7 +301,7 @@ integration("main computer lease", () => {
     await expect(
       lease.renew(bearer(credential), { ...request(host), leaseGeneration: 1 }),
     ).rejects.toMatchObject({ code: "conflict", reason: "main-computer-signed-out" });
-    expect((await deploymentTakeover(database, host.deploymentId, clock))?.allowed).toBe(true);
+    expect(leaseRunOut(await leaseEndsAt(host.deploymentId), clock)).toBe(true);
     const [signedOut] = await store.listDeployments(owner);
     expect(signedOut).toMatchObject({ mainComputer: { signedOut: true } });
     // Released already: a second release says so, and changes nothing.
@@ -259,12 +314,12 @@ integration("main computer lease", () => {
       status: "current",
       leaseGeneration: 2,
     });
-    expect((await deploymentTakeover(database, host.deploymentId, clock))?.allowed).toBe(false);
+    expect(leaseRunOut(await leaseEndsAt(host.deploymentId), clock)).toBe(false);
     // A release from before that start, arriving late, ends nothing and is not reported released.
     await expect(
       lease.release(bearer(credential), { ...fence, leaseGeneration: 1 }),
     ).resolves.toEqual({ released: false });
-    expect((await deploymentTakeover(database, host.deploymentId, clock))?.allowed).toBe(false);
+    expect(leaseRunOut(await leaseEndsAt(host.deploymentId), clock)).toBe(false);
     const [signedIn] = await store.listDeployments(owner);
     expect(signedIn).toMatchObject({ mainComputer: { signedOut: false } });
     // Nor does the older start's renewal take the lease back: its generation is no longer current.
@@ -359,6 +414,6 @@ integration("main computer lease", () => {
       code: "unauthorized",
     });
     // None of the refused calls ended the lease.
-    expect((await deploymentTakeover(database, host.deploymentId, clock))?.allowed).toBe(false);
+    expect(leaseRunOut(await leaseEndsAt(host.deploymentId), clock)).toBe(false);
   });
 });

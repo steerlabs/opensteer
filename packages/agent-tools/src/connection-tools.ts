@@ -29,8 +29,6 @@ const descriptions = {
     "List shared plugin schedules, workflow runs or webhook metadata by pluginId. This read omits workflow outputs and definitions.",
   plugin_resume:
     "Resume plugin input with executionId. Each call waits up to 25 seconds while pending.",
-  opensteer_task_create:
-    "Start a task for the person's agent with their default account and model. Its taskId works with opensteer_task_wait and opensteer_task_read.",
   opensteer_task_read:
     "Read messages or activity of a task run by the person's agent; itemId reads one full item.",
   opensteer_task_queue:
@@ -94,6 +92,15 @@ export function connectionTaskKind(name: string) {
 export function connectionToolDescription(tool: AgentTool, grant: AgentGrant): string {
   if (tool.name === "opensteer_state")
     return connectionStateDescription(connectionStateAreas(grant), grant.scope === "everything");
+  if (tool.name === "opensteer_task_create")
+    return [
+      "Start a task for the person's agent with their default account and model.",
+      ...(connectionStateAreas(grant).includes("devices")
+        ? ["Choose a computer with opensteer_state (devices), or omit computerId for the Home."]
+        : []),
+      "For heavy work on a Cloud Computer, ask the agent to use pcc run -- <command>. It can use an extra computer or wait for a turn locally.",
+      "Use taskId with opensteer_task_wait or opensteer_task_read.",
+    ].join(" ");
   const { apps, phones } = connectionComputerKinds(grant);
   if (
     tool.name === "plugin_call" &&

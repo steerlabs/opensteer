@@ -59,6 +59,7 @@ import { PersonalAccountLinkOperationCipher } from "../account/personal-account-
 import { PersonalRemoteAccountService } from "../account/personal-remote-account.js";
 import { createId, DeploymentIdSchema, HostKeyFingerprintSchema } from "@opensteer/core";
 import { createControlPlaneAuth } from "../auth/auth.js";
+import { statementsSent } from "../database/statements.test-support.js";
 import {
   billingLapseKeptMilliseconds,
   CloudComputerStore,
@@ -2717,6 +2718,15 @@ integration("Cloud Computer Account service", () => {
         epoch: number;
       };
       expect(completed.epoch).toBe(2);
+      // After the flip this computer may still ask who won, but cannot claim again.
+      // Each poll only needs one read of the computer.
+      const reads = await statementsSent(async () => {
+        expect((await cloud.transferHome(bought.id, oidcAuth, "claim")).deploymentId).toBeNull();
+        expect((await cloud.transferHome(bought.id, oidcAuth, "status")).deploymentId).toBe(
+          macHost.deploymentId,
+        );
+      });
+      expect(reads).toHaveLength(2);
       // The flip cut the Mac's connector off (its tunnel deleted after commit), the Mac's old
       // credential fetches nothing, and the Cloud Computer's Host gets the very same address.
       await expect(connectResource()).resolves.toMatchObject({
