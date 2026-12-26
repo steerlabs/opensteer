@@ -1095,7 +1095,7 @@ describe("PersonalDeploymentSupervisor", () => {
     ]);
     const host = fixture.processes.specs[3]!;
     const runner = fixture.processes.specs[4]!;
-    const config = parseHostConfig({ ...host.environment, ...host.secretEnvironment });
+    const config = parseHostConfig({ ...host.environment, ...host.secretInput });
     expect(config.mode).toBe("production");
     expect(config.personal).toMatchObject({
       environmentId: runner.environment.OPENSTEER_ENVIRONMENT_ID,
@@ -1110,9 +1110,7 @@ describe("PersonalDeploymentSupervisor", () => {
     expect(host.environment).not.toHaveProperty("OPENSTEER_RUNNER_DATA_DIR");
     expect(host.environment).not.toHaveProperty("OPENSTEER_LOCAL_WORKSPACE_ROOT");
     expect(host.environment).not.toHaveProperty("OPENSTEER_LOCAL_WORKSPACE_REGISTRY_PATH");
-    expect(host.secretEnvironment?.OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN).toMatch(
-      /^[A-Za-z0-9_-]{43}$/u,
-    );
+    expect(host.secretInput?.OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN).toMatch(/^[A-Za-z0-9_-]{43}$/u);
     expect(runner.environment.OPENSTEER_ENVIRONMENT_ID).toBe(
       host.environment.OPENSTEER_HOSTING_ENVIRONMENT_ID,
     );
@@ -1127,12 +1125,12 @@ describe("PersonalDeploymentSupervisor", () => {
       false,
     );
     expect(JSON.stringify(fixture.files.manifest)).not.toContain(
-      host.secretEnvironment?.OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN,
+      host.secretInput?.OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN,
     );
     expect(fixture.host.bootstrap).toHaveBeenCalledWith(
       expect.any(String),
       expect.any(Object),
-      host.secretEnvironment?.OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN,
+      host.secretInput?.OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN,
       expect.any(AbortSignal),
     );
     expect(fixture.lifecycle).toEqual(
@@ -2062,7 +2060,7 @@ describe("PersonalDeploymentSupervisor", () => {
     // One token, two halves: the Host pre-registers the enrollment and the
     // messaging service redeems it, exactly as the compose stack does.
     expect(messaging.secretInput?.OPENSTEER_RUNNER_ENROLLMENT_TOKEN).toBe("m".repeat(64));
-    expect(host.secretEnvironment?.OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN).toBe(
+    expect(host.secretInput?.OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN).toBe(
       "m".repeat(64),
     );
     expect(messaging.environment).not.toHaveProperty("OPENSTEER_RUNNER_ENROLLMENT_TOKEN");
@@ -2249,7 +2247,7 @@ describe("PersonalDeploymentSupervisor", () => {
 
     const host = specsOf(fixture, "host")[0]!;
     const demandUrl = host.environment.OPENSTEER_MESSAGING_DEMAND_URL;
-    const demandToken = host.secretEnvironment?.OPENSTEER_MESSAGING_DEMAND_TOKEN;
+    const demandToken = host.secretInput?.OPENSTEER_MESSAGING_DEMAND_TOKEN;
     expect(demandUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/ensure-messaging$/);
     expect(demandToken).toBeTruthy();
 
@@ -2637,9 +2635,9 @@ describe("PersonalDeploymentSupervisor", () => {
         secondHostSpec.environment.OPENSTEER_CANONICAL_ORIGIN,
       );
       const { OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: firstClaim, ...firstSecrets } =
-        firstHostSpec.secretEnvironment!;
+        firstHostSpec.secretInput!;
       const { OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: secondClaim, ...secondSecrets } =
-        secondHostSpec.secretEnvironment!;
+        secondHostSpec.secretInput!;
       expect(secondSecrets).toEqual(firstSecrets);
 
       // Failure mode: the supervisor keeps the dead Host's owner claim or runtime
@@ -5620,8 +5618,8 @@ describe("this Mac's own Opensteer moving", () => {
         OPENSTEER_HOST_INSTANCE_ID: input.hostInstanceId,
         OPENSTEER_MAIN_COMPUTER: "mac",
       });
-      expect(adopt.secretInput).toBeUndefined();
-      expect(adopt.secretEnvironment).toHaveProperty("OPENSTEER_DATABASE_URL");
+      expect(adopt.secretInput).toHaveProperty("OPENSTEER_DATABASE_URL");
+      expect(adopt.secretInput).not.toHaveProperty("OPENSTEER_PERSONAL_CREDENTIAL_KEY");
       // PostgreSQL ran for the adoption only; the Host never started.
       expect(fixture.lifecycle).toContain("postgresql.spawn");
       expect(fixture.lifecycle).not.toContain("host.spawn");
@@ -5641,11 +5639,56 @@ describe("this Mac's own Opensteer moving", () => {
       const hostStart = fixture.processes.specs.find(
         (spec) => spec.component === "host" && !spec.arguments.includes("adopt"),
       );
-      expect(hostStart?.secretInput).toEqual({ OPENSTEER_PERSONAL_CREDENTIAL_KEY: adoptedKey });
+      expect(hostStart?.secretInput?.OPENSTEER_PERSONAL_CREDENTIAL_KEY).toBe(adoptedKey);
       await fixture.supervisor.stop();
     } finally {
       await rm(directory, { force: true, recursive: true });
     }
+  });
+
+  it("readies the Home kept here with all that a Host's configuration needs", async () => {
+    const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+    const copyKept = vi.fn(async () => undefined);
+    const fixture = supervisorFixture(configured, undefined, undefined, undefined, {
+      shelf: { ...fakeShelf(), copyKept } as never,
+    });
+    const kept = createId("hostInstance");
+    const input = {
+      deploymentId: configured.deploymentId,
+      name: configured.name,
+      hostInstanceId: configured.hostInstanceId,
+      transferId: "dtr_1",
+      archivePath: "/move/archive",
+      arrivedPath: "/move/arrived",
+      dataKeyPath: "/move/data-key",
+      completionTokenPath: "/move/completion-token",
+      fromEpoch: 4,
+      connectGeneration: 2,
+      runner: null,
+      kept,
+    };
+    await fixture.supervisor.adopt(input);
+    expect(copyKept).toHaveBeenCalledWith(
+      { deploymentId: input.deploymentId, hostInstanceId: kept },
+      input.hostInstanceId,
+    );
+    const restored = fixture.processes.specs.find((spec) => spec.arguments.includes("restored"))!;
+    expect(restored.arguments.slice(1)).toEqual([
+      "restored",
+      "--transfer-id",
+      "dtr_1",
+      "--completion-token-file",
+      "/move/completion-token",
+      "--from-epoch",
+      "4",
+      "--connect-generation",
+      "2",
+    ]);
+    expect(restored.secretInput).not.toHaveProperty("OPENSTEER_PERSONAL_CREDENTIAL_KEY");
+    // `deployment-transfer` reads the Host's configuration before anything else.
+    const config = parseHostConfig({ ...restored.environment, ...restored.secretInput });
+    expect(config.databaseUrl).toContain("postgres");
+    await fixture.supervisor.stop();
   });
 
   it("brings what travels ahead beside Agent home, for as long as one command may run", async () => {

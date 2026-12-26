@@ -110,7 +110,10 @@ final class PhonePasscodeTests: BrokerTestCase {
     try broker.windowOpened()
     try await broker.savePasscode(
       "123456", for: PhoneRow(Wire.Phone(id: phone, name: "Work iPhone"), saved: nil))
-    try await broker.eraseVault()
+    let vault = try unwrap(try await desktop.call("vault.current").result?["vault"]?.string)
+    try await broker.eraseVault(named: "another")
+    same(try await passcode(desktop)?["value"], .string("123456"), "another vault's removal")
+    try await broker.eraseVault(named: vault)
     same(try await passcode(desktop), kept(.notSaved))
     do {
       try await broker.savePasscode(

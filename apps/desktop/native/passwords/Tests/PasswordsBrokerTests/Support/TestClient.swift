@@ -121,6 +121,11 @@ final class TestClient: @unchecked Sendable {
       if case .error(let code, _) = self { return code }
       return nil
     }
+
+    var errorMessage: String? {
+      if case .error(_, let message) = self { return message }
+      return nil
+    }
   }
 
   struct Timeout: Error {}

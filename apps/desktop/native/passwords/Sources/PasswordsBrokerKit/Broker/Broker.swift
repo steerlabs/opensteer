@@ -97,6 +97,7 @@ public final class Broker: IPCServerDelegate {
 
   /// Reads the vault's condition and the setting. Call before serving.
   public func load() async {
+    await vault.takeInLists()
     condition = await vault.examine()
     agentSignInsSetting = await vault.agentSignIns()
     personFillSetting = await vault.personFill()
@@ -234,9 +235,17 @@ public final class Broker: IPCServerDelegate {
         guard let status = self.status else { throw self.unavailableFailure }
         self.reply(call, status.json(protocolVersion: version))
       }
-    case .vaultErase:
+    case .vaultCurrent:
       try Wire.empty(params)
-      whenExamined(call) { self.eraseVault(call: call) }
+      nameVault(call: call)
+    case .vaultErase:
+      // An erase names its vault; an earlier desktop's names none.
+      guard params != .object([:]) else {
+        throw Wire.Failure(
+          .unavailable, "Update Opensteer on this Mac before it erases saved passwords.")
+      }
+      let asked = try Wire.VaultName(json: params)
+      whenExamined(call) { self.eraseVault(named: asked.vault, call: call) }
     case .windowOpen:
       phones = try Wire.WindowOpenParams(json: params).phones
       reply(call, Wire.emptyResult)
@@ -1288,7 +1297,7 @@ public final class Broker: IPCServerDelegate {
 
   public func startFresh() async throws {
     guard case .needsReset = condition else { throw VaultServiceError.notReady }
-    endImport()
+    await letGo()
     apply(try await vault.startFresh())
     agentSignInsSetting = await vault.agentSignIns()
     personFillSetting = await vault.personFill()
@@ -1297,10 +1306,37 @@ public final class Broker: IPCServerDelegate {
     publish()
   }
 
-  private func eraseVault(call: HeldCall) {
+  /// Before a vault goes: ends all that uses it, and lets its lists be written to the end, so that
+  /// nothing of it comes after, into its folder or a newer vault's.
+  private func letGo() async {
+    for transaction in Array(transactions.values) {
+      end(
+        transaction, outcome: nil,
+        failure: Wire.Failure(.unavailable, "Saved passwords on this Mac were erased."))
+    }
+    windowClosed()
+    dropSaves()
+    await activity.flush()
+    await personActivity.flush()
+    await personSaves.flush()
+  }
+
+  private func nameVault(call: HeldCall) {
     Task { @MainActor in
       do {
-        try await self.eraseVault()
+        self.reply(call, Wire.VaultName(vault: try await self.vault.name()).json)
+      } catch {
+        self.reply(
+          call,
+          failure: Wire.Failure(.internal, "Opensteer Passwords could not look at its vault."))
+      }
+    }
+  }
+
+  private func eraseVault(named name: String, call: HeldCall) {
+    Task { @MainActor in
+      do {
+        try await self.eraseVault(named: name)
         self.reply(call, Wire.emptyResult)
       } catch {
         self.reply(
@@ -1310,20 +1346,22 @@ public final class Broker: IPCServerDelegate {
     }
   }
 
-  /// Erases saved passwords, cards, grants, and protected keys when this Mac is removed.
-  public func eraseVault() async throws {
-    for transaction in Array(transactions.values) {
-      end(
-        transaction, outcome: nil,
-        failure: Wire.Failure(.unavailable, "Saved passwords on this Mac were erased."))
+  /// Erases the vault of that name, with its lists and keys, when this Mac is removed. Of another
+  /// one nothing is touched, not even a sign-in under way.
+  public func eraseVault(named name: String) async throws {
+    let present = try await vault.name()
+    guard present == name || present == VaultService.noVault else { return }
+    await letGo()
+    do {
+      guard let next = try await vault.erase(named: name) else { return }
+      apply(next)
+    } catch {
+      await reload()
+      throw error
     }
-    windowClosed()
-    dropSaves()
-    apply(try await vault.erase())
     agentSignInsSetting = await vault.agentSignIns()
     personFillSetting = await vault.personFill()
     personSaveSetting = await vault.personSave()
-    await activity.clear()
     await readContents()
     publish()
   }

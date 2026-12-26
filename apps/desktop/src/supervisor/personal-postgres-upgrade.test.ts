@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -261,6 +261,90 @@ describe("upgradePersonalPostgres", () => {
     expect(await readFile(path.join(staged, "PG_VERSION"), "utf8")).toBe("18\n");
     expect((await readPostgresUpgradeJournal(fixture.deploymentRoot))?.step).toBe("swapped");
   });
+
+  // Why the restore guide (docs/security/casa-key-custody-and-verification.md) moves nothing while
+  // an upgrade is unfinished: what the next start makes of a copy put back by hand beside one.
+  it.each([
+    { left: "restored", next: "puts its own database in place of the copy" },
+    { left: "swapped", next: "refuses to start, and changes nothing" },
+  ])("beside an upgrade left at $left, the next start $next", async ({ left }) => {
+    const fixture = await createFixture({ databases: ["postgres"] });
+    await expect(
+      upgradePersonalPostgres({
+        ...fixture.input(),
+        onStep: (step) => {
+          if (step === left) throw new Error("power loss");
+        },
+      }),
+    ).rejects.toThrow("power loss");
+    const { snapshotName } = (await readPostgresUpgradeJournal(fixture.deploymentRoot))!;
+    const live = path.join(fixture.postgresDir, "PG_VERSION");
+    const copy = path.join(fixture.postgresDir, "restored-by-hand");
+    await rename(fixture.postgresDir, `${fixture.postgresDir}.before-restore`);
+    await mkdir(fixture.postgresDir);
+    await writeFile(live, "17\n");
+    await writeFile(copy, "yes");
+
+    const archived = path.join(fixture.deploymentRoot, "snapshots", snapshotName, "postgres");
+    if (left === "restored") {
+      await upgradePersonalPostgres(fixture.input());
+      expect(await readFile(live, "utf8")).toBe("18\n");
+      expect(await readdir(archived)).toContain("restored-by-hand");
+    } else {
+      await expect(upgradePersonalPostgres(fixture.input())).rejects.toThrow("Nothing was changed");
+      expect(await readFile(live, "utf8")).toBe("17\n");
+      expect(await readFile(path.join(archived, "PG_VERSION"), "utf8")).toBe("17\n");
+    }
+    expect(await readdir(fixture.postgresDir)).toEqual(
+      left === "restored"
+        ? expect.not.arrayContaining(["restored-by-hand"])
+        : expect.arrayContaining(["restored-by-hand"]),
+    );
+  });
+
+  it.each(["restored", "swapped"])(
+    "deletes the oldest of three snapshots when it finishes an upgrade left at %s, never a copy outside",
+    async (left) => {
+      const fixture = await createFixture({ databases: ["postgres"] });
+      const snapshots = path.join(fixture.deploymentRoot, "snapshots");
+      const names = ["01", "02", "03"].map((day) => `202611${day}T000000Z-1.2.${Number(day)}`);
+      for (const name of names) {
+        await mkdir(path.join(snapshots, name, "postgres"), { recursive: true });
+        await writeFile(path.join(snapshots, name, "postgres", "PG_VERSION"), "17\n");
+        await writeFile(path.join(snapshots, name, "postgres", "contents"), name);
+        await writeFile(
+          path.join(snapshots, name, "snapshot.json"),
+          JSON.stringify({
+            createdAt: "2026-11-01T00:00:00.000Z",
+            fromRelease: fixture.fromRelease,
+          }),
+        );
+      }
+      await expect(
+        upgradePersonalPostgres({
+          ...fixture.input(),
+          onStep: (step) => {
+            if (step === left) throw new Error("power loss");
+          },
+        }),
+      ).rejects.toThrow("power loss");
+      // Steps 2 and 3 of the restore guide: the copy first, and only then the app once more.
+      const chosen = path.join(fixture.deploymentRoot, "chosen");
+      await cp(path.join(snapshots, names[0]!), chosen, { recursive: true });
+      await upgradePersonalPostgres(fixture.input());
+      await finalizeInterruptedPostgresUpgrade(fixture.deploymentRoot);
+
+      const kept = await readdir(snapshots);
+      expect(kept).not.toContain(names[0]);
+      expect(kept).toEqual(expect.arrayContaining(names.slice(1)));
+      const rest = await readdir(fixture.deploymentRoot);
+      expect(rest.filter((name) => name.startsWith("postgres-upgrade"))).toEqual([]);
+      expect(await readFile(path.join(chosen, "postgres", "contents"), "utf8")).toBe(names[0]);
+      expect(JSON.parse(await readFile(path.join(chosen, "snapshot.json"), "utf8"))).toMatchObject({
+        fromRelease: { postgresMajor: 17 },
+      });
+    },
+  );
 
   it("finalizes an interrupted journal left after manifest commit", async () => {
     const fixture = await createFixture({ databases: ["postgres"] });

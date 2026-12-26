@@ -22,6 +22,7 @@ public enum Wire {
     case saveCommit = "save.commit"
     case saveCancel = "save.cancel"
     case status
+    case vaultCurrent = "vault.current"
     case vaultErase = "vault.erase"
     case windowOpen = "window.open"
     case signInProbe = "signin.probe"
@@ -279,6 +280,21 @@ public enum Wire {
     }
 
     public var json: JSONValue { .object(["transactionId": .string(transactionId)]) }
+  }
+
+  /// Which vault: what `vault.current` answers and `vault.erase` is for.
+  public struct VaultName: Equatable, Sendable {
+    public let vault: String
+
+    public init(vault: String) {
+      self.vault = vault
+    }
+
+    public init(json: JSONValue) throws {
+      vault = try string(try strict(json, ["vault"]), "vault")
+    }
+
+    public var json: JSONValue { .object(["vault": .string(vault)]) }
   }
 
   public enum ReleaseField: String, CaseIterable, Sendable {

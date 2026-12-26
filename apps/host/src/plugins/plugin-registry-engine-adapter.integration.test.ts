@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
 import type { UserId } from "@opensteer/core";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as PgClient from "@effect/sql-pg/PgClient";
 import {
   createDatabase,
   withDatabaseTransaction,
@@ -70,17 +68,10 @@ import {
 } from "@opensteer/database/test-support/migrations";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { emptyPublicSchema } from "@opensteer/database/test-support/released-home";
-import { makePluginEngineStorage } from "@opensteer/plugin-engine-sdk";
-import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
-import { Digest, SecureRandom } from "effect/crypto";
-import { SqlClient } from "effect/sql";
 import { sql, type Kysely } from "kysely";
 import { beforeEach, expect, it } from "vitest";
-import {
-  migrateEngineProduct,
-  settleRestoredPluginWork,
-  skipRestoredPluginSchedules,
-} from "./engine-storage.js";
+import { createEngineSchema } from "./engine-schema.test-support.js";
+import { settleRestoredPluginWork, skipRestoredPluginSchedules } from "./engine-storage.js";
 
 /** The engine catalogue adapter on the engine's own schema, built by the engine's migrations. */
 
@@ -136,36 +127,10 @@ beforeEach(async (context) => {
   });
 });
 
-/** The engine's tables as `startEngine` creates them, optionally without its product tables. */
-async function createEngineSchema(product: boolean) {
-  const runtime = ManagedRuntime.make(
-    Layer.mergeAll(
-      NodeServices.layer,
-      Digest.layerWebCrypto,
-      SecureRandom.layerWebCrypto,
-      PgClient.layer({
-        url: Redacted.make(url),
-        startupParameters: { search_path: "plugin_engine", timezone: "UTC" },
-        maxConnections: 1,
-      }),
-    ),
-  );
-  try {
-    await runtime.runPromise(
-      Effect.gen(function* () {
-        const client = yield* SqlClient.SqlClient;
-        yield* client.unsafe("CREATE SCHEMA IF NOT EXISTS plugin_engine");
-        const storage = yield* makePluginEngineStorage({ provider: "postgresql" });
-        yield* storage.migrate;
-        if (product) {
-          yield* migrateEngineProduct(client);
-          yield* client`select public.install_engine_plugin_registry_adapter()`;
-        }
-      }),
-    );
-  } finally {
-    await runtime.dispose();
-  }
+/** The engine's tables, with its product tables and their registry triggers or without them. */
+async function createEngine(product: boolean) {
+  await createEngineSchema(url, product);
+  if (product) await sql`select public.install_engine_plugin_registry_adapter()`.execute(database);
 }
 
 /** The rows the engine writes for an install: a deployment of a code, and the app naming it. */
@@ -203,7 +168,7 @@ it("installs on an engine created after the Home migration and frees a renamed p
   await sql.raw(emptyPublicSchema()).execute(database);
   await migrateToLatest(database, stage4);
   await seedPersonalFixture(database, "/tmp/engine-adapter");
-  await createEngineSchema(true);
+  await createEngine(true);
   expect(
     (
       await sql<{ table: string }>`select c.relname as table from pg_trigger t
@@ -302,7 +267,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     },
   });
   await seedPersonalFixture(database, "/tmp/engine-adapter");
-  await createEngineSchema(false);
+  await createEngine(false);
   expect(
     (
       await sql<{
@@ -324,7 +289,7 @@ it("migrates engine tables that predate the product tables, then installs the re
   const ownerId = await owner();
   expect(await registry.get(ownerId, id)).toMatchObject({ namespace: "notes", activeVersion: 1 });
 
-  await createEngineSchema(true);
+  await createEngine(true);
   await sql`insert into opensteer_resource_creations (owner, key, kind, result)
     values ('personal', 'install-key', 'plugin', jsonb_build_object('status','installed','origin','files',
       'plugin', jsonb_build_object('id', ${id}::text), 'version', jsonb_build_object('id','dpl_first')))`.execute(
@@ -464,7 +429,7 @@ it("migrates engine tables that predate the product tables, then installs the re
 });
 
 it("does not replay the engine's saved work or a tick due before Resume", async () => {
-  await createEngineSchema(false);
+  await createEngine(false);
   await sql`insert into plugin_engine_workflow_runs
     (id,app,owner,start_key,deployment,name,accounts,status,encrypted,created_at)
     select s,'fixture','personal',s,'v1','job','{}',s,''::bytea,now()

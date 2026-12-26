@@ -53,6 +53,25 @@ it("says that signing in again failed, and takes it back on the next try", async
   expect(alert()).toBe("Couldn't confirm you were signed in.");
 });
 
+it("says it when the passwords saved on a removed computer stayed there", async () => {
+  const kept = "This Mac was removed. The passwords saved on it were kept.";
+  const removed = (passwordsKept: boolean) => (
+    <DeviceRemovedScreen
+      bridge={bridge() as never}
+      deploymentId={deploymentId}
+      detail={kept}
+      name="Studio"
+      onConnectAgain={() => undefined}
+      passwordsKept={passwordsKept}
+      unconfirmed={false}
+    />
+  );
+  await show(removed(false));
+  expect(document.body.textContent).not.toContain(kept);
+  await show(removed(true));
+  expect(document.body.textContent).toContain(kept);
+});
+
 it("says the Mac app's own reason when a removed computer can't connect again", async () => {
   const refusing = bridge();
   refusing.setUpDevice.mockRejectedValueOnce(desktopRefusal("Studio is asleep. Wake it first."));

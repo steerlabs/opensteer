@@ -49,6 +49,9 @@ export interface IMessageCursorStore {
 }
 
 const pageSize = 100;
+const positionGuidMaxLength = 256;
+/** Well within the minute the app keeps the account for this channel after a poll. */
+const maxRefusedPauseMs = 30_000;
 
 /**
  * iMessage through this Mac's Messages, read and sent by Opensteer Messages.
@@ -107,7 +110,9 @@ export function createIMessageAdapter(options: {
           throw stop(issue("imessage.desktop_missing", "configuration", desktopMissing));
         messages.use(input.app);
         let cursor = await startingCursor(cursors, input.accountId, input.initialCursor);
+        let read = cursor.rowId;
         let ready = false;
+        let refused = 0;
         while (!input.signal.aborted) {
           let polled: IMessageResult<"imessage/poll">;
           try {
@@ -131,18 +136,23 @@ export function createIMessageAdapter(options: {
           }
           const moved = await deliver(
             polled.rows,
-            cursor,
+            { cursor, read },
             input.expectedAccountExternalId,
-            input.onEvent,
+            input,
           );
+          refused = moved.complete ? 0 : moved.read > read ? 1 : refused + 1;
+          read = moved.read;
           if (moved.cursor !== cursor) {
             cursor = moved.cursor;
             await cursors.write(input.accountId, encodeCursor(cursor));
           }
-          // A full page may have more behind it; a short one, or one the Host
-          // refused part of, waits for the next round.
+          // A full page may have more behind it; a short one waits for the next
+          // round, and one the Host refused part of longer each time.
           if (moved.complete && polled.rows.length === pageSize) continue;
-          await delay(pollIntervalMs, undefined, { signal: input.signal }).catch(() => undefined);
+          const pause = refused
+            ? Math.min(maxRefusedPauseMs, pollIntervalMs * 2 ** refused)
+            : pollIntervalMs;
+          await delay(pause, undefined, { signal: input.signal }).catch(() => undefined);
         }
       },
     },
@@ -189,34 +199,56 @@ export function createIMessageAdapter(options: {
 const desktopMissing = "iMessage needs the Opensteer desktop app on this Mac.";
 const signedOut = "Messages on this Mac is not signed in to iMessage.";
 
+/** What a channel has read of its history: `cursor` to come back to, and every row up to `read`. */
+interface Place {
+  readonly cursor: IMessagePosition;
+  readonly read: number;
+}
+
 /**
  * The texts in one page, each recorded by the Host before the cursor passes
- * it. `complete` is false when the Host refused one: the cursor stops before
- * it, and the next round asks for it again.
+ * it. `complete` is false when the Host did not record one: the cursor stops
+ * before it, and the next round asks for it again.
+ *
+ * The cursor stays on the last row with a guid it can hold, by which the app
+ * can tell a history rebuilt since. Only a whole page without one moves it
+ * regardless.
  */
 async function deliver(
   rows: readonly IMessageRow[],
-  from: IMessagePosition,
+  from: Place,
   accountExternalId: string,
-  onEvent: (event: NormalizedChannelEvent) => Promise<void>,
-): Promise<{ readonly complete: boolean; readonly cursor: IMessagePosition }> {
-  let cursor = from;
+  {
+    onEvent,
+    onPassedOver,
+  }: {
+    readonly onEvent: (event: NormalizedChannelEvent) => Promise<void>;
+    readonly onPassedOver: (providerMessageId: string, why: string) => void;
+  },
+): Promise<Place & { readonly complete: boolean }> {
+  let { cursor, read } = from;
   for (const row of rows) {
-    if (row.message) {
+    if (row.rowId <= read) continue;
+    if (row.message === "unreadable") {
+      onPassedOver(row.guid, "Messages holds it in a form Opensteer does not read");
+    } else if (row.message) {
       try {
         await onEvent(normalized(row, row.message, accountExternalId));
       } catch {
-        return { complete: false, cursor };
+        return { complete: false, cursor, read };
       }
     }
-    cursor = { guid: row.guid || null, rowId: row.rowId };
+    read = row.rowId;
+    if (row.guid && row.guid.length <= positionGuidMaxLength)
+      cursor = { guid: row.guid, rowId: read };
   }
-  return { complete: true, cursor };
+  if (rows.length === pageSize && cursor === from.cursor) cursor = { guid: null, rowId: read };
+  return { complete: true, cursor, read };
 }
 
 function normalized(
   row: IMessageRow,
-  message: NonNullable<IMessageRow["message"]>,
+  message: Exclude<IMessageRow["message"], "unreadable" | null>,
   accountExternalId: string,
 ): NormalizedChannelEvent {
   // The form the owner's handles were linked in; an address of no known form
@@ -224,7 +256,8 @@ function normalized(
   const sender = normalizePersonalAddress(message.handle) ?? message.handle;
   return {
     accountExternalId,
-    actor: { displayName: message.handle, externalUserId: sender },
+    // A Home of an earlier version takes a name of up to 160 characters.
+    actor: { displayName: message.handle.slice(0, 160).toWellFormed(), externalUserId: sender },
     content: [{ text: message.text, type: "text" }],
     // A one-to-one conversation is the sender: v1 has no other kind.
     conversation: {
@@ -324,7 +357,7 @@ export function decodeCursor(cursor: string): IMessagePosition | null {
   if (!/^\d{1,16}$/u.test(rowText)) return null;
   const rowId = Number(rowText);
   const guid = cursor.slice(separator + 1);
-  if (!Number.isSafeInteger(rowId) || guid.length > 256) return null;
+  if (!Number.isSafeInteger(rowId) || guid.length > positionGuidMaxLength) return null;
   return { guid: guid.length > 0 ? guid : null, rowId };
 }
 

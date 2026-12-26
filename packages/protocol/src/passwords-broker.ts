@@ -46,6 +46,7 @@ export const PasswordsBrokerMethodSchema = z.enum([
   "save.commit",
   "save.cancel",
   "status",
+  "vault.current",
   "vault.erase",
   "window.open",
   "signin.probe",
@@ -86,6 +87,8 @@ export type PasswordsBrokerReply = z.infer<typeof PasswordsBrokerReplySchema>;
 
 export const PasswordsBrokerEmptySchema = z.strictObject({});
 
+/** Which vault, as the broker calls it: `none` while there is none. */
+export const PasswordsBrokerVaultNameSchema = z.strictObject({ vault: z.string().min(1).max(200) });
 /** An iPhone this Mac drives, by the ID this Mac knows it by. */
 const PasswordsBrokerPhoneIdSchema = z.string().min(1).max(128);
 /** The window offers to save a passcode for each of these iPhones. */
@@ -449,7 +452,8 @@ export const passwordsBrokerRequests = {
   "signin.request": PasswordsBrokerSignInRequestParamsSchema,
   "signin.release": PasswordsBrokerSignInReleaseParamsSchema,
   status: PasswordsBrokerEmptySchema,
-  "vault.erase": PasswordsBrokerEmptySchema,
+  "vault.current": PasswordsBrokerEmptySchema,
+  "vault.erase": PasswordsBrokerVaultNameSchema,
   "window.open": PasswordsBrokerWindowOpenParamsSchema,
 } as const satisfies Record<PasswordsBrokerMethod, z.ZodType>;
 
@@ -474,6 +478,7 @@ export const passwordsBrokerResults = {
   "signin.request": PasswordsBrokerSignInDecisionSchema,
   "signin.release": PasswordsBrokerSignInReleaseResultSchema,
   status: PasswordsBrokerStatusSchema,
+  "vault.current": PasswordsBrokerVaultNameSchema,
   "vault.erase": PasswordsBrokerEmptySchema,
   "window.open": PasswordsBrokerEmptySchema,
 } as const satisfies Record<PasswordsBrokerMethod, z.ZodType>;

@@ -1,8 +1,9 @@
 # Opensteer Passwords
 
 Each Mac stores its own logins, cards and iPhone passcodes. They stay on that Mac
-without sync or backup. Choosing **Start fresh** to erase this Mac's Opensteer also
-erases its vault.
+without sync or backup. Removing a Mac from Opensteer erases its vault and its list of
+recent sign-ins. If a Mac can't open its vault, **Start Fresh** in the Passwords window
+does the same.
 
 A website in Opensteer uses the vault on the Mac running its browser. Cloud Computer
 and Linux browsers have no vault. Supported native app sign-ins use the main Mac's

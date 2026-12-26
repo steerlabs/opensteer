@@ -19,6 +19,8 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
   } finally {
     delete environment.OPENSTEER_AUTH_SECRET;
     delete environment.OPENSTEER_AUTH_SECRET_FILE;
+    delete environment.OPENSTEER_DATABASE_URL;
+    delete environment.OPENSTEER_DATABASE_URL_FILE;
     delete environment.OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN;
     delete environment.OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN_FILE;
     delete environment.OPENSTEER_INITIAL_OWNER_ENROLLMENT_TOKEN_DIGEST;
@@ -27,6 +29,10 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
     delete environment.OPENSTEER_NATIVE_MODEL_API_KEY_FILE;
     delete environment.OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN;
     delete environment.OPENSTEER_INITIAL_MAIN_RUNNER_ENROLLMENT_TOKEN_FILE;
+    delete environment.OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN;
+    delete environment.OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN_FILE;
+    delete environment.OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN;
+    delete environment.OPENSTEER_MESSAGING_DEMAND_TOKEN;
     delete environment.OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET;
     delete environment.OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET_FILE;
     delete environment.OPENSTEER_PROBLEM_REPORTS_TOKEN;

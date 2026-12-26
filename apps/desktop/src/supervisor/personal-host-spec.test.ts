@@ -42,7 +42,7 @@ function spec(extraCertificateAuthorities?: string | null, track?: "beta" | "sta
     } as never,
     {
       credentialKey: "c".repeat(43),
-      databasePassword: "database",
+      databasePassword: "database-password",
       hostAuthSecret: "auth-secret",
       messagingEnrollmentToken: "messaging-enrollment",
     } as never,
@@ -54,7 +54,7 @@ function spec(extraCertificateAuthorities?: string | null, track?: "beta" | "sta
     null,
     extraCertificateAuthorities,
     null,
-    null,
+    { token: "demand-token", url: "http://127.0.0.1:45213/ensure-messaging" },
     track,
   );
 }
@@ -65,11 +65,28 @@ describe("the Host's environment", () => {
     expect(spec(null, "beta").environment.OPENSTEER_RELEASE_TRACK).toBe("beta");
   });
 
-  it("delivers the Personal credential key only through the startup pipe", () => {
-    const { environment, secretEnvironment, secretInput, arguments: args } = spec();
-    expect(environment.OPENSTEER_CREDENTIAL_KEY_PATH).toBe(personalCredentialKeySource);
-    expect(secretInput).toEqual({ [personalCredentialKeySecret]: "c".repeat(43) });
-    expect(JSON.stringify({ environment, secretEnvironment, args })).not.toContain("c".repeat(43));
+  it("delivers every secret only through the startup pipe", () => {
+    const { secretInput, ...visible } = spec();
+    expect(visible.environment.OPENSTEER_CREDENTIAL_KEY_PATH).toBe(personalCredentialKeySource);
+    expect(secretInput).toEqual({
+      [personalCredentialKeySecret]: "c".repeat(43),
+      OPENSTEER_AUTH_SECRET: "auth-secret",
+      OPENSTEER_DATABASE_URL: expect.stringContaining(":database-password@"),
+      OPENSTEER_INITIAL_MESSAGING_RUNNER_ENROLLMENT_TOKEN: "messaging-enrollment",
+      OPENSTEER_LOCAL_OWNER_CLAIM_TOKEN: "owner-claim",
+      OPENSTEER_MESSAGING_DEMAND_TOKEN: "demand-token",
+    });
+    // The environment and arguments of the running Host hold none of them.
+    const readable = JSON.stringify(visible);
+    for (const secret of [
+      "c".repeat(43),
+      "auth-secret",
+      "database-password",
+      "messaging-enrollment",
+      "owner-claim",
+      "demand-token",
+    ])
+      expect(readable).not.toContain(secret);
   });
 
   it("starts this Mac's own Opensteer as a managed main computer with the bundled PostgreSQL tools", () => {
@@ -93,8 +110,8 @@ describe("the Host's environment", () => {
     const before = process.env["NODE_OPTIONS"];
     process.env["NODE_OPTIONS"] = "--require /tmp/anything.js";
     try {
-      const { environment, secretEnvironment } = spec("/etc/company/roots.pem");
-      expect({ ...environment, ...secretEnvironment }).not.toHaveProperty("NODE_OPTIONS");
+      const { environment, secretInput } = spec("/etc/company/roots.pem");
+      expect({ ...environment, ...secretInput }).not.toHaveProperty("NODE_OPTIONS");
     } finally {
       if (before === undefined) delete process.env["NODE_OPTIONS"];
       else process.env["NODE_OPTIONS"] = before;

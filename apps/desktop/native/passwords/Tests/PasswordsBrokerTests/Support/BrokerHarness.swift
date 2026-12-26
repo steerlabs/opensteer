@@ -32,14 +32,20 @@ final class BrokerHarness {
   /// The store the broker's vault uses, when the test controls it.
   let controlled: ControlledStore?
 
+  /// `existing` is the folder an earlier broker left, as after a restart.
   init(
     secureEnclave: Bool = true,
-    controlledStore: Bool = false
+    controlledStore: Bool = false,
+    existing: URL? = nil
   ) throws {
-    directory = URL(fileURLWithPath: "/tmp", isDirectory: true)
+    directory =
+      existing
+      ?? URL(fileURLWithPath: "/tmp", isDirectory: true)
       .appendingPathComponent("pwb-\(UUID().uuidString.prefix(8))", isDirectory: true)
-    try FileManager.default.createDirectory(
-      at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    if existing == nil {
+      try FileManager.default.createDirectory(
+        at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    }
     paths = BrokerPaths(root: directory)
     protected = try FileProtectedStore(directory: paths.protectedFiles)
     keys = SoftwareOwnerKeys(isAvailable: secureEnclave)
@@ -85,13 +91,13 @@ final class BrokerHarness {
     return client
   }
 
-  func stop() async {
+  func stop(keepingFiles: Bool = false) async {
     server?.stop()
     for client in clients { client.close() }
     await activity.flush()
     await personActivity.flush()
     await personSaves.flush()
-    try? FileManager.default.removeItem(at: directory)
+    if !keepingFiles { try? FileManager.default.removeItem(at: directory) }
   }
 
   /// The vault as it is on disk, opened afresh.

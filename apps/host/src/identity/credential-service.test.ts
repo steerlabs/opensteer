@@ -1,10 +1,8 @@
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
-  closeSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -15,47 +13,29 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { OpensteerStore } from "@opensteer/database";
-import {
-  personalCredentialKeySecret,
-  personalCredentialKeySource,
-} from "@opensteer/shared/processSecrets";
+import { personalCredentialKeySource } from "@opensteer/shared/processSecrets";
 import { describe, expect, it, vi } from "vitest";
 import { CredentialService, loadOrCreateCredentialKey } from "./credential-service.js";
 
 describe("Personal Host startup key", () => {
-  it("reads and validates the key from the startup descriptor once", async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "opensteer-host-credential-"));
+  it("takes the key the desktop handed over, and only a valid one", async () => {
     const key = randomBytes(32);
-    const secrets = path.join(directory, "process-input");
-    writeFileSync(
-      secrets,
-      JSON.stringify({ [personalCredentialKeySecret]: key.toString("base64url") }),
-      { mode: 0o600 },
+    const options = { dataDirectory: tmpdir(), keyPath: personalCredentialKeySource };
+    await expect(
+      loadOrCreateCredentialKey({ ...options, key: key.toString("base64url") }),
+    ).resolves.toEqual(key);
+    await expect(loadOrCreateCredentialKey({ ...options, key: "short" })).rejects.toThrow(
+      /did not supply a valid/u,
     );
-    const descriptor = openSync(secrets, "r");
-    try {
-      const environment = { OPENSTEER_SECRETS_FD: String(descriptor) };
-      const options = {
-        dataDirectory: directory,
-        environment,
-        keyPath: personalCredentialKeySource,
-      };
-      await expect(loadOrCreateCredentialKey(options)).resolves.toEqual(key);
-      await expect(loadOrCreateCredentialKey(options)).rejects.toThrow(/did not supply a valid/u);
-    } finally {
-      closeSync(descriptor);
-      rmSync(directory, { force: true, recursive: true });
-    }
   });
 
-  it("fails closed even when a fallback file and an environment key exist", async () => {
+  it("fails closed even when a fallback file exists", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "opensteer-host-credential-"));
     try {
       const existing = await loadOrCreateCredentialKey({ dataDirectory: directory });
       await expect(
         loadOrCreateCredentialKey({
           dataDirectory: directory,
-          environment: { [personalCredentialKeySecret]: existing.toString("base64url") },
           keyPath: personalCredentialKeySource,
         }),
       ).rejects.toThrow(/did not supply a valid/u);

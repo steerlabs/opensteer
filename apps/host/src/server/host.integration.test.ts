@@ -11,7 +11,6 @@ import {
 import {
   advertisedCapabilities,
   createHostServer as createProductionHostServer,
-  RunnerChallengeAdmission,
 } from "../server.js";
 import { unroutedShellControlStream } from "../shell/shell-control-stream.test-support.js";
 import {
@@ -328,20 +327,6 @@ const personalDiscovery = signHostDiscovery(testDiscoveryKeys, {
   ...testDiscovery.document,
   canonicalOrigin: "http://127.0.0.1:47821",
   deploymentShape: { kind: "personal" },
-});
-
-describe("public Runner challenge admission", () => {
-  it("bounds unauthenticated sockets and releases each slot exactly once", () => {
-    const admission = new RunnerChallengeAdmission(2);
-    const first = admission.acquire();
-    const second = admission.acquire();
-    expect(first).toBeTypeOf("function");
-    expect(second).toBeTypeOf("function");
-    expect(admission.acquire()).toBeNull();
-    first?.();
-    first?.();
-    expect(admission.acquire()).toBeTypeOf("function");
-  });
 });
 
 afterEach(async () => {

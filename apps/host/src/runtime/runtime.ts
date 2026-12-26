@@ -1096,6 +1096,7 @@ export async function createHostRuntime(
     const credentialKey = await loadOrCreateCredentialKey({
       dataDirectory,
       ...(config.credentialKeyPath ? { keyPath: config.credentialKeyPath } : {}),
+      ...(config.credentialKey ? { key: config.credentialKey } : {}),
     });
     const connectionStore = new AgentConnectionStore(database);
     const directory = agentDirectoryFor(

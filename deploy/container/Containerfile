@@ -421,6 +421,8 @@ ENV NODE_ENV=production \
 RUN apt-get update && \
     apt-get install --no-install-recommends --yes ca-certificates tini && \
     rm -rf /var/lib/apt/lists/* && \
+    test -x /usr/bin/tini && \
+    test -x /usr/local/bin/node && \
     groupadd --gid 10001 opensteer && \
     useradd --create-home --gid 10001 --shell /usr/sbin/nologin --uid 10001 opensteer && \
     install --directory --owner 10001 --group 10001 --mode 0700 /var/lib/opensteer && \
@@ -429,7 +431,8 @@ RUN apt-get update && \
     install --directory --owner root --group root --mode 0755 /usr/local/share/opensteer
 COPY --chmod=0555 deploy/container/opensteer-entrypoint.mjs /usr/local/bin/opensteer-entrypoint.mjs
 COPY --chmod=0444 deploy/container/opensteer-node-trust.mjs /usr/local/bin/opensteer-node-trust.mjs
-ENTRYPOINT ["tini", "--", "node", "/usr/local/bin/opensteer-entrypoint.mjs"]
+# Named by path, so that every service starts with the image's own programs.
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/node", "/usr/local/bin/opensteer-entrypoint.mjs"]
 
 FROM node-runtime AS host
 WORKDIR /app

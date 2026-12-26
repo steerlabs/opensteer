@@ -277,14 +277,16 @@ export type ChannelAccount = z.infer<typeof ChannelAccountSchema>;
 
 export const ChannelConversationTypeSchema = z.enum(["dm", "group", "channel"]);
 
-export const NormalizedChannelEventSchema = z.strictObject({
+/** Not strict: what a newer transport adds to a message is no reason to refuse the message. */
+export const NormalizedChannelEventSchema = z.object({
   accountExternalId: ExternalIdSchema,
-  actor: z.strictObject({
-    displayName: z.string().trim().min(1).max(160),
+  actor: z.object({
+    /** As long as an id may be: a sender without a name goes by their address. */
+    displayName: ExternalIdSchema,
     externalUserId: ExternalIdSchema,
   }),
   content: MessageContentSchema,
-  conversation: z.strictObject({
+  conversation: z.object({
     displayName: z.string().trim().min(1).max(240).nullable(),
     externalConversationId: ExternalIdSchema,
     externalScopeId: OptionalExternalIdSchema,

@@ -780,6 +780,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
             setMembership(await bridge.getLocalExecutionStatus({ deploymentId: selected.id }));
           }}
           unconfirmed={membership?.membership?.leaveUnconfirmed === true}
+          passwordsKept={membership?.membership?.passwordsKept === true}
           detail={membership?.runner.detail}
           onChoose={() => setChooserFor(selected.id)}
         />
