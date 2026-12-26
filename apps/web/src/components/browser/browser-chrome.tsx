@@ -1,4 +1,7 @@
 import type { BrowserTabHistory, BrowserSecurityState } from "@opensteer/core";
+import { useNavigate } from "react-router";
+import { SurfaceMenu, type SurfaceMenuItem } from "../surface-menu.js";
+import { useTabCloser } from "../workspace/tab-closer.js";
 import { ProfileChip } from "../workspace/profile-chip.js";
 import { Popover } from "../popover.js";
 import { browserAddressParts } from "@opensteer/client/host";
@@ -77,6 +80,8 @@ export const BrowserToolbar = memo(function BrowserToolbar({
   onNavigated,
   onReload,
   onStop,
+  actions,
+  options,
   trailing,
 }: {
   activeTab: BrowserTabSummary | undefined;
@@ -114,6 +119,14 @@ export const BrowserToolbar = memo(function BrowserToolbar({
   onNavigated?: () => void;
   onReload: () => void;
   onStop?: () => void;
+  actions?: ReactNode;
+  options?:
+    | {
+        items?: readonly SurfaceMenuItem[];
+        buttonRef?: (button: HTMLButtonElement | null) => void;
+        onOpen?: () => void;
+      }
+    | undefined;
   trailing?: ReactNode;
 }) {
   const chip =
@@ -209,10 +222,72 @@ export const BrowserToolbar = memo(function BrowserToolbar({
           {notice}
         </div>
       ) : null}
+      {actions}
+      {options ? (
+        <BrowserOptions
+          place={place}
+          buttonRef={options.buttonRef}
+          onOpen={options.onOpen}
+          items={[
+            ...(compact
+              ? [
+                  {
+                    disabled: disabled || canGoBack === false,
+                    icon: "arrow-left" as const,
+                    label: "Back",
+                    onSelect: onBack,
+                  },
+                  {
+                    disabled: disabled || canGoForward === false,
+                    icon: "arrow-right" as const,
+                    label: "Forward",
+                    onSelect: onForward,
+                  },
+                  loading && onStop
+                    ? { disabled, icon: "close" as const, label: "Stop", onSelect: onStop }
+                    : { disabled, icon: "reload" as const, label: "Reload", onSelect: onReload },
+                ]
+              : []),
+            ...(options.items ?? []),
+          ]}
+        />
+      ) : null}
       {trailing}
     </div>
   );
 });
+
+function BrowserOptions({
+  place,
+  items,
+  ...props
+}: Omit<React.ComponentProps<typeof SurfaceMenu>, "label"> & { place: PlaceItem | null }) {
+  const navigate = useNavigate();
+  const closeTab = useTabCloser();
+  return (
+    <SurfaceMenu
+      {...props}
+      label="Browser options"
+      items={[
+        ...items,
+        {
+          icon: "shield",
+          label: "Profiles and agent access…",
+          onSelect: () => void navigate("/settings/sign-ins/browsers"),
+        },
+        {
+          danger: true,
+          disabled: !place,
+          icon: "close",
+          label: "Close tab",
+          onSelect: () => {
+            if (place) closeTab(place);
+          },
+        },
+      ]}
+    />
+  );
+}
 
 /** A phone's row: the page's title over its site, the address a tap away. */
 function BrowserPageName({ onEdit, tab }: { onEdit: (() => void) | null; tab: BrowserTabSummary }) {
