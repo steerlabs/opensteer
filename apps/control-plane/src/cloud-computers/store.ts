@@ -2810,24 +2810,22 @@ export class CloudComputerStore {
     await this.#requireBootedHome(this.#db, id, authorization, "read");
     const { setup, held } = await this.#db.transaction().execute(async (tx) => {
       const home = await this.#requireBootedHome(tx, id, authorization, "share");
-      const workspaceGeneration = supportsWorkspace ? home.generation : null;
       const receivedAt = this.#now();
-      const held = await this.#holdFailedUpdate(tx, report.lastUpdate, receivedAt);
-      // Root can report a failed switch even when the Host cannot run. Keep the Host's
-      // own time, problems and workspace negotiation intact in that case.
-      if (!("schema" in report)) return { setup: false, held };
-      await tx
-        .insertInto("cloudComputerHealth")
-        .values({ computerId: id, receivedAt, workspaceGeneration, report: JSON.stringify(report) })
-        .onConflict((conflict) =>
-          conflict
-            .column("computerId")
-            .doUpdateSet({ receivedAt, workspaceGeneration, report: JSON.stringify(report) }),
-        )
-        .execute();
+      // Only a full Host report replaces health. Lock that row before the release row.
+      const fullReport = "schema" in report;
+      if (fullReport) {
+        const workspaceGeneration = supportsWorkspace ? home.generation : null;
+        const values = { receivedAt, workspaceGeneration, report: JSON.stringify(report) };
+        await tx
+          .insertInto("cloudComputerHealth")
+          .values({ computerId: id, ...values })
+          .onConflict((conflict) => conflict.column("computerId").doUpdateSet(values))
+          .execute();
+      }
       return {
-        held,
+        held: await this.#holdFailedUpdate(tx, report.lastUpdate, receivedAt),
         setup:
+          fullReport &&
           supportsWorkspace &&
           home.personalLinux &&
           !home.workspaceAllocated &&
