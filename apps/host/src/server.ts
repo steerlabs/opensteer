@@ -530,7 +530,7 @@ export interface HostServerDependencies {
       /** The command's idempotency key. */
       press: string,
     ) => Promise<MainComputerStatus>;
-    readonly cancelChange: (copyTo?: string) => Promise<MainComputerStatus>;
+    readonly cancelChange: (startedAt?: string) => Promise<MainComputerStatus>;
     readonly notNow: (computerId: string) => Promise<MainComputerStatus>;
     readonly releaseLease?: () => Promise<void>;
     readonly renewLease?: () => Promise<void>;
@@ -3520,7 +3520,7 @@ export async function createHostServer(
               ? await mainComputer.startChange(command.target, command.idempotencyKey)
               : command.type === "mainComputer.change.notNow"
                 ? await mainComputer.notNow(command.computerId)
-                : await mainComputer.cancelChange(command.copyTo),
+                : await mainComputer.cancelChange(command.startedAt),
         };
       }
       case "personal.accountLink.unlink": {

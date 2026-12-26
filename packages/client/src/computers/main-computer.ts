@@ -177,8 +177,12 @@ export interface MainComputerSwitchView {
   readonly now: boolean;
   /** What Switch switches to; null once it was pressed. */
   readonly target: Extract<MainComputerTarget, { kind: "cloud-computer" }> | null;
-  /** What Stop ends; null while nothing goes on, or it is stopping. */
-  readonly stops: { readonly copyTo?: string } | null;
+  /**
+   * What Stop ends: a switch, or files that only go ahead (`copying`). By name, so that it never ends
+   * one that began after this was drawn; older Homes give none. Null while nothing goes on, or it is
+   * stopping.
+   */
+  readonly stops: { readonly copying: boolean; readonly startedAt?: string | undefined } | null;
 }
 
 /** "a minute", "20 minutes", "an hour", "2 hours" */
@@ -198,7 +202,7 @@ export function mainComputerSwitch(
   signIns?: string | null,
 ): MainComputerSwitchView | null {
   if (!status || (status.state !== "ok" && status.state !== "moving")) return null;
-  const { change, target, waitingCloudComputer: waiting } = status;
+  const { change, startedAt, target, waitingCloudComputer: waiting } = status;
   // `moving` is the Home's own word that agents rest, whatever step it is at.
   const now = status.state === "moving";
   if (change || now) {
@@ -223,7 +227,7 @@ export function mainComputerSwitch(
               : mainComputerWords("switch.unmeasured"),
       now: now && !stopping,
       target: null,
-      stops: change && !stopping ? {} : null,
+      stops: change && !stopping ? { copying: false, startedAt } : null,
     };
   }
   if (!waiting) return null;
@@ -238,7 +242,7 @@ export function mainComputerSwitch(
     line: [line, signIns].filter(Boolean).join(stayed ? " " : " · ") || null,
     now: false,
     target: { kind: "cloud-computer", computerId },
-    stops: copying ? { copyTo: computerId } : null,
+    stops: copying ? { copying, startedAt } : null,
   };
 }
 
@@ -258,12 +262,14 @@ export function besideSwitch<Row>(
 
 /** The words on Stop: of a switch that was pressed, or of files that only go ahead. */
 export const mainComputerStopLabel = (stops: NonNullable<MainComputerSwitchView["stops"]>) =>
-  mainComputerWords(stops.copyTo ? "switch.stopCopying" : "switch.stop");
+  mainComputerWords(stops.copying ? "switch.stopCopying" : "switch.stop");
 
 /** Stop, of a switch that was pressed or of files that only go ahead. */
-export function mainComputerStopCommand(stops: NonNullable<MainComputerSwitchView["stops"]>) {
+export function mainComputerStopCommand({
+  startedAt,
+}: NonNullable<MainComputerSwitchView["stops"]>) {
   return {
-    ...stops,
+    ...(startedAt ? { startedAt } : {}),
     type: "mainComputer.change.cancel" as const,
     idempotencyKey: mutationIdempotencyKey("main-computer-change-cancel"),
   };

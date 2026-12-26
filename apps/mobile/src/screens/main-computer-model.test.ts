@@ -99,7 +99,10 @@ describe("the phone's main computer rows", () => {
       kind: "cloud-computer",
       computerId: "cc_mock_ready",
     });
-    expect(onStop).toHaveBeenCalledExactlyOnceWith({ copyTo: "cc_mock_ready" });
+    expect(onStop).toHaveBeenCalledExactlyOnceWith({
+      copying: true,
+      startedAt: status("cloud-copying").startedAt,
+    });
   });
 
   it("says why it stayed also where no Cloud Computer waits", () => {

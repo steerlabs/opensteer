@@ -6,6 +6,7 @@ import {
   MockCloudComputerAccount,
   MockHostClient,
   mockCloudComputerDeploymentId,
+  mockMainComputerStatus,
   type MockMainComputerScene,
   withToolStep,
 } from "@opensteer/client/mock";
@@ -335,7 +336,10 @@ describe("Devices: the main computer card", () => {
     const dispatch = vi.spyOn(host!, "dispatch");
     await act(async () => button("Stop copying")!.click());
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ type: "mainComputer.change.cancel", copyTo: "cc_mock_ready" }),
+      expect.objectContaining({
+        type: "mainComputer.change.cancel",
+        startedAt: mockMainComputerStatus("cloud-copying").startedAt,
+      }),
     );
   });
 
@@ -362,6 +366,8 @@ describe("Devices: the main computer card", () => {
       expect(dispatch).toHaveBeenCalledExactlyOnceWith({
         idempotencyKey: expect.any(String),
         type: "mainComputer.change.cancel",
+        // Never one that began after this row was drawn.
+        startedAt: mockMainComputerStatus(main).startedAt,
       });
     },
   );

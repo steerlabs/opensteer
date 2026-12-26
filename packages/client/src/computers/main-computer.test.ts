@@ -57,6 +57,7 @@ const row = (now: MainComputerStatus | undefined) => {
 };
 
 describe("the computer Opensteer can switch to", () => {
+  const startedAt = "2026-12-26T01:00:00.000Z";
   const waiting = (cloud: object): MainComputerStatus => ({
     ...status("ok"),
     waitingCloudComputer: { computerId: "cc_1", notNow: false, ...cloud },
@@ -104,8 +105,11 @@ describe("the computer Opensteer can switch to", () => {
       ]);
   });
 
-  it("sends Switch for that computer, and a Stop that ends only the copy going ahead", () => {
-    const { stops, target } = mainComputerSwitch(waiting({ copied: 0.46 }), "MacBook Pro")!;
+  it("sends Switch for that computer, and a Stop that names what it ends", () => {
+    const { stops, target } = mainComputerSwitch(
+      { ...waiting({ copied: 0.46 }), startedAt },
+      "MacBook Pro",
+    )!;
     expect(mainComputerChangeCommand(target!)).toMatchObject({
       type: "mainComputer.change.start",
       target: { kind: "cloud-computer", computerId: "cc_1" },
@@ -113,10 +117,15 @@ describe("the computer Opensteer can switch to", () => {
     expect(mainComputerChangeCommand(target!)).not.toHaveProperty("ifReady");
     expect(mainComputerStopCommand(stops!)).toMatchObject({
       type: "mainComputer.change.cancel",
-      copyTo: "cc_1",
+      startedAt,
     });
-    const pressed = mainComputerSwitch(status("moving"), "MacBook Pro")!.stops!;
-    expect(mainComputerStopCommand(pressed)).not.toHaveProperty("copyTo");
+    const pressed = (now: MainComputerStatus) => mainComputerSwitch(now, "MacBook Pro")!.stops!;
+    expect(mainComputerStopCommand(pressed({ ...status("moving"), startedAt }))).toMatchObject({
+      startedAt,
+    });
+    // An older Home names none, and would refuse a word it doesn't know.
+    const { startedAt: _startedAt, ...older } = status("moving");
+    expect(mainComputerStopCommand(pressed(older))).not.toHaveProperty("startedAt");
   });
 
   it("says when it switches once that is measured, and that it does only while agents rest", () => {

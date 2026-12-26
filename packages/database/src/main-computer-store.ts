@@ -66,6 +66,7 @@ export function mainComputerStatus(
     minutesLeft?: number;
     waitsForTarget?: true;
     target?: { kind?: string; name?: string; computerId?: string };
+    startedAt?: string;
     ahead?: "beginning" | "copying" | "copied";
     waitingFor?: "battery" | "network" | null;
     dismissed?: true;
@@ -117,6 +118,7 @@ export function mainComputerStatus(
               }
             : { step: "preparing" },
     target: change?.step ? target : null,
+    ...(recorded?.startedAt ? { startedAt: recorded.startedAt } : {}),
     ...(row.stayed ? { stayed: row.stayed } : {}),
     ...(state === "ok" && !change?.step && waiting
       ? {

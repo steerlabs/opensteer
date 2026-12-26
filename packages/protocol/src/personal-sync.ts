@@ -500,6 +500,11 @@ export const MainComputerStatusSchema = z.object({
     ])
     .nullable(),
   /**
+   * When the switch in `change`, or the copying to `waitingCloudComputer`, began: its name, which
+   * Stop sends back. Absent without one, and from older Homes.
+   */
+  startedAt: z.iso.datetime().optional(),
+  /**
    * Where Opensteer is moving, or moved, to: a Mac by its name, or a Cloud Computer. Null when it
    * isn't moving or the Home no longer knows; absent from older Homes.
    */

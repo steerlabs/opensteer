@@ -166,6 +166,9 @@ async function harness(
   };
 }
 
+/** What Stop names: the switch or the copying a person's app shows. */
+const shown = (state: MemoryMainComputerState) => mainComputerStatus(state.row)!.startedAt;
+
 describe("a move whose files travel first", () => {
   const cloud = { kind: "cloud-computer", computerId: "cc_1" } as const;
   /** The copies as the targets' computers bring them on. */
@@ -259,7 +262,7 @@ describe("a move whose files travel first", () => {
       await change.offer(purchase);
       await vi.waitFor(() => expect(recorded(state)).toMatchObject({ ahead: "copying" }));
       await change.offer(purchase);
-      await change.cancel(waiting.computerId);
+      await change.cancel(shown(state));
       await change.idle();
       const restarted = new MainComputerChange(ports);
       await restarted.offer(purchase);
@@ -297,11 +300,10 @@ describe("a move whose files travel first", () => {
       expect(begin).toHaveBeenCalledTimes(1);
     });
 
-    it("Stop ends even a finished copy, but cannot stop a move or another computer", async () => {
-      const { change, state, account, removed } = await copiedAhead();
-      await expect(change.cancel("cc_other")).rejects.toMatchObject({ code: "conflict" });
-      expect(account.transfer?.state).toBe("preparing");
-      expect((await change.cancel("cc_1")).waitingCloudComputer).not.toHaveProperty("copied");
+    it("Stop ends even a finished copy, but never the move it became or a later one", async () => {
+      const { change, state, account, removed, advance } = await copiedAhead();
+      const copying = shown(state);
+      expect((await change.cancel(copying)).waitingCloudComputer).not.toHaveProperty("copied");
       await change.idle();
       expect(account.transfer?.state).toBe("cancelled");
       expect(removed).toEqual(["trf_1"]);
@@ -309,10 +311,35 @@ describe("a move whose files travel first", () => {
       await change.resume();
       await change.idle();
       expect(account.transfers).toHaveLength(1);
+      advance(1);
       await change.start(cloud);
-      await expect(change.cancel("cc_1")).rejects.toMatchObject({ code: "conflict" });
+      await expect(change.cancel(copying)).rejects.toMatchObject({ code: "conflict" });
       await change.idle();
       expect(account.transfer?.state).toBe("ready");
+
+      const pressed = await copiedAhead();
+      const ahead = shown(pressed.state);
+      pressed.advance(1);
+      await pressed.change.start(cloud);
+      await expect(pressed.change.cancel(ahead)).rejects.toMatchObject({ code: "conflict" });
+      await pressed.change.idle();
+      expect(pressed.account.transfer).toMatchObject({ transferId: "trf_1", state: "ready" });
+    });
+
+    it("leaves the copying alone when a move elsewhere can't start", async () => {
+      const { change, state, account, ports } = await copiedAhead();
+      const resolveTarget = ports.resolveTarget;
+      Object.assign(ports, {
+        resolveTarget: async () => requireReadyMoveDevice([], mac.deviceId, true),
+      });
+      await expect(change.start(mac)).rejects.toMatchObject({ code: "conflict" });
+      await change.idle();
+      expect(offered(state)).toMatchObject({ computerId: "cc_1", notNow: false, copied: 1 });
+      expect(state.row!.declinedCloudComputerIds).toEqual([]);
+      expect(account.transfer).toMatchObject({ transferId: "trf_1", state: "preparing" });
+      Object.assign(ports, { resolveTarget });
+      await change.start(mac);
+      expect(recorded(state)).toMatchObject({ target: { kind: "device" } });
     });
 
     /** A Cloud Computer is ready, and everything there is has reached it. */
@@ -368,8 +395,8 @@ describe("a move whose files travel first", () => {
     });
 
     it("Switch after Stop starts a move on the same computer", async () => {
-      const { change, account } = await copiedAhead();
-      await change.cancel("cc_1");
+      const { change, account, state } = await copiedAhead();
+      await change.cancel(shown(state));
       await change.idle();
       await change.start(cloud, "switch");
       await change.idle();
@@ -401,7 +428,7 @@ describe("a move whose files travel first", () => {
       const { change, state, account } = await harness({ copies: fakeCopies() });
       await change.offer(purchase);
       await vi.waitFor(() => expect(recorded(state)).toMatchObject({ ahead: "copying" }));
-      await change.cancel("cc_1");
+      await change.cancel(shown(state));
       await change.idle();
       expect(account.transfer?.state).toBe("cancelled");
       expect(state.row!.change).toBeNull();
@@ -543,7 +570,7 @@ describe("a move whose files travel first", () => {
       await change.offer(purchase);
       await vi.waitFor(() => expect(recorded(state)).toMatchObject({ ahead: "copying" }));
       copies.caughtUp = true;
-      await Promise.all([change.cancel("cc_1"), change.start(cloud)]);
+      await Promise.all([change.cancel(shown(state)), change.start(cloud)]);
       await change.idle();
       expect(account.transfers).toHaveLength(2);
       expect(account.transfer).toMatchObject({ transferId: "trf_2", state: "ready" });
@@ -565,36 +592,32 @@ describe("a move whose files travel first", () => {
       },
     );
 
-    it("a late Stop answer from a copy never forgets the pause of a later switch", async () => {
-      const { change, state, account } = await copiedAhead();
-      const cancel = account.cancelTransfer.bind(account);
-      const first = Promise.withResolvers<void>();
-      const late = Promise.withResolvers<void>();
-      let answers = 0;
-      account.cancelTransfer = async (id) => {
-        await cancel(id);
-        if (id === "trf_1") await (++answers === 1 ? first : late).promise;
-      };
-      await change.cancel("cc_1");
-      await vi.waitFor(() => expect(answers).toBe(1));
-      const press = change.start(mac, "first");
-      await vi.waitFor(() => expect(answers).toBe(2));
-      first.resolve();
-      await change.idle();
-
-      // Another window starts a switch, then stops it while the Account is unreachable.
-      await change.start(mac, "second");
-      await change.idle();
-      expect(state.row!.sealedTransferId).toBe("trf_2");
+    it("ends only the switch that was to end, however late somebody's turn comes", async () => {
+      const { change, state, account } = await harness({ copies: fakeCopies() });
+      // Pressed while the Account is away: nobody knows yet what it calls the switch.
       account.reachable = false;
-      await change.cancel();
+      await change.start(cloud);
       await change.idle({ attempts: 1 });
-      late.resolve();
-      await expect(press).rejects.toMatchObject({ code: "conflict" });
+      const begin = account.beginTransfer.bind(account);
+      const late = Promise.withResolvers<void>();
+      let asked = 0;
+      account.beginTransfer = async (request) => {
+        // The second that asks for its name to end it is held up on the way.
+        if (state.row!.change?.step === "cancelling" && ++asked === 2) await late.promise;
+        return begin(request);
+      };
       account.reachable = true;
-      await change.idle();
-      expect(state.row!.sealedTransferId).toBeNull();
-      expect(account.transfer).toMatchObject({ transferId: "trf_2", state: "cancelled" });
+      // Stop, and a device that is taken away meanwhile: both want it ended.
+      await change.cancel();
+      const narrowing = change.stopForNarrowing();
+      await vi.waitFor(() => expect(state.row!.change).toBeNull());
+      await change.start(cloud);
+      await vi.waitFor(() => expect(recorded(state).step).toBe("copying"));
+      late.resolve();
+      await narrowing;
+      expect(account.transfer?.state).toBe("preparing");
+      expect(recorded(state).step).toBe("copying");
+      change.close();
     });
 
     it("ends a move nobody here knows, as after a restore, or it would keep every other out", async () => {
@@ -1375,6 +1398,25 @@ describe("MainComputerChange", () => {
     // Another one is another question.
     await state.recordWaitingCloudComputer("cc_other");
     expect(offered()).toEqual({ computerId: "cc_other", notNow: false });
+  });
+
+  it("Stop ends the switch it names, and never one that began after it", async () => {
+    const { change, state, account, advance } = await harness();
+    await change.start(mac);
+    await change.idle();
+    const first = shown(state);
+    await change.cancel(first);
+    await change.idle();
+    advance(1_000);
+    await change.start({ kind: "device", deviceId: "dev_third" as DeviceId });
+    await change.idle();
+    // Another window, or a phone, that still shows the first.
+    await expect(change.cancel(first)).rejects.toMatchObject({ code: "conflict" });
+    expect(account.transfer).toMatchObject({ transferId: "trf_2", state: "ready" });
+    // An app from before this names none: it means what is there.
+    await change.cancel();
+    await change.idle();
+    expect(account.transfer).toMatchObject({ transferId: "trf_2", state: "cancelled" });
   });
 
   it("answers the same press before checking a destination that went away", async () => {
