@@ -859,13 +859,19 @@ await_pod() {
 # start_pod: PostgreSQL and the Host, the Host's firewall, then every other service. When the Host
 # was created anew (its configuration, limits or image changed, or none ran), each service that
 # joins its network namespace and still joins the old one is created anew in the same start, after
-# the firewall; a Host that stayed leaves every other container as it is.
+# the firewall. A Cloud Computer switching releases also takes new gateway and messaging
+# images when its Host stays up.
 start_pod() {
-  local pid namespace host stranded line joined=() wait=(--wait --wait-timeout 240)
+  local pid namespace host stranded line joined=()
+  local wait=(--wait --wait-timeout 240) others=(--no-recreate --pull never)
   # During a Cloud Computer switch only the gateway and messaging join the Host.
   # They can start after the firewall while the Host loads. await_pod checks all
   # three together. Keep the startup order for local Runners and first installs.
-  if [[ -n ${OPENSTEER_HOME_SWITCHING:-} && -f $home_dir/personal-linux ]]; then wait=(); fi
+  if [[ -n ${OPENSTEER_HOME_SWITCHING:-} && -f $home_dir/personal-linux ]]; then
+    wait=()
+    # The Host can stay up when only a service beside it changed.
+    others=(--no-deps --pull never gateway channel-runtime)
+  fi
   write_caddyfile || return
   prepare_runner_apparmor || return
   if compose up -d "${wait[@]}" --pull never postgres host &&
@@ -876,7 +882,7 @@ start_pod() {
     { [[ -z $stranded ]] || {
       while IFS= read -r line; do joined+=("$line"); done <<< "$stranded" &&
       compose up -d --force-recreate --no-deps --pull never "${joined[@]}"; }; } &&
-    compose up -d --no-recreate --pull never && await_pod &&
+    compose up -d "${others[@]}" && await_pod &&
     [[ $(host_pid) == "$pid" && $(readlink "/proc/$pid/ns/net") == "$namespace" ]] &&
     check_firewall "$pid" && printf '%s\n' "$pid" > "$home_dir/host.pid"; then
     return 0
@@ -1384,6 +1390,16 @@ prepare_rollback() {
     printf '%s\n' "$2" > "$failed.new" && publish_file "$failed.new" "$failed"
 }
 
+# If the pod is defined and started the same way on both releases, Compose can
+# create a changed service before it stops the one it replaces. Keep the full
+# handoff for other recipes, including ones that predate this startup order.
+same_pod_recipe() {
+  local file
+  for file in "$release_dir"/{common.sh,opensteer-home,firewall.sh,compose*.yaml}; do
+    cmp -s "$file" "$1/${file##*/}" || return 1
+  done
+}
+
 # A running Cloud Computer's PostgreSQL has no network. Stop every service that
 # can write to it, then check both sides of the socket: a backend can still be
 # finishing a request after its client has gone. A stopped Home, an older Compose
@@ -1391,6 +1407,7 @@ prepare_rollback() {
 stop_for_switch() {
   local snapshot clients
   if [[ -n ${OPENSTEER_HOME_UPDATING:-} && -f $home_dir/personal-linux ]]; then
+    if [[ $OPENSTEER_HOME_UPDATING == 0 ]] && same_pod_recipe "$1"; then return 0; fi
     compose down "${services[@]}" || return
     snapshot=$(pod_snapshot) || return
     case $snapshot in
@@ -1409,7 +1426,7 @@ stop_for_switch() {
 }
 
 # cutover FROM TO [ROLLBACK_RECORD]: the switch from the running release FROM to the prepared TO: update.pending is
-# written, FROM stops with its own files, TO starts with its own code and passes its gate, and
+# written, FROM stops what must stop, TO starts with its own code and passes its gate, and
 # `current` is renamed to TO: the commit. Returns 0 when TO is current; 1 when TO's own gate
 # rejected it and FROM is current, TO stopped (the caller starts FROM); 5 when the switch itself
 # failed otherwise (stopping FROM, a sync, the rename), FROM current and TO stopped; 2 when nothing
@@ -1425,7 +1442,7 @@ cutover() {
     return 2
   fi
   local rejected=false
-  if ! { release_dir=$from stop_for_switch &&
+  if ! { release_dir=$from stop_for_switch "$to" &&
     { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] || release_dir=$from snapshot_for_update "$to"; } &&
     { run_release "$to" release-gate || { rejected=true && false; }; } &&
     sync -f -- "$to" && { [[ -z ${3:-} ]] || prepare_rollback "$from" "$3"; } &&

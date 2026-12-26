@@ -1713,6 +1713,29 @@ it("keeps PostgreSQL running alone for the Cloud Computer's stopped copy", () =>
   expect(steps.indexOf("release B release-gate")).toBeGreaterThan(copy);
 });
 
+it.each([false, true])(
+  "lets Compose replace only changed Cloud Computer services without a migration (recipe changed %s)",
+  (changed) => {
+    writeFileSync(join(home, "personal-linux"), "");
+    if (changed) writeFileSync(join(home, "current", "compose.yaml"), "# older recipe\n");
+    const result = offlineCheck(
+      "return 1",
+      `
+      same_migrations() { return 0; }
+      gate_release() { echo gate >> "${log}"; }
+    `,
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const steps = said();
+    expect(steps).toContain("gate");
+    expect(steps.includes("compose down")).toBe(changed);
+    expect(steps).not.toContain("offline");
+    expect(steps).not.toContain("--file=/dev/null");
+    expect(steps.match(/pg_dump/gu)).toHaveLength(1);
+    expect(inCurrent("database.dump")).toBe("dump of the database\n");
+  },
+);
+
 it("refuses the stopped copy if a Cloud Computer writer is still present", () => {
   writeFileSync(join(home, "personal-linux"), "");
   const result = offlineCheck(
