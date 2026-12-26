@@ -1255,7 +1255,11 @@ export class DeviceService {
         iphone && result?.kind === "display"
           ? {
               ...result,
-              controls: await this.#replPhoneControls(placement.deviceId, iphoneScreenDefinitionId),
+              controls: await this.#replPhoneControls(
+                placement.deviceId,
+                iphoneScreenDefinitionId,
+                caller,
+              ),
             }
           : result;
       if (result?.error)
@@ -1700,6 +1704,7 @@ export class DeviceService {
                 ...(await this.#replPhoneControls(
                   phone.deviceId,
                   phone.definitionId === "iphone-screen" ? "iphone-screen" : "android-phone",
+                  caller,
                 )),
                 ...access.phone(phone),
               })),
@@ -1895,7 +1900,11 @@ export class DeviceService {
   }
 
   /** What a phone handle may send, as the Host enforces it at dispatch. */
-  async #replPhoneControls(deviceId: DeviceId, definitionId: PhoneDisplayDefinitionId) {
+  async #replPhoneControls(
+    deviceId: DeviceId,
+    definitionId: PhoneDisplayDefinitionId,
+    caller: ComputerCaller,
+  ) {
     if (definitionId === iphoneScreenDefinitionId) {
       const status = this.#computerApps.deviceStatus(deviceId);
       return {
@@ -1904,7 +1913,8 @@ export class DeviceService {
         navigation: status?.navigationButtons.map(({ id }) => id) ?? [],
         actions: [
           ...(status?.actions ?? []).filter((action) => action !== "wake" || status?.wake === true),
-          ...(status?.unlock === true ? (["unlock"] as const) : []),
+          // A connected agent asks the person instead.
+          ...(status?.unlock === true && !caller.agent ? (["unlock"] as const) : []),
         ],
       };
     }

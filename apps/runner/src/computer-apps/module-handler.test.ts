@@ -625,7 +625,25 @@ describe("assigned phone screens", () => {
     expect(
       phoneResults(fixture.events).find((event) => event.requestId === "invalid-phone-action")
         ?.result,
-    ).toMatchObject({ kind: "error", code: "failed" });
+    ).toMatchObject({ kind: "error", code: "unsupported" });
+    // A main computer from before `unlock()` still sends a passcode. It is not used or repeated.
+    await fixture.handle({
+      ...base,
+      requestId: "earlier-unlock",
+      access: "read-write",
+      operation: "act",
+      params: {
+        includeScreenshot: false,
+        observationId: null,
+        actions: [{ type: "unlock", passcode: "482193" }],
+      },
+    });
+    await vi.waitFor(() => expect(phoneResults(fixture.events)).toHaveLength(5), { timeout: 1000 });
+    expect(connection.act).toHaveBeenCalledOnce();
+    expect(
+      phoneResults(fixture.events).find((event) => event.requestId === "earlier-unlock")?.result,
+    ).toMatchObject({ code: "unsupported", message: expect.stringContaining("update both") });
+    expect(JSON.stringify(fixture.events)).not.toContain("482193");
     connection.act.mockRejectedValueOnce(new Error("Unclassified native failure"));
     await fixture.handle({
       ...base,

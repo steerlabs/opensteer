@@ -373,46 +373,26 @@ it("keeps legacy Mac6 and Android4 request JSON bytes unchanged", () => {
   ).toEqual(wire.params);
 });
 
-it("accepts single iPhone unlock action without observationId and rejects invalid passcodes", () => {
+it("accepts a single iPhone unlock without observationId, and never a passcode with it", () => {
   const iphone = getPhoneDisplayCodec("iphone-screen");
-  expect(
-    iphone.encodeActParams({
-      actions: [{ type: "unlock", passcode: "123456" }],
-      observationId: null,
-      includeScreenshot: true,
-    }),
-  ).toEqual({
-    actions: [{ type: "unlock", passcode: "123456" }],
-    observationId: null,
-    includeScreenshot: true,
-  });
-  for (const bad of ["", "123\n456", "é12345", "a".repeat(65)]) {
-    expect(() =>
-      iphone.encodeActParams({
-        actions: [{ type: "unlock", passcode: bad }],
-        observationId: null,
-        includeScreenshot: true,
-      }),
-    ).toThrow();
-  }
+  const unlock = { actions: [{ type: "unlock" }], observationId: null, includeScreenshot: true };
+  expect(iphone.encodeActParams(unlock)).toEqual(unlock);
+  expect(() =>
+    iphone.encodeActParams({ ...unlock, actions: [{ type: "unlock", passcode: "123456" }] }),
+  ).toThrow("unlock takes no passcode. Call it without one");
   expect(() =>
     iphone.encodeActParams({
-      actions: [{ type: "unlock", passcode: "123456" }, { type: "wake" }],
+      actions: [{ type: "unlock" }, { type: "wake" }],
       observationId: null,
       includeScreenshot: true,
     }),
   ).toThrow();
   expect(() =>
     iphone.encodeActParams({
-      actions: [
-        { type: "unlock", passcode: "123456" },
-        { type: "tap", target: { x: 1, y: 1 } },
-      ],
+      actions: [{ type: "unlock" }, { type: "tap", target: { x: 1, y: 1 } }],
       observationId: "obs-1",
       includeScreenshot: true,
     }),
   ).toThrow();
-  expect(() =>
-    getPhoneDisplayCodec("android-phone").parseActions([{ type: "unlock", passcode: "123456" }]),
-  ).toThrow();
+  expect(() => getPhoneDisplayCodec("android-phone").parseActions([{ type: "unlock" }])).toThrow();
 });

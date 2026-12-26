@@ -74,6 +74,8 @@ public final class Broker: IPCServerDelegate {
   private var connections: [Int: Connection] = [:]
   private var transactions: [String: Transaction] = [:]
   private var saves: [String: HeldSave] = [:]
+  /// The iPhones this Mac drives, as Opensteer named them when it last opened the window.
+  private var phones: [Wire.Phone] = []
   private var lastStatus: Wire.Status?
   private var serial = 0
   private var observers: [UUID: @MainActor (BrokerEvent) -> Void] = [:]
@@ -236,9 +238,16 @@ public final class Broker: IPCServerDelegate {
       try Wire.empty(params)
       whenExamined(call) { self.eraseVault(call: call) }
     case .windowOpen:
-      try Wire.empty(params)
+      phones = try Wire.WindowOpenParams(json: params).phones
       reply(call, Wire.emptyResult)
+      notify(.changed)
       windows?.openPasswordsWindow()
+    case .phonePasscode:
+      let params = try Wire.PhonePasscodeParams(json: params)
+      whenExamined(call) { self.passcode(params, call: call) }
+    case .phonePasscodeRefused:
+      let params = try Wire.PhonePasscodeRefusedParams(json: params)
+      whenExamined(call) { self.passcodeRefused(params, call: call) }
     case .signInProbe:
       let probe = try Wire.ProbeParams(json: params)
       whenExamined(call) { self.probe(probe, call: call) }
@@ -280,6 +289,33 @@ public final class Broker: IPCServerDelegate {
       reply(call, failure: failure)
     } catch {
       reply(call, failure: Wire.Failure(.internal, "Opensteer Passwords could not do that."))
+    }
+  }
+
+  // MARK: iPhone passcodes
+
+  private func passcode(_ params: Wire.PhonePasscodeParams, call: HeldCall) {
+    switch condition {
+    case .ready: break
+    case .notSetUp, .unsupported: return reply(call, Wire.PhonePasscode.kept(.notSaved).json)
+    case .unavailable, .updateRequired, .needsReset:
+      return reply(call, Wire.PhonePasscode.kept(.unavailable).json)
+    }
+    Task {
+      let found = try? await vaultWork { try await self.vault.passcode(for: params.phone) }
+      reply(call, (found ?? .kept(.unavailable)).json)
+    }
+  }
+
+  private func passcodeRefused(_ params: Wire.PhonePasscodeRefusedParams, call: HeldCall) {
+    Task {
+      do {
+        try await vaultWork { try await self.vault.passcodeRefused(for: params.phone, saved: params.saved) }
+        reply(call, Wire.emptyResult)
+        notify(.changed)
+      } catch {
+        reply(call, failure: Wire.Failure(.internal, "Opensteer Passwords could not do that."))
+      }
     }
   }
 
@@ -1375,6 +1411,23 @@ public final class Broker: IPCServerDelegate {
     _ = try await windowChange(listing: false) { unlocked in
       _ = try unlocked.card(id: id)
       return VaultChanges(delete: [id])
+    }
+  }
+
+  public func listPhones() async throws -> [PhoneRow] {
+    try await windowRead { try await self.vault.phoneRows(self.phones) }
+  }
+
+  public func savePasscode(_ passcode: String, for phone: PhoneRow) async throws {
+    let draft = PhoneDraft(phone: phone.id, name: phone.name, passcode: passcode)
+    try draft.validate()
+    _ = try await windowChange(listing: false) { _ in VaultChanges(savePhone: draft) }
+  }
+
+  public func deletePasscode(of phone: PhoneRow) async throws {
+    guard let id = phone.itemID else { return }
+    _ = try await windowChange(listing: false) { unlocked in
+      try unlocked.phones().contains { $0.id == id } ? VaultChanges(delete: [id]) : nil
     }
   }
 

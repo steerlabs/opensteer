@@ -1,7 +1,8 @@
 # Opensteer Passwords
 
-Each Mac stores its own logins and cards. They stay on that Mac without sync or
-backup. Choosing **Start fresh** to erase this Mac's Opensteer also erases its vault.
+Each Mac stores its own logins, cards and iPhone passcodes. They stay on that Mac
+without sync or backup. Choosing **Start fresh** to erase this Mac's Opensteer also
+erases its vault.
 
 A website in Opensteer uses the vault on the Mac running its browser. Cloud Computer
 and Linux browsers have no vault. Supported native app sign-ins use the main Mac's
@@ -26,6 +27,17 @@ sign-in to fill a login or approve a request.
 
 Opensteer Passwords fills the fields without returning the password or card
 details to the agent. An agent working on that page can read the filled fields.
+
+## Letting agents unlock an iPhone
+
+Open **Passwords** in Opensteer on the Mac that drives the iPhone, and save its passcode.
+Agents that may control this iPhone can then unlock it, also when you're away, without
+asking you each time. Connected agents can't.
+
+The Mac types the passcode on the iPhone. It never goes to an agent or to your Opensteer,
+also when that runs on a Cloud Computer. If the iPhone refuses the passcode, the Mac
+doesn't try it again until you save it again. To stop agents from unlocking the iPhone,
+delete its passcode or turn off **Agents can use saved passwords and cards**.
 
 ## Saving for people
 

@@ -7,6 +7,7 @@ import type {
   DesktopIphoneRunnerConnection,
 } from "../iphone/iphone-service.js";
 import {
+  iphonePasscodeRefused,
   iphoneRunnerBridgeHeader,
   iphoneRunnerMethodSchema,
   iphoneRunnerResults,
@@ -2472,13 +2473,28 @@ function iphoneFailureDetail(code: string): {
       return {
         code: "permission-required",
         message:
-          "This iPhone is locked. Use unlock(passcode) if the person supplied its passcode, or ask the person to unlock it physically and observe again.",
+          "This iPhone is locked. Call unlock(), or ask the person to unlock it, and observe again.",
       };
-    case "passcode-rejected":
+    case "passcode-not-saved":
       return {
         code: "permission-required",
         message:
-          "The iPhone passcode was rejected. Do not guess or retry; ask the person for the correct passcode.",
+          "No passcode is saved for this iPhone. Ask the person to unlock it, or to open Passwords in Opensteer on the Mac that drives it and save its passcode there.",
+      };
+    case "passcode-refused":
+    case "passcode-rejected":
+      return { code: "permission-required", message: iphonePasscodeRefused };
+    case "passcode-passwords-off":
+      return {
+        code: "permission-required",
+        message:
+          "Agents may not use what is saved in Opensteer Passwords on the Mac that drives this iPhone. Ask the person to unlock it.",
+      };
+    case "passcode-unavailable":
+      return {
+        code: "failed",
+        message:
+          "Opensteer Passwords did not answer on the Mac that drives this iPhone. Ask the person to unlock it.",
       };
     case "screen-off":
     case "wake-on-phone-required":

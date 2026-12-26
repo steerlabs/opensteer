@@ -953,6 +953,18 @@ export class ComputerUseService {
       this.release(lease);
       throw new ComputerUseError("failed", unusableActions(parsed.error, target));
     }
+    const authority = this.#leases.get(lease)?.authority;
+    if (
+      authority &&
+      bindingAuthority(authority)?.work &&
+      parsed.data.actions.some((action) => action.type === "unlock")
+    ) {
+      this.release(lease);
+      throw new ComputerUseError(
+        "permission-required",
+        "Only the person's own agents can unlock an iPhone. Ask the person to unlock it.",
+      );
+    }
     return this.#dispatch(
       lease,
       target,
@@ -1411,6 +1423,16 @@ export class ComputerUseService {
       }
       if (outcome.code === "busy") releaseApp();
       this.#forgetAfter(session, outcome.code);
+      // How a Mac from before `unlock()` refuses an action it cannot read.
+      if (
+        target.kind === "display" &&
+        target.definitionId === iphoneScreenDefinitionId &&
+        outcome.message === "The phone action parameters are invalid."
+      )
+        throw new ComputerUseError(
+          "unsupported",
+          `${session.deviceName} did not get this action. Ask the person to update Opensteer on the Mac that drives it.`,
+        );
       throw new ComputerUseError(
         outcome.code,
         this.#sentence(session, target, outcome.code, outcome.message),
