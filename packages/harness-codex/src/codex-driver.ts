@@ -178,6 +178,10 @@ import {
   type SupervisedProcess,
   linkDirectory,
   linkNames,
+  elicitationContent,
+  elicitationHasFields,
+  parseElicitationForm,
+  type ParsedElicitationForm,
 } from "@opensteer/harness";
 import { z } from "zod";
 import { CodexHarnessConfigSchema, type CodexHarnessConfig } from "./config.js";
@@ -381,15 +385,9 @@ interface PendingInput {
   readonly type: "input";
 }
 
-interface PendingElicitationFormField {
-  readonly id: string;
-  readonly kind: "boolean" | "integer" | "multi-enum" | "number" | "string";
-  readonly required: boolean;
-}
-
 interface PendingElicitationForm {
   readonly id: JsonRpcId;
-  readonly fields: readonly PendingElicitationFormField[];
+  readonly form: ParsedElicitationForm;
   readonly providerKey: string;
   readonly type: "elicitation-form";
 }
@@ -2436,7 +2434,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     if (pending.type === "elicitation-form") {
       if (response.kind !== "form") throw invalidCodexRequestResponse();
       const parsed = RequestFormAnswersSchema.parse(response.answers);
-      const content = coerceMcpElicitationFormContent(pending.fields, parsed);
+      const content = elicitationContent(pending.form, parsed);
       await this.#respondToPendingRequest(requestId, pending.providerKey, pending.id, {
         _meta: null,
         action: "accept",
@@ -4226,11 +4224,15 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     });
 
     if (mode === "form") {
-      const form = parseMcpElicitationForm(params.requestedSchema);
-      if (form && form.fields.length > 0) {
+      if (elicitationHasFields(params.requestedSchema)) {
+        const form = parseElicitationForm(params.requestedSchema, promptMessage);
+        if (!form) {
+          void this.#respondResult(id, { _meta: null, action: "cancel", content: null });
+          return;
+        }
         const requestId = createId("request");
         this.#pendingRequests.set(requestId, {
-          fields: form.metaFields,
+          form,
           id,
           providerKey,
           type: "elicitation-form",
@@ -4243,7 +4245,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
               "harness.input",
               {
                 ...(promptMessage ? { detail: promptMessage } : {}),
-                fields: form.fields,
+                fields: [...form.fields],
                 kind: "form",
                 title: `Input requested by ${serverName}`,
               },
@@ -8491,164 +8493,6 @@ function codexMcpElicitationSupportsSessionPersist(params: JsonObject): boolean 
   if (persist === "session") return true;
   if (Array.isArray(persist)) return persist.includes("session");
   return isCodexMcpToolApprovalElicitation(params);
-}
-
-function parseMcpElicitationForm(rawSchema: unknown):
-  | {
-      readonly fields: RequestFormField[];
-      readonly metaFields: readonly PendingElicitationFormField[];
-    }
-  | undefined {
-  if (!isRecord(rawSchema) || !isRecord(rawSchema.properties)) return undefined;
-  const requiredSet = new Set(
-    Array.isArray(rawSchema.required)
-      ? rawSchema.required.filter((entry): entry is string => typeof entry === "string")
-      : [],
-  );
-  const fields: RequestFormField[] = [];
-  const metaFields: PendingElicitationFormField[] = [];
-  for (const [id, rawProperty] of Object.entries(rawSchema.properties)) {
-    if (!id || !isRecord(rawProperty)) continue;
-    const prompt =
-      optionalString(rawProperty.title)?.trim() ||
-      optionalString(rawProperty.description)?.trim() ||
-      id;
-    const required = requiredSet.has(id);
-    const propType = optionalString(rawProperty.type);
-    if (propType === "boolean") {
-      fields.push({
-        choices: [
-          { label: "Yes", value: "true" },
-          { label: "No", value: "false" },
-        ],
-        custom: false,
-        id,
-        multiSelect: false,
-        prompt,
-        secret: false,
-      });
-      metaFields.push({ id, kind: "boolean", required });
-      continue;
-    }
-    if (propType === "array") {
-      const items = isRecord(rawProperty.items) ? rawProperty.items : undefined;
-      const choices = extractMcpEnumChoices(items);
-      fields.push({
-        ...(choices ? { choices } : {}),
-        custom: !choices,
-        id,
-        multiSelect: true,
-        prompt,
-        secret: false,
-      });
-      metaFields.push({ id, kind: "multi-enum", required });
-      continue;
-    }
-    if (propType === "integer" || propType === "number") {
-      fields.push({
-        custom: true,
-        id,
-        multiSelect: false,
-        prompt,
-        secret: false,
-      });
-      metaFields.push({ id, kind: propType, required });
-      continue;
-    }
-    const choices = extractMcpEnumChoices(rawProperty);
-    fields.push({
-      ...(choices ? { choices } : {}),
-      custom: !choices,
-      id,
-      multiSelect: false,
-      prompt,
-      secret: false,
-    });
-    metaFields.push({ id, kind: "string", required });
-  }
-  return { fields, metaFields };
-}
-
-function extractMcpEnumChoices(
-  schema: JsonObject | undefined,
-): Array<{ description?: string; label: string; value: string }> | undefined {
-  if (!schema) return undefined;
-  const oneOf = Array.isArray(schema.oneOf)
-    ? schema.oneOf
-    : Array.isArray(schema.anyOf)
-      ? schema.anyOf
-      : undefined;
-  if (oneOf && oneOf.length > 0) {
-    const choices = oneOf.flatMap((entry) => {
-      if (!isRecord(entry) || typeof entry.const !== "string") return [];
-      const label = optionalString(entry.title)?.trim() || entry.const;
-      return [{ label, value: entry.const }];
-    });
-    if (choices.length > 0) return choices;
-  }
-  if (Array.isArray(schema.enum) && schema.enum.length > 0) {
-    const names = Array.isArray(schema.enumNames) ? schema.enumNames : [];
-    const choices = schema.enum.flatMap((entry, index) => {
-      if (typeof entry !== "string") return [];
-      const label = typeof names[index] === "string" && names[index] ? names[index] : entry;
-      return [{ label, value: entry }];
-    });
-    if (choices.length > 0) return choices;
-  }
-  return undefined;
-}
-
-function coerceMcpElicitationFormContent(
-  fields: readonly PendingElicitationFormField[],
-  answers: RequestFormAnswers,
-): JsonObject {
-  const byId = new Map(fields.map((field) => [field.id, field]));
-  for (const id of Object.keys(answers)) {
-    if (!byId.has(id)) {
-      throw new OpensteerError({
-        code: "bad_request",
-        message: `Unexpected answer for Codex elicitation field ${id}`,
-      });
-    }
-  }
-  const content: JsonObject = {};
-  for (const field of fields) {
-    const values = answers[field.id];
-    if (!values || values.length === 0) {
-      if (field.required) {
-        throw new OpensteerError({
-          code: "bad_request",
-          message: `Missing answer for Codex elicitation field ${field.id}`,
-        });
-      }
-      continue;
-    }
-    const first = values[0]!;
-    switch (field.kind) {
-      case "boolean":
-        content[field.id] = first === "true" || first.toLowerCase() === "yes";
-        break;
-      case "integer":
-      case "number": {
-        const parsed = Number(first);
-        if (!Number.isFinite(parsed) || (field.kind === "integer" && !Number.isInteger(parsed))) {
-          throw new OpensteerError({
-            code: "bad_request",
-            message: `Invalid numeric answer for Codex elicitation field ${field.id}`,
-          });
-        }
-        content[field.id] = parsed;
-        break;
-      }
-      case "multi-enum":
-        content[field.id] = [...values];
-        break;
-      case "string":
-        content[field.id] = first;
-        break;
-    }
-  }
-  return content;
 }
 
 const codexResumeArchivedPattern =

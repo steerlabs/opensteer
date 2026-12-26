@@ -1,14 +1,30 @@
 import {
+  OpensteerError,
   requestChoiceTextMaxLength,
   requestTextMaxLength,
   type RequestFormAnswers,
   type RequestFormField,
 } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
-import type { AcpElicitationContentValue, AcpElicitationForm } from "./types.js";
+
+export type ElicitationContentValue = string | number | boolean | string[];
+
+export type ElicitationResponse =
+  | {
+      readonly action: "accept";
+      readonly content: Readonly<Record<string, ElicitationContentValue>>;
+    }
+  | { readonly action: "decline" }
+  | { readonly action: "cancel" };
+
+export interface ElicitationForm {
+  readonly fields: readonly RequestFormField[];
+  readonly respond: (answers: RequestFormAnswers) => ElicitationResponse;
+  readonly title?: string;
+}
 
 /** Stock title shared by native question cards so a lone question becomes its own heading. */
-export const untitledAcpQuestionTitle = "More information needed";
+export const untitledQuestionTitle = "More information needed";
 
 const maxFormFields = 16;
 const maxFormChoices = 100;
@@ -41,15 +57,15 @@ type ParsedFieldSpec =
       readonly maxItems: number;
     };
 
-export interface ParsedElicitationForm extends AcpElicitationForm {
+export interface ParsedElicitationForm extends ElicitationForm {
   /**
-   * Maps Opensteer form answers into typed ACP elicitation content. Unknown keys
+   * Maps Opensteer form answers into typed elicitation content. Unknown keys
    * and invalid values fail closed; returns undefined when a required field has no
    * valid answer.
    */
   readonly content: (
     answers: RequestFormAnswers,
-  ) => Record<string, AcpElicitationContentValue> | undefined;
+  ) => Record<string, ElicitationContentValue> | undefined;
 }
 
 function trimmedText(value: unknown): string | undefined {
@@ -259,11 +275,12 @@ function matchesNumberBounds(
 }
 
 function parseField(
+  id: string,
   property: Readonly<Record<string, unknown>>,
 ): { readonly choices?: FormChoice[]; readonly spec: ParsedFieldSpec } | undefined {
   switch (property.type) {
     case "string": {
-      // ACP treats null `enum`/`oneOf` the same as omitted.
+      // A null `enum`/`oneOf` means the same as an omitted one.
       if ((property.enum ?? property.oneOf ?? undefined) === undefined) {
         const minLength = parseOptionalNonNegativeInteger(property.minLength);
         const maxLength = parseOptionalNonNegativeInteger(property.maxLength);
@@ -277,7 +294,8 @@ function parseField(
             kind: "text",
             maxLength: resolvedMax,
             minLength: resolvedMin,
-            secret: property.format === "password",
+            secret:
+              property.format === "password" || /(?:password|secret|token|api[_-]?key)/iu.test(id),
           },
         };
       }
@@ -377,40 +395,31 @@ function fieldPrompt(
   return boundText(combined, requestTextMaxLength);
 }
 
-/**
- * Applies a schema's `required` list to a form extracted by a flavor hook:
- * properties the schema leaves optional become skippable, and required properties
- * missing from answers cancel instead of sending an invalid accept.
- */
-export function withOptionalChoices(
-  form: AcpElicitationForm,
-  requestedSchema: unknown,
-): AcpElicitationForm {
-  const schema = isRecord(requestedSchema) ? requestedSchema : undefined;
-  const properties = isRecord(schema?.properties) ? schema.properties : {};
-  const required = requiredIds(schema);
-  return {
-    ...(form.title !== undefined ? { title: form.title } : {}),
-    fields: form.fields.map((field) =>
-      field.required === undefined && Object.hasOwn(properties, field.id) && !required.has(field.id)
-        ? { ...field, required: false }
-        : field,
-    ),
-    respond: (answers) => {
-      for (const field of form.fields) {
-        if (!required.has(field.id)) continue;
-        // Required multi-select with minItems === 0 explicitly allows empty/omitted.
-        if (field.multiSelect && field.required === false) continue;
-        const values = Object.hasOwn(answers, field.id) ? answers[field.id] : undefined;
-        if (!values || values.length === 0) return { action: "cancel" };
-      }
-      return form.respond(answers);
-    },
-  };
+/** Whether a form asks for anything. One with no field only wants a yes or a no. */
+export function elicitationHasFields(requestedSchema: unknown): boolean {
+  return (
+    isRecord(requestedSchema) &&
+    isRecord(requestedSchema.properties) &&
+    Object.keys(requestedSchema.properties).length > 0
+  );
+}
+
+/** The person's answers as the server asked for them; refused while they do not fit the form. */
+export function elicitationContent(
+  form: ParsedElicitationForm,
+  answers: RequestFormAnswers,
+): Record<string, ElicitationContentValue> {
+  const content = form.content(answers);
+  if (!content)
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "An answer does not fit what this form asks for.",
+    });
+  return content;
 }
 
 /**
- * Compiles an ACP form elicitation JSON Schema into Opensteer `RequestFormField`s
+ * Compiles a form elicitation's JSON Schema (MCP's, which ACP shares) into Opensteer `RequestFormField`s
  * paired with a typed `content`/`respond` builder. Returns undefined when the form
  * cannot be faithfully asked (caller should reply `{ action: "decline" }`).
  */
@@ -435,7 +444,7 @@ export function parseElicitationForm(
 
   for (const [id, raw] of Object.entries(rawProperties)) {
     if (!isValidFieldId(id) || !isRecord(raw)) return undefined;
-    const field = parseField(raw);
+    const field = parseField(id, raw);
     if (!field) return undefined;
     specs.set(id, field.spec);
     parsed.push({ ...(field.choices ? { choices: field.choices } : {}), id, property: raw });
@@ -474,8 +483,8 @@ export function parseElicitationForm(
 
   const content = (
     answers: RequestFormAnswers,
-  ): Record<string, AcpElicitationContentValue> | undefined => {
-    const entries: Array<[string, AcpElicitationContentValue]> = [];
+  ): Record<string, ElicitationContentValue> | undefined => {
+    const entries: Array<[string, ElicitationContentValue]> = [];
     for (const [id, spec] of specs) {
       if (folded.has(id)) continue;
       const hasEntry = Object.hasOwn(answers, id);

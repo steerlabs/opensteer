@@ -207,6 +207,10 @@ import {
   type HarnessSteerInput,
   type HarnessRunInput,
   type ResolvedAttachment,
+  elicitationContent,
+  elicitationHasFields,
+  parseElicitationForm,
+  type ParsedElicitationForm,
 } from "@opensteer/harness";
 import {
   ClaudeHarnessConfigSchema,
@@ -508,17 +512,9 @@ interface PendingElicitationChoice {
   readonly type: "elicitation-choice";
 }
 
-interface ParsedElicitationField {
-  readonly id: string;
-  readonly propertyName: string;
-  readonly kind: "string" | "boolean" | "number" | "integer" | "string-array";
-  readonly required: boolean;
-  readonly field: RequestFormField;
-}
-
 interface PendingElicitationForm {
   readonly abort: () => void;
-  readonly fields: readonly ParsedElicitationField[];
+  readonly form: ParsedElicitationForm;
   readonly resolve: (result: ElicitationResult) => void;
   readonly type: "elicitation-form";
 }
@@ -3099,7 +3095,7 @@ class ClaudeHarnessSession implements HarnessSession {
     if (pending.type === "elicitation-form") {
       if (response.kind !== "form") throw invalidClaudeRequestResponse();
       const parsed = RequestFormAnswersSchema.parse(response.answers);
-      const content = coerceElicitationAnswers(pending.fields, parsed);
+      const content = elicitationContent(pending.form, parsed);
       this.#pendingRequests.delete(requestId);
       pending.abort();
       pending.resolve({ action: "accept", content });
@@ -4392,14 +4388,7 @@ class ClaudeHarnessSession implements HarnessSession {
       );
     }
 
-    const fields = parseElicitationSchemaFields(request.requestedSchema);
-    if (fields === null) {
-      this.#protocolLogger.logMeta("elicitation_unsupported_schema", {
-        serverName: request.serverName,
-      });
-      return { action: "cancel" };
-    }
-    if (fields.length === 0) {
+    if (!elicitationHasFields(request.requestedSchema)) {
       const rememberKey = `${request.serverName}\u0000${request.message}`;
       if (this.#acceptedElicitations.has(rememberKey)) {
         return { action: "accept", content: {} };
@@ -4431,6 +4420,13 @@ class ClaudeHarnessSession implements HarnessSession {
       );
     }
 
+    const form = parseElicitationForm(request.requestedSchema, request.message);
+    if (!form) {
+      this.#protocolLogger.logMeta("elicitation_unsupported_schema", {
+        serverName: request.serverName,
+      });
+      return { action: "cancel" };
+    }
     const requestId = createId("request");
     return new Promise<ElicitationResult>((resolveElicitation) => {
       const abort = () => {
@@ -4448,7 +4444,7 @@ class ClaudeHarnessSession implements HarnessSession {
       };
       this.#pendingRequests.set(requestId, {
         abort: () => options.signal.removeEventListener("abort", abort),
-        fields,
+        form,
         resolve: resolveElicitation,
         type: "elicitation-form",
       });
@@ -4459,7 +4455,7 @@ class ClaudeHarnessSession implements HarnessSession {
             callId,
             "harness.input",
             {
-              fields: fields.map(({ field }) => field),
+              fields: [...form.fields],
               kind: "form",
               title: request.title ?? request.displayName ?? request.message,
             },
@@ -7633,180 +7629,6 @@ function classifyClaudeResult(
       reason !== "tool_deferred_unavailable",
     retryable: transient || (reason === "api_error" && status == null),
   };
-}
-
-function parseElicitationSchemaFields(
-  schema: Record<string, unknown> | undefined,
-): readonly ParsedElicitationField[] | null {
-  if (!schema) return [];
-  const rawProperties = schema.properties;
-  if (!isRecord(rawProperties)) return [];
-  const entries = Object.entries(rawProperties);
-  if (entries.length === 0) return [];
-  const requiredSet = new Set(
-    Array.isArray(schema.required)
-      ? schema.required.filter((entry): entry is string => typeof entry === "string")
-      : [],
-  );
-  const fields: ParsedElicitationField[] = [];
-  for (const [index, [propertyName, definition]] of entries.entries()) {
-    if (!isRecord(definition)) return null;
-    const type = definition.type;
-    const prompt =
-      (typeof definition.title === "string" && definition.title.trim()) ||
-      (typeof definition.description === "string" && definition.description.trim()) ||
-      propertyName;
-    const id = `field_${index + 1}`;
-    const required = requiredSet.has(propertyName);
-    const isSecret =
-      definition.format === "password" ||
-      /(?:password|secret|token|api[_-]?key)/iu.test(propertyName);
-    if (type === "boolean") {
-      fields.push({
-        id,
-        propertyName,
-        kind: "boolean",
-        required,
-        field: {
-          choices: [
-            { label: "Yes", value: "true" },
-            { label: "No", value: "false" },
-          ],
-          custom: false,
-          id,
-          multiSelect: false,
-          prompt,
-          secret: false,
-        },
-      });
-      continue;
-    }
-    if (type === "number" || type === "integer") {
-      fields.push({
-        id,
-        propertyName,
-        kind: type,
-        required,
-        field: {
-          custom: true,
-          id,
-          multiSelect: false,
-          prompt,
-          secret: false,
-        },
-      });
-      continue;
-    }
-    if (type === "array") {
-      const items = isRecord(definition.items) ? definition.items : undefined;
-      const enumValues = Array.isArray(items?.enum)
-        ? items.enum.filter((entry): entry is string => typeof entry === "string")
-        : [];
-      fields.push({
-        id,
-        propertyName,
-        kind: "string-array",
-        required,
-        field: {
-          ...(enumValues.length > 0
-            ? { choices: enumValues.map((value) => ({ label: value, value })) }
-            : {}),
-          custom: enumValues.length === 0,
-          id,
-          multiSelect: true,
-          prompt,
-          secret: false,
-        },
-      });
-      continue;
-    }
-    if (type === "string" || type === undefined) {
-      const enumValues = Array.isArray(definition.enum)
-        ? definition.enum.filter((entry): entry is string => typeof entry === "string")
-        : [];
-      fields.push({
-        id,
-        propertyName,
-        kind: "string",
-        required,
-        field: {
-          ...(enumValues.length > 0
-            ? { choices: enumValues.map((value) => ({ label: value, value })) }
-            : {}),
-          custom: enumValues.length === 0,
-          id,
-          multiSelect: false,
-          prompt,
-          secret: isSecret,
-        },
-      });
-      continue;
-    }
-    return null;
-  }
-  return fields;
-}
-
-function coerceElicitationAnswers(
-  fields: readonly ParsedElicitationField[],
-  answers: RequestFormAnswers,
-): Record<string, string | number | boolean | string[]> {
-  const expected = new Set(fields.map(({ id }) => id));
-  const unexpected = Object.keys(answers).filter((id) => !expected.has(id));
-  if (unexpected.length > 0) {
-    throw new OpensteerError({
-      code: "bad_request",
-      message: `unexpected answers: ${unexpected.join(", ")}`,
-    });
-  }
-  const content: Record<string, string | number | boolean | string[]> = {};
-  for (const field of fields) {
-    const values = answers[field.id];
-    if (!values || values.length === 0) {
-      if (field.required) {
-        throw new OpensteerError({
-          code: "bad_request",
-          message: `Answer ${field.id} must not be empty`,
-        });
-      }
-      continue;
-    }
-    if (field.kind === "string-array") {
-      content[field.propertyName] = [...values];
-      continue;
-    }
-    if (values.length !== 1) {
-      throw new OpensteerError({
-        code: "bad_request",
-        message: `Answer ${field.id} accepts exactly one value`,
-      });
-    }
-    const raw = values[0]!;
-    if (field.kind === "boolean") {
-      if (raw !== "true" && raw !== "false") {
-        throw new OpensteerError({
-          code: "bad_request",
-          message: `Answer ${field.id} must be true or false`,
-        });
-      }
-      content[field.propertyName] = raw === "true";
-    } else if (field.kind === "number" || field.kind === "integer") {
-      const parsedNumber = Number(raw);
-      if (
-        !Number.isFinite(parsedNumber) ||
-        (field.kind === "integer" && !Number.isInteger(parsedNumber))
-      ) {
-        throw new OpensteerError({
-          code: "bad_request",
-          message: `Answer ${field.id} must be a valid ${field.kind}`,
-        });
-      }
-      content[field.propertyName] = parsedNumber;
-    } else {
-      content[field.propertyName] = raw;
-    }
-  }
-  return content;
 }
 
 /** Cumulative process accounting, including native subagents and compaction. */

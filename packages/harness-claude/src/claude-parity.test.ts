@@ -1472,6 +1472,8 @@ describe("Claude harness T3 parity overhaul", () => {
                 mode: "form",
                 requestedSchema: {
                   properties: {
+                    note: { title: "Note", type: "string" },
+                    weight: { title: "Weight", type: "number" },
                     confirm: { title: "Proceed?", type: "boolean" },
                     retries: { title: "Retries", type: "integer" },
                     target: { enum: ["staging", "prod"], title: "Target", type: "string" },
@@ -1511,11 +1513,18 @@ describe("Claude harness T3 parity overhaul", () => {
 
       const { adapter, session } = await openHarness(sdk);
       const openedIds: string[] = [];
+      const optional: string[] = [];
       const observing = (async () => {
         for await (const event of session.events) {
           if (event.type !== "request.opened") continue;
           const req = event.data.request;
           openedIds.push(req.callId);
+          if (req.presentation.kind === "form")
+            optional.push(
+              ...req.presentation.fields.flatMap((field) =>
+                field.required === false ? [field.id] : [],
+              ),
+            );
           if (req.callId === "user-dialog:dlg-1") {
             await session.resolveRequest(req.id, {
               answers: { question_1: ["Compact and continue"] },
@@ -1523,7 +1532,7 @@ describe("Claude harness T3 parity overhaul", () => {
             });
           } else if (req.callId === "mcp-elicitation:elicit-form") {
             await session.resolveRequest(req.id, {
-              answers: { field_1: ["true"], field_2: ["3"], field_3: ["staging"] },
+              answers: { confirm: ["true"], retries: ["3"], target: ["staging"] },
               kind: "form",
             });
           } else if (req.callId === "mcp-elicitation:elicit-choice-1") {
@@ -1542,6 +1551,8 @@ describe("Claude harness T3 parity overhaul", () => {
 
       expect(unknownDialogResult).toEqual({ behavior: "cancelled" });
       expect(dialogResult).toEqual({ behavior: "completed", result: "compact" });
+      // Left empty, an optional answer is left out, so the server uses its own default.
+      expect(optional).toEqual(["note", "weight"]);
       expect(formResult).toEqual({
         action: "accept",
         content: { confirm: true, retries: 3, target: "staging" },

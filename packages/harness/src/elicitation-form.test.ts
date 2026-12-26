@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseElicitationForm, withOptionalChoices } from "./elicitation-form.js";
+import { parseElicitationForm } from "./elicitation-form.js";
 
 describe("parseElicitationForm", () => {
   for (const type of ["string", "array"] as const) {
@@ -404,48 +404,5 @@ describe("parseElicitationForm", () => {
         "Inverted length",
       ),
     ).toBeUndefined();
-  });
-});
-
-describe("withOptionalChoices", () => {
-  it("marks optional schema fields and cancels when a required field is omitted", () => {
-    const base = {
-      fields: [
-        {
-          choices: [{ label: "Fast", value: "fast" }],
-          custom: false,
-          id: "mode",
-          multiSelect: false,
-          prompt: "Mode",
-          secret: false,
-        },
-        {
-          choices: [{ label: "Pro", value: "pro" }],
-          custom: false,
-          id: "tier",
-          multiSelect: false,
-          prompt: "Tier",
-          secret: false,
-        },
-      ],
-      respond: (answers: Record<string, string[]>) => ({
-        action: "accept" as const,
-        content: Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, v[0] ?? ""])),
-      }),
-    };
-    const wrapped = withOptionalChoices(base, {
-      properties: { mode: { type: "string" }, tier: { type: "string" } },
-      required: ["tier"],
-      type: "object",
-    });
-    expect(wrapped.fields.map((field) => [field.id, field.required])).toEqual([
-      ["mode", false],
-      ["tier", undefined],
-    ]);
-    expect(wrapped.respond({ tier: ["pro"] })).toEqual({
-      action: "accept",
-      content: { tier: "pro" },
-    });
-    expect(wrapped.respond({ mode: ["fast"] })).toEqual({ action: "cancel" });
   });
 });
