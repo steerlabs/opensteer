@@ -111,25 +111,34 @@ type ListedCommand = {
   answer: Answer;
 };
 
-/** Rank only the current caller's visible catalog, before taking the first page. */
+/**
+ * Rank only the current caller's visible catalog, before taking the first page. A need described
+ * in several words rarely has them all in one title, so what matches most of them comes first and
+ * what matches clearly fewer is left out.
+ */
 function searchCommands(held: readonly ListedCommand[], query: string): ListedCommand[] {
   const normalized = query.toLowerCase();
-  const terms = normalized.split(/[^a-z0-9]+/u).filter(Boolean);
-  if (!terms.length) return [];
-  return held
-    .flatMap((entry) => {
-      const type = entry.type.toLowerCase();
-      const title = entry.title.toLowerCase();
-      const fields = [type, title, entry.family, commandAliases[entry.type] ?? ""];
-      let score = type === normalized ? 1000 : 0;
-      for (const term of terms) {
-        const match = fields.findIndex((field) => field.includes(term));
-        if (match === -1) return [];
-        score += fields.length - match;
-      }
-      return [{ entry, score }];
-    })
-    .sort((a, b) => b.score - a.score || a.entry.type.localeCompare(b.entry.type))
+  const terms = [...new Set(normalized.split(/[^a-z0-9]+/u).filter(Boolean))];
+  const found = held.flatMap((entry) => {
+    const type = entry.type.toLowerCase();
+    const title = entry.title.toLowerCase();
+    const fields = [type, title, entry.family, commandAliases[entry.type] ?? ""];
+    const matches = terms
+      .map((term) => fields.findIndex((field) => field.includes(term)))
+      .filter((match) => match !== -1);
+    if (!matches.length) return [];
+    const score = matches.reduce((sum, match) => sum + fields.length - match, 0);
+    return [{ entry, matched: matches.length, score: score + (type === normalized ? 1000 : 0) }];
+  });
+  const most = Math.max(0, ...found.map(({ matched }) => matched));
+  // One word of several is chance, such as "use" in "Pause": better nothing than something else.
+  if (most < 2 && terms.length > 2) return [];
+  return found
+    .filter(({ matched }) => matched * 2 > most)
+    .sort(
+      (a, b) =>
+        b.matched - a.matched || b.score - a.score || a.entry.type.localeCompare(b.entry.type),
+    )
     .slice(0, 15)
     .map(({ entry }) => entry);
 }
@@ -259,18 +268,25 @@ export class CommandTools {
       };
     }
     const held = this.#held(caller, holder);
-    // Family names are public: an unknown one is a mistake, a known one may hold nothing for you.
-    if (input.family && !(commandFamilies as readonly string[]).includes(input.family))
+    // A family, or the first part of a command's own name, such as ui.
+    const inFamily = ({ family, type }: { family: string; type: string }) =>
+      family === input.family || type.startsWith(`${input.family}.`);
+    // These names are public: an unknown one is a mistake, a known one may hold nothing for you.
+    if (
+      input.family &&
+      !(commandFamilies as readonly string[]).includes(input.family) &&
+      !Object.keys(commandTable).some((type) => type.startsWith(`${input.family}.`))
+    )
       throw new OpensteerError({
         code: "bad_request",
         message: `No such family. Families: ${commandFamilies.join(", ")}.`,
       });
     if (input.query) {
-      const commands = input.family ? held.filter((entry) => entry.family === input.family) : held;
+      const commands = input.family ? held.filter(inFamily) : held;
       return { query: input.query, commands: searchCommands(commands, input.query) };
     }
     if (input.family) {
-      const commands = held.filter((entry) => entry.family === input.family);
+      const commands = held.filter(inFamily);
       return {
         family: input.family,
         commands: commands.map(({ type, title, answer }) => ({ type, title, answer })),
