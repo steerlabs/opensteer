@@ -118,19 +118,30 @@ export interface MoveCopiesOptions {
   readonly spareNetwork?: () => Promise<boolean>;
 }
 
+/** What one move's copies are served from. Whoever still asks for an earlier move has only that one's. */
+class ServedMove {
+  readonly transferId: string;
+  readonly sources = new Map<TransferCopyName, Promise<CopySource>>();
+  readonly open = new Map<TransferCopyName, CopySource>();
+  readonly asked = new Set<TransferCopyName>();
+  /** Since `begin`: who asked, and how often each copy had been looked over by then. */
+  readonly askedAgain = new Set<TransferCopyName>();
+  readonly looksBefore = new Map<TransferCopyName, number>();
+
+  constructor(transferId: string) {
+    this.transferId = transferId;
+  }
+}
+
 /**
  * The copies of a move on the computer it moves from: what each target computer already has, and
  * the parts still to send. One move at a time, as there is.
  */
 export class MoveCopies {
   readonly #options: MoveCopiesOptions;
-  #transferId: string | undefined;
-  readonly #sources = new Map<TransferCopyName, Promise<CopySource>>();
-  readonly #open = new Map<TransferCopyName, CopySource>();
-  readonly #asked = new Set<TransferCopyName>();
-  /** Since `begin`: who asked, and how often each copy had been looked over by then. */
-  readonly #askedAgain = new Set<TransferCopyName>();
-  readonly #looksBefore = new Map<TransferCopyName, number>();
+  #move: ServedMove | undefined;
+  /** What was served before is no longer read, or written to. */
+  #closing: Promise<void> = Promise.resolve();
   /** The move whose target said that it cannot read this Home's database. */
   #tooOldFor: string | undefined;
   /** The move whose target said that it goes on with the Runs that are cut off here. */
@@ -177,14 +188,16 @@ export class MoveCopies {
 
   /** Whether every copy's target has asked for a part of this move since this start. */
   get asked(): boolean {
-    return transferCopyNames.every((name) => this.#asked.has(name));
+    return transferCopyNames.every((name) => this.#move?.asked.has(name));
   }
 
   /** Copying begins, or goes on after a pause that was lifted: `caughtUp` starts over. */
   begin(): void {
-    this.#askedAgain.clear();
+    const move = this.#move;
+    if (!move) return;
+    move.askedAgain.clear();
     for (const name of transferCopyNames)
-      this.#looksBefore.set(name, this.#open.get(name)?.progress.looks ?? 0);
+      move.looksBefore.set(name, move.open.get(name)?.progress.looks ?? 0);
   }
 
   /**
@@ -193,26 +206,29 @@ export class MoveCopies {
    * keep everybody waiting for nothing.
    */
   get caughtUp(): boolean {
+    const move = this.#move;
     return transferCopyNames.every((name) => {
-      const progress = this.#open.get(name)?.progress;
+      const progress = move?.open.get(name)?.progress;
       return (
         progress?.caughtUp === true &&
-        this.#askedAgain.has(name) &&
-        progress.looks !== this.#looksBefore.get(name)
+        move!.askedAgain.has(name) &&
+        progress.looks !== move!.looksBefore.get(name)
       );
     });
   }
 
   /** Whether every target has said that everything as of this seal is in place. */
   completed(seal: string): boolean {
-    return transferCopyNames.every((name) => this.#open.get(name)?.progress.completed === seal);
+    return transferCopyNames.every(
+      (name) => this.#move?.open.get(name)?.progress.completed === seal,
+    );
   }
 
   /** How much of the files the targets have; null until every copy has counted its own. */
   get fraction(): number | null {
     let [sent, total] = [0, 0];
     for (const name of transferCopyNames) {
-      const progress = this.#open.get(name)?.progress;
+      const progress = this.#move?.open.get(name)?.progress;
       if (!progress || progress.totalBytes === null) return null;
       sent += progress.sentBytes;
       total += progress.totalBytes;
@@ -227,7 +243,7 @@ export class MoveCopies {
   get confirmed(): { readonly held: number; readonly total: number } | null {
     let [held, total] = [0, 0];
     for (const name of transferCopyNames) {
-      const progress = this.#open.get(name)?.progress;
+      const progress = this.#move?.open.get(name)?.progress;
       if (progress?.heldBytes === undefined || progress.totalBytes === null) return null;
       held += progress.heldBytes;
       total += progress.totalBytes;
@@ -241,40 +257,45 @@ export class MoveCopies {
     name: TransferCopyName,
     position: CopyPosition,
   ): Promise<CopyAnswerPart> {
-    if (this.#transferId !== offer.transferId) {
-      await this.close();
-      this.#transferId = offer.transferId;
+    let move = this.#move;
+    if (move?.transferId !== offer.transferId) {
+      void this.close();
+      move = this.#move = new ServedMove(offer.transferId);
     }
-    this.#asked.add(name);
-    this.#askedAgain.add(name);
+    move.asked.add(name);
+    move.askedAgain.add(name);
     // Whoever asks waits a little after this answer, as it never does after "making".
     if (offer.ahead && (await this.#options.spareNetwork?.())) return { kind: "unchanged" };
-    return (await this.#source(offer, name)).next(position, offer);
+    return (await this.#source(move, offer, name)).next(position, offer);
   }
 
-  /** Ends what is being read; the copies stay on disk for the next start. */
-  async close(): Promise<void> {
-    const sources = [...this.#sources.values()];
-    this.#transferId = undefined;
-    this.#sources.clear();
-    this.#open.clear();
-    this.#asked.clear();
-    this.#askedAgain.clear();
-    this.#looksBefore.clear();
-    for (const source of sources) await (await source.catch(() => undefined))?.close();
+  /** Ends what is being read, also for whoever asked first; the copies stay on disk for the next start. */
+  close(): Promise<void> {
+    const sources = [...(this.#move?.sources.values() ?? [])];
+    this.#move = undefined;
+    this.#closing = this.#closing.then(async () => {
+      for (const source of sources)
+        await source.then((opened) => opened.close()).catch(() => undefined);
+    });
+    return this.#closing;
   }
 
-  async #source(offer: MoveCopyOffer, name: TransferCopyName): Promise<CopySource> {
-    const known = this.#sources.get(name);
+  async #source(
+    move: ServedMove,
+    offer: MoveCopyOffer,
+    name: TransferCopyName,
+  ): Promise<CopySource> {
+    if (this.#move !== move) throw new Error("This move is over");
+    const known = move.sources.get(name);
     if (known) return known;
-    const opening = this.#options.open(offer, name);
-    this.#sources.set(name, opening);
+    const opening = this.#closing.then(() => this.#options.open(offer, name));
+    move.sources.set(name, opening);
     try {
       const source = await opening;
-      if (this.#sources.get(name) === opening) this.#open.set(name, source);
+      move.open.set(name, source);
       return source;
     } catch (error) {
-      if (this.#sources.get(name) === opening) this.#sources.delete(name);
+      move.sources.delete(name);
       throw error;
     }
   }

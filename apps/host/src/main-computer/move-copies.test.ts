@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough, type Readable } from "node:stream";
 import {
   transferCopyDownloadPath,
@@ -26,6 +26,7 @@ import {
   type CopySource,
   type MoveCopyOffer,
 } from "./move-copies.js";
+import { transferFolder } from "./transfer-archive.js";
 
 const deploymentId = DeploymentIdSchema.parse("dep_01234567-89ab-4cde-8f01-23456789abcd");
 const first = { part: 0, chain: "0".repeat(64) };
@@ -35,10 +36,15 @@ let app: FastifyInstance;
 let copies: MoveCopies;
 let offer: MoveCopyOffer | null;
 let spare: boolean;
+/** While set, the look at the network waits for it. */
+let looking: Promise<void> | undefined;
+let looks: number;
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "move-copies-"));
   spare = false;
+  looking = undefined;
+  looks = 0;
   for (const name of ["host", "agent-home"]) {
     await mkdir(join(root, name));
     await writeFile(join(root, name, "file"), `of ${name}\n`);
@@ -65,7 +71,11 @@ beforeEach(async () => {
     reach: async () => true,
     agentHome: async () => join(root, "agent-home"),
     migrations: ["0001_first", "0002_second"],
-    spareNetwork: async () => spare,
+    spareNetwork: async () => {
+      looks += 1;
+      await looking;
+      return spare;
+    },
   });
   app = Fastify();
   registerMoveCopies(app, copies, async (transferId) =>
@@ -171,6 +181,46 @@ it("keeps files that only go ahead off a phone's hotspot, never those of a move"
   const { ahead: _ahead, ...move } = offer;
   offer = move;
   expect(await answered()).toBe("part");
+});
+
+it("opens nothing any more for a move that ended while the network was looked at", async () => {
+  const look = Promise.withResolvers<void>();
+  looking = look.promise;
+  offer = { ...offer!, ahead: true };
+  const late = ask("host");
+  await vi.waitFor(() => expect(looks).toBe(1));
+  await copies.close();
+  const next = { ...offer, transferId: "dtr_2", archiveId: offer.archiveId.replace(/1$/u, "2") };
+  const { ahead: _ahead, ...move } = next;
+  offer = move;
+  const asking = () => ask("host", secrets("host").downloadToken, {}, address("host", "dtr_2"));
+  const digest = (await asking()).headers.get("etag");
+  look.resolve();
+  expect((await late).status).toBe(503);
+  // Neither its folder is made again, nor does the next move lose its place.
+  expect(await readdir(dirname(transferFolder(join(root, "data"), "dtr_2")))).toEqual(["dtr_2"]);
+  expect((await asking()).headers.get("etag")).toBe(digest);
+});
+
+it("is closed only once every file it reads is, whoever else closes it", async () => {
+  const reading = Promise.withResolvers<void>();
+  const slow = new MoveCopies({
+    open: async () => ({
+      progress: { caughtUp: false, completed: null, sentBytes: 0, totalBytes: null, looks: 0 },
+      next: async () => ({ kind: "unchanged" }),
+      close: () => reading.promise,
+    }),
+    reach: async () => true,
+    agentHome: async () => root,
+    migrations: [],
+  });
+  await slow.next(offer!, "host", first);
+  const closed: string[] = [];
+  const both = ["one", "another"].map((who) => slow.close().then(() => void closed.push(who)));
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(closed).toEqual([]);
+  reading.resolve();
+  await Promise.all(both);
 });
 
 it("knows whether every target ever asked, not only one", async () => {
