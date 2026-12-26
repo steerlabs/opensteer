@@ -41,7 +41,13 @@ let home: string;
 let log: string;
 
 /** A stand-in release that says which it is; its own code logs each step it is asked for, and fails it as told. */
-type Steps = { prepare?: number; gate?: number; says?: string; units?: number };
+type Steps = {
+  duringPrepare?: string;
+  prepare?: number;
+  gate?: number;
+  says?: string;
+  units?: number;
+};
 function release(name: string, steps: Steps = {}) {
   const files: Record<string, string> = {};
   for (const file of releaseFiles) files[file] = `# release ${name}: ${file}\n`;
@@ -51,6 +57,7 @@ function release(name: string, steps: Steps = {}) {
 printf 'release ${name} %s\\n' "$*" >> "${log}"
 case $1 in
   release-prepare)
+    ${steps.duringPrepare ?? ""}
     printf 'sha256:%s example.test/${name.toLowerCase()}:pulled\\n' "$(printf '${name.toLowerCase()}%.0s' {1..64})" > "$(dirname "$0")/images.ids"
     ${steps.prepare ? `echo "${steps.says ?? ""}" >&2; exit ${steps.prepare}` : "exit 0"} ;;
   release-gate) ${steps.gate ? `echo "${steps.says ?? ""}" >&2; exit ${steps.gate}` : "exit 0"} ;;
@@ -417,6 +424,20 @@ it.each([
   const result = update(newer);
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("named no release for this Home: not updating now");
+  untouched();
+});
+
+it.each([
+  ["holds the release", 'sed -i.was s/1.2.4/1.2.3/ "$work/release.json"'],
+  ["changes its images", 'sed -i.was s/host@/other@/ "$work/release.json"'],
+  ["changes its installer", 'sed -i.was s/installer/other/ "$work/answer.json"'],
+  ["stops answering", 'printf "#!/bin/sh\\nexit 7\\n" > "$work/curl"'],
+])("keeps running if the Account %s during preparation", (_what, change) => {
+  pinned(release("B", { duringPrepare: `work="${work}"; ${change}` }));
+  const result = update(newer);
+  expect(said()).toContain("release B release-prepare");
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("did not confirm");
   untouched();
 });
 

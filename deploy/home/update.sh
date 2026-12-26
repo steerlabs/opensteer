@@ -175,6 +175,15 @@ update_home() (
     snapshot_for_update "$to" || fail 'The database could not be dumped before the update. Nothing was changed.'
     offline=0
   fi
+  # A release can be held while its images are being pulled or its database copy is made.
+  # Ask again before stopping anything, including for a rebuild of the same version.
+  if $pinned; then
+    ask_account release-feed "$manifest.check" &&
+      jq -e --slurpfile release "$manifest" --slurpfile recipe "$manifest.recipe" '
+        (.release | {version, images}) == $release[0] and .recipe == $recipe[0]
+      ' "$manifest.check" >/dev/null ||
+      fail 'The Opensteer account did not confirm this release. Nothing was stopped.'
+  fi
   prepared=true
   # A Home a person stopped is switched and left stopped; one whose start failed is started through
   # its main unit afterwards.
