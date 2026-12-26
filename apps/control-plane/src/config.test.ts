@@ -159,12 +159,21 @@ it("loads optional managed Home settings from the Account runtime directory", ()
       notReadyAfterMinutes: 30,
     });
     expect(config.cloudComputers?.heartbeatUrl).toBeUndefined();
+    const restoreRead = {
+      database: "0001_initial",
+      postgres: `postgres:17@sha256:${"c".repeat(64)}`,
+    };
+    writeFileSync(
+      join(directory, "OPENSTEER_CLOUD_COMPUTER_RESTORE_READ_JSON"),
+      JSON.stringify(restoreRead),
+    );
     const watched = loadControlPlaneConfig({
       ...environment,
       OPENSTEER_CLOUD_COMPUTER_SALES: "open",
       OPENSTEER_CLOUD_COMPUTER_NOT_READY_MINUTES: "45",
       OPENSTEER_CLOUD_COMPUTER_HEARTBEAT_URL: "https://hc.example.com/ping/billing",
     }).cloudComputers;
+    expect(watched?.restoreRead).toEqual(restoreRead);
     expect(watched?.sales).toBe("open");
     expect(watched?.notReadyAfterMinutes).toBe(45);
     expect(watched?.heartbeatUrl?.href).toBe("https://hc.example.com/ping/billing");
@@ -300,6 +309,9 @@ it("loads optional managed Home settings from the Account runtime directory", ()
       }).cloudComputers?.domain,
     ).toBe(longDomain);
     for (const [name, value] of [
+      ["OPENSTEER_CLOUD_COMPUTER_RELEASE_JSON", "{"],
+      ["OPENSTEER_CLOUD_COMPUTER_RESTORE_READ_JSON", "{"],
+      ["OPENSTEER_CLOUD_COMPUTER_RESTORE_READ_JSON", "{}"],
       ["OPENSTEER_CLOUD_COMPUTER_NOT_READY_MINUTES", "2"],
       // Below the provisioner's own readiness deadline and a normal first set-up's margin.
       ["OPENSTEER_CLOUD_COMPUTER_NOT_READY_MINUTES", "14"],
