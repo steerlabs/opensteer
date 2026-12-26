@@ -932,7 +932,7 @@ it.each(["live", "durable"] as const)(
       subagent: null,
       presentation: {
         threadId: chatId,
-        workerThread: { id: approval.originatingThreadId, title: "Light memory worker" },
+        workerThread: { id: approval.originatingThreadId, title: "Background worker" },
       },
       request: pending,
     });
@@ -950,7 +950,7 @@ it.each(["live", "durable"] as const)(
         </MemoryRouter>,
       ),
     );
-    expect(node.textContent).toContain("Light memory worker");
+    expect(node.textContent).toContain("Background worker");
     expect(node.textContent).toContain("Read memory source?");
     expect(node.querySelector(`a[href="/tasks/${approval.originatingThreadId}"]`)).not.toBeNull();
     await act(async () =>

@@ -334,7 +334,7 @@ integration("moving an Opensteer to another computer", () => {
 
     await expect(renew()).resolves.toMatchObject({ status: "current" });
     await expect(reclaim()).rejects.toThrow("lease-active");
-    await endLease(database, host.deploymentId);
+    await endLease(database, host.deploymentId, clock);
     // Only what was once this Opensteer's main computer, and only its owner.
     await expect(
       reclaim({ ...ask, hostInstanceId: testHost().hostInstanceId }),
@@ -358,7 +358,7 @@ integration("moving an Opensteer to another computer", () => {
       transfers.complete(early.transferId, completionRequest(early, back)),
     ).rejects.toMatchObject({ reason: "main-computer-transfer-not-ready" });
 
-    await endLease(database, host.deploymentId);
+    await endLease(database, host.deploymentId, clock);
     const claimed = await reclaim();
     expect(claimed).toMatchObject({ fromEpoch: 2 });
     const { deploymentCredential: own, epoch } = await transfers.complete(
@@ -419,7 +419,7 @@ integration("moving an Opensteer to another computer", () => {
     );
     for (const generation of [5, 6, 7]) await publish(main, deploymentCredential, generation);
 
-    await endLease(database, host.deploymentId);
+    await endLease(database, host.deploymentId, clock);
     const answer = await transfers.reclaim(owner, host.deploymentId, {
       claimantKey: claimant(),
       hostInstanceId: host.hostInstanceId,

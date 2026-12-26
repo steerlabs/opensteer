@@ -11,7 +11,7 @@ import type {
   WorkspaceWake,
 } from "@opensteer/control-plane-protocol";
 import { connectLastSeen } from "../account/connect-last-seen.js";
-import { homeMayStartWork, keepsLease } from "../main-computer/lease.js";
+import { homeMayStartWork, keepsLease, leaseRunOut } from "../main-computer/lease.js";
 import { cancelAndRefundCheckout } from "./checkout-compensation.js";
 import {
   CloudComputerCancelledLate,
@@ -63,7 +63,7 @@ import {
 import { TransferTargetSchema } from "@opensteer/control-plane-protocol/main-computer";
 import { digestSecret, equalSecretDigests } from "@opensteer/shared/secretDigest";
 import { z } from "zod";
-import { DeploymentIdSchema, HostKeyFingerprintSchema } from "@opensteer/core";
+import { DeploymentIdSchema, HostKeyFingerprintSchema, type DeploymentId } from "@opensteer/core";
 import type { HostDiscoveryEnvelope } from "@opensteer/deployment-authority";
 import {
   sql,
@@ -1049,11 +1049,20 @@ export class CloudComputerStore {
    * Gives a person a Cloud Computer without payment, under the same limits as a sale: one
    * Opensteer for each person, room in the pool, a controller that will build it. One that was
    * given before and has ended comes back with its browser and files, as a renewal's does.
-   * With the address named again, it may be somebody who has not signed in yet.
+   * With the address named again, it may be somebody who has not signed in yet. `beside` names old
+   * entries of theirs that do not count this time (`oldEntriesBeside`).
    */
   async give(
     person: string,
-    { again, forTheirOpensteer }: { again?: string | undefined; forTheirOpensteer?: boolean } = {},
+    {
+      again,
+      forTheirOpensteer,
+      beside: named = [],
+    }: {
+      again?: string | undefined;
+      forTheirOpensteer?: boolean;
+      beside?: readonly DeploymentId[];
+    } = {},
   ) {
     const { config } = this.#options;
     if (config.snapshotCapacity === undefined)
@@ -1068,6 +1077,7 @@ export class CloudComputerStore {
       await lockAccountDeploymentCapacity(tx, accountId);
       await lockSnapshotCapacity(tx);
       if (!(await lockOwner(tx, accountId, now))) throw missing();
+      const beside = await oldEntriesBeside(tx, accountId, named, now);
       const existing = await tx
         .selectFrom("cloudComputers")
         .selectAll()
@@ -1091,6 +1101,7 @@ export class CloudComputerStore {
         randomUUID(),
         existing,
         now,
+        beside,
       );
       // Somebody's Opensteer is only offered this computer when the operator knows it is there.
       if (adopts && !forTheirOpensteer)
@@ -4272,10 +4283,14 @@ async function requireOpensteerSlotForCloudComputer(
   requestId: string,
   existing: Pick<Computer, "id" | "deploymentId"> | undefined,
   now: Date,
+  beside: readonly DeploymentId[] = [],
 ) {
   // Buying a Cloud Computer while Opensteer runs on a Mac means moving it there: same one slot.
-  const movable = existing?.deploymentId ? undefined : await movableDeployment(tx, accountId);
+  const movable = existing?.deploymentId
+    ? undefined
+    : await movableDeployment(tx, accountId, beside);
   const held = await accountOpensteerSlots(tx, accountId, {
+    besideDeploymentIds: beside,
     excludingCheckoutRequestId: requestId,
     ...(existing
       ? {
@@ -4296,18 +4311,71 @@ async function requireOpensteerSlotForCloudComputer(
 }
 
 /**
+ * The entries an operator says are old, once nothing speaks against it: each belongs to this
+ * Account, never kept a lease, its first time is over, and neither a Connect address nor a Cloud
+ * Computer hangs on it. Locked, so one whose Host comes back in this moment is seen as living.
+ * They stay as they are. One that comes back later lives as a second Opensteer, as any would.
+ */
+async function oldEntriesBeside(
+  tx: TransactionDb,
+  accountId: ControlPlaneAccountId,
+  named: readonly DeploymentId[],
+  now: Date,
+): Promise<readonly DeploymentId[]> {
+  if (!named.length) return [];
+  const rows = await tx
+    .selectFrom("deployments")
+    .select(["id", "mainComputerKind", "mainComputerLeaseGeneration", "leaseExpiresAt"])
+    .where("ownerAccountId", "=", accountId)
+    .where("id", "in", named)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+  const reached = await tx
+    .selectFrom("deploymentConnectResources")
+    .select("deploymentId")
+    .where("deploymentId", "in", named)
+    .where("state", "!=", "revoked")
+    .execute();
+  const computers = await tx
+    .selectFrom("cloudComputers")
+    .select(["deploymentId", "adoptDeploymentId"])
+    .where("tombstonedAt", "is", null)
+    .where((eb) => eb.or([eb("deploymentId", "in", named), eb("adoptDeploymentId", "in", named)]))
+    .execute();
+  for (const id of named) {
+    const row = rows.find((entry) => entry.id === id);
+    if (
+      !row ||
+      keepsLease(row) ||
+      row.mainComputerLeaseGeneration !== null ||
+      !leaseRunOut(row.leaseExpiresAt, now) ||
+      reached.some((entry) => entry.deploymentId === id) ||
+      computers.some((entry) => entry.deploymentId === id || entry.adoptDeploymentId === id)
+    )
+      throw new ControlPlaneError(
+        "conflict",
+        `${id} is not an old entry of this person. Only one that never kept a lease, whose time is over and that nothing reaches can stay beside a given computer`,
+      );
+  }
+  return named;
+}
+
+/**
  * The account's Opensteer when it runs on a Mac: anywhere but one of its Cloud Computers, and
- * keeping a lease (a self-hosted Home never moves).
+ * keeping a lease (a self-hosted Home never moves). Old entries an operator named are passed over.
  */
 async function movableDeployment(
   tx: TransactionDb,
   accountId: ControlPlaneAccountId,
+  beside: readonly DeploymentId[],
 ): Promise<string | undefined> {
   const row = await tx
     .selectFrom("deployments")
     .select(["id", "mainComputerKind"])
     .where("ownerAccountId", "=", accountId)
     .where("oidcClientId", "is", null)
+    .$if(beside.length > 0, (query) => query.where("id", "not in", beside))
     .orderBy("id")
     .executeTakeFirst();
   return row && keepsLease(row) ? row.id : undefined;

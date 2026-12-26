@@ -5,6 +5,7 @@ import { useCallback, useMemo } from "react";
 import { newTaskDraftKey } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
 import { threadReturn } from "../navigation-state.js";
+import { enterTopLevel, placeTarget } from "../top-level.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 
 /**
@@ -43,7 +44,7 @@ export function useOpenTask(
       const userId = hostClient.getSnapshot().user?.id;
       if (userId === undefined) return;
       await drafts.writeDraft(deploymentId, userId, newTaskDraftKey(homeDraftId), text);
-      navigation.dispatch(StackActions.popToTop());
+      enterTopLevel(navigation, placeTarget("NewTask", deploymentId));
     },
     [deploymentId, drafts, hostClient, navigation],
   );

@@ -24,7 +24,7 @@ import { MessageDeliveryContext } from "./message-delivery.js";
 import { useDeliveryControls } from "./use-delivery-controls.js";
 import { TranscriptImageContext } from "@opensteer/client/react";
 import { followsTail } from "@opensteer/shared/tailFollow";
-import { useThreadVisits, useWakeForPerson } from "@opensteer/client/react";
+import { useThreadStartHold, useThreadVisits, useWakeForPerson } from "@opensteer/client/react";
 import {
   messageAuthorName,
   conversationActivityTurn,
@@ -32,12 +32,15 @@ import {
   conversationPlaces,
   conversationRows,
   conversationTurnRevealing,
+  chatRecipient,
+  type ChatShown,
   executionComputerForEnvironment,
   groupTranscriptEntries,
   sameTranscriptGroup,
   continueOnMainOffer,
   passwordsSetupOffer,
   incomingTranscriptMessages,
+  managerWords,
   observedPosition,
   placementAccountTitle,
   removedDeviceForEnvironment,
@@ -49,7 +52,7 @@ import {
   threadActivityIndicator,
   threadPlacementOptions,
   threadComposerPlaceholder,
-  threadStartHold,
+  threadStartWait,
   wakesForTask,
   threadRequester,
   applyTaskExecution,
@@ -86,6 +89,7 @@ import {
   ActiveUsageLimitContext,
   useClientConnection,
   useHostSelector,
+  useThreadHistory,
   useUsageLimitRecovery,
   useWaitingInputs,
 } from "@opensteer/client/react";
@@ -96,6 +100,7 @@ import {
   useIsFocused,
   useNavigation,
 } from "@react-navigation/native";
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
 import {
   memo,
   useCallback,
@@ -163,7 +168,7 @@ import {
 } from "./composer-dock.js";
 import { AgentEngine } from "./agent-mark.js";
 import { AgentListNestedContext, AgentMemoryContext } from "./subagent-rows.js";
-import { RunningNowCapsule } from "./running-now.js";
+import { RunningNowCapsule, useDockCrowded } from "./running-now.js";
 import { TaskListCard } from "./task-list-card.js";
 import { DockStatusRow, FloatingJumpControl } from "./floating-working-control.js";
 import { RunPageSlot } from "./run-page.js";
@@ -174,6 +179,7 @@ import { WaitingEditBar } from "./waiting-dock.js";
 import { EarlierMessages } from "./earlier-button.js";
 import { AnswerPill } from "./answer-pill.js";
 import { WaitingInputs } from "./waiting-inputs.js";
+import { duration, enter, exit } from "../ui/motion.js";
 import { pillRowClearance } from "../ui/pill-metrics.js";
 import {
   TranscriptComputersContext,
@@ -295,6 +301,8 @@ export interface ThreadHeaderState {
   readonly isVoice: boolean;
   /** The work this Thread is doing for another conversation, or null. */
   readonly task: TaskHeading | null;
+  /** What a chat shows here, and the way to the other; absent for any other task. */
+  readonly chat?: ChatShown | undefined;
 }
 
 export function sameThreadHeader(
@@ -310,6 +318,8 @@ export function sameThreadHeader(
     left.icon === right.icon &&
     left.color === right.color &&
     left.isVoice === right.isVoice &&
+    left.chat?.whole === right.chat?.whole &&
+    left.chat?.show === right.chat?.show &&
     sameTaskHeading(left.task, right.task)
   );
 }
@@ -520,7 +530,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   // How far below the bar the transcript starts: under the Run's page, or its row
   // beside a page, while either shows. Nothing else stands between the bar and the words.
   const [pageInset, setPageInset] = useState(0);
-  const [earlierState, setEarlierState] = useState<EarlierPageState>("idle");
   // A read the reader asked for that didn't come, with its own way to ask again.
   // Said only while the connection is fine: otherwise the pill says why.
   const [failure, setFailure] = useState<{
@@ -536,7 +545,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     { deploymentId: props.deploymentId, threadId: props.threadId, userId: viewerUserId },
     pendingMutationOwner(),
   );
-  const paging = useRef(false);
   const scrollRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
   const releasePlace = useCallback(() => {
     if (scrollRetry.current !== null) clearTimeout(scrollRetry.current);
@@ -658,8 +666,25 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const connectionLive = useShowsLive(props.hostClient.connection);
   const live = threadDetail.synchronized && connectionLive && environment?.status === "connected";
   const connectionReady = useConnectionReady(props.hostClient.connection);
+  const anchorMessageId = props.messageId ?? null;
+  // A voice conversation or a chat reads as messages, each reply's steps in its
+  // Activity; a task keeps its whole trace in view, as a chat does while the
+  // reader asks this screen for all of it.
+  const history = useThreadHistory(
+    hostClient,
+    thread,
+    { ...threadDetail, synchronized: showing && threadDetail.synchronized },
+    {
+      target: useMemo(
+        () => (anchorMessageId === null ? null : { id: anchorMessageId }),
+        [anchorMessageId],
+      ),
+    },
+  );
+  const { chat, conversational, earlier: earlierState, loadEarlier } = history;
+  const opening = threadDetail.opening || (history.silent && history.opening);
   // Nothing of this task is on this phone, and nothing can be read until there is a connection.
-  const unsaved = threadDetail.opening && threadDetail.savedStateRead && !connectionReady;
+  const unsaved = opening && threadDetail.savedStateRead && !connectionReady;
   // A failed read is asked again once the connection is back; it says nothing until then.
   const subscribeConnection = useCallback(
     (listener: () => void) => hostClient.connection.subscribe(listener),
@@ -717,14 +742,15 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const computerPending =
     !snapshot.executionResourcesLoaded && !snapshot.executionResourcesUnreadable;
   // It can be the computer that everything waits for, so it need not be connected.
-  const startHold =
+  const startHold = useThreadStartHold(
     threadDetail.synchronized && connectionLive && thread !== null
-      ? threadStartHold({
+      ? threadStartWait({
           environments: snapshot.environments,
           runQueue: threadDetail.runQueue,
           thread,
         })
-      : null;
+      : null,
+  );
   const connectionLabel =
     canRespond && computerRemoved && thread
       ? removedDevice
@@ -756,9 +782,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   });
 
   const entries = threadDetail.entries;
-  // A voice conversation reads as messages, each reply's steps in its
-  // Activity; a task keeps its whole trace in view.
-  const conversational = thread?.purpose === "voice";
+  const isChat = thread?.chat === true;
+  const recipient = isChat ? chatRecipient(thread.title) : null;
   const voiceThread = snapshot.voiceHistory !== null;
   const previousVoice = snapshot.voiceHistory === "previous";
   const currentCalls = snapshot.currentCalls;
@@ -821,7 +846,9 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const stopTarget =
     thread === null ? null : threadStopTarget({ runQueue: threadDetail.runQueue, thread });
   const workView = thread === null ? null : taskWorkView(thread);
-  const stoppable = stopTarget !== null || (!conversational && workView?.stoppable === true);
+  // A Voice conversation stops the reply it is giving; anything else, all it has at work.
+  const stopsReply = thread?.purpose === "voice";
+  const stoppable = stopTarget !== null || (!stopsReply && workView?.stoppable === true);
   const keptStop = useKeptComputerStop(hostClient, stopTarget?.id ?? null);
   const computers = useMemo<TranscriptComputers>(
     () => ({ hostClient, kept: keptStop, machines: snapshot.machines }),
@@ -839,9 +866,10 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
             atComputer: (turn) => computerLine(turn, computers, live) !== null,
             live,
             waitingRequests: snapshot.waitingRequests,
+            chat,
           })
         : groups.map((group) => ({ group, key: group.key })),
-    [computers, conversational, groups, live, snapshot.waitingRequests],
+    [chat, computers, conversational, groups, live, snapshot.waitingRequests],
   );
   const canLoadEarlier = threadDetail.hasMore;
 
@@ -871,7 +899,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
    * the reader on that message with tail-follow off so arriving work does not
    * pull them away from what they came to read.
    */
-  const anchorMessageId = props.messageId ?? null;
   const anchored = useRef<string | null>(null);
   useEffect(() => {
     if (
@@ -955,20 +982,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     },
     [publishViewable],
   );
-  const loadEarlier = useCallback(async () => {
-    if (paging.current || !canLoadEarlier) return;
-    paging.current = true;
-    setEarlierState("loading");
-    try {
-      await hostClient.loadEarlierTranscript(threadId);
-      setEarlierState("idle");
-    } catch {
-      setEarlierState("failed");
-    } finally {
-      paging.current = false;
-    }
-  }, [canLoadEarlier, hostClient, threadId]);
-
   const pendingRequest =
     requestId !== null && (threadDetail.requests ?? []).some((request) => request.id === requestId);
   // An answer not loaded yet is loaded by extending history backward while staying tail-anchored.
@@ -1026,6 +1039,17 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         : { threadId: requesterThreadId, title: requesterTitle },
     [requesterThreadId, requesterTitle],
   );
+  const { showWhole: setWhole } = history;
+  const whole = isChat && history.whole;
+  const showWhole = useCallback(
+    (next: boolean): void => {
+      setWhole(next);
+      follow(true);
+    },
+    [follow, setWhole],
+  );
+  const backToChat = useCallback(() => showWhole(false), [showWhole]);
+  const turning = useFadeOnTurn(whole);
   useEffect(() => {
     onHeader?.({
       computerName,
@@ -1035,16 +1059,29 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       icon,
       color: markColor,
       isVoice: voiceThread,
+      ...(isChat ? { chat: { whole, show: showWhole } } : {}),
     });
-  }, [computerName, connectionLabel, headerTitle, onHeader, task, icon, markColor, voiceThread]);
+  }, [
+    computerName,
+    connectionLabel,
+    headerTitle,
+    onHeader,
+    task,
+    icon,
+    markColor,
+    voiceThread,
+    isChat,
+    whole,
+    showWhole,
+  ]);
 
   // The reader's choices survive rows leaving the list's mounted window, and
   // subscribing per row means toggling one redraws only that row.
   const [openRows] = useState(() => new OpenRowsStore());
-  const questionResize = useRef<"opening" | "closing" | null>(null);
+  const inPlaceResize = useRef<"opening" | "closing" | null>(null);
   const toggleRow = useCallback(
-    (rowKey: string, open: boolean, kind?: "question") => {
-      questionResize.current = kind === "question" ? (open ? "closing" : "opening") : null;
+    (rowKey: string, open: boolean, inPlace?: boolean) => {
+      inPlaceResize.current = inPlace ? (open ? "closing" : "opening") : null;
       openRows.toggle(rowKey, open);
     },
     [openRows],
@@ -1166,8 +1203,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   );
 
   const incomingMessages = useMemo(
-    () => incomingTranscriptMessages(conversation, viewerUserId, conversational),
-    [conversation, conversational, viewerUserId],
+    () => incomingTranscriptMessages(conversation, viewerUserId, conversational, chat),
+    [chat, conversation, conversational, viewerUserId],
   );
   const observed = useMemo(
     () => observedPosition(conversation, conversational),
@@ -1204,6 +1241,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     () => ({
       focused,
       hostClient,
+      log: whole,
       threadId,
       // Pushed, not navigated: navigating to the Thread route from a Thread
       // replaces this one's params, and back would skip past the conversation.
@@ -1216,7 +1254,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           StackActions.push("Subagent", { deploymentId, nodeId, threadId: parentThreadId }),
         ),
     }),
-    [deploymentId, focused, hostClient, navigation, threadId],
+    [deploymentId, focused, hostClient, navigation, threadId, whole],
   );
   // Which helper groups and phases the reader opened or closed, and which
   // cards stood outside a fold, for as long as this pane lives.
@@ -1304,8 +1342,9 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     ],
   );
   const heldByLimit = usageLimit?.model.holdsMessages === true;
+  // A conversation goes on with the next message. Only what a chat's queue holds needs Resume.
   const resumed =
-    thread === null || conversational || voiceThread
+    thread === null || voiceThread || (conversational && !(chat && held))
       ? null
       : threadResume({
           entries,
@@ -1668,7 +1707,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         ) : null}
         <ThreadHeader
           earlier={canLoadEarlier || earlierState === "loading" ? earlierState : null}
-          onLoadEarlier={() => void loadEarlier()}
+          onLoadEarlier={loadEarlier}
           onOpenRequester={openSource}
           requester={requester}
         />
@@ -1693,10 +1732,10 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     (_width: number, height: number) => {
       const { content, inset, viewport } = extent.current;
       extent.current.content = height;
-      // A taller question should grow below its heading. Following the
+      // A taller question or message should grow below its first line. Following the
       // new bottom here could push the very words being read offscreen.
-      const resize = questionResize.current;
-      questionResize.current = null;
+      const resize = inPlaceResize.current;
+      inPlaceResize.current = null;
       if (resize && viewport > 0) {
         const atFoot = height + inset - viewport <= tail.current.offset + 1;
         if (resize === "opening" && height > content && !atFoot) follow(false);
@@ -1815,7 +1854,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         contentSize.height > layoutMeasurement.height &&
         !follows
       )
-        void loadEarlier();
+        loadEarlier();
     },
     [dragging, earlierState, loadEarlier, scrolling],
   );
@@ -1831,19 +1870,45 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   );
   const besidePage = props.withPage !== undefined;
   // Beside a page, before anything has been said, the page is the subject.
-  const opening = threadDetail.opening || snapshot.lookup === "loading";
+  const loading = opening || snapshot.lookup === "loading";
   const hasWaiting = Boolean(waiting?.length);
   const { connection } = hostClient;
   const listEmpty = useMemo(
     () =>
-      unsaved || (opening && !besidePage) ? (
+      unsaved || (loading && !besidePage) ? (
         <View style={styles.opening}>
           <ThreadOpening connection={connection} unsaved={unsaved} voice={voiceThread} />
         </View>
-      ) : !besidePage && !hasWaiting ? (
-        <EmptyThread voice={voiceThread} />
-      ) : undefined,
-    [besidePage, connection, hasWaiting, opening, unsaved, voiceThread],
+      ) : besidePage || hasWaiting || (chat && earlierState === "failed") ? undefined : (
+        <EmptyThread
+          {...(chat
+            ? {
+                title: canLoadEarlier ? managerWords.silentLately : managerWords.silent,
+                detail: managerWords.intro,
+              }
+            : voiceThread
+              ? {
+                  title: "Say what you need done",
+                  detail:
+                    "Talk to Opensteer and it starts the work, keeps you posted and asks you when only you can decide.",
+                }
+              : {
+                  title: "What would you like to do?",
+                  detail: "Ask a question or describe a task.",
+                })}
+        />
+      ),
+    [
+      besidePage,
+      canLoadEarlier,
+      chat,
+      connection,
+      earlierState,
+      hasWaiting,
+      loading,
+      unsaved,
+      voiceThread,
+    ],
   );
 
   const onAnchorReleased = props.onAnchorReleased;
@@ -1898,11 +1963,15 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const companion = props.withPage ?? null;
   const headerClearance = props.headerClearance ?? (companion === null ? headerHeight : 0);
   const transcript = (clearance: number): ReactNode => (
-    <View onTouchStart={composerMenu.held ? composerMenu.settle : undefined} style={styles.body}>
+    <Animated.View
+      onTouchStart={composerMenu.held ? composerMenu.settle : undefined}
+      style={[styles.body, turning]}
+    >
       {/* Rows and footer open the files messages carry through this Thread's own client. */}
       <TranscriptHostClientContext value={hostClient}>
         <ActiveUsageLimitContext value={usageLimit}>
-          <TaskHistoryContext value={voiceThread ? null : historyActions}>
+          {/* Cutting back or copying what was said is for a transcript, as a chat's whole one is. */}
+          <TaskHistoryContext value={voiceThread || chat ? null : historyActions}>
             <MessageDeliveryContext value={deliveryControls}>
               <ScrollEdgeSurface enabled={companion === null}>
                 <TranscriptList
@@ -1919,7 +1988,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   paddingLeft={sides.paddingLeft}
                   paddingRight={sides.paddingRight}
                   data={items}
-                  fill={items.length === 0 && (unsaved || opening)}
+                  fill={items.length === 0 && (unsaved || loading)}
                   keyboardDismissMode="interactive"
                   keyboardShouldPersistTaps="handled"
                   keyExtractor={transcriptItemKey}
@@ -1940,6 +2009,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   onScrollToIndexFailed={onScrollToIndexFailed}
                   onTouchCancel={onEndDrag}
                   listRef={listRef}
+                  log={whole}
                   renderItem={renderItem}
                   renderScrollComponent={renderScroll}
                   // The pill and the load-earlier trigger both read scroll position, so
@@ -1975,7 +2045,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           pendingMessages={pendingMessages}
         />
       </OverDock>
-    </View>
+    </Animated.View>
   );
   // While a waiting message is open in place, the dock is its edit bar alone:
   // with the keyboard up on a small phone, anything else docked here leaves
@@ -2054,6 +2124,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
               waitingRequests={dockableWaiting}
             />
           )}
+          {whole && !editingInPlace ? <BackToChat onPress={backToChat} /> : null}
           {voiceThread ? (
             <ComposerDockRow>
               {snapshot.voiceHistory === "current" ? (
@@ -2123,7 +2194,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   header={headerClearance}
                   menu={composerMenu}
                   observed={showing}
-                  variant={conversational ? "conversation" : "work"}
+                  // One message box for a chat and its log, so turning to either leaves it as it is.
+                  variant={isChat || conversational ? "conversation" : "work"}
                   voice={false}
                   choice={choice}
                   placements={placements}
@@ -2146,14 +2218,18 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   page={companion?.page ?? null}
                   onChangeModel={openSettings}
                   onWrite={wakeComputer}
-                  placeholder={threadComposerPlaceholder(items.length === 0 && !canLoadEarlier)}
+                  placeholder={
+                    recipient
+                      ? `${recipient.lead} ${recipient.name}…`
+                      : threadComposerPlaceholder(items.length === 0 && !canLoadEarlier)
+                  }
                   requests={editingReply ? noRequests : dockableRequests}
                   {...(threadDetail.moreRequests ? { onMoreRequests: loadMoreRequests } : {})}
                   focusDraft={focusDraft}
                   running={stoppable}
                   resume={resume}
-                  replyStopRunId={conversational ? (stopTarget?.id ?? null) : null}
-                  stopLabel={conversational ? "Stop the reply" : "Stop the task"}
+                  replyStopRunId={stopsReply ? (stopTarget?.id ?? null) : null}
+                  stopLabel={stopsReply ? "Stop the reply" : isChat ? "Stop" : "Stop the task"}
                   runStopping={activity === "stopping"}
                   // The sheet's own guard, in the sheet's own words: the model pill
                   // and the access menu change the same settings from here, so a
@@ -2253,7 +2329,7 @@ const TranscriptRowItem = memo(function TranscriptRowItem(props: {
   readonly onOpenSource: (sourceThreadId: string) => void;
   readonly onOpenStep: (entryId: string) => void;
   readonly onReply: ((message: MessageEntry) => void) | undefined;
-  readonly onToggleOpen: (rowKey: string, open: boolean, kind?: "question") => void;
+  readonly onToggleOpen: (rowKey: string, open: boolean, inPlace?: boolean) => void;
   readonly openRows: OpenRowsStore;
   readonly outcome: TaskOutcome | null;
   readonly reveal: string | null;
@@ -2305,6 +2381,7 @@ const TranscriptList = memo(function TranscriptList({
   fill,
   indicatorTop,
   listRef,
+  log,
   paddingLeft,
   paddingRight,
   ...props
@@ -2315,6 +2392,8 @@ const TranscriptList = memo(function TranscriptList({
   fill: boolean;
   indicatorTop: number;
   listRef: React.RefObject<FlatList<TranscriptItem> | null>;
+  /** A chat shows its work log. */
+  log: boolean;
   paddingLeft: number;
   paddingRight: number;
 }): ReactNode {
@@ -2332,11 +2411,18 @@ const TranscriptList = memo(function TranscriptList({
     () => ({ bottom: clearance, top: indicatorTop }),
     [clearance, indicatorTop],
   );
+  // The log takes the chat's place with its end in view, so it is drawn to its end at once. A few
+  // rows at a time, the list would run through everything the chat left out on the way there.
+  const drewLog = useRef(log);
+  const switched = log && !drewLog.current;
+  useEffect(() => {
+    drewLog.current = log;
+  }, [log]);
   return (
     <FlatList
       {...props}
       contentContainerStyle={contentContainerStyle}
-      initialNumToRender={10}
+      initialNumToRender={switched ? (props.data?.length ?? 0) : 10}
       maxToRenderPerBatch={8}
       ref={listRef}
       scrollIndicatorInsets={scrollIndicatorInsets}
@@ -2344,6 +2430,34 @@ const TranscriptList = memo(function TranscriptList({
     />
   );
 });
+
+/** A chat and its log stand in the same place, so the rows of either fade in as it turns to them. */
+function useFadeOnTurn(whole: boolean) {
+  const opacity = useSharedValue(1);
+  const shown = useRef(whole);
+  useLayoutEffect(() => {
+    if (shown.current === whole) return;
+    shown.current = whole;
+    opacity.value = 0.2;
+    opacity.value = withTiming(1, { duration: duration.enter });
+  }, [opacity, whole]);
+  return useAnimatedStyle(() => ({ opacity: opacity.value }));
+}
+
+/** Over the message box while a chat shows its work log: the way back to what is said in it. */
+function BackToChat(props: { readonly onPress: () => void }): ReactNode {
+  if (useDockCrowded()) return null;
+  return (
+    <Animated.View entering={enter} exiting={exit} style={styles.backToChat}>
+      <AnswerPill
+        icon={<Symbol name="chevron.left" size={11} tint={color.textSoft} />}
+        label={managerWords.chat}
+        onPress={props.onPress}
+        tone="secondary"
+      />
+    </Animated.View>
+  );
+}
 
 function ThreadHeader(props: {
   readonly earlier: EarlierPageState | null;
@@ -2489,22 +2603,19 @@ function ThreadOpening(props: {
 }
 
 /** A task nothing has been said in yet. */
-function EmptyThread(props: { readonly voice: boolean }): ReactNode {
+function EmptyThread(props: { readonly title: string; readonly detail: string }): ReactNode {
   return (
     <View style={styles.empty}>
-      <DisplayTitle size="small">
-        {props.voice ? "Say what you need done" : "What would you like to do?"}
-      </DisplayTitle>
+      <DisplayTitle size="small">{props.title}</DisplayTitle>
       <AppText role="secondary" tone="muted">
-        {props.voice
-          ? "Talk to Opensteer and it starts the work, keeps you posted and asks you when only you can decide."
-          : "Ask a question or describe a task."}
+        {props.detail}
       </AppText>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  backToChat: { alignSelf: "flex-start", maxWidth: "100%" },
   body: { flex: 1 },
   centred: { flex: 1, gap: space[12], justifyContent: "center" },
   empty: { gap: space[12], paddingVertical: space[48] },

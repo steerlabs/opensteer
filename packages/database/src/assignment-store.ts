@@ -43,6 +43,7 @@ import {
   outstandingDelegation,
   reachableDelegation,
   runHoldsCompletion,
+  toldWithNote,
 } from "./work-predicates.js";
 const assignmentResultPreviewMaxBytes = 8 * 1_024;
 const truncatedReplyNote = "\n\n[Reply truncated. The full reply is in the task.]";
@@ -413,7 +414,12 @@ export async function threadOrAssignmentHasPendingWork(
         expression.or([
           expression("requests.status", "=", "pending"),
           // Resolved, but the continuation that resumes the work is not queued yet.
-          expression("requestContinuations.status", "=", "waiting"),
+          expression.and([
+            expression("requestContinuations.status", "=", "waiting"),
+            expression.not(
+              toldWithNote(sql.ref("requests.id"), sql.ref("requests.originatingRunId")),
+            ),
+          ]),
         ]),
       )
       .limit(1)

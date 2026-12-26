@@ -29,6 +29,7 @@ import { refreshAssignmentWorkerSummaries } from "./assignment-store.js";
 import { jsonValue } from "./store-primitives.js";
 import {
   taskPageThreadsFromRows,
+  threadPersonWaiting,
   threadProviderRetry,
   threadRunQueued,
 } from "./personal-task-store.js";
@@ -103,6 +104,7 @@ export async function publishThreadSummaryValues(
       threadVisitSelection,
     ])
     .select(threadRunQueued.as("runQueued"))
+    .select(threadPersonWaiting.as("personWaiting"))
     .select(threadProviderRetry.as("retry"))
     .where(sql<boolean>`threads.id = any(${[...work.keys()]}::text[])`)
     .orderBy("threads.id")

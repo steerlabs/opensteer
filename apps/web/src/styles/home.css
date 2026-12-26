@@ -23,6 +23,18 @@
 
 .transcript--conversation {
   gap: var(--bubble-group-gap);
+  min-height: 100%;
+}
+
+/* A chat opens on the few rows it has and reads back the rest by itself. They stand at the foot,
+   where that never moves them, and a quick page lands before this has faded in. */
+.transcript--conversation > .transcript__history {
+  animation: fade-in var(--duration-med) var(--ease-out) 180ms backwards;
+}
+
+.transcript--conversation
+  > .transcript__history:has(~ :is(.transcript__virtual-slot, .transcript__row)) {
+  margin-top: auto;
 }
 
 .transcript--conversation .transcript__row[data-joined] {
@@ -333,7 +345,8 @@
   align-self: stretch;
   gap: var(--space-4);
   min-width: 0;
-  margin: var(--space-2) 0;
+  /* It leads into the work it began, so it stands closer to that than to what came before. */
+  margin: var(--space-2) 0 calc(-1 * var(--space-12));
   color: var(--muted);
   font-size: var(--text-sm);
 }
@@ -410,6 +423,8 @@ a.update-line__source:hover {
 }
 
 .update-line__body .md-prose {
+  /* A long address wraps rather than run past the column. */
+  max-width: 100%;
   font-size: inherit;
 }
 
@@ -555,6 +570,7 @@ a.update-line__source:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .transcript--conversation > .transcript__history,
   .typing,
   .typing__dots i,
   .update-line__body {

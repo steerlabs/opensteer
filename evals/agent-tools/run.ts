@@ -1,14 +1,25 @@
 import { parseArgs } from "node:util";
-import { mkdir, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { ModelSelectionSchema } from "@opensteer/core";
 import { caseChain, copyWorkspace } from "./chains.js";
-import { caseAtTime, parseCases } from "./cases.js";
-import { grade, gradeWorkspaceFiles, gradeToolBoundary, type Check } from "./grader.js";
+import type { AutomationFixture } from "./automations.js";
+import { parseCases } from "./cases.js";
+import { grade, gradeSkills, gradeWorkspaceFiles, type Check } from "./grader.js";
 import {
   compareBaseline,
   fingerprint,
@@ -49,7 +60,7 @@ Options:
   --engine claude|codex     Engine to run (default: claude)
   --model ID                Model ID from engine catalog
   --effort VALUE            Reasoning effort value
-  --area AREA               Filter by case area (e.g. memory for memory/background-pass/pass-control)
+  --area AREA               Filter by case area (e.g. memory)
   --case ID                 Filter by case ID (repeatable or comma-separated)
   --validate                Validate case selection only, without running an engine
   --samples N               Samples per case
@@ -57,7 +68,7 @@ Options:
   --baseline PATH           Compare against results.jsonl from the same engine/version/model/effort/
                             corpus and tool/authority contracts
   --out DIR                 Output directory (must be outside checkout; writes run.json, results.jsonl,
-                            summary.md; never overwrites)
+                            summary.md, and each sample's transcript and files; never overwrites)
   --regression-budget N     Allowed majority regressions against baseline (default: 0)
   -h, --help                Show this help
 
@@ -248,8 +259,8 @@ async function main() {
             try {
               root = await mkdtemp(join(tmpdir(), "opensteer-eval-sample-"));
               let previousWorkspace: string | undefined;
-              for (const [stageIndex, sourceStage] of caseChain(c, corpus).entries()) {
-                const stage = caseAtTime(sourceStage, Date.now());
+              let previousAutomations: AutomationFixture | undefined;
+              for (const [stageIndex, stage] of caseChain(c, corpus).entries()) {
                 const stageRoot = join(root, String(stageIndex));
                 await mkdir(stageRoot);
                 const p = await prepareEngine(stageRoot, engine, stop.signal, inspected.models);
@@ -267,7 +278,7 @@ async function main() {
                   await mkdir(dirname(target), { recursive: true });
                   await writeFile(target, content);
                 }
-                host = await startFakeHost(stage, p.workspace);
+                host = await startFakeHost(stage, p.workspace, previousAutomations);
                 const result = await runEngine({
                   prepared: p,
                   testCase: stage,
@@ -311,16 +322,19 @@ async function main() {
                 clock = undefined;
                 finalText = result.finalText;
                 treatment = result.treatment;
+                if (stage.fireReminders)
+                  await host.automations!.fireReminders({
+                    checkout,
+                    environment: p.environment,
+                    host,
+                    privateDirectory: join(p.privateRoot, "automations"),
+                    signal: AbortSignal.any([stop.signal, AbortSignal.timeout(60_000)]),
+                    workingDirectory: join(p.workspace, stage.folder ?? ""),
+                  });
                 const stageChecks = [
                   ...grade(stage.expect, host.calls, finalText, assistantText, earlierText),
-                  ...host.boundaryChecks,
-                  ...(await gradeToolBoundary(
-                    stage.expect,
-                    host.calls,
-                    { tool: "<end>", args: {} },
-                    p.workspace,
-                  )),
                   ...(await gradeWorkspaceFiles(stage.expect, p.workspace)),
+                  ...gradeSkills(stage.expect, nativeCalls),
                   ...(stage.expect.nativeApproval === "requested"
                     ? [{ name: "nativeApproval:requested", pass: result.nativeApprovalRequested }]
                     : []),
@@ -329,6 +343,14 @@ async function main() {
                   ...stageChecks.map((check) => ({ ...check, name: `${stage.id}:${check.name}` })),
                 );
                 previousWorkspace = p.workspace;
+                previousAutomations = host.automations;
+                // What it wrote is half the answer: keep it to be read.
+                if (stage.id === c.id)
+                  await cp(p.workspace, join(output, `${c.id}-${sample}.files`), {
+                    recursive: true,
+                    verbatimSymlinks: true,
+                    filter: (path) => !basename(path).startsWith(".eval-"),
+                  });
                 await host.close();
                 await engineClose();
                 engineClose = undefined;

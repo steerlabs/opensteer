@@ -26,7 +26,6 @@ import {
   freshContextBoundary,
   sinceClear,
 } from "./fresh-context.js";
-import { isMemoryPassWake } from "./memory-pass-store.js";
 import { moveTranscriptMessageToTail } from "./message-visibility.js";
 import { endAttempt, type RunAttemptRow, type RunnerStatementAttempt } from "./run-attempts.js";
 import { settleFinishChildren, finalizeRunTransaction } from "./run-finalization.js";
@@ -43,6 +42,7 @@ import {
 } from "./store-primitives.js";
 import { lineageExecutionStanding } from "./execution-authority.js";
 import { keptMessageSql, messageFromRow } from "./thread-row-mappers.js";
+import { answersHeading, askedByItsAgent } from "./work-predicates.js";
 
 /** A Run resumes on its own after up to this many crashes in `crashWindowMs`… */
 const crashLimit = 3;
@@ -74,7 +74,10 @@ async function lostToPlannedStop(
 }
 
 const quotedInputs = 10;
-const answerQuoteBytes = 16 * 1_024;
+// The person's answers are added when the note is handed out, so it keeps room for them.
+const quotedAnswers = 10;
+const answerQuoteBytes = 8 * 1_024;
+const answersBytes = quotedAnswers * (answerQuoteBytes + 1_024);
 
 /** The newest messages the Run's agent has taken in, oldest first, and no earlier note like this. */
 async function deliveredInputs(
@@ -101,13 +104,6 @@ async function replyBefore(
   transaction: Transaction<DatabaseSchema>,
   run: Pick<RunRow, "runOrdinal" | "seedInputId" | "threadId">,
 ): Promise<string | undefined> {
-  const seed = await transaction
-    .selectFrom("threadInputs")
-    .select("authoritySource")
-    .where("messageId", "=", run.seedInputId)
-    .executeTakeFirst();
-  if (!seed || (await isMemoryPassWake(transaction, run.threadId, seed.authoritySource)))
-    return undefined;
   const boundary = await freshContextBoundary(transaction, run);
   const reply = await transaction
     .selectFrom("messages")
@@ -131,37 +127,72 @@ async function replyBefore(
 }
 
 /**
- * What the person answered while the Run lasted. An answer goes to the call that waits for it, and
- * counts as delivered there, also when the computer behind that call was already gone.
+ * A recovered Run is handed out: its note gets what the person answered until now. An answer may have
+ * gone to a call that died with its computer, or be waiting to come as a message of its own after
+ * this Run. It still comes if the Run never starts with this note, and so do a secret, a file, a
+ * long answer, what does not fit here, and every answer from now on.
  */
-async function answersGiven(
+export async function tellAnswersInNote(
   transaction: Transaction<DatabaseSchema>,
   runId: RunId,
-): Promise<string | undefined> {
+): Promise<void> {
+  const note = await transaction
+    .selectFrom("messages")
+    .innerJoin("threadInputs", "threadInputs.messageId", "messages.id")
+    .select(["messages.id", "messages.content"])
+    .where("threadInputs.runId", "=", runId)
+    .where("threadInputs.state", "=", "claimed")
+    .where(sql<string>`messages.author->>'cause'`, "=", "run-recovery")
+    .orderBy("messages.sequence", "desc")
+    .limit(1)
+    .executeTakeFirst();
+  if (!note) return;
   const settled = await transaction
     .selectFrom("requests")
-    .select(["kind", "presentation", "response", "status"])
+    .leftJoin("requestContinuations", "requestContinuations.requestId", "requests.id")
+    .select(["requests.id", "requests.kind", "presentation", "response", "requests.status"])
+    .select("requestContinuations.status as continuation")
     .where("originatingRunId", "=", runId)
-    .where("kind", "=", "person.question")
-    .where("mode", "=", "durable")
-    .where("status", "in", ["fulfilled", "declined"])
+    .where(askedByItsAgent())
+    .where("requests.status", "in", ["fulfilled", "declined"])
     .orderBy("resolvedAt", "desc")
-    .limit(10)
+    .limit(quotedAnswers)
     .execute();
-  if (settled.length === 0) return undefined;
-  return [
-    "The person settled these questions of yours. Their answers may not have reached you:",
-    ...settled.reverse().map((request) => {
-      const title = utf8Prefix(request.presentation.title, 160);
-      if (request.status === "declined") return `- '${title}' was dismissed without an answer.`;
-      const question = answeredQuestion(request);
-      if (!question)
-        return `- '${title}' was answered with a secret, which is not repeated here. Ask again if you do not have it.`;
-      const { answers, truncated } = answeredQuestionWithin(question, answerQuoteBytes);
-      const more = truncated || question.answers.some(({ attachments }) => attachments?.length);
-      return `- '${title}' was answered: ${answers.map(({ prompt, answer }) => `${prompt} ${answer.join(", ")}`).join("; ")}${more ? " (there is more, such as files: read it with opensteer_task_read)" : ""}`;
-    }),
-  ].join("\n");
+  const line = (request: (typeof settled)[number]) => {
+    const title = utf8Prefix(request.presentation.title, 160);
+    const told = `(Request ${request.id})`;
+    if (request.status === "declined")
+      return `- '${title}' was dismissed without an answer. ${told}`;
+    const question = answeredQuestion(request);
+    const quoted = question && answeredQuestionWithin(question, answerQuoteBytes);
+    const more =
+      quoted?.truncated || question?.answers.some(({ attachments }) => attachments?.length);
+    if ((!quoted || more) && request.continuation === "waiting")
+      return `- '${title}' was answered. The answer comes to you as a message of its own once this turn is over.`;
+    if (!quoted)
+      return `- '${title}' was answered with a secret, which is not repeated here. Ask again if you do not have it.`;
+    const answers = quoted.answers.map(({ prompt, answer }) => `${prompt} ${answer.join(", ")}`);
+    return `- '${title}' was answered: ${answers.join("; ")} ${more ? "(there is more, such as files: read it with opensteer_task_read)" : told}`;
+  };
+  // Handed out before: it was told then what had been answered then.
+  const [facts, ...rest] = MessageContentSchema.parse(note.content).filter(
+    (part) => part.type !== "text" || !part.text.startsWith(answersHeading),
+  );
+  let content: ContentPart[] | undefined;
+  const lines: string[] = [];
+  for (const request of settled) {
+    lines.unshift(line(request));
+    const text = [answersHeading, ...lines].join("\n");
+    const fitting = MessageContentSchema.safeParse([facts!, { type: "text", text }, ...rest]);
+    if (!fitting.success) break;
+    content = fitting.data;
+  }
+  if (!content) return;
+  await transaction
+    .updateTable("messages")
+    .set({ content: jsonValue(content) })
+    .where("id", "=", note.id)
+    .execute();
 }
 
 /** What the Home saw the agent do last, for one whose own conversation may have lost its end. */
@@ -170,27 +201,34 @@ async function lastSeen(
   run: Pick<RunRow, "id" | "runOrdinal" | "seedInputId" | "threadId">,
 ): Promise<string> {
   const said = await replyBefore(transaction, run);
-  const finished = await transaction
+  // A call that started something in the background ended at once. What it started did not.
+  const behind = (status: "running" | "ended") =>
+    sql<boolean>`exists (select from execution_nodes node where node.run_id = tool_calls.run_id
+      and node.origin_call_id = tool_calls.call_id
+      and ${status === "running" ? sql`node.status = 'running'` : sql`node.status <> 'completed'`})`;
+  const ended = await transaction
     .selectFrom("toolCalls")
-    .select("tool")
+    .select(["isError", "step", "tool", behind("ended").as("cutOff")])
     .select(sql<string | null>`left(arguments::text, 400)`.as("argumentPreview"))
     .where("runId", "=", run.id)
     .where("nodeId", "is", null)
     .where("status", "=", "completed")
+    // The note names it already, among what was running.
+    .where((expression) => expression.not(behind("running")))
     .orderBy("completionOrder", "desc")
     .limit(10)
     .execute();
   return [
     "The end of your conversation may be gone. Opensteer saw this happen:",
     ...(said ? [`- You had finished the work before this one with: ${utf8Prefix(said, 600)}`] : []),
-    ...(finished.length ? [] : ["- No step of the present work had finished."]),
-    ...finished
-      .reverse()
-      .map(
-        (call) =>
-          `- Finished in the present work: ${utf8Prefix(call.tool?.name ?? "Tool", 80)} ${utf8Prefix(call.argumentPreview ?? "", 300)}`,
-      ),
-    ...(finished.length === 10
+    ...(ended.length ? [] : ["- No step of the present work had finished."]),
+    ...ended.reverse().map(
+      (call) =>
+        // "Finished" only what was seen to end well. An orderly stop ends a running command with an
+        // error, and it may have had its effect by then.
+        `- ${call.step.result?.declined ? "Declined in the present work" : call.isError || call.cutOff ? "Failed or was cut off in the present work, unknown whether it took effect" : "Finished in the present work"}: ${utf8Prefix(call.tool?.name ?? "Tool", 80)} ${utf8Prefix(call.argumentPreview ?? "", 300)}`,
+    ),
+    ...(ended.length === 10
       ? ["- Read earlier steps with opensteer_task_read view activity."]
       : []),
   ].join("\n");
@@ -403,9 +441,6 @@ export async function recoverLostRunTransaction(
   // A note from before the copy was made knows nothing of the restore.
   if (!reusable || input.restored) {
     // A restored Home is the one that forgot: the agent's own conversation went on without it.
-    // Only an orderly stop leaves the engine time to write its conversation down. A computer that
-    // lost its power, a full disk or an engine that was killed lack the end of it.
-    const cutShort = !input.restored && !plannedStop;
     const facts = [
       ...(input.restored
         ? [
@@ -418,7 +453,7 @@ export async function recoverLostRunTransaction(
               ? "Opensteer restarted while you were working on this, and your turn was cut off."
               : "The computer running this task stopped responding, and your turn was cut off.",
             "",
-            `Continue the task from where you left off. ${cutShort ? "The end of your conversation may be missing, or all of it." : "Your conversation is kept, but its last steps may be missing from it."}`,
+            "Continue the task from where you left off. The end of your conversation may be missing, or all of it.",
             "Everything below was running then and was stopped. It may already have taken effect: check before repeating anything with side effects.",
           ]),
       "",
@@ -467,11 +502,10 @@ export async function recoverLostRunTransaction(
         text: summary,
       },
     ];
-    const answers = await answersGiven(transaction, run.id);
-    if (answers) content.push({ type: "text", text: answers });
     // An engine writes its conversation to its computer's disk without waiting for it. A computer
-    // that loses power takes the last half minute with it: the message being worked on, too.
-    if (!lost.firstEventAt || cutShort) {
+    // that loses power takes the last half minute with it: the message being worked on, too. After an
+    // orderly stop it can be gone as well: from a full disk, or because an older disk came back.
+    if (!lost.firstEventAt || !input.restored) {
       const inputs = lost.firstEventAt
         ? [
             // What nobody confirmed comes first where there is no room for all.
@@ -500,9 +534,9 @@ export async function recoverLostRunTransaction(
         // Leave room in the ordinary message envelope for omitted IDs.
         if (
           quoted >= quotedInputs ||
-          content.length + parts.length + 1 > 63 ||
+          content.length + parts.length + 1 > 62 ||
           Buffer.byteLength(JSON.stringify([...content, header, ...parts]), "utf8") >
-            messageContentMaxSerializedBytes - 8_192
+            messageContentMaxSerializedBytes - answersBytes - 8_192
         ) {
           omitted.push(message.id);
           continue;
@@ -788,7 +822,7 @@ export async function completeRunReplacement(
  *  - Computes portable `initialContext` for the fresh session so the agent receives prior
  *    Thread history.
  *  - Re-queues the exact same Run on Attempt 2 without cancelling the user's input or
- *    surfacing `"Not sent: run ended before start"`.
+ *    showing a delivery failure.
  *  - Never twice in a row, and skipped if the Run was stopped, had no prior native reference, or
  *    lost execution standing.
  */
@@ -852,24 +886,19 @@ export async function recoverPreStartBrokenSessionTransaction(
   const seed = await tx
     .selectFrom("threadInputs")
     .innerJoin("messages", "messages.id", "threadInputs.messageId")
-    .select([
-      "threadInputs.authoritySource",
-      "threadInputs.freshContext",
-      "messages.sequence as seedSequence",
-    ])
+    .select(["threadInputs.freshContext", "messages.sequence as seedSequence"])
     .where("threadInputs.messageId", "=", run.seedInputId)
     .executeTakeFirst();
   if (!seed) return false;
 
-  const initialContext =
-    !seed.freshContext && !(await isMemoryPassWake(tx, run.threadId, seed.authoritySource))
-      ? await computeFreshSessionInitialContext(tx, {
-          threadId: run.threadId,
-          seedSequence: seed.seedSequence,
-          runOrdinal: run.runOrdinal,
-          boundary: await freshContextBoundary(tx, run),
-        })
-      : null;
+  const initialContext = seed.freshContext
+    ? null
+    : await computeFreshSessionInitialContext(tx, {
+        threadId: run.threadId,
+        seedSequence: seed.seedSequence,
+        runOrdinal: run.runOrdinal,
+        boundary: await freshContextBoundary(tx, run),
+      });
 
   await lockRunProjectionRows(tx, { threadIds: [run.threadId], runIds: [run.id] });
 

@@ -1091,6 +1091,65 @@ test("Disconnect settles after the same Mac reboots and keeps unverified plugin 
       .execute();
   }
 });
+test("a write sent to an engine that outlives its Home stays open until that engine has ended", async () => {
+  const caller = await connect("full-access", "read-write");
+  const { pid } = await wired.service.health({}, ownerContext);
+  const connections = new AgentConnectionStore(database);
+  const connection = async () =>
+    (await connections.list(caller.userId, { includeRevoked: true })).find(
+      ({ id }) => id === caller.connectionId,
+    );
+  const written = Promise.withResolvers<void>();
+  // The provider took the write and holds its answer.
+  wired.effectObserved = written.resolve;
+  const before = effects;
+  const observed = call(caller, "plugin_call", writeCall).catch((error: unknown) => error);
+  // The next Home on the same data. The last one's engine still runs, and it knows only its rows.
+  const next = createPluginService();
+  const recovered = createPluginExecutions(next);
+  try {
+    await deadline(
+      Promise.race([
+        written.promise,
+        observed.then((result) => {
+          throw new Error("Plugin ended before its provider write", { cause: result });
+        }),
+      ]),
+      "Plugin did not reach its provider",
+    );
+    const row = await database
+      .selectFrom("pluginExecutions")
+      .selectAll()
+      .where("connectionId", "=", caller.connectionId)
+      .executeTakeFirstOrThrow();
+    expect(row.engineProcess).toMatchObject({ pid });
+    await recovered.recover();
+    await connections.revoke(caller.userId, caller.connectionId);
+    expect(await disconnectPlugins(recovered)).toMatchObject({ failures: [] });
+    expect(await connection()).toMatchObject({ state: "stopping" });
+    expect(await records.execution(row.id)).toMatchObject({ terminalEvidenceAt: null });
+
+    crashEngine(pid);
+    await deadline(observed, "Plugin did not report contact loss");
+    await vi.waitFor(
+      async () => {
+        expect(await disconnectPlugins(recovered)).toMatchObject({ failures: [] });
+        expect(await connection()).toMatchObject({ state: "stopped", lastActionUncertain: true });
+      },
+      { timeout: 15_000, interval: 250 },
+    );
+    expect(await records.execution(row.id)).toMatchObject({
+      state: "interrupted",
+      terminalEvidenceAt: expect.any(Date),
+      contactLostAt: expect.any(Date),
+    });
+    expect(effects).toBe(before + 1);
+  } finally {
+    wired.effectObserved = undefined;
+    await recovered.close();
+    await next.close();
+  }
+});
 test("Disconnect waits for an exited plugin engine's Home callback and recovers the witness after restart", async () => {
   const caller = await connect("full-access", "read-write");
   const entered = Promise.withResolvers<void>();
@@ -1136,7 +1195,7 @@ test("Disconnect waits for an exited plugin engine's Home callback and recovers 
     const replacement = await wired.service.health({}, ownerContext);
     expect(replacement.pid).not.toBe(health.pid);
     expect(
-      engineProcess.engineProcessGroupGone(row.engineProcess!, row.engineProcess!.namespace),
+      await engineProcess.engineProcessGroupGone(row.engineProcess!, row.engineProcess!.namespace),
     ).toBe(true);
     await connections.revoke(caller.userId, caller.connectionId);
     const cleanup = (owner: PluginExecutions) =>

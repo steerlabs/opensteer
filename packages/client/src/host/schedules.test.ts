@@ -391,7 +391,7 @@ describe("schedules", () => {
   });
 });
 
-it("uses authorized detail for a hidden managed anchor and refreshes when another device changes worker control state", async () => {
+it("uses authorized detail for an anchor in no list and refreshes when another device changes its task", async () => {
   const f = fixture();
   const summary = unwrapRpcResult(await f.mock.rpc["triggers.list"]({})).triggers[0]!;
   const detail = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
@@ -399,23 +399,23 @@ it("uses authorized detail for a hidden managed anchor and refreshes when anothe
   const worker = {
     ...detail.anchorThread,
     id: createId("thread"),
-    title: "Memory light pass",
+    title: "Unlisted task",
     listed: false,
     doneAt: null,
   };
-  const managed = {
+  const anchored = {
     ...detail,
-    trigger: { ...detail.trigger, systemRole: "memory-light" as const, anchorThreadId: worker.id },
+    trigger: { ...detail.trigger, anchorThreadId: worker.id },
     anchorThread: worker,
   };
-  f.get.mockResolvedValue({ ok: true, data: managed });
+  f.get.mockResolvedValue({ ok: true, data: anchored });
   const resource = schedulesClient(f.client).detail(summary.id);
   const stop = resource.subscribe(() => {});
   try {
     const shown = await ready(resource.getSnapshot);
     expect(
       scheduleDetail(
-        { ...managed, anchorThread: null },
+        { ...anchored, anchorThread: null },
         {
           ...f.snapshot(),
           threads: [...f.snapshot().threads, { ...f.snapshot().threads[0]!, id: worker.id }],
@@ -423,14 +423,13 @@ it("uses authorized detail for a hidden managed anchor and refreshes when anothe
       ).item.anchor.visible,
     ).toBe(false);
     expect(shown.item).toMatchObject({
-      systemRole: "memory-light",
       anchor: { visible: true, title: worker.title, threadId: worker.id },
     });
     expect(f.snapshot().threads.some(({ id }) => id === worker.id)).toBe(false);
     f.get.mockResolvedValue({
       ok: true,
       data: {
-        ...managed,
+        ...anchored,
         anchorThread: { ...worker, doneAt: "2026-11-03T10:00:00Z", inputQueuePaused: true },
       },
     });
@@ -453,7 +452,7 @@ it("uses authorized detail for a hidden managed anchor and refreshes when anothe
 });
 
 it.each(["initial", "offline", "error"])(
-  "fences hidden-worker controls during %s discovery",
+  "keeps an unlisted anchor's stale state out during %s discovery",
   async (recovery) => {
     const f = fixture();
     const summary = unwrapRpcResult(await f.mock.rpc["triggers.list"]({})).triggers[0]!;
@@ -469,7 +468,6 @@ it.each(["initial", "offline", "error"])(
       trigger: {
         ...detail.trigger,
         anchorThreadId: worker.id,
-        systemRole: "memory-light" as const,
       },
       anchorThread: worker,
     };

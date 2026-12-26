@@ -65,6 +65,7 @@ import {
   createRunnerEnrollmentSignature,
 } from "@opensteer/runner-auth";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
+import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { sql } from "kysely";
 import { execFile, spawn } from "node:child_process";
@@ -101,6 +102,10 @@ export interface MachineAccessWireHost extends MachineAccessHost {
 }
 /** Test Hosts run the engine the integration launcher built, not its TypeScript source. */
 export const builtPluginEngine = {
+  // Windows says what became of an engine only when its supervisor started it, as in the app.
+  ...(process.platform === "win32"
+    ? { processSupervisorPath: process.env[processSupervisorExecutableVariable]! }
+    : {}),
   processEntry: new URL("../../dist/plugin-engine.js", import.meta.url),
   bridge: fileURLToPath(new URL("../../dist/plugin-engine-bridge.json", import.meta.url)),
 };

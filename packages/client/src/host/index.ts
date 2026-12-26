@@ -56,6 +56,7 @@ export * from "./browser-presentation.js";
 export * from "./surfaces.js";
 export * from "./task-family.js";
 export * from "./task-list.js";
+export * from "./personal-manager.js";
 export * from "./task-news.js";
 export {
   taskGroupDeletion,

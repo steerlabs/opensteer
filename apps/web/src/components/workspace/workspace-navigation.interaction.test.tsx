@@ -757,6 +757,15 @@ describe("sidebar Tasks until Done", () => {
     expectView("Active");
   });
 
+  it("says to ask for an automation before opening the ordinary task composer", async () => {
+    await mount("/automations");
+    await choose("Scheduled");
+    const ask = element<HTMLButtonElement>(".side-link button");
+    expect(ask.textContent).toBe("Ask for an automation");
+    await click(ask);
+    expect(history.at(-1)!.path).toBe("/");
+  });
+
   it("lists automations under Scheduled and opens one beside the tab, keeping the tab", async () => {
     let tab = "";
     const read = vi.fn();
@@ -774,7 +783,7 @@ describe("sidebar Tasks until Done", () => {
     // Nothing is read for Scheduled until it is shown.
     expect(read).not.toHaveBeenCalled();
     const triggers = unwrapRpcResult(await client.rpc["triggers.list"]({})).triggers;
-    const shown = triggers.find((trigger) => trigger.systemRole == null);
+    const [shown] = triggers;
     if (!shown) throw new Error("The mock schedules nothing of the person's own");
     read.mockClear();
     await choose("Scheduled");

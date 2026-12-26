@@ -127,6 +127,7 @@ export interface Turn {
   readonly returnForAssignmentId?: string;
   readonly deferredWork?: readonly TurnDeferredWork[];
   readonly nodes?: readonly NodeEntry[];
+  /** False when nobody wrote in its Run, or answered it: no reply of it is awaited. */
   readonly personWaiting?: boolean;
   readonly startedBy?: MessageAuthor;
   readonly source?: {
@@ -148,7 +149,7 @@ export interface Turn {
    */
   readonly since?: string;
   readonly inputQueuePaused?: boolean;
-  /** Why the Thread's queued work has not started, as `threadStartHold` words it. */
+  /** Why the Thread's queued work has not started, as `threadStartWait` words it. */
   readonly startHold?: string | null;
   /** The Run, on its latest stretch only: it is what says the turn is live and how it ended. */
   readonly run: RunEntry | null;
@@ -224,7 +225,7 @@ export function groupTranscriptEntries(
     task = false,
     inputQueuePaused = false,
     startHold = null,
-    assignments = emptyGroupingAssignments,
+    assignments: held,
   }: {
     readonly task?: boolean;
     readonly inputQueuePaused?: boolean;
@@ -232,6 +233,8 @@ export function groupTranscriptEntries(
     readonly assignments?: Readonly<Record<string, AssignmentSummary>>;
   } = {},
 ): TranscriptGroup[] {
+  // All who read a transcript nothing was handed out from share one grouping of it.
+  const assignments = held && Object.keys(held).length > 0 ? held : emptyGroupingAssignments;
   const cachedList = groupedTranscriptCache.get(entries);
   if (cachedList) {
     for (const cached of cachedList) {
@@ -494,8 +497,7 @@ function computeGroupTranscriptEntries(
         : {}),
       ...(startedBy ? { startedBy } : {}),
       personWaiting:
-        startedBy === undefined ||
-        runEntry?.personWaiting === true ||
+        (runEntry?.personWaiting ?? startedBy === undefined) ||
         (runId !== null && humanInputs.has(runId)),
       ...(startedBy && startedBy.kind !== "human"
         ? {
@@ -830,6 +832,16 @@ interface ConversationRowOptions {
   readonly waitingRequests?: readonly WaitingRequest[];
   readonly atComputer: (turn: Turn) => boolean;
   readonly live: boolean;
+  /** The conversation is a chat: what a Run nobody wrote in came to is not said to the person. */
+  readonly chat?: boolean;
+}
+
+/** Whether a task reads as messages, each reply's steps behind it, rather than as its whole trace. */
+export function readsAsConversation(thread: {
+  readonly purpose: string;
+  readonly chat?: boolean | undefined;
+}): boolean {
+  return thread.purpose === "voice" || thread.chat === true;
 }
 
 /**
@@ -882,7 +894,15 @@ export function conversationRows(
   options: ConversationRowOptions,
 ): readonly ConversationRow[] {
   const rows: ConversationRow[] = [];
+  const own = new Set(options.chat ? ownRunsUnsaid(groups) : []);
   for (const original of groups) {
+    // A chat's own Run says what it has to with a message of its own; the rest is its Activity.
+    if (
+      own.has(original.kind === "turn" ? original.turn.runId : original.entry.runId) &&
+      !(original.kind === "message" && original.entry.direct) &&
+      original.kind !== "question"
+    )
+      continue;
     // Of work nobody waited on, only the tasks that need the reader are theirs to see.
     const group =
       original.kind === "turn" && original.turn.personWaiting === false
@@ -913,6 +933,10 @@ export function conversationRows(
     )
       continue;
     if (group.kind === "turn" && !conversationTurnShows(group.turn, options)) continue;
+    if (options.chat && group.kind === "message" && speaksForChat(group.entry)) {
+      rows.push({ group: { ...group, entry: asChat(group.entry) }, key: group.key });
+      continue;
+    }
     const previous = rows.at(-1)?.group;
     const joined =
       group.kind === "turn" &&
@@ -923,6 +947,36 @@ export function conversationRows(
     rows.push({ group, key: joined ? `turn:after:${previous.entry.id}` : group.key });
   }
   return rows;
+}
+
+/**
+ * The Runs of a chat that nobody waited on and that have nothing to say: all but one that failed.
+ * Failing the same way over and over is said once, by the latest while it stands.
+ */
+function ownRunsUnsaid(groups: readonly TranscriptGroup[]): readonly (string | null)[] {
+  const turns = groups.flatMap((group) => (group.kind === "turn" ? [group.turn] : []));
+  const last = turns.at(-1);
+  const failedFirst = (turn: Turn) => turn.run?.status === "failed" && !turn.run.error?.repeated;
+  const said = last?.run?.error?.repeated ? turns.findLast(failedFirst) : undefined;
+  return turns
+    .filter(
+      (turn) =>
+        turn.personWaiting === false &&
+        (turn === said || !(failedFirst(turn) || (turn === last && turn.run?.status === "failed"))),
+    )
+    .map(({ runId }) => runId);
+}
+
+/** A chat's own automation, such as a reminder it set, speaks to the person as the chat does. */
+const speaksForChat = ({ author, direct, messageKind }: MessageEntry): boolean =>
+  direct === true &&
+  messageKind === "input" &&
+  (author.kind === "trigger" || author.kind === "watch");
+const saidByChat = new WeakMap<MessageEntry, MessageEntry>();
+function asChat(entry: MessageEntry): MessageEntry {
+  const said = saidByChat.get(entry) ?? { ...entry, messageKind: "assistant" };
+  saidByChat.set(entry, said);
+  return said;
 }
 
 /**
@@ -1078,6 +1132,27 @@ export function conversationTurnRevealing(
   return holding?.key ?? null;
 }
 
+/** What a chat shows of what is loaded, whatever is under way in it. */
+export function chatRows(groups: readonly TranscriptGroup[]): readonly ConversationRow[] {
+  return conversationRows(groups, { atComputer: () => false, live: false, chat: true });
+}
+
+/**
+ * Whether a chat shows `entryId`, which it holds, nowhere: in no row, nor in a reply's Activity.
+ * What a Run of its own came to is one. Only the whole transcript has it.
+ */
+export function chatLeavesOut(entries: readonly TranscriptEntry[], entryId: string): boolean {
+  const groups = groupTranscriptEntries(entries);
+  return (
+    conversationTurnRevealing(groups, entryId) === null &&
+    !chatRows(groups).some(({ group }) =>
+      group.kind === "turn"
+        ? [group.turn.reply, ...(group.turn.answers ?? [])].some((entry) => entry?.id === entryId)
+        : group.entry.id === entryId,
+    )
+  );
+}
+
 /** A Run's stretches as one turn: the last one's state, and all they did in order. */
 function joinedTurn(turns: readonly Turn[]): Turn {
   const [only] = turns;
@@ -1153,6 +1228,7 @@ export function incomingTranscriptMessages(
   entries: readonly TranscriptEntry[],
   viewerUserId: string | null,
   conversation: boolean,
+  chat = false,
 ): readonly (MessageEntry & { readonly position: string })[] {
   // A turn's intermediate messages are inside its steps. Only its reply is
   // a message in the conversation, even after that turn has finished.
@@ -1160,6 +1236,7 @@ export function incomingTranscriptMessages(
     ? conversationRows(groupTranscriptEntries(entries), {
         live: false,
         atComputer: () => false,
+        chat,
       }).flatMap(({ group }) =>
         group.kind === "message"
           ? [group.entry]
