@@ -1,4 +1,5 @@
 import { readdir, readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { defineApp, defineProvider, oauth2, router } from "apps";
 import { workspaceMcpServers } from "apps/contracts";
 import { createAppHandler, hostContext, type HostContext } from "apps/host";
@@ -1340,7 +1341,7 @@ test("Photos Picker refuses API redirects", async () => {
 });
 
 test("the 15 connectors are the only Google ones beside Calendar, each a complete package the catalog can list", async () => {
-  const repository = new URL("../", import.meta.url).pathname;
+  const repository = fileURLToPath(new URL("../", import.meta.url));
   const folders = (await readdir(sourceRoot)).filter((name) => name.startsWith("google-"));
   expect(folders.toSorted()).toEqual(
     ["google-calendar-mcp", ...matrix.map(({ id }) => id)].toSorted(),

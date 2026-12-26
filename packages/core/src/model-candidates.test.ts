@@ -200,7 +200,7 @@ describe("automatic model resolver", () => {
     expect(result.candidates[0]?.runModelSelection.options).toEqual({ effort: "low" });
     expect(result.candidates[0]?.storedModelSelection.nativeModelId).toBe("gateway/gpt-6-luna");
   });
-  it("keeps an explicit deep choice or top default first even when it equals Chat's model", () => {
+  it("keeps an explicit choice first even when it equals Chat's model", () => {
     const effortLadder = {
       id: "effort",
       type: "select" as const,
@@ -235,20 +235,12 @@ describe("automatic model resolver", () => {
         ],
       },
     });
-    const settings = AgentHomeSettingsSchema.parse({
-      backgroundModels: {
-        deep: [
-          {
-            engine: "codex",
-            account: codex.harnessInstanceId,
-            model: "gpt-6.1-sol",
-            effort: "xhigh",
-          },
-        ],
-      },
-    });
     const explicit = resolve([codex, claude], {
-      wants: backgroundModelWants(settings, "deep"),
+      wants: [
+        { ...want("codex", "gpt-6.1-sol", "xhigh"), account: codex.harnessInstanceId },
+        want("claude", "claude-opus-5-5", "high"),
+        want("codex", "gpt-6.1-sol", "high"),
+      ],
       original: {
         environmentId: codex.environmentId,
         harnessInstanceId: codex.harnessInstanceId,
@@ -267,27 +259,8 @@ describe("automatic model resolver", () => {
       [claude.harnessInstanceId, "claude-opus-5-5", "high", false],
       [codex.harnessInstanceId, "gpt-6.1-sol", "high", false],
     ]);
-    // Even without settings.json, a default deep model matching Chat's model keeps its rank.
-    const defaultMatch = resolve([codex, claude], {
-      wants: backgroundModelWants({}, "deep"),
-      original: {
-        environmentId: claude.environmentId,
-        harnessInstanceId: claude.harnessInstanceId,
-        modelSelection: selection("claude-opus-5-5", { effort: "high" }),
-      },
-    });
-    expect(
-      defaultMatch.candidates.map((c) => [
-        c.harnessInstanceId,
-        c.storedModelSelection.modelId,
-        c.original,
-      ]),
-    ).toEqual([
-      [claude.harnessInstanceId, "claude-opus-5-5", true],
-      [codex.harnessInstanceId, "gpt-6.1-sol", false],
-    ]);
   });
-  it.each(["excluded", "removed", "disabled", "unauthorized", "unsupported-access-mode"] as const)(
+  it.each(["excluded", "removed", "disabled", "unauthorized", "unsupported-capability"] as const)(
     "drops an ineligible original: %s",
     (reason) => {
       const a = account();
@@ -305,7 +278,7 @@ describe("automatic model resolver", () => {
         wants: [],
         original: own(a),
         excludedAccounts: reason === "excluded" ? [a.harnessInstanceId] : [],
-        canRun: () => (reason === "unsupported-access-mode" ? { ok: false, reason } : { ok: true }),
+        canRun: () => (reason === "unsupported-capability" ? { ok: false, reason } : { ok: true }),
       });
       expect(result.candidates).toEqual([]);
       expect(result.skipped[0]?.reason).toBe(reason);
@@ -471,12 +444,10 @@ describe("automatic model resolver", () => {
   });
   it("runs the person's list first, then the recommended order, without repeats", () => {
     const settings = AgentHomeSettingsSchema.parse({
-      backgroundModels: { light: [{ engine: "codex", model: "gpt-6-luna" }] },
+      backgroundModels: { naming: [{ engine: "codex", model: "gpt-6-luna" }] },
     });
-    const light = [want(), ...automaticModelDefaults.light];
-    expect(backgroundModelWants(settings, "light")).toEqual(light);
-    expect(backgroundModelWants(settings, "deep")).toEqual(automaticModelDefaults.deep);
-    expect(backgroundModelWants({}, "naming")).toEqual(automaticModelDefaults.naming);
+    expect(backgroundModelWants(settings)).toEqual([want(), ...automaticModelDefaults]);
+    expect(backgroundModelWants({})).toEqual(automaticModelDefaults);
     const codex = account("codex", {
       catalog: {
         ...account().catalog!,
@@ -491,7 +462,6 @@ describe("automatic model resolver", () => {
         AgentHomeSettingsSchema.parse({
           backgroundModels: { naming: [{ engine: "codex", model: "gpt-5.6-luna" }] },
         }),
-        "naming",
       ),
     }).candidates.map((c) => c.storedModelSelection.modelId);
     expect(ordered).toEqual(["gpt-5.6-luna", "gpt-6-luna"]);
@@ -513,19 +483,6 @@ describe("automatic model resolver", () => {
       nativeModelId: "gateway/gpt-6-luna",
       options: { effort: "high" },
     });
-  });
-  it("takes nightly work to whatever model an account recommends, naming none here", () => {
-    const claude = account("claude");
-    const newest = { ...claude.catalog!.models[0]!, modelId: selection("claude-opus-6").modelId };
-    const deep = (models: NonNullable<typeof claude.catalog>["models"]) =>
-      resolve([{ ...claude, catalog: { ...claude.catalog!, models } }], {
-        wants: backgroundModelWants({}, "deep"),
-      });
-    expect(deep([newest]).candidates[0]?.storedModelSelection).toMatchObject({
-      modelId: "claude-opus-6",
-      options: { effort: "high" },
-    });
-    expect(deep([{ ...newest, isDefault: false }]).candidates).toEqual([]);
   });
   it("finds a model named by an alias, after any id", () => {
     const a = account("claude");
@@ -587,10 +544,12 @@ it("accepts settings.json as written and rejects anything else", () => {
   for (const valid of [
     {},
     { backgroundModels: {} },
-    { backgroundModels: { naming: [], light: [], deep: [], excludedAccounts: [] } },
+    { backgroundModels: { naming: [], excludedAccounts: [] } },
+    // Retired: files that chose models for memory passes stay valid, whatever they hold.
+    { backgroundModels: { light: [{ engine: "codex" }], deep: "anything" } },
     {
       backgroundModels: {
-        light: [
+        naming: [
           { engine: "codex" },
           { engine: "claude", model: "anthropic/claude-haiku-5-5", account },
         ],
@@ -602,11 +561,11 @@ it("accepts settings.json as written and rejects anything else", () => {
   for (const invalid of [
     { theme: "dark" },
     { backgroundModels: { quick: [] } },
-    { backgroundModels: { light: [{ engine: "nope" }] } },
-    { backgroundModels: { light: [{ engine: "codex", options: { effort: "low" } }] } },
-    { backgroundModels: { light: [{ engine: "codex", model: "" }] } },
+    { backgroundModels: { naming: [{ engine: "nope" }] } },
+    { backgroundModels: { naming: [{ engine: "codex", options: { effort: "low" } }] } },
+    { backgroundModels: { naming: [{ engine: "codex", model: "" }] } },
     { backgroundModels: { excludedAccounts: ["not-an-account"] } },
-    { backgroundModels: { light: Array.from({ length: 17 }, () => ({ engine: "codex" })) } },
+    { backgroundModels: { naming: Array.from({ length: 17 }, () => ({ engine: "codex" })) } },
   ])
     expect(AgentHomeSettingsSchema.safeParse(invalid).success).toBe(false);
 });

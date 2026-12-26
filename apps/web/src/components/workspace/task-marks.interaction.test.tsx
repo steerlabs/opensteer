@@ -57,9 +57,22 @@ describe("task marks", () => {
     );
     await until(`${key} never took effect`, done);
   }
-  async function picker() {
-    await click(element(".conv-header__menu"));
+  /** From the task's row, the one place its icon is changed; the row that opened it. */
+  async function picker(id: string): Promise<HTMLElement> {
+    const row = element<HTMLElement>(`.side-task[data-thread-id="${id}"] .side-task__main`);
+    row.focus();
+    await act(async () =>
+      row.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "F10",
+          shiftKey: true,
+        }),
+      ),
+    );
     await click(element('[data-action="change-icon"]'));
+    return row;
   }
   it("shows a task's subject and separate working state in its row and header", async () => {
     await mount("/");
@@ -68,11 +81,17 @@ describe("task marks", () => {
         candidate.querySelector(".task-state")?.getAttribute("data-state") === "working",
     );
     if (!row) throw new Error("The sidebar lists no working task");
+    expect(row.querySelector(".task-state__activity")).not.toBeNull();
+    expect(row.querySelector(".working-ring")).toBeNull();
     const icon = element(".task-mark", row).getAttribute("data-icon");
     await click(element(".side-task__main", row));
     expect(element(".conv-header .task-mark").getAttribute("data-icon")).toBe(icon);
     // Working shows on the task's mark and is spoken with its name, never as a word beside it.
     expect(element(".conv-header__mark > .working-ring").getAttribute("aria-hidden")).toBe("true");
+    // The ring lies under the tile it goes around: its styles read the tile that follows it.
+    expect(
+      document.querySelector(".conv-header__mark > .working-ring + .task-mark"),
+    ).not.toBeNull();
     expect(element(".conv-header__menu").getAttribute("aria-label")).toContain("working");
     expect(element(".conv-header").textContent).not.toContain("Working");
     expect(element(".task-mark").getAttribute("aria-hidden")).toBe("true");
@@ -82,8 +101,10 @@ describe("task marks", () => {
     const row = () => element(`.side-task[data-thread-id="${id}"]`);
     await act(async () => client.stopRun(id));
     await until("The stop never reached the row", () =>
-      expect(element(".task-state", row()).getAttribute("data-state")).toBe("finished"),
+      expect(element(".task-state", row()).getAttribute("data-state")).toBe("stopped"),
     );
+    expect(element(".side-task__main", row()).getAttribute("aria-label")).toContain("stopped");
+    expect(element(".task-state", row()).textContent).toBe("Stopped");
     // Open, it reads like the conversation beside it; nothing about it is news.
     expect(row().classList.contains("is-quiet")).toBe(false);
     expect(element(".task-mark", row()).classList.contains("task-mark--quiet")).toBe(false);
@@ -120,7 +141,7 @@ describe("task marks", () => {
     // The ring hugs the mark, in the task's hue, whatever size its button is.
     expect(
       occupants()[0]
-        ?.querySelector<HTMLElement>(".occupant-mark__mark > .working-ring")
+        ?.querySelector<HTMLElement>(".occupant-mark__mark > .working-ring:has(+ .task-mark)")
         ?.style.getPropertyValue("--working-hue"),
     ).toBeTruthy();
   });
@@ -153,29 +174,16 @@ describe("task marks", () => {
   });
   it("opens Change icon from the sidebar context menu and returns keyboard focus to its row", async () => {
     const id = await openLiveTask();
-    const row = element<HTMLElement>(`.side-task[data-thread-id="${id}"] .side-task__main`);
-    row.focus();
-    await act(async () =>
-      row.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          bubbles: true,
-          cancelable: true,
-          key: "F10",
-          shiftKey: true,
-        }),
-      ),
-    );
-    await click(element('[data-action="change-icon"]'));
+    const row = await picker(id);
     const options = document.querySelectorAll(".workspace-icon-picker__grid button");
     (options[0] as HTMLElement).focus();
     await press(options[0]!, "ArrowRight", () => expect(document.activeElement).toBe(options[1]));
     await press(options[1]!, "Escape", () => expect(document.activeElement).toBe(row));
   });
-  it("edits from the header with keyboard search, locks Use default and restores focus", async () => {
+  it("edits with keyboard search, locks Use default and restores focus", async () => {
     await mount(`/tasks/${flights}`);
     const dispatch = vi.spyOn(client, "dispatch");
-    const opener = element(".conv-header__menu");
-    await picker();
+    const opener = await picker(flights);
     expect(document.querySelector('[aria-label="Initials"]')).toBeNull();
     expect(document.querySelectorAll(".workspace-icon-picker__grid button")).toHaveLength(130);
     const search = element<HTMLInputElement>('[aria-label="Search icons"]');
@@ -187,13 +195,13 @@ describe("task marks", () => {
     );
     expect(element(".conv-header .task-mark").getAttribute("data-icon")).toBe("hotel");
     expect(document.activeElement).toBe(opener);
-    await picker();
+    await picker(flights);
     await click(element('[aria-label="Use default"]'));
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "thread.icon.set", icon: null }),
     );
     expect(element(".conv-header .task-mark").getAttribute("data-icon")).toBe("document");
-    await picker();
+    await picker(flights);
     await press(element('[aria-label="Search icons"]'), "Escape", () =>
       expect(document.activeElement).toBe(opener),
     );
@@ -201,7 +209,7 @@ describe("task marks", () => {
   it("keeps a refused icon edit reviewable and restores its authoritative mark", async () => {
     await mount(`/tasks/${flights}`);
     vi.spyOn(client, "dispatch").mockRejectedValueOnce(new Error("Icon refused"));
-    await picker();
+    await picker(flights);
     await click(element('[aria-label="Hotel"]'));
     expect(document.body.textContent).toContain("Couldn't confirm this icon changed.");
     expect(document.body.textContent).not.toContain("Icon refused");
@@ -228,7 +236,12 @@ describe("task marks", () => {
           },
         }),
     });
-    await click(element(".conv-header__menu"));
+    await act(async () =>
+      element(`.side-task[data-thread-id="${flights}"]`).dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+      ),
+    );
+    expect(document.querySelector('[data-action="rename"]')).not.toBeNull();
     expect(document.querySelector('[data-action="change-icon"]')).toBeNull();
   });
 });

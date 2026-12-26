@@ -250,6 +250,43 @@ it("in the workspace follows up in the open task instead of starting another", a
   expect(history.at(-1)?.path).toBe(path);
 });
 
+it("points from a chat to whoever it is with, who comes first in Send to", async () => {
+  await mount("/", { shell });
+  const threadId = "thr_00000000-0000-4000-8000-000000000004";
+  await act(async () => {
+    await client.dispatch({
+      type: "thread.chat.set",
+      threadId,
+      chat: true,
+      idempotencyKey: `chat:${threadId}`,
+    });
+    await client.renameThread(threadId, "Ada");
+    await goTo!("/tasks/" + encodeURIComponent(threadId));
+  });
+  const enqueue = vi.spyOn(hostMessageOutbox(client)!, "enqueue");
+  const field = await pick(true);
+  expect(destination().getAttribute("aria-label")).toBe("Send to: Ada");
+  expect(destination().querySelector(".contact-avatar")).not.toBeNull();
+  await click(destination());
+  const [first, second] = sheet()!.querySelectorAll<HTMLElement>(".picker__section");
+  expect(first!.getAttribute("aria-label")).toBe("Chats");
+  const [ada, ...others] = first!.querySelectorAll(".picker__row");
+  expect(others).toEqual([]);
+  expect(ada!.querySelector(".contact-avatar")).not.toBeNull();
+  // Its name and what it asks, which is all a list says of what it does.
+  const [row] = taskList(client.getSnapshot()).chats;
+  expect(row!.tone).toBe("asking");
+  expect(ada!.querySelector(".picker__label-stack")?.textContent).toBe(`Ada${row!.line}`);
+  expect(second!.querySelector(".contact-avatar")).toBeNull();
+  const search = sheet()!.querySelector<HTMLInputElement>('input[aria-label="Search tasks"]')!;
+  await typeInto(search, "ada");
+  expect(sheet()!.querySelector(".picker__empty")).toBeNull();
+  await click(sheet()!.querySelector(".picker__section .picker__row")!);
+  await write(field, "Keep an eye on this");
+  await submit(field);
+  expect(enqueue.mock.calls[0]![0]).toMatchObject({ threadId, type: "thread.sendMessage" });
+});
+
 it("outside the workspace defaults to a new task even with a task open and clears on lock", async () => {
   await mount("/", { shell });
   const task = pointTasks(taskList(client.getSnapshot()))[0]!;

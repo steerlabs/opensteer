@@ -1,7 +1,9 @@
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
-import { useEffect, type ReactNode } from "react";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
+import { useEffect, useLayoutEffect, type ReactNode } from "react";
 import { Image, Platform, ScrollView, StyleSheet, View } from "react-native";
+import type { RootParamList } from "../navigation.js";
 import { color, displayFontScaleLimit, radius, space } from "../theme.js";
 import { useHostValue } from "../ui/mobile-client-context.js";
 import { useMobileNotifications, usePushRegistration } from "../ui/notifications-context.js";
@@ -37,7 +39,6 @@ export function useNotificationsIntro(hostClient: HostClient | null): void {
     let current = true;
     void intro.due({ answered, connected, onHome: focused }).then((due) => {
       if (!due || !current || !navigation.isFocused()) return;
-      void intro.presented();
       navigation.navigate("NotificationsIntro");
     });
     return () => {
@@ -57,8 +58,16 @@ export function useNotificationsIntro(hostClient: HostClient | null): void {
  * breaks inside a word.
  */
 export function NotificationsIntroScreen(): ReactNode {
-  const navigation = useNavigation();
-  const { registration } = useMobileNotifications();
+  const navigation =
+    useNavigation<NativeStackNavigationProp<RootParamList, "NotificationsIntro">>();
+  const { intro, registration } = useMobileNotifications();
+  // A navigation request can be superseded before the native sheet ever appears.
+  useLayoutEffect(() => {
+    if (!intro) return;
+    return navigation.addListener("transitionEnd", ({ data }) => {
+      if (!data.closing) void intro.presented();
+    });
+  }, [intro, navigation]);
   const insets = useContentInsets();
   const gutter = useGutter();
   const tallest = useFitSheetHeight();

@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -106,10 +107,31 @@ type shellSFTPError struct {
 
 func (value *shellSFTPError) Error() string { return value.message }
 
+// Commands reach every file of this account, so where they are allowed a transfer
+// does too. The saved folders bound it only where they are all that is allowed. One
+// on a volume that is not opened by itself, such as a mapped network drive, stays.
+func shellTransferShares(policy shellPolicy, volumes []string) []shellSharePolicy {
+	if !policy.Commands {
+		return policy.Shares
+	}
+	shares := make([]shellSharePolicy, 0, len(volumes)+len(policy.Shares))
+	for _, volume := range volumes {
+		shares = append(shares, shellSharePolicy{Mode: "read-write", Path: volume})
+	}
+	for _, saved := range policy.Shares {
+		if !slices.ContainsFunc(volumes, func(volume string) bool {
+			return shellPathWithin(shellWirePath(saved.Path), path.Clean(shellWirePath(volume)))
+		}) {
+			shares = append(shares, shellSharePolicy{Mode: "read-write", Path: saved.Path})
+		}
+	}
+	return shares
+}
+
 func openShellShares(policies []shellSharePolicy, emitter *shellRecordEmitter) []*shellShare {
 	shares := make([]*shellShare, 0, len(policies))
 	for _, policy := range policies {
-		share := &shellShare{mode: policy.Mode, path: shellWirePath(policy.Path)}
+		share := &shellShare{mode: policy.Mode, path: path.Clean(shellWirePath(policy.Path))}
 		root, err := openShellShareRoot(policy.Path)
 		if err == nil {
 			share.root = root

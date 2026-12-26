@@ -40,7 +40,6 @@ const reasons = {
     "The phone's agent helper process: the text goes back to the Home as the operation's failure, not to a screen.",
   inspection:
     "The Home's channel inspection issue, written as a sentence for the person (the same text the account shows as its status detail).",
-  words: "Builds a refusal for failureWords, which decides the words.",
   oneFunction:
     "Already the one function's words: the store it comes from wrote it with homeFailureText (`packages/client/src/host/apps.ts`).",
   presenter:
@@ -151,7 +150,6 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     reason: reasons.desktop,
   },
   "apps/desktop/src/supervisor/personal-user-environment.ts": { count: 2, reason: reasons.desktop },
-  "apps/mobile/src/browser/browser-page.tsx": { count: 1, reason: reasons.words },
   "apps/mobile/src/browser/chrome-sign-in-action.tsx": { count: 1, reason: reasons.local },
   "apps/mobile/src/images/image-actions.tsx": { count: 1, reason: reasons.local },
   "apps/mobile/src/phone-browser/agent-helper/helper.ts": { count: 1, reason: reasons.helper },

@@ -51,7 +51,6 @@ import {
   TabGetInputSchema,
   TabBootstrapSchema,
 } from "./tabs.js";
-import {} from "./apps.js";
 import { MessageOriginSchema, TabViewSchema, ThreadFolderSchema } from "@opensteer/core";
 import {
   FilePutAnswerSchema,
@@ -193,6 +192,7 @@ import {
   CreateTriggerHttpBodySchema,
   TriggerOccurrenceViewSchema,
   TriggerRevisionViewSchema,
+  TriggerListCursorSchema,
   TriggerSummaryViewSchema,
   TriggerViewSchema,
   TriggerWatchActivationViewSchema,
@@ -284,7 +284,9 @@ import {
   McpServerNameSchema,
   McpServerViewSchema,
   ModelServerViewSchema,
+  maxExtraHarnessModels,
   maxMcpServers,
+  WorkspaceDiskSchema,
   maxModelServers,
 } from "./runner.js";
 import {
@@ -390,6 +392,10 @@ const durablePageInputSchema = z.strictObject({
 });
 
 const AuthSessionSummaryViewSchema = z.object(AuthSessionSummarySchema.shape);
+const WorkspaceDiskViewSchema = z.object({
+  ...WorkspaceDiskSchema.shape,
+  folders: z.array(z.object(WorkspaceDiskSchema.shape.folders.element.shape)).max(3),
+});
 
 const harnessRecordSchema = z.object({
   accentColor: HarnessAccentColorSchema.nullable().optional(),
@@ -415,16 +421,20 @@ const harnessAuthenticationEnvelopeSchema = z.object({
 const ThreadStartSchema = z.strictObject({
   type: z.literal("thread.start"),
   idempotencyKey: idempotencyKeySchema,
+  /** The new task's id, picked by the app that starts it. Sent only to a Host advertising `task-id-v1`. */
+  threadId: ThreadIdSchema.optional(),
   content: MessageContentSchema,
   execution: MessageExecutionSchema.optional(),
   environmentId: EnvironmentIdSchema.optional(),
   folder: ThreadFolderSchema.optional(),
   groupId: TaskGroupIdSchema.optional(),
+  /** Starts it as a chat (`Thread.chat`). Sent only to a Home with `chat-tasks-v1`. */
+  chat: z.literal(true).optional(),
   parentThreadId: ThreadIdSchema.optional(),
   title: ThreadTitleSchema.optional(),
   origin: MessageOriginSchema.optional(),
 });
-export const AgentThreadStartSchema = ThreadStartSchema.extend({
+export const AgentThreadStartSchema = ThreadStartSchema.omit({ threadId: true }).extend({
   content: TextMessageContentSchema,
 });
 
@@ -723,6 +733,13 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     idempotencyKey: idempotencyKeySchema,
     threadId: ThreadIdSchema,
     type: z.literal("thread.icon.set"),
+  }),
+  /** Makes a task one the person talks with as with someone they text, or an ordinary one again. */
+  z.strictObject({
+    chat: z.boolean(),
+    idempotencyKey: idempotencyKeySchema,
+    threadId: ThreadIdSchema,
+    type: z.literal("thread.chat.set"),
   }),
   ThreadSendMessageSchema.safeExtend({
     /** Retired: the model a 0.1.942 app chose at Send. Accepted and left out. */
@@ -1130,7 +1147,7 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     environmentId: EnvironmentIdSchema,
     harnessInstanceId: HarnessInstanceIdSchema,
     idempotencyKey: idempotencyKeySchema,
-    modelIds: z.array(ModelIdSchema).max(64),
+    modelIds: z.array(ModelIdSchema).max(maxExtraHarnessModels),
     type: z.literal("harness.extraModels.set"),
   }),
   z.strictObject({
@@ -1728,6 +1745,11 @@ const commandOutputSchema = z.discriminatedUnion("type", [
     asOfSequence: SequenceSchema,
     thread: ThreadViewSchema,
     type: z.literal("thread.icon.set"),
+  }),
+  z.object({
+    asOfSequence: SequenceSchema,
+    thread: ThreadViewSchema,
+    type: z.literal("thread.chat.set"),
   }),
   z.object({
     asOfSequence: SequenceSchema,
@@ -2702,15 +2724,17 @@ const hostApiGroup4 = defineRpc({
   "triggers.list": declaration(
     "GET",
     z.strictObject({
-      systemRole: z.enum(["memory-light", "memory-nightly"]).optional(),
-
+      after: TriggerListCursorSchema.optional(),
       /**
        * This conversation's family: what runs in it, then what runs in tasks
        * linked under it, ended ones included and listed last. Needs `task-family-v1`.
        */
       anchorThreadId: ThreadIdSchema.optional(),
     }),
-    z.object({ triggers: z.array(TriggerSummaryViewSchema).max(100) }),
+    z.object({
+      triggers: z.array(TriggerSummaryViewSchema).max(100),
+      next: TriggerListCursorSchema.optional(),
+    }),
   ),
 } as const);
 
@@ -2721,7 +2745,8 @@ const transcriptPageInput = {
   anchorItemId: TranscriptItemIdSchema.optional(),
   aroundMessageId: MessageIdSchema.optional(),
   throughItemId: TranscriptItemIdSchema.optional(),
-  view: z.enum(["work"]).optional(),
+  /** `chat` leaves out the Runs a chat finished quietly. Needs `chat-tasks-v1`. */
+  view: z.enum(["work", "chat"]).optional(),
   workAnchorId: TranscriptItemIdSchema.optional(),
   acceptDeferredWork: z.boolean().optional(),
   limit: z.int().min(1).max(100).optional(),
@@ -2817,6 +2842,7 @@ const workspaceHostApi = defineRpc({
     z.object({
       problems: z.array(ProblemViewSchema).max(problemsLimit),
       reporting: ProblemReportingSchema,
+      workspaceDisk: WorkspaceDiskViewSchema.optional(),
       /** Exactly the bytes this Home sends, or would send; null where there is nowhere to send. */
       body: z.string().max(65_536).nullable(),
     }),
@@ -2893,6 +2919,7 @@ export const hostFeatureCapabilities: Readonly<
   "rpc voice.context": "voice-run-v1",
   "command thread.rename": "thread-titles-v1",
   "command thread.icon.set": "task-marks-v1",
+  "command thread.chat.set": "chat-tasks-v1",
   "command tab.reopen": "tab-reopen-v1",
   "command thread.place": "task-arrangement-v1",
   "command thread.group.set": "task-groups-v1",

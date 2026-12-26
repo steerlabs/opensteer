@@ -125,7 +125,10 @@ export type TabRegisterLocalInput = z.infer<typeof TabRegisterLocalInputSchema>;
 export const TabSyncLocalInputSchema = z.strictObject({
   runnerId: RunnerIdSchema,
   tabs: z.array(LocalTabDescriptorSchema).max(tabsMaxPerMutation),
-  /** In place of closedTabIds on a Home advertising tab-close-generation-v1. */
+  /**
+   * In place of closedTabIds on a Home advertising tab-close-generation-v1. Each closes only a tab
+   * whose generation is no later than this one.
+   */
   closedTabs: z
     .array(z.strictObject({ tabId: TabIdSchema, generation: z.number().int().positive() }))
     .max(tabsMaxPerMutation)

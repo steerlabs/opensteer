@@ -673,4 +673,21 @@ await cdp('Page.handleJavaScriptDialog',{accept:true});`,
     },
     "13",
   );
+
+  acceptance(
+    "hover-next-run",
+    "a menu a program opened by pointing at it is still open for the agent's next program",
+    async (kit) => {
+      await kit.read(`document.body.innerHTML = \`
+        <style>#items{display:none} #menu:hover #items{display:block} #menu{width:200px;padding:20px}</style>
+        <div id="menu">Menu<div id="items"><button id="item" onclick="fixture.counts.item=1">Export</button></div></div>\`; true`);
+      await kit.run(`const at=await page.evaluate(()=>{const r=document.querySelector('#menu').getBoundingClientRect();return {x:r.x+30,y:r.y+15}});
+await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:at.x,y:at.y});
+assert(await page.locator('#item').isVisible(),'the menu opened');`);
+      await traceSettled(kit);
+      await kit.run(`await page.locator('#item').click({timeout:3000});`);
+      expect((await kit.state()).counts).toMatchObject({ item: 1 });
+    },
+    "07",
+  );
 });

@@ -86,12 +86,15 @@ export function SettingsRow({
   className,
   id,
   detail,
+  mark,
   title,
 }: {
   readonly action?: ReactNode;
   readonly className?: string;
   readonly id?: string;
   readonly detail?: ReactNode;
+  /** Whoever the row is about, drawn before their name. */
+  readonly mark?: ReactNode;
   readonly title: ReactNode;
 }) {
   return (
@@ -100,6 +103,7 @@ export function SettingsRow({
       id={id}
       className={className ? `card__row ${className}` : "card__row"}
     >
+      {mark}
       <span className="card__row-body">
         <span className="card__row-title">{title}</span>
         {detail ? <span className="card__row-detail">{detail}</span> : null}

@@ -16,7 +16,7 @@ import { provenToRun } from "../cloud-computers/proven-opensteer.js";
 import { lockConnectSession } from "../database/advisory-locks.js";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
-import { keepsLease, leaseRunOut } from "./lease.js";
+import { leaseRunOut, mainComputerHoldsUntil } from "./lease.js";
 
 export interface AbandonDeploymentOptions {
   readonly connectLifecycle?: Pick<ConnectLifecycleService, "settleHandoff">;
@@ -38,8 +38,8 @@ type Decision =
  * Removes an Opensteer whose main computer is gone for good ("Start new"), so the account is not
  * stranded by one-Opensteer-per-account.
  *
- * Refuses an Opensteer that keeps no lease (a self-hosted Home) or while a transfer is open;
- * answers `lease-active` while the old main computer's lease still runs, so a computer that is
+ * Refuses where the Account cannot tell, or while a transfer is open; answers `lease-active`
+ * while the old main computer still holds it (`mainComputerHoldsUntil`), so a computer that is
  * merely in use is never left behind. All of that is decided in one locked transaction, which
  * also takes the Host's credential away so it can never renew, and records the Connect revoke it
  * owes; only then does the provider cleanup run, and the Deployment row goes once nothing is owed.
@@ -84,7 +84,7 @@ async function decideAbandon(
     .execute();
   const deployment = await tx
     .selectFrom("deployments")
-    .select(["id", "leaseExpiresAt", "oidcClientId", "mainComputerKind"])
+    .select(["id", "leaseExpiresAt", "oidcClientId", "mainComputerKind", "reachability"])
     .where("id", "=", deploymentId)
     .where("ownerAccountId", "=", accountId)
     .where("lifecycle", "=", "active")
@@ -92,8 +92,6 @@ async function decideAbandon(
     .forUpdate()
     .executeTakeFirst();
   if (!deployment) throw new ControlPlaneError("not_found", "Deployment was not found");
-  if (!keepsLease(deployment)) throw keepsNoLeaseRefusal();
-
   const resource = await tx
     .selectFrom("deploymentConnectResources")
     .select(["state", "handoffOperationId"])
@@ -101,6 +99,14 @@ async function decideAbandon(
     // FOR UPDATE: Deleting the Deployment cascades to this Connect resource.
     .forUpdate()
     .executeTakeFirst();
+
+  const connect = await tx
+    .selectFrom("deploymentConnect")
+    .select(["state as connectState", "updatedAt as connectHeardAt"])
+    .where("deploymentId", "=", deploymentId)
+    .executeTakeFirstOrThrow();
+  const holdsUntil = mainComputerHoldsUntil({ ...deployment, ...connect });
+  if (!holdsUntil) throw ownServerRefusal();
 
   const open = await tx
     .selectFrom("deploymentTransfers")
@@ -113,12 +119,12 @@ async function decideAbandon(
       reason: "main-computer-transfer-open",
     });
 
-  if (!leaseRunOut(deployment.leaseExpiresAt, now))
+  if (!leaseRunOut(holdsUntil, now))
     return {
       step: "answered",
       answer: AccountDeploymentAbandonResponseSchema.parse({
         status: "lease-active",
-        leaseEndsAt: deployment.leaseExpiresAt.toISOString(),
+        leaseEndsAt: holdsUntil.toISOString(),
       }),
     };
 
@@ -203,8 +209,8 @@ async function decideAbandon(
   return { step: "deleted", waitingComputers: waitingComputers.map((row) => row.id) };
 }
 
-/** An Opensteer that keeps no lease is never lost by the Account's reckoning: it has no lease to run out. */
-export function keepsNoLeaseRefusal(): ControlPlaneError {
+/** The Account cannot tell that this Opensteer is lost (`mainComputerHoldsUntil`). */
+function ownServerRefusal(): ControlPlaneError {
   return new ControlPlaneError(
     "conflict",
     "This Opensteer runs on a computer of its own; manage it there",

@@ -9,6 +9,9 @@ if (!pair) throw new Error(`No integration databases provisioned for worker slot
 process.env.OPENSTEER_TEST_DATABASE_URL = pair.host;
 process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL = pair.controlPlane;
 
+// Whoever runs the tests may name a real Codex home here, which no fixture may read or write.
+delete process.env.CODEX_HOME;
+
 const directory = process.env.OPENSTEER_LOCK_ORDER_TRACE_DIRECTORY!;
 const file = basename(process.env.VITEST_WORKER_ID!);
 const suffix = `${basename(directory)}-${slot}-${file}`;

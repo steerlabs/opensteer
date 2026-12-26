@@ -39,6 +39,38 @@ test("web CSS only references custom properties that exist", () => {
 });
 
 /**
+ * A control or a list whose classes no stylesheet knows is drawn as the browser's own: a white
+ * field, bullets, a link that looks like plain words. A rule deleted while a screen still used it
+ * and a class that never had one both shipped that way.
+ */
+test("no control or list is left to the browser's own look by a class no stylesheet knows", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const files = readdirSync(root, { recursive: true, encoding: "utf8" });
+  const read = (file: string) => readFileSync(join(root, file), "utf8");
+  const known = new Set(
+    files
+      .filter((file) => file.endsWith(".css"))
+      .flatMap((file) =>
+        [
+          ...read(file)
+            .replace(/\/\*[\s\S]*?\*\//g, "")
+            .matchAll(/\.([a-z][\w-]*)/gi),
+        ].map(([, name]) => name),
+      ),
+  );
+  const controls =
+    /<(?:button|details|input|ol|select|summary|textarea|ul)\b(?:[^<>]|=>)*?\sclassName="([^"]+)"/g;
+  const unstyled = files
+    .filter((file) => file.endsWith(".tsx") && !file.includes(".test"))
+    .flatMap((file) =>
+      [...read(file).matchAll(controls)]
+        .filter(([, names]) => !names!.split(/\s+/).some((name) => known.has(name)))
+        .map(([, names]) => `${file}: ${names}`),
+    );
+  expect(unstyled).toEqual([]);
+});
+
+/**
  * A Messaging account's sentences (its paused note, what its connection reports) are read
  * whole: the rule for its rows never cuts a line short.
  */

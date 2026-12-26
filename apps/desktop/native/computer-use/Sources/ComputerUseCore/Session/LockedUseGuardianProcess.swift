@@ -371,7 +371,7 @@ actor LockedUseGuardianProcess: LockedUseGuardian {
     return false
   }
 
-  private static func launch(executable: URL) throws -> (pid: pid_t, descriptor: Int32) {
+  static func launch(executable: URL) throws -> (pid: pid_t, descriptor: Int32) {
     var pair: [Int32] = [-1, -1]
     guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else {
       throw POSIXError(.init(rawValue: errno) ?? .EIO)
@@ -393,9 +393,20 @@ actor LockedUseGuardianProcess: LockedUseGuardian {
       throw LockedUseGuardianProcessError.launchFailed
     }
     defer { posix_spawn_file_actions_destroy(&actions) }
-    guard posix_spawn_file_actions_addclose(&actions, parent) == 0,
-      posix_spawn_file_actions_adddup2(&actions, child, 3) == 0,
-      posix_spawn_file_actions_addclose(&actions, child) == 0
+    // The guardian outlives the helper, so it gets its channel alone: a client's socket it held as
+    // well would never read as closed.
+    var attributes: posix_spawnattr_t?
+    guard posix_spawnattr_init(&attributes) == 0 else {
+      Darwin.close(parent)
+      Darwin.close(child)
+      throw LockedUseGuardianProcessError.launchFailed
+    }
+    defer { posix_spawnattr_destroy(&attributes) }
+    guard posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0,
+      (0...2).allSatisfy({
+        posix_spawn_file_actions_addopen(&actions, $0, "/dev/null", O_RDWR, 0) == 0
+      }),
+      posix_spawn_file_actions_adddup2(&actions, child, 3) == 0
     else {
       Darwin.close(parent)
       Darwin.close(child)
@@ -407,7 +418,7 @@ actor LockedUseGuardianProcess: LockedUseGuardian {
     defer { free(arguments[0]) }
     var pid: pid_t = 0
     let result = arguments.withUnsafeMutableBufferPointer { buffer in
-      posix_spawn(&pid, path, &actions, nil, buffer.baseAddress!, environ)
+      posix_spawn(&pid, path, &actions, &attributes, buffer.baseAddress!, environ)
     }
     Darwin.close(child)
     guard result == 0 else {

@@ -78,7 +78,7 @@ integration("production tab authority", () => {
           return () => {};
         },
       },
-      plugins: { page: unused },
+      plugins: { page: unused, pages: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: false,
@@ -1161,7 +1161,8 @@ integration("production tab authority", () => {
         .set({ connectionId: connection.id })
         .where("id", "=", t.run.runId)
         .execute();
-      t.service.options.plugins.page = async () => ({ name: "Granted", state: "open" });
+      t.service.options.plugins.pages = async () =>
+        new Map([[granted, { name: "Granted", state: "open" }]]);
       const opened = await t.service.open(
         t.actor,
         { kind: "plugin", pluginId: granted },
@@ -1238,7 +1239,7 @@ integration("tab projection database cost", () => {
         closeOwnerViews: async () => {},
         onTargetAcquired: () => () => {},
       },
-      plugins: { page: unused },
+      plugins: { page: unused, pages: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: true,

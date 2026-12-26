@@ -940,6 +940,7 @@ export async function confirmThreadUnconfirmedStop(
     }
     const changed = shouldPromote || heldIds.length > 0 || clearedThread !== undefined;
     if (!changed) return false;
+    mutation.ownWorkChanged(threadId);
     await projectThreadState(transaction, threadId, confirmedAt, true);
     if (shouldPromote) await publishTranscriptRun(transaction, mutation, runId);
     await publishRunQueue(transaction, threadId);

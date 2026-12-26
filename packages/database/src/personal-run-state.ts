@@ -16,6 +16,7 @@ import type { FinishIntent } from "./personal-state-schema.js";
 import { recordFinishedRunnerStatement } from "./personal-runner-receipts.js";
 import { storableText } from "./storable-json.js";
 import { publishTranscriptRun } from "./execution-changes.js";
+import { runOwnWords } from "./run-reply.js";
 import { publishRunQueue, publishThreadSummary } from "./thread-status.js";
 
 type Tx = PersonalMutationTransaction;
@@ -196,7 +197,7 @@ export async function beginPersonalRunFinish(
         .where("runId", "=", run.id)
         .where("threadId", "=", run.threadId)
         .where("kind", "=", "assistant")
-        .where("addressedToUserId", "is", null)
+        .where(runOwnWords)
         .executeTakeFirst()))
   )
     throw new OpensteerError({

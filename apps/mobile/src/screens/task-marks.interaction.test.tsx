@@ -3,7 +3,7 @@
 import { act, useEffect, type ReactNode, type Ref } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HostClient } from "@opensteer/client/host";
+import { taskList, type HostClient } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import type { ThreadHeaderState } from "../thread/thread-pane.js";
 
@@ -19,17 +19,10 @@ const harness = vi.hoisted(() => ({
   foreground: new Set<(state: string) => void>(),
   platform: "ios",
   setOptions: vi.fn(),
-  /** Talk stands in the bar, and what the title was told to leave beside it. */
-  talk: false,
-  besideTitle: null as number | null,
 }));
 vi.mock("../ui/pop-up.js", () => ({ useReportFailure: () => () => () => undefined }));
 vi.mock("../thread/settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
-vi.mock("../voice/use-voice-action.js", () => ({
-  useVoiceAction: () =>
-    harness.talk ? { icon: "waveform", label: "Talk", onPress: vi.fn() } : null,
-}));
 vi.mock("react-native", async () => {
   const React = await vi.importActual<typeof import("react")>("react");
   type Children = { readonly children?: ReactNode };
@@ -110,6 +103,7 @@ vi.mock("react-native", async () => {
 vi.mock("react-native-reanimated", () => ({
   default: { View: ({ children }: { readonly children?: ReactNode }) => <div>{children}</div> },
   LayoutAnimationConfig: ({ children }: { readonly children?: ReactNode }) => <>{children}</>,
+  useReducedMotion: () => false,
 }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: {},
@@ -175,10 +169,7 @@ vi.mock("../ui/bar-title.js", () => ({
   barItemWidth: 44,
   barTitleWidth: () => 260,
   useBarTitleRoom: () => 300,
-  useBarTitleWidth: (trailing: number) => {
-    harness.besideTitle = trailing;
-    return 260;
-  },
+  useBarTitleWidth: () => 260,
 }));
 vi.mock("../ui/vertical-bar.js", () => ({ useVerticalBar: () => false }));
 vi.mock("../ui/glass.js", () => ({
@@ -236,7 +227,7 @@ vi.mock("../ui/task-mark.js", () => ({
 }));
 
 const { useThreadHeader } = await import("./thread-header.js");
-const { ThreadMenu } = await import("../thread/thread-menu.js");
+const { TaskRowView } = await import("../threads/task-row.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
 const clients: MockHostClient[] = [];
@@ -252,8 +243,6 @@ afterEach(() => {
   harness.foreground.clear();
   harness.setOptions.mockReset();
   harness.platform = "ios";
-  harness.talk = false;
-  harness.besideTitle = null;
   vi.unstubAllGlobals();
 });
 function render(node: ReactNode) {
@@ -294,22 +283,21 @@ describe("mobile task mark review journeys", () => {
     });
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
     const host = await client();
-    const thread = host.getSnapshot().threads.find(({ purpose }) => purpose === "task")!;
+    const row = taskList(host.getSnapshot()).open[0]!;
     const container = render(
-      <ThreadMenu
-        deploymentId="deployment-1"
+      <TaskRowView
         hostClient={host}
-        maxWidth={260}
-        onFind={() => undefined}
-        onOpenThread={() => undefined}
-        task={null}
-        threadId={thread.id}
-        title={thread.title}
-      >
-        Task
-      </ThreadMenu>,
+        live
+        onOpen={() => undefined}
+        onSetDone={() => undefined}
+        row={row}
+        rowWidth={320}
+        selected={false}
+        shelf="open"
+        time={null}
+      />,
     );
-    const opener = container.querySelector('[aria-label$="Actions"]');
+    const opener = container.querySelector(`[aria-label^="${row.title}"]`);
     await press(container, "Change icon…");
     await press(container, "Close");
     expect(container.querySelector('[data-modal-visible="false"]')).not.toBeNull();
@@ -376,36 +364,6 @@ describe("mobile task mark review journeys", () => {
       }
     },
   );
-
-  it.each([
-    { talk: false, room: 0 },
-    { talk: true, room: 56 },
-  ])("leaves Talk its room, so a long title ends in the bar: $talk", async ({ talk, room }) => {
-    harness.talk = talk;
-    const host = await client();
-    const thread = host.getSnapshot().threads.find(({ purpose }) => purpose === "task")!;
-    function Header() {
-      useThreadHeader({
-        deploymentId: "deployment",
-        fallbackTitle: "Task",
-        header: {
-          connectionLabel: null,
-          task: null,
-          title: "Compare every flight from Tokyo to Lisbon in the spring",
-          icon: "plane",
-          color: "teal",
-          isVoice: false,
-        },
-        hostClient: host,
-        threadId: thread.id,
-      });
-      return null;
-    }
-    render(<Header />);
-    const options = harness.setOptions.mock.calls.at(-1)?.[0] as { headerTitle: () => ReactNode };
-    render(options.headerTitle());
-    expect(harness.besideTitle).toBe(room);
-  });
 
   it("says the main computer is asleep under the title, with nothing to press", async () => {
     const host = await client();

@@ -306,6 +306,10 @@ spec:
             httpGet: { path: /healthz, port: http }
             initialDelaySeconds: 20
             periodSeconds: 30
+          # The router may still open connections here until it has heard that this pod is leaving.
+          lifecycle:
+            preStop:
+              sleep: { seconds: 10 }
           resources:
             requests: { cpu: 500m, memory: 1Gi }
             limits: { cpu: 500m, memory: 1Gi }

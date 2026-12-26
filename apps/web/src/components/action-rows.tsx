@@ -39,6 +39,8 @@ export function ChoiceRows({
       rows[(current + delta + rows.length) % rows.length]?.focus();
       return;
     }
+    // Command+1 goes to a tab: with a modifier a digit is somebody else's.
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     const digit = Number.parseInt(event.key, 10);
     if (Number.isInteger(digit) && digit >= 1 && digit <= options.length && !disabled) {
       event.preventDefault();

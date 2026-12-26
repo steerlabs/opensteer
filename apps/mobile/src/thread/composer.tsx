@@ -129,7 +129,7 @@ export const Composer = memo(function Composer(props: {
     readonly unreadable: boolean;
     readonly reconnecting: boolean;
   };
-  /** The person writes or begins to speak, never a draft that was already there. */
+  /** The person taps into the field, writes or dictates. Restoring focus or a draft does nothing. */
   readonly onWrite?: () => void;
   /**
    * False while the Host is unreachable. A decision is never queued: its
@@ -869,7 +869,10 @@ export const Composer = memo(function Composer(props: {
                   <ComposerField
                     open={view.expanded || dictating}
                     onPress={() => input.current?.focus()}
-                    {...(focused && menuHeld ? { onTouchStart: settle } : {})}
+                    onTouchStart={() => {
+                      if (focused && menuHeld) settle();
+                      if (!disabled) props.onWrite?.();
+                    }}
                     accessibilityLabel="Message"
                     maxImageBytes={attachmentMaxBytes}
                     onBlur={onBlur}

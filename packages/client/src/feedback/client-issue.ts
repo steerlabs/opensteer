@@ -129,6 +129,12 @@ export function clientIssueFromFailure(
   return { code: "unconfirmed", action: context.label };
 }
 
+/** A page asked of a Cloud Computer that has no cloud browser. */
+export const cloudBrowserMissingWords = "This Cloud Computer has no browser yet.";
+
+export const unassignedCloudProfileWords =
+  "This profile has no cloud browser. Delete it and create a new profile.";
+
 const rejectionReasons: Readonly<Record<string, string>> = {
   "presence-required": "Sign in again to continue.",
   "request-changed": "This request changed. Review it before answering.",
@@ -143,13 +149,14 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "browser-session-closed": "This tab is closed.",
   "browser-tab-closed": "This tab is closed.",
   "browser-tab-open-failed": "Couldn’t open this page. Try again.",
+  "cloud-browser-missing": cloudBrowserMissingWords,
+  "cloud-profile-unassigned": unassignedCloudProfileWords,
   // Only a page that took no input at all for minutes fills its lane: the rest is delivered.
   "browser-input-overload": "The page isn't responding.",
   "browser-capture-limit": "Too many pages are being watched.",
   "browser-input-owner-conflict": "Someone else is using this page.",
   "chrome-update-required": "Update the Opensteer extension in Chrome, then copy again.",
-  "cloud-browser-outdated":
-    "This cloud browser needs an update before it can copy sign-ins. Try again later.",
+  "cloud-browser-outdated": "This cloud browser needs an update before it can copy sign-ins.",
   "runtime-outdated": "Update Opensteer on that computer, then copy again.",
   "personal-remote-access-off":
     "Sign in on the computer your agents run on first, then add this one.",
@@ -171,6 +178,15 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "plugin-consent-changed": "What this plugin asks for changed. Review it again.",
   "plugin-webhooks-active": "Remove this plugin's webhook subscriptions first.",
   "plugin-workflows-active": "Stop this plugin's workflow runs first.",
+  "plugin-version-incompatible":
+    "That version isn't compatible with this plugin's data. The current version is still active.",
+  "plugin-version-changed": "Another change to this plugin finished first. Try again.",
+  "plugin-oauth-client-secret-required": "Enter the OAuth client secret and try again.",
+  "server-secret-required": "Enter the required server secret and try again.",
+  "source-required":
+    "Only an app whose folder is in Agent home can be shared. Ask an agent to move it there.",
+  "hosted-apps-unavailable":
+    "Sign in to your Opensteer account. If you are signed in, try again later.",
   "messages-signed-out": "Messages on that Mac isn’t signed in to iMessage. Sign in there first.",
   "messages-permission": "Messages is off in macOS on that Mac. Turn it on there first.",
   "messages-unreachable":
@@ -426,6 +442,7 @@ export function presentClientIssue(issue: ClientIssue): ClientIssuePresentation 
       );
     case "rejected": {
       const reason = rejectionDetail(issue.reason);
+      if (reason && issue.reason === "cloud-browser-outdated") return result(reason);
       return result(
         reason
           ? `Not ${issue.done ?? "changed"}. ${reason}`
@@ -702,6 +719,7 @@ export const feedbackActions = {
   undo: "Undo",
   close: "Close",
   openTask: "Open task",
+  open: "Open",
   answer: "Answer",
 } as const;
 

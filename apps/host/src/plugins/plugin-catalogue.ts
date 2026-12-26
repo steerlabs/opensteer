@@ -12,6 +12,7 @@ import {
   decideInstallation,
   defaultPluginRules,
   effectivePluginRule,
+  pluginListLimit,
   type PluginAgentStore,
   type PluginInventoryItem,
   type PluginPlacement,
@@ -75,6 +76,20 @@ export interface PluginPage {
   /** `screens`: not a plugin's, the active phone interface's own screens (`UiBuildService`). */
   readonly source: NonNullable<PluginInventoryItem["pageSource"]> | "screens";
   readonly state: PluginInstallationView["state"];
+}
+
+type PluginPageView =
+  | { readonly kind: "page"; readonly page: PluginPage }
+  | { readonly kind: "off"; readonly name: string }
+  | { readonly kind: "no-page" };
+
+function tabState(resolved: PluginPageView) {
+  if (resolved.kind === "no-page") return null;
+  if (resolved.kind === "off") return { name: resolved.name, state: "off" as const };
+  return {
+    name: resolved.page.name,
+    state: resolved.page.state === "running" ? ("open" as const) : resolved.page.state,
+  };
 }
 
 const cursorSchema = z.object({ scope: z.string(), name: z.string(), id: z.string() });
@@ -161,17 +176,16 @@ export class PluginCatalogue {
     owner: UserId,
     pluginId: string,
     database?: PluginStore["database"],
-  ): Promise<
-    | { readonly kind: "page"; readonly page: PluginPage }
-    | { readonly kind: "off"; readonly name: string }
-    | { readonly kind: "no-page" }
-  > {
+  ): Promise<PluginPageView> {
     const { items } = await this.#options.plugins.inventoryPage(
       owner,
       { pluginIds: [pluginId], limit: 1 },
       database,
     );
-    const item = items[0];
+    return this.#pageView(items[0]);
+  }
+
+  #pageView(item: PluginInventoryItem | undefined): PluginPageView {
     if (!item || item.pageSource === null) return { kind: "no-page" };
     if (item.access === "off") return { kind: "off", name: item.name };
     return {
@@ -206,13 +220,30 @@ export class PluginCatalogue {
    * no page; `off` when turned off; otherwise `open` or the server's non-running state. One statement.
    */
   async pageState(owner: UserId, pluginId: string, database?: PluginStore["database"]) {
-    const resolved = await this.pageView(owner, pluginId, database);
-    if (resolved.kind === "no-page") return null;
-    if (resolved.kind === "off") return { name: resolved.name, state: "off" as const };
-    return {
-      name: resolved.page.name,
-      state: resolved.page.state === "running" ? ("open" as const) : resolved.page.state,
-    };
+    return tabState(await this.pageView(owner, pluginId, database));
+  }
+
+  /**
+   * `pageState` of every plugin asked about, null included. One statement for as many plugins as
+   * the inventory answers at once; tabs can name more, their plugins may be gone.
+   */
+  async pageStates(
+    owner: UserId,
+    pluginIds: readonly string[],
+    database?: PluginStore["database"],
+  ) {
+    const states = new Map<string, ReturnType<typeof tabState>>(pluginIds.map((id) => [id, null]));
+    const ids = [...states.keys()];
+    for (let at = 0; at < ids.length; at += pluginListLimit) {
+      const asked = ids.slice(at, at + pluginListLimit);
+      const { items } = await this.#options.plugins.inventoryPage(
+        owner,
+        { pluginIds: asked, limit: asked.length },
+        database,
+      );
+      for (const item of items) states.set(item.id, tabState(this.#pageView(item)));
+    }
+    return states;
   }
 
   /**

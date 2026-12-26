@@ -4,7 +4,16 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockHostClient, mockAgentWorkAgents, mockConnectedAgents } from "@opensteer/client/mock";
 import { createId } from "@opensteer/core";
-import { listItemRows, taskGroupDeletion, taskList } from "@opensteer/client/host";
+import {
+  createMessageOutboxStorage,
+  HostClientRequestError,
+  initializeMessageOutbox,
+  listItemRows,
+  managerWords,
+  startsManager,
+  taskGroupDeletion,
+  taskList,
+} from "@opensteer/client/host";
 
 /*
  * What the sidebar holds besides its tasks. What can go wrong:
@@ -30,10 +39,16 @@ import { listItemRows, taskGroupDeletion, taskList } from "@opensteer/client/hos
  */
 
 const harness = vi.hoisted(() => ({
+  talk: null as (() => void) | null,
   alert: vi.fn(),
   scrollTo: vi.fn(),
   /** Where the sidebar's scroll view stands on screen; its rows stand at 0 here. */
   viewport: { top: -100, bottom: 5000 },
+  window: { fontScale: 1, height: 852, width: 393 },
+  /** Scrolls the list to there, as a finger would. */
+  scroll: (_y: number): void => undefined,
+  /** The chats' place in the list was laid out again. */
+  layout: (): void => undefined,
   /** The tabs open, in the Host's order. */
   order: [] as string[],
   /** How many of them an agent is acting in right now. */
@@ -90,6 +105,7 @@ vi.mock("react-native", () => ({
     children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
     disabled?: boolean;
     onPress?: () => void;
+    ref?: Ref<HTMLDivElement>;
   }) => {
     const children =
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children;
@@ -99,6 +115,7 @@ vi.mock("react-native", () => ({
       return (
         <div
           data-ground
+          ref={props.ref}
           onClick={(event) => {
             if (props.disabled !== true && (event.target as Element).closest("button") === null)
               props.onPress?.();
@@ -121,19 +138,52 @@ vi.mock("react-native", () => ({
       </button>
     );
   },
-  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ScrollView: (props: {
+    children?: ReactNode;
+    onScroll?: (event: { nativeEvent: { contentOffset: { y: number } } }) => void;
+  }) => {
+    harness.scroll = (y) => props.onScroll?.({ nativeEvent: { contentOffset: { y } } });
+    return <div data-list>{props.children}</div>;
+  },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
   Text: (props: { accessibilityRole?: string; children?: ReactNode }) => (
     <span role={props.accessibilityRole === "header" ? "heading" : undefined}>
       {props.children}
     </span>
   ),
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  View: (props: {
+    children?: ReactNode;
+    onLayout?: () => void;
+    ref?: Ref<HTMLDivElement>;
+    style?: { height?: number } | false;
+  }) => {
+    if (props.ref) harness.layout = () => props.onLayout?.();
+    return (
+      <div
+        data-height={(props.style || undefined)?.height}
+        data-measured={props.ref ? true : undefined}
+        ref={props.ref}
+      >
+        {props.children}
+      </div>
+    );
+  },
+  useWindowDimensions: () => harness.window,
+}));
+vi.mock("../voice/use-voice-action.js", () => ({
+  useVoiceAction: () =>
+    harness.talk === null
+      ? null
+      : { icon: "waveform", label: "Talk to Opensteer", onPress: harness.talk },
 }));
 vi.mock("../ui/glass.js", () => ({
   GlassSurface: ({ children }: { children?: ReactNode }) => <div data-glass>{children}</div>,
 }));
 vi.mock("../ui/edge-fade.js", () => ({ EdgeFade: () => null }));
+vi.mock("../ui/pop-up.js", () => ({
+  usePopUps: () => ({ done: () => undefined }),
+  useReportFailure: () => () => () => undefined,
+}));
 vi.mock("react-native-reanimated", () => ({
   // A group's view is measured to bring it into view, so its ref reaches the drawn element.
   default: {
@@ -255,6 +305,7 @@ vi.mock("../ui/pane.js", () => ({
 }));
 vi.mock("../ui/retained-scroll.js", () => ({
   useRetainedScroll: () => ({
+    onContentSizeChange: () => undefined,
     ref: {
       current: {
         scrollTo: harness.scrollTo,
@@ -279,6 +330,7 @@ vi.mock("../layout.js", () => ({
 }));
 vi.mock("../threads/task-row.js", () => ({
   AskingDot: () => <i data-mark="asking" />,
+  ContactLine: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   PlainMark: ({ row }: { row: { tone: string } }) => (
     <i data-mark={row.tone === "working" ? "working" : "unread"} />
   ),
@@ -476,6 +528,7 @@ function actions(): Actions {
     onOpenTask: vi.fn(),
     onOpenLayoutPage: vi.fn(),
     onSearch: vi.fn(),
+    onSetUpManager: vi.fn(),
     onSettings: vi.fn(),
     onTabs: vi.fn(),
   };
@@ -594,6 +647,232 @@ it("opens a task from the real tree while the client shows an offline shell", as
   await act(async () => task.click());
   expect(actions.onOpenTask).toHaveBeenCalledWith("dep_1", task.dataset.thread, undefined);
   host.dispose();
+});
+
+const managerOffer = `${managerWords.name}, ${managerWords.sayHi}`;
+
+/** The list's last open tasks, as people the person texts. */
+function textWith(host: MockHostClient, count: number): readonly string[] {
+  const held = host.getSnapshot();
+  const ids = taskList(held)
+    .open.filter((row) => !row.done)
+    .slice(-count)
+    .map((row) => row.threadId);
+  const chat = <T extends { readonly id: string }>(thread: T): T =>
+    ids.includes(thread.id) ? { ...thread, chat: true, groupId: null } : thread;
+  const entry = <T extends { readonly thread: { readonly id: string } }>(held: T): T => ({
+    ...held,
+    thread: chat(held.thread),
+  });
+  vi.spyOn(host, "getSnapshot").mockReturnValue({
+    ...held,
+    activeTasks: held.activeTasks.map(entry),
+    tasks: { ...held.tasks!, entries: held.tasks!.entries.map(entry) },
+    threads: held.threads.map(chat),
+  });
+  return taskList(host.getSnapshot()).chats.map((row) => row.threadId);
+}
+
+it("offers a personal manager until there is a chat, which then stands above the tasks", async () => {
+  const host = hostWaiting(0);
+  const { actions, container } = await panel({ host });
+  await act(async () => control(container, /^Personal manager, Say hi/u).click());
+  expect(actions.onSetUpManager).toHaveBeenCalledExactlyOnceWith("dep_1");
+
+  const [threadId] = textWith(host, 1);
+  const withChat = await panel({ host });
+  expect(controls(withChat.container)).not.toContain(managerOffer);
+  const rows = [...withChat.container.querySelectorAll<HTMLElement>("[data-task]")];
+  expect(rows[0]?.dataset.thread).toBe(threadId);
+  expect(rows.filter((row) => row.dataset.thread === threadId)).toHaveLength(1);
+  // It has no place among the tasks to change.
+  expect(rows[0]?.dataset.menu).toBeUndefined();
+  await act(async () => rows[0]!.click());
+  expect(withChat.actions.onOpenTask).toHaveBeenCalledWith("dep_1", threadId, undefined);
+});
+
+it("hides the offer and brings it back as this phone's suggestion is switched", async () => {
+  const host = hostWaiting(0);
+  const { container } = await panel({ host });
+  expect(controls(container)).toContain(managerOffer);
+  await act(async () => void (host.browserPreferences.suggestsManager = false));
+  expect(controls(container)).not.toContain(managerOffer);
+  await act(async () => void (host.browserPreferences.suggestsManager = true));
+  expect(controls(container)).toContain(managerOffer);
+});
+
+it("stands for the one this phone is still sending, which it never offers again", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  const records = new Map<string, string>();
+  const outbox = initializeMessageOutbox(host, {
+    storage: createMessageOutboxStorage({
+      read: async (key) => records.get(key) ?? null,
+      write: async (key, value) => void records.set(key, value),
+      remove: async (key) => void records.delete(key),
+    }),
+    drafts: { restore: async () => "restored" },
+  });
+  let refuse = (_error: unknown): void => undefined;
+  vi.spyOn(host, "dispatch").mockImplementation(
+    () => new Promise((_resolve, reject) => (refuse = reject)),
+  );
+  const { actions, container } = await panel({ host });
+  expect(controls(container)).toContain(managerOffer);
+  const { harnesses, environments } = host.getSnapshot();
+  await act(
+    async () =>
+      void (await outbox.enqueue({
+        type: "thread.start",
+        ...startsManager([]),
+        environmentId: environments[0]!.id,
+        execution: {
+          accessMode: "approval-required",
+          harnessInstanceId: harnesses[0]!.id,
+          modelSelection: { modelId: "gpt-6", options: {}, providerId: "openai" },
+        },
+        idempotencyKey: "start:1",
+      })),
+  );
+  expect(controls(container)).not.toContain(managerOffer);
+  await act(async () => control(container, /^Personal manager, Sending/u).click());
+  // What was sent is on the page it was set up on.
+  expect(actions.onSetUpManager).toHaveBeenCalledExactlyOnceWith("dep_1");
+  await vi.waitFor(() => expect(host.dispatch).toHaveBeenCalled());
+  await act(async () =>
+    refuse(new HostClientRequestError({ code: "forbidden", message: "No.", status: 403 })),
+  );
+  await vi.waitFor(() =>
+    expect(controls(container)).toContain(`${managerWords.name}, ${managerWords.notSent}`),
+  );
+  host.dispose();
+});
+
+it("doesn't offer one again once the last one ended, on this phone or anywhere", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  const { container } = await panel({ host });
+  expect(controls(container)).toContain(managerOffer);
+  const { threadId } = taskList(host.getSnapshot()).open.find((row) => !row.done)!;
+  await act(async () => {
+    await host.dispatch({
+      type: "thread.chat.set",
+      threadId,
+      chat: true,
+      idempotencyKey: "chat:1",
+    });
+  });
+  expect(taskList(host.getSnapshot()).chats).toHaveLength(1);
+  expect(controls(container)).not.toContain(managerOffer);
+  await act(async () => void (await host.setTaskDone(threadId, true)));
+  expect(taskList(host.getSnapshot()).chats).toHaveLength(0);
+  expect(controls(container)).not.toContain(managerOffer);
+  host.dispose();
+});
+
+it("offers no manager where the Home can't have one", async () => {
+  const host = hostWaiting(0);
+  vi.spyOn(host, "getSnapshot").mockReturnValue({
+    ...host.getSnapshot(),
+    chatTasksAvailable: false,
+  });
+  const { container } = await panel({ host });
+  expect(controls(container)).not.toContain(managerOffer);
+});
+
+describe("what stays in view as the list scrolls", () => {
+  const list = (container: HTMLElement) => container.querySelector("[data-list]")!;
+  const threads = (within: Element) =>
+    [...within.querySelectorAll<HTMLElement>("[data-task]")].map((row) => row.dataset.thread!);
+  /** The rows standing at the head of the list, outside it. */
+  const standing = (container: HTMLElement) =>
+    threads(container).filter((id) => !threads(list(container)).includes(id));
+  /** The room the chats have in the list: held open, or as much as the ones in it take. */
+  const room = (container: HTMLElement) => {
+    const slot = container.querySelector<HTMLElement>("[data-measured]")!;
+    return Number(slot.dataset.height ?? threads(slot).length * 56);
+  };
+  /** Scrolls a list whose chats start 224 points down it. */
+  const scroll = (y: number) => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.dataset.measured
+        ? new DOMRect(0, 224 - y, 340, room(this.parentElement!))
+        : new DOMRect(0, -y, 340, 5_000);
+    });
+    return act(async () => harness.scroll(y));
+  };
+  afterEach(() => {
+    vi.restoreAllMocks();
+    harness.window = { fontScale: 1, height: 852, width: 393 };
+  });
+
+  it("keeps a chat at the head of the list, drawn once wherever it stands", async () => {
+    const host = hostWaiting(0);
+    const [chat] = textWith(host, 1);
+    const { actions, container } = await panel({ host });
+    const all = threads(container);
+    expect(standing(container)).toEqual([]);
+    await scroll(224);
+    expect(standing(container)).toEqual([]);
+    await scroll(225);
+    expect(standing(container)).toEqual([chat]);
+    expect(threads(container).toSorted()).toEqual(all.toSorted());
+    await act(async () => container.querySelector<HTMLElement>(`[data-thread="${chat}"]`)!.click());
+    expect(actions.onOpenTask).toHaveBeenCalledWith("dep_1", chat, undefined);
+    await scroll(0);
+    expect(threads(list(container))).toEqual(all);
+  });
+
+  it("leaves no hole where one of them was, turned off as the list is scrolled", async () => {
+    const host = new MockHostClient({ latencyMs: 0 });
+    const ids = taskList(host.getSnapshot())
+      .open.filter((row) => row.canBeDone && !row.done)
+      .slice(0, 2)
+      .map((row) => row.threadId);
+    for (const threadId of ids)
+      await host.dispatch({
+        type: "thread.chat.set",
+        threadId,
+        chat: true,
+        idempotencyKey: `chat:${threadId}`,
+      });
+    const { container } = await panel({ host });
+    await scroll(400);
+    expect(standing(container)).toHaveLength(2);
+    expect(room(container)).toBe(112);
+    for (const left of [1, 0]) {
+      await act(async () => void (await host.setTaskDone(ids[left]!, true)));
+      await act(async () => harness.layout());
+      expect(standing(container)).toHaveLength(left);
+      expect(room(container)).toBe(left * 56);
+    }
+    host.dispose();
+  });
+
+  it("lets the offer of a manager go with the list", async () => {
+    const { container } = await panel({ host: hostWaiting(0) });
+    await scroll(400);
+    expect(standing(container)).toEqual([]);
+    const offers = (within: Element) =>
+      controls(within as HTMLElement).filter((label) => label === managerOffer);
+    expect(offers(list(container))).toHaveLength(1);
+    expect(offers(container)).toHaveLength(1);
+  });
+
+  it.each([
+    [852, 3],
+    [393, 2],
+    [320, 1],
+  ])("lets the rest scroll with the list in a window %i points high", async (height, kept) => {
+    harness.window = { fontScale: 1, height, width: 393 };
+    const host = hostWaiting(0);
+    const chats = textWith(host, 5);
+    expect(chats).toHaveLength(5);
+    const { container } = await panel({ host, width: 393 });
+    await scroll(400);
+    expect(standing(container)).toEqual(chats.slice(0, kept));
+    expect(threads(list(container)).slice(0, 5 - kept)).toEqual(chats.slice(kept));
+  });
 });
 
 it("shows the connection's offline wording and retries when there is no client", async () => {
@@ -773,6 +1052,20 @@ function labelOf(button: Element): string {
 }
 
 describe("the places to go", () => {
+  it("starts a call from the foot, beside Search, wherever this Opensteer takes calls", async () => {
+    const none = await panel();
+    expect(none.container.querySelector('[aria-label="Talk to Opensteer"]')).toBeNull();
+    harness.talk = vi.fn();
+    try {
+      const { container } = await panel();
+      const foot = [...container.querySelectorAll("button")].map(labelOf);
+      expect(foot.indexOf("Talk to Opensteer")).toBe(foot.indexOf("Search tasks") - 1);
+      act(() => control(container, /^Talk to Opensteer$/u).click());
+      expect(harness.talk).toHaveBeenCalledOnce();
+    } finally {
+      harness.talk = null;
+    }
+  });
   it("offers voice history only after the first call and opens it explicitly", async () => {
     const first = await panel();
     expect(first.container.textContent).not.toContain("Voice history");

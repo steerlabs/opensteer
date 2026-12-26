@@ -57,7 +57,11 @@ import {
 import { computerGlyph, orderDevices } from "@opensteer/client/computers";
 import type { ApprovedComputerApp, OwnerWindowInfo } from "@opensteer/protocol";
 import { classifyClientFailure } from "@opensteer/client/connections";
-import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
+import {
+  clientIssue,
+  cloudBrowserMissingWords,
+  presentClientIssue,
+} from "@opensteer/client/feedback";
 import { act, failureWords } from "../use-action.js";
 import { AppMark } from "../computer-apps/app-icons.js";
 import { ownAppsFilter } from "../apps/own-apps.js";
@@ -162,6 +166,7 @@ function sameStart(left: HostSnapshot, right: HostSnapshot): boolean {
     left.browserSessions === right.browserSessions &&
     left.browserProfiles === right.browserProfiles &&
     left.browserPlacements === right.browserPlacements &&
+    left.identityConfig === right.identityConfig &&
     left.browserProfileHomes === right.browserProfileHomes &&
     left.browserAvailable === right.browserAvailable &&
     left.machines === right.machines &&
@@ -538,6 +543,8 @@ export const StartPage = memo(function StartPage({
         text: profileAwayWords(profile) ?? words,
         pick,
       });
+    else if (reason === "cloud-browser-missing")
+      setRefusal({ kind: "message", text: cloudBrowserMissingWords, pick });
     else if (reason === "browser-placement-unavailable")
       setRefusal({
         kind: "message",
@@ -1158,10 +1165,10 @@ function StartTile({
             </span>
           ) : occupant ? (
             <span className="start-tile__task">
-              <TaskMark mark={threadMark(occupant.owner.threadId, snapshot)} size={16} />
               {occupant.acting ? (
                 <WorkingRing mark={threadMark(occupant.owner.threadId, snapshot)} />
               ) : null}
+              <TaskMark mark={threadMark(occupant.owner.threadId, snapshot)} size={16} />
             </span>
           ) : null}
           {item.tabs > 1 ? <span className="start-tile__count">{item.tabs}</span> : null}

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, matchesGlob } from "node:path";
-import { darwinTask } from "../.github/scripts/ci-changes.mjs";
+import { darwinTask, nativeMacMatrix } from "../.github/scripts/ci-changes.mjs";
 import { jobTimeouts, timedOutLanes, validateResults } from "../.github/scripts/ci-check.mjs";
 import { checkInventories } from "../.github/scripts/ci-inventories.mjs";
 import { notReleaseGating } from "../.github/scripts/ci-release-gate.mjs";
@@ -12,7 +12,7 @@ import {
   windowsTestInclude,
 } from "../.github/scripts/ci-test-files.mjs";
 import { webJourneys } from "../apps/web/scripts/journeys.ts";
-import { mergeLockGraphs, writeLockGraph } from "./ci-lock-merge.ts";
+import { mergeLockGraphs } from "./ci-lock-merge.ts";
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(
@@ -60,10 +60,8 @@ async function timeouts() {
       string,
       number
     >;
-    const native = JSON.parse(readFileSync(".github/scripts/ci-native-mac.json", "utf8")) as {
-      tasks: { task: string; timeout: number }[];
-    };
-    for (const { task, timeout } of native.tasks) limits[`native-mac (${task})`] = timeout;
+    for (const { tasks, timeout } of nativeMacMatrix(plan.nativeMac))
+      limits[`native-mac (${tasks.join(", ")})`] = timeout;
     const { GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
     const response = await fetch(
       `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100`,
@@ -141,13 +139,11 @@ if (verifies("native-windows")) {
   )
     throw new Error("Windows discovery differs from the tracked Windows-real files");
 }
+// The shards' graphs, 1.4 GB together, stay in their artifacts; ci-lock-merge.ts writes one of them.
 if (verifies("integration")) {
-  writeLockGraph(
-    join(directory, "combined-lock-graph.json"),
-    mergeLockGraphs(
-      Array.from({ length: plan.shards.integration }, (_, i) =>
-        owned(`integration-${i + 1}`, `integration-${i + 1}.jsonl.graph.json`),
-      ),
+  mergeLockGraphs(
+    Array.from({ length: plan.shards.integration }, (_, i) =>
+      owned(`integration-${i + 1}`, `integration-${i + 1}.jsonl.graph.json`),
     ),
   );
 }

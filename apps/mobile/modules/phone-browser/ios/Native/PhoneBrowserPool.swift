@@ -478,8 +478,9 @@ import WebKit
     tab.navigatingId = id
   }
 
-  func startLoad(_ tab: PhoneBrowserTab, view: WKWebView, url: URL?, id: String) {
-    let navigation = url.map { view.load(URLRequest(url: $0)) } ?? loadBlank(view)
+  func startLoad(_ tab: PhoneBrowserTab, view: WKWebView, url: URL?, id: String,
+    cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy) {
+    let navigation = url.map { view.load(URLRequest(url: $0, cachePolicy: cachePolicy)) } ?? loadBlank(view)
     submitted(tab, navigation, url: url, id: id)
     if navigation == nil {
       tab.readiness.failed()

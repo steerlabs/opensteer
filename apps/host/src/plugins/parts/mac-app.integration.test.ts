@@ -759,13 +759,18 @@ it("opens one session for the calls that arrive together, its attempt written fi
   expect(written).toMatchObject([
     { id: f.macs.opened[0]!.id, connectionId: null, terminalEvidenceAt: null },
   ]);
-  expect(f.macs.calls[0]!.params).toMatchObject({
-    arguments: { from: "today" },
-    _meta: { "opensteer/timeout": 60_000, "opensteer/read": true },
-  });
-  for (const { params } of f.macs.calls.slice(1))
-    expect(params._meta).not.toHaveProperty("opensteer/read");
-  expect(f.macs.calls[0]!.params._meta).not.toHaveProperty("opensteer/deadline");
+  // They were sent together, so any of them may arrive first.
+  const reads = f.macs.calls.filter(({ name }) => name === "list_events");
+  expect(reads.map(({ params }) => params)).toMatchObject([
+    {
+      arguments: { from: "today" },
+      _meta: { "opensteer/timeout": 60_000, "opensteer/read": true },
+    },
+  ]);
+  expect(reads[0]!.params._meta).not.toHaveProperty("opensteer/deadline");
+  const writes = f.macs.calls.filter(({ name }) => name === "create_event");
+  expect(writes).toHaveLength(2);
+  for (const { params } of writes) expect(params._meta).not.toHaveProperty("opensteer/read");
 });
 
 it("closes an idle app and leaves the plugin on, so the next call opens it again", async (test) => {

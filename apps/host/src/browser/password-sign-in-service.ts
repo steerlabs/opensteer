@@ -399,13 +399,15 @@ export class PasswordSignInService {
     ownerId: UserId,
     vaultRunnerId: RunnerId,
     site: string,
-  ): Promise<PasswordSignInAvailability> {
+    priority: "interactive" | "background" = "interactive",
+  ): Promise<PasswordSignInAvailability | "unsupported"> {
     const target = await this.#resolveVault(ownerId, vaultRunnerId);
-    if (!target || !this.#authority.passwordSignInSupported(target.runnerId)) return "unavailable";
-    const result = await this.#authority.sendPasswordSignIn(target.runnerId, {
-      type: "signin.probe",
-      site,
-    });
+    if (!target || !this.#authority.passwordSignInSupported(target.runnerId)) return "unsupported";
+    const result = await this.#authority.sendPasswordSignIn(
+      target.runnerId,
+      { type: "signin.probe", site },
+      priority,
+    );
     return result.type === "signin.probe.result" ? result.passwords : "unavailable";
   }
 
@@ -1431,6 +1433,7 @@ export class PasswordSignInService {
         });
         if (!result) {
           operation.settled = true;
+          this.#continuationReady(operation.requestId!);
           await this.#cancel(operation, "authority-lost");
           return "ended-elsewhere";
         }
@@ -1477,11 +1480,7 @@ export class PasswordSignInService {
         }
         operation.settled = true;
         operation.settlementRetryAt = undefined;
-        try {
-          this.#onContinuationReady(operation.requestId!);
-        } catch (error) {
-          this.#onError(error);
-        }
+        this.#continuationReady(operation.requestId!);
         this.#notify(operation);
         return mine ? "settled" : "ended-elsewhere";
       } catch (error) {
@@ -1503,6 +1502,15 @@ export class PasswordSignInService {
       if (operation.settlementRetryAt !== undefined) this.#onDeadlineChanged();
       else if (operation.settled && operation.authorityEnded && !operation.opening)
         this.#forget(operation);
+    }
+  }
+
+  /** Publication ended, here or elsewhere: whoever reads the Request's outcome may go on. */
+  #continuationReady(requestId: RequestId): void {
+    try {
+      this.#onContinuationReady(requestId);
+    } catch (error) {
+      this.#onError(error);
     }
   }
 

@@ -136,12 +136,11 @@ export function settingsHere(
     );
     return found[0]?.id === named ? found.slice(0, 1) : found;
   };
-  const choices = (list: typeof models.light) =>
-    list?.map((choice) => {
-      const account =
-        choice.account && here(choice.account).find(({ removedAt }) => removedAt === null)?.id;
-      return account ? { ...choice, account } : choice;
-    });
+  const naming = models.naming?.map((choice) => {
+    const account =
+      choice.account && here(choice.account).find(({ removedAt }) => removedAt === null)?.id;
+    return account ? { ...choice, account } : choice;
+  });
   const out = excludedBackgroundAccounts(settings).flatMap((named) => {
     const known = here(named);
     const former = accounts.find(({ id }) => id === named);
@@ -160,9 +159,7 @@ export function settingsHere(
     ...settings,
     backgroundModels: {
       ...models,
-      ...(models.naming ? { naming: choices(models.naming) } : {}),
-      ...(models.light ? { light: choices(models.light) } : {}),
-      ...(models.deep ? { deep: choices(models.deep) } : {}),
+      ...(naming ? { naming } : {}),
       ...(models.excludedAccounts ? { excludedAccounts: [...new Set(out)] } : {}),
     },
   };

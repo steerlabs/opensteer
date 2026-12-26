@@ -323,6 +323,14 @@ export const commandTable: CommandTable = {
     governs: task,
     effect: "database",
   },
+  "thread.chat.set": {
+    family: "tasks",
+    scope: "task",
+    faces: one("preference"),
+    governsKinds: ["task"],
+    governs: task,
+    effect: "database",
+  },
   "thread.sendMessage": {
     family: "tasks",
     agentSchemas: () => [AgentThreadSendMessageSchema],

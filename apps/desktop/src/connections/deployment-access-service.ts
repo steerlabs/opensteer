@@ -249,10 +249,12 @@ export class DeploymentAccessService {
   #catalogFailure: string | null = null;
   #directoryCheck: Promise<void> | null = null;
   #joined: ReadonlySet<string> = new Set();
+  readonly #handoffs = new Map<string, Promise<void> | "failed">();
   /** Why this computer's memberships are unknown; null once any read has succeeded. */
   #joinedFailure: string | null = null;
   #joinedKnown = false;
   #joinedRead = 0;
+  #loadingJoined: Promise<boolean> = Promise.resolve(false);
   #directoryFailure: DeploymentAccessFailure | null = null;
   /** When the Account's list was last read successfully, or null if never. */
   #directoryReadAt: number | null = null;
@@ -444,7 +446,7 @@ export class DeploymentAccessService {
           this.#local?.name !== status.name
         ) {
           this.#local = { deploymentId: status.deploymentId, name: status.name };
-        }
+        } else if (status.deploymentId === null && this.#local) void this.#forgetHomeThatLeft();
         if (this.#shouldStagePersonalReady(status)) {
           if (this.#operation?.kind === "create-personal" && status.deploymentId !== null) {
             this.#pendingAttachmentDeploymentId = status.deploymentId;
@@ -585,6 +587,7 @@ export class DeploymentAccessService {
           return {
             ...publicDeployment,
             attachmentKey: deployment.key,
+            heldAccount: this.#heldAccount(deployment),
             availableActions: this.#connectionActions(deployment.id, info),
             failure: connection.failure,
             status: connection.status,
@@ -620,8 +623,13 @@ export class DeploymentAccessService {
   #standing(): MainComputerStanding {
     const found = mainComputerStanding(this.#mainComputerFacts());
     const elsewhereId = found.elsewhere?.deploymentId ?? null;
-    const standing =
-      elsewhereId !== null && this.#joined.has(elsewhereId) ? { ...found, joined: true } : found;
+    const destination = this.#selectedDeployment()?.id ?? elsewhereId;
+    const carry = destination ? this.#handoffs.get(destination) : undefined;
+    const standing: MainComputerStanding = {
+      ...found,
+      ...(elsewhereId && this.#joined.has(elsewhereId) ? { joined: true } : {}),
+      ...(carry ? { handoff: carry === "failed" ? "failed" : "pending" } : {}),
+    };
     const moves = this.#ports.moves;
     if (!moves) return standing;
     const move = moves.move() ?? null;
@@ -1683,6 +1691,43 @@ export class DeploymentAccessService {
     return this.#catalog.deployments.find(({ id }) => id === selectedId) ?? null;
   }
 
+  /** The old Host and the account can both report a move. Keep Add out of the window
+   * until this Mac's own membership has been read after the handoff. */
+  handoff(deploymentId: string, carry: () => Promise<void>): Promise<void> {
+    const current = this.#handoffs.get(deploymentId);
+    if (current && current !== "failed") return current;
+    const done = Promise.resolve().then(async () => {
+      let failed = true;
+      try {
+        await carry();
+        failed = false;
+      } finally {
+        // A failed read retains the previous list. Only a fresh empty list means the
+        // former identity really was kept apart and Add can safely be offered.
+        const read = await this.#reloadJoined();
+        if ((failed || !read) && !this.#joined.has(deploymentId))
+          this.#handoffs.set(deploymentId, "failed");
+        else this.#handoffs.delete(deploymentId);
+        this.#publish();
+      }
+    });
+    this.#handoffs.set(deploymentId, done);
+    this.#publish();
+    return done;
+  }
+
+  /**
+   * A move onto this computer went through: the window opens the place it brought, whatever became
+   * of its connection on the way there. Another place the person chose meanwhile stays.
+   */
+  movedHere(deploymentId: string): void {
+    if (this.#disposed || this.#selecting || this.#attachment?.attached) return;
+    if (deploymentId !== this.#catalog.selectedDeploymentId) return;
+    this.#pendingAttachmentDeploymentId = deploymentId;
+    this.#interactiveAttachment = false;
+    void this.#reloadCatalog(false);
+  }
+
   #attachSelectedReturningDeployment(): void {
     const selected = this.#selectedDeployment();
     if (!selected?.lastUsedAt) return;
@@ -1808,13 +1853,34 @@ export class DeploymentAccessService {
   };
 
   /**
+   * Whose saved copy of this Mac's own Opensteer a window may show before its Host answers: the
+   * account signed in here, by its stable id. Null while main can't say it is theirs, when nothing
+   * is shown. Undefined for any other Opensteer, and in a build without accounts.
+   */
+  #heldAccount(deployment: DeploymentAccessCatalogDeployment): string | null | undefined {
+    if (!deployment.onThisComputer || !this.#ports.account.available) return undefined;
+    const who = accountIdentity(this.#account);
+    const { here } = mainComputerStanding(this.#mainComputerFacts());
+    const theirs =
+      (here === "main" || here === "unlinked") &&
+      this.#operation?.kind !== "sign-out-of-app" &&
+      !this.#signOutInterrupted() &&
+      !this.#ports.moves?.move();
+    return who && theirs ? JSON.stringify([originOf(who.issuer), who.subject]) : null;
+  }
+
+  /**
    * The one writer of this computer's memberships; the latest read wins. A
    * failed read keeps the last good answer, and with none yet it is reported,
    * because a computer that can't tell what it joined must not offer to start
    * an Opensteer as if it had joined nothing.
    */
-  async #reloadJoined(): Promise<void> {
-    const read = ++this.#joinedRead;
+  #reloadJoined(): Promise<boolean> {
+    this.#loadingJoined = this.#readJoined(++this.#joinedRead);
+    return this.#loadingJoined;
+  }
+
+  async #readJoined(read: number): Promise<boolean> {
     let joined: ReadonlySet<string> | null = null;
     let failure: string | null = null;
     try {
@@ -1822,18 +1888,22 @@ export class DeploymentAccessService {
     } catch (error) {
       failure = classifyPortFailure("devices", error).detail;
     }
-    if (this.#disposed || read !== this.#joinedRead) return;
+    if (this.#disposed) return false;
+    // A caller waiting for membership must follow the newer read that superseded its own.
+    if (read !== this.#joinedRead) return this.#loadingJoined;
     if (joined) {
-      if (this.#joinedKnown && sameIds(joined, this.#joined)) return;
+      if (this.#joinedKnown && sameIds(joined, this.#joined)) return true;
+      for (const id of joined) if (this.#handoffs.get(id) === "failed") this.#handoffs.delete(id);
       this.#joined = joined;
       this.#joinedKnown = true;
       this.#joinedFailure = null;
     } else if (this.#joinedKnown || failure === this.#joinedFailure) {
-      return;
+      return false;
     } else {
       this.#joinedFailure = failure;
     }
     this.#publish();
+    return joined !== null;
   }
 
   /**
@@ -1987,6 +2057,19 @@ export class DeploymentAccessService {
     const snapshot = this.snapshot();
     for (const listener of this.#listeners) listener(snapshot);
     void this.#mainComputer?.nudge();
+  }
+
+  /**
+   * Opensteer moved away from this computer, which is no longer its main computer from here on. Only
+   * its record on disk says so: a supervisor that names no Home may not have found it out yet.
+   */
+  async #forgetHomeThatLeft(): Promise<void> {
+    const left = this.#local;
+    const home = await this.#ports.mainComputer?.localHome().catch(() => left);
+    if (home !== null || this.#disposed || this.#local !== left || this.#personal?.deploymentId)
+      return;
+    this.#local = null;
+    this.#publish();
   }
 
   async #loadMainComputer(): Promise<void> {

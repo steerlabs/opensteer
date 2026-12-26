@@ -288,6 +288,8 @@ export const HostCapabilitySchema = z.enum([
    * `runId` on `thread.inputQueue.resume`.
    */
   "message-execution-v1",
+  /** `thread.start` takes the new task's `threadId`, so the app that starts it can open it at once. */
+  "task-id-v1",
   "automation-reschedule-v1",
   "file-pieces-v1",
   /**
@@ -295,6 +297,12 @@ export const HostCapabilitySchema = z.enum([
    * says how many, and `thread.continueOnMainComputer` takes one along that stayed.
    */
   "work-follows-main-computer-v1",
+  /**
+   * A task can be a chat (`Thread.chat`): a Run in it that nobody wrote to finishes quietly.
+   * `thread.start` takes `chat`, `thread.chat.set` changes it and `thread.items.page` takes
+   * `view: "chat"`.
+   */
+  "chat-tasks-v1",
 ]);
 export type HostCapability = z.infer<typeof HostCapabilitySchema>;
 

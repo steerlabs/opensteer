@@ -1,9 +1,12 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
+  AdoptExistingDeploymentRequestSchema,
+  AdoptExistingDeploymentResponseSchema,
   ControlPlaneAccountIdSchema,
   type ControlPlaneAccountId,
 } from "@opensteer/control-plane-protocol";
 import {
+  createId,
   opensteerAccountNativeOAuthClients,
   opensteerAccountDeleteOAuthScopes,
   opensteerDesktopOAuthClientId,
@@ -23,6 +26,7 @@ import {
   legacyGrantName,
   type ControlPlaneAuth,
 } from "./auth.js";
+import { AdoptionOperationCipher } from "../adoption/adoption-operation-crypto.js";
 import { appAnswer } from "./app-answer.test-support.js";
 import type { ControlPlaneConfig } from "../config.js";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
@@ -1571,6 +1575,195 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
     } finally {
       await server.close();
     }
+  });
+
+  describe("adopting a Home, which asks that Home before it writes", () => {
+    const authority = {
+      canonicalOrigin: "https://owned-self-host.example",
+      deploymentId: createId("deployment"),
+      hostInstanceId: createId("hostInstance"),
+      hostKeyFingerprint: `sha256:${createHash("sha256").update("home").digest("base64url")}`,
+    };
+    async function adoptionServer() {
+      const auth = createControlPlaneAuth(database, config);
+      const authenticator = new ControlPlaneAuthenticator(auth, database, publicOrigin);
+      const adoptions = new ControlPlaneStore(database, publicOrigin, {
+        adoptionCompletionGrantIssuer: { issue: async () => `${"a".repeat(64)}.b.c` as never },
+        adoptionOperationCipher: new AdoptionOperationCipher(config.adoptionOperationKey),
+        adoptionProofVerifier: {
+          verify: async (input) => ({
+            account: input.account,
+            authority: input.authority,
+            authorizedBy: { admissionId: createId("authAdmission") },
+            consumedAt: new Date().toISOString(),
+            proofId: input.proofId,
+          }),
+        },
+        portalOrigin: config.portalOrigin,
+      });
+      const server = await createControlPlaneServer({
+        auth,
+        authenticator,
+        connectLifecycle,
+        portalOrigin: config.portalOrigin,
+        publicOrigin,
+        store: adoptions,
+      });
+      const adopt = (headers: Record<string, string>) =>
+        server.inject({
+          method: "POST",
+          url: "/v1/account/deployment-adoptions",
+          headers,
+          payload: AdoptExistingDeploymentRequestSchema.parse({
+            authority,
+            name: "Own server",
+            proof: {
+              proofCredential: `oap_${crypto.randomUUID().replaceAll("-", "").padEnd(43, "A")}`,
+              proofId: `hap_${crypto.randomUUID()}`,
+            },
+            reachability: "canonical",
+          }),
+        });
+      const session = await sessionCookie(auth, accountId);
+      const browser = { cookie: session.cookie, origin: publicOrigin.origin };
+      return { adopt, adoptions, authenticator, browser, server, session };
+    }
+    const waitingForALock = async (backends: number) =>
+      vi.waitFor(
+        async () => {
+          const { rows } = await sql<{ waiting: number }>`
+            select count(*)::int as waiting from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'
+          `.execute(database);
+          expect(rows[0]?.waiting).toBe(backends);
+        },
+        { interval: 10, timeout: 5_000 },
+      );
+    /** Adopts again while the Home's row is held, so it stands between its check and its writes. */
+    async function pausedAdoption<T>(
+      adopt: () => Promise<T>,
+      meanwhile: () => Promise<void>,
+    ): Promise<T> {
+      const held = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const holding = database.transaction().execute(async (transaction) => {
+        await transaction
+          .selectFrom("deployments")
+          .select("id")
+          .where("id", "=", authority.deploymentId)
+          .forNoKeyUpdate()
+          .executeTakeFirstOrThrow();
+        held.resolve();
+        await release.promise;
+      });
+      await held.promise;
+      const adoption = adopt();
+      try {
+        await waitingForALock(1);
+        await meanwhile();
+      } finally {
+        release.resolve();
+        await holding;
+      }
+      return adoption;
+    }
+    const hostCredential = (response: { json: () => unknown }) =>
+      `Bearer ${AdoptExistingDeploymentResponseSchema.parse(response.json()).provisioningBundle.hostCredential}`;
+
+    it("lets an app from before 1.7 adopt while the browser that approved it is signed in", async () => {
+      const { adopt, authenticator, server, session } = await adoptionServer();
+      try {
+        const granted = await authorizeAndExchange(server, session.cookie, "consent");
+        // A grant approved before 1.7 has no name of its own until that browser signs out.
+        await database
+          .updateTable("oauthRefreshToken")
+          .set({ authorizationCodeId: null })
+          .where("userId", "=", accountId)
+          .execute();
+        const { accessToken } = await refreshTokens(server, granted.refreshToken);
+        expect(decodeJwt(accessToken).grant_id).toBeNull();
+        const app = { authorization: `Bearer ${accessToken}` };
+        await expect(authenticator.authenticate(new Headers(app))).resolves.toMatchObject({
+          application: "desktop",
+        });
+        const adopted = await adopt(app);
+        expect(adopted.statusCode, adopted.body).toBe(201);
+      } finally {
+        await server.close();
+      }
+    });
+
+    it.each(["the app signs out", "the person signs out everywhere"] as const)(
+      "changes nothing when %s between its check and its writes",
+      async (ending) => {
+        const { adopt, adoptions, browser, server, session } = await adoptionServer();
+        try {
+          const first = await adopt(browser);
+          expect(first.statusCode, first.body).toBe(201);
+          const granted = await authorizeAndExchange(server, session.cookie, "consent");
+          const again = await pausedAdoption(
+            () => adopt({ authorization: `Bearer ${granted.accessToken}` }),
+            async () => {
+              // Nothing holds the app's grant yet, so its end is answered at once.
+              if (ending === "the person signs out everywhere")
+                return adoptions.revokeAccountSessions(accountId);
+              const revoked = await server.inject({
+                method: "POST",
+                url: "/api/auth/oauth2/revoke",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({
+                  client_id: opensteerDesktopOAuthClientId,
+                  token: granted.refreshToken,
+                  token_type_hint: "refresh_token",
+                }).toString(),
+              });
+              expect(revoked.statusCode, revoked.body).toBe(200);
+            },
+          );
+          expect(again.statusCode, again.body).toBe(401);
+          // The Home keeps the credential it had: nobody was given another.
+          await expect(
+            adoptions.authenticateHostCredential(hostCredential(first)),
+          ).resolves.toMatchObject({ deploymentId: authority.deploymentId });
+          expect(
+            await database.selectFrom("deploymentAdoptionOperations").select("proofId").execute(),
+          ).toHaveLength(1);
+        } finally {
+          await server.close();
+        }
+      },
+    );
+
+    it("answers a browser's sign-out only after the adoption it came too late for", async () => {
+      const { adopt, adoptions, authenticator, browser, server } = await adoptionServer();
+      try {
+        const first = await adopt(browser);
+        expect(first.statusCode, first.body).toBe(201);
+        let signOut: Promise<{ readonly statusCode: number }> | undefined;
+        const again = await pausedAdoption(
+          () => adopt(browser),
+          async () => {
+            signOut = server
+              .inject({ method: "POST", url: "/sign-out", headers: browser })
+              .then(({ statusCode }) => ({ statusCode }));
+            // The adoption waits for the Home's row, and the sign-out for the adoption.
+            await waitingForALock(2);
+          },
+        );
+        expect(again.statusCode, again.body).toBe(201);
+        expect((await signOut)?.statusCode).toBe(303);
+        await expect(authenticator.authenticate(new Headers(browser))).rejects.toMatchObject({
+          code: "unauthorized",
+        });
+        // Signing out ends sign-ins, never a Home: this one stays the person's, as one adopted a
+        // minute earlier does.
+        await expect(
+          adoptions.authenticateHostCredential(hostCredential(again)),
+        ).resolves.toMatchObject({ deploymentId: authority.deploymentId });
+      } finally {
+        await server.close();
+      }
+    });
   });
 
   it("keeps an app grant from before 1.7 when the browser that approved it signs out", async () => {

@@ -18,6 +18,8 @@ import (
 const (
 	controlFileDescriptor = 3
 	pollInterval          = 25 * time.Millisecond
+	// The one command that supervises nothing: it prints an answer and ends.
+	processesCommand = "processes"
 )
 
 type controlCommand uint8
@@ -50,6 +52,9 @@ func main() {
 }
 
 func run(arguments []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
+	if len(arguments) > 0 && arguments[0] == processesCommand {
+		return printProcesses(arguments[1:], stdout, stderr)
+	}
 	target, err := parseLaunch(arguments, runtime.GOOS == "windows")
 	if err != nil {
 		fmt.Fprintf(stderr, "opensteer-process-supervisor: %v\n", err)
@@ -100,7 +105,11 @@ func run(arguments []string, stdin io.Reader, stdout io.Writer, stderr io.Writer
 	// Only owners that opt in read these records. Other callers can have a
 	// write-only control pipe or expect just the target-signalled line.
 	if target.reportTree {
-		_, _ = fmt.Fprintf(control, "target-started %d\n", command.Process.Pid)
+		started := fmt.Sprintf("target-started %d", command.Process.Pid)
+		if tree := treeOf(command.Process.Pid); tree != "" {
+			started += " " + tree
+		}
+		_, _ = fmt.Fprintln(control, started)
 	}
 	commands := readControlCommands(control)
 	targetExited := containment.wait(command)

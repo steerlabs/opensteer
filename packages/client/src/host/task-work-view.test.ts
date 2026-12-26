@@ -61,6 +61,14 @@ const cases: ReadonlyArray<
   ],
 ];
 
+it("keeps other work when the conversation already shows its helpers", () => {
+  const work = { ...idleTaskWork, subagents: 30 };
+  expect(taskWorkView({ work }, { subagentsShown: true }).line).toBeNull();
+  expect(taskWorkView({ work: { ...work, commands: 1 } }, { subagentsShown: true }).line).toBe(
+    "1 command running",
+  );
+});
+
 it.each(cases)("projects %j", ({ tasks, ...work }, line, tone, badge, stoppable, outstanding) => {
   expect(
     taskWorkView({

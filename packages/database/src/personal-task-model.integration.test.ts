@@ -1,5 +1,3 @@
-import { personTaskReader } from "./task-reader.js";
-import { sql } from "kysely";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -46,7 +44,7 @@ vi.mock("./channel-deliveries.js", () => ({
   enqueueChannelReply: adapters.unexpected,
 }));
 
-import { agentThreadPageForOwner, createThread, enqueueThreadInput } from "./thread-store.js";
+import { createThread, enqueueThreadInput } from "./thread-store.js";
 import { claimCommand } from "./command-store.js";
 import { acquireExecutionBinding, bindProviderSession } from "./execution-store.js";
 import { commitRunnerEvent } from "./runner-event-store.js";
@@ -54,7 +52,6 @@ import { commitPersonalMutation } from "./personal-mutation.js";
 import { publishRunQueue } from "./thread-status.js";
 import { returnRunToQueue } from "./store-primitives.js";
 import { openVoiceThread } from "./voice-store.js";
-import { createMemoryPass } from "./memory-pass-store.js";
 import { TriggerStore } from "./trigger-store.js";
 import { testRunnerDescriptor } from "./store.integration.test-support.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
@@ -297,75 +294,6 @@ it("keeps Voice in personal settings and uses real task anchors for Triggers", a
       },
     }),
   ).rejects.toThrow();
-});
-
-it("owns independent memory jobs that see ordinary tasks as changed", async () => {
-  const f = await fixture();
-  const {
-    rows: [clock],
-  } = await sql<{ since: Date }>`select clock_timestamp() as since`.execute(f.database);
-  const since = clock!.since;
-  const ordinary = await f.task("Ordinary source");
-  await enqueueThreadInput(f.database, {
-    threadId: ordinary.id,
-    requestedBy: f.userId,
-    source: { kind: "human" },
-    policy: "queue",
-    content: [{ type: "text", text: "Personal work" }],
-    idempotencyKey: "personal-source",
-  });
-  const personalRun = await f.database
-    .selectFrom("runs")
-    .select("id")
-    .where("threadId", "=", ordinary.id)
-    .executeTakeFirstOrThrow();
-  const started = await f.start(personalRun.id);
-  await f.finish(personalRun.id, started.bindingGeneration);
-  for (const systemRole of ["memory-light", "memory-nightly"] as const) {
-    const created = await createMemoryPass(f.database, {
-      ownerId: f.userId,
-      execution: f.execution,
-      systemRole,
-      pauseReason: null,
-      script: {
-        interpreter: null,
-        text: "console.log('ok')",
-      },
-      source: {
-        kind: "schedule",
-        schedule: { kind: "cron", expression: "0 3 * * *", timezone: "UTC" },
-      },
-    });
-    expect(created).not.toBeNull();
-    const worker = await f.database
-      .selectFrom("threads")
-      .selectAll()
-      .where("id", "=", created!.trigger.anchorThreadId)
-      .executeTakeFirstOrThrow();
-    expect(worker).toMatchObject({
-      parentThreadId: null,
-      purpose: "background-job",
-    });
-  }
-  const changed = await agentThreadPageForOwner(f.database, {
-    reader: personTaskReader,
-    ownerId: f.userId,
-    scope: { kind: "personal" },
-    scopeId: f.userId,
-    changedSince: since,
-  });
-  expect(changed.threads.map(({ id }) => id).sort()).toEqual([ordinary.id].sort());
-  expect(
-    (
-      await f.database
-        .selectFrom("triggers")
-        .select("systemRole")
-        .where("systemRole", "is not", null)
-        .execute()
-    )
-      .map((row) => row.systemRole)
-      .sort(),
-  ).toEqual(["memory-light", "memory-nightly"]);
 });
 
 it("preserves a reply reported by the live attempt while its steer restart is pending", async () => {

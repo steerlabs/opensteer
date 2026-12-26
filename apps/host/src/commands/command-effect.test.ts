@@ -12,6 +12,7 @@ const completedOnReply: Partial<Record<CommandType, string>> = {
   "thread.create": "The task was opened. Its status is its lifecycle.",
   "thread.rename": "The task was renamed. Its lifecycle is independent of the rename.",
   "thread.icon.set": "The icon was saved. The returned status is the task's lifecycle.",
+  "thread.chat.set": "The task was made a chat or not. The status is the task's lifecycle.",
   "thread.group.set": "The task's group was saved. The returned status is the task's lifecycle.",
   "thread.place": "The task was placed. The returned status is the task's lifecycle.",
   "thread.inputQueue.resume": "The queue was resumed. The status is the task's lifecycle.",

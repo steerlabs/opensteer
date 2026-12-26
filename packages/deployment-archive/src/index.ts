@@ -58,6 +58,7 @@ export {
   CopyEndedError,
   CopyNoRoomError,
   copyAnswerHeader,
+  copyMigrationHeader,
   receiveCopy,
   type CopyAnswer,
   type ReceiveCopyOptions,

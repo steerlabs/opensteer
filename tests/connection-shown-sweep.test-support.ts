@@ -58,7 +58,6 @@ export const notAnId = new Set([
   "waitMs",
   "onPending",
   "occurrenceLimit",
-  "systemRole",
   "action",
   "resource",
   "view",

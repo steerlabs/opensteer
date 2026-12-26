@@ -2,7 +2,10 @@ import { activeGrant } from "./cloud-browser-grant.js";
 import {
   BrowserExitAction,
   furtherBrowserMark,
+  mainBrowserName,
 } from "@opensteer/control-plane-protocol/browser-exit";
+import { outsideName } from "@opensteer/shared/outsideName";
+import { browserColours } from "./browser-colour.js";
 import { BrowserOperations, type BrowserJob, type BrowserOperation } from "./browser-operations.js";
 import { fleetExit, sameExit } from "./applied-exit.js";
 import { DeviceExits } from "./device-exit.js";
@@ -22,11 +25,12 @@ export const browserExit = z.discriminatedUnion("kind", [
 export type BrowserExit = z.infer<typeof browserExit>;
 
 /** What a person may call a browser's profile. */
+const nameLimit = 120;
 const browserName = z
   .string()
   .trim()
   .min(1)
-  .max(120)
+  .max(nameLimit)
   .regex(/^\P{Cc}*$/u);
 export const makeBrowserInput = z.strictObject({
   key: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/u),
@@ -36,13 +40,21 @@ export const nameBrowserInput = z.strictObject({
   browserId: z.string().min(1).max(255),
   name: browserName,
 });
+export const eraseBrowserInput = z.strictObject({ browserId: z.string().min(1).max(255) });
 /** One of a computer's browsers, as its Home and the person's own apps are told of it. */
-export interface ListedBrowser {
+interface ToldBrowser {
   readonly browserId: string;
   readonly main: boolean;
   readonly name?: string;
-  /** The person deleted it. It never opens again. */
+  /** It never opens again: the person deleted it, or its computer is being deleted. */
   readonly erased?: true;
+}
+/** As the whole list says it. */
+export interface ListedBrowser extends ToldBrowser {
+  /** Which colour every app draws it in (`browserColours`). */
+  readonly colour: number;
+  /** It was the person, who still has the computer. Said to the Home, whose profile of it goes too. */
+  readonly erasedByPerson?: true;
 }
 
 const login = z
@@ -203,12 +215,38 @@ const listed = (row: {
   main: boolean;
   name: string | null;
   state: string;
-}): ListedBrowser => ({
+}): ToldBrowser => ({
   browserId: row.browser,
   main: row.main,
   ...(row.name === null ? {} : { name: row.name }),
   ...(row.state === "first" || row.state === "open" ? {} : { erased: true }),
 });
+
+/** Use the spelling the Home displays and compares. Reserve explicit names in list order before
+ * numbering doubles or naming the main browser. Never write a temporary name back to the Account. */
+function browserNames(browsers: readonly ToldBrowser[]) {
+  const taken = new Set<string>();
+  const pending: number[] = [];
+  const names = browsers.map(({ name, main, erased }, at) => {
+    if (erased || (!main && name === undefined)) return name;
+    const base =
+      name === undefined ? mainBrowserName : outsideName(name, nameLimit) || "Browser profile";
+    if (name === undefined || taken.has(base.toLowerCase())) pending.push(at);
+    else taken.add(base.toLowerCase());
+    return base;
+  });
+  for (const at of pending) {
+    const base = names[at]!;
+    let name = base;
+    for (let next = 2; taken.has(name.toLowerCase()); next++) {
+      const suffix = ` ${next}`;
+      name = (outsideName(base, nameLimit - suffix.length) || "Browser profile") + suffix;
+    }
+    names[at] = name;
+    taken.add(name.toLowerCase());
+  }
+  return names;
+}
 
 export async function browserErased(tx: Tx, computerId: CloudComputerId) {
   return !(await tx
@@ -232,6 +270,7 @@ interface Options {
     id: CloudComputerId,
     checkOnly?: boolean,
   ) => Promise<{ country: string; login: Login } | undefined>;
+  hasWayOut: (tx: Tx, id: CloudComputerId) => Promise<boolean>;
   controller: BrowserControllerPort | undefined;
 }
 export class CloudBrowsers {
@@ -305,9 +344,10 @@ export class CloudBrowsers {
       );
   }
   /**
-   * Gives a suspended computer a browser that exists already, in place of its main one that nobody
-   * has opened: one whose disk another browser service hands over, under the id written on that
-   * disk. It keeps the allocation of the one it replaces, which no browser service has seen. In two
+   * Gives a computer a browser that exists already, in place of its main one that nobody has
+   * opened: one whose disk another browser service hands over, under the id written on that disk.
+   * The computer is suspended meanwhile, or it runs and its browsers have no way out: either way
+   * nobody can open one. Suspending turns its Opensteer off. It keeps the allocation of the one it replaces, which no browser service has seen. In two
    * steps, because the browser service takes that disk only while nothing has asked it for the id.
    * Without `key` it checks, writes nothing and answers the one the disk is restored under. With
    * it, once the disk is there, the browser becomes the computer's, known as open, so nothing ever
@@ -325,9 +365,6 @@ export class CloudBrowsers {
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!computer) throw new ControlPlaneError("not_found", "Cloud Computer not found");
-      // Nobody opens a browser of it, or changes where one goes out, until the last step is done.
-      if (computer.state !== "suspended" || computer.operatorSuspension === null)
-        throw new ControlPlaneError("conflict", "Suspend this Cloud Computer first");
       // The sign-ins before the browser, in key order, as a sign-out takes them.
       await tx
         .selectFrom("cloudBrowserSignIns as s")
@@ -366,6 +403,19 @@ export class CloudBrowsers {
         allocationKey(known.allocation) === key
       )
         return { browser, key, taken: true };
+      // Nobody opens a browser of it, or changes where one goes out, until the last step is done.
+      // A person can choose a device of theirs as the way out, so where there are any it must wait.
+      const waits = computer.state === "suspended" && computer.operatorSuspension !== null;
+      if (
+        !waits &&
+        (computer.state !== "active" ||
+          this.devices ||
+          (await this.options.hasWayOut(tx, computerId)))
+      )
+        throw new ControlPlaneError(
+          "conflict",
+          "Suspend this Cloud Computer first, or give it an exit only after the last step",
+        );
       if (known) throw new ControlPlaneError("conflict", "This Account already knows that browser");
       const [own] = rows;
       if (!own) throw new ControlPlaneError("conflict", "This computer has no browser yet");
@@ -415,17 +465,30 @@ export class CloudBrowsers {
     return main?.main ? { browserId: main.browserId } : null;
   }
   /** Every browser of the Home, the main one first, then as they were made. The further ones stay
-   * on it when they are erased: that they are is the Account's word, and nobody else has it. */
+   * on it when they are erased. Always name the main one: a Home reads omission as no change. */
   async list(deploymentId: string): Promise<ListedBrowser[]> {
     if (!this.options.controller) return [];
     const rows = await this.#kept(this.db, deploymentId)
       .select(["b.browser", "b.main", "b.name", "b.state"])
+      // Two things end a further browser: the person's word (`erase`), and losing the computer.
+      .select(
+        sql<boolean>`c.deletion_requested_at is null and c.tombstoned_at is null
+          and c.state <> 'deleted' and c.account_id is not null`.as("kept"),
+      )
       .where((eb) => eb.or([eb("b.state", "in", ["first", "open"]), eb("b.main", "=", false)]))
       .orderBy("b.main", "desc")
       .orderBy("b.createdAt")
       .orderBy("b.browser")
       .execute();
-    return rows.map(listed);
+    const browsers = rows.map(({ kept, ...row }) => ({ ...listed(row), kept }));
+    const names = browserNames(browsers);
+    const colours = browserColours(browsers);
+    return browsers.map(({ kept, ...browser }, at) => ({
+      ...browser,
+      ...(names[at] === undefined ? {} : { name: names[at] }),
+      colour: colours[at]!,
+      ...(browser.erased && kept ? { erasedByPerson: true } : {}),
+    }));
   }
   /** How many browsers the Home's computer may have, and how many more can be made now. */
   async room(deploymentId: string) {
@@ -864,13 +927,46 @@ export class CloudBrowsers {
   async shutdown() {
     await this.#operations.finish(true);
   }
+  /**
+   * Every second, in every replica: a sign-out committed through another one, or a grant that just
+   * ran out, tells nobody here, and must close its connections within that second.
+   */
   async poll(report: () => void) {
     const queue: BrowserJob[] = [];
     const now = this.options.now();
     await this.#endSignIns(now);
-    await this.#jobs(queue, now);
-    await this.devices?.jobs(queue);
+    if (await this.#owed(now)) {
+      await this.#jobs(queue, now);
+      await this.devices?.jobs(queue);
+    }
     this.#operations.schedule(queue, report);
+  }
+  /** Whether any read for jobs would find one: the same conditions, in one statement. */
+  async #owed(now: Date) {
+    const { owed } = await this.db
+      .selectNoFrom((eb) =>
+        eb
+          .or([
+            eb.exists(this.#closing(this.db, now).select("browser")),
+            eb.exists(this.#ending(this.db, now).select("s.browser")),
+            ...(this.devices?.owed().map((work) => eb.exists(work)) ?? []),
+          ])
+          .as("owed"),
+      )
+      .executeTakeFirstOrThrow();
+    return owed;
+  }
+  /** Browsers to close. */
+  #closing(db: Db, now: Date) {
+    return db.selectFrom("cloudComputerBrowsers").where("closeDueAt", "<=", now);
+  }
+  /** Ended sign-ins the browser service is still to be told of. */
+  #ending(db: Db, now: Date) {
+    return db
+      .selectFrom("cloudBrowserSignIns as s")
+      .innerJoin("cloudComputerBrowsers as b", "b.browser", "s.browser")
+      .where("b.state", "in", ["open", "first"])
+      .where("s.endDueAt", "<=", now);
   }
   /** Ends the sign-ins that ran out or lost their grant. One browser at a time: its sign-ins in key
    * order, then the browser, whose stop number they take. What a sign-out holds, it ends itself. */
@@ -918,10 +1014,8 @@ export class CloudBrowsers {
   }
   async #jobs(queue: BrowserJob[], now: Date) {
     const retry = () => new Date(+this.options.now() + 1000);
-    const jobs = await this.db
-      .selectFrom("cloudComputerBrowsers")
+    const jobs = await this.#closing(this.db, now)
       .selectAll()
-      .where("closeDueAt", "<=", now)
       .orderBy("closeDueAt")
       .limit(16)
       .execute();
@@ -992,12 +1086,8 @@ export class CloudBrowsers {
           }),
       });
     }
-    const ends = await this.db
-      .selectFrom("cloudBrowserSignIns as s")
-      .innerJoin("cloudComputerBrowsers as b", "b.browser", "s.browser")
+    const ends = await this.#ending(this.db, now)
       .selectAll("s")
-      .where("b.state", "in", ["open", "first"])
-      .where("s.endDueAt", "<=", now)
       // An unresponsive browser with many revoked sessions gets one
       // position in each round, never the whole scan.
       .orderBy(sql`row_number() over (partition by s.browser order by s.end_due_at)`)

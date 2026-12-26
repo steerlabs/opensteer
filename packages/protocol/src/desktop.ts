@@ -230,6 +230,11 @@ export const personalUpgradeProgressLine = "Opensteer Personal database upgrade 
 export const personalUpgradeHeartbeatLine = "Opensteer Personal database upgrade is running";
 /** A Personal Host says so once the Account told it: the app beside it need not ask first. */
 export const personalMovedAwayLine = "Opensteer moved to another computer";
+/**
+ * What a Runner logs when it could not prepare Agent home, with `retrying: false` when it leaves it
+ * at that. The desktop app then tells the person instead of waiting for it.
+ */
+export const agentHomeUnpreparedMessage = "Agent home could not be prepared on this computer";
 
 export const DesktopPersonalDeploymentStepSchema = z.enum([
   "checking-computer",
@@ -1181,6 +1186,11 @@ export const DeploymentAccessDeploymentSchema = DesktopDeploymentSummarySchema.e
   capabilities: z.array(HostCapabilitySchema).max(64).nullable().optional(),
   currentApiVersion: z.int().positive().optional(),
   attachmentKey: z.string().min(1).max(4096).nullable().optional(),
+  /**
+   * Whose saved copy of this computer's own Deployment a window may show before its Host answers:
+   * the account signed in here, by its stable id. Null shows nothing; absent for any other.
+   */
+  heldAccount: z.string().min(1).max(1_000).nullable().optional(),
   failure: z.lazy(() => DeploymentAccessFailureSchema).nullable(),
   /** True when the Account listing says this routed Mac's liveness lapsed. */
   mainComputerAsleep: z.boolean().optional(),
@@ -1279,6 +1289,8 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
    * until Opensteer moved away, or it was added before), so it is never asked to be added again.
    */
   joined: z.boolean().optional(),
+  /** The former main computer is carrying its own identity over to this device. */
+  handoff: z.enum(["pending", "failed"]).optional(),
   /** Whether the account's list was read for the account signed in now. */
   accountKnown: z.boolean(),
   /** Whether this Mac has a network. */

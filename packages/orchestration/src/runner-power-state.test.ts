@@ -234,7 +234,7 @@ describe("RunnerRegistry asleep state machine", () => {
         expect(home.isRunnerAsleep(mac)).toBe(false);
       }
 
-      // There was no room to wake it. That is news once, and never of a Mac.
+      // Its memory could not be woken. That is news once, and never of a Mac.
       expect(later.startsAnew(cloud)).toBe(false);
       expect(later.wakeStartsAnew()).toBe(true);
       expect(later.wakeStartsAnew()).toBe(false);

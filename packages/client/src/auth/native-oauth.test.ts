@@ -556,6 +556,9 @@ describe("NativeOAuthManager", () => {
     expect(reauthorization.searchParams.get("prompt")).toBe("login");
     expect(reauthorization.searchParams.get("max_age")).toBe("0");
     expect(reauthorization.searchParams.get("state")).not.toBe(initial.searchParams.get("state"));
+    // Its page tells the person what the app asks for: a move or a start here never asks to delete.
+    expect(initial.searchParams.get("scope")).toBe(opensteerAccountOAuthScopes.join(" "));
+    expect(reauthorization.searchParams.get("scope")).toBe(initial.searchParams.get("scope"));
     await fixture.manager.handleCallback(
       callbackUrl(
         "account",
@@ -588,7 +591,6 @@ describe("NativeOAuthManager", () => {
     const fresh = new URL(fixture.opened[1]!);
     expect(fresh.searchParams.get("prompt")).toBe("login");
     expect(fresh.searchParams.get("max_age")).toBe("0");
-    // Not the account-deletion scopes a "Verify it's you" for deleting asks for.
     expect(fresh.searchParams.get("scope")).toBe(initial.searchParams.get("scope"));
     await fixture.manager.handleCallback(
       callbackUrl("account", fresh.searchParams.get("state")!, "account-reverify-code"),
@@ -1695,25 +1697,24 @@ describe("NativeOAuthManager credential boundaries", () => {
     expect(fixture.revocations.at(-1)?.form.get("token")).toMatch(/^account-refresh-2-/u);
   });
 
-  it("refreshes an elevated Account credential back to its base scopes", async () => {
+  it("refreshes a credential an earlier app had elevated back to the ordinary scopes", async () => {
     const fixture = await managerFixture({ tokenLifetimeSeconds: 61 });
     await fixture.manager.initialize();
     await fixture.signInAccount();
-    await fixture.manager.beginAccountReauthorization();
-    const authorize = new URL(fixture.opened.at(-1)!);
-    await fixture.manager.handleCallback(
-      callbackUrl("account", authorize.searchParams.get("state")!, "verification-code"),
-    );
-    await expect(fixture.store.load()).resolves.toMatchObject({
-      account: { grantedScopes: expect.arrayContaining(["account:delete"]) },
+    const { account } = await fixture.store.load();
+    await fixture.store.setAccount({
+      ...account!,
+      grantedScopes: [...opensteerAccountOAuthScopes, "account:delete"],
     });
 
+    const next = fixture.relaunch();
+    await next.initialize();
     fixture.clock.now = new Date("2026-08-11T19:00:02.000Z");
-    await expect(fixture.manager.accountAuthorizationHeader()).resolves.toMatch(/^Bearer /u);
+    await expect(next.accountAuthorizationHeader()).resolves.toMatch(/^Bearer /u);
 
-    expect(fixture.refreshes[0]?.form.get("scope")).toBe(opensteerAccountOAuthScopes.join(" "));
+    expect(fixture.refreshes.at(-1)?.form.get("scope")).toBe(opensteerAccountOAuthScopes.join(" "));
     const stored = await fixture.store.load();
-    expect(stored.account?.grantedScopes).not.toContain("account:delete");
+    expect(stored.account?.grantedScopes).toEqual([...opensteerAccountOAuthScopes]);
   });
 
   it("refuses a token response that grants more than the request asked for", async () => {

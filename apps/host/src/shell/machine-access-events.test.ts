@@ -1,7 +1,12 @@
 import { createId, type UserId } from "@opensteer/core";
-import type { HostToClientMessage, ShellSessionSummary } from "@opensteer/protocol";
+import {
+  mintComputerUseSessionId,
+  type HostToClientMessage,
+  type ShellSessionSummary,
+} from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { machineAccessNotifier } from "./machine-access-events.js";
+import { ResourceRevisions } from "../runtime/personal-resource-revisions.js";
+import { machineAccessNotifier, notifyComputerPresence } from "./machine-access-events.js";
 
 function summary(): ShellSessionSummary {
   return {
@@ -87,4 +92,22 @@ describe("machine access session notifications", () => {
 
     expect(sendToUsers).not.toHaveBeenCalled();
   });
+});
+
+// Failure mode: each time an agent begins or goes quiet every app reads the machines list again,
+// or an app that was away then never learns of it.
+it("moves the machines list with who acts where, and wakes nobody to read it", () => {
+  const told: HostToClientMessage[] = [];
+  const woken = vi.fn();
+  const revisions = new ResourceRevisions(woken);
+  const before = revisions.get("machine");
+  notifyComputerPresence(
+    { sendToUsers: (_users, message) => void told.push(message) },
+    revisions,
+    createId("user"),
+    [{ actingAppKeys: [], sessionId: mintComputerUseSessionId() }],
+  );
+  expect(told).toHaveLength(1);
+  expect(revisions.get("machine")).not.toBe(before);
+  expect(woken).not.toHaveBeenCalled();
 });

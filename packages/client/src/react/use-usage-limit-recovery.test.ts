@@ -11,6 +11,7 @@ import {
 } from "../host/usage-limit-recovery.js";
 import {
   useTaskUsageLimitLabel,
+  useUsageLimitRecoverySettings,
   useUsageLimitSteps,
   type ActiveUsageLimit,
 } from "./use-usage-limit-recovery.js";
@@ -53,6 +54,19 @@ function read<T>(hook: () => T): () => T {
   act(() => root.render(createElement(Reader)));
   return () => result;
 }
+
+it("offers to resume after usage limits only where the Home has that setting", () => {
+  const home = (personalSettings: object) =>
+    ({
+      getSnapshot: () => ({ personalSettings }),
+      subscribe: () => () => {},
+    }) as unknown as HostClient;
+  // A Home from before the setting refuses its change, so there is no switch to turn.
+  const older = home({});
+  expect(read(() => useUsageLimitRecoverySettings(older))()).toBeNull();
+  const current = home({ usageLimitRecovery: { autoResume: true } });
+  expect(read(() => useUsageLimitRecoverySettings(current))()?.policy.autoResume).toBe(true);
+});
 
 describe("useUsageLimitSteps", () => {
   const setThreadLimitRecovery = vi.fn();

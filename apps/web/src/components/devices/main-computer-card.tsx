@@ -261,11 +261,7 @@ function HeldNotice({ hold }: { readonly hold: MainComputerHoldView }) {
               ? { label: "Resume", run: resume.run }
               : null
         }
-        detail={
-          moving
-            ? `${hold.step} · ${mainComputerWords("move.heldDetail")}`
-            : (resume?.error ?? hold.detail)
-        }
+        detail={moving ? `${hold.step} · ${hold.held}` : (resume?.error ?? hold.detail)}
         icon={moving ? <span className="spinner" /> : "pause"}
         title={hold.title}
         tone="waiting"

@@ -80,9 +80,9 @@ import {
   heldThread,
   listedRowThreadId,
   taskAfter,
-  taskDoneConfirmation,
+  taskDoneQuestion,
   taskList,
-  taskUnderWay,
+  type TaskDoneQuestion,
 } from "@opensteer/client/host";
 import { agentsHomeOf } from "./agents-home.js";
 import { Dialog } from "./dialog.js";
@@ -212,7 +212,7 @@ export interface ShellContext {
   /** The Runner id supervised on this computer, when Desktop proves one. */
   thisMachineId?: string | null;
   /**
-   * The stable projection (`sameStableHostSnapshot`) everywhere but Home and an open ask on a
+   * The stable projection (`sameStableHostSnapshot`) everywhere but an open ask on a
    * call. A surface that shows a field it leaves out, or a thread field it does not compare,
    * selects that field itself with `useHostSelector`.
    */
@@ -595,13 +595,18 @@ export function AppShell({
     [popUps],
   );
   const doneReview = useActionReview(hostClient);
+  // In the words of the task it was asked about, whatever becomes of it while it stands.
+  const [doneQuestion, setDoneQuestion] = useState<
+    (TaskDoneQuestion & { readonly chat: boolean }) | null
+  >(null);
   const { address: currentAddress, openConversation, threadPath } = nav;
   // Done on the task in view moves on to the next one, as the list stood when
-  // it was confirmed, once the Host agrees and only if the reader is still there.
+  // it was confirmed, once the Host agrees and only if the reader is still there: under Settings,
+  // which it can be ended from, nothing moves.
   const performTaskDone = useCallback(
     async (threadId: string, done: boolean) => {
       const inView = () => {
-        const open = taskAt(currentAddress().pathname);
+        const open = coveredRef.current ? null : taskAt(currentAddress().pathname);
         return open !== null && listedRowThreadId(hostClient.getSnapshot(), open) === threadId;
       };
       const next =
@@ -616,8 +621,11 @@ export function AppShell({
       const action = { kind: "task-done", threadId, done } as const;
       const perform = () => performTaskDone(threadId, done);
       const thread = heldThread(hostClient.getSnapshot(), threadId);
-      if (done && thread && taskUnderWay(thread)) doneReview.ask(action, perform);
-      else
+      const question = done && thread ? taskDoneQuestion(thread) : null;
+      if (question) {
+        setDoneQuestion({ ...question, chat: thread?.chat === true });
+        doneReview.ask(action, perform);
+      } else
         void reviewHostAction(hostClient, action, perform)
           ?.confirm()
           .catch(reportFailure(done ? "mark this task Done" : "reopen this task"));
@@ -1081,7 +1089,6 @@ export function AppShell({
     [chromeEnvironment, hostClient, hostOnline],
   );
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
-  const routes = <ShellRoutes>{children}</ShellRoutes>;
 
   if (thisDevice && localBridge && thisDevice.membership.state === "removed") {
     return (
@@ -1119,31 +1126,34 @@ export function AppShell({
           <WebLinkFailure failure={webLinkFailure} onResolve={() => setWebLinkFailure(null)} />
           <ConversationShown at={conversation} />
           <StandingAsks hostClient={hostClient} onOpen={openAsk} />
-          {doneReview.review ? (
+          {doneReview.review && doneQuestion ? (
             <Dialog
               labelledBy="task-done-confirmation-title"
-              title="Stop and mark Done?"
+              narrow={doneQuestion.chat}
+              title={doneQuestion.title}
               onClose={doneReview.dismiss}
               footer={
                 <>
                   <button className="btn btn--ghost" onClick={doneReview.dismiss} type="button">
-                    Keep working
+                    {doneQuestion.keep}
                   </button>
                   <button
-                    className="btn btn--danger"
+                    className={doneQuestion.chat ? "btn btn--primary" : "btn btn--danger"}
                     type="button"
                     onClick={() => {
                       const result = doneReview.review?.confirm();
                       doneReview.dismiss();
-                      void result?.catch(reportFailure("mark this task Done"));
+                      void result?.catch(
+                        reportFailure(doneQuestion.chat ? "turn this off" : "mark this task Done"),
+                      );
                     }}
                   >
-                    Mark Done
+                    {doneQuestion.confirm}
                   </button>
                 </>
               }
             >
-              {taskDoneConfirmation}
+              {doneQuestion.detail}
             </Dialog>
           ) : null}
           <DownloadFeedback />
@@ -1216,7 +1226,7 @@ export function AppShell({
                     restoreVisible={!fullWindow && !mobileNavigation && sidebarCollapsed}
                   >
                     {fullWindow ? (
-                      routes
+                      children
                     ) : (
                       <WorkspaceLayout
                         launchingBrowser={launchingBrowser}
@@ -1229,7 +1239,7 @@ export function AppShell({
                           />
                         }
                       >
-                        {routes}
+                        {children}
                       </WorkspaceLayout>
                     )}
                   </SidebarChromeProvider>
@@ -1480,16 +1490,6 @@ const selectBrowsersKnown = (snapshot: HostSnapshot) =>
   snapshot.tabs.complete;
 const selectDeploymentId = (snapshot: HostSnapshot) => snapshot.deploymentId;
 const selectUserId = (snapshot: HostSnapshot) => snapshot.user?.id ?? null;
-
-/**
- * Home at the root streams; every other route, a task's included, follows the stable projection.
- * A task's view reads its live parts through selectors keyed to that task (`useThreadRow`,
- * `useThreadScope`), so another task, tab or assignment changing never redraws it.
- */
-function ShellRoutes({ children }: { readonly children: ReactNode }) {
-  const { pathname } = useLocation();
-  return <ShellScope live={pathname === "/"}>{children}</ShellScope>;
-}
 
 /**
  * The seam between the sidebar and the page beside it. While it moves the sidebar, the place

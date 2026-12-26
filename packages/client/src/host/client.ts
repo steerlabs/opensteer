@@ -156,7 +156,7 @@ export interface EnvironmentSummary {
   runnerId: string | null;
   status: EnvironmentStatus;
   managedWorkspace?: true | undefined;
-  /** Asleep, and there was no room to wake it: it comes back without what was open. */
+  /** Asleep, and its memory cannot be woken: it comes back without what was open. */
   startsAnew?: true | undefined;
 
   can: {
@@ -271,6 +271,11 @@ export interface ThreadSummary {
    * that no longer lists it was deleted. Absent from a Home without `task-groups-v1`.
    */
   groupId?: string | null | undefined;
+  /**
+   * The person talks with it as with someone they text (`Thread.chat`). Absent from a Home without
+   * `chat-tasks-v1`.
+   */
+  chat?: boolean | undefined;
   doneAt: string | null;
   /** "quiet" when the Host moved it to Done because nothing touched it. */
   doneReason: ThreadDoneReason | null;
@@ -288,6 +293,14 @@ export interface ThreadSummary {
   harnessLabel: string;
   /** A Run waits to start and none is executing, as the shell's task row says. */
   runQueued?: boolean;
+  /**
+   * The person waits for the Run under way: they wrote in it, or answered it. False while the task
+   * works on its own or on what a reply left running, and once it stopped. Absent from a Home
+   * without `chat-tasks-v1`.
+   */
+  personWaiting?: boolean | undefined;
+  /** Newest non-maintenance Run after rewind. Older Homes omit it. */
+  latestRunStatus?: Run["status"] | null | undefined;
   /** Why a queued Run is being held back from starting on its device. */
   runStartHoldReason?: import("@opensteer/core").RunStartHoldReason | null;
   /** Machine failure code when the task's latest Run failed. */
@@ -412,7 +425,10 @@ export interface MessageEntry {
     readonly issue?: import("../feedback/client-issue.js").ClientIssue;
   };
   readonly clientSendKey?: string;
-  /** Explicitly addressed to the person (`send_to_person`); never folded into a Run's steps. */
+  /**
+   * A message to the person: one sent with `send_to_person`, or a chat's reply whose Run went on in
+   * the background. Never folded into a Run's steps.
+   */
   readonly direct?: true;
   /** Semantic phase reported or promoted for an assistant reply. */
   readonly phase?: import("@opensteer/core").MessagePhase;
@@ -580,6 +596,8 @@ export interface RequestReceiptEntry {
   createdAt: string;
   /** It was declined, so nothing it asked for was given. */
   declined?: true;
+  /** The request ended without a decision. */
+  unanswered?: true;
   id: string;
   kind: "request";
   outcome: string;
@@ -643,6 +661,8 @@ export interface RunEntry {
     ownerMessage?: string | undefined;
     providerCode?: string | null | undefined;
     usageLimitResetAt?: string | null | undefined;
+    /** Nobody waited for it, and the Run before it failed too (`RunFailure.repeated`). */
+    repeated?: true | undefined;
     retryable: boolean;
   } | null;
   /** The account that ran this turn, even after the thread switches accounts. */
@@ -790,6 +810,7 @@ export interface BrowserProfileDeletionSummary {
 }
 
 export interface BrowserProfileSummary {
+  colour?: number | undefined;
   /** The computer it lives on; null for an old profile not opened yet, or from an older Host. */
   homeRunnerId: string | null;
   id: string;
@@ -1111,11 +1132,15 @@ export interface HostSnapshot {
   workFollowsMainComputerAvailable?: boolean;
   /** The Host serves `task-marks-v1`: task icons and colours can be chosen. */
   taskMarksAvailable: boolean;
+  /** The Home serves `chat-tasks-v1`: a task can be a chat, a personal manager for one. */
+  chatTasksAvailable?: boolean;
   /**
    * The Home serves `message-execution-v1`: a message carries the AI picked for it, and a task can
    * be forked, edited from an earlier message, marked unread, put off and searched.
    */
   messageExecutionAvailable: boolean;
+  /** The Home serves `task-id-v1`: this app names the task it starts, and opens it at once. */
+  taskIdAvailable?: boolean;
   integrationAppFinishAvailable?: boolean;
   /** The Host accepts a desktop app's return port on integration sign-in. */
   integrationAppReturnPortAvailable?: boolean;
@@ -1545,11 +1570,14 @@ export interface HostClient extends TabsClient {
   /**
    * Extends the transcript backward while staying attached to the live tail. With `throughItemId`,
    * extends backward until that item (or message id) is loaded, rejecting as not found when gone.
+   * With `chat`, passes over what a chat's own Runs did, until `showWholeTranscript`.
    */
   loadEarlierTranscript(
     threadId: string,
-    options?: { readonly throughItemId?: string | undefined },
+    options?: { readonly throughItemId?: string | undefined; readonly chat?: boolean },
   ): Promise<boolean>;
+  /** Lets go of history read with `chat`, so what is loaded leaves nothing out. */
+  showWholeTranscript(threadId: string): void;
   /** Hydrates completed work items folded into `workAnchorId`. */
   loadDeferredWork(threadId: string, workAnchorId: string): Promise<boolean>;
   loadMoreOverlays(threadId: string, kind: "requests" | "tools" | "nodes"): Promise<void>;

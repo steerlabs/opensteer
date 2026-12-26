@@ -82,7 +82,6 @@ export const codexTransportDefaults = {
 export type CodexTransport = typeof codexTransportDefaults;
 
 export interface CodexStdioClientOptions {
-  readonly onStartupStep?: ((step: string) => void) | undefined;
   readonly appServerArgs?: readonly string[];
   readonly transport?: Partial<CodexTransport> | undefined;
   readonly cwd: string;
@@ -127,8 +126,6 @@ export class CodexStdioClient {
   readonly #onMethodMessage: CodexStdioClientOptions["onMethodMessage"];
   readonly #onProtocolFrame: CodexStdioClientOptions["onProtocolFrame"];
   readonly #protocolLogger: ProviderProtocolLogger | undefined;
-  #onStartupStep: CodexStdioClientOptions["onStartupStep"];
-  #readConfig = false;
   readonly #onRequestTimeout: CodexStdioClientOptions["onRequestTimeout"];
   readonly #redactions: CodexStdioClientOptions["redactions"];
   readonly #pending = new Map<string, PendingRequest>();
@@ -156,7 +153,6 @@ export class CodexStdioClient {
     this.#onProtocolFrame = options.onProtocolFrame;
     this.#onRequestTimeout = options.onRequestTimeout;
     this.#protocolLogger = options.protocolLogger;
-    this.#onStartupStep = options.onStartupStep;
     this.#redactions = options.redactions;
     this.#stderrSecrets = engineDiagnosticSecrets(options.environment, 4);
     const launch: HarnessProcessLaunch = {
@@ -175,7 +171,7 @@ export class CodexStdioClient {
     // are already in place.
     const wrapped = options.wrapProcessLaunch ? options.wrapProcessLaunch(launch) : launch;
     this.#diagnosticSecrets = [...networkCredentialSecrets(wrapped.environment)];
-    this.#process = wrapped.start?.() ?? spawnSupervised(wrapped);
+    this.#process = spawnSupervised(wrapped);
     this.#child = this.#process.child;
     this.#stderrTail = new ByteTail(this.#transport.maxStderrBytes * 2);
     this.#stderrCollector = createStderrTailCollector(this.#child.stderr, {
@@ -187,14 +183,10 @@ export class CodexStdioClient {
       },
     });
 
-    // A worker's supervised SSH connection has already emitted spawn and
-    // completed its handshake by the time we send the app-server launch.
-    this.#spawned = wrapped.start
-      ? Promise.resolve()
-      : new Promise<void>((resolve, reject) => {
-          this.#child.once("spawn", resolve);
-          this.#child.once("error", reject);
-        });
+    this.#spawned = new Promise<void>((resolve, reject) => {
+      this.#child.once("spawn", resolve);
+      this.#child.once("error", reject);
+    });
     this.#exit = new Promise<ProcessExit>((resolve) => {
       this.#child.once("close", (status: number | null, signal: NodeJS.Signals | null) => {
         const code = supervisedExitCode(status, process.platform);
@@ -276,10 +268,6 @@ export class CodexStdioClient {
 
   stderrText(): string {
     return this.redactDiagnostic(this.#rawStderrTail()).trim();
-  }
-
-  registerDiagnosticSecret(value: string): void {
-    this.#diagnosticSecrets.push(value);
   }
 
   redactDiagnostic(message: string): string {
@@ -367,21 +355,7 @@ export class CodexStdioClient {
         }
       },
     );
-    if (!this.#onStartupStep) return response;
-    const result = await response;
-    const steps: Record<string, string> = {
-      initialize: "initializeDone",
-      "config/read": this.#readConfig ? "configRead2Done" : "configRead1Done",
-      "account/login/start": "loginDone",
-      "thread/start": "threadStartDone",
-      "thread/resume": "threadStartDone",
-      "mcpServerStatus/list": "mcpStatusDone",
-    };
-    const step = steps[method];
-    if (step) this.#onStartupStep?.(step);
-    if (method === "config/read") this.#readConfig = true;
-    if (method === "mcpServerStatus/list") this.#onStartupStep = undefined;
-    return result;
+    return response;
   }
 
   async notify(method: string, params: unknown): Promise<void> {

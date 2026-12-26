@@ -159,13 +159,12 @@ it("asks the catalog at boot, when work may start and about every six hours, and
   home.releases.set("mail", release("mail", "one"));
   home.plugins.push(installed("mail"));
   const updater = open();
-  const next = await wake(updater);
-  expect(next).toBeGreaterThanOrEqual(4.5 * hour);
-  expect(next).toBeLessThanOrEqual(7.5 * hour);
+  await wake(updater);
   // A computer that connects meanwhile asks nothing.
   await wake(updater);
+  await pass(updater, 4.5 * hour - 1);
   expect(refresh).toHaveBeenCalledTimes(1);
-  await pass(updater, next!);
+  await pass(updater, 3 * hour + 1);
   expect(refresh).toHaveBeenCalledTimes(2);
   updater.check();
   await updater.idle();
@@ -325,11 +324,11 @@ it("waits while work of a plugin is open, and goes on with the others", async (t
   }
   home.working.add("app_busy");
   const updater = open();
-  const next = await wake(updater);
-  expect(home.plugins.map(({ activeVersion }) => activeVersion)).toEqual([1, 2]);
-  expect(next).toBe(hour / 4);
+  await wake(updater);
   home.working.clear();
-  await pass(updater, next!);
+  await pass(updater, hour / 4 - 1);
+  expect(home.plugins.map(({ activeVersion }) => activeVersion)).toEqual([1, 2]);
+  await pass(updater, 1);
   expect(home.plugins.map(({ activeVersion }) => activeVersion)).toEqual([2, 2]);
   expect(publisher.update).toHaveBeenCalledTimes(2);
 });
@@ -387,13 +386,13 @@ it("has the computers look again as often as the catalog, and says a release fai
   home.plugins.push(calendar);
   home.releases.set("calendar", release("calendar", "one"));
   const updater = open();
-  const next = await wake(updater);
+  await wake(updater);
   expect(await state(updater, calendar)).toBe("current");
   // The computers are asked again as often as the catalog, not by whatever wakes it between.
   expect(reconcile.mock.calls).toEqual([["run_studio"]]);
   await wake(updater);
   expect(reconcile).toHaveBeenCalledTimes(1);
-  await pass(updater, next!);
+  await pass(updater, 7.5 * hour);
   expect(reconcile).toHaveBeenCalledTimes(2);
 
   // The next release installs by itself.

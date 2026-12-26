@@ -309,6 +309,8 @@ describe("WatchSupervisor", () => {
         messages.push(message);
       },
       async renewProxyToken(target) {
+        // As the Runner's connection, which reads its own state.
+        expect(this).toBe(sink);
         renewCalls.push(target);
         return {
           browserCdp: null,

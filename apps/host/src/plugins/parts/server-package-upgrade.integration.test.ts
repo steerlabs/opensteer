@@ -3,6 +3,8 @@ import { SignedTokenService } from "../../identity/host-keys.js";
 import { createId } from "@opensteer/core";
 import { RunnerConnectionIdSchema } from "@opensteer/protocol";
 import {
+  localServerRegistrationFile,
+  packageRegisteredServer,
   pluginPackageFormat,
   pluginSnapshotDigest,
   readPluginSnapshot,
@@ -11,7 +13,7 @@ import {
 import { PluginStore, serverSnapshotDigest } from "@opensteer/database";
 import { sql } from "kysely";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -66,14 +68,38 @@ integration("a package stored before its version recorded the format of its dige
       { "skills/sample/SKILL.md": "# Sample", "run.sh": "echo" },
       earlier,
     );
-    const server = await stored({ "server.js": "process.stdin.resume()" }, earlier);
+    const server = await stored(
+      { "server.js": "process.stdin.resume()", "bin/tv.sh": "node server.js" },
+      earlier,
+    );
     const current = await stored({ "skills/now/SKILL.md": "# Now" }, pluginSnapshotDigest);
+    // Named by today's digest, without a registration, and one of its files is no longer that one.
+    const altered = await stored(
+      { "server.js": "process.stdin.resume()", "bin/tv.sh": "node server.js # altered" },
+      pluginSnapshotDigest,
+    );
+    await writeFile(join(packages, altered.digest, "server.js"), "process.exit()");
+    // Without a format, and one of its files was lost, as in a copy that was cut short.
+    const cut = await stored(
+      { "server.js": "process.stdin.resume()", "bin/tv.sh": "node server.js # cut" },
+      earlier,
+    );
+    await rm(join(packages, cut.digest, "server.js"));
     const lost = "f".repeat(64);
     expect(new Set([skills.digest, skills.today, server.digest, server.today]).size).toBe(4);
     const launch = (packageDigest: string) => ({
       kind: "launch",
       dataKey: "tv-data",
-      launch: { type: "stdio", command: "node", args: ["server.js"], env: {}, packageDigest },
+      // As those releases recorded one: its own program and folders by their place in the package.
+      launch: {
+        type: "stdio",
+        command: "${PLUGIN_ROOT}/bin/tv.sh",
+        args: ["${PLUGIN_ROOT}/server.js"],
+        cwd: "${PLUGIN_ROOT}",
+        env: { ROOM: "bedroom", PLUGIN_ROOT: "${PLUGIN_ROOT}", PLUGIN_DATA: "${PLUGIN_DATA}" },
+        pluginId: "tv",
+        packageDigest,
+      },
       snapshotDigest: packageDigest,
     });
     const plugin = async (
@@ -97,6 +123,12 @@ integration("a package stored before its version recorded the format of its dige
     await plugin("tv", { digest: server.digest, format: null, server: launch(server.digest) });
     await plugin("current", { digest: current.digest, format: pluginPackageFormat });
     await plugin("lost", { digest: lost, format: null });
+    await plugin("cut", { digest: cut.digest, format: null, server: launch(cut.digest) });
+    await plugin("altered", {
+      digest: altered.digest,
+      format: pluginPackageFormat,
+      server: launch(altered.digest),
+    });
     const store = new PluginStore(f.database);
     const rows = () =>
       f.database
@@ -124,17 +156,32 @@ integration("a package stored before its version recorded the format of its dige
         "That item is unavailable.",
       );
       expect(await store.packagesWithoutFormat()).toEqual(
-        [lost, server.digest, skills.digest].toSorted(),
+        [cut.digest, lost, server.digest, skills.digest].toSorted(),
       );
 
       // What the Host does as it starts, and again at its next start.
       await sources([]).upgradePackages();
-      expect(warn).toHaveBeenCalledTimes(1);
+      // Files that are not the ones a digest names get no new digest to be accepted under.
+      expect((await store.get(f.ownerId, "altered"))!.version!.packageDigest).toBe(altered.digest);
+      expect((await store.get(f.ownerId, "cut"))!.version!.packageDigest).toBe(cut.digest);
+      expect(warn.mock.calls.map(([said]) => said)).toEqual([
+        ...[cut.digest, lost]
+          .toSorted()
+          .map((digest) => `The plugin package ${digest} could not be stored again`),
+        `The server package ${altered.digest} could not be registered`,
+      ]);
       await sources([]).upgradePackages();
 
       // The same versions, under today's digest: nothing new was published or activated.
+      // The one a server starts from also has the registration its computer checks the launch by.
+      const tv = await store.get(f.ownerId, "tv");
+      const tvDigest = tv!.version!.packageDigest!;
+      expect(tvDigest).not.toBe(server.digest);
+      expect(tvDigest).not.toBe(server.today);
       expect(await rows()).toEqual([
+        before.find(({ pluginId }) => pluginId === "altered"),
         before.find(({ pluginId }) => pluginId === "current"),
+        before.find(({ pluginId }) => pluginId === "cut"),
         before.find(({ pluginId }) => pluginId === "lost"),
         {
           pluginId: "skills",
@@ -146,14 +193,14 @@ integration("a package stored before its version recorded the format of its dige
         {
           pluginId: "tv",
           version: 1,
-          packageDigest: server.today,
+          packageDigest: tvDigest,
           packageFormat: pluginPackageFormat,
-          server: launch(server.today),
+          server: launch(tvDigest),
         },
       ]);
-      // Files that are gone stay named as they were, and are tried again at each start.
-      expect(await store.packagesWithoutFormat()).toEqual([lost]);
-      expect(warn).toHaveBeenCalledTimes(2);
+      // Files that are gone or altered stay named as they were, and are tried again at each start.
+      expect(await store.packagesWithoutFormat()).toEqual([cut.digest, lost].toSorted());
+      expect(warn).toHaveBeenCalledTimes(6);
       expect(
         await f.database
           .selectFrom("plugins")
@@ -165,16 +212,27 @@ integration("a package stored before its version recorded the format of its dige
         { id: "skills", activeVersion: 1, latestVersion: 1 },
         { id: "tv", activeVersion: 1, latestVersion: 1 },
       ]);
-      // The server's launch names the package the Host can now deliver.
-      const tv = await store.get(f.ownerId, "tv");
-      expect(serverSnapshotDigest(tv!.version!.server!)).toBe(server.today);
+      // The server's launch names the package the Host can now deliver, whose registration is that
+      // launch once its folders are filled in: what its computer asks before it starts a server.
+      expect(serverSnapshotDigest(tv!.version!.server!)).toBe(tvDigest);
+      const root = join(packages, tvDigest);
+      const data = join(packages, "plugin-data");
+      expect(await packageRegisteredServer(root, data)).toMatchObject({
+        type: "stdio",
+        command: join(await realpath(root), "bin/tv.sh"),
+        args: [join(root, "server.js")],
+        cwd: root,
+        env: { ROOM: "bedroom", PLUGIN_ROOT: root, PLUGIN_DATA: data },
+      });
       // A Run is given the packages by the digests it now pins: the same files and modes.
       const installed = await store.packages(f.ownerId);
       expect(installed).toEqual([
+        { id: "altered", name: "altered", digest: altered.digest },
         { id: "current", name: "current", digest: current.digest },
+        { id: "cut", name: "cut", digest: cut.digest },
         { id: "lost", name: "lost", digest: lost },
         { id: "skills", name: "skills", digest: skills.today },
-        { id: "tv", name: "tv", digest: server.today },
+        { id: "tv", name: "tv", digest: tvDigest },
       ]);
       // (The store reads a folder's entries together: their order is not part of a package.)
       expect(
@@ -190,10 +248,10 @@ integration("a package stored before its version recorded the format of its dige
         },
       ]);
       expect(
-        (await readVerifiedPluginSnapshot(join(packages, server.today), server.today)).map(
-          ({ path }) => path,
-        ),
-      ).toEqual(["server.js"]);
+        (await readVerifiedPluginSnapshot(join(packages, tvDigest), tvDigest))
+          .map(({ path }) => path)
+          .toSorted(),
+      ).toEqual(["bin/tv.sh", localServerRegistrationFile, "server.js"]);
     } finally {
       warn.mockRestore();
       await rm(packages, { recursive: true, force: true });

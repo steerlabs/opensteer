@@ -56,6 +56,8 @@ vi.mock("../ui/primitives.js", () => ({
 vi.mock("../ui/pop-up.js", () => ({ useReportFailure: () => () => undefined }));
 vi.mock("../ui/sheet.js", () => ({ Sheet: () => null }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../ui/mark-picker.js", () => ({ TaskIconPicker: () => null }));
+vi.mock("../threads/thread-link.js", () => ({ copyThreadLink: async () => undefined }));
 vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => <i data-mark="task" /> }));
 vi.mock("./external-agent-mark.js", () => ({
   ExternalAgentMark: (props: { providerId: string | null; initial?: string }) => (

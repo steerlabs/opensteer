@@ -15,18 +15,12 @@ export function backgroundModelsNote(computer: string | null = null): string {
   return computer ? `Runs on ${computer}. ${change}` : change;
 }
 export const notUsedForBackgroundWork = "Not used for background work";
-const roleTitles = {
-  naming: "Task names",
-  light: "Memory after chats",
-  deep: "Nightly memory",
-} as const;
 /** One read-only row per background job: what runs it now. */
-export function backgroundModelRows(view: AutomaticModelsView) {
-  return (["naming", "light", "deep"] as const).map((role) => {
-    const inUse = view[role];
-    return {
-      role,
-      title: roleTitles[role],
+export function backgroundModelRows({ naming: inUse }: AutomaticModelsView) {
+  return [
+    {
+      role: "naming",
+      title: "Task names",
       detail: inUse
         ? [
             inUse.modelDisplayName,
@@ -37,8 +31,8 @@ export function backgroundModelRows(view: AutomaticModelsView) {
             .filter(Boolean)
             .join(" · ")
         : "Nothing can run this now",
-    };
-  });
+    },
+  ];
 }
 export function backgroundModelsFileError(view: AutomaticModelsView): string | null {
   return view.file.status === "invalid" && view.file.error

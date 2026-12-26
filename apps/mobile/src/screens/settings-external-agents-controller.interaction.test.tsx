@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   },
   navigate: vi.fn(),
   exposure: "networked" as "networked" | "loopback",
+  homeKind: undefined as "cloud-computer" | undefined,
   sheet: null as ConnectAgentSheetProps | null,
 }));
 
@@ -36,7 +37,9 @@ vi.mock("@react-navigation/native", () => ({
 }));
 vi.mock("@opensteer/client/react", async (load) => ({
   ...(await load<typeof import("@opensteer/client/react")>()),
-  usePersonalRemoteAccess: () => state.remote,
+  // Without a Home to read it from, it says nothing.
+  usePersonalRemoteAccess: (client: unknown) =>
+    client ? state.remote : { status: null, error: null },
 }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useHostValue: (
@@ -51,6 +54,7 @@ vi.mock("./use-settings-host.js", () => ({
     machines: [],
     identityConfig: {
       exposure: state.exposure,
+      homeKind: state.homeKind,
       publicOrigin: "https://home.example",
       deployment: { name: "Cloud Computer" },
     },
@@ -93,6 +97,7 @@ afterEach(() => {
   state.sheet = null;
   state.form = null;
   state.exposure = "networked";
+  state.homeKind = undefined;
   state.remote = { status: null, error: "The computer did not answer." };
   vi.clearAllMocks();
   vi.useRealTimers();
@@ -384,6 +389,21 @@ describe("Connected agents on the phone", () => {
     );
     await act(async () => root!.render(<ExternalAgentsSettingsController />));
     expect(repairRow()).toMatchObject({ label: "Try again", disabled: false });
+  });
+
+  it("on a Cloud Computer gives the route its Home keeps, and nothing to press until it is up", async () => {
+    state.homeKind = "cloud-computer";
+    state.remote = healing({ state: "down", since: new Date(Date.now() - 600_000).toISOString() });
+    await open(new MockHostClient({ latencyMs: 0 }));
+    await vi.waitFor(() =>
+      expect(section("notice")?.rows.map((row) => row.label)).toEqual(["Connecting…"]),
+    );
+    await act(async () => connectRow().onPress());
+    expect(state.sheet?.address).toBeNull();
+    state.remote = healing({ state: "live", since: new Date().toISOString() });
+    await act(async () => root!.render(<ExternalAgentsSettingsController />));
+    expect(section("notice")).toBeUndefined();
+    expect(state.sheet?.address).toBe("https://mac.connect.example/mcp");
   });
 
   it("offers Try again the moment reconnecting has gone on too long, with no other redraw", async () => {
@@ -792,15 +812,40 @@ it("lists grants and creates a token with the same selected access form", async 
   const field = get("name");
   if (field?.kind !== "input") throw new Error("no field");
   await act(async () => field.onChange("CI script"));
-  const create = get("create");
-  if (create?.kind !== "primary" || create.disabled) throw new Error("cannot create");
-  await act(async () => create.onPress());
+  const home = "rnr_11111111-1111-4111-8111-111111111111";
+  const device = get(`device:${home}`);
+  if (device?.kind !== "button") throw new Error("no browser device");
+  await act(async () => device.onPress());
+  const profile = get(`device:${home}/new`);
+  if (profile?.kind !== "toggle") throw new Error("no profile switch");
+  await act(async () => profile.onChange(true));
+  const create = async () => {
+    const button = get("create");
+    if (button?.kind !== "primary" || button.disabled) throw new Error("cannot create");
+    await act(async () => button.onPress());
+  };
+  dispatch.mockRejectedValueOnce(new Error("Profile unavailable"));
+  await create();
+  expect(dispatch.mock.calls.map(([cmd]) => cmd.type)).toEqual(["browser.profile.create"]);
+  const id = "bpr_00000000-0000-4000-8000-0000000000aa";
+  dispatch
+    .mockResolvedValueOnce({ type: "browser.profile.create", profile: { id } } as never)
+    .mockRejectedValueOnce(new Error("Try again"));
+  await create();
+  await create();
   await vi.waitFor(() => expect(state.sheet?.made).toBeTruthy());
-  expect(
-    dispatch.mock.calls.find(([cmd]) => cmd.type === "connection.token.create")?.[0],
-  ).toMatchObject({
+  const commands = dispatch.mock.calls.map(([command]) => command);
+  expect(commands.map(({ type }) => type)).toEqual([
+    "browser.profile.create",
+    "browser.profile.create",
+    "connection.token.create",
+    "connection.token.create",
+  ]);
+  expect(commands[1]).toMatchObject({ input: { name: "CI script", homeRunnerId: home } });
+  expect(commands[3]).toEqual(commands[2]);
+  expect(commands[3]).toMatchObject({
     label: "CI script",
-    grant: { scope: "selected", resources: [] },
+    grant: { scope: "selected", resources: [{ kind: "browser-profile", profileId: id }] },
     accessMode: "approval-required",
   });
 });

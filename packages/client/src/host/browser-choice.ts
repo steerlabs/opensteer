@@ -1,6 +1,6 @@
 import type { MachineSummary } from "@opensteer/protocol";
 import { deviceElsewhere, hostsDeployment, orderDevices } from "../computers/computers.js";
-import { browserCapabilities, hostedPlaces } from "./browser-controller.js";
+import { browserCapabilities, hostedPlaces, missingBrowser } from "./browser-controller.js";
 import type {
   BrowserIdentityOpenInput,
   BrowserProfileSummary,
@@ -28,7 +28,8 @@ export interface BrowserHere {
 export type BrowserChoicesSnapshot = Pick<
   HostSnapshot,
   "connection" | "browserProfiles" | "browserPlacements" | "machines"
->;
+> &
+  Partial<Pick<HostSnapshot, "identityConfig">>;
 
 export type BrowserChoiceSnapshot = BrowserChoicesSnapshot &
   Pick<HostSnapshot, "loadedResources" | "browserProfileHomes" | "tabs">;
@@ -146,6 +147,7 @@ export function browserChoices(
     const hosted = hostedPlaces(snapshot.browserPlacements).find(
       (place) => place.profileId === identity.profileId,
     );
+    const missing = profile && missingBrowser(snapshot, profile, hosted);
     const localHere =
       here.local &&
       here.runnerId !== null &&
@@ -155,10 +157,11 @@ export function browserChoices(
     const available =
       localHere ||
       (connected &&
+        !missing &&
         presentation.kind === "profile" &&
         presentation.available &&
         (hosted
-          ? hosted.placement.available && !hosted.missing
+          ? hosted.placement.available
           : home
             ? away === null && (placement ? placement.available : anyBrowser)
             : anyBrowser));
@@ -167,7 +170,7 @@ export function browserChoices(
       presentation,
       device: deviceElsewhere(snapshot.machines, home?.id ?? null, hereMachineId),
       away,
-      ...(hosted?.missing ? { missing: hosted.missing } : {}),
+      ...(missing ? { missing } : {}),
       available,
     };
   });
@@ -339,6 +342,7 @@ export function replyLinkTarget(input: {
     const homedThere = snapshot.browserProfiles.filter(
       (profile) =>
         profile.homeRunnerId === conversationRunnerId &&
+        !missingBrowser(snapshot, profile) &&
         (hostCanBrowseThere ||
           (localConversation && (here.localProfileIds?.has(profile.id) ?? false))),
     );

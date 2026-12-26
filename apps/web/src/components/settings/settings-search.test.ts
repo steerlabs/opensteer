@@ -3,6 +3,7 @@ import { searchSettings } from "./settings-search.js";
 
 const available = {
   quietTasks: true,
+  manager: true,
   suggestions: true,
   privacy: true,
   point: true,
@@ -18,6 +19,10 @@ describe("Settings search", () => {
     expect(searchSettings("option space hotkey", available)).toMatchObject([
       { section: "general", label: "Point and Ask", suffix: "#settings-point" },
     ]);
+    expect(searchSettings("manager", available)[0]).toMatchObject({
+      section: "general",
+      suffix: "#settings-manager",
+    });
     expect(searchSettings("diagnostics", available)).toMatchObject([
       { section: "general", suffix: "#settings-general-problems" },
     ]);
@@ -32,6 +37,7 @@ describe("Settings search", () => {
   it("omits controls the current app or host does not offer", () => {
     const limited = {
       quietTasks: false,
+      manager: false,
       suggestions: false,
       privacy: false,
       point: false,
@@ -40,6 +46,7 @@ describe("Settings search", () => {
     };
     for (const search of [
       "quiet tasks",
+      "personal manager",
       "Google",
       "telemetry",
       "screenshot",

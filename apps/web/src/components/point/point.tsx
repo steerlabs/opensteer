@@ -20,7 +20,7 @@ import {
   messageTextPartMaxLength,
 } from "@opensteer/core";
 import type { DesktopPointEvent } from "@opensteer/protocol/desktop";
-import { namedAppPart, pointBody, pointTasks } from "@opensteer/client/composer-shelf";
+import { namedAppPart, pointBody, pointTasks, takesPoint } from "@opensteer/client/composer-shelf";
 import { clientScopeKey, type ClientScope } from "@opensteer/client/connections";
 import {
   findRoute,
@@ -29,8 +29,8 @@ import {
   rememberFreePick,
   sameTaskListSource,
   taskList,
+  taskMark,
   type HostSnapshot,
-  type TaskList,
   type TaskRow,
 } from "@opensteer/client/host";
 import { useClientConnection, useHostSelector } from "@opensteer/client/react";
@@ -44,6 +44,7 @@ import { useNativeBrowserOverlay } from "../native-browser-overlays.js";
 import { Popover, PopoverSheetHost } from "../popover.js";
 import { LayerDocument, WindowLayer } from "../window-layer.js";
 import { taskAt } from "../workspace/navigation.js";
+import { ContactAvatar } from "../workspace/task-mark.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
 import { hasImage, pointDraft, type Picked } from "./submit.js";
 import "./point.css";
@@ -258,7 +259,6 @@ export function PointProvider({ children }: { children: ReactNode }) {
 }
 
 const source = (snapshot: HostSnapshot) => snapshot;
-const ownTask = (row: TaskRow) => pointTasks({ open: [row] }).length > 0;
 const emptyTrimmedIds: ReadonlySet<string> = new Set();
 
 /** The text a quote piece names itself by: its first line, briefly. */
@@ -924,8 +924,8 @@ function PickSheet({
 }
 
 /**
- * Where the question goes: a new task, or a reply to one of the person's own.
- * Its sheet searches them, working tasks first.
+ * Where the question goes: a new task, whoever the person texts, or a reply to a task of theirs.
+ * Its sheet searches them.
  */
 function PointDestination({
   disabled,
@@ -947,15 +947,20 @@ function PointDestination({
   const label = threadId === null ? "New task" : (task?.title ?? "Unavailable task");
   const icon: IconName = threadId === null ? "plus" : "reply";
   const needle = query.trim().toLocaleLowerCase();
-  const matches = (row: TaskRow) =>
-    !needle ||
-    row.title.toLocaleLowerCase().includes(needle) ||
-    row.line.toLocaleLowerCase().includes(needle);
-  // The person's own order, Pinned first, as the sidebar lists it.
-  const shown = (part: TaskList["items"]) =>
-    listItemRows(part).filter((row) => ownTask(row) && matches(row));
-  const pinned = shown(list.pinned);
-  const recent = shown(list.items);
+  // The person's own order, chats and Pinned first, as the sidebar lists it.
+  const shown = (rows: readonly TaskRow[]) =>
+    rows.filter(
+      (row) =>
+        takesPoint(row) &&
+        (!needle ||
+          row.title.toLocaleLowerCase().includes(needle) ||
+          row.line.toLocaleLowerCase().includes(needle)),
+    );
+  const sections = [
+    { title: "Chats", rows: shown(list.chats) },
+    { title: "Pinned", rows: shown(listItemRows(list.pinned)) },
+    { title: "Recent", rows: shown(listItemRows(list.items)) },
+  ].filter(({ rows }) => rows.length > 0);
   const dismiss = () => {
     setOpen(false);
     setQuery("");
@@ -966,7 +971,6 @@ function PointDestination({
   };
   const row = (item: TaskRow) => {
     const checked = item.threadId === threadId;
-    const glyph: IconName = item.tone === "working" ? "activity" : "reply";
     return (
       <button
         aria-checked={checked}
@@ -979,7 +983,11 @@ function PointDestination({
       >
         <span className="picker__check">{checked ? <Icon name="check" /> : null}</span>
         <span className="picker__glyph">
-          <Icon name={glyph} />
+          {item.chat ? (
+            <ContactAvatar mark={taskMark(item)} name={item.title} size={16} />
+          ) : (
+            <Icon name={item.tone === "working" ? "activity" : "reply"} />
+          )}
         </span>
         <span className="picker__label-stack">
           <span className="picker__label">{item.title}</span>
@@ -1001,7 +1009,11 @@ function PointDestination({
         title={label}
         type="button"
       >
-        <Icon name={icon} />
+        {task?.chat ? (
+          <ContactAvatar mark={taskMark(task)} name={task.title} size={16} />
+        ) : (
+          <Icon name={icon} />
+        )}
         <span className="exec-pill__label">{label}</span>
         <Icon className="exec-pill__chevron" name="chevron-down" />
       </button>
@@ -1045,19 +1057,13 @@ function PointDestination({
                 </span>
               </button>
             )}
-            {pinned.length ? (
-              <div aria-label="Pinned" className="picker__section" role="group">
-                <span className="picker__heading">Pinned</span>
-                {pinned.map(row)}
+            {sections.map(({ title, rows }) => (
+              <div aria-label={title} className="picker__section" key={title} role="group">
+                <span className="picker__heading">{title}</span>
+                {rows.map(row)}
               </div>
-            ) : null}
-            {recent.length ? (
-              <div aria-label="Recent" className="picker__section" role="group">
-                <span className="picker__heading">Recent</span>
-                {recent.map(row)}
-              </div>
-            ) : null}
-            {needle && !pinned.length && !recent.length ? (
+            ))}
+            {needle && sections.length === 0 ? (
               <p className="picker__empty">No tasks match “{query.trim()}”.</p>
             ) : null}
           </div>

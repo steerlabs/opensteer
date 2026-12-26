@@ -10,6 +10,7 @@ describe("HomeAddressBook", () => {
       canonicalOrigin: new URL("http://127.0.0.1:4310"),
       listenPort: 4310,
       readRoute,
+      personalRemoteAccess: true,
     });
     expect(book.current().toJSON()).toEqual({
       origins: ["http://127.0.0.1:4310"],
@@ -34,12 +35,14 @@ describe("HomeAddressBook", () => {
       canonicalOrigin: new URL("http://127.0.0.1:4310"),
       listenPort: 4310,
       readRoute,
+      personalRemoteAccess: true,
     });
     expect(book.linkOrigin()).toBe("http://127.0.0.1:4310");
     expect(book.publish("https://route.opensteer.test")).toBe(true);
     expect(book.current().includes("https://route.opensteer.test/x")).toBe(true);
     // Links name Opensteer's stable address, which a move to another computer keeps.
     expect(book.linkOrigin()).toBe("https://route.opensteer.test");
+    expect(book.connectionOrigin()).toBe("http://127.0.0.1:4310");
     expect(book.publish("https://route.opensteer.test")).toBe(false);
     expect(book.publish(null)).toBe(true);
     expect(book.linkOrigin()).toBe("http://127.0.0.1:4310");
@@ -47,18 +50,41 @@ describe("HomeAddressBook", () => {
     expect(readRoute).not.toHaveBeenCalled();
   });
 
+  it("only gives out a Cloud Computer's current Connect route, even after a change", () => {
+    const book = new HomeAddressBook({
+      canonicalOrigin: new URL("https://private.home.test"),
+      personalRemoteAccess: true,
+      listenPort: 4310,
+      readRoute: async () => null,
+    });
+    expect(() => book.connectionOrigin()).toThrow(/Connect/);
+    // A link is written where a task's end is recorded, so it always has an address.
+    expect(book.linkOrigin()).toBe("https://private.home.test");
+    book.publish("https://first.connect.test");
+    expect(book.linkOrigin()).toBe("https://first.connect.test");
+    expect(book.connectionOrigin()).toBe("https://first.connect.test");
+    book.publish("https://second.connect.test");
+    expect(book.connectionOrigin()).toBe("https://second.connect.test");
+    book.publish(null);
+    expect(() => book.connectionOrigin()).toThrow(/Connect/);
+    expect(book.linkOrigin()).toBe("https://private.home.test");
+  });
+
   it("counts the listen port and a loopback canonical origin's own port", () => {
     const book = new HomeAddressBook({
       canonicalOrigin: new URL("http://localhost:8080"),
+      personalRemoteAccess: true,
       listenPort: 4310,
       readRoute: async () => null,
     });
     expect([...book.current().loopbackPorts].sort()).toEqual([4310, 8080]);
     const hosted = new HomeAddressBook({
       canonicalOrigin: new URL("https://home.example.com"),
+      personalRemoteAccess: false,
       listenPort: 4310,
       readRoute: async () => null,
     });
+    expect(hosted.connectionOrigin()).toBe("https://home.example.com");
     expect(hosted.current().toJSON()).toEqual({
       origins: ["https://home.example.com"],
       loopbackPorts: [4310],

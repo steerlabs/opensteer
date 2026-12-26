@@ -77,7 +77,7 @@ describe("Opensteer moving or paused", () => {
       title: "Moving to Alex's MacBook Pro…",
       step: "Getting ready",
       canStop: true,
-      held: "Sends when the move finishes",
+      held: "You may need to send again after the move.",
     });
     // The step the Home calls `backing-up` is the copy being written on its own disk.
     expect(mainComputerHold(status("moving-packing"))).toMatchObject({

@@ -4,7 +4,7 @@ import { collisionSkills } from "@opensteer/shared/test-support/agentSkills";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
@@ -28,7 +28,7 @@ import {
   type HarnessSessionContext,
   type SupervisedProcess,
 } from "@opensteer/harness";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   PiHarnessDriver,
   connectPiMcpServer,
@@ -56,6 +56,7 @@ import {
   type PiToolAnswer,
 } from "./index.js";
 import { PiHarnessConfigSchema, TESTED_PI_VERSION } from "./config.js";
+import { runPiCommand } from "./process.js";
 
 // A Run outside any task with nothing earlier to state, for a person whose
 // time zone is unknown: its thread context is one fixed line, so these turns
@@ -246,7 +247,7 @@ describe("Pi inspection", () => {
       });
       expect(result).toMatchObject({
         status: "ready",
-        workerEligibility: { allowed: authType === "api_key" },
+        connections: [{ authKind: authType === "api_key" ? "api-key" : "subscription" }],
       });
     },
   );
@@ -326,7 +327,6 @@ describe("Pi inspection", () => {
     });
     const ready = await driver.inspect(context);
     if (ready.status !== "ready") throw new Error(`Expected ready, got ${ready.status}`);
-    expect(ready).toMatchObject({ workerEligibility: { allowed: true } });
     expect(ready.connections?.[0]).toMatchObject({ authKind: "api-key", logoutSupported: true });
     // Two spellings of one model collapse to one canonical row.
     expect(ready.models).toEqual([
@@ -1776,6 +1776,27 @@ describe("Pi resume", () => {
     await fixture.adapter.close();
   });
 
+  it("keeps the history in the person's own Pi folder, where the next start finds it", async () => {
+    const fixture = await setup();
+    const ownPi = await temporaryDirectory();
+    const { FAKE_PI_SESSION_DIR: _fixed, ...environment } = fixture.context.environment;
+    const context: HarnessSessionContext = {
+      ...fixture.context,
+      environment: { ...environment, PI_CODING_AGENT_DIR: ownPi },
+      providerState: testProviderState(ownPi, "ambient"),
+    };
+    const first = await fixture.adapter.startSession(context);
+    await first.execute(fixture.turn("Remember this"));
+    const reference = first.providerSessionReference;
+    expect(dirname(reference)).toBe(join(ownPi, "sessions"));
+    await first.stop();
+
+    const resumed = await fixture.adapter.resumeSession(reference, context);
+    expect(resumed.providerSessionReference).toBe(reference);
+    await resumed.stop();
+    await fixture.adapter.close();
+  });
+
   it("fails rather than forking when the recorded session is gone", async () => {
     const fixture = await setup();
     await expect(
@@ -2027,6 +2048,29 @@ async function fakePiPackage(directory: string): Promise<string> {
   );
   return join(root, "dist", "bundle", "cli.js");
 }
+
+it.each([
+  ["trusts what its computer trusts where the Runner does", "1", ["--use-system-ca"]],
+  ["keeps to Node's own list where the Runner does", "", []],
+])("%s, and an agent's commands hear nothing of it", async (_what, runner, told) => {
+  vi.stubEnv("NODE_USE_SYSTEM_CA", runner);
+  onTestFinished(() => void vi.unstubAllEnvs());
+  const directory = await temporaryDirectory();
+  const script = join(directory, "told.mjs");
+  await writeFile(
+    script,
+    "process.stdout.write(JSON.stringify([process.execArgv, 'NODE_USE_SYSTEM_CA' in process.env]));",
+  );
+  const { stdout } = await runPiCommand({
+    args: [],
+    cwd: directory,
+    environment: stringEnvironment({ PATH: process.env.PATH }),
+    launch: { executable: script, nodeExecutable: process.execPath },
+    signal: new AbortController().signal,
+    timeoutMs: 20_000,
+  });
+  expect(JSON.parse(stdout)).toEqual([told, false]);
+});
 
 async function temporaryDirectory(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "opensteer-pi-test-"));

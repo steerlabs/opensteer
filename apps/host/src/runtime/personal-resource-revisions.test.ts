@@ -4,7 +4,7 @@ import {
   type DurablePersonalResourceRevisions,
 } from "@opensteer/protocol/resources";
 import { expect, test, vi } from "vitest";
-import { ResourceRevisions } from "./personal-resource-revisions.js";
+import { ResourceRevisions, runnerResources } from "./personal-resource-revisions.js";
 
 test("a restarted Host keeps durable revisions and never repeats a runtime one", () => {
   const durable = {
@@ -33,4 +33,14 @@ test("a restarted Host keeps durable revisions and never repeats a runtime one",
   second.committed(new Set(["settings"]), "12");
   second.committed(new Set(["settings"]), "11");
   expect(second.get("settings")).toBe("12");
+});
+
+test("a computer or phone that comes or goes leaves the model list as it is", () => {
+  const changed = vi.fn();
+  const revisions = new ResourceRevisions(changed);
+  const models = revisions.get("harness-catalog");
+  revisions.bump(...runnerResources.connection);
+  revisions.bump(...runnerResources.readiness);
+  expect(changed).toHaveBeenCalledWith(new Set(runnerResources.connection));
+  expect(revisions.get("harness-catalog")).toBe(models);
 });

@@ -557,8 +557,16 @@ export const runEventsCapability = "run-events-v2";
 export const runRetryCapability = "run-retry-v1";
 export const messagePhaseCapability = "message-phase-v1";
 export const runPlacementCapability = "run-placement-v1";
+export const workspaceDiskCapability = "workspace-disk-v1";
 export const runWorkingCapability = "run-working-v1";
 export const taskTitleCapability = "task-title-v1";
+/** The Runner has the skill `opensteer:code`; one without it refuses a Run that names it. */
+export const codeSkillCapability = "code-skill-v1";
+/**
+ * A Runner that has `opensteer:manager`. It passes over a skill it doesn't have, so a skill added
+ * after this one needs no name of its own here.
+ */
+export const managerSkillCapability = "manager-skill-v1";
 /** The Runner sends a Run's live text only while the Host says somebody reads it. */
 export const liveReadersCapability = "live-readers-v1";
 export const runEventsUpdateReason = "Update Opensteer on the Host and this computer to run tasks.";
@@ -913,9 +921,9 @@ export type HarnessCatalogCompleteness = z.infer<typeof HarnessCatalogCompletene
 export const HarnessModelDescriptorSchema = z.strictObject({
   /**
    * Whether this model reads images. Absent means the engine's own catalog
-   * does not say, and the Host treats unknown as false: a picture sent to a
-   * model that cannot see it is a picture nobody saw and nobody can report,
-   * so a tool that has one describes it in words instead.
+   * does not say. A picture a person sends then goes to the engine, which takes
+   * it or says it cannot. A tool's picture does not: nobody would see it and
+   * nobody could report it, so the tool describes it in words instead.
    */
   acceptsImages: z.boolean().optional(),
   /** Search aliases (e.g., short lab slugs like "opus", "sonnet", "spark"). */
@@ -968,6 +976,8 @@ export const HarnessModelSettingsSchema = z
 export type HarnessModelSettings = z.infer<typeof HarnessModelSettingsSchema>;
 /** One account catalog cannot exceed this many native model ids. */
 export const maxHarnessModelsPerCatalog = 8_192;
+/** A person can add this many models to an account, listed after the engine's own. */
+export const maxExtraHarnessModels = 64;
 export const HarnessModelSettingsMapSchema = z
   .record(z.string().min(1).max(255), HarnessModelSettingsSchema)
   .refine(
@@ -2007,6 +2017,13 @@ export type RunnerBrowserModule = z.infer<typeof RunnerBrowserModuleSchema>;
 
 export const RunnerMessagingModuleSchema = z.object({
   capabilities: z.array(ChannelRuntimeCapabilitySchema).min(1).max(64),
+  /** Takes `host.deliveries.available`, so it need not keep asking for work. */
+  deliveryWake: z
+    .number()
+    .int()
+    .positive()
+    .transform((version) => (version === 1 ? (1 as const) : undefined))
+    .optional(),
 });
 export type RunnerMessagingModule = z.infer<typeof RunnerMessagingModuleSchema>;
 
@@ -2546,6 +2563,24 @@ export const LiveMachineFactsSchema = RunnerMachineFactsSchema.extend({
 });
 export type LiveMachineFacts = z.infer<typeof LiveMachineFactsSchema>;
 
+/** Only for the person's Diagnostics. Never part of shared machine facts or a health report. */
+export const WorkspaceDiskSchema = z.strictObject({
+  freeBytes: z.number().int().nonnegative(),
+  folders: z
+    .array(
+      z.strictObject({
+        name: z
+          .string()
+          .min(1)
+          .max(255)
+          .regex(/^[^/\p{Cc}\p{Cf}]+$/u),
+        bytes: z.number().int().nonnegative(),
+      }),
+    )
+    .max(3),
+});
+export type WorkspaceDisk = z.infer<typeof WorkspaceDiskSchema>;
+
 export const RunnerAgentInstructionsReportSchema = z.strictObject({
   ...fencedMessageBase,
   type: z.literal("runner.agent-instructions.report"),
@@ -2631,6 +2666,7 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
     activeTriggerOccurrenceIds: z.array(TriggerOccurrenceIdSchema).max(1_000),
     activeWatchActivationIds: z.array(TriggerWatchActivationIdSchema).max(1_000),
     machine: RunnerMachineFactsSchema.optional(),
+    workspaceDisk: WorkspaceDiskSchema.optional(),
     sentAt: IsoDateTimeSchema,
   }),
   z.strictObject({
@@ -2983,6 +3019,7 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     /** Present and true when the Host accepts `runner.run-working`; sent only to a Runner advertising `run-working-v1`. */
     acceptsRunWorking: z.literal(true).optional(),
     acceptsRunPlacement: z.literal(true).optional(),
+    acceptsWorkspaceDisk: z.literal(true).optional(),
     serverTime: IsoDateTimeSchema,
     type: z.literal("host.welcome"),
   }),

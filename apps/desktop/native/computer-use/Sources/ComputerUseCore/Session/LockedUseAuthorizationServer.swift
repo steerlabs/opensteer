@@ -3,10 +3,16 @@ import Foundation
 import LockedUseCore
 import MacOSSigning
 
+protocol LockedUseAuthorizationArming: Sendable {
+  func arm(_ attempt: LockedUseAuthorizationAttempt)
+  /// Disarms one attempt, or whichever is armed.
+  func disarm(_ attempt: LockedUseAuthorizationAttempt?)
+}
+
 /// The only process accepted here is Apple's authorization host. Even that
 /// peer receives one bit for one currently armed attempt; it cannot name a
 /// lease, replay an old lease, or turn availability into authority.
-final class LockedUseAuthorizationServer: @unchecked Sendable {
+final class LockedUseAuthorizationServer: LockedUseAuthorizationArming, @unchecked Sendable {
   static let directoryPath = "/tmp/com.opensteer.locked-use"
   static let socketPath = directoryPath + "/authorization.sock"
   private static let request = Data("OPENSTEER_LOCKED_USE_V1\n".utf8)
@@ -77,7 +83,6 @@ final class LockedUseAuthorizationServer: @unchecked Sendable {
     } catch {
       Darwin.close(socket)
       descriptor = -1
-      _ = unlink(Self.socketPath)
       throw error
     }
 
@@ -95,12 +100,14 @@ final class LockedUseAuthorizationServer: @unchecked Sendable {
     lock.unlock()
   }
 
-  func disarm(_ attempt: LockedUseAuthorizationAttempt? = nil) {
+  func disarm(_ attempt: LockedUseAuthorizationAttempt?) {
     lock.lock()
     if attempt == nil || armed?.attempt == attempt { armed = nil }
     lock.unlock()
   }
 
+  /// The socket's file stays: the next start replaces it, and by now it may be that of a helper
+  /// that has replaced this one.
   func stop() {
     lock.lock()
     armed = nil
@@ -111,7 +118,6 @@ final class LockedUseAuthorizationServer: @unchecked Sendable {
     lock.unlock()
     source?.cancel()
     if socket >= 0 { Darwin.close(socket) }
-    Self.unlinkOwnedSocket()
   }
 
   private func acceptAvailable() {
@@ -220,13 +226,5 @@ final class LockedUseAuthorizationServer: @unchecked Sendable {
     guard information.st_mode & S_IFMT == S_IFSOCK, information.st_uid == getuid(),
       unlink(socketPath) == 0
     else { throw POSIXError(.EACCES) }
-  }
-
-  private static func unlinkOwnedSocket() {
-    var information = stat()
-    guard lstat(socketPath, &information) == 0,
-      information.st_mode & S_IFMT == S_IFSOCK, information.st_uid == getuid()
-    else { return }
-    _ = unlink(socketPath)
   }
 }

@@ -216,6 +216,7 @@ export function TasksPane(props: {
       null,
       searching ? shown : undefined,
     );
+    append("Chats", list.chats.filter(shown), "open");
     // Pinned and the rest are alike: tasks and groups in the person's order.
     for (const [title, entries] of [
       ["Pinned", pinned],
@@ -236,12 +237,8 @@ export function TasksPane(props: {
     append("Done", list.done.filter(shown), "done");
   }
   const hits = useTaskSearch(hostClient, doneOnly ? "" : query);
-  // The list's own tasks are found above; by name the Home also finds the ones not loaded.
-  const listed = new Set(
-    [...(read?.entries ?? []), ...(snapshot.doneTasks[mainDoneTasks]?.entries ?? [])].map(
-      ({ thread }) => thread.id,
-    ),
-  );
+  // By name the Home also finds tasks that no row above shows, loaded or not.
+  const listed = new Set(rows.flatMap((item) => (item.kind === "task" ? [item.row.threadId] : [])));
   for (const [title, found] of [
     ["Earlier tasks", hits.filter((hit) => hit.byTitle && !listed.has(hit.threadId))],
     ["Messages", hits.filter((hit) => !hit.byTitle)],

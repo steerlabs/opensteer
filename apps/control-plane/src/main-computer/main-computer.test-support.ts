@@ -214,7 +214,8 @@ export function sourceArchive(epoch = 1, quiesced = true): HostTransferArchiveRe
 export async function endLease(
   database: Kysely<ControlPlaneDatabaseSchema>,
   deploymentId: DeploymentId,
-  now: Date = new Date(),
+  /** The test's own clock: the lease has to be over on that one. */
+  now: Date,
 ): Promise<void> {
   await database
     .updateTable("deployments")

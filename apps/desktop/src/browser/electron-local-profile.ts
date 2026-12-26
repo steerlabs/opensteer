@@ -275,9 +275,14 @@ export class ElectronLocalProfile {
         await this.session.cookies.flushStore();
       },
       subscribe: (invalidate) => {
-        this.session.cookies.on("changed", invalidate);
+        // The mirror keeps session cookies only, and persistent ones change all the time. When a
+        // persistent cookie replaces a session one, Chromium reports the session one's removal too.
+        const changed = (_event: Electron.Event, cookie: Electron.Cookie) => {
+          if (cookie.session !== false) invalidate();
+        };
+        this.session.cookies.on("changed", changed);
         return () => {
-          this.session.cookies.off("changed", invalidate);
+          this.session.cookies.off("changed", changed);
         };
       },
       onSaveFailed: (error) =>

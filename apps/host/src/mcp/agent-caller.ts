@@ -10,8 +10,6 @@ import type {
   AgentConnectionAuthority,
   BridgeChatSource,
   OpensteerStore,
-  TaskReader,
-  TaskListReader,
   ThreadCallerAuthority,
 } from "@opensteer/database";
 import type { RunToolScope, RunToolTokenService } from "../agents/run-tool-tokens.js";
@@ -283,24 +281,9 @@ export function callerLineage(caller: AgentCaller): {
       }
     : null;
 }
-/**
- * Who reads a task when this caller does: work reads as the task it runs in, so a memory
- * worker's own task tree sees only tasks with personal context. Every agent tool that returns
- * anything derived from a task reads it as this.
- */
-export function callerReader(caller: AgentCaller): TaskReader {
-  return caller.kind === "connection"
-    ? { kind: "connection" }
-    : { kind: "work", threadId: callerThread(caller).id };
-}
-/** The tasks a caller's list names, for every view that names tasks: a plugin's are the listed ones. */
-export function callerTaskList(caller: AgentCaller): TaskListReader {
-  return {
-    reader: callerReader(caller),
-    ...(caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin"
-      ? { listedOnly: true }
-      : {}),
-  };
+/** A plugin: every view that names tasks names it only those the person's own list shows. */
+export function readsListedTasksOnly(caller: AgentCaller): boolean {
+  return caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin";
 }
 /** Connection authority for any caller in a connected agent's lineage; undefined for native work. */
 export function connectionAuthorityForLineage(

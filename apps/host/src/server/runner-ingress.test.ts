@@ -1,4 +1,5 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { Readable } from "node:stream";
 import { createId, type Thread } from "@opensteer/core";
@@ -381,8 +382,9 @@ describe("Host runner ingress integration", () => {
           isRunnerConnected: () => false,
         } as unknown as HostServerDependencies["runners"],
         runnerAuthenticator: {
-          issueChallenge: () => ({
+          issueChallenge: (client: string) => ({
             type: "host.challenge",
+            client,
             challengeId: "chl_1",
             nonce: "n".repeat(32),
             expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -444,6 +446,18 @@ describe("Host runner ingress integration", () => {
         expect(refused.statusCode).toBe(403);
         expect(refused.headers["cache-control"]).toBe("no-store");
       }
+    }
+  });
+
+  it("asks for the challenge the connecting app can read, where a phone connects and where it updates", async () => {
+    const { port } = await startServer();
+    for (const path of [hostInternalRoutePaths.runners, hostInternalRoutePaths.phoneUpdate]) {
+      const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`, {
+        headers: { "user-agent": "okhttp/5.5.1" },
+      });
+      const [challenge] = (await once(socket, "message")) as [Buffer];
+      expect(JSON.parse(challenge.toString())).toMatchObject({ client: "phone" });
+      socket.close();
     }
   });
 

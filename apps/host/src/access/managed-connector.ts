@@ -8,6 +8,18 @@ import type { PersonalRemoteAccessService } from "./personal-remote-access-servi
 /** How long a connector just started has to reach Cloudflare before it counts as offline. */
 const connectorStartupMs = 30_000;
 
+/** How long the same ending stays unsaid once told: one that keeps ending does so every minute. */
+const sameEndingMs = 6 * 60 * 60_000;
+
+/** How a connector ended by itself. Nothing it was given or printed is here: that can be secret. */
+export interface ConnectorEnding {
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly livedMs: number;
+  /** Whether it ever reached Cloudflare. */
+  readonly wasReady: boolean;
+}
+
 /** Where the Host image carries `cloudflared` (deploy/container/Containerfile). */
 export const managedConnectorBinary = "/usr/local/bin/cloudflared";
 
@@ -31,8 +43,12 @@ export class ManagedConnector {
   readonly #spawn: typeof spawn;
   readonly #fetch: typeof globalThis.fetch;
   readonly #intervalMs: number;
+  readonly #onEnded: (ending: ConnectorEnding) => void;
   readonly #onError: (error: unknown) => void;
-  #child: { readonly process: ChildProcess; readonly metricsPort: number } | undefined;
+  /** When each kind of ending was last told. */
+  readonly #told = new Map<string, number>();
+  #child:
+    { readonly process: ChildProcess; readonly metricsPort: number; wasReady: boolean } | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #running: Promise<void> | undefined;
   #again = false;
@@ -51,6 +67,8 @@ export class ManagedConnector {
     readonly spawn?: typeof spawn;
     readonly fetch?: typeof globalThis.fetch;
     readonly intervalMs?: number;
+    /** A connector ended by itself; the same ending is told once in six hours. */
+    readonly onEnded: (ending: ConnectorEnding) => void;
     readonly onError: (error: unknown) => void;
   }) {
     this.#remoteAccess = options.remoteAccess;
@@ -60,6 +78,7 @@ export class ManagedConnector {
     this.#spawn = options.spawn ?? spawn;
     this.#fetch = options.fetch ?? globalThis.fetch;
     this.#intervalMs = options.intervalMs ?? connectLivenessRefreshIntervalMilliseconds;
+    this.#onEnded = options.onEnded;
     this.#onError = options.onError;
   }
 
@@ -93,6 +112,7 @@ export class ManagedConnector {
     for (;;) {
       const child = this.#child;
       ready = child ? await this.#ready(child.metricsPort) : false;
+      if (child && ready) child.wasReady = true;
       if (ready || !child || this.#closed) break;
       if (startedAt === undefined || Date.now() - startedAt > connectorStartupMs) break;
       await new Promise((resolve) => setTimeout(resolve, 250));
@@ -151,16 +171,28 @@ export class ManagedConnector {
         stdio: ["ignore", "ignore", "inherit"],
       },
     );
-    const running = { process: child, metricsPort };
+    const running = { process: child, metricsPort, wasReady: false };
+    const startedAt = performance.now();
     this.#child = running;
-    const exited = () => {
-      if (this.#child === running) this.#child = undefined;
-    };
-    child.once("exit", exited);
+    child.once("exit", (code, signal) => {
+      // One that was stopped here is no longer `#child`, and its end is no news.
+      if (this.#child !== running) return;
+      this.#child = undefined;
+      const livedMs = Math.round(performance.now() - startedAt);
+      this.#ended({ code, signal, livedMs, wasReady: running.wasReady });
+    });
     child.once("error", (error) => {
-      exited();
+      if (this.#child === running) this.#child = undefined;
       this.#onError(error);
     });
+  }
+
+  #ended(ending: ConnectorEnding): void {
+    const kind = [ending.code, ending.signal, ending.wasReady].join(" ");
+    const now = performance.now();
+    if (now - (this.#told.get(kind) ?? -Infinity) < sameEndingMs) return;
+    this.#told.set(kind, now);
+    this.#onEnded(ending);
   }
 
   async #ready(metricsPort: number): Promise<boolean> {

@@ -3,7 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createId } from "@opensteer/core";
-import { taskList } from "@opensteer/client/host";
+import { managerWords, taskList } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { layoutTextSizes } from "../../test-support/layout-phones.js";
 import { touchTarget } from "../theme.js";
@@ -30,6 +30,7 @@ import {
  */
 
 const geometry = vi.hoisted(() => ({
+  away: null as number | null,
   collapsed: new Set<string>(),
   band: null as {
     readonly inBand: boolean;
@@ -43,7 +44,10 @@ const geometry = vi.hoisted(() => ({
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
 }));
 
-vi.mock("../ui/pop-up.js", () => ({ useReportFailure: () => () => () => undefined }));
+vi.mock("../ui/pop-up.js", () => ({
+  usePopUps: () => ({}),
+  useReportFailure: () => () => () => undefined,
+}));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
   const native = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
@@ -102,7 +106,16 @@ vi.mock("../account/person-avatar.js", async () => {
 });
 vi.mock("../ui/agent-orb.js", () => ({ AgentOrb: () => null }));
 vi.mock("../ui/placeholder.js", () => ({ PlaceholderRows: () => null }));
-vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => null }));
+vi.mock("../ui/mark-picker.js", () => ({ TaskIconPicker: () => null }));
+vi.mock("../ui/task-mark.js", async () => {
+  const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+  return {
+    ContactAvatar: ({ size }: { size: number }) => (
+      <View style={{ height: size, width: size }} testID="contact" />
+    ),
+    TaskMark: () => null,
+  };
+});
 vi.mock("../screens/external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
 vi.mock("../ui/action-line.js", () => ({ ActionLine: () => null, RowSubtitle: () => null }));
 vi.mock("../ui/sheet.js", () => ({ Sheet: () => null }));
@@ -118,7 +131,20 @@ vi.mock("../ui/pane.js", () => ({
       under: geometry.insets.top,
     },
 }));
-vi.mock("../ui/retained-scroll.js", () => ({ useRetainedScroll: () => ({ ref: null }) }));
+vi.mock("../ui/retained-scroll.js", () => ({
+  useRetainedScroll: () => ({ onContentSizeChange: () => undefined, ref: null }),
+}));
+// Scrolled past the chats when a test says so: nothing scrolls here.
+vi.mock("./stay-in-view.js", async (load) => {
+  const real = await load<typeof import("./stay-in-view.js")>();
+  return {
+    ...real,
+    useStayInView: (...input: Parameters<typeof real.useStayInView>) => ({
+      ...real.useStayInView(...input),
+      away: geometry.away,
+    }),
+  };
+});
 vi.mock("../threads/use-task-origins.js", () => ({ useTaskOrigins: () => new Map() }));
 vi.mock("../ui/mobile-client-context.js", () => {
   const rows = [
@@ -172,6 +198,7 @@ const roots: Root[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
+  geometry.away = null;
   layoutWindow.fontScale = 1;
   I18nManager.isRTL = false;
 });
@@ -268,7 +295,12 @@ const stages: readonly Stage[] = [
   },
 ];
 
-function host(groupName?: string, collapsed = false, populated = false): MockHostClient {
+function host(
+  groupName?: string,
+  collapsed = false,
+  populated = false,
+  texts = false,
+): MockHostClient {
   const client = new MockHostClient({ latencyMs: 0 });
   const base = client.getSnapshot();
   const id = createId("taskGroup");
@@ -279,12 +311,23 @@ function host(groupName?: string, collapsed = false, populated = false): MockHos
           .map((row) => row.threadId)
       : [],
   );
+  // Whoever they text is called what the offer says, so both are found and measured alike.
+  const chat = texts
+    ? taskList(base).open.findLast(({ tone }) => tone === "finished")!.threadId
+    : null;
   const place = (entry: (typeof base.activeTasks)[number]) =>
-    members.has(entry.thread.id) ? { ...entry, thread: { ...entry.thread, groupId: id } } : entry;
+    members.has(entry.thread.id)
+      ? { ...entry, thread: { ...entry.thread, groupId: id } }
+      : entry.thread.id === chat
+        ? { ...entry, thread: { ...entry.thread, chat: true, title: managerWords.name } }
+        : entry;
   geometry.collapsed = new Set(collapsed ? [id] : []);
   vi.spyOn(client, "getSnapshot").mockReturnValue({
     ...base,
     activeTasks: base.activeTasks.map(place),
+    threads: base.threads.map((thread) =>
+      thread.id === chat ? { ...thread, chat: true, title: managerWords.name } : thread,
+    ),
     tasks: base.tasks ? { ...base.tasks, entries: base.tasks.entries.map(place) } : null,
     taskGroups: groupName ? [{ id, name: groupName, orderKey: "8".repeat(32) }] : [],
     ownerProfile: { accountBacked: true, name: "Alexandra Montgomery-Whitfield", version: "1" },
@@ -302,13 +345,14 @@ async function draw(
     readonly groupName?: string;
     readonly collapsed?: boolean;
     readonly populated?: boolean;
+    readonly texts?: boolean;
   } = {},
 ) {
   geometry.insets = stage.insets;
   geometry.host =
     options.deploymentId === null
       ? null
-      : host(options.groupName, options.collapsed, options.populated);
+      : host(options.groupName, options.collapsed, options.populated, options.texts);
   I18nManager.isRTL = stage.rtl === true;
   Object.assign(layoutWindow, stage.window, { fontScale });
   const container = document.createElement("div");
@@ -333,6 +377,7 @@ async function draw(
             onArrangeTasks: noop,
             onOpenTask: noop,
             onSearch: noop,
+            onSetUpManager: noop,
             onSettings: noop,
             onTabs: noop,
           }}
@@ -383,6 +428,46 @@ function capsuleOf(container: Element): Element {
 }
 
 describe("the drawer's layout", () => {
+  for (const stage of stages)
+    for (const scale of layoutTextSizes)
+      it(`stands the offer of a manager among the places on ${stage.name} at text size ${scale}`, async () => {
+        const { container, frames } = await draw(stage, scale);
+        const edge = (element: Element) => {
+          const box = frames.frame(element);
+          return stage.rtl ? box.x + box.width : box.x;
+        };
+        const chat = labelled(container, /^Personal manager/);
+        const tabs = textElement(container, "Tabs");
+        expect(edge(chat.querySelector('[data-testid="contact"]')!)).toBe(edge(glyph(tabs)));
+        expect(edge(textElement(chat, "Personal manager"))).toBe(edge(tabs));
+        if (scale === 1) expect(frames.cut(textElement(chat, "Personal manager"))).toBe(false);
+        expect(frames.frame(chat).height).toBeGreaterThanOrEqual(touchTarget);
+      });
+
+  for (const stage of stages)
+    for (const scale of layoutTextSizes)
+      it(`stands a chat at the head of a scrolled list, clear of Close, on ${stage.name} at text size ${scale}`, async () => {
+        const rest = await draw(stage, scale, { texts: true });
+        const newTask = rest.frames.frame(labelled(rest.container, /^New task$/));
+        const tab = labelled(rest.container, /^Tabs/);
+        geometry.away = rest.frames.frame(labelled(rest.container, /^Personal manager/)).height;
+        const { container, frames } = await draw(stage, scale, { texts: true });
+        const row = labelled(container, /^Personal manager/);
+        const box = frames.frame(row);
+        // In New task's place; the list keeps its place for it open.
+        expect(box).toMatchObject({ width: newTask.width, x: newTask.x, y: newTask.y });
+        // Beside Close, the largest text leaves the narrowest phones no room for all of its name.
+        if (scale === 1) expect(frames.cut(textElement(row, "Personal manager"))).toBe(false);
+        if (!stage.docked)
+          expect(overlaps(box, frames.frame(labelled(container, /^Close$/)))).toBe(false);
+        expect(frames.frame(labelled(container, /^Tabs/)).y).toBe(rest.frames.frame(tab).y);
+        // Yoga rounds a fractional height at each edge when text is scaled.
+        const tasks = rest.frames.frame(textElement(rest.container, "Tasks")).y;
+        expect(
+          Math.abs(frames.frame(textElement(container, "Tasks")).y - tasks),
+        ).toBeLessThanOrEqual(1);
+      });
+
   for (const stage of stages.filter((stage) => stage.rtl || stage.width <= 320 || stage.docked))
     for (const scale of layoutTextSizes)
       it(`lands each branch on the first line and ends at the last task on ${stage.name} at text size ${scale}`, async () => {
@@ -434,9 +519,9 @@ describe("the drawer's layout", () => {
         const singleLine = Math.min(...tasks.map((row) => frames.frame(row).height));
         const lead = (box: Rect) => (stage.rtl ? box.x + box.width : box.x);
         expect(lead(name)).toBeCloseTo(lead(title), 0);
-        expect(name.height).toBeCloseTo(title.height, 0);
         expect(group.width).toBeCloseTo(task.width, 0);
         // Yoga rounds fractional line heights at each edge when text is scaled.
+        expect(Math.abs(name.height - title.height)).toBeLessThanOrEqual(1);
         expect(Math.abs(group.y + group.height - task.y)).toBeLessThanOrEqual(1);
         expect(Math.abs(group.height - singleLine)).toBeLessThanOrEqual(1);
         const count = frames.frame(textElement(heading, "0"));

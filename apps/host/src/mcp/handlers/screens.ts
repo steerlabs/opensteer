@@ -14,12 +14,7 @@ import type { Kysely } from "kysely";
 import type { AgentWorkService } from "../../agent-work/agent-work-service.js";
 import { agentCommandScope } from "../../commands/dispatch.js";
 import type { TabActor, TabServicePort } from "../../tabs/ports.js";
-import {
-  callerLineage,
-  callerReader,
-  connectionAuthorityForLineage,
-  type AgentCaller,
-} from "../agent-caller.js";
+import { callerLineage, connectionAuthorityForLineage, type AgentCaller } from "../agent-caller.js";
 import { operationId, runAdmission } from "../operations.js";
 import { directResult, requireDirectWork } from "./direct.js";
 import { agentActor, tabActor } from "./tabs.js";
@@ -120,7 +115,6 @@ export class ScreenTools {
     if ("taskId" in target) {
       const connectionAuthority = connectionAuthorityForLineage(caller);
       const task = await this.#store.readTask(
-        callerReader(caller),
         target.taskId,
         caller.userId as UserId,
         connectionAuthority ? { connectionAuthority } : undefined,

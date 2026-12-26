@@ -4,7 +4,7 @@ import {
   maximumLocalServerFolderFiles,
   packageRegisteredServer,
   pluginPackageFormat,
-  readPluginSnapshot,
+  readPluginSnapshotWithoutFormat,
   readVerifiedPluginSnapshot,
   storePluginSnapshot,
   type LocalServerPackageRegistration,
@@ -18,7 +18,7 @@ import {
   type ComputerFolder,
   type RunnerId,
 } from "@opensteer/core";
-import type { PluginStore } from "@opensteer/database";
+import type { PluginLaunchPackage, PluginStore } from "@opensteer/database";
 import type { LocalMcpLaunch } from "@opensteer/integration-core/local-mcp";
 import { localMcpLaunchDigest } from "@opensteer/integration-core/digest";
 import { RunnerConnectionIdSchema, type AppRuntimeSpec } from "@opensteer/protocol";
@@ -30,6 +30,7 @@ import {
 } from "@opensteer/shared/appArchive";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
+import { existsSync } from "node:fs";
 import { basename, join, posix, win32 } from "node:path";
 import { Readable } from "node:stream";
 import { z } from "zod";
@@ -48,6 +49,30 @@ const pageSize = 500;
 
 function pathFor(path: string) {
   return /^[A-Za-z]:[\\/]/u.test(path) || path.startsWith("\\\\") ? win32 : posix;
+}
+
+/** It holds the person's notes and every other project. */
+const agentHomeRefused = () =>
+  refused(
+    "bad_request",
+    "Agent home itself can't be published. Name the plugin's own folder in it, or for a page one HTML file.",
+  );
+
+/**
+ * A path as Agent home counts it. Agents know folders by their full path too, and one inside
+ * Agent home names the same folder. Never Agent home itself, however it is written.
+ */
+export function fromAgentHome(root: ComputerFolder, path: string): string {
+  const paths = pathFor(root.path);
+  if (!paths.relative(root.path, paths.resolve(root.path, path))) throw agentHomeRefused();
+  if (!paths.isAbsolute(path)) return path;
+  // Through a link, `link/../pages` is not `pages`: never resolved here.
+  if (path.split(/[\\/]/u).includes(".."))
+    throw refused("bad_request", `${path} must name its folder without "..".`);
+  const relative = paths.relative(root.path, path);
+  if (paths.isAbsolute(relative) || relative.split(paths.sep)[0] === "..")
+    throw refused("bad_request", `${path} is outside Agent home (${root.path}).`);
+  return relative.split(paths.sep).join("/");
 }
 
 export function serverSourceFolder(root: ComputerFolder, path: string, target?: RunnerId) {
@@ -108,8 +133,11 @@ export async function collectAppSources(
       cursor = page.cursor ?? undefined;
     } while (cursor);
   }
+  const segments = serverFolderRelativeSegments(input.agentHome, input.folder);
+  // A server published before that was refused is packed anew when it is moved or shared.
+  if (!segments.length) throw agentHomeRefused();
   let folderKey = "";
-  for (const segment of serverFolderRelativeSegments(input.agentHome, input.folder)) {
+  for (const segment of segments) {
     let found = false;
     for await (const entry of entries(folderKey)) {
       if (entry.name !== segment) continue;
@@ -217,8 +245,11 @@ export interface ServerSourceOptions {
     readonly isCurrent: (identity: SyncIdentity) => boolean;
     readonly versions: () => Promise<readonly { readonly digest: string }[]>;
   };
-  /** The packages whose versions name them without a digest format. */
-  readonly packages?: Pick<PluginStore, "packagesWithoutFormat" | "renamePackage">;
+  /** The packages an update left without a digest format, or without their registration. */
+  readonly packages?: Pick<
+    PluginStore,
+    "packagesWithoutFormat" | "renamePackage" | "launchPackages" | "replaceLaunchPackage"
+  >;
 }
 
 export class ServerSources {
@@ -238,6 +269,14 @@ export class ServerSources {
           ({ path, content, mode }) => ({ path, mode: mode ?? 0o644, bytes: Buffer.from(content) }),
         )
       : [];
+    return this.#store(files, launch);
+  }
+
+  /** Stores a package's files and, for a server the computer starts, its registration. */
+  async #store(
+    files: Awaited<ReturnType<typeof readVerifiedPluginSnapshot>>,
+    launch?: LocalServerPackageRegistration,
+  ) {
     if (launch) {
       if (files.some(({ path }) => path === localServerRegistrationFile))
         throw refused(
@@ -259,18 +298,53 @@ export class ServerSources {
   /**
    * A package stored before its version recorded the format of its digest is named by a digest
    * no reader accepts now. Each is stored again, once, under the digest its files make today, and
-   * the versions and server launches that named it name that one.
+   * the versions and server launches that named it name that one. One from before #668 (2026-11-18)
+   * also lacks the registration its computer checks a launch against: it gets the one its version
+   * records, once. One that cannot be read or registered, or whose files are not the ones its digest
+   * names, stays as it is, is said in the log, and is tried again at the next start.
    */
   async upgradePackages(): Promise<void> {
     const { packages, snapshotDirectory } = this.options;
-    for (const from of (await packages?.packagesWithoutFormat()) ?? [])
+    if (!packages) return;
+    const left = new Set<string>();
+    for (const from of await packages.packagesWithoutFormat())
       await Promise.resolve()
-        .then(() => readPluginSnapshot(join(snapshotDirectory, digestSchema.parse(from))))
+        .then(() =>
+          readPluginSnapshotWithoutFormat(join(snapshotDirectory, digestSchema.parse(from)), from),
+        )
         .then((files) => storePluginSnapshot(snapshotDirectory, files))
         .then(
-          (to) => packages!.renamePackage({ from, to: basename(to), format: pluginPackageFormat }),
-          (error) => console.warn(`The plugin package ${from} could not be stored again`, error),
+          (to) => packages.renamePackage({ from, to: basename(to), format: pluginPackageFormat }),
+          (error) => {
+            left.add(from);
+            console.warn(`The plugin package ${from} could not be stored again`, error);
+          },
         );
+    for (const { pluginId, version, digest: from, launch } of await packages.launchPackages()) {
+      if (left.has(from)) continue;
+      await this.#registered(from, launch)
+        .then(async (to) => {
+          if (to !== from)
+            await packages.replaceLaunchPackage({
+              pluginId,
+              version,
+              from,
+              to,
+              format: pluginPackageFormat,
+            });
+        })
+        .catch((error: unknown) =>
+          console.warn(`The server package ${from} could not be registered`, error),
+        );
+    }
+  }
+
+  /** The package itself, or, where it holds no registration, the same files with one. */
+  async #registered(digest: string, launch: PluginLaunchPackage["launch"]): Promise<string> {
+    const { snapshotDirectory } = this.options;
+    const root = join(snapshotDirectory, digestSchema.parse(digest));
+    if (existsSync(join(root, localServerRegistrationFile))) return digest;
+    return this.#store(await readVerifiedPluginSnapshot(root, digest), launchRegistration(launch));
   }
 
   packageSource(spec: AppRuntimeSpec): AppRuntimeSpec["packageSource"] {
@@ -368,3 +442,18 @@ export class ServerSources {
 }
 
 type TokenTimes = typeof SignedTokenClaimsSchema.shape;
+
+/**
+ * The registration a recorded launch came from. A launch names its own program by its place in the
+ * package and carries the package's folders in its environment; a registration does neither.
+ */
+function launchRegistration(launch: PluginLaunchPackage["launch"]) {
+  if (launch.type === "streamable-http")
+    return LocalServerPackageRegistrationSchema.parse({ name: "server", url: launch.url });
+  const { type: _type, packageDigest: _digest, pluginId: _plugin, command, env, ...rest } = launch;
+  const { PLUGIN_ROOT: _root, PLUGIN_DATA: _data, ...declared } = env;
+  return LocalServerPackageRegistrationSchema.parse({
+    name: "server",
+    launch: { ...rest, command: command.replace(/^\$\{PLUGIN_ROOT\}\//u, "./"), env: declared },
+  });
+}

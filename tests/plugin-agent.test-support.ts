@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
   createId,
@@ -48,6 +49,7 @@ import { PluginOwnerApi } from "../apps/host/src/plugins/plugin-owner-api.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import { PluginCatalog } from "../apps/host/src/plugins/plugin-catalog.js";
 import { CatalogFeed } from "@opensteer/plugin-engine-catalog/feed";
+import { RealtimeHub } from "../packages/orchestration/src/index.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
 import { AgentWorkService } from "../apps/host/src/agent-work/agent-work-service.js";
 import { PluginExecutions } from "../apps/host/src/plugins/plugin-executions.js";
@@ -58,6 +60,7 @@ import { exportPluginSource } from "../apps/host/src/plugins/plugin-source.js";
 import type { AgentCaller, RunCaller } from "../apps/host/src/mcp/agent-caller.js";
 import { fixtureConnectionCaller } from "./connection-caller.test-support.js";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
+import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 
 /** What a test replaces, or a hook puts in place anew: an import cannot be assigned to. */
@@ -105,6 +108,8 @@ export let plugin: string;
 export let homeFiles: AgentHomeFiles;
 export let home: EngineHome;
 export const events = new EventEmitter();
+/** Tells what each commit changed, as a Home does. */
+export const realtime = new RealtimeHub();
 export const errors: unknown[] = [];
 const enginePhases: string[] = [];
 export let effects = 0;
@@ -232,10 +237,14 @@ export function createPluginService(dataDirectory = directory) {
     owner: "personal",
     credentialKey: new Uint8Array(32).fill(2),
     origin: "https://fixture.invalid",
+    // Windows says what became of an engine only when its supervisor started it, as in the app.
+    ...(process.platform === "win32"
+      ? { processSupervisorPath: process.env[processSupervisorExecutableVariable]! }
+      : {}),
     npmRegistry: registry.origin,
     selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
-    bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
+    bridge: fileURLToPath(new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url)),
     authorize: async (input, signal) => {
       const result = await wired.authority.authorize(input, signal);
       await wired.authorizationWait?.(input);
@@ -568,7 +577,8 @@ export const ruleFor = (
 // SIGUSR2 terminates the test engine without its shutdown handler. These cases
 // need crash recovery. SIGKILL has its own test for suppressing a restart.
 export function crashEngine(pid: number) {
-  process.kill(pid, "SIGUSR2");
+  // Windows knows no such signal: there an engine that was ended just exits.
+  process.kill(pid, process.platform === "win32" ? "SIGKILL" : "SIGUSR2");
 }
 /** Gives a test file its own Home with the fixture plugin installed. */
 export function usePluginAgentHome() {
@@ -623,7 +633,7 @@ export function usePluginAgentHome() {
     await ownTestDatabaseProducer(clone.url, async () => ({ close: () => wired.service.close() }));
     wired.executions = createPluginExecutions(wired.service);
     installPersonalMutationHooks(database, {
-      wake: () => {},
+      wake: (notice) => realtime.wake(notice.head, notice.changedScopes),
       onFailure: (error) => errors.push(error),
       react: (reaction) => {
         if (

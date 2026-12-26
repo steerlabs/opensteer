@@ -7,7 +7,6 @@ import {
   RunnerConnectionLeaseIdSchema,
   ShellSessionIdSchema,
   ShellModuleToHostMessageSchema,
-  shellDataMessageMaxBytes,
   type RunnerAuxiliaryFrameFence,
   type ShellModuleEvent,
 } from "@opensteer/protocol";
@@ -168,7 +167,7 @@ describe("ShellModuleHandler", () => {
     expect(source.isPaused()).toBe(true);
   });
 
-  it("pauses input only for writable backpressure or the queue cap", async () => {
+  it("pauses input only while some of it waits, and loses none however much arrives", async () => {
     const host = await fakeDataHost();
     const connect = async (): Promise<{
       readonly client: WebSocket;
@@ -238,33 +237,34 @@ describe("ShellModuleHandler", () => {
     congestedPump.stop();
     congested.client.terminate();
 
-    const capped = await connect();
-    const cappedPause = vi.spyOn(capped.source, "pause");
-    let releaseCapped: (() => void) | undefined;
-    const cappedDestination = new Writable({
-      highWaterMark: 2 * 1024 * 1024,
-      write(_chunk, _encoding, callback) {
-        releaseCapped = callback;
-      },
+    // An upload of three times what the queue holds, to a helper that is slow to begin.
+    const upload = await connect();
+    const paused = Promise.withResolvers<void>();
+    const pause = upload.source.pause.bind(upload.source);
+    vi.spyOn(upload.source, "pause").mockImplementation(() => {
+      pause();
+      paused.resolve();
     });
-    const cappedPump = pumpWebSocketToWritable(capped.source, cappedDestination, (error) => {
-      throw error;
-    });
-    const cappedReceived = Promise.withResolvers<void>();
-    let cappedMessages = 0;
-    capped.source.on("message", () => {
-      cappedMessages += 1;
-      if (cappedMessages === 4) cappedReceived.resolve();
-    });
-    for (let index = 0; index < 4; index += 1) {
-      capped.client.send(Buffer.alloc(shellDataMessageMaxBytes));
-    }
-    await cappedReceived.promise;
-    expect(cappedPause).toHaveBeenCalled();
-    expect(cappedDestination.writableNeedDrain).toBe(false);
-    releaseCapped?.();
-    cappedPump.stop();
-    capped.client.terminate();
+    const chunk = Buffer.alloc(100_000);
+    const messages = 32;
+    const finished = Promise.withResolvers<void>();
+    let written = 0;
+    const uploadPump = pumpWebSocketToWritable(
+      upload.source,
+      new Writable({
+        highWaterMark: 2 * 1024 * 1024,
+        write(data: Buffer, _encoding, callback) {
+          written += data.byteLength;
+          if (written === messages * chunk.byteLength) finished.resolve();
+          void paused.promise.then(() => callback());
+        },
+      }),
+      finished.reject,
+    );
+    for (let index = 0; index < messages; index += 1) upload.client.send(chunk);
+    await finished.promise;
+    uploadPump.stop();
+    upload.client.terminate();
   });
 
   it("writes one init frame before pumping bytes and opens only after ready plus data attach", async () => {

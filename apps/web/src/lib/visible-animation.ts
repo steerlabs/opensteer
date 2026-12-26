@@ -18,7 +18,7 @@ function syncWebAnimations(animation: ObservedAnimation, running: boolean): void
     if (running) {
       if (animation.pausedAnimations.has(anim)) {
         animation.pausedAnimations.delete(anim);
-        anim.play();
+        if (anim.playState === "paused") anim.play();
       }
     } else if (anim.playState === "running") {
       animation.pausedAnimations.add(anim);
@@ -112,7 +112,8 @@ export function observeVisibleAnimation(
 
 /**
  * Pauses off-screen and hidden CSS/pseudo-element animations through the Web Animations API
- * without mutating DOM attributes or inline styles.
+ * without mutating DOM attributes or inline styles. An element has one owner: watched twice at
+ * once, it can stay paused.
  *
  * Designed as a React 19 ref callback (returns a cleanup function).
  */
@@ -141,7 +142,11 @@ export function observeOffscreenCssAnimation(
     if (animations.get(element) !== animation) return;
     animations.delete(element);
     if (observer && typeof observer.unobserve === "function") observer.unobserve(element);
-    syncWebAnimations(animation, true);
+    // React calls this before it takes a leaving element out, when looking up an animation lays the
+    // whole page out, once per element. After the commit only an element that stays is looked at.
+    queueMicrotask(() => {
+      if (element.isConnected) syncWebAnimations(animation, true);
+    });
     releaseObserverIfIdle();
   };
 }

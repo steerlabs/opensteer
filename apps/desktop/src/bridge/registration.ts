@@ -320,6 +320,8 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   };
   register(desktopBridgeChannels.interfaceMounted, (event, envelope) => {
     const caller = assertAuthorizedRenderer(context, event, envelope);
+    // The release launch check waits for this: a window can be up with nothing in it.
+    options.log?.("desktop.interface.mounted", { ui: caller.kind });
     if (
       caller.kind === "home" &&
       typeof envelope.documentToken === "string" &&
@@ -377,11 +379,18 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     const record = RealtimeFrameDiagnosticSchema.parse(envelope.input);
     if (!isRealtimeFrameMetadata(record))
       throw new Error("A realtime diagnostic may only name what the wire schemas declare.");
-    const { event: name, issuePaths, ...fields } = record;
+    const { errorFrames, errorName, event: name, issuePaths, ...read } = record;
     const suppressed = admitRealtimeDiagnostic();
     if (suppressed === null) return;
     try {
-      options.log?.(name, { ...fields, issuePaths: issuePaths.join(";"), suppressed });
+      const fields: Record<string, string | number | boolean> = {
+        ...read,
+        issuePaths: issuePaths.join(";"),
+        suppressed,
+      };
+      if (errorFrames !== undefined) fields.errorFrames = errorFrames.join(";");
+      if (errorName !== undefined) fields.errorName = errorName;
+      options.log?.(name, fields);
     } catch {
       /* Diagnostics must not affect the channel they describe. */
     }

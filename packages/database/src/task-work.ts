@@ -8,10 +8,10 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { sql, type RawBuilder } from "kysely";
+import { executePrepared } from "./connection.js";
 import type { PersonalMutationTransaction } from "./personal-mutation.js";
 import { connectionRequests } from "./request-agent-response.js";
 import type { ThreadCallerAuthority } from "./thread-caller.js";
-import { readerSees, type TaskReader } from "./task-reader.js";
 import { outstandingDelegation, runHoldsCompletion } from "./work-predicates.js";
 
 const activeStatuses = sql.join(nonTerminalRunStatuses.map((status) => sql.lit(status)));
@@ -28,7 +28,6 @@ export async function readAgentTaskWork(
   threadIds: readonly ThreadId[],
   options: {
     readonly ownerId: UserId;
-    readonly reader: TaskReader;
     readonly lineageConnectionId?: string;
     readonly connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
   },
@@ -51,7 +50,6 @@ export async function readAgentTaskWork(
           ? sql``
           : sql`and visible.origin_connection_id = ${options.lineageConnectionId}`
       }
-      and ${readerSees(options.reader, sql.ref("visible.origin_connection_id"))}
   )`,
     requests
       ? sql<boolean>`t.pending_request_count > 0 and exists (
@@ -94,7 +92,7 @@ async function readWork(
   asking = sql<boolean>`t.pending_request_count > 0`,
 ): Promise<Map<ThreadId, TaskWork>> {
   if (!threadIds.length && !subtreeIds.length) return new Map();
-  const { rows } = await sql<WorkRow>`
+  const query = sql<WorkRow>`
     with recursive
     ${
       subtreeIds.length
@@ -177,7 +175,8 @@ async function readWork(
       from execution_nodes n
       where n.run_id = r.id and n.status = 'running'
     ) n
-  `.execute(tx);
+  `;
+  const { rows } = await executePrepared(tx, query);
   return new Map(
     rows.map((row) => [
       row.id,

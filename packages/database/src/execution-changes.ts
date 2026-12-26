@@ -52,6 +52,7 @@ export const transcriptRunColumns = [
   "providerRetry",
   "maintenance",
   "phase",
+  "personWaited",
   "finishIntent",
   "inputTokens",
   "outputTokens",
@@ -89,6 +90,7 @@ export function describeTranscriptRun(
   const usage = runUsageFromRow(run);
   const view = {
     status,
+    personWaited: run.personWaited,
     ...(run.executionChange
       ? {
           executionChange:

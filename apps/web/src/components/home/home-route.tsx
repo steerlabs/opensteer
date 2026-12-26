@@ -6,14 +6,20 @@ import {
   blockedChoiceReason,
   enqueueDraft,
   localRow,
+  managerStart,
+  managerWords,
   placementForSelection,
+  startHeldBack,
+  startUnderWay,
+  writtenForChat,
   type NewTaskExecution,
 } from "@opensteer/client/host";
 import {
   useClientConnection,
   useHomeSuggestions,
+  useHostSelector,
+  useManagerSetUp,
   useTaskStarts,
-  useWakeForPerson,
   useWorkspaceWake,
 } from "@opensteer/client/react";
 import { clientScopeKey } from "@opensteer/client/connections";
@@ -23,6 +29,7 @@ import {
   composerDrafts,
   holdsContent,
   homeDraftId,
+  managerDraftId,
   useDraftPick,
 } from "../composer-drafts.js";
 import { HeldStarts } from "../agent-activity.js";
@@ -37,7 +44,7 @@ import { cloudComputerStarting } from "@opensteer/client/computers";
 import { hostMessageOutbox, rememberFreePick } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { ActionNotDone } from "../use-action.js";
-import { AreaHeader, NewTaskMark } from "../workspace/conversation-header.js";
+import { AreaHeader, NewContactMark, NewTaskMark } from "../workspace/conversation-header.js";
 import { homeChoice } from "../workspace/navigation.js";
 import { SheetHandle } from "../workspace/sheet-handle.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
@@ -54,7 +61,7 @@ type ComposerSuggestion = { readonly key: number; readonly text: string; readonl
 
 /** Home: what should your agent do, and the composer that starts it. */
 export function HomeRoute() {
-  const { snapshot } = useShell();
+  const { hostClient, snapshot } = useShell();
   const [params, setParams] = useSearchParams();
   const { state } = useLocation();
   const draftId = params.get("draft") ?? homeDraftId;
@@ -62,11 +69,16 @@ export function HomeRoute() {
     kind: "task",
     draftId,
   });
+  const manager = draftId === managerDraftId;
+  const { chatId, held } = useManagerSetUp(hostClient, manager);
   const rawFolderParam = params.get("folder");
   const initialFolder = rawFolderParam ? normalizeThreadFolder(rawFolderParam) : null;
   const groupId = params.get("group");
   // A group deleted since the address was made is no group.
-  const group = snapshot.taskGroups?.find(({ id }) => id === groupId) ?? null;
+  const group = useHostSelector(
+    hostClient,
+    (state) => state.taskGroups?.find(({ id }) => id === groupId) ?? null,
+  );
   const sheet = useHomeSheet();
   const place: HomeDraftProps["onPlace"] = (change) => {
     const next = new URLSearchParams(params);
@@ -76,16 +88,35 @@ export function HomeRoute() {
     // The same entry, so the page beside Home keeps what it saved there.
     setParams(next, { replace: true, state });
   };
+  if (chatId !== null) return <ToChat from={draftKey} threadId={chatId} />;
   return (
     <HomeDraft
       draftKey={draftKey}
       folder={initialFolder}
       group={group}
+      held={held}
       key={draftKey ?? draftId}
+      manager={manager}
       onPlace={place}
       sheet={sheet}
     />
   );
+}
+
+/** Whoever has a chat goes on in it, with what they wrote here. */
+function ToChat({ from, threadId }: { readonly from: string | null; readonly threadId: string }) {
+  const { snapshot } = useShell();
+  const { nav } = useWorkspace();
+  const go = useEffectEvent(() => {
+    const to = composerDraftKeyFor(snapshot.deploymentId, snapshot.user?.id ?? null, {
+      kind: "thread",
+      threadId,
+    });
+    if (from && to) void composerDrafts.move(from, to, writtenForChat).catch(() => undefined);
+    nav.openConversation(nav.threadPath(threadId), { replace: true });
+  });
+  useEffect(() => go(), [threadId]);
+  return null;
 }
 
 /**
@@ -106,8 +137,14 @@ interface HomeDraftProps {
   readonly folder: string | null;
   /** The group of the person's the task starts in. */
   readonly group: TaskGroupView | null;
+  /** The task is a personal manager, being set up: a chat on the main computer. */
+  readonly manager: boolean;
+  /** What this device holds of the manager's first message. */
+  readonly held: ReturnType<typeof useManagerSetUp>["held"];
   /** Starts it in another folder (null: Agent home) or another group of the person's (null: none). */
   readonly onPlace: (place: {
+    /** Null: the new task itself, not a draft kept apart from it. */
+    readonly draft?: null;
     readonly folder?: string | null;
     readonly group?: string | null;
   }) => void;
@@ -117,12 +154,19 @@ interface HomeDraftProps {
 function HomeDraft(props: HomeDraftProps) {
   const { hostClient, snapshot } = useShell();
   const navigate = useNavigate();
-  const { draftKey, sheet } = props;
+  const { draftKey, held, manager, sheet } = props;
+  const title = manager ? managerWords.name : "New task";
+  const mark = manager ? <NewContactMark name={title} /> : <NewTaskMark />;
   const { state } = useLocation();
   const [suggestion, setSuggestion] = useState<ComposerSuggestion | null>(() =>
-    typeof state?.interfaceTask === "string"
-      ? { key: 0, text: state.interfaceTask, home: true }
-      : null,
+    manager
+      ? // Its first words are there to send as they are, or to change, till they are sent.
+        held !== null
+        ? null
+        : { key: 0, text: managerWords.hello, home: true }
+      : typeof state?.interfaceTask === "string"
+        ? { key: 0, text: state.interfaceTask, home: true }
+        : null,
   );
   const hasDraftContent = useSyncExternalStore(composerDrafts.subscribeContent, () => {
     const draft = draftKey && composerDrafts.read(draftKey);
@@ -130,10 +174,11 @@ function HomeDraft(props: HomeDraftProps) {
   });
   const { starters, dismiss } = useHomeSuggestions(hostClient);
   const asked = useHomeAsks(hostClient).length > 0;
-  const firstRun =
-    snapshot.tasks !== null &&
-    snapshot.tasks.entries.length === 0 &&
-    snapshot.activeTasks.length === 0;
+  const firstRun = useHostSelector(
+    hostClient,
+    (state) =>
+      state.tasks !== null && state.tasks.entries.length === 0 && state.activeTasks.length === 0,
+  );
   return (
     <TasksHome
       composer={
@@ -146,21 +191,25 @@ function HomeDraft(props: HomeDraftProps) {
               setSuggestion((current) => (current?.key === key ? null : current))
             }
             suggestion={suggestion}
+            waits={held === "sending" && hasDraftContent}
           />
         </ComposerNoticeArea>
       }
       firstRun={firstRun}
+      contact={
+        manager ? { name: title, intro: managerWords.intro, note: managerWords.model } : null
+      }
       header={
         sheet ? (
           <SheetHandle
-            mark={<NewTaskMark />}
+            mark={mark}
             onToggle={sheet.setOpen}
             open={sheet.open}
-            title="New task"
+            title={title}
             tone={asked ? "asking" : null}
           />
         ) : (
-          <AreaHeader hostClient={hostClient} mark={<NewTaskMark />} title="New task" />
+          <AreaHeader hostClient={hostClient} mark={mark} title={title} />
         )
       }
       // Unknown until the first accounts read lands; none connected only after it says so. A Cloud
@@ -181,16 +230,23 @@ function HomeDraft(props: HomeDraftProps) {
       }}
       sheet={sheet ? (sheet.open ? "open" : "closed") : null}
       starters={starters}
-      startersHidden={hasDraftContent}
+      startersHidden={hasDraftContent || manager}
     />
   );
 }
 
-function placeholderFor(execution: NewTaskExecution, canCreate: boolean): string {
+/** `ready` once it can be sent, or why it can't. */
+function placeholderFor(
+  execution: NewTaskExecution,
+  canCreate: boolean,
+  ready: string,
+  /** The models here were read; until then, none being chosen says nothing about them. */
+  modelsRead: boolean,
+): string {
   if (!canCreate) return "This computer can’t start tasks right now.";
   return (
     blockedChoiceReason(execution) ??
-    (execution.selection ? "Ask Opensteer to…" : "Choose an available model to start.")
+    (execution.selection || !modelsRead ? ready : "Choose an available model to start.")
   );
 }
 
@@ -198,19 +254,24 @@ function NewTaskComposer({
   draftKey,
   folder,
   group,
+  manager,
   onPlace,
   onSuggestionApplied,
   suggestion,
+  waits,
 }: HomeDraftProps & {
   readonly onSuggestionApplied: (key: number) => void;
   readonly suggestion: ComposerSuggestion | null;
+  /** The first message is on its way, and this one goes to the chat it makes. */
+  readonly waits: boolean;
 }) {
   const { nav } = useWorkspace();
   const shell = useShell();
   const { hostClient, snapshot } = shell;
+  const groups = useHostSelector(hostClient, (state) => state.taskGroups);
   const { deploymentId } = snapshot;
   const userId = snapshot.user?.id ?? null;
-  const { scope } = useClientConnection(hostClient.connection);
+  const { phase, scope } = useClientConnection(hostClient.connection);
   const scopeKey = clientScopeKey(scope);
   const outbox = hostMessageOutbox(hostClient);
   const starts = useTaskStarts(outbox);
@@ -232,6 +293,8 @@ function NewTaskComposer({
   } = useNewTaskExecution(shell, pick, folder ? null : agentHome, {
     scope: scopeKey,
     target: draft?.workspaceTarget,
+    // A manager works in Agent home.
+    main: manager,
   });
   const pickerActions = useModelPickerActions(hostClient, shell.reportFailure);
   const {
@@ -241,20 +304,26 @@ function NewTaskComposer({
   } = execution;
   const activeComputer = execution.computers.selected;
   const wake = useWorkspaceWake(hostClient, activeComputer, chosenEnvironmentId, scopeKey, {
+    opens: "new",
     target,
     home: execution.computers.options.find((item) => item.home),
     select: pickComputer,
   });
-  const wakeComputer = useWakeForPerson(hostClient, activeComputer, "new");
   const startingSelection = wake && !wake.sends ? null : selection;
   const canCreateThread = canCreate && startingSelection !== null;
   const inputRef = useRef<HTMLElement | null>(null);
-  const sendBlocked = outbox
-    ? execution.accessReason
-    : presentClientIssue({ code: "storage-unavailable" }).title;
+  const [leaving, setLeaving] = useState(false);
+  // While these words are the ones leaving, they are not what waits.
+  const sendBlocked =
+    waits && !leaving
+      ? managerWords.onItsWay
+      : outbox
+        ? execution.accessReason
+        : presentClientIssue({ code: "storage-unavailable" }).title;
   /** Where the task would work, once it is started. */
+  const workFolder = manager ? managerStart.folder : folder;
   const workPlace = activeEnvironmentId
-    ? { environmentId: activeEnvironmentId, ...(folder ? { folder } : {}) }
+    ? { environmentId: activeEnvironmentId, ...(workFolder ? { folder: workFolder } : {}) }
     : null;
   const attachmentTarget =
     draftKey && deploymentId
@@ -298,17 +367,30 @@ function NewTaskComposer({
     };
   }, [draftKey, suggestion]);
 
-  // The task just sent opens once the Home has made it, unless the person is writing another.
+  // A manager is set up once: Back goes past where it was, not to another.
+  const openTask = (threadId: string) =>
+    nav.openConversation(nav.threadPath(threadId), manager ? { replace: true } : undefined);
+  // A task that had to wait, or whose id its Home picks (one without `task-id-v1`), opens once the
+  // Home has made it, unless the person is writing another.
   const [sentKey, setSentKey] = useState<string | null>(null);
   const startedId = sentKey === null ? undefined : starts.started.get(sentKey)?.threadId;
   const openStarted = useEffectEvent((threadId: string) => {
     setSentKey(null);
     const written = draftKey ? composerDrafts.read(draftKey) : null;
-    if (!written || !holdsContent(written)) nav.openConversation(nav.threadPath(threadId));
+    if (!written || !holdsContent(written)) openTask(threadId);
   });
   useEffect(() => {
     if (startedId !== undefined) openStarted(startedId);
   }, [startedId]);
+
+  // Someone who went elsewhere while it was being saved stays there.
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
 
   // The whole new task goes to this device's outbox, its AI included, and leaves the draft there.
   const startThread = async (
@@ -335,6 +417,7 @@ function NewTaskComposer({
           accessMode: execution.accessMode,
           folder,
           groupId: group?.id,
+          manager,
           selection: startingSelection,
         },
       ),
@@ -348,18 +431,49 @@ function NewTaskComposer({
         },
       },
     );
+    // On its way, its task opens at once: the view draws it until the Home has made it.
+    const start = outbox.getSnapshot().messages.find(({ localId }) => localId === key);
+    const threadId =
+      start && startUnderWay(start, hostClient.connection.getSnapshot().phase)
+        ? start.command.threadId
+        : undefined;
+    if (threadId && here.current) openTask(threadId);
     rememberFreePick(hostClient, startingSelection);
     const cleared = await composerDrafts.consume(draftKey, draftRevision, assertLogin, sentPick);
     if (cleared) {
-      setSentKey(key);
+      if (!threadId) setSentKey(key);
       releaseWorkspace();
       void outbox.forgetHandoff(submittingScope, key).catch(() => {});
     }
     return cleared;
   };
+  // One that stands here again brings what was written in its task meanwhile, as a draft of its own
+  // where something else is being written.
+  const heldBack = starts.rows.filter((row) => row.command.threadId && startHeldBack(row, phase));
+  const bringWritten = useEffectEvent(() => {
+    const draft = (target: Parameters<typeof composerDraftKeyFor>[2]) =>
+      composerDraftKeyFor(deploymentId, userId, target);
+    for (const { command } of heldBack) {
+      const threadId = command.threadId!;
+      const chat = command.type === "thread.start" && command.chat;
+      const from = draft({ kind: "thread", threadId });
+      const to = draft({ kind: "task", draftId: chat ? managerDraftId : homeDraftId });
+      const own = draft({ kind: "task", draftId: threadId });
+      if (from && to && own) void composerDrafts.moveApart(from, to, own).catch(() => undefined);
+    }
+  });
+  useEffect(() => bringWritten(), [heldBack.map(({ localId }) => localId).join()]);
+
+  // One on its way is drawn in the task it opened. The page that sets a manager up shows its own.
+  const elsewhere = !manager || leaving;
   const startEntries = useMemo(
-    () => (userId ? starts.rows.map((row) => localRow(row, userId)) : []),
-    [starts.rows, userId],
+    () =>
+      userId
+        ? starts.rows
+            .filter((row) => !(elsewhere && row.command.threadId && startUnderWay(row, phase)))
+            .map((row) => localRow(row, userId))
+        : [],
+    [elsewhere, phase, starts.rows, userId],
   );
   return (
     <>
@@ -369,8 +483,14 @@ function NewTaskComposer({
           entries={startEntries}
           onRestored={(key) => {
             const command = starts.rows.find(({ localId }) => localId === key)?.command;
-            if (command?.type === "thread.start")
-              onPlace({ folder: command.folder ?? null, group: command.groupId ?? null });
+            if (command?.type !== "thread.start") return;
+            if (command.chat) nav.openConversation("/", { draftId: managerDraftId });
+            else
+              onPlace({
+                draft: null,
+                folder: command.folder ?? null,
+                group: command.groupId ?? null,
+              });
           }}
           viewerUserId={userId}
         />
@@ -382,7 +502,8 @@ function NewTaskComposer({
         computer={computer}
         folder={folder}
         group={group}
-        groups={snapshot.taskGroups}
+        groups={groups}
+        hidden={manager}
         hostClient={hostClient}
         onClearFolder={() => {
           onPlace({ folder: null });
@@ -411,10 +532,24 @@ function NewTaskComposer({
             setEditorVersion((version) => version + 1);
           }}
           connection={hostClient.connection}
-          onSend={startThread}
-          onWrite={wakeComputer}
+          onSend={(...sent) => {
+            setLeaving(true);
+            return startThread(...sent).finally(() => setLeaving(false));
+          }}
+          onWrite={wake?.onWrite}
           placeContext={placeContext}
-          placeholder={wake ? "Write a task…" : placeholderFor(execution, canCreate)}
+          placeholder={
+            wake
+              ? manager
+                ? managerWords.placeholder
+                : "Write a task…"
+              : placeholderFor(
+                  execution,
+                  canCreate,
+                  manager ? managerWords.placeholder : "Ask Opensteer to…",
+                  shell.executionResourcesLoaded !== false,
+                )
+          }
           references={(query) => personalReferenceCandidates(hostClient, query)}
           commands={
             startingSelection
@@ -431,7 +566,8 @@ function NewTaskComposer({
               : null
           }
           sendBlocked={sendBlocked}
-          sendLabel="Start task"
+          sendLabel={manager ? managerWords.start : "Start task"}
+          variant={manager ? "conversation" : "work"}
         />
       </TaskPlace>
       <UsageNotice

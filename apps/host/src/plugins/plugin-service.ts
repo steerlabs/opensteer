@@ -22,8 +22,11 @@ import {
   engineActiveVersions,
   engineDemand,
   engineInventoryEmpty,
+  enginePluginIcons,
   type EngineInventory,
 } from "./engine-storage.js";
+import { pluginIconSources } from "./plugin-icons.js";
+import type { homePluginIcons } from "./plugin-icon-reader.js";
 import {
   engineProcessGroupGone,
   engineProcessMachineId,
@@ -251,6 +254,7 @@ export class PluginService {
   #wakeTimer: ReturnType<typeof setTimeout> | undefined;
   #idleStop: { child: ChildProcess; dueInMs: number | null } | undefined;
   #stopping: Promise<void> | undefined;
+  #readIcons: Promise<ReturnType<typeof homePluginIcons>> | undefined;
   #streams = 0;
   #activity = 0;
   #lastActivity = Date.now();
@@ -708,12 +712,23 @@ export class PluginService {
       );
     };
     child.once(supervisor ? "close" : "exit", ended);
-    const initialize = (pid: number | undefined) => {
+    const initialize = (pid: number | undefined, tree?: string) => {
       if (child !== this.#child || this.#closed) return;
       // Apply memory policy and record the engine's process group, never the wrapper's.
       firstToGoUnderMemoryPressure(pid);
+      // A call needs to know its engine also when Windows could not say which one it is; then
+      // that engine is never proven gone.
+      const place = namespace ?? (process.platform === "win32" ? "unknown" : null);
       this.#engine =
-        namespace && pid ? { namespace, pid, launchId, ...(machineId ? { machineId } : {}) } : null;
+        place && pid
+          ? {
+              namespace: place,
+              pid,
+              launchId,
+              ...(machineId ? { machineId } : {}),
+              ...(tree ? { tree } : {}),
+            }
+          : null;
       this.#send(child, {
         type: "init",
         config: {
@@ -725,7 +740,8 @@ export class PluginService {
         },
       });
     };
-    if (supervisor) void supervisor.pid.then(initialize).catch(rejectReady);
+    if (supervisor)
+      void supervisor.target.then(({ pid, tree }) => initialize(pid, tree)).catch(rejectReady);
     else initialize(child.pid);
     try {
       await withTimeout(started, 30_000, {
@@ -772,7 +788,7 @@ export class PluginService {
       (this.#namespace ??= engineProcessNamespace()),
       (this.#machineId ??= engineProcessMachineId()),
     ]);
-    if (!engineProcessGroupGone(engine, namespace, machineId)) return false;
+    if (!(await engineProcessGroupGone(engine, namespace, machineId))) return false;
     // Unscoped callbacks from this engine can also be in the middle of work for this call.
     const callbacks = this.#engineCallbacks.get(engine.launchId);
     return (
@@ -892,7 +908,11 @@ export class PluginService {
   ) {
     const controller = new AbortController();
     this.#callbacks.set(message.id, controller);
-    this.#touch();
+    // What `installedIfReady` may list: a request that starts no engine keeps none running either.
+    const readyOnly =
+      message.operation === "authorize" &&
+      callbackOperations.authorize.input.safeParse(message.input).data?.operation === "installed";
+    if (!readyOnly) this.#touch();
     try {
       let result: unknown;
       if (message.operation === "oauthConfiguration")
@@ -986,7 +1006,7 @@ export class PluginService {
       });
     } finally {
       this.#callbacks.delete(message.id);
-      this.#touch();
+      if (!readyOnly) this.#touch();
     }
   }
   async request<K extends PluginOperation>(
@@ -1103,7 +1123,7 @@ export class PluginService {
   ): Promise<PluginOutput<K>> {
     signal?.throwIfAborted();
     const parsedInput = operations[operation].input.parse(input);
-    this.#touch();
+    if (!readyOnly) this.#touch();
     const child = readyOnly
       ? this.#state.status === "ready" && !this.#stopping
         ? this.#child
@@ -1154,7 +1174,9 @@ export class PluginService {
         signal?.removeEventListener("abort", abort);
         reject(error);
       }
-    }).finally(() => this.#touch());
+    }).finally(() => {
+      if (!readyOnly) this.#touch();
+    });
     checkPluginOutputSize(operation, result);
     const parsed = operations[operation].output.parse(result) as PluginOutput<K>;
     const execution = z.object({ id: z.string(), drained: z.literal(true) }).safeParse(parsed).data;
@@ -1190,6 +1212,9 @@ export class PluginService {
     try {
       while (true) {
         signal?.throwIfAborted();
+        // An engine that ended between two reads answers no more; a new one knows nothing of it.
+        if (this.#child !== child || !child.connected)
+          throw new PluginServiceError("interrupted", "Plugin engine stopped during the reply");
         this.#touch();
         const chunk = await new Promise<{
           done: boolean;
@@ -1239,7 +1264,30 @@ export class PluginService {
     return this.#executionChildren.has(id) || this.#devices.owns(id);
   }
   readonly health = this.#method("health");
-  readonly icons = this.#method("icons");
+  /**
+   * Images for refs the owner's plugins declare, and for the catalog's, whose addresses come by
+   * ref; a ref with none is left out. The Home reads them itself: showing a list of plugins starts
+   * no engine.
+   */
+  async icons({
+    refs,
+    catalog,
+  }: {
+    refs: readonly string[];
+    catalog?: Readonly<Record<string, string>>;
+  }): Promise<{ icons: { ref: string; image: string }[] }> {
+    const sources = pluginIconSources(
+      refs,
+      await enginePluginIcons(this.#options.databaseUrl, this.#options.owner),
+      "plugin",
+    );
+    for (const [ref, src] of Object.entries(catalog ?? {}))
+      sources.set(ref, { src, origin: "catalog" });
+    this.#readIcons ??= import("./plugin-icon-reader.js").then((reader) =>
+      reader.homePluginIcons(),
+    );
+    return { icons: await (await this.#readIcons)(sources) };
+  }
   readonly list = this.#method("list", "apps");
   readonly installed = this.#method("installed", "apps");
   /** An inventory may use account status from a running engine without waking it. */

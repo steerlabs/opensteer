@@ -349,6 +349,37 @@ describe("a copy of Agent home in parts", () => {
     } as unknown as AgentHomePackRequest;
   }
 
+  it("joins small entries once and leaves later files for the next request", async () => {
+    await writeFile(join(source, "z"), "before");
+    for (let i = 0; i < 64; i++) await writeFile(join(source, `a${i}`), Buffer.alloc(2048, i));
+    await writeFile(join(source, "big"), Buffer.alloc(agentHomePackPartBytes, 1));
+    const packer = new AgentHomePacker({ dataDirectory });
+    const exportId = randomUUID();
+    const signal = new AbortController().signal;
+    const parts: Buffer[] = [];
+    const transfers = {
+      async upload(_transfer: unknown, file: { body: AsyncIterable<Uint8Array> }) {
+        for await (const chunk of file.body) parts.push(Buffer.from(chunk));
+      },
+    };
+    const concat = vi.spyOn(Buffer, "concat");
+    try {
+      const first = await packer.pack(source, request(exportId, 0), transfers, signal);
+      expect(first).toMatchObject({ eof: false, bytes: agentHomePackPartBytes });
+      const joined = concat.mock.results.reduce((sum, result) => sum + result.value.length, 0);
+      expect(joined).toBeLessThanOrEqual(agentHomePackPartBytes * 2);
+    } finally {
+      concat.mockRestore();
+    }
+    // The first request cannot have read this entry yet.
+    await writeFile(join(source, "z"), "added between parts");
+    const last = await packer.pack(source, request(exportId, 1), transfers, signal);
+    const expected = await sourceTree();
+    expect(last.eof).toBe(true);
+    expect(Buffer.concat(parts).equals(expected)).toBe(true);
+    expect(last.sha256).toBe(createHash("sha256").update(expected).digest("hex"));
+  });
+
   it("streams the whole tree in bounded, ordered parts whose digest proves the copy", async () => {
     await writeFile(join(source, "big.bin"), Buffer.alloc(agentHomePackPartBytes + 12_345, 5));
     const packer = new AgentHomePacker({ dataDirectory });

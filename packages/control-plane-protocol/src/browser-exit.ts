@@ -11,6 +11,9 @@ import { z } from "zod";
  */
 export const homeKeepsBrowsersHeader = "x-opensteer-keeps-browsers";
 
+/** What the Account calls a computer's main browser until the person gives it a name. */
+export const mainBrowserName = "Personal";
+
 /**
  * How the Account begins the ID of every cloud browser it makes beside a computer's main one, and
  * never a main one's. The Home names the pages of such a browser so that apps up to 0.2.97 do not

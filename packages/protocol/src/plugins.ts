@@ -851,6 +851,12 @@ export const PluginCommandSchema = z.discriminatedUnion("type", [
     type: z.literal("plugins.publish"),
     idempotencyKey,
     pluginId: PluginIdSchema.optional(),
+    expectedVersion: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe("The version your files were made from. Refused if another is active by now."),
     name: AppNameSchema,
     parts: pluginPublishParts,
     pageSource: z.enum(["sandbox", "pages", "server"]).optional(),

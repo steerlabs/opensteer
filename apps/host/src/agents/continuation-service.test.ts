@@ -278,12 +278,12 @@ describe("ContinuationService", () => {
     });
     expect(fixture.errors).toEqual([]);
   });
-  it("leaves a transient failure waiting and continues draining sibling rows", async () => {
-    const failure = new OpensteerError({
-      code: "timeout",
-      message: "Thread admission timed out",
-      retryable: true,
-    });
+  it.each([
+    { code: "timeout", message: "Thread admission timed out", retryable: true } as const,
+    // The task's next Run makes room, so the answer is not lost.
+    { code: "resource_exhausted", message: "A task can hold at most 100 inputs" } as const,
+  ])("leaves a transient failure waiting and goes on with sibling rows: $code", async (reason) => {
+    const failure = new OpensteerError(reason);
     const requests = [fulfilledRequest("integration.access"), fulfilledRequest("browser.access")];
     const fixture = makeService(requests, {
       enqueueThreadInput: vi

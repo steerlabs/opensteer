@@ -3,6 +3,7 @@ import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test, expect } from "vitest";
 import { sql } from "kysely";
 import {
@@ -74,7 +75,7 @@ test("supervises plugins, consent, mixed codemode, approvals and lost executions
   const service = new PluginService({
     onDiagnostic: (phase) => console.log("Engine phase", phase),
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
-    bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
+    bridge: fileURLToPath(new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url)),
     databaseUrl: clone.url,
     dataDirectory: directory,
     owner: "owner",
@@ -331,7 +332,7 @@ async function outputFixture(
     npmRegistry: registry.origin,
     selfOrigin: { origin: "https://api.fixture.invalid", address: registry.address },
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
-    bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
+    bridge: fileURLToPath(new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url)),
   });
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => service.close() }));
   context.onTestFinished(() => service.close());
@@ -621,7 +622,7 @@ async function personalPluginService(context: import("vitest").TestContext) {
     origin: "https://fixture.invalid",
     npmRegistry: registry.origin,
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
-    bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
+    bridge: fileURLToPath(new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url)),
   });
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => service.close() }));
   context.onTestFinished(() => service.close());

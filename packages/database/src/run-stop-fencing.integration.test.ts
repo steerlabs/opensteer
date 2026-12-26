@@ -920,6 +920,63 @@ integration.sequential("Run stop fencing", () => {
     );
   });
 
+  it("offers a Run again that its computer refused over an engine no stopped Run answers for", async ({
+    storeFixture,
+  }) => {
+    const { fixture, database, store } = storeFixture;
+    const f = await fixture("idle-engine-unproven");
+    const sent = await store.enqueueThreadInput({
+      content: [{ text: "Write the essay", type: "text" }],
+      idempotencyKey: "idle-engine-unproven-msg",
+      policy: "queue",
+      requestedBy: f.userId,
+      source: { kind: "human" },
+      threadId: f.thread.id,
+    });
+    await store.claimCommand(sent.command!.id, "test-dispatcher");
+    // The Runner could not prove that the task's idle engine ended. Once it can, it takes the Run,
+    // and has no Run's end to report: nothing else would ever lift a hold here.
+    await store.retryCommand(
+      sent.command!.id,
+      Object.assign(new Error("Stopping could not be confirmed."), {
+        cause: {
+          code: "conflict",
+          message: "Stopping could not be confirmed.",
+          reason: "previous-stop-unconfirmed",
+          retryable: true,
+        },
+      }),
+    );
+    expect(
+      await database
+        .selectFrom("threads")
+        .select(["runStartHoldReason", "unconfirmedStopRunId"])
+        .where("id", "=", f.thread.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ runStartHoldReason: "previous-stop-unconfirmed", unconfirmedStopRunId: null });
+    expect((await store.listPendingCommands()).some(({ id }) => id === sent.command!.id)).toBe(
+      true,
+    );
+    // Signed out meanwhile: it can still ask for the sign-in it waits for now.
+    await database
+      .updateTable("harnessCatalogs")
+      .set({ catalog: jsonValue({ status: "authentication-required" }) } as never)
+      .where("harnessInstanceId", "=", sent.run!.harnessInstanceId)
+      .execute();
+    const asked = await store.requests.createHomeAuthRequest({
+      callId: `home-auth:${sent.run!.id}`,
+      originatingThreadId: f.thread.id,
+      requestedBy: f.userId,
+      harnessId: "claude",
+      harnessInstanceId: sent.run!.harnessInstanceId,
+      harnessLabel: "Claude Code",
+      authReason: "signed-out",
+      sourceRunId: sent.run!.id,
+      waits: true,
+    });
+    expect(asked?.request.status).toBe("pending");
+  });
+
   it("H5(b)+(c): holds next Run on previous-stop-unconfirmed without cycling Starting, records failureCode, and promotes unproven stop to interrupted with stopConfirmedAt on late proof", async ({
     storeFixture,
   }) => {

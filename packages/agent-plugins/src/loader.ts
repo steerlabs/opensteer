@@ -20,6 +20,7 @@ import {
   comparePaths,
   digestOf,
   matchingManifest,
+  namesFilesWithoutFormat,
   needsSnapshotManifest,
   pluginPackageFormat,
   pluginPackageManifest,
@@ -475,6 +476,17 @@ export async function readVerifiedPluginSnapshot(
 ): Promise<SnapshotFile[]> {
   if (!/^[a-f0-9]{64}$/u.test(digest)) throw new PluginPackageMismatchError();
   return readSnapshot(root, maximumPluginPackageFiles, digest);
+}
+
+/** The same for a package whose version recorded no format of its digest. */
+export async function readPluginSnapshotWithoutFormat(
+  root: string,
+  digest: string,
+): Promise<SnapshotFile[]> {
+  const files = await readPluginSnapshot(root);
+  if (namesFilesWithoutFormat(files, digest)) return files;
+  for (const file of files) file.bytes.fill(0);
+  throw new PluginPackageMismatchError();
 }
 
 async function snapshotPackage(

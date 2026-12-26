@@ -27,6 +27,7 @@ function sameBrowserChoiceSnapshot(
     previous.loadedResources === next.loadedResources &&
     previous.browserProfiles === next.browserProfiles &&
     previous.browserPlacements === next.browserPlacements &&
+    previous.identityConfig === next.identityConfig &&
     previous.browserProfileHomes === next.browserProfileHomes &&
     previous.machines === next.machines &&
     previous.tabs.rows === next.tabs.rows
@@ -39,6 +40,7 @@ function selectBrowserChoiceSnapshot(snapshot: HostSnapshot): BrowserChoiceSnaps
     loadedResources: snapshot.loadedResources,
     browserProfiles: snapshot.browserProfiles,
     browserPlacements: snapshot.browserPlacements,
+    identityConfig: snapshot.identityConfig,
     browserProfileHomes: snapshot.browserProfileHomes,
     machines: snapshot.machines,
     tabs: snapshot.tabs,

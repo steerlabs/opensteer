@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   page: null as NativeSettingsPageProps | null,
   /** The gate stands in the page's place. */
   gate: false,
+  guide: vi.fn(() => []),
   home: null as HomeKindFact | null,
   navigated: [] as { route: string; params: unknown }[],
   membership: { state: "none" } as { state: string; deploymentName?: string },
@@ -81,7 +82,7 @@ vi.mock("./change-main-computer.js", () => ({ ChangeMainComputer: () => null }))
 // The sheet draws nothing here, so neither does what it holds.
 vi.mock("./add-device-guide.js", () => ({
   AddDeviceGuide: () => null,
-  addDeviceGuideSections: () => [],
+  addDeviceGuideSections: state.guide,
 }));
 vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => {
@@ -101,6 +102,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 afterEach(() => {
   state.page = null;
   state.gate = false;
+  state.guide.mockClear();
   state.host = null;
   state.home = null;
   state.navigated.length = 0;
@@ -140,6 +142,30 @@ async function render(
 const section = (key: string) => state.page!.sections.find((candidate) => candidate.key === key);
 const label = (row: NativeSettingsRow) =>
   row.kind === "button" ? `${row.label} — ${row.detail ?? ""}` : row.label;
+
+it.each(["cloud", "server"] as const)(
+  "gives Add a device only a server’s own address when the Home is %s",
+  async (kind) => {
+    const publicOrigin = "https://home.example";
+    await render(
+      { kind, from: "home" },
+      async () => {
+        expect(state.guide).toHaveBeenCalledWith({
+          mac: expect.objectContaining({ publicOrigin: kind === "server" ? publicOrigin : null }),
+        });
+      },
+      (snapshot) => ({
+        identityConfig: {
+          ...snapshot.identityConfig!,
+          exposure: "networked",
+          homeKind: kind === "cloud" ? "cloud-computer" : "server",
+          portalOrigin: null,
+          publicOrigin,
+        },
+      }),
+    );
+  },
+);
 
 it.each([
   {

@@ -1,5 +1,6 @@
-import type { TaskStarter } from "@opensteer/client/host";
+import { taskMark, type TaskStarter } from "@opensteer/client/host";
 import { useRef, useState, type ReactNode } from "react";
+import { ContactAvatar } from "../workspace/task-mark.js";
 
 /**
  * Home: what should your agent do, and the composer that starts it. Tasks are
@@ -7,6 +8,7 @@ import { useRef, useState, type ReactNode } from "react";
  */
 export function TasksHome({
   composer,
+  contact = null,
   firstRun,
   header,
   needsAccount = false,
@@ -18,6 +20,12 @@ export function TasksHome({
   startersHidden = false,
 }: {
   readonly composer: ReactNode;
+  /** Whoever the first words go to, when they start a chat: the page is that chat, still empty. */
+  readonly contact?: {
+    readonly name: string;
+    readonly intro: string;
+    readonly note: string;
+  } | null;
   readonly firstRun: boolean;
   readonly header?: ReactNode;
   /** No AI account is connected yet. */
@@ -44,7 +52,7 @@ export function TasksHome({
     <div
       className={[
         "thread tasks-home",
-        firstRun ? "tasks-home--first" : "",
+        contact ? "tasks-home--contact" : firstRun ? "tasks-home--first" : "",
         sheet ? `thread--sheet thread--sheet-${sheet}` : "",
       ]
         .filter(Boolean)
@@ -63,7 +71,16 @@ export function TasksHome({
           tabIndex={-1}
         >
           <div className="tasks-home__hero">
-            <h1 className="hero__title">What do you want to get done?</h1>
+            {contact ? (
+              <>
+                <ContactAvatar size={72} mark={taskMark({ icon: null })} name={contact.name} />
+                <h1 className="hero__title">{contact.name}</h1>
+                <p className="hero__subtitle">{contact.intro}</p>
+                <p className="hero__subtitle tasks-home__note">{contact.note}</p>
+              </>
+            ) : (
+              <h1 className="hero__title">What do you want to get done?</h1>
+            )}
             {firstRun && needsAccount ? (
               <p className="hero__subtitle">
                 <button className="tasks-home__link" onClick={onConnectAccount} type="button">

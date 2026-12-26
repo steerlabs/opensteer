@@ -158,7 +158,7 @@ const closeTimeoutMs = 15_000;
  */
 const defaultIdleMs = { app: 10 * 60 * 1_000, display: 3 * 60 * 1_000 } as const;
 const defaultSweepIntervalMs = 60 * 1_000;
-/** How often one session's action count may move the machines list by itself. */
+/** How often a phone session's action count may move the machines list by itself. */
 const defaultActivityNotifyIntervalMs = 2_000;
 /** How long after its latest observe or act an agent still counts as acting in an app. */
 export const computerUseActingWindowMs = 15_000;
@@ -503,12 +503,15 @@ export interface ComputerUseServiceOptions {
   >;
   readonly machineOwners: (deviceIds: readonly ComputerTargetId[]) => Promise<MachineOwners>;
   readonly authorizer: RunCapabilityBindingAuthorizer;
-  /** What a session opening, closing, gaining an app or acting makes stale. */
+  /**
+   * What a session opening, closing, or changing what it holds makes stale, and a phone's action
+   * count, which its owner watches. A Mac's, Windows' or Linux app's count moves nothing by itself.
+   */
   readonly onSessionsChanged: () => void;
   /**
    * Which apps an agent is acting in now changed for some of a Mac owner's
-   * sessions. It is that person's to know, and it changes too often to make
-   * every client reread the machines list.
+   * sessions. It is that person's to know, and to see at once. Acting on in the
+   * same apps changes nothing.
    */
   readonly onPresenceChanged?: (
     ownerUserId: UserId,
@@ -978,6 +981,13 @@ export class ComputerUseService {
     const { session, authority } = this.#spend(lease);
     const key = sessionKey(session.runId, session.authority.bindingGeneration, session.deviceId);
     let addedApp = false;
+    let submitted = false;
+    /** An app this call was the first to name, when its frame never left: nobody was asked for it. */
+    const takeBackUnsentApp = () => {
+      if (!addedApp || submitted || target.kind !== "app") return;
+      addedApp = false;
+      this.#releaseApp(session, target.app);
+    };
     const requestId = RunnerAuxiliaryRequestIdSchema.parse(`cai:${randomUUID()}`);
     const saved = new Map<number, LoginText>();
     if (operation === "act" && Array.isArray(params.actions)) {
@@ -1219,7 +1229,12 @@ export class ComputerUseService {
         if (savedDeadline !== undefined) timeoutMs = Math.max(1, savedDeadline - this.#now());
         session.lastUsedAt = this.#now();
         if (!session.agentHold) session.dispatched = true;
-        if (target.kind === "app") this.#noteActing(session, computerAppIdentityKey(target.app));
+        // An app is told of only once the computer has answered for it, however often it was named.
+        const holder = this.#appOwners
+          .get(session.deviceId)
+          ?.get(computerUseHolderKey(holdingOf(target)));
+        if (target.kind === "app" && holder === session)
+          this.#noteActing(session, computerAppIdentityKey(target.app));
 
         const phoneHold = target.kind === "display" && !session.confirmed;
         mayHaveEffect = computerUseRequestMayHaveEffect(operation, params, phoneHold);
@@ -1242,6 +1257,7 @@ export class ComputerUseService {
           sessionId: session.sessionId,
           signal: AbortSignal.any([session.cancellation.signal, ...(signal ? [signal] : [])]),
           submitted: () => {
+            submitted = true;
             session.dispatched = true;
             connected?.submitted?.(mayHaveEffect);
           },
@@ -1252,6 +1268,7 @@ export class ComputerUseService {
     } catch (error) {
       // The act never left, or its frame was refused before it: the seat goes back to what it was.
       seatRollback?.();
+      takeBackUnsentApp();
       session.inFlight -= 1;
       if (!session.dispatched && session.inFlight === 0) await this.#forget(session);
       throw error;
@@ -1286,6 +1303,7 @@ export class ComputerUseService {
         // nothing, so this act's seat take is undone; only an unknown outcome keeps it.
         if (outcome.kind === "error" && !outcome.abandoned && outcome.code !== "outcome-unknown")
           seatRollback?.();
+        if (outcome.kind === "error") takeBackUnsentApp();
         if (
           operation === "observe" &&
           target.kind === "display" &&
@@ -1351,8 +1369,9 @@ export class ComputerUseService {
           this.#publishPlaceActivity(session, computerAppIdentityKey(target.app), false);
         }
         if (requested > 0 && this.#sessions.get(key) === session) {
-          session.actionCount += Math.min(requested, result.performed?.length ?? 0);
-          this.#notifyActivity(session);
+          const performed = Math.min(requested, result.performed?.length ?? 0);
+          session.actionCount += performed;
+          if (performed > 0 && session.display !== null) this.#notifyActivity(session);
         }
         return result;
       },
@@ -1371,14 +1390,7 @@ export class ComputerUseService {
     const key = sessionKey(session.runId, session.authority.bindingGeneration, session.deviceId);
     const words = scopeWords(target);
     const releaseApp = () => {
-      if (!addedApp || target.kind !== "app") return;
-      const appKey = computerAppIdentityKey(target.app);
-      this.#publishPlaceActivity(session, appKey, true);
-      session.placeTabs.delete(appKey);
-      session.actedAt.delete(appKey);
-      session.windows.delete(appKey);
-      session.acquiredWindows.delete(appKey);
-      session.apps = session.apps.filter((app) => computerAppIdentityKey(app) !== appKey);
+      if (addedApp && target.kind === "app") this.#releaseApp(session, target.app);
     };
     if (outcome.kind === "error") {
       if (outcome.abandoned) {
@@ -1465,6 +1477,8 @@ export class ComputerUseService {
       if (window) {
         if (operation === "bind" || operation === "observe") {
           const heldWindows = session.acquiredWindows.get(appKey) ?? new Set<WindowId>();
+          // An act may have made it current before it was held, which its tab and Watch wait for.
+          windowChanged = !heldWindows.has(window.windowId);
           heldWindows.add(window.windowId);
           session.acquiredWindows.set(appKey, heldWindows);
         }
@@ -1479,20 +1493,23 @@ export class ComputerUseService {
           windowId: window.windowId,
           title: window.title,
         });
-        windowChanged = previous?.ref !== window.ref || previous.title !== window.title;
+        windowChanged ||= previous?.ref !== window.ref || previous.title !== window.title;
       } else if (operation === "act" && typeof params.window === "string") {
         // The ref has been bound already. It stays current across input calls.
         const previous = session.windows.get(appKey);
-        if (previous?.ref !== params.window) session.windows.delete(appKey);
+        if (previous?.ref !== params.window) windowChanged = session.windows.delete(appKey);
       }
     }
     const wasUnconfirmed = !session.confirmed;
     session.confirmed = true;
     session.lastUsedAt = this.#now();
-    if (wasUnconfirmed || addedApp || windowChanged) this.#onSessionsChanged();
     const owners = this.#appOwners.get(session.deviceId) ?? new Map<string, Session>();
-    owners.set(computerUseHolderKey(holdingOf(target)), session);
+    const holding = computerUseHolderKey(holdingOf(target));
+    // The computer answered for it for the first time, perhaps after calls that failed.
+    const taken = owners.get(holding) !== session;
+    owners.set(holding, session);
     this.#appOwners.set(session.deviceId, owners);
+    if (wasUnconfirmed || taken || windowChanged) this.#onSessionsChanged();
     if (result.error) this.#forgetAfter(session, result.error.code);
     return result;
   }
@@ -1575,6 +1592,18 @@ export class ComputerUseService {
     }
     session.apps.push(app);
     return true;
+  }
+
+  /** Takes back an app the computer never took for this session. */
+  #releaseApp(session: Session, app: CanonicalDesktopAppIdentity): void {
+    const appKey = computerAppIdentityKey(app);
+    this.#publishPlaceActivity(session, appKey, true);
+    session.placeTabs.delete(appKey);
+    session.actedAt.delete(appKey);
+    session.windows.delete(appKey);
+    session.acquiredWindows.delete(appKey);
+    session.apps = session.apps.filter((held) => computerAppIdentityKey(held) !== appKey);
+    if (session.confirmed) this.#onSessionsChanged();
   }
 
   /**
@@ -2722,7 +2751,12 @@ export class ComputerUseService {
 
   /** The agent observed or acted in this app just now. */
   #noteActing(session: Session, appKey: string): void {
-    session.actedAt.set(appKey, this.#now());
+    const now = this.#now();
+    // Its time ran out and the timer has not looked yet, as after this computer slept. A list
+    // answered in between said it was quiet, so it is told that it goes on.
+    if (now - (session.actedAt.get(appKey) ?? now) >= this.#actingWindowMs)
+      session.announcedActing = "";
+    session.actedAt.set(appKey, now);
     if (!session.actingTimer) this.#scheduleActingEnd(session, this.#actingWindowMs);
     this.#announceActing(session);
   }
@@ -2888,7 +2922,7 @@ export class ComputerUseService {
   }
 
   /**
-   * One session's action count may move the machines list only so often: a
+   * A phone session's action count may move the machines list only so often: a
    * batch of thirty actions is one visible change to a person watching, not
    * thirty, and everything structural is published the moment it happens.
    */

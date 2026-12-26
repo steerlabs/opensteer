@@ -551,7 +551,15 @@ it("finds an app, folder, tool, legacy name, and access rules from Settings", as
   const search = (term: string) =>
     searchSettings(
       term,
-      { export: true, name: true, point: true, privacy: true, quietTasks: true, suggestions: true },
+      {
+        export: true,
+        manager: true,
+        name: true,
+        point: true,
+        privacy: true,
+        quietTasks: true,
+        suggestions: true,
+      },
       view,
     );
   expect(search("Slack").map((r) => r.suffix)).toContain("/" + macMini + "/apps");

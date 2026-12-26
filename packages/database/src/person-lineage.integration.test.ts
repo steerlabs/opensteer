@@ -56,17 +56,15 @@ async function finish(
 }
 
 describeStore("the person's own lineage", (it) => {
-  it("counts Opensteer's own memory pass as the person's own automation", async ({
-    storeFixture: f,
-  }) => {
-    const fixture = await f.createRunFixture("lineage-memory");
+  it("counts the person's own automation as theirs", async ({ storeFixture: f }) => {
+    const fixture = await f.createRunFixture("lineage-automation");
     const triggers = new TriggerStore(f.database);
-    const job = await triggers.create({
+    await triggers.create({
       actorThreadId: null,
       anchorThreadId: fixture.threadId,
       createdBy: fixture.userId,
-      idempotencyKey: "memory-job",
-      name: "Memory light pass",
+      idempotencyKey: "own-automation",
+      name: "Morning briefing",
       script: {
         interpreter: null,
         text: "console.log('ok')",
@@ -76,14 +74,6 @@ describeStore("the person's own lineage", (it) => {
         schedule: { expression: "0 3 * * *", kind: "cron", timezone: "UTC" },
       },
     });
-    expect(
-      (await threadContextLineage(f.database, fixture.threadId, fixture.userId)).personLineage,
-    ).toBe(true);
-    // A memory pass is driven by Opensteer's own fixed script for the person,
-    // like any automation of theirs; its system role does not strip their configuration.
-    await sql`update triggers set system_role = 'memory-light' where id = ${job.trigger.id}`.execute(
-      f.database,
-    );
     expect(
       (await threadContextLineage(f.database, fixture.threadId, fixture.userId)).personLineage,
     ).toBe(true);

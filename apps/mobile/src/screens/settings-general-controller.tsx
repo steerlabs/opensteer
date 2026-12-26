@@ -1,4 +1,7 @@
-import type { QuietTaskDays } from "@opensteer/core";
+import { resolveHostHomeKind, type QuietTaskDays } from "@opensteer/core";
+import { useProblemReport } from "@opensteer/client/react";
+import { useIsFocused } from "@react-navigation/native";
+import { useAppForeground } from "../ui/foreground.js";
 import * as Application from "expo-application";
 import Constants from "expo-constants";
 import { useCallback, useRef, useState, type ReactNode } from "react";
@@ -19,6 +22,7 @@ import { SettingsPageLayout } from "./settings-page-layout.js";
 import { useDeploymentUpdate } from "./use-deployment-update.js";
 import { useSettingsHost } from "./use-settings-host.js";
 import { useInterfaceSetting } from "./settings-interface.js";
+import { useManagerSetting } from "./settings-manager.js";
 
 const selectHost = (state: MobileClientState) => state.selection.hostClient;
 const selectRow = (state: MobileClientState) => state.selection.row;
@@ -35,6 +39,12 @@ export function GeneralSettingsController(): ReactNode {
   const [notificationWorking, setNotificationWorking] = useState(false);
   const notificationInFlight = useRef(false);
   const snapshot = useSettingsHost(hostClient);
+  const focused = useIsFocused();
+  const foreground = useAppForeground();
+  const { cloudVersion } = useProblemReport(
+    resolveHostHomeKind(snapshot?.identityConfig) === "cloud-computer" ? hostClient : null,
+    focused && foreground,
+  );
   const desktopUpdate = useDeploymentUpdate(
     selectedRow?.deploymentId ?? null,
     selectedRow?.name ?? "",
@@ -65,6 +75,7 @@ export function GeneralSettingsController(): ReactNode {
           },
         };
 
+  const manager = useManagerSetting(hostClient);
   const preferences = hostClient?.browserPreferences ?? null;
   const [suggesting, setSuggesting] = useState(preferences?.showSearchSuggestions ?? true);
   const searchSuggestions: SearchSuggestionsSetting | null =
@@ -130,8 +141,10 @@ export function GeneralSettingsController(): ReactNode {
           onPreferenceChange={onPreferenceChange}
           quietTasks={quietTasks}
           searchSuggestions={searchSuggestions}
+          manager={manager}
           interface={interfaceSetting}
           storageError={storageFailure?.message ?? null}
+          cloudVersion={cloudVersion}
           version={
             Application.nativeApplicationVersion ?? Constants.expoConfig?.version ?? "unknown"
           }

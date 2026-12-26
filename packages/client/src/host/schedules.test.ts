@@ -79,7 +79,7 @@ describe("schedules", () => {
       mark: { icon: defaultTaskSymbol, color: null },
     });
   });
-  it("does no eager reads, bounds many rows to the Host's 100 cap, and stops when hidden", async () => {
+  it("does no eager reads, reads every page of 100, and stops when hidden", async () => {
     const f = fixture();
     const store = schedulesClient(f.client);
     expect(f.list).not.toHaveBeenCalled();
@@ -89,15 +89,23 @@ describe("schedules", () => {
       id: createId("trigger"),
       name: `Schedule ${i}`,
     }));
-    f.list.mockResolvedValue({ ok: true, data: { triggers: many } });
+    const last = many.at(-1)!;
+    const next = { id: last.id, updatedAt: last.updatedAt, archived: false };
+    f.list.mockImplementation(async (input) =>
+      input.after
+        ? { ok: true, data: { triggers: [seed] } }
+        : { ok: true, data: { triggers: many, next } },
+    );
+
     const stop = store.list.subscribe(() => {});
-    expect(await ready(store.list.getSnapshot)).toHaveLength(100);
+    expect(await ready(store.list.getSnapshot)).toHaveLength(101);
+    expect(f.list.mock.calls[1]?.[0]).toEqual({ after: next });
     stop();
     f.emit({ triggerRevision: 1 });
-    expect(f.list).toHaveBeenCalledTimes(1);
+    expect(f.list).toHaveBeenCalledTimes(2);
     const again = store.list.subscribe(() => {});
     await ready(store.list.getSnapshot);
-    expect(f.list).toHaveBeenCalledTimes(2);
+    expect(f.list).toHaveBeenCalledTimes(4);
     again();
   });
   it.each([
@@ -230,6 +238,54 @@ describe("schedules", () => {
       refreshing: false,
     });
     stop();
+  });
+  it("names the computer with tasks off only for an unsent pending script, including its run history", async () => {
+    const f = fixture();
+    const summary = unwrapRpcResult(await f.mock.rpc["triggers.list"]({})).triggers.find(
+      (s) => s.name === "Morning email summary",
+    )!;
+    const wire = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
+    const env = f.snapshot().environments[0]!;
+    const computer = {
+      ...env,
+      id: createId("environment"),
+      name: "Studio",
+      connected: true,
+      can: { ...env.can, executeTasks: false },
+      harnessDrivers: [],
+    };
+    const snapshot = { ...f.snapshot(), environments: [computer] };
+    const occurrence = {
+      ...wire.occurrences[0]!,
+      environmentId: computer.id,
+      status: "pending" as const,
+      sent: false,
+    };
+    const latestOccurrence = {
+      ...summary.latestOccurrence!,
+      environmentId: computer.id,
+      status: "pending" as const,
+      sent: false,
+    };
+    const pending = { ...summary, latestOccurrence };
+    const why = "Waiting: tasks are turned off on Studio. Turn them on for it in Devices.";
+    expect(scheduleList([pending], snapshot)[0]?.waitingReason).toBe(why);
+    const detail = scheduleDetail({ ...wire, occurrences: [occurrence] }, snapshot);
+    expect(detail.item.waitingReason).toBe(why);
+    expect(detail.occurrences[0]?.outcome).toBe(why);
+    for (const other of [
+      { ...latestOccurrence, sent: true },
+      { ...latestOccurrence, status: "running" as const },
+      { ...latestOccurrence, environmentId: createId("environment") },
+    ]) {
+      expect(
+        scheduleList([{ ...summary, latestOccurrence: other }], snapshot)[0]?.waitingReason,
+      ).toBeNull();
+    }
+    expect(
+      scheduleList([pending], { ...snapshot, environments: [{ ...computer, connected: false }] })[0]
+        ?.waitingReason,
+    ).toBeNull();
   });
   it("reads definition, failures and downstream replies, and confirms actions through Host state", async () => {
     const f = fixture();
@@ -391,7 +447,7 @@ describe("schedules", () => {
   });
 });
 
-it("uses authorized detail for a hidden managed anchor and refreshes when another device changes worker control state", async () => {
+it("uses authorized detail for an anchor in no list and refreshes when another device changes its task", async () => {
   const f = fixture();
   const summary = unwrapRpcResult(await f.mock.rpc["triggers.list"]({})).triggers[0]!;
   const detail = unwrapRpcResult(await f.mock.rpc["triggers.get"]({ triggerId: summary.id }));
@@ -399,23 +455,23 @@ it("uses authorized detail for a hidden managed anchor and refreshes when anothe
   const worker = {
     ...detail.anchorThread,
     id: createId("thread"),
-    title: "Memory light pass",
+    title: "Unlisted task",
     listed: false,
     doneAt: null,
   };
-  const managed = {
+  const anchored = {
     ...detail,
-    trigger: { ...detail.trigger, systemRole: "memory-light" as const, anchorThreadId: worker.id },
+    trigger: { ...detail.trigger, anchorThreadId: worker.id },
     anchorThread: worker,
   };
-  f.get.mockResolvedValue({ ok: true, data: managed });
+  f.get.mockResolvedValue({ ok: true, data: anchored });
   const resource = schedulesClient(f.client).detail(summary.id);
   const stop = resource.subscribe(() => {});
   try {
     const shown = await ready(resource.getSnapshot);
     expect(
       scheduleDetail(
-        { ...managed, anchorThread: null },
+        { ...anchored, anchorThread: null },
         {
           ...f.snapshot(),
           threads: [...f.snapshot().threads, { ...f.snapshot().threads[0]!, id: worker.id }],
@@ -423,14 +479,13 @@ it("uses authorized detail for a hidden managed anchor and refreshes when anothe
       ).item.anchor.visible,
     ).toBe(false);
     expect(shown.item).toMatchObject({
-      systemRole: "memory-light",
       anchor: { visible: true, title: worker.title, threadId: worker.id },
     });
     expect(f.snapshot().threads.some(({ id }) => id === worker.id)).toBe(false);
     f.get.mockResolvedValue({
       ok: true,
       data: {
-        ...managed,
+        ...anchored,
         anchorThread: { ...worker, doneAt: "2026-11-03T10:00:00Z", inputQueuePaused: true },
       },
     });
@@ -453,7 +508,7 @@ it("uses authorized detail for a hidden managed anchor and refreshes when anothe
 });
 
 it.each(["initial", "offline", "error"])(
-  "fences hidden-worker controls during %s discovery",
+  "keeps an unlisted anchor's stale state out during %s discovery",
   async (recovery) => {
     const f = fixture();
     const summary = unwrapRpcResult(await f.mock.rpc["triggers.list"]({})).triggers[0]!;
@@ -469,7 +524,6 @@ it.each(["initial", "offline", "error"])(
       trigger: {
         ...detail.trigger,
         anchorThreadId: worker.id,
-        systemRole: "memory-light" as const,
       },
       anchorThread: worker,
     };

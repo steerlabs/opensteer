@@ -1,6 +1,10 @@
 import { visualTools } from "../visuals/tools.js";
 import { classifyHomeAuthFailure, ToolBlockedError } from "@opensteer/core";
 import { AccessAsk } from "../access/access-ask.js";
+import {
+  furtherBrowserMark,
+  mainBrowserName,
+} from "@opensteer/control-plane-protocol/browser-exit";
 import { BrowserExits } from "../browser/browser-exit.js";
 import {
   HostedAccount,
@@ -32,7 +36,7 @@ import {
   withLegacyRunCdpDrain,
 } from "../browser/trigger-cdp-bridge.js";
 import { BrowserProfileSeeder } from "./browser-profile-seeder.js";
-import { ResourceRevisions } from "./personal-resource-revisions.js";
+import { ResourceRevisions, runnerResources } from "./personal-resource-revisions.js";
 import { PersonalLiveText } from "./personal-live-text.js";
 import {
   commitPersonalMutation,
@@ -56,7 +60,7 @@ import {
 import { shadowRunsTouched } from "../browser/shadow-host.js";
 import { createReturnHintRefresh } from "./personal-return-hints.js";
 import { withUpgradeHeartbeat } from "./upgrade-heartbeat.js";
-import { homeMigrations } from "./home-migrations.js";
+import { homeMigrationNames, homeMigrations } from "./home-migrations.js";
 import { keepBackgroundReport, sendBackgroundWorkStops } from "../agents/background-work.js";
 import { RequestDeadlines, settleEach } from "../agents/request-deadlines.js";
 import { harnessUsageLimitFailureCode, minThreadAccessMode, TabIdSchema } from "@opensteer/core";
@@ -163,7 +167,8 @@ import {
 import { requireDeviceAccess, requireRunnerDeviceAccess } from "../administration/device-access.js";
 import { DeviceAskReconciler } from "../devices/device-ask-reconciler.js";
 import { digestSecret } from "@opensteer/shared/secretDigest";
-import { DeadlineDrain } from "./deadline-drain.js";
+import { DeadlineDrain } from "@opensteer/shared/deadlineDrain";
+import { fetchUntil } from "./fetch-until.js";
 import { assignmentReturnPass } from "./assignment-return-pass.js";
 import { executionLeaseDrain } from "./execution-leases.js";
 import { initializePersonalState } from "./personal-state.js";
@@ -194,7 +199,10 @@ import { hostExposurePolicy, localMachineOwnerEmail } from "@opensteer/core";
 import { RequestHold } from "../mcp/request-hold.js";
 import { ThreadNaming } from "../agents/thread-naming.js";
 import { QuietTasks } from "../threads/quiet-tasks.js";
-import { AdministrationService } from "../administration/administration-service.js";
+import {
+  AdministrationService,
+  type AdministrationDependencies,
+} from "../administration/administration-service.js";
 import { AdministrationToolHandlers } from "../mcp/handlers/administration.js";
 import { HarnessCatalogReconciliationOwner } from "../agents/harness-catalogs.js";
 import { ThreadService, assertAccessModeEnforceable } from "../threads/thread-service.js";
@@ -248,6 +256,7 @@ import {
   ChannelStore,
   createDatabase,
   databaseShutdownDetails,
+  hostedBrowserLogoutChannel,
   IntegrationAuthAttemptStore,
   ComputerOperationStore,
   readDeviceRulebook,
@@ -279,6 +288,7 @@ import {
   ExecutionCoordinator,
   KeyedAdmissionQueue,
   RealtimeHub,
+  runAuthorityScope,
   RunnerRegistry,
   type RunnerIdentity,
   type RunnerStreamLossReason,
@@ -418,7 +428,6 @@ import { ShellHub } from "../shell/shell-hub.js";
 import { AutomationFailureService } from "../triggers/automation-failure-service.js";
 import { FiringInterruptLoop } from "../triggers/firing-interrupt-loop.js";
 import { TriggerControlTokenService } from "../triggers/trigger-control-service.js";
-import { MemoryPassService } from "../agents/memory-pass-service.js";
 import { TriggerScheduleLoop, TriggerService } from "../triggers/trigger-service.js";
 import {
   WatchCapabilityTokenService,
@@ -540,6 +549,17 @@ export async function confirmRunnerRegistration(
   return false;
 }
 
+export function agentHomeReady(
+  resourceRevisions: Pick<ResourceRevisions, "bump">,
+  ui: Pick<UiBuildService, "wake">,
+  followingWork: Pick<FollowingWork, "wake"> | undefined,
+): void {
+  // Registration may have reported the accounts before Agent home arrived.
+  followingWork?.wake();
+  resourceRevisions.bump("environment");
+  void ui.wake();
+}
+
 export function runnerAttachedReaction<T = void>(
   wake: (identity: T) => void,
   reconcile: (identity: T) => Promise<void>,
@@ -613,7 +633,13 @@ export interface HostRuntimeOptions {
   /** Where the plugin engine fetches packages; tests point it at a fixture. */
   readonly pluginEngine?: Pick<
     import("../plugins/plugin-service.js").PluginServiceOptions,
-    "npmRegistry" | "selfOrigin" | "limits" | "processEntry" | "bridge" | "idleMs"
+    | "npmRegistry"
+    | "selfOrigin"
+    | "limits"
+    | "processEntry"
+    | "processSupervisorPath"
+    | "bridge"
+    | "idleMs"
   >;
   readonly defaultBrowserProfileName?: string;
   /**
@@ -747,7 +773,6 @@ export async function createHostRuntime(
   let finishLoop: DeadlineDrain | undefined;
   let connectionMaintenance: DeadlineDrain | undefined;
   let assignmentReturns: DeadlineDrain | undefined;
-  let memoryProvisioning: MemoryPassService | undefined;
   let followingWork: FollowingWork | undefined;
   /** Starts an interface update's task, once tasks can be created. */
   let wakeTriggerSchedules: (() => void) | undefined;
@@ -767,7 +792,8 @@ export async function createHostRuntime(
   let localProviders: HostProviders | undefined;
   let pluginChangeNotices: PluginChangeNotices | undefined;
   let hostedHome: HostedHome | undefined;
-  const placementStop = new AbortController();
+  /** Ends the calls to other servers that something closing would wait for. */
+  const stopping = new AbortController();
   let questions: PlacementQuestions | undefined;
   let deviceAskReconciler: DeviceAskReconciler | undefined;
   let closeTemporaryComputers: (() => Promise<void>) | undefined;
@@ -874,7 +900,7 @@ export async function createHostRuntime(
     // Host that teaches the store how to name a Thread in a channel message.
     let tabs: TabService | undefined;
     /** The plugin side of tabs: built after tabs, read only when a plugin tab is shown. */
-    let pluginTabPages: Pick<PluginCatalogue, "pageState"> | undefined;
+    let pluginTabPages: Pick<PluginCatalogue, "pageState" | "pageStates"> | undefined;
     /** The connected agents' sessions, once made: the tab service, made first, tells them of closes. */
     let agentWorkLate: AgentWorkService | undefined;
     let agentToolsLate: OpensteerMcpService | undefined;
@@ -893,18 +919,17 @@ export async function createHostRuntime(
     // A committed plugin change may leave a shared app's links behind its active version.
     let followSharedApps: () => void = () => undefined;
     const resourceRevisions = new ResourceRevisions((kinds) => realtime.resourcesChanged(kinds));
-    const readLiveTail = (threadId: import("@opensteer/core").ThreadId) =>
-      void database
-        .selectFrom("threads")
-        .select("nextTranscriptPosition")
-        .where("id", "=", threadId)
-        .executeTakeFirst()
-        .then((row) => row && liveText.observeTail(threadId, row.nextTranscriptPosition))
-        .catch(reportMutationFailure);
     const liveText = new PersonalLiveText(
       realtime,
       (runId) => runnerRegistry?.requestLiveProgress(runId),
-      readLiveTail,
+      (threadId) =>
+        database
+          .selectFrom("threads")
+          .select("nextTranscriptPosition")
+          .where("id", "=", threadId)
+          .executeTakeFirst()
+          .then((row) => row?.nextTranscriptPosition),
+      (error) => reportMutationFailure(error),
       (read) => runnerRegistry?.setLiveReaders(read) ?? new Set(),
     );
     const trackLiveRun = async (runId: RunId, bindingGeneration: number) => {
@@ -921,7 +946,6 @@ export async function createHostRuntime(
         .executeTakeFirst();
       if (!current) return;
       liveText.track(runId, { ...current, bindingGeneration });
-      readLiveTail(current.threadId);
       const nodes = await database
         .selectFrom("executionNodes")
         .select(["id as nodeId", "parentNodeId"])
@@ -949,6 +973,8 @@ export async function createHostRuntime(
     };
     let react = (_reaction: PersonalCommitReaction): void => undefined;
     let browserTabsChanged = (_tabIds: ReadonlySet<string>): void => undefined;
+    // Removing a computer app can revoke the channels that were a use of it.
+    let channelService: ChannelService | undefined;
     let wakeExecutionCoordinator = (): void => undefined;
     let computerBack = (_runnerId: RunnerId): void => undefined;
     let syncHead = "0";
@@ -980,9 +1006,7 @@ export async function createHostRuntime(
           void commandRequestsForTools?.actions.observeAccounts().catch(reportMutationFailure);
         realtime.wake(notice.head, notice.changedScopes);
         refreshReturnHints(notice.resourceKinds);
-        // A durable card can pass an on-screen provisional one: move that card to the new tail.
-        for (const threadId of liveText.provisionalThreads())
-          if (notice.changedScopes.has(`thread:${threadId}`)) readLiveTail(threadId);
+        liveText.committed(notice.changedScopes);
         resourceRevisions.committed(notice.resourceKinds, notice.head);
         // Settings and other store writes can change the inventory without a named plugin notice.
         if (notice.resourceKinds.has("plugin")) {
@@ -990,6 +1014,8 @@ export async function createHostRuntime(
           queuePluginSync();
           followSharedApps();
         }
+        if (notice.resourceKinds.has("plugin") || notice.resourceKinds.has("machine"))
+          channelService?.computersChanged();
         browserTabsChanged(notice.changedTabs);
         options.onPersonalCommit?.();
       },
@@ -998,7 +1024,11 @@ export async function createHostRuntime(
         options.onPersonalReaction?.(reaction);
       },
       onFailure: (error, operation) => {
-        if (operation === "wake") realtime.closeAll("Personal state delivery failed");
+        if (operation === "wake") {
+          realtime.closeAll("Personal state delivery failed");
+          // Sockets reconnect and resynchronize. A held call has none, so it reads again now.
+          realtime.wake(syncHead, new Set(["deployment"]));
+        }
         reportMutationFailure(error);
       },
     });
@@ -1096,9 +1126,7 @@ export async function createHostRuntime(
       onFirstUse: (userId) => realtime.publishConnectionsChanged(userId),
       ...(directory ? { directory } : {}),
     });
-    const triggerStore = new TriggerStore(database, {
-      computerSleeps: config.managedHome !== undefined,
-    });
+    const triggerStore = new TriggerStore(database);
     const exposurePolicy = hostExposurePolicy(config.exposure, config.managedHome !== undefined);
     // The desktop's own claim on a loopback Host; an operator's setup link on a networked Home.
     const localSetupToken = config.identity.localOwnerClaimToken;
@@ -1244,6 +1272,7 @@ export async function createHostRuntime(
       : undefined;
     // This Home's addresses (rule 1's page rule): held in memory, read again when the route changes.
     const homeAddresses = new HomeAddressBook({
+      personalRemoteAccess: exposurePolicy.personalRemoteAccess,
       canonicalOrigin: config.canonicalOrigin,
       listenPort: config.port,
       readRoute: async () => (await personalRemoteAccess?.routeOrigin()) ?? null,
@@ -1263,7 +1292,7 @@ export async function createHostRuntime(
             disconnectBrowserSources();
           },
           ...(accountGrantVerifier ? { grantVerifier: accountGrantVerifier } : {}),
-          ...(options.accountDirectoryFetch ? { fetch: options.accountDirectoryFetch } : {}),
+          fetch: fetchUntil(stopping.signal, options.accountDirectoryFetch),
           identity,
           keys,
           onAccountLinkChanged: () => {
@@ -1452,6 +1481,7 @@ export async function createHostRuntime(
       onPhoneDisplayCapability: (status) =>
         app.log.info(status, "Phone display capability changed"),
       onChanged: (runnerId) => {
+        displayStreams?.routeChanged(runnerId);
         nativeMedia?.routeChanged(runnerId);
         announceResources("machine");
         notices.notify({ runnerId });
@@ -1497,11 +1527,7 @@ export async function createHostRuntime(
         nativeTabs?.forgetComputer(computerApps.selfTarget(runnerId));
         tabs?.changed();
         announceResources("tab");
-        void serverPart
-          ?.reconcile(runnerId)
-          .catch((error: unknown) =>
-            app.log.warn({ err: error }, "Plugin server reconcile failed"),
-          );
+        void serverPart?.connected(runnerId);
       },
     });
     const builtins = new BuiltinMcp(computerApps);
@@ -1681,16 +1707,16 @@ export async function createHostRuntime(
       },
       machineOwners: (ids) =>
         store.effectiveDeviceOwners(ids.map((id) => DeviceIdSchema.parse(id))),
-      // A live session is a row on the machines list and a card in its Thread,
-      // so opening, closing, gaining an app or acting is a change to publish.
       onError: (error) => reportComputerUseSweepError(error),
+      // A live session is a row on the machines list and a card in its Thread, so opening,
+      // closing, or changing what it holds is a change to publish, and so is a phone's count.
       onSessionsChanged: () => {
         nativeMedia?.sourcesChanged();
         announceResources("machine");
         tabs?.changed();
       },
       onPresenceChanged: (ownerUserId, sessions) =>
-        notifyComputerPresence(realtime, ownerUserId, sessions),
+        notifyComputerPresence(realtime, resourceRevisions, ownerUserId, sessions),
       authorizer: store,
       stops: {
         clear: (runId) => store.clearComputerUseStops(runId),
@@ -1777,6 +1803,9 @@ export async function createHostRuntime(
     const hostedAccount = config.managedHome
       ? new HostedAccount(store, config.managedHome.accountOrigin, options.accountControlFetch)
       : undefined;
+    // Every sign-out ends its cloud browsers at once, whichever process made it.
+    if (hostedAccount)
+      await authorityLease.listen(hostedBrowserLogoutChannel, () => hostedHome?.wake());
     const initialMain = hostedAccount ? await readManagedMainRunner() : undefined;
     const initialPlacement = initialMain ? await hostedAccount?.placement(initialMain) : undefined;
     const runnerAuthenticator = new RunnerAuthenticator({
@@ -1912,6 +1941,7 @@ export async function createHostRuntime(
       },
       hostOrigin: config.canonicalOrigin,
       personal: true,
+      cloudComputer: !!config.managedHome,
       profileRequestRunner: async (runId) =>
         (
           await database
@@ -1947,8 +1977,9 @@ export async function createHostRuntime(
       },
       onSessionsChanged: (_sessionIds, options) =>
         announceResources(
-          "browser-placement",
-          "browser-availability",
+          ...(options?.placement === false
+            ? []
+            : (["browser-placement", "browser-availability"] as const)),
           ...(options?.tabs === false ? [] : (["tab"] as const)),
         ),
       onUsageChanged: (credits) => announceBrowserUsage(realtime, credits),
@@ -2007,7 +2038,11 @@ export async function createHostRuntime(
               )?.label) ?? "An agent",
       }),
       onError: (error) => reportBrowserSignInError(error),
-      onContinuationReady: () => notifyIntegrationContinuations(),
+      onContinuationReady: () => {
+        notifyIntegrationContinuations();
+        // The Request settled in an earlier commit. A call held on it waits for this too.
+        realtime.wake(syncHead, new Set(["requests"]));
+      },
       onDeadlineChanged: () => deadlines?.wake(),
       onPendingBrowserPins: (key, pins) => browser.setRequestPins(key, pins),
 
@@ -2150,7 +2185,11 @@ export async function createHostRuntime(
       onDiagnostic: (phase, detail) => {
         if (detail) app.log.warn({ phase, detail }, "The plugin engine reported a failure");
       },
-      authorize: (input, signal) => pluginAuthority.authorize(input, signal),
+      authorize: (input, signal) => {
+        // Before the write, so one that ends without its notice leaves nothing kept either.
+        if (input.write && input.plugin) pluginExecutions?.dataMayChange(input.plugin);
+        return pluginAuthority.authorize(input, signal);
+      },
       schedules: {
         admit: async (input, process) => {
           const settings = await findPersonalSettings(database);
@@ -2182,6 +2221,7 @@ export async function createHostRuntime(
         return pluginHomeCalls.call(await personalOwnerId(database), input, signal);
       },
       dataChanged: async (plugin) => {
+        pluginExecutions?.dataMayChange(plugin);
         notices.dataChanged(await personalOwnerId(database), plugin);
       },
       toolsChanged: () => pluginListings?.wake(),
@@ -2217,9 +2257,10 @@ export async function createHostRuntime(
       },
       credentialKey,
       webhookOrigin: async () => {
-        const status = await personalRemoteAccess?.status();
-        if (status?.mode === "connect") return status.route?.document.route.origin;
-        if (config.exposure === "loopback") return undefined;
+        if (exposurePolicy.personalRemoteAccess) {
+          const status = await personalRemoteAccess?.status();
+          return status?.mode === "connect" ? status.route?.document.route.origin : undefined;
+        }
         return resolvePublicAddress(config.canonicalOrigin.hostname).then(
           () => config.canonicalOrigin.origin,
           () => undefined,
@@ -2289,6 +2330,8 @@ export async function createHostRuntime(
         announceResources("machine", "tab");
       },
       log: (event, details) => logComputerLifecycle(event, details),
+      unavailable: (viewId, generation, reason) =>
+        displayStreams?.ownerViewUnavailable(viewId, generation, reason),
       ended: (viewId, generation, reason) => {
         displayStreams?.endOwnerView(viewId, generation, reason);
         nativeMedia?.endOwnerView({ kind: "owner-view", viewId, generation }, reason);
@@ -2352,6 +2395,8 @@ export async function createHostRuntime(
       plugins: {
         page: (owner, id, db) =>
           requiredService(pluginTabPages, "Plugins").pageState(owner, id, db),
+        pages: (owner, ids, db) =>
+          requiredService(pluginTabPages, "Plugins").pageStates(owner, ids, db),
       },
       computer: async (owner, id, db) => {
         const computer = await tabComputer(owner, id, db);
@@ -2569,8 +2614,6 @@ export async function createHostRuntime(
               : null;
           }
         : undefined;
-    // Removing a computer app can revoke the channels that were a use of it.
-    let channelService: ChannelService | undefined;
     const notifications = new NotificationStore(
       database,
       options.notificationTiming?.now ? { now: options.notificationTiming.now } : {},
@@ -2662,7 +2705,6 @@ export async function createHostRuntime(
     });
     browserTabsChanged = (tabIds) => browser.shadowTabsChanged(tabIds);
     react = (reaction) => {
-      memoryProvisioning?.observe(reaction);
       followingWork?.observe(reaction);
       const runs = shadowRunsTouched(reaction);
       if (runs !== undefined) browser.shadowRunsChanged(runs);
@@ -2686,10 +2728,15 @@ export async function createHostRuntime(
               }).catch((error: unknown) => reportUsageLimitInspectionError(environmentId, error));
             await commandRequestsForTools?.actions.observeAccounts(harnessInstanceId);
           })().catch(reportMutationFailure);
+          // What waits for this sign-in asks for it once it is on record.
+          if (status === "authentication-required") wakeExecutionCoordinator();
           break;
         }
         case "usageLimitRecoveryChanged":
           void usageLimitRecoveryService?.reconcile();
+          break;
+        case "idleCompactionChanged":
+          void idleCompactionService?.reconcile().catch(reportMutationFailure);
           break;
         case "backgroundWorkStopped":
           if (runnerRegistry)
@@ -2697,6 +2744,9 @@ export async function createHostRuntime(
           break;
         case "deadlinesChanged":
           deadlines?.wake();
+          break;
+        case "channelDeliveriesChanged":
+          channelService?.wakeDeliveries();
           break;
         case "executionCommandsChanged":
           wakeExecutionCoordinator();
@@ -2747,7 +2797,10 @@ export async function createHostRuntime(
           break;
         case "grantsRevoked":
           endGrants(reaction.grants);
-          realtime.wake(syncHead, new Set(["authority"]));
+          realtime.wake(
+            syncHead,
+            new Set(["authority", ...reaction.grants.map(({ runId }) => runAuthorityScope(runId))]),
+          );
           break;
         case "requestChanged":
           taskQuestions?.requestChanged(reaction);
@@ -2807,7 +2860,7 @@ export async function createHostRuntime(
           wakeExecutionCoordinator();
           executionLeaseLoop?.wake();
           liveText.finish(reaction, syncHead);
-          realtime.wake(syncHead, new Set(["authority"]));
+          realtime.wake(syncHead, new Set(["authority", runAuthorityScope(reaction.runId)]));
           if (reaction.attemptOnly) break;
           if (personalTelemetry?.hasListeners()) {
             void emitRunFinishedTelemetry(
@@ -2833,6 +2886,7 @@ export async function createHostRuntime(
           void shellHub?.endRunSessions(reaction.runId, "run-ended").catch(reportMutationFailure);
           if (reaction.outcome === "completed")
             void idleCompactionService?.arm(reaction.threadId).catch(reportMutationFailure);
+          void store.requests.withdrawEndedWaits().catch(reportMutationFailure);
           notifyIntegrationContinuations();
           break;
         case "nodeProgressPlacement":
@@ -2871,7 +2925,7 @@ export async function createHostRuntime(
       realtime.broadcast({ type: "host.connections-changed" });
       tabs?.changed();
       announceResources("machine", "tab");
-      void channelService?.syncRuntimes();
+      channelService?.syncRuntimes();
       // A bridge whose source is gone ends. A temporary loss of access pauses it.
       connectionMaintenance?.wake();
     };
@@ -2941,7 +2995,7 @@ export async function createHostRuntime(
       runnerActivity,
       look: (runnerId) => runnerRegistry?.lookAtDevices(runnerId, { force: true }),
       // The iMessage channel goes to the version its Mac is on.
-      tookOver: () => void channelService?.syncRuntimes(),
+      tookOver: () => channelService?.syncRuntimes(),
       outdated: () => pluginUpdates?.check(),
       restorePending,
     });
@@ -3059,8 +3113,9 @@ export async function createHostRuntime(
     };
     /**
      * Makes the Home's cloud browsers those of this answer. None disappears by itself: one the
-     * Account does not name stays with its tabs, marked, until the person deletes it. Only a profile
-     * nothing was ever in goes silently. One the person deleted never comes back, whatever is named.
+     * Account does not name stays with its tabs, marked, until the person deletes it, here or in
+     * another app of theirs (`deleteErasedProfiles`). Only a profile nothing was ever in goes
+     * silently. One the person deleted never comes back, whatever is named.
      * Answers whether anything changed.
      */
     const bindBrowsers = async (
@@ -3089,11 +3144,15 @@ export async function createHostRuntime(
       const unnamed = confirmed ? [...known].filter((browserId) => !named.has(browserId)) : [];
       // Everything is made ready first and then told to the Home at once: no road into a browser
       // sees half an answer.
-      const ready: { catalog: HostedCatalog; main?: boolean; missing?: "unlisted" | "erased" }[] =
-        [];
+      const ready: {
+        catalog: HostedCatalog;
+        colour?: number | undefined;
+        main?: boolean;
+        missing?: "unlisted" | "erased";
+      }[] = [];
       const make = async (
-        { browserId, name }: Pick<PlacedBrowser, "browserId" | "name">,
-        state: Omit<(typeof ready)[number], "catalog">,
+        { browserId, name, colour }: Pick<PlacedBrowser, "browserId" | "name" | "colour">,
+        state: Omit<(typeof ready)[number], "catalog" | "colour">,
       ) => {
         const catalog =
           hostedHome?.ofBrowser(browserId)?.catalog ??
@@ -3109,7 +3168,7 @@ export async function createHostRuntime(
             },
             name,
           ));
-        if (catalog) ready.push({ catalog, ...state });
+        if (catalog) ready.push({ catalog, colour, ...state });
         return catalog;
       };
       for (const { erased, main, ...placed } of placement.browsers)
@@ -3118,10 +3177,15 @@ export async function createHostRuntime(
       const answered = ready.some(({ main }) => main);
       const empty: string[] = [];
       for (const browserId of unnamed) {
-        const givenName = hostedProfileName;
+        // Every further browser was explicitly named, even when its name matches a default.
         if (
           answered &&
-          (await store.putAwayEmptyHostedBrowserProfile({ browserId, ownerId, givenName }))
+          !browserId.startsWith(furtherBrowserMark) &&
+          (await store.putAwayEmptyHostedBrowserProfile({
+            browserId,
+            ownerId,
+            givenNames: [hostedProfileName, mainBrowserName],
+          }))
         ) {
           await store.failActiveBrowserSessions("hosted:" + browserId);
           empty.push(browserId);
@@ -3158,8 +3222,13 @@ export async function createHostRuntime(
       home.earlier = earlier;
       home.room = placement.room;
       home.keep(main, true);
-      for (const { catalog, missing } of browsers) {
+      let coloursChanged = false;
+      for (const { catalog, colour, missing } of browsers) {
         const one = home.keep(catalog);
+        if (one.colour !== colour) {
+          one.colour = colour;
+          coloursChanged = true;
+        }
         // What was erased stays so, also when the Account no longer speaks of it.
         if (missing !== "unlisted" || one.missing !== "erased") one.missing = missing;
       }
@@ -3168,16 +3237,18 @@ export async function createHostRuntime(
       enableBrowserExits();
       const changed = JSON.stringify(home.placement) !== before;
       if (runnersRegistry && changed)
-        announceResources("browser-placement", "browser-availability", "tab");
-      return changed;
+        announceResources("browser-home", "browser-placement", "browser-availability", "tab");
+      if (coloursChanged) announceResources("browser-profile");
+      return changed || coloursChanged;
     };
     /**
      * Tells the Account what the person did here since it last answered: the names they gave and the
-     * browsers whose profiles they deleted. Answers whether nothing is left to tell.
+     * browsers whose profiles they deleted. Either change can affect other names, so ask for
+     * the new list after a confirmed write. Keep the usual delay when the answer was lost.
      */
     const tellAccount = async (home: HostedHome, { browsers }: HostedPlacement) => {
       const { ownerId } = home.main.catalog;
-      let told = true;
+      let settled = true;
       for (const { browserId, erased, name: listed } of browsers) {
         if (erased) continue;
         const one = { browserId, ownerId, givenName: hostedProfileName };
@@ -3187,38 +3258,48 @@ export async function createHostRuntime(
         const browser = home.ofBrowser(browserId);
         if (browser) browser.catalog.profileName = name;
         if (!tell) continue;
-        if (await home.name(browserId, name).catch(() => false))
+        settled = false;
+        if (await home.name(browserId, name).catch(() => false)) {
           await store.heardHostedBrowserName({ browserId, ownerId, name });
-        else told = false;
+          questions?.now();
+        }
       }
       for (const browserId of await store.listHostedBrowserErasures(ownerId)) {
         const state = await home.erase(browserId).catch(() => "erasing" as const);
-        if (state === "erasing") told = false;
-        else
-          await store.settleHostedBrowserErasure({
-            browserId,
-            // An Account that knows no such browser cannot say that it is erased.
-            state: state === "erased" ? "deleted" : "unconfirmed",
-          });
+        if (state === "erasing") {
+          settled = false;
+          continue;
+        }
+        await store.settleHostedBrowserErasure({
+          browserId,
+          // An Account that knows no such browser cannot say that it is erased.
+          state: state === "erased" ? "deleted" : "unconfirmed",
+        });
+        if (state === "erased") {
+          settled = false;
+          questions?.now();
+        }
       }
-      return told;
+      return settled;
     };
     await bindBrowsers(initialMain, initialPlacement);
     if (hostedAccount) {
       questions = new PlacementQuestions(async () => {
         const runnerId = await readManagedMainRunner();
         if (!runnerId) return;
-        const placement = await hostedAccount.placement(runnerId, placementStop.signal);
+        const placement = await hostedAccount.placement(runnerId, stopping.signal);
         // The computer may have changed while the Account answered.
         if (hostClosing || (await readManagedMainRunner()) !== runnerId)
           return { changed: true, settled: false };
         const changed = await bindBrowsers(runnerId, placement);
         if (!placement?.confirmed || !hostedHome?.runs(runnerId))
           return { changed, settled: false };
+        const gone = await browser.deleteErasedProfiles(placement.browsers);
         const told = placement.room === undefined || (await tellAccount(hostedHome, placement));
         return {
           changed,
-          settled: told && hostedHome.main.catalog.browserId === placement.browsers[0]?.browserId,
+          settled:
+            gone && told && hostedHome.main.catalog.browserId === placement.browsers[0]?.browserId,
         };
       });
       if (initialMain) questions.asked();
@@ -3344,18 +3425,7 @@ export async function createHostRuntime(
     };
     // What a Runner's connection, modules and readiness change, read live from the registry.
     const runnerChanged = (readinessOnly = false) =>
-      resourceRevisions.bump(
-        ...(readinessOnly
-          ? (["machine", "environment", "tab"] as const)
-          : ([
-              "machine",
-              "environment",
-              "harness-catalog",
-              "browser-availability",
-              "browser-placement",
-              "tab",
-            ] as const)),
-      );
+      resourceRevisions.bump(...runnerResources[readinessOnly ? "readiness" : "connection"]);
     let renewProxyToken:
       | NonNullable<ConstructorParameters<typeof RunnerRegistry>[0]["hooks"]["onRenewProxyToken"]>
       | undefined;
@@ -3558,11 +3628,12 @@ export async function createHostRuntime(
             void settleHomeAuthForCompletedRun(event.runId).catch(reportMutationFailure);
           }
           if (event.type === "run.failed") {
-            void openHomeAuthAskForFailedRun(
-              event.runId,
-              event.data.code,
-              event.data.message,
-            ).catch(reportMutationFailure);
+            const { code, message } = event.data;
+            const authReason = classifyHomeAuthFailure(code, message);
+            if (authReason)
+              void openHomeAuthAsk(event.runId, authReason, { detail: message }).catch(
+                reportMutationFailure,
+              );
           }
           return committed.throughOrdinal;
         },
@@ -3635,10 +3706,7 @@ export async function createHostRuntime(
         },
         bindRunFileTransfer: (transfer, method, binding, signal) =>
           runFileRelay.bind(transfer, method, binding, signal, { allowHttpPeer: true }),
-        onAgentHomeReady: () => {
-          resourceRevisions.bump("environment");
-          void ui.wake();
-        },
+        onAgentHomeReady: () => agentHomeReady(resourceRevisions, ui, followingWork),
         onAgentHomeReport: async (identity, report, signal) => {
           if (report.environmentId !== personalConfig.environmentId) return false;
           const hosting = await database
@@ -3993,9 +4061,7 @@ export async function createHostRuntime(
               reportMutationFailure,
             );
             tabs?.changed();
-            void servers
-              .reconcile(identity.runnerId)
-              .catch((error) => app.log.warn({ err: error }, "App reconciliation failed"));
+            void servers.connected(identity.runnerId);
             notices.notify({ runnerId: identity.runnerId });
             void deviceAskReconciler
               ?.reconcileRunner(identity.runnerId)
@@ -4317,7 +4383,6 @@ export async function createHostRuntime(
               if (!backgroundRevalidationStarted) {
                 catalogConvergence?.wake();
               }
-              memoryProvisioning?.wake();
               followingWork?.wake();
               wakeDefaults();
             }
@@ -4421,17 +4486,22 @@ export async function createHostRuntime(
     });
     // Permissions asked for before this Home last stopped are still being waited for.
     deviceAskReconciler.watch();
-    const openHomeAuthAskForFailedRun = async (
+    const openHomeAuthAsk = async (
       runId: RunId,
-      code: string,
-      message: string,
-    ): Promise<void> => {
-      const authReason = classifyHomeAuthFailure(code, message);
-      if (!authReason) return;
-      // The account the Run ran on, which its task may have moved off since.
+      authReason: "signed-out",
+      about: {
+        /** What it waits for. Else the account the Run ran on, which its task may have moved off. */
+        readonly account?: HarnessInstanceId;
+        readonly detail?: string;
+      },
+    ): Promise<boolean> => {
       const run = await database
         .selectFrom("runs")
-        .innerJoin("harnessInstances", "harnessInstances.id", "runs.harnessInstanceId")
+        .innerJoin("harnessInstances", (join) =>
+          about.account
+            ? join.on("harnessInstances.id", "=", about.account)
+            : join.onRef("harnessInstances.id", "=", "runs.harnessInstanceId"),
+        )
         .select([
           "runs.id",
           "runs.threadId",
@@ -4443,7 +4513,7 @@ export async function createHostRuntime(
         ])
         .where("runs.id", "=", runId)
         .executeTakeFirst();
-      if (!run) return;
+      if (!run) return false;
       const allHarnesses = await store.listAgentHarnessInstancesForUser(run.requestedBy, {
         environmentId: run.environmentId,
         limit: 1_000,
@@ -4467,7 +4537,7 @@ export async function createHostRuntime(
           });
         }
       }
-      await store.requests.createHomeAuthRequest({
+      const asked = await store.requests.createHomeAuthRequest({
         callId: `home-auth:${runId}`,
         originatingThreadId: run.threadId,
         requestedBy: run.requestedBy,
@@ -4476,13 +4546,15 @@ export async function createHostRuntime(
         harnessLabel: run.harnessName || run.driverKind,
         authReason,
         sourceRunId: runId,
-        detail: message.slice(0, 600),
+        ...(about.account ? { waits: true } : {}),
+        ...(about.detail ? { detail: about.detail.slice(0, 600) } : {}),
         ...(fallbackHarnesses.length > 0 ? { fallbackHarnesses } : {}),
       });
-      if (authReason === "signed-out") {
+      if (authReason === "signed-out" && !about.account) {
         // Let local status catch up. A repeated ready cannot erase a refusal.
         catalogConvergence?.owe(run.harnessInstanceId);
       }
+      return asked !== null;
     };
     async function settleAccountRequests(
       harnessInstanceId: import("@opensteer/core").HarnessInstanceId,
@@ -4765,6 +4837,14 @@ export async function createHostRuntime(
       onRunAdmitted: (threadId) => {
         void naming?.request(threadId);
       },
+      askToSignIn: async (runId, account) => {
+        try {
+          return await openHomeAuthAsk(runId, "signed-out", { account });
+        } catch (error) {
+          reportMutationFailure(error);
+          throw error;
+        }
+      },
       onConnectedRunDispatch: (runId, bindingGeneration, capabilities) => {
         if (dispatchedRunCapabilities.get(runId)?.bindingGeneration !== bindingGeneration)
           dispatchedRunCapabilities.set(runId, { bindingGeneration, capabilities });
@@ -4897,21 +4977,14 @@ export async function createHostRuntime(
       ...(messagingDemand
         ? {
             ensureRuntime: async () => {
-              const controller = new AbortController();
-              const timeout = setTimeout(() => controller.abort(), 30_000);
-              timeout.unref?.();
-              try {
-                await fetch(messagingDemand.url, {
-                  headers: {
-                    authorization: `Bearer ${messagingDemand.token}`,
-                  },
-                  method: "POST",
-                  redirect: "error",
-                  signal: controller.signal,
-                });
-              } finally {
-                clearTimeout(timeout);
-              }
+              await fetchUntil(stopping.signal)(messagingDemand.url, {
+                headers: {
+                  authorization: `Bearer ${messagingDemand.token}`,
+                },
+                method: "POST",
+                redirect: "error",
+                signal: AbortSignal.timeout(30_000),
+              });
             },
           }
         : {}),
@@ -4921,6 +4994,7 @@ export async function createHostRuntime(
     const requestHold = new RequestHold({
       store,
       continuations,
+      realtime,
       onStopped: () => {
         wakeExecutionCoordinator();
       },
@@ -4964,19 +5038,6 @@ export async function createHostRuntime(
       onError: (error) =>
         app.log.warn({ err: error }, "Placing work on the new main computer failed"),
     });
-    const memoryPasses = new MemoryPassService({
-      store,
-      runners,
-      readAgentInstructions: async (signal) =>
-        files.instructions((await personalExecution()).options.agentHome.computerId, signal),
-
-      onChanged: () => realtime.publishTriggersChanged(),
-      onError: (error) =>
-        app.log.warn(
-          { code: error instanceof OpensteerError ? error.code : "internal" },
-          "Memory pass provisioning failed",
-        ),
-    });
     const productHandlers = new ProductToolHandlers({
       deploymentId: deployment.id,
       execution,
@@ -4988,7 +5049,6 @@ export async function createHostRuntime(
         onError: (error) => app.log.warn({ err: error }, "Task question notice failed"),
       })),
       threads: threadService,
-      memoryPasses,
       realtime,
       computerUse,
       tabs,
@@ -5132,29 +5192,34 @@ export async function createHostRuntime(
       readsMachineStatus: config.machineStatus === "root-maintenance",
       version: process.env.OPENSTEER_RELEASE_VERSION ?? "0.0.0",
       destination: problemReportDestination(config),
-      ...(config.managedHome && options.accountControlFetch
-        ? { fetch: options.accountControlFetch }
-        : {}),
+      fetch: fetchUntil(
+        stopping.signal,
+        config.managedHome ? options.accountControlFetch : undefined,
+      ),
     });
+    // The person's commands and the agents' run on these same services. All are required here, so
+    // neither side can miss one.
+    const administrationServices: Required<AdministrationDependencies> = {
+      authenticator,
+      store,
+      commands,
+      browser,
+      browserSources,
+      shellControl: requiredService(shellHub, "Shell session hub"),
+      computerApps,
+      runners,
+      channels: { service: channels, relay: messagingRelay },
+      realtime,
+      ownerProfile,
+      deviceDrivers: {
+        screenDriver: (id) => computerApps.screenDriverConnection(id),
+        change: (input, commit) => changeDeviceDrivers({ store, computerApps }, input, commit),
+      },
+      integrations: { continuations, devices },
+    };
     const administration = new AdministrationToolHandlers(
-      new AdministrationService(
-        {
-          authenticator,
-          store,
-          commands,
-          browser,
-          browserSources,
-          shellControl: requiredService(shellHub, "Shell session hub"),
-          computerApps,
-          runners,
-          channels: { service: channels, relay: messagingRelay },
-          realtime,
-          reconcileIdleCompaction: () => idleCompactionService?.reconcile() ?? Promise.resolve(),
-          reconcileUsageLimitRecovery: () =>
-            usageLimitRecoveryService?.reconcile() ?? Promise.resolve(),
-          integrations: { continuations, devices },
-        },
-        (id) => administrationCatalogs?.schedule(id),
+      new AdministrationService(administrationServices, (id) =>
+        administrationCatalogs?.schedule(id),
       ),
     );
     // Only taking authority away, so the Home's own removal needs no command (AGENTS.md rule 2).
@@ -5293,7 +5358,9 @@ export async function createHostRuntime(
       plugins: pluginService,
       store: new PluginOAuthStore(database, integrationVault),
       attempts: integrationAuthAttempts,
-      origin: config.canonicalOrigin.origin,
+      get origin() {
+        return homeAddresses.connectionOrigin();
+      },
       owner: () => personalOwnerId(database),
       ...(hostedOAuthBroker
         ? {
@@ -5363,6 +5430,7 @@ export async function createHostRuntime(
       () => commandRequests,
       requestHold,
       (caller) => longRequestHold(caller.claims.runId),
+      realtime,
     );
     const screens = new ScreenTools({ database, realtime, store, tabs, work: agentWork });
     const commandTools = new CommandTools({
@@ -5477,7 +5545,9 @@ export async function createHostRuntime(
             return deviceId;
           },
           issueTicket: (input) => browser.issueStandardCdpTicket(input),
-          origin: config.canonicalOrigin,
+          get origin() {
+            return new URL(homeAddresses.connectionOrigin());
+          },
         }),
         agentPerson: new AgentPersonTools({
           agentWork,
@@ -5715,9 +5785,11 @@ export async function createHostRuntime(
         return copying(computerId);
       },
       agentHome: async () => (await homeWithAgents()).path,
+      migrations: await homeMigrationNames(),
     });
     const app = await createHostServer(
       {
+        ...administrationServices,
         superseded: () => leaseKeeper?.superseded === true,
         sealedHome,
         exportArchive: (output) =>
@@ -5822,25 +5894,15 @@ export async function createHostRuntime(
         },
         toolActivity,
         secretDigestKey: commandSecretDigestKey,
-        authenticator,
-        browser,
         tabs,
         tabPreviews,
-        browserSources,
         passwordSignIns,
         signBrowserSourceInvitation: (bytes) =>
           sign(null, bytes, keys.privateKey).toString("base64url"),
         browserAttachPublicKeys,
         browserRelay,
-        channels: { relay: messagingRelay, service: channels },
-        commands,
-        computerApps,
         wakeDispatch: () => wakeExecutionCoordinator(),
         deviceAsks: deviceAskReconciler,
-        deviceDrivers: {
-          screenDriver: (id) => computerApps.screenDriverConnection(id),
-          change: (input, commit) => changeDeviceDrivers({ store, computerApps }, input, commit),
-        },
         computerUse,
         computerViews,
         displayStreams,
@@ -5904,16 +5966,11 @@ export async function createHostRuntime(
             }
           : {}),
         ...(config.managedHome ? { refuseLocalMainBrowserRelay: true } : {}),
-        ownerProfile,
         websiteSignIns,
-        realtime,
         runnerAuthenticator,
-        runners,
-        shellControl: requiredService(shellHub, "Shell session hub"),
         ui,
         ...(staticDistribution ? { staticDistribution: { service: staticDistribution } } : {}),
         ...(options.phoneUpdateRelease ? { phoneUpdateRelease: options.phoneUpdateRelease } : {}),
-        store,
         triggers: {
           controlTokens: triggerControlTokens,
           service: triggers,
@@ -5950,7 +6007,7 @@ export async function createHostRuntime(
     });
     if (restorePending())
       void afterRestore(async () => {
-        await channels.syncRuntimes();
+        channels.syncRuntimes();
         const owner = await personalDeploymentOwner(database);
         if (owner) await publisher.finishRemovals(owner);
         await servers.resume();
@@ -6074,9 +6131,6 @@ export async function createHostRuntime(
           publish: publishHostAuthority,
         })
       : undefined;
-    memoryProvisioning = memoryPasses;
-    memoryPasses.wake();
-    await memoryPasses.idle();
     // Before the owner's Resume nothing may wake it: it starts what it places.
     void afterRestore(async () => {
       followingWork = movedWork;
@@ -6308,6 +6362,7 @@ export async function createHostRuntime(
             ...(options.managedConnectorBinary
               ? { binaryPath: options.managedConnectorBinary }
               : {}),
+            onEnded: (ending) => app.log.warn(ending, "The Cloud Computer's connector ended"),
             onError: (error) =>
               app.log.warn({ err: error }, "The Cloud Computer's Connect route is not up yet"),
           })
@@ -6495,7 +6550,7 @@ export async function createHostRuntime(
         if (closed) return;
         closed = true;
         hostClosing = true;
-        placementStop.abort();
+        stopping.abort();
         await questions?.close();
         // Each awaited step names itself, so a shutdown that hangs says where.
         const failures: unknown[] = [];
@@ -6534,8 +6589,9 @@ export async function createHostRuntime(
         await step("automation failures", () => automationFailures.close());
         await step("host authority publisher", () => hostAuthorityPublisher?.close());
         await step("notifications", () => notificationsClosed);
-        await step("channels", () => channels.close());
+        // First the relay: what the channels still wait for from a computer ends with it.
         messagingRelay.close();
+        await step("channels", () => channels.close());
         // Before the hub, so every live session is told to end rather than
         // finding its stream gone and being dropped in silence.
         computerViews?.shutdown();
@@ -6577,7 +6633,6 @@ export async function createHostRuntime(
         await step("task result returns", () => assignmentReturns?.close());
         await step("work following the main computer", () => movedWork.close());
         await step("interface updates", () => ui.close());
-        await step("memory passes", () => memoryPasses.close());
         await step("default browser profile", () => browserProfileSeeder?.close());
         await step("plugin updates", () => pluginUpdates?.close());
         await step("Request deadlines", () => deadlines?.close());
@@ -6605,7 +6660,7 @@ export async function createHostRuntime(
     };
   } catch (error) {
     hostClosing = true;
-    placementStop.abort();
+    stopping.abort();
     await questions?.close();
     exportCredentialKey?.fill(0);
     exportCredentialKey = undefined;

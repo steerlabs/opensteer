@@ -225,7 +225,7 @@ it("restores the last used computer directly from pre-populated executionPrefere
   expect(create.mock.calls[0]![0]).toMatchObject({ environmentId: macBookEnv.id });
 });
 
-it("starts a sleeping Cloud Computer with the first words, and sends the task at once", async () => {
+it("starts a sleeping Cloud Computer on a click in the box and sends the task at once", async () => {
   const press = (isActive: boolean) =>
     Object.defineProperty(navigator, "userActivation", { configurable: true, value: { isActive } });
   press(false);
@@ -263,10 +263,12 @@ it("starts a sleeping Cloud Computer with the first words, and sends the task at
   const create = watchStarts();
   const field = await until("no composer", () => composerField(document.body));
   expect(document.body.textContent).toContain(
-    "Your Cloud Computer is asleep. It wakes when you start a task, which can incur charges.",
+    "Your Cloud Computer is asleep. Using the message box wakes it and can incur charges.",
   );
   // The app's first page starts nothing.
   expect(wake).not.toHaveBeenCalled();
+  await click(field);
+  expect(document.body.textContent).toContain("Waking your computer…");
   await write(field, "Compile");
   expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
   await write(field, "Compile the app");
@@ -283,6 +285,41 @@ it("starts a sleeping Cloud Computer with the first words, and sends the task at
   press(true);
   await mount("/", { sameHost: true });
   await until("opening New task started nothing", () => expect(wake).toHaveBeenCalledTimes(2));
+});
+
+it("clears a failed manual wake once the message box starts the computer", async () => {
+  Object.defineProperty(navigator, "userActivation", {
+    configurable: true,
+    value: { isActive: false },
+  });
+  onTestFinished(() => void Reflect.deleteProperty(navigator, "userActivation"));
+  const wake = vi
+    .fn<(typeof client.rpc)["machines.wakeWorkspace"]>()
+    .mockRejectedValueOnce(new Error("No reply"))
+    .mockResolvedValue({ ok: true, data: {} });
+  await mount("/", {
+    hostClient(source) {
+      const main = source.getSnapshot().environments.find((env) => env.kind === "main")!;
+      main.managedWorkspace = true;
+      main.can = { executeTasks: true, wakeWorkspace: true };
+      source.setEnvironmentConnected(main.id, false);
+      Object.defineProperty(source.rpc, "machines.wakeWorkspace", {
+        configurable: true,
+        value: wake,
+      });
+      return source;
+    },
+  });
+  const field = await until("no composer", () => composerField(document.body));
+  const button = [...document.querySelectorAll("button")].find(
+    (item) => item.textContent === "Wake computer",
+  )!;
+  await click(button);
+  expect(document.body.textContent).toContain("Couldn't confirm");
+  await click(field);
+  expect(wake).toHaveBeenCalledTimes(2);
+  expect(document.body.textContent).toContain("Waking your computer…");
+  expect(document.body.textContent).not.toContain("Couldn't confirm");
 });
 
 it("can wake the only Cloud Computer explicitly, with no picker or second device", async () => {
@@ -428,6 +465,38 @@ it.each(["sleep", "removal"])(
     expect(create).not.toHaveBeenCalled();
   },
 );
+
+it("leaves a sleeping fallback alone on open and input after a draft’s computer is removed", async () => {
+  const { target, wake } = await selectSleepingComputer();
+  closeWindow();
+  const environments = client.getSnapshot().environments;
+  environments.splice(
+    environments.findIndex((e) => e.id === target),
+    1,
+  );
+  const main = environments.find((e) => e.kind === "main")!;
+  main.managedWorkspace = true;
+  main.can = { executeTasks: true, wakeWorkspace: true };
+  client.setEnvironmentConnected(main.id, false);
+  Object.defineProperty(navigator, "userActivation", {
+    configurable: true,
+    value: { isActive: true },
+  });
+  onTestFinished(() => void Reflect.deleteProperty(navigator, "userActivation"));
+  await mount("/", { sameHost: true });
+  expect(document.body.textContent).toContain("Use Mac mini");
+  expect(wake).not.toHaveBeenCalled();
+  const field = composerField(document.body);
+  await click(field);
+  await write(field, "Check this branch again");
+  expect(wake).not.toHaveBeenCalled();
+  const choose = [...document.querySelectorAll("button")].find(
+    (item) => item.textContent === "Use Mac mini",
+  );
+  await click(choose!);
+  await click(field);
+  expect(wake.mock.calls).toEqual([[{ environmentId: main.id }]]);
+});
 
 it.each(["removed", "unlinked", "another login"])(
   "requires a deliberate switch before using Home for a Linux draft after %s",

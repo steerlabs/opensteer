@@ -1,3 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +14,61 @@ import {
   loadOrCreateRunnerIdentity,
   providerContinuationIdentityProjector,
 } from "./identity.js";
+
+// Everything a contender does with the directory passes here first, so a test can hold it there.
+const disk = vi.hoisted(() => ({
+  before: undefined as (() => Promise<void>) | undefined,
+}));
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  const held =
+    <A extends unknown[], R>(step: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      await disk.before?.();
+      return step(...args);
+    };
+  return {
+    ...real,
+    link: held(real.link),
+    lstat: held(real.lstat as (...args: unknown[]) => Promise<unknown>),
+    mkdir: held(real.mkdir as (...args: unknown[]) => Promise<unknown>),
+    open: held(real.open),
+    readdir: held(real.readdir as (...args: unknown[]) => Promise<unknown>),
+    rename: held(real.rename),
+    rm: held(real.rm),
+    rmdir: held(real.rmdir),
+    utimes: held(real.utimes),
+    writeFile: held(real.writeFile as (...args: unknown[]) => Promise<void>),
+  };
+});
+
+interface Pause {
+  stepsLeft: number;
+  readonly reached: PromiseWithResolvers<void>;
+  readonly resume: PromiseWithResolvers<void>;
+}
+const pauses = new AsyncLocalStorage<Pause>();
+disk.before = async () => {
+  const pause = pauses.getStore();
+  if (!pause || pause.stepsLeft-- !== 0) return;
+  pause.reached.resolve();
+  await pause.resume.promise;
+};
+
+/** Runs something that stops just before its nth step in the directory. */
+function pausedAt<T>(step: number, run: () => Promise<T>) {
+  const pause: Pause = {
+    stepsLeft: step,
+    reached: Promise.withResolvers<void>(),
+    resume: Promise.withResolvers<void>(),
+  };
+  const outcome = pauses.run(pause, run).then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+  const paused = Promise.race([pause.reached.promise.then(() => true), outcome.then(() => false)]);
+  return { outcome, paused, resume: () => pause.resume.resolve() };
+}
 
 const directories: string[] = [];
 
@@ -290,25 +349,28 @@ describe("Runner identity", () => {
  * The lease timings production uses are seconds long; these are the same shape
  * scaled down so a test can wait out a whole staleness window.
  */
-const timings = { renewalIntervalMs: 60, staleAfterMs: 300 } as const;
+const timings = { renewalIntervalMs: 60, staleAfterMs: 300 };
 
 describe("Runner data directory lease", () => {
   it("allows only one daemon to own a runtime directory", async () => {
     const directory = await temporaryDirectory();
-    const first = await RunnerDataDirectoryLock.acquire(directory, timings);
+    // A long window, which no busy machine takes to notice one renewal.
+    const window = { ...timings, staleAfterMs: 2_000 };
+    const first = await RunnerDataDirectoryLock.acquire(directory, window);
     await expect(stat(lockPath(directory))).resolves.toBeDefined();
 
     // The owner keeps renewing, so a challenger learns it is alive and stops
     // waiting long before the staleness window could expire.
     const started = Date.now();
-    await expect(RunnerDataDirectoryLock.acquire(directory, timings)).rejects.toThrow(
+    await expect(RunnerDataDirectoryLock.acquire(directory, window)).rejects.toThrow(
       "already using",
     );
-    expect(Date.now() - started).toBeLessThan(timings.staleAfterMs);
+    expect(Date.now() - started).toBeLessThan(window.staleAfterMs);
 
     await first.release();
-    await expect(stat(lockPath(directory))).rejects.toThrow();
-    const second = await RunnerDataDirectoryLock.acquire(directory, timings);
+    // An earlier Runner reads only this file's age, and takes this one for long abandoned.
+    expect((await stat(lockPath(directory))).mtimeMs).toBe(0);
+    const second = await RunnerDataDirectoryLock.acquire(directory, window);
     await second.release();
   });
 
@@ -326,8 +388,7 @@ describe("Runner data directory lease", () => {
     const started = Date.now();
     const lock = await RunnerDataDirectoryLock.acquire(directory, window);
     expect(Date.now() - started).toBeLessThan(window.staleAfterMs);
-    const claimed = JSON.parse(await readFile(path, "utf8")) as { nonce: string };
-    expect(claimed.nonce).not.toBe("abandoned");
+    expect(await readFile(path, "utf8")).not.toContain("abandoned");
     await lock.release();
   });
 
@@ -343,6 +404,118 @@ describe("Runner data directory lease", () => {
     await lock.release();
   });
 
+  // Windows has no process namespace to compare, so there every lease is waited out.
+  it.skipIf(process.platform === "win32")(
+    "starts at once after an owner that died here, and waits for one it cannot see",
+    async () => {
+      const window = { ...timings, staleAfterMs: 2_000 };
+      const child = spawn(process.execPath, ["-e", ""]);
+      await once(child, "exit");
+      const waited = async (change: object) => {
+        const directory = await temporaryDirectory();
+        const path = join(`${lockPath(directory)}.d`, "1");
+        const own = await RunnerDataDirectoryLock.acquire(directory, window);
+        const record = JSON.parse(await readFile(path, "utf8")) as object;
+        await own.release();
+        await writeFile(path, JSON.stringify({ ...record, ...change }), {
+          mode: 0o600,
+        });
+        const started = Date.now();
+        await (await RunnerDataDirectoryLock.acquire(directory, window)).release();
+        return Date.now() - started;
+      };
+      const [dead, elsewhere, reused] = await Promise.all([
+        waited({ pid: child.pid }),
+        waited({ pid: child.pid, namespace: "another container" }),
+        waited({}),
+      ]);
+      expect(dead).toBeLessThan(window.staleAfterMs / 2);
+      expect(elsewhere).toBeGreaterThanOrEqual(window.staleAfterMs - 50);
+      expect(reused).toBeGreaterThanOrEqual(window.staleAfterMs - 50);
+    },
+  );
+
+  it("keeps the lease window for an owner paused beyond its renewal deadline", async () => {
+    const directory = await temporaryDirectory();
+    const owner = await RunnerDataDirectoryLock.acquire(directory, { renewalIntervalMs: 60_000 });
+    const started = Date.now();
+    const successor = await RunnerDataDirectoryLock.acquire(directory, timings);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(timings.staleAfterMs - 50);
+    await owner.release();
+    await expect(RunnerDataDirectoryLock.acquire(directory, timings)).rejects.toThrow(
+      "already using",
+    );
+    await successor.release();
+  });
+
+  it.each(["a new Runner", "an earlier Runner"])(
+    "never disturbs %s that took over while a contender was paused, wherever it was paused",
+    async (kind) => {
+      const takeOverAt = async (step: number): Promise<boolean> => {
+        const directory = await temporaryDirectory();
+        await writeAbandonedLock(lockPath(directory), timings.staleAfterMs * 4);
+        const contender = pausedAt(step, () => RunnerDataDirectoryLock.acquire(directory, timings));
+        if (!(await contender.paused)) {
+          const { value } = (await contender.outcome) as { value: RunnerDataDirectoryLock };
+          await value.release();
+          return false;
+        }
+        const successor = await (kind === "a new Runner"
+          ? RunnerDataDirectoryLock.acquire(directory, timings)
+          : acquireAsEarlierRunner(directory));
+        let lost = false;
+        successor.onLost(() => {
+          lost = true;
+        });
+        contender.resume();
+        const outcome = await contender.outcome;
+        // Refused only once the successor has renewed again, so it noticed nothing.
+        await expect(RunnerDataDirectoryLock.acquire(directory, timings)).rejects.toThrow(
+          "already using",
+        );
+        expect({ step, lost, outcome }).toEqual({
+          step,
+          lost: false,
+          outcome: {
+            error: expect.objectContaining({ message: expect.stringContaining("already using") }),
+          },
+        });
+        await successor.release();
+        return true;
+      };
+      const reached = await Promise.all(Array.from({ length: 60 }, (_, step) => takeOverAt(step)));
+      // The last ones ran to the end, so every step was covered.
+      expect(reached[0]).toBe(true);
+      expect(reached.at(-1)).toBe(false);
+    },
+  );
+
+  it.each(["a new Runner", "an earlier Runner"])(
+    "never disturbs %s that took over while the last owner was paused in its release",
+    async (kind) => {
+      const takeOverAt = async (step: number): Promise<boolean> => {
+        const directory = await temporaryDirectory();
+        const owner = await RunnerDataDirectoryLock.acquire(directory, timings);
+        const release = pausedAt(step, () => owner.release());
+        if (!(await release.paused)) return false;
+        const successor = await (kind === "a new Runner"
+          ? RunnerDataDirectoryLock.acquire(directory, timings)
+          : acquireAsEarlierRunner(directory));
+        release.resume();
+        await expect(release.outcome).resolves.toEqual({ value: undefined });
+        await expect(RunnerDataDirectoryLock.acquire(directory, timings)).rejects.toThrow(
+          "already using",
+        );
+        await expect(acquireAsEarlierRunner(directory)).rejects.toThrow("already using");
+        await successor.release();
+        return true;
+      };
+      const reached = await Promise.all(Array.from({ length: 8 }, (_, n) => takeOverAt(n)));
+      expect(reached[0]).toBe(true);
+      expect(reached.at(-1)).toBe(false);
+    },
+  );
+
   it("reclaims an unreadable lock on exactly the same terms", async () => {
     const directory = await temporaryDirectory();
     const path = lockPath(directory);
@@ -351,8 +524,7 @@ describe("Runner data directory lease", () => {
     await utimes(path, past, past);
 
     const lock = await RunnerDataDirectoryLock.acquire(directory, timings);
-    const claimed = JSON.parse(await readFile(path, "utf8")) as { nonce: string };
-    expect(claimed.nonce).toHaveLength(36);
+    expect(await readFile(path, "utf8")).not.toContain("not a lock");
     await lock.release();
   });
 
@@ -377,17 +549,57 @@ describe("Runner data directory lease", () => {
     });
 
     await rm(path, { force: true });
-    const successor = await RunnerDataDirectoryLock.acquire(directory, timings);
-    const successorNonce = (JSON.parse(await readFile(path, "utf8")) as { nonce: string }).nonce;
     await vi.waitFor(() => expect(lost?.message).toContain("took the Opensteer Runner lock"));
+    const successor = await RunnerDataDirectoryLock.acquire(directory, timings);
 
     // Releasing a lock it no longer owns must not evict the successor.
     await owner.release();
-    const survivor = JSON.parse(await readFile(path, "utf8")) as { nonce: string };
-    expect(survivor.nonce).toBe(successorNonce);
-
+    await expect(RunnerDataDirectoryLock.acquire(directory, timings)).rejects.toThrow(
+      "already using",
+    );
     await successor.release();
-    await expect(stat(path)).rejects.toThrow();
+  });
+
+  it("shares a directory with an earlier Runner in either order", async () => {
+    const directory = await temporaryDirectory();
+    // A long window, so starting at once and waiting one out cannot be confused.
+    const window = { ...timings, staleAfterMs: 2_000 };
+    for (const _update of [1, 2]) {
+      const earlier = await acquireAsEarlierRunner(directory, window);
+      await expect(RunnerDataDirectoryLock.acquire(directory, window)).rejects.toThrow(
+        "already using",
+      );
+      await earlier.release();
+      const updated = await RunnerDataDirectoryLock.acquire(directory, window);
+      await expect(acquireAsEarlierRunner(directory, window)).rejects.toThrow("already using");
+      const started = Date.now();
+      await updated.release();
+      // Going back to the earlier version after a clean stop costs no wait either.
+      await (await acquireAsEarlierRunner(directory, window)).release();
+      expect(Date.now() - started).toBeLessThan(window.staleAfterMs / 2);
+    }
+  });
+
+  it("tells an owner that an earlier Runner took over, and the other way round", async () => {
+    const directory = await temporaryDirectory();
+    const paused = { ...timings, renewalIntervalMs: timings.staleAfterMs * 3 };
+    const owner = await RunnerDataDirectoryLock.acquire(directory, paused);
+    const lost = new Promise((resolve) => owner.onLost(resolve));
+    const earlier = await acquireAsEarlierRunner(directory);
+    await expect(lost).resolves.toBeInstanceOf(Error);
+    await owner.release();
+    await expect(RunnerDataDirectoryLock.acquire(directory, timings)).rejects.toThrow(
+      "already using",
+    );
+    await earlier.release();
+
+    const pausedEarlier = await acquireAsEarlierRunner(directory, paused);
+    const earlierLost = new Promise<void>((resolve) => pausedEarlier.onLost(resolve));
+    const successor = await RunnerDataDirectoryLock.acquire(directory, timings);
+    await earlierLost;
+    await pausedEarlier.release();
+    await expect(acquireAsEarlierRunner(directory)).rejects.toThrow("already using");
+    await successor.release();
   });
 });
 
@@ -405,6 +617,53 @@ async function writeAbandonedLock(path: string, ageMs: number): Promise<void> {
     const past = new Date(Date.now() - ageMs);
     await utimes(path, past, past);
   }
+}
+
+/** What every Runner before numbered claims does with the same directory. */
+async function acquireAsEarlierRunner(directory: string, window = timings) {
+  const path = lockPath(directory);
+  const nonce = randomUUID();
+  const since = Date.now();
+  let seen: number | undefined;
+  const taken = await vi.waitFor(
+    async () => {
+      const content = JSON.stringify({ nonce, pid: process.pid, startedAt: new Date() });
+      const created = await writeFile(path, content, { flag: "wx", mode: 0o600 }).then(
+        () => true,
+        () => false,
+      );
+      if (created) return true;
+      const found = await stat(path);
+      if (seen !== undefined && seen !== found.mtimeMs) return false;
+      seen = found.mtimeMs;
+      const now = Date.now();
+      if (Math.max(now - seen, now - since) >= window.staleAfterMs) await rm(path, { force: true });
+      throw new Error("Not decided yet");
+    },
+    { interval: 25, timeout: window.staleAfterMs * 3 },
+  );
+  if (!taken) throw new Error("already using");
+  const owns = async () => {
+    const content = await readFile(path, "utf8").catch(() => "{}");
+    return (JSON.parse(content) as { nonce?: string }).nonce === nonce;
+  };
+  let lost: (() => void) | undefined;
+  const timer = setInterval(() => {
+    void owns().then(async (ours) => {
+      if (ours) return utimes(path, new Date(), new Date());
+      clearInterval(timer);
+      lost?.();
+    });
+  }, window.renewalIntervalMs);
+  return {
+    onLost: (listener: () => void) => {
+      lost = listener;
+    },
+    release: async () => {
+      clearInterval(timer);
+      if (await owns()) await rm(path, { force: true });
+    },
+  };
 }
 
 async function temporaryDirectory(): Promise<string> {

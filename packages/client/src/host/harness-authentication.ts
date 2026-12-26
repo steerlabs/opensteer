@@ -6,6 +6,8 @@ import {
   type HostApiCommandInput,
 } from "@opensteer/protocol";
 import type { TabId, RequestSettlement } from "@opensteer/core";
+import { defaultOfflineBackoffMaximumMs, onReached } from "../connections/connection-controller.js";
+import { classifyClientFailure } from "../connections/operation-error.js";
 import { addressBefore } from "./account-name.js";
 import { observedAccountConnection } from "./connection-usage.js";
 import type { HarnessAuthenticationEnvelope, HostClient } from "./client.js";
@@ -135,12 +137,23 @@ function codeWasReplaced(previous: HarnessAuthenticationSession | null, userCode
   return previous.view.kind === "pending" && previous.view.codeReplaced;
 }
 
-export type HarnessAuthenticationClient = Pick<HostClient, "dispatch" | "refresh"> & {
+/** A call that got no answer, which says nothing about the sign-in it asked about. */
+function unanswered(cause: unknown): boolean {
+  const { kind, retryable } = classifyClientFailure(cause);
+  return retryable || kind === "cancelled";
+}
+
+export type HarnessAuthenticationClient = Pick<
+  HostClient,
+  "connection" | "dispatch" | "refresh"
+> & {
   readonly rpc: Pick<HostApiClient, "harness.authentication.get">;
 };
 
 export interface HarnessAuthenticationRun {
   stop: () => void;
+  /** Whether it still asks how the sign-in stands. */
+  watching: () => boolean;
   whenEnsureSettled: (waitForLate?: boolean) => Promise<void>;
   submit: (value: string) => Promise<void>;
 }
@@ -173,14 +186,26 @@ export function startHarnessAuthentication({
   readonly sleep?: (ms: number) => Promise<void>;
 } & HarnessSignInStart): HarnessAuthenticationRun {
   let stopped = false;
+  let ended = false;
   let current: HarnessAuthenticationSession | null = null;
   let lastEnsureAt = 0;
   let inFlightEnsure: Promise<unknown> | null = null;
   let wake: (() => void) | null = null;
+  let question: AbortController | null = null;
+  let askAtOnce = false;
+  let unansweredInARow = 0;
+  // A question sent over the connection that went away is not worth its time limit.
+  const stopReached = onReached(client.connection, () => {
+    askAtOnce = true;
+    unansweredInARow = 0;
+    question?.abort();
+    wake?.();
+  });
   const startedAt = now();
   let lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
     stopped = true;
+    stopReached();
     if (lifetimeTimer !== undefined) clearTimeout(lifetimeTimer);
     wake?.();
   };
@@ -243,33 +268,53 @@ export function startHarnessAuthentication({
           return;
         }
         if (harnessAuthenticationSettled(session.view)) return;
-        await new Promise<void>((resolve, reject) => {
-          wake = resolve;
-          if (sleep === defaultSleep) {
-            const timer = setTimeout(resolve, harnessAuthenticationPollIntervalMs);
-            wake = () => {
-              clearTimeout(timer);
-              resolve();
-            };
-          } else {
-            void sleep(harnessAuthenticationPollIntervalMs).then(resolve, reject);
-          }
-        });
+        const pause = Math.min(
+          harnessAuthenticationPollIntervalMs * 2 ** unansweredInARow,
+          defaultOfflineBackoffMaximumMs,
+        );
+        if (!askAtOnce)
+          await new Promise<void>((resolve, reject) => {
+            wake = resolve;
+            if (sleep === defaultSleep) {
+              const timer = setTimeout(resolve, pause);
+              wake = () => {
+                clearTimeout(timer);
+                resolve();
+              };
+            } else {
+              void sleep(pause).then(resolve, reject);
+            }
+          });
         wake = null;
+        askAtOnce = false;
         if (stopped) return;
-        const result = await client.rpc["harness.authentication.get"]({
-          environmentId,
-          harnessInstanceId,
-        });
-        if (stopped) return;
-        session = apply(unwrapRpcResult(result));
-        if (harnessAuthenticationEnsureDue(session.view, lastEnsureAt, now())) {
-          session = await ensure();
+        try {
+          question = new AbortController();
+          const result = await client.rpc["harness.authentication.get"](
+            { environmentId, harnessInstanceId },
+            { signal: question.signal },
+          );
+          if (stopped) return;
+          session = apply(unwrapRpcResult(result));
+          unansweredInARow = 0;
+          // One shown and now gone may have been ended on another device: only a person begins anew.
+          if (
+            session.userCode === null &&
+            harnessAuthenticationEnsureDue(session.view, lastEnsureAt, now())
+          )
+            session = await ensure();
+        } catch (cause) {
+          if (!unanswered(cause)) throw cause;
+          unansweredInARow += 1;
+        } finally {
+          question = null;
         }
       }
     } catch (cause) {
       if (!stopped) onError(homeFailureText(cause, "Opensteer couldn’t complete that action."));
     } finally {
+      ended = true;
+      stopReached();
       if (lifetimeTimer !== undefined) clearTimeout(lifetimeTimer);
     }
   };
@@ -277,6 +322,7 @@ export function startHarnessAuthentication({
   void run();
   return {
     stop,
+    watching: () => !stopped && !ended,
     whenEnsureSettled: async (waitForLate = false) => {
       const request = inFlightEnsure;
       if (request === null) return;
@@ -557,9 +603,7 @@ export function startAccountSignIn({
   now = Date.now,
   sleep,
 }: {
-  readonly client: Pick<HostClient, "dispatch" | "getSnapshot" | "refresh" | "subscribe"> & {
-    readonly rpc: Pick<HostApiClient, "harness.authentication.get">;
-  };
+  readonly client: HarnessAuthenticationClient & Pick<HostClient, "getSnapshot" | "subscribe">;
   readonly target: AccountSignInTarget;
   readonly errorMessage: (cause: unknown) => string;
   /** The way in to start with. Answering nothing means this account offers none the caller can use. */
@@ -594,6 +638,8 @@ export function startAccountSignIn({
   let switchPromise: Promise<void> = Promise.resolve();
   let finishTimer: ReturnType<typeof setTimeout> | null = null;
   let finishGeneration = 0;
+  /** The last code or address got no answer. The sign-in it was for is still open. */
+  let answerLost = false;
   let readyBeforeSignIn: { readonly capturedAt?: string | undefined } | undefined;
   let activeRelayUrl: string | null = null;
 
@@ -620,7 +666,10 @@ export function startAccountSignIn({
   };
   const fail = (cause: unknown) => publish({ kind: "failed", message: errorMessage(cause) });
   /** What was wrong with a code or address, as the Home put it. */
-  const answerRefused = (cause: unknown) => homeFailureText(cause, errorMessage(cause));
+  const answerRefused = (cause: unknown) => {
+    answerLost = unanswered(cause);
+    return homeFailureText(cause, errorMessage(cause));
+  };
   const catalog = () =>
     client
       .getSnapshot()
@@ -689,7 +738,10 @@ export function startAccountSignIn({
               ?.connections ?? [],
           )?.accountLabel === accountLabel,
       );
-    const before = harness && accountLabel ? addressBefore(harness, { accountLabel }) : null;
+    const before =
+      harness && accountLabel && harness.wasSignedInAs !== accountLabel
+        ? addressBefore(harness)
+        : null;
     publish(
       duplicate && accountLabel !== null
         ? { kind: "duplicate", harnessInstanceId, accountLabel }
@@ -811,9 +863,11 @@ export function startAccountSignIn({
           error:
             session.view.kind === "failed"
               ? session.view.detail
-              : samePage(state.session, session)
-                ? state.error
-                : null,
+              : session.view.kind === "starting" && session.userCode !== null
+                ? "This sign-in might have ended. You can wait or try again."
+                : samePage(state.session, session)
+                  ? state.error
+                  : null,
           isLocalLoopback: isLocalLoopbackFor(session),
           loopbackRelay: loopbackRelayFor(session, state.loopbackRelay),
           homeBrowser: homeBrowserFor(session, state.homeBrowser),
@@ -1154,8 +1208,12 @@ export function startAccountSignIn({
       if (cleanupFailed) {
         cleanupFailed = false;
         void cancel();
-      } else if (state.kind === "signing-in") chooseMethod(state.methodId);
-      else if (state.kind === "failed") {
+      } else if (state.kind === "signing-in") {
+        if (answerLost && state.session?.view.kind === "pending" && run?.watching())
+          publish({ ...state, error: null });
+        else chooseMethod(state.methodId);
+        answerLost = false;
+      } else if (state.kind === "failed") {
         publish({ kind: "preparing" });
         preparation = prepare().catch((cause: unknown) => {
           if (!cancelling) fail(cause);

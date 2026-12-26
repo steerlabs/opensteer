@@ -14,7 +14,6 @@ import {
   requestHoldLimitMs,
 } from "@opensteer/core";
 import { retiredCommandNames, retiredTool, retiredToolNames } from "@opensteer/protocol";
-import { MANAGED_MEMORY_WAKE_SKIPPED } from "@opensteer/triggers";
 import { createServer, type Server } from "node:http";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +21,7 @@ import type { AgentCaller, RunCaller } from "./agent-caller.js";
 import { whileWaiting } from "./request-wait.js";
 import type { AgentToolHandlers } from "./handlers/types.js";
 import { RequestHold } from "./request-hold.js";
+import { RealtimeHub } from "@opensteer/orchestration";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
 import { operationArgumentDigest } from "../agent-work/agent-work-service.js";
 import { ProductToolHandlers } from "./handlers/product.js";
@@ -160,19 +160,21 @@ function fixture() {
         markToolDelivered,
         personSteerCount: vi.fn(async () => 0),
       },
-      readTask: async (_reader: unknown, id: Thread["id"]) => targets.get(id) ?? null,
+      readTask: async (id: Thread["id"]) => targets.get(id) ?? null,
       threadOrigins: async () => new Map(),
 
       getAssignmentForOwner: async () => null,
     },
     onToolError: vi.fn(),
   };
+  const hub = new RealtimeHub();
   const configuredOptions = {
     ...options,
     longRequestHold: vi.fn(async (_caller: RunCaller) => false),
     requestHold: new RequestHold({
       store: { ...options.store, stopHeldRun },
       continuations: { outcome },
+      realtime: hub,
       onStopped: vi.fn(),
       onError: vi.fn(),
     }),
@@ -182,6 +184,8 @@ function fixture() {
     markToolDelivered,
     outcome,
     stopHeldRun,
+    /** A Request's change, as its commit tells the Home's hub. */
+    requestCommitted: () => hub.wake("1", new Set(["requests"])),
     /** Any Home frame, as the realtime hub hands it to its observers. */
     emit: (type: string) => {
       for (const listener of changes) listener({ type } as never);
@@ -433,6 +437,7 @@ describe("Opensteer MCP spine", () => {
         });
         if (!early) expect(returned).toBe(false);
         Object.assign(request, { status: "declined" });
+        f.requestCommitted();
         const result = await call;
         expect(result).toMatchObject({
           structuredContent: { status: "declined", next: "Answered declined" },
@@ -1280,6 +1285,46 @@ describe("Opensteer MCP spine", () => {
     await f.service.close();
   });
 
+  it("names the input it expected as this caller's own tool list gives it", async () => {
+    const f = fixture();
+    const next = async (bearer: string, name: string, args: object, caller?: AgentCaller) => {
+      const result = await f.service.callToolResult(bearer, name, args, {
+        operationKey: createId("agentOperation"),
+        ...(caller ? { caller } : {}),
+      });
+      expect(result).toMatchObject({ isError: true });
+      return (result.structuredContent as { error: { next: string | null } }).error.next;
+    };
+    expect(await next("run", "tab_close", { tabId: "one" })).toMatch(
+      /^Expected \{ tabIds: string\[\]/u,
+    );
+    // Only true is a guest: the hint never gives back what was refused.
+    const page = { kind: "page", url: "https://example.com" };
+    const guest = await next("run", "tab_open", { target: { ...page, guest: false } });
+    expect(guest).toContain("profileId: string");
+    expect(guest).not.toContain("guest");
+    expect(await next("run", "tab_open", { target: page })).toContain("guest: true");
+    // Nor when only the address was wrong, which no shape can say.
+    const target = { ...page, url: "nonsense", profileId: createId("browserProfile") };
+    expect(await next("run", "tab_open", { target })).toBeNull();
+    // A program is offered this tool without places, and is not told of them.
+    const delegate = await next("program", "opensteer_task_delegate", {});
+    expect(delegate).toMatch(/^Expected \{.*message: string/u);
+    expect(delegate).not.toContain("places");
+    // Nothing is said of a tool the caller is not offered, nor to work under a connection's grant.
+    expect(await next("program", "saved_login_request", {})).toBeNull();
+    expect(await next("connection", "opensteer_task_queue", { wrong: true })).toBeNull();
+    const connection = f.callers.get("connection")!;
+    if (connection.kind !== "connection") throw new Error("Expected a connection");
+    const grant = { scope: "selected", tasks: true, resources: [] } as const;
+    const lent = {
+      ...f.callers.get("run")!,
+      agentConnection: { ...connection.agentConnection!, grant },
+    } as AgentCaller;
+    expect(await next("run", "opensteer_state", { area: "nonsense" }, lent)).toBeNull();
+    await f.service.close();
+  });
+
   it("names what replaced a tool 0.1.808 had only when offered, and never leaks to narrow callers (kept for 0.1.808)", async () => {
     // What a saved automation script, a skill or a connected agent written against 0.1.808 calls.
     const f = fixture();
@@ -1679,37 +1724,6 @@ describe("Opensteer MCP spine", () => {
           { operationKey: "p" },
         ),
       ).rejects.toThrow("unavailable to this caller");
-    } finally {
-      await client.close();
-      await f.service.close();
-    }
-  });
-  it("returns a program the exact skipped memory wake text it matches on", async () => {
-    const f = await httpFixture();
-    vi.mocked(f.handlers.opensteer_task_send).mockRejectedValueOnce(
-      new OpensteerError({ code: "conflict", message: MANAGED_MEMORY_WAKE_SKIPPED }),
-    );
-    const client = await connect(f.url, "program");
-    try {
-      await expect(
-        client.callTool({
-          name: "opensteer_task_send",
-          arguments: { delivery: "queue", message: "Light pass due", taskId: f.thread.id },
-        }),
-      ).resolves.toMatchObject({
-        isError: true,
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({
-              error: { code: "conflict", message: MANAGED_MEMORY_WAKE_SKIPPED, next: null },
-            }),
-          },
-        ],
-        structuredContent: {
-          error: { code: "conflict", message: MANAGED_MEMORY_WAKE_SKIPPED, next: null },
-        },
-      });
     } finally {
       await client.close();
       await f.service.close();

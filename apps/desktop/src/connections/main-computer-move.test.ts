@@ -872,12 +872,14 @@ describe("a Change aimed at this Mac", () => {
       move.observe(listed());
       await settle();
       expect(move.view()).toMatchObject({ problem: waitingOn });
+      expect(move.holdsUpdate).toBe(waitingOn !== "update");
       state.transfer!.state = "cancelled";
       move.observe(listed());
       await settle();
       expect(state.record).toBeNull();
       expect(move.view()).toBeNull();
       expect(move.notice()).toEqual({ kind: "move-stopped" });
+      expect(move.holdsUpdate).toBe(false);
       expect(state.secrets.size).toBe(0);
     }
   });
@@ -889,6 +891,8 @@ describe("a Change aimed at this Mac", () => {
     move.observe(listed());
     await settle();
     expect(move.view()).toMatchObject({ step: "adopting", problem: "update" });
+    // This one an update is what it waits for.
+    expect(move.holdsUpdate).toBe(false);
     expect(state.secrets.size).toBe(2);
     // After the update the app starts again and carries on.
     const {

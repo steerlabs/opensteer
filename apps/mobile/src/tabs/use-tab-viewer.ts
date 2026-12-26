@@ -3,11 +3,12 @@ import {
   hostedIdentity,
   tabAskStep,
   tabAsleepAfterAnswer,
+  tabOpenWaits,
   tabViewerStands,
+  tabViewerWaitsMs,
   type HostClient,
   type TabAsk,
 } from "@opensteer/client/host";
-import { classifyClientFailure } from "@opensteer/client/connections";
 import { sharedDisplayStreams } from "@opensteer/client/integrations";
 import {
   useHostSelector,
@@ -30,40 +31,6 @@ export type TabViewerState =
   | { readonly status: "waiting" }
   | { readonly status: "ready"; readonly viewer: TabViewer }
   | { readonly status: "failed"; readonly error: string };
-
-/** Reattach with bounded backoff while this viewer is in front. */
-export const tabViewerWaitsMs: readonly number[] = [1_000, 2_000, 4_000, 8_000, 15_000];
-
-/** Refusals that only say the device or its link is away for now, never that the tab cannot open. */
-const transientCodes = new Set([
-  "runner_offline",
-  "runner-unavailable",
-  "transport-disconnected",
-  "transport-unreachable",
-  "transport-timed-out",
-  "outcome-unknown",
-  "primary-lost",
-  "target-suspended",
-]);
-
-/** Whether a failed Open only waits on the connection or the device coming back. */
-export function tabOpenWaits(error: unknown): boolean {
-  const failure = classifyClientFailure(error);
-  // Activation reconciles an existing tab ID. Only the first ask may spend a wake intent.
-  if (failure.kind === "cancelled" || failure.outcomeUnknown) return true;
-  if (transientCodes.has(failure.code) || transientCodes.has(failure.reason)) return true;
-  if (
-    failure.kind === "service" &&
-    error &&
-    typeof error === "object" &&
-    "status" in error &&
-    typeof error.status === "number" &&
-    error.status >= 500
-  )
-    return true;
-  // The Home says so itself of a refusal that will pass, such as while a profile's computer is away.
-  return ["service", "transport", "rejection"].includes(failure.kind) && failure.retryable;
-}
 
 /**
  * The person's Open of one tab: arriving at it, Try again or Reopen.

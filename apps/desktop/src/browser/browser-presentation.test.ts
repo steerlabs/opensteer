@@ -2041,6 +2041,22 @@ it.each([
   },
 );
 
+it.each([1006, 1008, 1013])(
+  "keeps the native page through socket close %s, which the viewer reconnects",
+  async (code) => {
+    const f = fixture();
+    f.socket("admitted");
+    const target = await f.manager.present(f.sender, f.request);
+
+    f.socket("closed", "control", f.contents.id, code);
+    f.socket("admitted");
+    expect(f.native.unmount).not.toHaveBeenCalled();
+    await expect(f.manager.present(f.sender, f.request)).resolves.toMatchObject({
+      presentationId: target.presentationId,
+    });
+  },
+);
+
 it("skips history reads on loadingChanged progress ticks, omits unchanged history, dedupes navigation IPC, and cleans up listeners", async () => {
   const baselineLock = powerMonitorMock.listenerCount("lock-screen");
   const baselineUnlock = powerMonitorMock.listenerCount("unlock-screen");

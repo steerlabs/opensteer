@@ -128,7 +128,8 @@ export const AccountDeploymentDirectoryAuthoritySchema = z.object({
 
 /**
  * Where this Opensteer runs and how it can move. `epoch` rises by one each time the Account moves
- * it to another computer; `mainComputer` is null until the main computer first renews its lease;
+ * it to another computer; `mainComputer` is null until the main computer first renews its lease,
+ * or, for a Mac from before leases, until it was not heard for as long as one lasts;
  * `leaseExpired` is the Account's answer to "may it be restored elsewhere without the old main
  * computer" (the 2-minute `lastSeenAt` of a routed Mac is only about reaching it now).
  */

@@ -623,9 +623,9 @@ test("allows a complete artifact identity and refuses partial pins, routes and f
     refused(withPins(patch));
 });
 
-test("only PCC accepts a named Compute Engine image in the pinned build project", () => {
+test("only PCC accepts a named Compute Engine image in the build project, or in that of its pinned payload", () => {
   const path = "projects/example-builds/global/images/worker-20261214";
-  const inputs = (value, key = "OPENSTEER_PCC_IMAGE") => ({
+  const inputs = (value, key = "OPENSTEER_PCC_IMAGE", pins = {}) => ({
     configText: JSON.stringify({
       ...config,
       name: "pcc",
@@ -634,6 +634,7 @@ test("only PCC accepts a named Compute Engine image in the pinned build project"
         OPENSTEER_PCC_KEY_PATH: "/var/run/opensteer-pcc/guest-key",
         OPENSTEER_PCC_ORIGIN: config.settings.OPENSTEER_EXAMPLE_ORIGIN,
         [key]: value,
+        ...pins,
       },
     }),
     record: JSON.parse(
@@ -646,6 +647,20 @@ test("only PCC accepts a named Compute Engine image in the pinned build project"
   assert.equal(result.status, 0, result.output);
   assert.ok(result.overlay.includes(path));
   refused(inputs(path, "OPENSTEER_PCC_OTHER"));
+  const pins = {
+    OPENSTEER_PCC_ARTIFACT_PROJECT: "example-archives",
+    OPENSTEER_PCC_ARTIFACT_SHA256: "f".repeat(64),
+    OPENSTEER_PCC_ARTIFACT_REVISION: source,
+    OPENSTEER_PCC_ARTIFACT_VERSION: version,
+  };
+  const beside = path.replace("example-builds", "example-archives");
+  const pinned = release(inputs(beside, undefined, pins));
+  assert.equal(pinned.status, 0, pinned.output);
+  assert.ok(pinned.overlay.includes(beside));
+  // One project, never either of the two, and none by half a pin.
+  refused(inputs(path, undefined, pins));
+  refused(inputs(beside, undefined, { ...pins, OPENSTEER_PCC_ARTIFACT_SHA256: undefined }));
+  refused(inputs(beside + "/child", undefined, pins));
   const invalidProject = inputs(path);
   refused({
     configText: invalidProject.configText.replaceAll("example-builds", "ab"),

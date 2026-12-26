@@ -60,6 +60,30 @@ const tileNames = (scope: ParentNode = document) =>
   [...scope.querySelectorAll(".start-tile .start-tile__name")].map((node) => node.textContent);
 
 describe("New tab's library", () => {
+  it("keeps the profile's name accessible beside its mark in the picker and after selection", async () => {
+    await openStartPage({
+      hostClient: (source) => {
+        source.getSnapshot().browserProfiles.find((p) => p.name === "Work")!.colour = 3;
+        return source;
+      },
+    });
+    await click(element(".start-page__pill"));
+    const row = [
+      ...document.querySelectorAll<HTMLElement>(".popover--profiles [role=menuitemradio]"),
+    ].find((item) => item.querySelector(".picker__label")?.textContent === "Work")!;
+    const disc = element<HTMLElement>(".pavatar", row);
+    expect(disc.textContent).toBe("W");
+    expect(disc.getAttribute("aria-hidden")).toBe("true");
+    expect(disc.style.getPropertyValue("--pavatar-tint")).toBe("#CC3355");
+    await click(row);
+    expect(element(".start-page__pill").getAttribute("aria-label")).toBe(
+      "Browse with Work. Change",
+    );
+    expect(
+      element<HTMLElement>(".start-page__pill .pavatar").style.getPropertyValue("--pavatar-tint"),
+    ).toBe("#CC3355");
+  });
+
   it("shows Recent, then each place with how many it holds: own apps, ready computers, phones, then those away", async () => {
     await openStartPage();
     await until("New tab never listed its places", () =>

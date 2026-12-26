@@ -17,8 +17,9 @@ it("leaves a way back after a render failure and logs only where it happened", a
   Object.assign(window, { opensteerDesktop: { reportRendererFailure } });
   const secret = "os_secret_PRIVATE";
   const Failing = () => {
-    const error = new TypeError(`Could not read ${secret}`);
-    error.stack = `TypeError: Could not read ${secret}\n    at Failing (app.js:1:2)`;
+    const words = `Could not read\n    at ${secret} (app://opensteer/assets/${secret}-DQlB0Nxi.js:1:2)`;
+    const error = new TypeError(words);
+    error.stack = `TypeError: ${words}\n    at Failing (app://opensteer/assets/app-DQlB0Nxi.js:1:2)`;
     throw error;
   };
   const container = document.body.appendChild(document.createElement("div"));
@@ -37,6 +38,6 @@ it("leaves a way back after a render failure and logs only where it happened", a
     { errorFrames: string[]; errorName: string; componentFrames: string[] },
   ];
   expect(record.errorName).toBe("TypeError");
-  expect(record.errorFrames).toEqual(["at Failing (app.js:1:2)"]);
+  expect(record.errorFrames).toEqual(["app-DQlB0Nxi.js:1:2"]);
   expect(JSON.stringify(record)).not.toContain(secret);
 });

@@ -183,7 +183,7 @@ integration("account deletion with main computer transfers", () => {
       leaseEndsAt: expect.any(String),
     });
 
-    await endLease(database, host.deploymentId);
+    await endLease(database, host.deploymentId, clock);
     const expired = await http({
       method: "GET",
       url: accountDeletionPath,

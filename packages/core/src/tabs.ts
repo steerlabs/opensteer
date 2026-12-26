@@ -396,3 +396,10 @@ export const TabLayoutViewSchema = z
     (layout) => new TextEncoder().encode(JSON.stringify(layout)).byteLength <= tabLayoutMaxBytes,
     "Tab layout exceeds 128 KiB.",
   );
+
+/**
+ * Whether a tab open at generation `now` was closed and opened again since it was at `since`, so
+ * what was said of it then is of another page. That takes two steps, one each. A single step is a
+ * pinned tab that let go of a page that ended: it was open all along.
+ */
+export const tabReopenedSince = (now: number, since: number): boolean => now > since + 1;

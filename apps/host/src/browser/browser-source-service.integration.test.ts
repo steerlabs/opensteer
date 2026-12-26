@@ -1545,7 +1545,7 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     { passwords: "no-login", reason: "no-saved-login" },
     { passwords: "not-set-up", reason: "passwords-not-set-up" },
     { passwords: "off", reason: "passwords-off" },
-    { passwords: "unavailable", reason: "unsupported" },
+    { passwords: "unavailable", reason: "passwords-not-responding" },
   ] as const)(
     "says Passwords is $reason without opening a Request, even with Chrome signed in",
     async ({ passwords: availability, reason }) => {
@@ -1567,6 +1567,19 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
       }
     },
   );
+
+  it("says at once that a computer without Passwords is unsupported, and never asks it", async () => {
+    const ready = await passwordScene();
+    ready.connection.hasPasswordAuthority = false;
+    const site = "https://manual.test";
+    expect(await logins.useSavedLogin({ ...ready.agent, callId: randomUUID(), site })).toEqual({
+      status: "unavailable",
+      reason: "unsupported",
+      site,
+    });
+    expect(ready.connection.received.filter(({ type }) => type === "signin.probe")).toEqual([]);
+    expect(await pendingSignIns(ready.ownerId)).toEqual([]);
+  });
 
   it("uses a saved login on a site whose Chrome cookies the agent already copied", async () => {
     // A bank refused the cookies Chrome sign-in copied; the remembered Chrome
@@ -3694,6 +3707,41 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     }
   });
 
+  it("runs its heartbeat only while a source is connected", async () => {
+    service.close();
+    await passwordDeadlines.close();
+    await passwords.close();
+    await browser.close();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      startServices(personal.deploymentId);
+      const idle = vi.getTimerCount();
+      const { ownerId } = await scene();
+      const first = await pairChrome(ownerId, "Chrome on Mac");
+      const second = await pairChrome(ownerId, "Chrome on Laptop");
+      expect(vi.getTimerCount()).toBe(idle);
+      const one = await connectChrome(first);
+      const two = await connectChrome(second);
+      expect(vi.getTimerCount()).toBe(idle + 1);
+      await service.revokeSource({ ownerId, sourceId: first.sourceId });
+      await one.closed;
+      // The other is still checked, and a source revoked behind the Host's back still ends.
+      await vi.advanceTimersByTimeAsync(15_000);
+      await waitFor(() => two.received.some(({ type }) => type === "ping"));
+      await service.revokeSource({ ownerId, sourceId: second.sourceId });
+      await two.closed;
+      await waitFor(() => vi.getTimerCount() === idle);
+      // The next one starts it again.
+      const third = await connectChrome(await pairChrome(ownerId, "Chrome again"));
+      expect(vi.getTimerCount()).toBe(idle + 1);
+      service.close();
+      expect(vi.getTimerCount()).toBe(idle);
+      await third.closed;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("caps simultaneous unauthenticated connections", async () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Expected socket server port");
@@ -3871,7 +3919,12 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
     ready.connection.onSend = (message, callback) => {
       if (message.type === "cdp.command") {
         blockedSent.resolve();
-        releaseBlockedSend = () => callback();
+        // Sent after all, and answered as any command is: its asker does not wait out its limit.
+        releaseBlockedSend = () => {
+          releaseBlockedSend = undefined;
+          delete ready.connection.onSend;
+          ready.connection.send(JSON.stringify(message), { binary: false }, callback);
+        };
         return true;
       }
       return false;
@@ -3917,16 +3970,17 @@ integration.sequential("browser sign-ins over a Chrome connection", () => {
         vi.useRealTimers();
       }
 
-      // Now unblock `#commandTail` and drain microtasks: the timed-out `state.import` must NEVER be sent.
+      // Now unblock the lane. It sends in order, so the answer to a later command means that the
+      // timed-out `state.import` has had its turn: it must NEVER be sent.
       releaseBlockedSend?.();
       await blocked;
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await cdpClient.request({ method: "Target.getTargets" });
       expect(ready.connection.imports()).toHaveLength(0);
     } finally {
       releaseBlockedSend?.();
       cdpClient.close();
     }
-  }, 60_000); // 18 s on GitHub's machines when all is well
+  });
 
   it("C (Sol 8): unknown sign-in outcome durably settles the Request as unconfirmed so cards clear and restarts never replay", async () => {
     const ready = await scene();

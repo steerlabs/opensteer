@@ -103,7 +103,8 @@ test("only the update journey's exact ad-hoc fixture signer is credential-free",
 test.each([
   "apps/desktop/scripts/build-passkeys-addon.ts",
   "apps/desktop/native/passkeys/check-addon.cjs",
-])("passkey ad-hoc exceptions stay specific to their invocation in %s", (file) => {
+  "apps/runner/src/folders/interface-update.ts",
+])("ad-hoc exceptions stay specific to their invocation in %s", (file) => {
   const source = readFileSync(path.join(root, file), "utf8");
   expect(auditSigningInvocations([{ file, source }])).toEqual([]);
   const paddedIdentity = source.replace(/("--sign",\s*)"-"/u, '$1"- "');

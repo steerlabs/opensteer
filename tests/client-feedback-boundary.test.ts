@@ -117,6 +117,10 @@ const shellAdapters: readonly { readonly prefix: string; readonly reason: string
     reason: "web and desktop pill, sidebar dot and gates",
   },
   {
+    prefix: "apps/web/src/desktop/desktop-app.tsx",
+    reason: "desktop shell; names the Host still to come while it shows what was saved",
+  },
+  {
     prefix: "apps/mobile/src/ui/connection-live.ts",
     reason: "mobile shell; the pill, details sheet and gates read connection notices here",
   },

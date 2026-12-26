@@ -820,7 +820,7 @@ function aiEngineStatus(
 }
 
 export interface AiEngineAccountRow {
-  /** Whose account it was before a move, while that address is not signed in. In `line` too. */
+  /** Whose account it was before a move, until somebody is signed in. In `line` too. */
   readonly before: string | null;
   readonly connection: HarnessObservedConnection | null;
   readonly line: string | null;
@@ -888,7 +888,7 @@ export function aiEngineAccountRow({
   // The Sign in button says all there is to say about an account that has one.
   const signInOffered =
     needsSignIn(profile, catalog) && catalog !== undefined && catalog.setupMethods.length > 0;
-  const before = addressBefore(profile, connection);
+  const before = connection ? null : addressBefore(profile);
   const line = [ready ? accountLine : signInOffered ? null : status.detail, before];
   return {
     before,

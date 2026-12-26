@@ -87,6 +87,8 @@ export interface ClientSyncStateTable {
   ready: Generated<boolean>;
   prunedThroughSequence: Generated<string>;
   retainedChangeCount: Generated<number>;
+  /** The sum of the retained changes' `byteCount`. */
+  retainedChangeBytes: Generated<number>;
   lastCommitAt: Timestamp;
   resourceRevisions: Generated<DurablePersonalResourceRevisions>;
   pendingRequestCount: Generated<number>;
@@ -160,6 +162,7 @@ export interface TranscriptPreview {
   readonly retry?: RunRetry;
   readonly usage?: RunUsage;
   readonly attempt?: number;
+  readonly personWaited?: boolean;
   readonly messageKind?: Extract<MessageKind, "input" | "assistant" | "continuation">;
   readonly messageAuthor?: MessageAuthor;
   readonly direct?: true;

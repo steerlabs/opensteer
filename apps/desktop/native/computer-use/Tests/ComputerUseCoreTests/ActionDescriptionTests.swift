@@ -198,6 +198,20 @@ final class ActionDescriptionTests: XCTestCase {
     XCTAssertEqual(try pressed("pgdn"), "Pressed Page Down")
   }
 
+  /// A Return that sends says whose message it sent, or that nobody knows.
+  func testAKeyNamesWhatHadTheFocus() throws {
+    let message = ElementAttributes(role: "AXTextArea", title: "Message to Alex", value: "secret")
+    func pressed(_ keys: String, _ focused: ElementAttributes?) throws -> String {
+      ActionDescription.keystroke(try KeyComboParser.parse(keys), sentTo: focused)
+    }
+    XCTAssertEqual(try pressed("return", message), #"Pressed Return in "Message to Alex""#)
+    XCTAssertEqual(
+      try pressed("down", ElementAttributes(role: "AXTable", title: "Songs")),
+      #"Pressed ↓ in "Songs""#)
+    XCTAssertEqual(
+      try pressed("return", nil), "Pressed Return; what had the keyboard focus is not known")
+  }
+
   func testValuesScrollsAndWaits() {
     XCTAssertEqual(
       ActionDescription.setValue(value: "Q4", field: element("AXTextField", title: "Title")),

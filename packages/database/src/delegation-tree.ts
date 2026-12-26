@@ -1,6 +1,7 @@
 import type { AssignmentId, ThreadId } from "@opensteer/core";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type RawBuilder } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
+import { chatAutomationTasks } from "./standing-automation.js";
 import { reachableDelegation } from "./work-predicates.js";
 
 export interface DelegationEdge {
@@ -9,31 +10,56 @@ export interface DelegationEdge {
   readonly parentThreadId: ThreadId;
 }
 
+const treeOf = (seed: RawBuilder<unknown>, next: RawBuilder<unknown>) => sql`tree as (
+  select d.id, d.child_thread_id, d.parent_thread_id from delegations d where ${seed}
+  union
+  select d.id, d.child_thread_id, d.parent_thread_id from delegations d
+  join tree parent on ${next}
+)`;
+
+/** What Stop of `root` follows: the live task graph, follow-ups after assignment settlement too. */
 export async function collectDelegationTree(
   database: Kysely<DatabaseSchema>,
   root: ThreadId,
-  kind: "stop" | "open-assignments" = "stop",
 ): Promise<readonly DelegationEdge[]> {
-  // Done follows open assignment lineage from work the root serves or handed out.
-  // Stop follows the live task graph, including follow-ups after assignment settlement.
-  const seed =
-    kind === "open-assignments"
-      ? sql`d.status = 'open' and (d.child_thread_id = ${root} or d.parent_thread_id = ${root})`
-      : sql`d.parent_thread_id = ${root} and ${reachableDelegation("d")}`;
-  const next =
-    kind === "open-assignments"
-      ? sql`d.parent_assignment_id = parent.id and d.status = 'open'`
-      : sql`d.parent_thread_id = parent.child_thread_id and ${reachableDelegation("d")}`;
-  return (
-    await sql<DelegationEdge>`
-      with recursive tree as (
-        select d.id, d.child_thread_id, d.parent_thread_id from delegations d where ${seed}
-        union
-        select d.id, d.child_thread_id, d.parent_thread_id from delegations d
-        join tree parent on ${next}
-      ) select * from tree order by id
-    `.execute(database)
-  ).rows;
+  const tree = treeOf(
+    sql`d.parent_thread_id = ${root} and ${reachableDelegation("d")}`,
+    sql`d.parent_thread_id = parent.child_thread_id and ${reachableDelegation("d")}`,
+  );
+  const { rows } = await sql<DelegationEdge>`
+    with recursive ${tree} select * from tree order by id
+  `.execute(database);
+  return rows;
+}
+
+/**
+ * What Done of `root` ends beside it: the tasks a chat's automations run in (`chatAutomationTasks`),
+ * and the open assignments that it and these serve or handed out, with every open one beneath.
+ */
+export async function collectDoneTree(
+  database: Kysely<DatabaseSchema>,
+  root: ThreadId,
+): Promise<{
+  readonly assignments: readonly DelegationEdge[];
+  readonly ownTasks: readonly ThreadId[];
+}> {
+  const roots = sql`any(array(select id from roots))`;
+  const tree = treeOf(
+    sql`d.status = 'open' and (d.child_thread_id = ${roots} or d.parent_thread_id = ${roots})`,
+    sql`d.parent_assignment_id = parent.id and d.status = 'open'`,
+  );
+  const { rows } = await sql<
+    Omit<DelegationEdge, "id"> & { readonly id: DelegationEdge["id"] | null }
+  >`
+    with recursive roots as (select ${root}::text as id union all ${chatAutomationTasks(root)}), ${tree}
+    select * from tree
+    union all select null, id, ${root} from roots where id <> ${root}
+    order by id, child_thread_id
+  `.execute(database);
+  return {
+    assignments: rows.flatMap(({ id, ...edge }) => (id === null ? [] : { id, ...edge })),
+    ownTasks: rows.flatMap(({ id, childThreadId }) => (id === null ? [childThreadId] : [])),
+  };
 }
 
 /** Only admitted parents can introduce more children. An alternate admitted path can still reach a child. */

@@ -21,6 +21,7 @@ import type { PersonalMutationTransaction } from "@opensteer/database/personal-m
 import { authorizedSyncState, withPersonalSyncRead } from "@opensteer/database/personal-sync-store";
 import {
   automaticEngineUpdatesCapability,
+  maxExtraHarnessModels,
   maxHarnessModelsPerCatalog,
   type MachineListSummary,
 } from "@opensteer/protocol";
@@ -35,6 +36,7 @@ import { automaticallyEligible } from "../agents/new-task-selection.js";
 import type { HostServerDependencies } from "../server.js";
 import { TabInventory } from "../tabs/tab-inventory.js";
 import {
+  modelListPage,
   readResourceCursor,
   resourceConflict,
   resourcePage,
@@ -53,7 +55,10 @@ type MachinePage = {
 const catalogKey = z.tuple([
   EnvironmentIdSchema,
   HarnessInstanceIdSchema,
-  z.int().positive().max(maxHarnessModelsPerCatalog),
+  z
+    .int()
+    .positive()
+    .max(maxHarnessModelsPerCatalog + maxExtraHarnessModels),
 ]);
 export class PersonalResources {
   readonly #dependencies: HostServerDependencies;
@@ -125,7 +130,8 @@ export class PersonalResources {
       const page = <Row extends { id: string }>(
         rows: readonly Row[],
         dataFor: (selected: Row[], complete: boolean) => ResourceData,
-      ) => resourcePage(ownerId, input, revision, rows, dataFor);
+        limits?: { readonly maxRows: number; readonly maxBytes: number },
+      ) => resourcePage(ownerId, input, revision, rows, dataFor, limits);
       if (kind === "machine") {
         const asOf = new Date();
         const includeFirstPageMeta = !after && !input.id;
@@ -191,7 +197,9 @@ export class PersonalResources {
         if (kind === "browser-home")
           return page(rows, (selected) => ({
             kind,
-            homes: selected.map(({ id }) => id),
+            homes: selected
+              .filter((home) => !this.#dependencies.browser.profileHomeRefusal(home))
+              .map(({ id }) => id),
           }));
         const ids = rows.slice(0, resourcePageMaxRows).map(({ id }) => id);
         const placements = this.#dependencies.browser.resourcePlacements(ids);
@@ -217,17 +225,17 @@ export class PersonalResources {
         const models = await readHarnessCatalogModelPage(tx, ownerId, {
           ...(input.id ? { environmentId: EnvironmentIdSchema.parse(input.id) } : {}),
           ...(after ? { after: catalogKey.parse(JSON.parse(after)) } : {}),
-          limit: resourcePageMaxRows + 1,
+          accounts: modelListPage.maxAccounts,
+          limit: modelListPage.maxRows + 1,
         });
-        const ids = [
-          ...new Set(
-            models.slice(0, resourcePageMaxRows).map(({ environmentId }) => environmentId),
-          ),
-        ];
-        const environments = await this.#environments(store, ownerId, {
-          ids,
-          limit: resourcePageMaxRows,
-        });
+        // The page ends before the first account past its limit, whose rows say that more follow.
+        const accounts = [...new Set(models.map((row) => row.harnessInstanceId))].slice(
+          0,
+          modelListPage.maxAccounts,
+        );
+        const past = models.findIndex((row) => !accounts.includes(row.harnessInstanceId));
+        const ids = [...new Set(models.map(({ environmentId }) => environmentId))];
+        const environments = await this.#environments(store, ownerId, { ids, limit: ids.length });
         return page(
           models.map((row) => ({
             ...row,
@@ -265,6 +273,7 @@ export class PersonalResources {
               }),
             };
           },
+          past < 0 ? modelListPage : { ...modelListPage, maxRows: past },
         );
       }
       if (
@@ -307,17 +316,8 @@ export class PersonalResources {
           query = query.where("profile.id", "=", BrowserProfileIdSchema.parse(input.id));
         return page(await query.execute(), (selected) => ({
           kind: "browser-profile",
-          profiles: selected.flatMap(({ archivedAt, id, name, homeRunnerId, purpose }) =>
-            archivedAt
-              ? []
-              : [
-                  {
-                    id,
-                    name,
-                    homeRunnerId,
-                    ...(purpose === "engine-sign-in" ? { purpose } : {}),
-                  },
-                ],
+          profiles: selected.flatMap((row) =>
+            row.archivedAt ? [] : [this.#dependencies.browser.publicProfile(row)],
           ),
           deletions: selected.flatMap(({ id, computerId, deletionState }) =>
             computerId &&

@@ -98,7 +98,12 @@ class OwnerEditing(private val service: AccessibilityService, private val device
                 "height" to JsonNumber((caret.height() / h).coerceIn(0.0, 1.0))))
     }
 
-    fun dispatch(event: DisplayInput, expected: AccessibilityNodeInfo?, admit: () -> Unit): Result {
+    fun dispatch(event: DisplayInput, expected: AccessibilityNodeInfo?, admit: () -> Unit): Result =
+        dispatchKey(event, heldKeys, ::keyCode, { release ->
+            onMain { valid -> admit(); check(valid()); release() }
+        }) { dispatchToEditor(event, expected, admit) }
+
+    private fun dispatchToEditor(event: DisplayInput, expected: AccessibilityNodeInfo?, admit: () -> Unit): Result {
         if (event is DisplayInput.UnsupportedPaste) return refused("unsupported")
         val field = device.ownerFocusedInput(expected, admit) ?: return refused("no-field")
         val node = device.ownerFocusedNode() ?: return refused("no-field")
@@ -123,10 +128,10 @@ class OwnerEditing(private val service: AccessibilityService, private val device
                 is DisplayInput.Delete -> device.ownerEdit(field, null, event.count, admit)
                 is DisplayInput.Edit -> device.ownerEdit(field, event.text, 0, admit)
                 is DisplayInput.Key -> when {
-                    event.text != null -> event.action == "up" || device.ownerEdit(field, event.text, 0, admit)
+                    event.text != null -> device.ownerEdit(field, event.text, 0, admit)
                     event.modifiers.isNotEmpty() -> false
-                    event.key == "Backspace" -> event.action == "up" || device.ownerEdit(field, null, 1, admit)
-                    event.key == "Enter" -> event.action == "up" || device.ownerEdit(field, "\n", 0, admit)
+                    event.key == "Backspace" -> device.ownerEdit(field, null, 1, admit)
+                    event.key == "Enter" -> device.ownerEdit(field, "\n", 0, admit)
                     else -> false
                 }
                 DisplayInput.Submit -> device.imeEnter(field, admit)
@@ -234,14 +239,13 @@ class OwnerEditing(private val service: AccessibilityService, private val device
             DisplayInput.Submit -> effect { connection.performEditorAction((bound.ime.currentInputEditorInfo?.imeOptions ?: android.view.inputmethod.EditorInfo.IME_ACTION_UNSPECIFIED) and android.view.inputmethod.EditorInfo.IME_MASK_ACTION) }
             is DisplayInput.Key -> {
                 if (event.text != null) {
-                    if (event.action == "up") Result() else effect { connection.commitText(event.text, 1, null) }
+                    effect { connection.commitText(event.text, 1, null) }
                 } else {
                     val code = keyCode(event) ?: return refused("unsupported")
                     if (node.passwordMode().sensitive && code in setOf(KeyEvent.KEYCODE_C, KeyEvent.KEYCODE_X) && event.modifiers.any { it == "control" || it == "primary" }) return refused("sensitive")
-                    effect(backspace = event.action != "up" && code == KeyEvent.KEYCODE_DEL) {
+                    effect(backspace = code == KeyEvent.KEYCODE_DEL) {
                         sendKey(connection, key(event.action, code, meta(event.modifiers), event.repeat == true))
-                        if (event.action == "up") heldKeys.remove(code)
-                        else heldKeys[code] = {
+                        heldKeys[code] = {
                             if (bound.ime.epoch == bound.epoch && bound.ime.editor == node)
                                 sendKey(connection, key("up", code))
                         }
@@ -350,4 +354,19 @@ class OwnerEditing(private val service: AccessibilityService, private val device
         }
         return KeyEvent.keyCodeFromString("KEYCODE_$name").takeIf { it != KeyEvent.KEYCODE_UNKNOWN }
     }
+}
+
+internal inline fun dispatchKey(
+    event: DisplayInput,
+    heldKeys: MutableMap<Int, () -> Unit>,
+    keyCode: (DisplayInput.Key) -> Int?,
+    onMain: (() -> Unit) -> Unit,
+    editor: () -> OwnerEditing.Result,
+): OwnerEditing.Result {
+    if (event !is DisplayInput.Key || event.action != "up") return editor()
+    // Key-down can move focus. Only the saved connection may receive its release.
+    if (event.text == null && heldKeys.isNotEmpty()) {
+        keyCode(event)?.let { code -> onMain { heldKeys.remove(code)?.invoke() } }
+    }
+    return OwnerEditing.Result()
 }

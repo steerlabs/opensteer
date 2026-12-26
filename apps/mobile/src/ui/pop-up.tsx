@@ -95,6 +95,7 @@ function PopUpLayer(props: {
 
 const toneSymbols = {
   asking: { name: "questionmark.circle", tint: color.amber },
+  said: { name: "bubble.left", tint: color.ember },
   done: { name: "checkmark.circle", tint: color.ember },
   failed: { name: "exclamationmark.circle", tint: color.red },
 } as const satisfies Readonly<

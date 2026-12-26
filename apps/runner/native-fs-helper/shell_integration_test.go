@@ -536,6 +536,110 @@ func TestOpenSSHSFTPReadWriteAndSyntheticNamespace(t *testing.T) {
 	}
 }
 
+// "All files and commands": what a command may read and write, a copy may too,
+// in no folder the person saved, over a read-only one and through a link.
+func TestCommandsLetTransfersReachEveryFile(t *testing.T) {
+	requireOpenSSH(t, "sftp")
+	requireOpenSSH(t, "scp")
+	saved := t.TempDir()
+	elsewhere := t.TempDir()
+	if err := os.WriteFile(filepath.Join(elsewhere, "report.txt"), []byte("not in a saved folder"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(saved, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newShellSSHFixture(t, shellPolicy{Reach: "deployment", Commands: true, Shares: []shellSharePolicy{{Path: filepath.ToSlash(saved), Mode: "read"}}})
+	for name, remote := range map[string]string{"direct": filepath.Join(elsewhere, "report.txt"), "linked": filepath.Join(saved, "linked", "report.txt")} {
+		download := filepath.Join(t.TempDir(), name)
+		scp := exec.Command("scp", "-F", fixture.config, "test:"+filepath.ToSlash(remote), download)
+		scp.Env = fixture.environment()
+		if output, err := scp.CombinedOutput(); err != nil {
+			t.Fatalf("%s copy failed: %v\n%s", name, err, output)
+		}
+		if content, err := os.ReadFile(download); err != nil || string(content) != "not in a saved folder" {
+			t.Fatalf("%s copy = %q, %v", name, content, err)
+		}
+	}
+	upload := filepath.Join(t.TempDir(), "upload.txt")
+	if err := os.WriteFile(upload, []byte("written"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	batch := fmt.Sprintf("put %q %q\nmkdir %q\n", upload, filepath.Join(saved, "new.txt"), filepath.Join(elsewhere, "folder"))
+	if output, err := fixture.sftpBatch(batch).CombinedOutput(); err != nil {
+		t.Fatalf("sftp write failed: %v\n%s", err, output)
+	}
+	if content, err := os.ReadFile(filepath.Join(saved, "new.txt")); err != nil || string(content) != "written" {
+		t.Fatalf("upload = %q, %v", content, err)
+	}
+	if info, err := os.Stat(filepath.Join(elsewhere, "folder")); err != nil || !info.IsDir() {
+		t.Fatalf("folder: %v, %v", info, err)
+	}
+}
+
+// A release folder is often reached through links: "current" names one version, and another link
+// leads on from there. A copy has to end at the file every other program finds under that path.
+func TestTransfersFollowLinksAsTheSystemDoes(t *testing.T) {
+	requireOpenSSH(t, "scp")
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, folder := range []string{"v1/bin", "v1/docs", "docs"} {
+		if err := os.MkdirAll(filepath.Join(base, folder), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(base, folder, "report"), []byte(folder), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{"current": "v1/bin", "beside": "current/../docs", "saved": base + "/current/../docs"} {
+		if err := os.Symlink(target, filepath.Join(base, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copied := func(policy shellPolicy, remote string) string {
+		fixture := newShellSSHFixture(t, policy)
+		download := filepath.Join(t.TempDir(), "report")
+		scp := exec.Command("scp", "-F", fixture.config, "test:"+filepath.ToSlash(filepath.Join(base, remote)), download)
+		scp.Env = fixture.environment()
+		if output, err := scp.CombinedOutput(); err != nil {
+			t.Fatalf("copy of %s failed: %v\n%s", remote, err, output)
+		}
+		content, err := os.ReadFile(download)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(content)
+	}
+	shares := func(folder string) []shellSharePolicy {
+		return []shellSharePolicy{{Path: filepath.ToSlash(filepath.Join(base, folder)), Mode: "read-write"}}
+	}
+	for name, got := range map[string]string{
+		"a saved link, folders only":     copied(shellPolicy{Reach: "deployment", Shares: shares("saved")}, "saved/report"),
+		"a saved link, commands too":     copied(shellPolicy{Reach: "deployment", Commands: true, Shares: shares("saved")}, "saved/report"),
+		"a link inside a saved folder":   copied(shellPolicy{Reach: "deployment", Shares: shares(".")}, "beside/report"),
+		"a link anywhere, commands only": copied(shellPolicy{Reach: "deployment", Commands: true}, "beside/report"),
+	} {
+		if got != "v1/docs" {
+			t.Errorf("%s: got the report of %s", name, got)
+		}
+	}
+	// A file took the place of the first link, so the second leads nowhere.
+	if err := os.Remove(filepath.Join(base, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "current"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newShellSSHFixture(t, shellPolicy{Reach: "deployment", Commands: true})
+	scp := exec.Command("scp", "-F", fixture.config, "test:"+filepath.ToSlash(filepath.Join(base, "beside", "report")), filepath.Join(t.TempDir(), "report"))
+	scp.Env = fixture.environment()
+	if err := scp.Run(); err == nil {
+		t.Error("copied another report through a broken link")
+	}
+}
+
 // The filesystem root is synthetic like every other ancestor: it names the top
 // component of each share and of home, and nothing else the real root holds.
 func TestOpenSSHSFTPRootListsOnlyShareBranches(t *testing.T) {
@@ -864,9 +968,9 @@ func TestShellSFTPShareOpenPermissionIsNotMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(parent, 0700) })
-	fixture := newShellSSHFixture(t, shellPolicy{Reach: "deployment", Commands: true, Shares: []shellSharePolicy{{Path: filepath.ToSlash(shared), Mode: "read"}}})
-	if output, err := fixture.sshCommand("true").CombinedOutput(); err != nil {
-		t.Fatalf("command was affected by failed share open: %v\n%s", err, output)
+	fixture := newShellSSHFixture(t, shellPolicy{Reach: "deployment", Shares: []shellSharePolicy{{Path: filepath.ToSlash(shared), Mode: "read"}}})
+	if output, err := fixture.sftpBatch("pwd\n").CombinedOutput(); err != nil {
+		t.Fatalf("session was affected by failed share open: %v\n%s", err, output)
 	}
 	records := fixture.records(t)
 	startDenials := 0

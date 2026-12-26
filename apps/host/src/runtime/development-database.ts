@@ -1,4 +1,4 @@
-import { MigrationLineageError } from "@opensteer/database";
+import { MigrationLineageError, NewerDatabaseError } from "@opensteer/database";
 
 /** Recreates the local database `pnpm setup:local` made, which every checkout here shares. */
 const developmentDatabaseReset =
@@ -10,6 +10,7 @@ const developmentDatabaseReset =
  */
 export function withDevelopmentDatabaseReset(error: unknown): unknown {
   if (!(error instanceof MigrationLineageError)) return error;
+  if (error instanceof NewerDatabaseError) return error;
   return new Error(`${error.message} Reset the development database: ${developmentDatabaseReset}`, {
     cause: error,
   });

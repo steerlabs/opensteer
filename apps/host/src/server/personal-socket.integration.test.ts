@@ -799,7 +799,8 @@ it("arms an idle deadline owner for the edit lease holding a queued follow-up", 
         now: clock.now,
         schedule(callback, delay) {
           const cancel = clock.schedule(callback, delay);
-          if (delay === threadInputEditLeaseMs) leaseAlarm.resolve();
+          // A deadline further off is waited for a minute at a time.
+          if (delay === 60_000) leaseAlarm.resolve();
           return cancel;
         },
       },
@@ -828,6 +829,7 @@ it("arms an idle deadline owner for the edit lease holding a queued follow-up", 
       messageId: queued.message.id,
       leaseId: crypto.randomUUID(),
     };
+    leaseAlarm = Promise.withResolvers<void>();
     expect(
       await host.api["commands.dispatch"]({
         ...edit,
@@ -986,7 +988,10 @@ it("reads fifty tasks with their continuation and return details within a fixed 
     if (!page.ok) throw new Error("Task page did not succeed");
     expect(page.data.tasks).toHaveLength(50);
     expect(
-      page.data.tasks.every(({ runQueued, work }) => runQueued && work?.phase === "queued"),
+      page.data.tasks.every(
+        ({ runQueued, work, latestRunStatus }) =>
+          runQueued && work?.phase === "queued" && latestRunStatus === undefined,
+      ),
     ).toBe(true);
     expect(page.data.window).toMatchObject({ hasMore: true, nextBefore: expect.any(String) });
     expect(page.data.tasks.find(({ thread }) => thread.id === pageTask.id)?.thread).toMatchObject({

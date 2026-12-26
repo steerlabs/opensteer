@@ -241,3 +241,30 @@ func TestWindowsSFTPLimits(t *testing.T) {
 		t.Fatal("oversized data accepted")
 	}
 }
+
+// "All files and commands": a copy reaches each drive a command can, by its name on the wire.
+func TestWindowsCommandsLetTransfersReachEveryDrive(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "report.txt")
+	if err := os.WriteFile(file, []byte("not in a saved folder"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if shares := shellTransferShares(shellPolicy{}, shellVolumeRoots()); len(shares) != 0 {
+		t.Fatalf("without commands: %v", shares)
+	}
+	session := &shellSession{emitter: &shellRecordEmitter{}, home: filepath.Dir(file)}
+	session.shares = openShellShares(shellTransferShares(shellPolicy{Commands: true}, shellVolumeRoots()), session.emitter)
+	defer session.closeShares()
+	server := shellSFTPServer{session: session}
+	_, share, relative, err := server.sharedPath(shellWirePath(file), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := share.openFile(relative, sftpOpenRead, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	if content, err := io.ReadAll(opened); err != nil || string(content) != "not in a saved folder" {
+		t.Fatalf("content = %q, %v", content, err)
+	}
+}

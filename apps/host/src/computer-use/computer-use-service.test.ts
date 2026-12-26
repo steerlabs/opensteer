@@ -45,6 +45,7 @@ import type {
 import {
   ComputerUseError,
   ComputerUseService,
+  computerUseActingWindowMs,
   computerUseBusyNextStep,
   computerUseDeadlineMs,
   computerUseInputSeatHolderKey,
@@ -207,6 +208,9 @@ function harness(
     readonly threadTitle?: (threadId: ThreadId, ownerUserId: UserId) => Promise<string | null>;
     readonly resolveActor?: ComputerUseServiceOptions["resolveActor"];
     readonly onPlaceActivity?: ComputerUseServiceOptions["onPlaceActivity"];
+    readonly onPresenceChanged?: ComputerUseServiceOptions["onPresenceChanged"];
+    /** Runs before each frame leaves: the Host refuses to send it by a throw, or by an answer. */
+    readonly beforeSend?: () => ComputerUseOutcome | undefined;
     readonly findPlaceTab?: ComputerUseServiceOptions["findPlaceTab"];
   } = {},
 ): Harness {
@@ -228,6 +232,7 @@ function harness(
     ...(options.onError ? { onError: options.onError } : {}),
     ...(options.resolveActor ? { resolveActor: options.resolveActor } : {}),
     ...(options.onPlaceActivity ? { onPlaceActivity: options.onPlaceActivity } : {}),
+    ...(options.onPresenceChanged ? { onPresenceChanged: options.onPresenceChanged } : {}),
     ...(options.findPlaceTab ? { findPlaceTab: options.findPlaceTab } : {}),
     listMachines: async () =>
       machines.map(({ name, platform, runnerId, definitionId }) => ({
@@ -244,6 +249,8 @@ function harness(
       attached: () => true,
       machinesFor: () => machines,
       sendComputerUse: async (input) => {
+        const refusal = options.beforeSend?.();
+        if (refusal) return { outcome: Promise.resolve(refusal) };
         sent.push(input);
         input.submitted?.();
         const gate = pending.shift();
@@ -789,20 +796,173 @@ describe("ComputerUseService", () => {
     expect(events).toEqual(["recorded", "shutdown"]);
   });
 
-  it("publishes a change when a session opens and throttles action counts", async () => {
+  it("publishes a Mac session's opening and close, and none of the actions between", async () => {
     await observe(test.service, callable, context);
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(1);
 
     const batch = { actions: [{ keys: "Escape", type: "key" as const }], snapshot: "obs-1" };
-    await act(test.service, callable, batch, context);
-    await act(test.service, callable, batch, context);
-    // Two batches inside the same two seconds are one change a person sees.
+    for (let second = 0; second < 60; second += 1) {
+      test.now += 1_000;
+      await act(test.service, callable, batch, context);
+    }
+    expect(test.onSessionsChanged).toHaveBeenCalledTimes(1);
+    // Whoever reads the list still reads the count as it is.
+    expect(test.service.sessionsForRunner(runnerId)[0]?.actionCount).toBe(60);
+
+    await test.service.releaseSession(context, runnerId);
+    expect(test.onSessionsChanged).toHaveBeenCalledTimes(2);
+  });
+
+  // Failure mode: this computer sleeps, a list answered as it wakes says the agent is quiet, the
+  // agent goes on in the same app before the timer looked, and Watch says quiet from then on.
+  it("tells again of an agent that goes on after its time ran out", async () => {
+    const told: number[] = [];
+    const going = harness({
+      onPresenceChanged: (_owner, [session]) => told.push(session!.actingAppKeys.length),
+    });
+    await observe(going.service, callable, context);
+    going.now += computerUseActingWindowMs - 1;
+    await observe(going.service, callable, context);
+    expect(told).toEqual([1]);
+    going.now += computerUseActingWindowMs;
+    expect(going.service.sessionsForRunner(runnerId)[0]?.actingAppKeys).toEqual([]);
+    await observe(going.service, callable, context);
+    expect(told).toEqual([1, 1]);
+  });
+
+  // Failure mode: a change of what the session holds waits for some later change to be seen, so a
+  // window's tab and Watch stay asleep, or an app it never got stays on its card.
+  it("publishes at once a window it comes to hold, leaves, or an app it was refused", async () => {
+    const { service } = test;
+    const windowId = WindowIdSchema.parse("win_00000000-0000-4000-8000-000000000008");
+    const next = {
+      ref: "window-2",
+      windowId,
+      title: "Recipes",
+      frame: { x: 0, y: 0, width: 800, height: 600 },
+    };
+    const batch = { actions: [{ keys: "Escape", type: "key" as const }], snapshot: "obs-1" };
+    const source = () =>
+      service.currentDisplaySourceForTab(ownerUserId, runnerId, windowId)?.sessionId;
+    await observe(service, callable, context);
+
+    test.outcomes.push({
+      kind: "ok",
+      value: {
+        windows: [
+          {
+            ...next,
+            current: false,
+            focused: false,
+            main: false,
+            minimized: false,
+            modal: false,
+            onScreen: true,
+          },
+        ],
+      },
+    });
+    const lease = await service.prepare(callable, context);
+    await (await service.sendWindowOperation(lease, callable, "windows", {})).settle();
+    service.release(lease);
+    await act(service, callable, { ...batch, window: next.ref }, context);
+    expect(source()).toBeUndefined();
+
+    test.onSessionsChanged.mockClear();
+    test.outcomes.push({
+      kind: "ok",
+      value: { observation: observation({ window: { ...next, scale: 1 } }) },
+    });
+    await observe(service, callable, context);
+    expect(source()).toBe(service.sessionsForRunner(runnerId)[0]?.sessionId);
+    expect(test.onSessionsChanged).toHaveBeenCalledTimes(1);
+
+    await act(service, callable, { ...batch, window: "window-unknown" }, context);
+    expect(source()).toBeUndefined();
+    expect(test.onSessionsChanged).toHaveBeenCalledTimes(2);
+    await act(service, callable, { ...batch, window: "window-unknown" }, context);
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(2);
 
-    test.now += 3_000;
-    await act(test.service, callable, batch, context);
+    test.outcomes.push({
+      code: "busy",
+      kind: "error",
+      message: "This app is already being used by another task.",
+      retryable: false,
+    });
+    await expect(observe(service, { ...callable, app: calendar }, context)).rejects.toMatchObject({
+      code: "busy",
+    });
+    expect(service.sessionsForRunner(runnerId)[0]?.apps).toEqual([notes]);
     expect(test.onSessionsChanged).toHaveBeenCalledTimes(3);
   });
+
+  // Failure mode: the card shows an app the computer was never even asked for.
+  it.each([
+    [
+      "refused",
+      () => {
+        throw new ComputerUseError("unsupported", "Access ended.");
+      },
+      "unsupported",
+    ],
+    [
+      "cancelled",
+      () => ({ code: "failed", kind: "error", message: "Cancelled.", retryable: true }) as const,
+      "failed",
+    ],
+  ])("gives an app back whose first frame never left: %s", async (_how, refuse, code) => {
+    let beforeSend: () => ComputerUseOutcome | undefined = () => undefined;
+    const { onSessionsChanged, service } = harness({ beforeSend: () => beforeSend() });
+    await observe(service, callable, context);
+    onSessionsChanged.mockClear();
+    beforeSend = refuse;
+    await expect(observe(service, { ...callable, app: calendar }, context)).rejects.toMatchObject({
+      code,
+    });
+    expect(service.sessionsForRunner(runnerId)[0]).toMatchObject({
+      apps: [notes],
+      actingAppKeys: [expect.any(String)],
+    });
+    expect(onSessionsChanged).toHaveBeenCalledTimes(1);
+  });
+
+  // Failure mode: the card shows an app the computer never took, or never shows one it took although
+  // its first calls failed. Only "busy" says for certain that it did not.
+  it.each(["failed", "app-not-allowed", "app-not-found"] as const)(
+    "tells of an app once a call to it worked, not while they fail: %s",
+    async (code) => {
+      const told: (readonly unknown[] | undefined)[] = [];
+      const failing = harness({
+        onPresenceChanged: () => told.push(failing.service.sessionsForRunner(runnerId)[0]?.apps),
+      });
+      await observe(failing.service, callable, context);
+      const listWindows = async () => {
+        const target = { ...callable, app: calendar };
+        const lease = await failing.service.prepare(target, context);
+        try {
+          const sent = await failing.service.sendWindowOperation(lease, target, "windows", {});
+          return await sent.settle();
+        } finally {
+          failing.service.release(lease);
+        }
+      };
+      told.length = 0;
+      failing.onSessionsChanged.mockClear();
+      const failure = { code, kind: "error" as const, message: "No list.", retryable: true };
+      failing.outcomes.push(failure, failure, { kind: "ok", value: { windows: [] } });
+      await expect(listWindows()).rejects.toMatchObject({ code });
+      await expect(listWindows()).rejects.toMatchObject({ code });
+      expect(told).toEqual([]);
+      expect(failing.onSessionsChanged).not.toHaveBeenCalled();
+      expect((await listWindows()).error).toBeNull();
+      expect(told).toEqual([[notes, calendar]]);
+      // Its name reaches an app with the list alone; the notice of who acts says only its key.
+      expect(failing.onSessionsChanged).toHaveBeenCalledTimes(1);
+      failing.outcomes.push({ kind: "ok", value: { windows: [] } });
+      expect((await listWindows()).error).toBeNull();
+      expect(failing.onSessionsChanged).toHaveBeenCalledTimes(1);
+    },
+  );
 
   // Failure mode: the first bind's presence fires before the tab row exists and is dropped, and
   // every later call reads the database to find the tab.
@@ -1785,6 +1945,51 @@ describe("display sessions on an Android phone", () => {
     expect(test.service.nativeTargetUsers(context.requestedBy, phoneId)).toEqual([
       { taskId: context.threadId },
     ]);
+  });
+
+  // Failure mode: "12 actions so far" on the phone's page stops while the agent goes on.
+  it("keeps the count its owner watches moving, at most once in two seconds", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const test = harness();
+      const tap = async () => {
+        const sent = await actOnPhone(test.service, {
+          actions: [{ type: "wait", ms: 10 }],
+          observationId: "phone-obs-1",
+        });
+        return sent.settle();
+      };
+      await observePhone(test.service, context);
+      test.onSessionsChanged.mockClear();
+      const published: (number | undefined)[] = [];
+      test.onSessionsChanged.mockImplementation(() => {
+        published.push(test.service.sessionsForRunner(phoneId)[0]?.actionCount);
+      });
+
+      test.outcomes.push({
+        kind: "ok",
+        value: {
+          error: { code: "stale-observation", message: "Observe the phone again." },
+          observation: phoneObservation(),
+          performed: [],
+        },
+      });
+      expect((await tap()).error?.code).toBe("stale-observation");
+      expect(published).toEqual([]);
+
+      await tap();
+      await tap();
+      await tap();
+      expect(published).toEqual([1]);
+      // The last of a burst is said too, though nothing follows it.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(published).toEqual([1, 3]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(published).toEqual([1, 3]);
+      await test.service.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("lets the phone go when the first Run's frame never reached it", async () => {

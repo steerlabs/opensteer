@@ -2884,6 +2884,80 @@ describe("MobileClient sign-in", () => {
     client.dispose();
   });
 
+  it.each([true, false])(
+    "checks a changed Connect identity against the Account before signing in (move confirmed: %s)",
+    async (confirmed) => {
+      const original = testDeploymentConnection({
+        deploymentId: serverId,
+        route: { kind: "connect" },
+        source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+      });
+      const moved = testDeploymentConnection({
+        deploymentId: serverId,
+        route: { kind: "connect" },
+        source: original.source,
+        authorityKeys: testHostAuthorityKeys(),
+      });
+      const port = testPort({ held: false, realCredentials: true });
+      const { client, opened } = open(
+        (options) => ({
+          ...port.factory(options),
+          verifyEpoch: async (_resolved, connection) =>
+            connection.authority.publicKey.spki === moved.authority.publicKey.spki
+              ? { status: "compatible", capabilities: [] }
+              : "identity-mismatch",
+        }),
+        undefined,
+        {
+          accountOrigin,
+          fetch: accountFetch(),
+          iphoneApps: {
+            enrolledDeploymentId: () => serverId,
+            stop: () => null,
+            tellHost: async () => "unconfirmed",
+            sessionBound: () => false,
+            onRemoved: () => () => {},
+          },
+        },
+      );
+      const establish = vi
+        .spyOn(client.sessionExchange, "establish")
+        .mockResolvedValue(sessionExchangeResponse());
+      const directory = vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+        ownedDeploymentIds: [],
+        mainComputers: [],
+        syncedDeploymentIds: [],
+        unavailable: [],
+        destination: { kind: "where" },
+      });
+      try {
+        await client.initialize();
+        await signInTestAccount(client, opened);
+        await settle();
+        await client.catalog.upsert(asInput(original));
+        directory.mockImplementation(async () => {
+          await client.catalog.upsert(asInput(confirmed ? moved : original));
+          return {
+            ownedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+            mainComputers: [],
+            syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+            unavailable: [],
+            destination: { kind: "where" },
+          };
+        });
+        await client.signIn(serverId);
+        await vi.waitFor(() =>
+          expect(client.getSnapshot().selection.row?.status).toBe(
+            confirmed ? "connected" : "unverified",
+          ),
+        );
+        expect(establish).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+      } finally {
+        client.dispose();
+      }
+    },
+  );
+
   it("does not open Host OAuth when opening discovers an identity mismatch", async () => {
     const port = testPort({ held: false, verification: "identity-mismatch" });
     const { client, opened } = open(port.factory);
@@ -6286,6 +6360,88 @@ describe("mobile offline attachment", () => {
         ([command]) => command.type === "thread.sendMessage" && command.idempotencyKey,
       ),
     ).toEqual(["queued", "offline", reply]);
+  });
+
+  it("shows what waited before the Opensteer moved, and sends it only when asked", async () => {
+    const { client, selection, verifyEpoch, threadId, deploymentId, files } = await fixture();
+    await client.waitForInitialShell();
+    const { viewerId } = selection().hostClient!.connection.getSnapshot().scope!;
+    const folder = "/private/message-outbox";
+    await files.ensureDirectory(folder);
+    const write = async (viewer: string, id: string) => {
+      const key = JSON.stringify([
+        JSON.stringify(["the Home before the move", "its key"]),
+        deploymentId,
+        viewer,
+        "login",
+        null,
+      ]);
+      const path = `${folder}/message-outbox-v1-${messageStorageFingerprint(key)}.json`;
+      const entry = {
+        command: message(threadId, id),
+        localId: id,
+        createdAt: new Date().toISOString(),
+        order: 1,
+        attempted: true,
+        uncertain: true,
+        phase: "waiting",
+      };
+      await files.writeFileAtomic(
+        path,
+        JSON.stringify({ version: 1, scope: key, entries: [entry] }),
+      );
+      return path;
+    };
+    const mine = await write(viewerId, "mine");
+    const theirs = await write("someone else", "theirs");
+    await client.retrySelection();
+    await vi.waitFor(() => expect(selection().hostClient).not.toBeNull());
+    const host = selection().hostClient!;
+    const outbox = hostMessageOutbox(host)!;
+    const dispatch = vi.spyOn(host, "dispatch");
+    verifyEpoch.mockResolvedValue({ status: "compatible", capabilities: [] });
+    host.connection.retry();
+    await vi.waitFor(() => expect(host.connection.getSnapshot().phase).toBe("ready"));
+    await vi.waitFor(() =>
+      expect(outbox.getSnapshot().messages).toMatchObject([
+        { localId: "mine", phase: "rejected", rejection: { code: "unconfirmed" } },
+      ]),
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await files.readFile(mine, 1024 * 1024)).toBeNull();
+    expect(await files.readFile(theirs, 1024 * 1024)).not.toBeNull();
+    await outbox.retry("mine");
+    await vi.waitFor(() => expect(outbox.getSnapshot().messages).toEqual([]));
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
+  it("lets go of a start's files where the draft it was written in keeps them", async () => {
+    const { client, deploymentId, forgetMessageFiles, selection } = await fixture();
+    await client.waitForInitialShell();
+    const host = selection().hostClient!;
+    const outbox = hostMessageOutbox(host)!;
+    const { viewerId: userId } = host.connection.getSnapshot().scope!;
+    for (const chat of [false, true]) {
+      const id = `start-${chat}`;
+      await outbox.enqueue(
+        {
+          type: "thread.start",
+          environmentId: createId("environment"),
+          content: [{ type: "text", text: "Hello" }],
+          ...(chat ? { chat } : {}),
+          idempotencyKey: id,
+        },
+        { localAttachmentUris: [`file:///${id}.draft`] },
+      );
+      await outbox.discard(id);
+    }
+    expect(forgetMessageFiles.mock.calls).toEqual([
+      [{ deploymentId, draftId: "home", kind: "new-task", userId }, ["file:///start-false.draft"]],
+      [
+        { deploymentId, draftId: "manager", kind: "new-task", userId },
+        ["file:///start-true.draft"],
+      ],
+    ]);
   });
 
   it.each(["connection", "sidebar", "open"] as const)(

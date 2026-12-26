@@ -1,10 +1,8 @@
 // @vitest-environment happy-dom
-import type { ConversationMeter as Meter } from "@opensteer/client/host";
 import type { FileDiff } from "@opensteer/client/host";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
-import { ConversationMeter } from "./conversation-meter.js";
+import { afterEach, expect, it } from "vitest";
 import { FileDiffView } from "./file-diff.js";
 import { TaskListCard } from "./task-list-card.js";
 
@@ -51,39 +49,6 @@ it("keeps the agent's list one card that changes in place", () => {
     "Under way: Fix it",
   ]);
   expect(body.querySelector('[aria-current="step"]')?.textContent).toBe("Under way: Fix it");
-});
-
-it("opens the meter onto the numbers and the plan, and compacts on request", () => {
-  const compact = vi.fn();
-  const meter: Meter = {
-    compacts: true,
-    context: { percent: 84, tone: "low", words: "168k of 200k tokens" },
-    limits: [
-      { label: "Session", percent: 91, resets: "Tue 3:00 PM", tone: "out" },
-      { label: "Weekly", percent: 20, resets: null, tone: "ok" },
-    ],
-    near: { label: "Session", percent: 91, resets: "Tue 3:00 PM", tone: "out" },
-  };
-  const body = draw(<ConversationMeter meter={meter} onCompact={compact} />);
-  const button = body.querySelector<HTMLButtonElement>(".context-meter")!;
-  expect(button.getAttribute("aria-label")).toBe("Conversation 84% full. Session limit 91% used");
-  expect(button.textContent).toBe("Session 91%");
-  act(() => button.click());
-  const panel = body.querySelector('[role="dialog"]')!;
-  expect(panel.textContent).toContain("168k of 200k tokens · 84%");
-  expect([...panel.querySelectorAll("dt")].map((term) => term.textContent)).toEqual([
-    "Session",
-    "Weekly",
-  ]);
-  expect(panel.textContent).toContain("91% used · resets Tue 3:00 PM");
-  act(() =>
-    [...panel.querySelectorAll("button")].find((b) => b.textContent === "Compact")!.click(),
-  );
-  expect(compact).toHaveBeenCalledOnce();
-  expect(body.querySelector('[role="dialog"]')).toBeNull();
-  draw(<ConversationMeter meter={{ ...meter, compacts: false }} onCompact={compact} />);
-  act(() => button.click());
-  expect(body.textContent).not.toContain("Compact");
 });
 
 it("draws a change by its lines, a huge one a part at a time, and a binary one in words", () => {

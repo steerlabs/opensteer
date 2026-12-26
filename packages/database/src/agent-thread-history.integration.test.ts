@@ -223,6 +223,32 @@ describeStore("agent Thread history", (it) => {
       runLimit: 1,
     });
     expect(recent?.runs).toHaveLength(1);
+    expect(recent?.runs[0]).not.toHaveProperty("failure");
+    await database
+      .updateTable("runs")
+      .set({
+        status: "failed",
+        failure: {
+          code: "dispatch_failed",
+          message: "The AI engine could not be started.",
+          ownerMessage: "Sign in on Tim's Mac.",
+          retryable: false,
+          status: "failed",
+        },
+      })
+      .where("id", "=", f.run.id)
+      .execute();
+    const failed = await readAgentThreadRecent(database, {
+      ownerId: f.userId,
+      threadId: f.thread.id,
+      runLimit: 1,
+    });
+    // An agent reads why the Run failed, never what is meant for the person's own screens.
+    expect(failed?.runs[0]).toMatchObject({
+      status: "failed",
+      failure: { code: "dispatch_failed", message: "The AI engine could not be started." },
+    });
+    expect(JSON.stringify(failed)).not.toContain("Sign in on");
     expect(recent?.places.map((e) => e.title)).toEqual(["11", "10", "9", "8", "7", "6", "5", "4"]);
     await expect(
       readAgentThreadRecent(database, {

@@ -37,6 +37,7 @@ export const ownerCoreTypes = [
   "skill.enabled.set",
   "assignment.cancel",
   "thread.icon.set",
+  "thread.chat.set",
   "thread.group.set",
   "thread.access.update",
   "node.stop",

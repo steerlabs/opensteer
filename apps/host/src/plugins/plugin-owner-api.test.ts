@@ -956,7 +956,7 @@ describe("the person's plugin API", () => {
     expect(updater.update).toHaveBeenCalledWith({ owner: ownerId }, command);
   });
 
-  it("reads icons from the engine for the person alone", async () => {
+  it("reads icons for the person alone", async () => {
     const { api, service } = setup();
     const ref = "a".repeat(43);
     await expect(
@@ -964,10 +964,10 @@ describe("the person's plugin API", () => {
     ).rejects.toThrow("Owner only");
     expect(service.icons).not.toHaveBeenCalled();
     const result = await api.reads()["plugins.icons.get"]({ refs: [ref] }, context(ownerId));
-    expect(service.icons).toHaveBeenCalledWith(
-      { refs: [ref], catalog: { [ref]: "https://c.example/i.svg" } },
-      owner,
-    );
+    expect(service.icons).toHaveBeenCalledWith({
+      refs: [ref],
+      catalog: { [ref]: "https://c.example/i.svg" },
+    });
     expect(result.ok && hostApi["plugins.icons.get"].success.parse(result.data)).toEqual({
       icons: [{ ref, image: "data:image/webp;base64,UklGRg==" }],
     });

@@ -1086,8 +1086,6 @@ export class PluginOAuthService {
         await this.options.store.save(key, owner, pending, context.expiresAt, true);
         pending = (await this.options.store.read(key, owner, refreshSchema))!;
       }
-      if (new Date(pending.context.expiresAt).getTime() <= Date.now())
-        throw new PluginBrokerError("unavailable");
       if (
         !same(pending.context.binding.accountSubject, base.binding.accountSubject) ||
         pending.context.binding.requirementDigest !== base.binding.requirementDigest
@@ -1095,7 +1093,10 @@ export class PluginOAuthService {
         throw new PluginBrokerError("binding_changed");
       await broker.client.refreshPlugin(pending.request);
       const pulled = await broker.client.pullRefresh(pending.context.transactionId);
-      if (!pulled.sealedResult)
+      if (!pulled.sealedResult) {
+        // The last word on this request: the next try is a new one. A request whose answer did not
+        // arrive stays, so that asking again finds its tokens instead of using the grant twice.
+        await this.options.store.remove(key, owner, pending.context.expiresAt);
         throw new PluginBrokerError(
           pulled.failureCode === "grant-rejected"
             ? "grant_rejected"
@@ -1107,6 +1108,7 @@ export class PluginOAuthService {
                 ? "invalid_response"
                 : "unavailable",
         );
+      }
       return {
         attemptId: input.attemptId,
         binding: input.binding,

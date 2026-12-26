@@ -246,6 +246,41 @@ describe("the sign-in link", () => {
       "https://auth.example.test/device",
     );
   });
+
+  it("copied by hand, takes the code the page answers with", async () => {
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      clipboard: { writeText: vi.fn(() => Promise.reject(new Error("Refused."))) },
+    });
+    vi.stubGlobal("document", Object.assign(document, { execCommand: () => false }));
+    const { flow } = await mount({
+      ...deviceCode,
+      session: {
+        userCode: "",
+        view: {
+          codeReplaced: false,
+          inputKind: "code",
+          inputPrompt: "Paste the code",
+          kind: "pending",
+          userCode: "",
+          verificationUrl: "https://auth.example.test/authorize",
+        },
+      },
+    });
+    await act(async () => buttonNamed("Copy sign-in link")!.click());
+    // Nothing tells the dialog that the page was opened, only the code that comes back from it.
+    expect(buttonNamed("Submit")).toBeUndefined();
+    const answer = document.querySelector<HTMLInputElement>('input[autocomplete="one-time-code"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        answer,
+        "code",
+      );
+      answer.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => buttonNamed("Submit")!.click());
+    expect(flow.submit).toHaveBeenCalledWith("code");
+  });
 });
 
 describe("a way out", () => {
@@ -515,9 +550,28 @@ describe("Desktop loopback relay for remote Homes", () => {
     expect(writeText).toHaveBeenCalledWith(authorizationUrl);
     // Opened elsewhere, the page cannot come back by itself.
     expect(document.querySelector('input[autocomplete="one-time-code"]')).not.toBeNull();
+    expect(button("Submit")).toBeDefined();
     expect(flow.startLoopbackRelay).not.toHaveBeenCalled();
     await act(async () => button("Back to automatic sign-in").click());
     expect(button("Open sign-in page")).toBeDefined();
+  });
+
+  it.each([
+    ["active", "Didn’t finish automatically? Paste code or link"],
+    ["failed", "Paste code or link"],
+  ] as const)("can send what was pasted once the relay is %s", async (status, paste) => {
+    const { flow } = await mount(relayState({ error: null, status, url: authorizationUrl }));
+    await act(async () => button(paste).click());
+    const answer = document.querySelector<HTMLInputElement>('input[autocomplete="one-time-code"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        answer,
+        "code",
+      );
+      answer.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button("Submit").click());
+    expect(flow.submit).toHaveBeenCalledWith("code");
   });
 
   it("offers Home browser and manual paste fallbacks when the local port is busy", async () => {

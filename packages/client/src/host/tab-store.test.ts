@@ -124,6 +124,34 @@ describe("TabStore", () => {
     expect(store.layout.revision).toBe(1);
   });
 
+  it.each([
+    { now: 1, what: "is as it was", closes: true },
+    { now: 2, what: "let go of its page", closes: true },
+    { now: 3, what: "was opened again elsewhere", closes: false },
+  ])("closes a pinned tab at the Home when it $what since: $closes", async ({ now, closes }) => {
+    const store = new TabStore();
+    const pin = tab("pin", "Saved", { generation: 1 });
+    store.seed({ tabs: [pin], layout: layout(1, "pin"), complete: true });
+    store.markLocalClosed(pin.tabId);
+    let listed = true;
+    const client = createTabsClient({
+      store,
+      dispatch: async (command) => {
+        if (command.type !== "tab.syncLocal") throw new Error(command.type);
+        // As `TabStore.syncLocal` of every Home that knows generations.
+        listed = now > command.closedTabs![0]!.generation;
+        const shown = listed ? layout(1, "pin") : layout(2);
+        return { type: "tab.syncLocal", tabs: [], layout: shown, closeTabIds: [] };
+      },
+    });
+    await client.syncLocalTabs({
+      runnerId: createId("runner"),
+      tabs: [],
+      closedTabs: [{ tabId: pin.tabId, generation: 1 }],
+    });
+    expect(listed).toBe(!closes);
+  });
+
   it("completes the bootstrap prefix from the stream and then patches one row in place", () => {
     const store = new TabStore();
     const a = tab("a");
@@ -508,6 +536,115 @@ describe("TabStore", () => {
     });
     expect(store.strip.ordered).toEqual(["first", "saved"]);
     expect(store.pendingLocalCloseCount).toBe(0);
+  });
+
+  it("shows a tab opened again elsewhere, though this device's close or old page of it came first", () => {
+    const store = new TabStore();
+    const first = tab("first");
+    const was = tab("again", "Before", { generation: 1 });
+    const again = tab("again", "Again", { generation: 3 });
+    const list = (revision: number, row: Tab) => ({
+      tabs: [first, row],
+      layout: layout(revision, "first", "again"),
+      complete: true,
+    });
+    store.seed(list(5, was));
+    store.markLocalClosed(was.tabId);
+    // The list from before the close still has it.
+    store.replaceCurrent(list(5, was));
+    expect(store.strip.ordered).toEqual(["first"]);
+    store.replaceCurrent(list(7, again));
+    expect(store.get(again.tabId)?.title).toBe("Again");
+    expect(store.pendingLocalCloseCount).toBe(0);
+    // The Home refused the first generation. Its answer, or a replay of it, carries today's list.
+    store.applyLocalSync(
+      { layout: layout(7, "first", "again"), tabs: [], closeTabIds: [again.tabId] },
+      [],
+      new Map([[again.tabId, 1]]),
+    );
+    expect(store.strip.ordered).toEqual(["first", "again"]);
+    expect(store.pendingLocalCloseCount).toBe(0);
+  });
+
+  it.each(["tab.registerLocal", "tab.syncLocal"] as const)(
+    "shows a tab opened again elsewhere while %s of its old page was refused, without that page's title",
+    async (type) => {
+      const store = new TabStore();
+      const was = tab("again", "Before");
+      const again = tab("again", "Again", { generation: 3 });
+      store.seed({ tabs: [was], layout: layout(5, "again"), complete: true });
+      store.patchLocalTab(was.tabId, { title: "Old page" });
+      const client = createTabsClient({
+        store,
+        dispatch: async () => {
+          store.replaceCurrent({ tabs: [again], layout: layout(7, "again"), complete: true });
+          return { type, layout: layout(7, "again"), tabs: [], closeTabIds: [was.tabId] };
+        },
+      });
+      // The generation is the one held as it is sent, whether or not the page names it.
+      const entry = { tabId: was.tabId, profileId: null, url: was.url!, title: was.title };
+      const runnerId = createId("runner");
+      if (type === "tab.registerLocal") await client.registerLocalTab({ runnerId, ...entry });
+      else await client.syncLocalTabs({ runnerId, tabs: [entry] });
+      expect(store.strip.ordered).toEqual(["again"]);
+      expect(store.get(again.tabId)?.title).toBe("Again");
+      expect(store.pendingLocalCloseCount).toBe(0);
+    },
+  );
+
+  it("keeps a tab closed here again, though its first page is only now refused", () => {
+    const store = new TabStore();
+    const again = tab("again", "Again", { generation: 3 });
+    store.seed({ tabs: [again], layout: layout(7, "again"), complete: true });
+    store.markLocalClosed(again.tabId);
+    store.applyLocalSync(
+      { layout: layout(7, "again"), tabs: [], closeTabIds: [again.tabId] },
+      [],
+      new Map([[again.tabId, 1]]),
+    );
+    expect(store.strip.ordered).toEqual([]);
+    expect(store.pendingLocalCloseCount).toBe(1);
+  });
+
+  it("keeps a pin closed here hidden, though the end of its page counts its generation up", () => {
+    const store = new TabStore();
+    const pin = tab("pin", "Pin", { generation: 1 });
+    const listed = (generation: number) => ({
+      tabs: [{ ...pin, generation }],
+      layout: layout(5, "pin"),
+      complete: true,
+    });
+    store.seed(listed(1));
+    // Closing it ends its page first, which the Home can hear and tell of before the close.
+    store.markLocalClosed(pin.tabId);
+    store.replaceCurrent(listed(2));
+    expect(store.strip.ordered).toEqual([]);
+    expect(store.pendingLocalCloseCount).toBe(1);
+  });
+
+  it("keeps a closed reopened tab hidden against a stale list even before the Home listed it", () => {
+    const store = new TabStore();
+    const first = tab("first");
+    const reopened = tab("reopened", "Third", { generation: 3 });
+    const later = tab("reopened", "Fifth", { generation: 5 });
+    store.seed({ tabs: [first], layout: layout(5, "first"), complete: false });
+    store.upsertLocalTab(reopened);
+    store.markLocalClosed(reopened.tabId);
+    // A stale snapshot from before the close arrives with the same generation that was closed.
+    store.replaceCurrent({
+      tabs: [first, reopened],
+      layout: layout(5, "first", "reopened"),
+      complete: true,
+    });
+    expect(store.strip.ordered).toEqual(["first"]);
+    // Only a later generation shows it again.
+    store.replaceCurrent({
+      tabs: [first, later],
+      layout: layout(7, "first", "reopened"),
+      complete: true,
+    });
+    expect(store.strip.ordered).toEqual(["first", "reopened"]);
+    expect(store.get(later.tabId)?.title).toBe("Fifth");
   });
 
   it("keeps place snapshots stable across navigation patches and reprojects display changes", () => {
@@ -1220,6 +1357,23 @@ describe("a device's own copy of the tabs", () => {
     store.updateDeviceTabs((d) =>
       d.answered(told, { layout: layout(5, "a", "new"), closeTabIds: [] }),
     );
+    expect(store.strip.ordered).toEqual(["a"]);
+  });
+
+  it("keeps a pin closed here closed when the Home let go of its page, until it is opened again", () => {
+    const store = makeStore();
+    store.seed(list(4, page("a")));
+    store.updateDeviceTabs((d) => d.close(page("a")));
+    const ended = vi.fn();
+    store.deviceTabs!.subscribe(ended);
+    store.replaceCurrent(list(4, page("a", { generation: 2 })));
+    expect(store.strip.ordered).toEqual([]);
+    // It is still to be told, as of the generation the tab has now, and nothing ended by itself.
+    expect(store.deviceTabs!.saved()!.records).toEqual([
+      { closed: true, tab: { tabId: "a", generation: 2 } },
+    ]);
+    expect(ended.mock.calls.flat(2)).toEqual([]);
+    store.replaceCurrent(list(6, page("a", { generation: 4 })));
     expect(store.strip.ordered).toEqual(["a"]);
   });
 

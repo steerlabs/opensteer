@@ -1,9 +1,13 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import {
+  MACOS_POSTGRES_SPECS,
   POSTGRES_PROOF_FILENAME,
+  buildRelocatablePostgres,
   inspectPostgresCompilerEnv,
   prepareMacosPostgres,
   verifyCachedPostgres,
@@ -20,6 +24,35 @@ async function makeTempDir(prefix: string): Promise<string> {
   roots.push(dir);
   return dir;
 }
+
+it("builds the Home's database for the oldest macOS the app installs on, whatever Mac builds it", async () => {
+  const { mac } = parse(await readFile("apps/desktop/electron-builder.base.yml", "utf8")) as {
+    mac: { minimumSystemVersion: string };
+  };
+  const target = `-mmacosx-version-min=${mac.minimumSystemVersion}`;
+  for (const pinned of MACOS_POSTGRES_SPECS) {
+    const out = await makeTempDir("opensteer-pg-target-");
+    const configured: string[] = [];
+    await buildRelocatablePostgres({
+      out,
+      root: out,
+      spec: { ...pinned, sha256: createHash("sha256").update("source").digest("hex") },
+      run: async (command, args) => {
+        if (command === "curl") await writeFile(args[args.indexOf("--output") + 1]!, "source");
+        if (path.basename(command) === "configure") configured.push(...args);
+        if (args[0] === "install")
+          for (const directory of ["bin", "lib"])
+            await mkdir(path.join(out, pinned.directoryName, directory), { recursive: true });
+        return "";
+      },
+    });
+    expect(configured.find((flag) => flag.startsWith("LDFLAGS="))).toContain(target);
+    const compiler = configured.find((flag) => flag.startsWith("CFLAGS="));
+    expect(compiler).toContain(target);
+    // A call only a newer macOS answers ends the build, not the first start on an older Mac.
+    expect(compiler).toContain("-Werror=unguarded-availability-new");
+  }
+});
 
 describe("macOS PostgreSQL release cache", () => {
   it("refuses ambient compiler overrides and allows bounded CPPFLAGS include flags", () => {

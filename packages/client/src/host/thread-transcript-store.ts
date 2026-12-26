@@ -40,7 +40,12 @@ type Pending =
  * read from: it installs only while that is still the window's top edge, so it can never leave a
  * gap.
  */
-export type TranscriptPageAsk = { readonly mode: "earlier"; readonly from: TranscriptOrderCursor };
+export type TranscriptPageAsk = {
+  readonly mode: "earlier";
+  readonly from: TranscriptOrderCursor;
+  /** It leaves out what a chat's own Runs did: the window has gaps before `from`. */
+  readonly chat?: true;
+};
 
 /**
  * How a page install ended. `stale`: the read raced a change it could not account for, and is
@@ -73,6 +78,8 @@ export interface TranscriptState {
    * overwrite the bounded tail disk checkpoint.
    */
   readonly expanded: boolean;
+  /** Where the first page read for a chat was read from: before it, the window has gaps. */
+  readonly chatFrom?: TranscriptOrderCursor | undefined;
   /**
    * Counts the Host's inline repairs on this generation. A repair replaces the scope, so what a
    * reader read on top of the old state (overlay pages, queue entries) is read again.
@@ -638,6 +645,7 @@ export class ThreadTranscriptStore {
         inputQueue: inputQueueOf(scope.threadId, next.queue, queueEntries, state.inputQueue),
         assignments: emptyState.assignments,
         expanded: false,
+        chatFrom: undefined,
         repairs: repair ? state.repairs + 1 : 0,
         cuts: state.cuts + 1,
         snapshotThrough: through,
@@ -745,8 +753,31 @@ export class ThreadTranscriptStore {
       liveItems: liveItems ?? state.liveItems,
       readRevision: maxRevision(state.readRevision, page.revision),
       expanded: true,
+      chatFrom: state.chatFrom ?? (ask.chat ? ask.from : undefined),
     });
     return "installed";
+  }
+
+  /** Goes back to the window as it was before pages were read for a chat, without its gaps. */
+  dropChatHistory() {
+    const state = this.#state;
+    const from = state.chatFrom;
+    if (!from || !state.snapshot) return;
+    const items = new Map(state.items);
+    const before = (item: TranscriptItem) =>
+      comparePosition(item, { id: from.beforeId, position: from.beforePosition }) < 0;
+    const historyIds = state.historyIds.filter((id) => !before(items.get(id)!));
+    const kept = new Set([...historyIds, ...state.activeIds]);
+    for (const [id, item] of items) if (item.kind !== "run" && !kept.has(id)) items.delete(id);
+    sweepRunCards(items, historyIds, state.activeIds);
+    this.#set({
+      ...state,
+      snapshot: { ...state.snapshot, nextBefore: from },
+      historyIds,
+      items,
+      ids: stableIds(state.ids, sortedIds(items)),
+      chatFrom: undefined,
+    });
   }
 
   /**

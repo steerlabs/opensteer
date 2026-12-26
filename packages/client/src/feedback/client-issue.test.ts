@@ -100,12 +100,12 @@ describe("safe client issues", () => {
     );
   });
   it.each([
-    ["chrome-update-required", "Update the Opensteer extension in Chrome, then copy again."],
     [
-      "cloud-browser-outdated",
-      "This cloud browser needs an update before it can copy sign-ins. Try again later.",
+      "chrome-update-required",
+      "Not copied. Update the Opensteer extension in Chrome, then copy again.",
     ],
-    ["runtime-outdated", "Update Opensteer on that computer, then copy again."],
+    ["cloud-browser-outdated", "This cloud browser needs an update before it can copy sign-ins."],
+    ["runtime-outdated", "Not copied. Update Opensteer on that computer, then copy again."],
   ])(
     "explains a browser sign-in copy refusal by its reason, never the Host's text (%s)",
     (reason, detail) => {
@@ -118,7 +118,7 @@ describe("safe client issues", () => {
       const issue = clientIssue(error, { operation: "action", label: "copy sign-ins" });
       expect(issue).toMatchObject({ code: "rejected", reason });
       const title = presentClientIssue({ ...issue!, done: "copied" }).title;
-      expect(title).toBe(`Not copied. ${detail}`);
+      expect(title).toBe(detail);
       expect(title).not.toContain("RAW_HOST_DETAIL");
     },
   );
@@ -137,6 +137,21 @@ describe("safe client issues", () => {
       "messages-unreachable",
       "Messages on that Mac couldn’t be reached. Open Opensteer there, then try again.",
     ],
+    [
+      "source-required",
+      "Only an app whose folder is in Agent home can be shared. Ask an agent to move it there.",
+    ],
+    [
+      "hosted-apps-unavailable",
+      "Sign in to your Opensteer account. If you are signed in, try again later.",
+    ],
+    [
+      "plugin-version-incompatible",
+      "That version isn't compatible with this plugin's data. The current version is still active.",
+    ],
+    ["plugin-version-changed", "Another change to this plugin finished first. Try again."],
+    ["plugin-oauth-client-secret-required", "Enter the OAuth client secret and try again."],
+    ["server-secret-required", "Enter the required server secret and try again."],
   ])("says why a chat was refused by its reason, never the Host's text (%s)", (reason, detail) => {
     const error = new HostClientRequestError({
       code: "bad_request",

@@ -34,7 +34,7 @@ export function prepareMessagingModule(options: {
       messages: options.bridge ? new MessagesApp(options.bridge) : null,
     }),
   ]);
-  return { descriptor: { capabilities: [...module.capabilities()] }, module };
+  return { descriptor: module.descriptor(), module };
 }
 
 /**

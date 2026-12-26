@@ -62,9 +62,10 @@ export async function seedPersonalOwnerResources(
     name: "Hosting computer",
     runnerKind: "main",
   });
-  const hasDevices = (await database.introspection.getTables()).some(
-    (table) => table.name === "devices",
-  );
+  const devices = await sql<{
+    present: boolean;
+  }>`select to_regclass('devices') is not null as present`.execute(database);
+  const hasDevices = devices.rows[0]?.present === true;
   await sql`insert into runners(id,owner_kind,owner_user_id,name,kind,public_key_pem,public_key_fingerprint,enrollment_token_hash,capabilities,allowed_modules,module_descriptors,${sql.raw(hasDevices ? "" : "access_policy,access_policy_revision,")}connection_generation) values(${runnerId},'deployment',null,'Hosting computer','main','test-public-key','test-fingerprint','test-enrollment',${JSON.stringify(descriptor.capabilities)},'["agents"]',${JSON.stringify(descriptor.modules)},${sql.raw(hasDevices ? "" : `'{"reach":"nobody","commands":false,"forwarding":false,"shares":[]}',0,`)}1)`.execute(
     database,
   );

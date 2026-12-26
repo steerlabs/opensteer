@@ -100,7 +100,10 @@ integration("mixed workspace layout", () => {
       store: f.tabs,
       devices: f.store,
       nativeTargets: native,
-      plugins: { page: async () => ({ name: app.name, state: "open" as const }) },
+      plugins: {
+        page: async () => ({ name: app.name, state: "open" as const }),
+        pages: async () => new Map([[app.appId, { name: app.name, state: "open" as const }]]),
+      },
       computer: async () => ({ name: "Computer", connected: true, removed: false }),
       canRead: async (actor, row) =>
         row.ownerId ===

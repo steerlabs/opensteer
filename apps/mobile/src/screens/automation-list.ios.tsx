@@ -53,7 +53,6 @@ const tileFill: Record<AutomationRowLook, string> = {
   once: color.emberWash,
   paused: color.surfaceRaised,
   plain: color.surfaceRaised,
-  system: color.surfaceRaised,
 };
 
 const tileTint: Record<AutomationRowLook, string> = {
@@ -61,7 +60,6 @@ const tileTint: Record<AutomationRowLook, string> = {
   once: color.ember,
   paused: color.textSoft,
   plain: color.textSoft,
-  system: color.muted,
 };
 
 /**
@@ -88,7 +86,6 @@ export function AutomationList(props: AutomationListProps): ReactNode {
     },
     [sync],
   );
-  const last = props.sections.length - 1;
   return (
     <View style={{ flex: 1 }}>
       {props.banner}
@@ -104,17 +101,12 @@ export function AutomationList(props: AutomationListProps): ReactNode {
               title="No automations yet"
             />
           ) : null}
-          {props.sections.map((section, index) => {
-            const note = [
-              sectionNote(section.id),
-              index === last && props.capped ? "Showing the first 100 automations." : null,
-            ]
-              .filter((line) => line !== null)
-              .join("\n");
+          {props.sections.map((section) => {
+            const note = sectionNote(section.id);
             return (
               <Section
                 footer={
-                  note === "" ? undefined : <Text modifiers={[footnote, secondary]}>{note}</Text>
+                  note === null ? undefined : <Text modifiers={[footnote, secondary]}>{note}</Text>
                 }
                 header={
                   <Text

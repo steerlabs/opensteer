@@ -27,7 +27,7 @@ import {
 import type { PersonalCommitReaction } from "@opensteer/database/personal-mutation";
 import type { HarnessObservedConnection } from "@opensteer/protocol";
 import { MutationQueue } from "@opensteer/shared/mutationQueue";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 
 interface FollowingWorkOptions {
   readonly store: OpensteerStore;
@@ -120,6 +120,7 @@ export class FollowingWork {
       accounts,
       connectedBootId: connectedBoot(task.environmentId),
     });
+    await store.requests.withdrawEndedWaits();
   }
 
   async #place(): Promise<void> {
@@ -142,6 +143,7 @@ export class FollowingWork {
       );
       after = page.last;
     } while (after !== null);
+    await store.requests.withdrawEndedWaits();
   }
 
   /** The main computer's place for tasks, once it holds Agent home and has connected. */

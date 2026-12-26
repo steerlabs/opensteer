@@ -10,6 +10,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
+import { executePrepared } from "./connection.js";
 import type { DatabaseSchema } from "./schema.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
 import {
@@ -149,7 +150,7 @@ export async function assertActiveGrant(
   },
   executionNow: () => number = Date.now,
 ): Promise<RunLineage> {
-  const row = await database
+  const query = database
     .selectFrom("runs")
     .innerJoin("threads", "threads.id", "runs.threadId")
     .innerJoin("personalSettings", "personalSettings.ownerId", "runs.requestedBy")
@@ -220,8 +221,11 @@ export async function assertActiveGrant(
     ])
     .where("runs.id", "=", input.runId)
     .where("personalSettings.singletonKey", "=", "personal")
-    .where("providerSessions.active", "=", true)
-    .executeTakeFirst();
+    .where("providerSessions.active", "=", true);
+  // Every tool call asks this several times, and planning it costs ten times what running it does.
+  const {
+    rows: [row],
+  } = await executePrepared(database, query);
   const threadAdmitted =
     row !== undefined && row.ownerDisabledAt === null && row.availableEnvironmentId !== null;
   if (

@@ -169,6 +169,28 @@ const sampleWidths = (page: Page, selector: string, ms: number) =>
     { selector, ms },
   );
 
+/**
+ * `selector`'s width in every frame of a spring, up to the one that lands: a spring needs its
+ * number of frames, so a slow machine takes longer over it. The page wears `is-resizing-pane`
+ * until every seam rests. A spring that never lands ends the list after ten seconds, short of home.
+ */
+const springWidths = (page: Page, selector: string) =>
+  page.evaluate(
+    (selector) =>
+      new Promise<number[]>((resolve) => {
+        const widths: number[] = [];
+        const start = performance.now();
+        const tick = () => {
+          widths.push(Math.round(document.querySelector(selector)!.getBoundingClientRect().width));
+          const moving = document.documentElement.classList.contains("is-resizing-pane");
+          if (moving && performance.now() - start < 10_000) requestAnimationFrame(tick);
+          else resolve(widths);
+        };
+        requestAnimationFrame(tick);
+      }),
+    selector,
+  );
+
 /** Presses the seam, moves by `dx` in steps (sampling the pane each step), and holds. */
 async function hold(page: Page, name: string, pane: string, dx: number, steps = 12) {
   const at = await seamAt(page, name);
@@ -440,7 +462,7 @@ try {
     const held = await hold(page, sidebar.name, sidebar.pane, 200);
     const strained = await pill(page, sidebar.name);
     await page.mouse.up();
-    const spring = await sampleWidths(page, sidebar.pane, 500);
+    const spring = await springWidths(page, sidebar.pane);
     await settle(page);
     const observed = { widths: held.widths, strained: strained.edge, spring };
     const furthest = Math.max(...held.widths);
@@ -473,7 +495,7 @@ try {
     const middle = await widthOf(page, ".place");
     const max = Number(await seam.getAttribute("aria-valuemax"));
     await seam.dblclick();
-    const spring = await sampleWidths(page, dock.pane, 500);
+    const spring = await springWidths(page, dock.pane);
     await settle(page);
     const observed = { keyed, max, middle, spring };
     expectThat(

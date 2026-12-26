@@ -45,6 +45,7 @@ import {
   type HostIntegrationsComputerAppWindows,
   type RunnerIntegrationsComputerAppWindowsResult,
   type HostIntegrationsInvoke,
+  type HostIntegrationsMcpClose,
   type RunnerIntegrationsComputerUseResult,
   type RunnerIntegrationsComputerUseEvent,
   type RunnerIntegrationsResult,
@@ -420,27 +421,21 @@ export class ComputerAppModuleHandler {
       case "host.integrations.mcp.message":
         this.#localMcp?.message(message);
         return;
+      // A plugin may need long to end, and the stream handles one frame at a time.
       case "host.integrations.plugin-data.remove":
-        await this.#localMcp?.removePluginData(message.pluginId);
-        return;
-      case "host.integrations.mcp.close": {
-        const stream = this.#stream;
-        const error = await this.#localMcp?.close(message).then(
-          () => null,
-          () => ({
-            code: "failed" as const,
-            message: "The MCP session did not confirm it closed.",
-          }),
-        );
-        if (stream)
-          await this.#send(stream, {
-            type: "runner.integrations.mcp.closed",
-            sessionId: message.sessionId,
-            confirmed: !error,
-            error: error ?? null,
+        // Unconfirmed, the Home asks for it again when this computer next connects.
+        void this.#localMcp?.removePluginData(message.pluginId).catch((error: unknown) => {
+          this.#logger.error("A plugin's data could not be removed", {
+            pluginId: message.pluginId,
+            reason: error instanceof Error ? error.message : String(error),
           });
+        });
         return;
-      }
+      case "host.integrations.mcp.close":
+        void this.#closeMcp(message).catch(() => {
+          this.#logger.error("An MCP session's close could not be reported.");
+        });
+        return;
       case "host.auxiliary.challenge":
       case "host.auxiliary.welcome":
       case "host.auxiliary.rejected":
@@ -1312,6 +1307,24 @@ export class ComputerAppModuleHandler {
             type: "runner.integrations.computer-use-result",
           },
     );
+  }
+
+  async #closeMcp(message: HostIntegrationsMcpClose): Promise<void> {
+    const stream = this.#stream;
+    const error = await this.#localMcp?.close(message).then(
+      () => null,
+      () => ({
+        code: "failed" as const,
+        message: "The MCP session did not confirm it closed.",
+      }),
+    );
+    if (stream)
+      await this.#send(stream, {
+        type: "runner.integrations.mcp.closed",
+        sessionId: message.sessionId,
+        confirmed: !error,
+        error: error ?? null,
+      });
   }
 
   /** This Runner was not prepared with a local MCP executor. */

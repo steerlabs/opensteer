@@ -9,6 +9,7 @@ import { SettingsError, SettingsGroup, SettingsRow, SettingsSwitch } from "../pr
 export function UsageLimitRecoverySection() {
   const { hostClient } = useShell();
   const form = useUsageLimitRecoverySettings(hostClient);
+  if (form === null) return null;
   return (
     <SettingsGroup heading={null} headingId="usage-limit-recovery">
       <SettingsRow

@@ -103,6 +103,11 @@ export class PasswordsService {
     this.#now = options.now ?? Date.now;
   }
 
+  /** Whether this computer can hold Passwords at all; one that cannot never offers it. */
+  get supported(): boolean {
+    return this.#unsupported() === null;
+  }
+
   /**
    * What this Mac reports, read without unlocking anything. It never throws:
    * a broker that cannot be reached is `unavailable` with a sentence.

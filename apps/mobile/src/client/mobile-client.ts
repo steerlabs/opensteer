@@ -24,7 +24,7 @@ import {
 import { type HostApiCommandInput, type HostApiCommandOutput } from "@opensteer/protocol";
 import { delay } from "@opensteer/shared/delay";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import { homeDraftId } from "../home/home-draft.js";
+import { newTaskDraftId } from "../home/home-draft.js";
 import type { LocalAttachmentDraftScope } from "../platform/attachment-draft-scope.js";
 import type { NotificationPreviews } from "../notifications/notification-preview.js";
 import type { HostCapability } from "@opensteer/deployment-authority";
@@ -368,6 +368,7 @@ export class MobileClient {
   #initialAttachment: {
     readonly attempt: number;
     readonly promise: Promise<AttachmentOutcome>;
+    readonly signingIn?: DeploymentConnection["source"];
   } | null = null;
   #initialShell: PromiseWithResolvers<void> | undefined;
   /** The fence generation the open attachment was made against. */
@@ -482,6 +483,10 @@ export class MobileClient {
         remove: async (key) => {
           await options.privateFiles.removeFile(`${outboxDirectory}/${key}.json`);
         },
+        keys: async () =>
+          (await options.privateFiles.listFiles(outboxDirectory)).flatMap((name) =>
+            name.endsWith(".json") ? [name.slice(0, -".json".length)] : [],
+          ),
       },
       options.currentCopy,
     );
@@ -1801,7 +1806,7 @@ export class MobileClient {
       return this.#hostClient ? { kind: "attached" } : { kind: "unroutable" };
     }
     const initial = Promise.withResolvers<AttachmentOutcome>();
-    this.#initialAttachment = { attempt: selectionAttempt, promise: initial.promise };
+
     let unwatch = () => {};
     const first = (outcome: AttachmentOutcome) => {
       if (this.#initialAttachment?.attempt === selectionAttempt) {
@@ -1813,6 +1818,13 @@ export class MobileClient {
     const selected = this.#state.catalog.deployments.find(
       (row) => row.authority.document.deploymentId === id,
     );
+    this.#initialAttachment = {
+      attempt: selectionAttempt,
+      promise: initial.promise,
+      ...(options.establishPersonal && selected?.source.kind === "account"
+        ? { signingIn: selected.source }
+        : {}),
+    };
     // A phone on a weak link can sit on a dead socket; a quiet foreground
     // socket is probed and replaced within idle + deadline (35 s). Background
     // pauses the probe.
@@ -2311,7 +2323,7 @@ export class MobileClient {
         const { deploymentId, viewerId: userId } = scope;
         return this.#forgetMessageFiles?.(
           command.type === "thread.start"
-            ? { deploymentId, draftId: homeDraftId, kind: "new-task", userId }
+            ? { deploymentId, draftId: newTaskDraftId(command.chat), kind: "new-task", userId }
             : { deploymentId, threadId: command.threadId, userId },
           localAttachmentUris,
         );
@@ -2825,8 +2837,14 @@ export class MobileClient {
           await this.#republish();
           return;
         }
+        // A move can replace the route while the person's Sign in is still in flight.
+        // Only the same Account on this selection inherits that tap.
+        const signingIn = this.#initialAttachment?.signingIn;
         const attempt = await this.#selectLocallyNow(deploymentId, this.#connection !== null);
-        if (attempt !== null) void this.#attachSelection(deploymentId, attempt).catch(noop);
+        if (attempt !== null)
+          void this.#attachSelection(deploymentId, attempt, {
+            establishPersonal: !!signingIn && sameConnectionSource(signingIn, connection.source),
+          }).catch(noop);
       } catch {
         // A revision this release cannot resolve leaves the phone detached and
         // saying so, rather than holding a client for a route that is gone.
@@ -3054,6 +3072,15 @@ export class MobileClient {
       selected.connection,
       verifyOptions,
     );
+    // Connect keeps the same address through a move. Only the signed-in Account can
+    // name its new Host. A changed catalog retires this attempt and verifies the new one.
+    if (
+      agreement === "identity-mismatch" &&
+      selected.resolved.access === "connect" &&
+      selected.connection.source.kind === "account"
+    ) {
+      await this.directoryRefresh.refreshNow("host-moved").catch(noop);
+    }
     if (
       verifyOptions?.signal?.aborted ||
       current?.() === false ||

@@ -63,7 +63,6 @@ export function AutomationList(props: AutomationListProps): ReactNode {
         first={index === 0}
         last={index === section.data.length - 1}
         onOpen={onOpen}
-        quiet={section.id === "system"}
         row={item}
       />
     ),
@@ -86,13 +85,6 @@ export function AutomationList(props: AutomationListProps): ReactNode {
               email” — and it shows up here.
             </AppText>
           </View>
-        }
-        ListFooterComponent={
-          props.capped ? (
-            <AppText role="caption" style={styles.footnote} tone="muted">
-              Showing the first 100 automations.
-            </AppText>
-          ) : undefined
         }
         ListHeaderComponent={props.banner === null ? undefined : <>{props.banner}</>}
         refreshControl={
@@ -132,7 +124,6 @@ const AutomationRow = memo(function AutomationRow(props: {
   readonly first: boolean;
   readonly last: boolean;
   readonly onOpen: (triggerId: string) => void;
-  readonly quiet: boolean;
   readonly row: AutomationRowModel;
 }): ReactNode {
   const { row } = props;
@@ -144,12 +135,7 @@ const AutomationRow = memo(function AutomationRow(props: {
       accessibilityRole="button"
       android_ripple={{ color: color.surfacePressed, foreground: true }}
       onPress={() => props.onOpen(row.id)}
-      style={[
-        styles.row,
-        props.quiet && styles.rowQuiet,
-        props.first && styles.rowFirst,
-        props.last && styles.rowLast,
-      ]}
+      style={[styles.row, props.first && styles.rowFirst, props.last && styles.rowLast]}
     >
       <View style={[styles.tile, tile[row.look], faded && styles.faded]}>
         <Symbol name={row.symbol} size={20} tint={tileTint[row.look]} />
@@ -246,7 +232,6 @@ const tile = StyleSheet.create({
   once: { backgroundColor: color.emberWash, borderColor: color.emberLine },
   paused: {},
   plain: {},
-  system: { backgroundColor: "transparent", borderColor: color.lineStrong, borderStyle: "dashed" },
 } satisfies Record<AutomationRowLook, ViewStyle>);
 
 const tileTint: Record<AutomationRowLook, string> = {
@@ -254,7 +239,6 @@ const tileTint: Record<AutomationRowLook, string> = {
   once: color.ember,
   paused: color.textSoft,
   plain: color.textSoft,
-  system: color.muted,
 };
 
 const styles = StyleSheet.create({
@@ -289,7 +273,6 @@ const styles = StyleSheet.create({
     width: 56,
   },
   faded: { opacity: 0.55 },
-  footnote: { paddingHorizontal: space[4], paddingTop: space[16] },
   line: { alignItems: "center", flexDirection: "row", gap: space[6], minWidth: 0 },
   mutedWord: { color: color.muted },
   name: { fontSize: 16, lineHeight: 22 },
@@ -307,7 +290,6 @@ const styles = StyleSheet.create({
   },
   rowFirst: { borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg },
   rowLast: { borderBottomLeftRadius: radius.lg, borderBottomRightRadius: radius.lg },
-  rowQuiet: { backgroundColor: color.surface },
   tile: {
     alignItems: "center",
     backgroundColor: color.surfaceRaised,

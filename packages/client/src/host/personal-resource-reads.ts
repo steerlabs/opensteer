@@ -167,6 +167,14 @@ export class PersonalResourceReads implements PersonalResourcePort {
     }
   }
 
+  /**
+   * A notice just told what changed in `kind`. An answer on its way may be older than that, so it
+   * installs nothing and the kind is read again; with none on its way nothing is read.
+   */
+  overtaken(kind: PersonalResourceKind) {
+    this.#reads.changed(kind);
+  }
+
   /** Read every watched kind that is behind, as after attaching or returning to the front. */
   resume() {
     for (const kind of this.#listeners.keys()) this.#read(kind);

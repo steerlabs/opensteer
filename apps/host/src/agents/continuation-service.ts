@@ -14,14 +14,14 @@ import {
   type RunId,
   type ThreadId,
 } from "@opensteer/core";
-import type { OpensteerStore } from "@opensteer/database";
+import { isTaskInboxFull, type OpensteerStore } from "@opensteer/database";
 import type { CommandService } from "@opensteer/orchestration";
 import {
   PasswordSignInRequestResponseSchema,
   type PasswordSignInRequestResponse,
 } from "@opensteer/protocol";
 import { BrowserSignInRequestResponseSchema } from "@opensteer/protocol/browser-sources";
-import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
+import { DeadlineDrain, retryWithBackoff } from "@opensteer/shared/deadlineDrain";
 import type { PasswordSignInContinuationState } from "../browser/password-sign-in-service.js";
 const retryMs = 5_000;
 const cancelledContinuationReason = "Continuation delivery was cancelled by Thread input admission";
@@ -426,7 +426,7 @@ export function continuationMessage(request: Request, loginRef?: string): string
   }
 }
 function isPermanentContinuationFailure(error: unknown): boolean {
-  return error instanceof OpensteerError && !error.retryable;
+  return error instanceof OpensteerError && !error.retryable && !isTaskInboxFull(error);
 }
 function continuationFailureReason(error: unknown): string {
   const message = error instanceof Error ? error.message : "Continuation delivery failed";

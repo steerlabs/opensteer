@@ -116,7 +116,8 @@ export function useTaskPlaceMenus(
   return useCallback(
     (row: TaskRow) => {
       const { hostClient, onArrange, onMove, arranges, menus } = held;
-      if (hostClient === null || row.done || (!arranges && !onMove)) return undefined;
+      // A chat stands above the tasks, so it has no place among them to change.
+      if (hostClient === null || row.done || row.chat || (!arranges && !onMove)) return undefined;
       const position = positions.get(row.threadId);
       const up = position && position.index > 0;
       const down = position && position.index + 1 < position.size;

@@ -24,7 +24,6 @@ import { seedPrivatePublisher } from "./private-publisher.test-support.js";
 import { emptyPublicSchema } from "./released-home.test-support.js";
 import type { DatabaseSchema } from "./schema.js";
 import { OpensteerStore } from "./store.js";
-import { personTaskReader } from "./task-reader.js";
 import { TriggerStore } from "./trigger-store.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
 
@@ -520,7 +519,6 @@ it("keeps a Stable person's local servers, engine plugins, connections, automati
     seeded.triggerId as never,
     owner,
     1,
-    personTaskReader,
   );
   expect(automation).toMatchObject({
     trigger: { status: "active" },

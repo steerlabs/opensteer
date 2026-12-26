@@ -111,14 +111,17 @@ export class SideMemory {
       chain.length === 0 && place === "NewTask" && front?.name === "WorkspaceBrowser";
     if (this.#leavingPage && front !== undefined) this.#page = pageAlone(front);
     if (chain.length === 0) {
-      // Home stays mounted. A group chosen here belongs to its existing draft.
+      // Home stays mounted, and keeps what its new task is for: the group chosen, or the manager
+      // being set up, whose own draft any other way to a new task leaves for next time.
+      const { manager, ...held } = isRecord(home.params) ? home.params : {};
+      const asked: Readonly<Record<string, unknown>> = isRecord(target.params) ? target.params : {};
       if (
         target.name === "Home" &&
-        "groupId" in target.params &&
-        target.params.groupId !== (isRecord(home.params) ? home.params["groupId"] : undefined)
+        (("groupId" in asked && asked["groupId"] !== held["groupId"]) ||
+          (asked["manager"] === true) !== (manager === true))
       ) {
         this.#chain = [];
-        return this.#reset(state, [], place, { ...home.params, ...target.params });
+        return this.#reset(state, [], place, { ...held, ...asked });
       }
       if (samePlace && state.index === 0) return null;
       this.#chain = [];

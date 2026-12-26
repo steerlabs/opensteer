@@ -38,6 +38,7 @@ import {
 import { transferCopySecrets } from "@opensteer/control-plane-protocol/transfer-copy-secrets";
 import {
   acquireDeploymentAuthorityLease,
+  AutomationFailureStore,
   beginDeploymentAdoption,
   buildMessageSearchIndex,
   databaseIsEmpty,
@@ -54,6 +55,7 @@ import {
   readMainComputer,
   recordLeaseRenewed,
   sealMainComputer,
+  TriggerStore,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { createDatabase } from "@opensteer/database/connection";
@@ -249,7 +251,6 @@ it(
         promotedRunnerId: null,
         runsSettledUnknown: 1,
         occurrencesSettledUnknown: 1,
-        occurrencesCanceled: 0,
         automationsSkipped: [],
       });
       const movedHome = destination.config.personal!.agentHome;
@@ -413,11 +414,25 @@ it(
     try {
       const bin = await postgresTools(scratch);
       const { fixture, run, occurrence, source } = await seedSource(bin, "onto-device");
+      // Both schedules are overdue. Only the one started by seedSource has a
+      // script in flight, so only that one needs the person's check before Resume.
+      const { trigger: idle } = await fixture.triggers.create({
+        actorThreadId: null,
+        anchorThreadId: run.threadId,
+        createdBy: run.userId,
+        idempotencyKey: "onto-device-idle",
+        name: "Morning report",
+        script: { interpreter: null, text: "console.log('ok')" },
+        source: {
+          kind: "schedule",
+          schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
+        },
+      });
       const overdue = new Date(Date.now() - 3 * 86_400_000);
       await fixture.database
         .updateTable("triggers")
         .set({ nextFireAt: overdue })
-        .where("id", "=", occurrence.triggerId)
+        .where("id", "in", [occurrence.triggerId, idle.id])
         .execute();
       const remoteAccess = {
         generation: 1,
@@ -463,23 +478,39 @@ it(
         formerMainRunnerIds: [run.runnerId],
         promotedRunnerId: deviceRunnerId,
         occurrencesSettledUnknown: 1,
-        automationsSkipped: [occurrence.triggerId],
+        automationsSkipped: [idle.id],
       });
       expect(await readdir(join(destination.config.dataDirectory, "ui-builds"))).toEqual([]);
-      const trigger = await target.database
-        .selectFrom("triggers")
-        .select("nextFireAt")
-        .where("id", "=", occurrence.triggerId)
-        .executeTakeFirstOrThrow();
-      expect(trigger.nextFireAt!.getTime()).toBeGreaterThan(now.getTime());
+      const triggers = new TriggerStore(target.database);
+      const active = await triggers.getForOwner(idle.id, run.userId, 1);
+      expect(active?.trigger.status).toBe("active");
+      expect(Date.parse(active!.trigger.nextFireAt!)).toBeGreaterThan(now.getTime());
+      const paused = await triggers.getForOwner(occurrence.triggerId, run.userId, 1);
+      expect(paused?.trigger).toMatchObject({
+        status: "paused",
+        nextFireAt: null,
+        pauseReason: expect.stringContaining("still be running on the old computer"),
+      });
+      const notices = await new AutomationFailureStore(target.database).listDue();
+      expect(notices).toHaveLength(2);
+      expect(notices.find((n) => n.triggerId === idle.id)?.reason).toBe("skipped-after-move");
+      expect(notices.find((n) => n.triggerId === occurrence.triggerId)).toMatchObject({
+        reason: "started-unknown",
+        destinationThreadId: run.threadId,
+      });
+
+      const beforeResume = Date.now();
+      const resumed = await triggers.setStatus({
+        actorThreadId: null,
+        ownerId: run.userId,
+        status: "active",
+        triggerId: occurrence.triggerId,
+      });
+      expect(resumed.status).toBe("active");
+      expect(Date.parse(resumed.nextFireAt!)).toBeGreaterThan(beforeResume);
       expect(
-        await target.database
-          .selectFrom("automationFailureNotices")
-          .select("reason")
-          .where("triggerId", "=", occurrence.triggerId)
-          .where("reason", "=", "skipped-after-move")
-          .execute(),
-      ).toHaveLength(1);
+        (await triggers.getForOwner(occurrence.triggerId, run.userId, 2))?.occurrences,
+      ).toMatchObject([{ id: occurrence.id, status: "unknown" }]);
       expect(
         await target.database
           .selectFrom("runners")
@@ -655,7 +686,8 @@ it(
       await rm(placedLink);
       await symlink("MEMORY.md", placedLink);
 
-      // The same archive again discards all of that and completes.
+      // The same archive again discards all of that and completes. An extension stays, views and all.
+      await sql`create extension pg_stat_statements`.execute(target.database);
       const adopted = await adoptDeployment(destination.config, sealedFile(first), {});
       expect(adopted.adoption).toMatchObject({ epoch: 2, formerMainRunnerIds: [run.runnerId] });
       expect(await deploymentAdoptionUnfinished(target.database)).toBe(false);

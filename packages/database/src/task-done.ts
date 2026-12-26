@@ -9,18 +9,22 @@ import {
   callerAuthoritySource,
   type ThreadCallerAuthority,
 } from "./thread-caller.js";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  automationsPausedCause,
+  automationsPausedText,
   createId,
   harnessUsageLimitFailureCode,
   nonTerminalRunStatuses,
   OpensteerError,
+  taskDonePauseReason,
   taskOrderKeyAt,
   type RunId,
   type ThreadId,
   type UserId,
 } from "@opensteer/core";
-import { type Kysely, type Transaction } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import { TransactionScopeChanged } from "./connection.js";
 import type { DatabaseSchema, ThreadRow } from "./schema.js";
 import {
@@ -55,9 +59,10 @@ import {
   threadMutationHead,
 } from "./thread-status.js";
 import { admitRunToolCallInTransaction, type RunToolAdmissionInput } from "./run-tool-admission.js";
+import { enqueueThreadInputInTransaction } from "./thread-inbox.js";
 import { threadIsQuiet } from "./quiet-tasks.js";
 import { bindingAgentConnectionId } from "./resource-access.js";
-import { collectDelegationTree } from "./delegation-tree.js";
+import { collectDoneTree } from "./delegation-tree.js";
 export interface ThreadWriteActor {
   readonly authority?: ThreadCallerAuthority;
   readonly requestedBy: UserId;
@@ -68,7 +73,7 @@ export async function requireThreadWriteAuthority(
   transaction: Transaction<DatabaseSchema>,
   thread: Pick<ThreadRow, "id" | "createdBy">,
   actor: ThreadWriteActor,
-  _action: "rename" | "set_icon" | "set_group" | "done" | "reopen",
+  _action: "rename" | "set_icon" | "set_group" | "set_chat" | "done" | "reopen",
 ): Promise<void> {
   await requirePersonalOwner(transaction, actor.requestedBy);
   await assertThreadCaller(transaction, actor.authority, {
@@ -104,30 +109,31 @@ export interface SetThreadDoneInput extends ThreadWriteActor {
   readonly quiet?: true;
 }
 
-/** The open Assignments a task serves or handed out, and every open one beneath them. */
-async function openDoneAssignments(database: Kysely<DatabaseSchema>, threadId: ThreadId) {
-  return collectDelegationTree(database, threadId, "open-assignments");
+/** What marking a task Done stops: the task, a chat's automations' own tasks, and subtasks. */
+async function discoverDoneTasks(database: Kysely<DatabaseSchema>, threadId: ThreadId) {
+  const tree = await collectDoneTree(database, threadId);
+  const threadIds = new Set([
+    threadId,
+    ...tree.ownTasks,
+    ...tree.assignments.map((row) => row.childThreadId),
+  ]);
+  return { ...tree, threadIds: [...threadIds].sort() };
 }
 
-/**
- * The Threads marking a task Done stops: the task and the subtask Threads its
- * open Assignments reach. The Host admits the command under all of them.
- */
+/** The Host admits the command under all of them. */
 export async function doneScopeThreadIds(
   database: Kysely<DatabaseSchema>,
   threadId: ThreadId,
 ): Promise<readonly ThreadId[]> {
-  const assignments = await openDoneAssignments(database, threadId);
-  return [...new Set([threadId, ...assignments.map((row) => row.childThreadId)])].sort();
+  return (await discoverDoneTasks(database, threadId)).threadIds;
 }
 async function discoverDoneScope(
   transaction: Transaction<DatabaseSchema>,
   input: SetThreadDoneInput,
 ) {
-  const assignments = input.done ? await openDoneAssignments(transaction, input.threadId) : [];
-  const threadIds = [
-    ...new Set([input.threadId, ...assignments.map((row) => row.childThreadId)]),
-  ].sort();
+  const { assignments, ownTasks, threadIds } = input.done
+    ? await discoverDoneTasks(transaction, input.threadId)
+    : { assignments: [], ownTasks: [], threadIds: [input.threadId] };
   const runs = await transaction
     .selectFrom("runs")
     .select(["id", "threadId"])
@@ -189,6 +195,7 @@ async function discoverDoneScope(
     .execute();
   return {
     assignments,
+    ownTasks,
     threadIds,
     runs,
     triggers,
@@ -197,6 +204,45 @@ async function discoverDoneScope(
     inputs,
   };
 }
+
+/** The note one Done leaves one task. */
+const pausedNoteKey = (doneKey: string, threadId: ThreadId) =>
+  `automations-paused:${threadId}:${createHash("sha256").update(doneKey).digest("hex")}`;
+
+/**
+ * Tells a task, with its next turn, that Done paused its automations: nothing starts them again
+ * when it is opened again. The note names all that Done holds paused there, so it replaces one the
+ * task has not read yet.
+ */
+async function noteAutomationsPaused(
+  transaction: Transaction<DatabaseSchema>,
+  done: Pick<SetThreadDoneInput, "idempotencyKey" | "requestedBy">,
+  threadId: ThreadId,
+  automations: Parameters<typeof automationsPausedText>[0],
+): Promise<void> {
+  const unread = await transaction
+    .updateTable("threadInputs")
+    .set({ state: "cancelled", cancelReason: "withdrawn", updatedAt: new Date() })
+    .where("threadId", "=", threadId)
+    .where("policy", "=", "report")
+    .where("state", "in", ["pending", "unknown"])
+    .where(sql<boolean>`authority_source->>'cause' = ${automationsPausedCause}`)
+    .returning("messageId")
+    .execute();
+  for (const { messageId } of unread) await refreshInputQueue(transaction, threadId, messageId);
+  await enqueueThreadInputInTransaction(transaction, {
+    content: [{ type: "text", text: automationsPausedText(automations) }],
+    idempotencyKey: pausedNoteKey(done.idempotencyKey, threadId),
+    policy: "report",
+    requestedBy: done.requestedBy,
+    source: { kind: "platform", cause: automationsPausedCause },
+    threadId,
+  }).catch((error: unknown) => {
+    // A task that can take no more, because its agent's access ended say, is Done all the same.
+    if (!(error instanceof OpensteerError)) throw error;
+  });
+}
+
 export async function setThreadDone(
   database: Kysely<DatabaseSchema>,
   links: ChannelLinks,
@@ -205,7 +251,14 @@ export async function setThreadDone(
   return commitPersonalMutation(
     database,
     async (transaction, mutation) => {
-      await lockCommandIdempotency(transaction, input.requestedBy, input.idempotencyKey);
+      const scope = await discoverDoneScope(transaction, input);
+      // Every key this commit needs, in key order, before any row. The scope is read again once all
+      // is locked.
+      const keys = [input.idempotencyKey];
+      if (input.done && scope.triggers.length)
+        keys.push(...scope.threadIds.map((id) => pausedNoteKey(input.idempotencyKey, id)));
+      for (const key of keys.sort())
+        await lockCommandIdempotency(transaction, input.requestedBy, key);
       const payload = {
         threadId: input.threadId,
         done: input.done,
@@ -231,7 +284,6 @@ export async function setThreadDone(
         (existing.type !== "thread.done.set" || !isDeepStrictEqual(existing.payload, payload))
       )
         throw idempotencyConflict(input.idempotencyKey);
-      const scope = await discoverDoneScope(transaction, input);
       const observed = await transaction
         .selectFrom("threads")
         .select("threads.id")
@@ -396,15 +448,23 @@ export async function setThreadDone(
               : ("person" as const);
           for (const row of threads) {
             if (input.done) {
+              // An automation's own task stays open: Done, it would refuse the automation for good.
+              const ends =
+                row.id === thread.id ||
+                scope.assignments.some(({ childThreadId }) => childThreadId === row.id);
               await transaction
                 .updateTable("threads")
                 .set({
-                  doneAt: row.doneAt ?? now,
-                  snoozedUntil: null,
-                  doneReason: row.doneAt ? row.doneReason : input.quiet ? "quiet" : null,
-                  doneBy: row.doneAt ? row.doneBy : doneBy,
-                  // Done takes a task out of the list, Pinned and any pending limit schedule too.
-                  pinned: false,
+                  ...(ends
+                    ? {
+                        doneAt: row.doneAt ?? now,
+                        snoozedUntil: null,
+                        doneReason: row.doneAt ? row.doneReason : input.quiet ? "quiet" : null,
+                        doneBy: row.doneAt ? row.doneBy : doneBy,
+                        // Done takes a task out of the list, Pinned too.
+                        pinned: false,
+                      }
+                    : {}),
                   inputQueuePaused: false,
                   inputQueuePausedBy: null,
                   limitRecovery: null,
@@ -442,7 +502,7 @@ export async function setThreadDone(
               await stopBackgroundWorkInTransaction(transaction, scope.threadIds);
             for (const trigger of triggers) {
               await pauseTriggerInTransaction(transaction, trigger, {
-                pauseReason: "Paused because its task was marked done.",
+                pauseReason: taskDonePauseReason,
                 pausedBy: "system",
               });
             }
@@ -578,6 +638,27 @@ export async function setThreadDone(
                   }),
                 );
               }
+            }
+            for (const { id } of threads) {
+              // A chat hears of those in tasks of their own too: it is the one to resume them.
+              const own = triggers
+                .filter(({ anchorThreadId }) =>
+                  scope.ownTasks.includes(anchorThreadId)
+                    ? id === thread.id
+                    : anchorThreadId === id,
+                )
+                .sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
+              if (own.some(({ status }) => status === "active"))
+                await noteAutomationsPaused(
+                  transaction,
+                  input,
+                  id,
+                  own.filter(
+                    ({ status, pauseReason }) =>
+                      status === "active" ||
+                      (status === "paused" && pauseReason === taskDonePauseReason),
+                  ),
+                );
             }
           }
           for (const row of threads) {

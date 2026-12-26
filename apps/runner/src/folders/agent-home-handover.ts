@@ -311,15 +311,22 @@ export class AgentHomePacker {
     }
     clearTimeout(session.idle);
     try {
-      while (!session.done && session.pending.byteLength <= agentHomePackPartBytes) {
+      // Look one piece past a full part so an exact fit still reports EOF.
+      const pieces = [session.pending];
+      let size = session.pending.length;
+      while (!session.done && size <= agentHomePackPartBytes) {
         signal.throwIfAborted();
         const next = await session.iterator.next();
         if (next.done) session.done = true;
-        else session.pending = Buffer.concat([session.pending, next.value]);
+        else {
+          pieces.push(next.value);
+          size += next.value.length;
+        }
       }
-      const bytes = session.pending.subarray(0, agentHomePackPartBytes);
-      session.pending = session.pending.subarray(bytes.byteLength);
-      const eof = session.done && session.pending.byteLength === 0;
+      const bytes = Buffer.concat(pieces, Math.min(size, agentHomePackPartBytes));
+      const extra = size - bytes.length;
+      session.pending = extra ? pieces.at(-1)!.subarray(-extra) : Buffer.alloc(0);
+      const eof = session.done;
       session.hash.update(bytes);
       await transfers.upload(
         request.transfer,

@@ -1,6 +1,7 @@
 import { defaultTaskSymbol } from "@opensteer/core";
 import { memo, type CSSProperties } from "react";
 import {
+  contactInitial,
   markColorPaint,
   type HostSnapshot,
   type TaskMark as ResolvedTaskMark,
@@ -42,6 +43,27 @@ function TaskMarkTile({
 
 export const TaskMark = memo(TaskMarkTile, sameTaskMarkProps);
 
+/**
+ * Whoever a chat is with, round where a task is a tile: the initial of its name, or the symbol
+ * someone gave it.
+ */
+export function ContactAvatar({
+  mark,
+  name,
+  size,
+}: {
+  readonly mark: ResolvedTaskMark;
+  readonly name: string;
+  readonly size: 16 | 20 | 26 | 30 | 72;
+}) {
+  const symbol = mark.icon === defaultTaskSymbol ? null : mark.icon;
+  return (
+    <span aria-hidden="true" className={`contact-avatar contact-avatar--${size}`}>
+      {symbol ? <IconGlyph icon={symbol} /> : contactInitial(name)}
+    </span>
+  );
+}
+
 /** Rows build their mark afresh each render; what it draws is its icon and colour. */
 function sameTaskMarkProps(
   left: Parameters<typeof TaskMarkTile>[0],
@@ -58,19 +80,39 @@ function sameTaskMarkProps(
 /** A stable trailing slot; unread does not change a task's lifecycle. */
 export function TaskState({
   state,
+  sidebar = false,
+  failureSeen = false,
   unread = false,
 }: {
   readonly state: TaskTone;
+  readonly sidebar?: boolean;
+  readonly failureSeen?: boolean | undefined;
   readonly unread?: boolean;
 }) {
+  // The list stays still while the ring in the open conversation turns.
   return (
     <span aria-hidden="true" className={`task-state task-state--${state}`} data-state={state}>
       {state === "working" ? (
-        <WorkingRing />
+        sidebar ? (
+          <svg className="task-state__activity" viewBox="0 0 12 12">
+            <path
+              d="M2 4v4M6 1v10M10 3v6"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+          </svg>
+        ) : (
+          <WorkingRing />
+        )
       ) : state === "asking" ? (
-        <span className="task-state__dot" />
-      ) : state === "failed" ? (
-        <span className="task-state__disc">
+        sidebar ? (
+          "Your turn"
+        ) : (
+          <span className="task-state__dot" />
+        )
+      ) : state === "failed" && !(failureSeen && unread) ? (
+        <span className="task-state__disc" data-seen={failureSeen || undefined}>
           <svg viewBox="0 0 12 12">
             <path
               d="m4 4 4 4M8 4 4 8"
@@ -89,6 +131,8 @@ export function TaskState({
             strokeWidth="1.7"
           />
         </svg>
+      ) : state === "stopped" && sidebar ? (
+        <>Stopped{unread ? <span className="task-row__unread" /> : null}</>
       ) : unread ? (
         <span className="task-row__unread" />
       ) : null}
@@ -98,7 +142,8 @@ export function TaskState({
 
 /**
  * Work in progress: one slow arc that traces the mark at work, in the colour
- * its tile wears, and ember on Chat, a neutral tile or on its own. `settling`
+ * its tile wears, and ember on Chat, a neutral tile or on its own. Around a
+ * task's tile it goes just before the tile, which it lies under. `settling`
  * closes it and lets it fade once the work stops.
  */
 export function WorkingRing({
@@ -142,6 +187,8 @@ export function taskStateWords(state: TaskTone): string {
       return "waiting";
     case "idle":
       return "idle";
+    case "stopped":
+      return "stopped";
     case "finished":
       return "finished";
     case "failed":

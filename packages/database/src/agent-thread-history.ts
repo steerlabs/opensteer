@@ -100,6 +100,7 @@ export async function readAgentThreadRecent(
           "createdAt",
           "startedAt",
           "completedAt",
+          "failure",
         ])
         .where("threadId", "=", input.threadId)
         .orderBy("runOrdinal", "desc")
@@ -147,8 +148,12 @@ export async function readAgentThreadRecent(
         ).rows.map(({ runId, body }) => ({ runId, ...body }))
       : [];
     return {
-      runs: runs.slice(0, Math.max(1, input.runLimit)).map((run) => ({
+      runs: runs.slice(0, Math.max(1, input.runLimit)).map(({ failure, ...run }) => ({
         ...run,
+        // Its `ownerMessage` is for the person's own screens alone.
+        ...(failure
+          ? { failure: { code: failure.code, message: utf8Prefix(failure.message, 2_000) } }
+          : {}),
         createdAt: run.createdAt.toISOString(),
         startedAt: run.startedAt?.toISOString() ?? null,
         completedAt: run.completedAt?.toISOString() ?? null,

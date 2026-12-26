@@ -82,7 +82,6 @@ import type { BridgeSenders, DatabaseSchema, ThreadRow } from "./schema.js";
 import { activePluginBinding, connectionState, liveMcpParent } from "./connection-liveness.js";
 import { executePrepared, withDatabaseTransaction } from "./connection.js";
 import { HomeWorkWaiting, mainComputerStanding, readMainComputer } from "./main-computer-store.js";
-import { readerSees, type TaskReader } from "./task-reader.js";
 import { assertBridgeChatSender, type BridgeSenderContext } from "./bridge-admission.js";
 import { cancelledAssignmentLineage } from "./work-predicates.js";
 import { agentWorkBinding, isAgentWorkBinding, parseAgentWorkBinding } from "./agent-work-store.js";
@@ -547,7 +546,7 @@ export async function lineagePersonalContext(
 /**
  * The one rule, as SQL over a lineage's connection id (null: the person's own work): personal
  * context only where no bridge anyone may speak to is the lineage. Every reader of the rule (a
- * Run, a session, the memory passes' sources) asks it here.
+ * Run, a session) asks it here.
  */
 export function lineageHasPersonalContext(connectionId: RawBuilder<unknown>): RawBuilder<boolean> {
   return sql<boolean>`(${connectionId} is null or exists (
@@ -1245,7 +1244,7 @@ async function bindingFacts(
   const task = ["threads.createdBy", "threads.accessMode as taskMode"] as const;
   if (bindingId.startsWith("run:")) {
     const runId = RunIdSchema.parse(bindingId.slice(4));
-    const row = await database
+    const query = database
       .selectFrom("runs")
       .innerJoin("threads", "threads.id", "runs.threadId")
       .select([
@@ -1297,8 +1296,10 @@ async function bindingFacts(
           )
         )`.as("live"),
       ])
-      .where("runs.id", "=", runId)
-      .executeTakeFirst();
+      .where("runs.id", "=", runId);
+    const {
+      rows: [row],
+    } = await executePrepared(database, query);
     return row
       ? {
           threadId: row.threadId,
@@ -2977,7 +2978,7 @@ export async function admittedTaskStopThreads(
   threadIds: readonly ThreadId[],
   execution: ExecutionAuthority | null,
 ): Promise<ReadonlySet<ThreadId>> {
-  const threads = await commandTaskFacts(database, execution)
+  const threads = await commandTaskFacts(database)
     .where("id", "in", threadIds)
     .where("createdBy", "=", ownerId)
     .where("removedAt", "is", null)
@@ -3069,23 +3070,10 @@ async function ownPluginStop(
   return undefined;
 }
 
-function commandTaskFacts(
-  database: Kysely<DatabaseSchema>,
-  execution: ExecutionAuthority | null,
-  origin?: string | null,
-) {
-  const ownTask = execution?.threadId;
-  const reader: TaskReader = ownTask ? { kind: "work", threadId: ownTask } : { kind: "person" };
+function commandTaskFacts(database: Kysely<DatabaseSchema>) {
   return database
     .selectFrom("threads")
-    .select(["id", "createdBy", "accessMode", "originConnectionId", "environmentId"])
-    .select(
-      readerSees(
-        reader,
-        sql`threads.origin_connection_id`,
-        ...(origin ? [sql`${origin}::text`] : []),
-      ).as("visible"),
-    );
+    .select(["id", "createdBy", "accessMode", "originConnectionId", "environmentId"]);
 }
 
 function commandTaskReach(
@@ -3093,13 +3081,11 @@ function commandTaskReach(
   thread: Pick<
     ThreadRow,
     "id" | "createdBy" | "accessMode" | "originConnectionId" | "environmentId"
-  > & {
-    readonly visible: boolean;
-  },
+  >,
   type: Command["type"],
   origin?: string | null,
 ): CommandReach {
-  if (thread.createdBy !== execution.ownerUserId || !thread.visible) return outOfReach;
+  if (thread.createdBy !== execution.ownerUserId) return outOfReach;
   const connection = execution.agentConnection;
   const lineage = origin === undefined ? thread.originConnectionId : origin;
   // The task the work runs in is its own, even without Tasks in the grant.
@@ -3408,7 +3394,7 @@ async function commandReach(
   }
   const own = (mode: ThreadAccessMode) => threadAccessModeAtMost(mode, execution.mode);
   const task = async (threadId: string, origin?: string | null): Promise<CommandReach> => {
-    const thread = await commandTaskFacts(database, execution, origin)
+    const thread = await commandTaskFacts(database)
       .where("id", "=", threadId as ThreadId)
       .executeTakeFirst();
     return thread ? commandTaskReach(execution, thread, command.type, origin) : outOfReach;

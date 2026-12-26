@@ -1,4 +1,5 @@
 import { DeviceIdSchema, idleTaskWork } from "@opensteer/core";
+import { TranscriptItemSchema } from "@opensteer/protocol/transcript";
 import { describe, expect, it } from "vitest";
 import {
   BrowserPageContentPartSchema,
@@ -27,6 +28,9 @@ import {
   activityFeedPresentation,
   conversationActivityTurn,
   conversationTurn,
+  chatRows,
+  conversationActivities,
+  chatLeavesOut,
   conversationRows,
   isRunRestarting,
   silentRunLabel,
@@ -61,6 +65,7 @@ import { sameTranscriptGroup, turnReplyIds } from "./task-responses.js";
 import { threadActivityIndicator, threadWatch } from "./thread-activity.js";
 import { drawnTranscriptRowKeys } from "./transcript-projection.js";
 import { visibleTranscript } from "./transcript.js";
+import { transcriptCard } from "./transcript-item-view.js";
 import {
   mockComputerUseSlack,
   mockComputerUseSubject,
@@ -1384,17 +1389,16 @@ describe("a turn's trace", () => {
       "note",
     ]);
     expect(trace(live([command("ls")])).at(-1)?.kind).toBe("group");
-    // Its subagents are all that is at work.
+    // A visible group already says how many are at work, even if the last one settled.
     const waiting = trace(live([message(), node(), node(), node({ status: "completed" })]));
-    expect(waiting.at(-1)).toEqual({
-      key: "thinking",
-      kind: "thinking",
-      label: "Waiting on 2 subagents",
+    expect(waiting.at(-1)).toMatchObject({ kind: "row", row: { kind: "subagent" } });
+    expect(trace(live([node({ status: "completed" })])).at(-1)).toMatchObject({
+      label: "Thinking",
     });
-    // A background task runs on by itself, so it does not say the agent is busy.
+    // A background task runs on by itself.
     expect(
-      trace(live([message(), node({ nodeKind: "task", title: "pnpm dev" }), node()])).at(-1),
-    ).toMatchObject({ label: "Waiting on 1 subagent" });
+      trace(live([message(), node(), node({ nodeKind: "task", title: "pnpm dev" })])).at(-1),
+    ).toMatchObject({ group: { live: { head: { label: "Waiting on 1 subagent" } } } });
     // A step finished after the subagent started does not hide that it waits on it.
     expect(trace(live([message(), node(), command("ls")])).at(-1)).toMatchObject({
       group: { live: { head: { label: "Waiting on 1 subagent" } } },
@@ -1563,6 +1567,27 @@ describe("a stretch's sentence", () => {
     ).toBe("Thought");
     // Thoughts beside steps are not counted.
     expect(onlyGroup([reasoning(), command("ls")]).summary).toBe("Ran 1 command");
+  });
+
+  it.each(["cancelled", "withdrawn"])("does not count a %s approval as answered", (status) => {
+    const requestId = createId("request");
+    const entry = transcriptCard({
+      id: `request:${requestId}`,
+      requestId,
+      kind: "request",
+      requestKind: "harness.approval",
+      createdAt: at(2),
+      position: "1",
+      revision: "2",
+      isTurnStart: false,
+      runId: createId("run"),
+      attemptId: createId("runAttempt"),
+      nodeId: null,
+      view: { status, title: "Run a command" },
+    });
+    if (entry?.kind !== "request") throw new Error("Expected a receipt");
+    expect(onlyGroup([command("ls"), entry]).summary).toBe("Ran 1 command and made 1 request");
+    expect(activityStepHead(entry)).toMatchObject({ icon: "stop", tone: "stopped" });
   });
 
   it("counts everything else as other actions, and says one by itself", () => {
@@ -3228,6 +3253,31 @@ it("shows only the tasks needing the reader from work nobody waited on", () => {
   );
 });
 
+it("says once that a chat's own Runs keep failing, by the latest while it stands", () => {
+  const own = (id: string, end: Partial<RunEntry>) =>
+    run({ id: `run:${id}`, runId: id, personWaiting: false, ...end });
+  const failed = (id: string, repeated?: true) =>
+    own(id, {
+      status: "failed",
+      error: {
+        code: "failed",
+        message: "It broke",
+        retryable: false,
+        ...(repeated && { repeated }),
+      },
+    });
+  const shown = (...entries: RunEntry[]) =>
+    conversationRows(groupTranscriptEntries(entries), {
+      atComputer: () => false,
+      chat: true,
+      live: true,
+    }).map(({ group }) => (group.kind === "turn" ? group.turn.runId : null));
+  const streak = [failed("one"), failed("two", true), failed("three", true)];
+  expect(shown(streak[0]!)).toEqual(["one"]);
+  expect(shown(...streak)).toEqual(["three"]);
+  expect(shown(...streak, own("four", { status: "completed" }))).toEqual(["one"]);
+});
+
 it("a human restart or steer keeps automatic work's outcomes, and a report is the agent's", () => {
   for (const status of ["completed", "failed", "interrupted", "running"] as const) {
     const automatic = run({
@@ -3487,6 +3537,39 @@ it("places a direct message between Run stretches and keeps it visible after the
   expect(drawn.map(({ key, group }) => [key, group.kind])).toEqual([
     ["direct", "message"],
     ["turn:after:direct", "turn"],
+  ]);
+});
+
+it("shows a turn's reply while its Run goes on, types again when it does, and ends on it", () => {
+  const asked = input({ id: "asked", body: "Book dinner" });
+  const note = message({ id: "note", body: "Let me look." });
+  const said = message({ id: "said", direct: true, body: "I'm on it." });
+  const last = message({ id: "last", body: "Table for two at 8." });
+  const shown = (state: Partial<RunEntry>, ...more: TranscriptEntry[]) =>
+    conversationRows(groupTranscriptEntries([run(state), asked, note, said, ...more]), {
+      atComputer: () => false,
+      chat: true,
+      live: true,
+    }).flatMap(({ group }) =>
+      group.kind === "message"
+        ? [group.entry.body]
+        : group.kind === "turn"
+          ? [
+              conversationTurn(group.turn).composing
+                ? "typing"
+                : (group.turn.reply?.body ?? "ended"),
+            ]
+          : [],
+    );
+  const active = { personWaiting: true, replyMessageId: null, status: "running" } as const;
+  expect(shown({ ...active, background: true })).toEqual(["Book dinner", "I'm on it."]);
+  expect(shown(active)).toEqual(["Book dinner", "I'm on it.", "typing"]);
+  const done = { personWaiting: true, status: "completed" } as const;
+  expect(shown({ ...done, replyMessageId: said.id })).toEqual(["Book dinner", "I'm on it."]);
+  expect(shown({ ...done, replyMessageId: last.id }, last)).toEqual([
+    "Book dinner",
+    "I'm on it.",
+    "Table for two at 8.",
   ]);
 });
 
@@ -3916,5 +3999,148 @@ describe("multi-answer retention on settled turns", () => {
       thinTail,
     ]);
     expect(truncatedTurn?.kind === "turn" && (truncatedTurn.turn.answers ?? [])).toEqual([]);
+  });
+});
+
+it("lets a chat's own automation, such as a reminder it set, speak as the chat does", () => {
+  const author: MessageEntry["author"] = {
+    kind: "trigger",
+    displayName: "Call mum",
+    occurrenceId: "toc_1",
+    source: "schedule",
+    triggerId: "trg_1",
+  } as Extract<MessageEntry["author"], { kind: "trigger" }>;
+  const reminder = input({ author, body: "Call your mum.", direct: true, runId: null });
+  const wake = input({ author, body: "Look around.", runId: null });
+  const groups = groupTranscriptEntries([reminder, wake]);
+  const said = () =>
+    conversationRows(groups, { atComputer: () => false, live: false, chat: true }).map(
+      ({ group }) => group.kind === "message" && group.entry,
+    );
+  // What wakes the chat is for its agent; what it sends the person is a message like any other.
+  expect(said()).toEqual([{ ...reminder, messageKind: "assistant" }]);
+  // The same words stay the same entry, so nothing on screen draws again.
+  expect(said()[0]).toBe(said()[0]);
+  // Elsewhere it still says which automation spoke.
+  const [row] = conversationRows(groups, { atComputer: () => false, live: false });
+  expect(row!.group.kind === "message" && row!.group.entry).toBe(reminder);
+});
+
+describe("what a chat says while the person waits", () => {
+  const asked = input({ position: "1" });
+  const onIt = message({ body: "On it.", position: "2" });
+  const found = message({ body: "Found your flight.", position: "4" });
+  const answer = message({ body: "You fly Friday at 9.", position: "5" });
+  const rows = (...entries: TranscriptEntry[]) =>
+    conversationRows(groupTranscriptEntries(entries, { chat: true }), {
+      atComputer: () => false,
+      chat: true,
+      live: true,
+    }).flatMap(({ group }) => (group.kind === "turn" ? [conversationTurn(group.turn)] : []));
+  const said = (turn: ReturnType<typeof conversationTurn> | undefined) =>
+    turn && [...turn.answers, ...(turn.reply ? [turn.reply] : [])].map(({ body }) => body);
+
+  it("is said as it comes, with typing under it, and stays when the answer does", () => {
+    const working = run({ personWaiting: true, status: "running" });
+    const checked = tool({ position: "3" } as Partial<ToolEntry>);
+    const writing = message({ body: "You fly", id: "stream:run-a", streaming: true });
+    const [live] = rows(working, asked, onIt, checked, found, writing);
+    expect(live).toMatchObject({ composing: true, steps: [checked] });
+    // Words still being written come whole.
+    expect(said(live)).toEqual(["On it.", "Found your flight."]);
+    const during = [working, asked, onIt, checked, found];
+    expect(incomingTranscriptMessages(during, "viewer", true, true)).toContain(found);
+    expect(observedPosition(during, true, true)).toBe("4");
+
+    const done = run({ personWaiting: true, replyMessageId: answer.id });
+    const [ended] = rows(done, asked, onIt, checked, found, answer);
+    expect(ended).toMatchObject({ composing: false, reply: answer, steps: [checked] });
+    expect(said(ended)).toEqual(["On it.", "Found your flight.", "You fly Friday at 9."]);
+    // Stopped, what it had said was still said.
+    const stopped = run({ personWaiting: true, status: "interrupted" });
+    expect(said(rows(stopped, asked, onIt, checked, found)[0])).toEqual([
+      "On it.",
+      "Found your flight.",
+    ]);
+  });
+
+  it("stands on both sides of a message that joins it, and in no reply's Activity", () => {
+    const joined = input({ id: "joined", position: "3" });
+    const entries = [
+      run({ personWaiting: true, replyMessageId: answer.id }),
+      asked,
+      onIt,
+      joined,
+      found,
+      answer,
+    ];
+    expect(rows(...entries).map(said)).toEqual([
+      ["On it."],
+      ["Found your flight.", "You fly Friday at 9."],
+    ]);
+    const groups = groupTranscriptEntries(entries, { chat: true });
+    expect(conversationActivities(groups).map(({ steps }) => steps)).toEqual([[]]);
+    expect(conversationTurnRevealing(groups, onIt.id)).toBeNull();
+    expect(chatLeavesOut(entries, onIt.id)).toBe(false);
+  });
+
+  // Built from the cards a Home sends, which name who wrote each message and not who began the Run.
+  it("is quiet in a Run of its own, until the person joins it", () => {
+    const runId = createId("run");
+    const attemptId = createId("runAttempt");
+    let position = 0;
+    const item = (more: object) => {
+      position += 1;
+      const card = transcriptCard(
+        TranscriptItemSchema.parse({
+          attemptId,
+          createdAt: at(position),
+          isTurnStart: false,
+          nodeId: null,
+          position: String(position),
+          revision: "1",
+          runId,
+          ...more,
+        }),
+      );
+      if (!card) throw new Error("Missing card");
+      return card;
+    };
+    const words = (text: string, author?: object) => {
+      const messageId = createId("message");
+      return item({
+        ...(author && { author }),
+        id: messageId,
+        kind: "message",
+        messageId,
+        messageKind: author ? "input" : "assistant",
+        view: { preview: text },
+      });
+    };
+    const wake = words("Look around.", {
+      displayName: "Check in",
+      kind: "trigger",
+      occurrenceId: createId("triggerOccurrence"),
+      source: "schedule",
+      triggerId: createId("trigger"),
+    });
+    const ran = (personWaited: boolean) =>
+      item({ id: `run:${runId}`, kind: "run", personWaited, view: { status: "running" } });
+    const looking = words("Nothing new in mail.");
+    expect(rows(wake, ran(false), looking)).toEqual([]);
+    const joined = [
+      wake,
+      ran(true),
+      looking,
+      words("When do I fly?", {
+        displayName: "Sam",
+        kind: "human",
+        principalId: "user:sam",
+        userId: createId("user"),
+      }),
+      words("Found your flight."),
+    ];
+    expect(rows(...joined).map(said)).toEqual([["Found your flight."]]);
+    expect(chatRows(joined)).toHaveLength(2);
   });
 });

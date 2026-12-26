@@ -9,11 +9,29 @@ export function caseChain(c: EvalCase, corpus: readonly EvalCase[]): EvalCase[] 
   return [...caseChain(previous, corpus), c];
 }
 
-/** Carry files, never provider history or harness-generated skills, to a cold run. */
+/** Enough for a whole tuning run. All cases together take many times as much of a week's usage. */
+export const usualTurns = 150;
+
+/** The turns a run takes, with those of the cases before each one, and why it may not start. */
+export function plan(
+  cases: readonly EvalCase[],
+  corpus: readonly EvalCase[],
+  samples: number,
+  maxTurns = usualTurns,
+): { turns: number; refusal?: string } {
+  const once = cases.flatMap((c) => caseChain(c, corpus)).flatMap((stage) => stage.turns);
+  const turns = once.length * samples;
+  if (turns <= maxTurns) return { turns };
+  return {
+    turns,
+    refusal: `Not started: more than --max-turns ${maxTurns}. Select fewer cases or samples, or raise it.`,
+  };
+}
+
+/** Carry the files, never provider history, to a cold run. */
 export async function copyWorkspace(source: string, destination: string): Promise<void> {
   await mkdir(destination, { recursive: true });
   for (const name of await readdir(source)) {
-    if (name.startsWith(".eval-")) continue;
     const from = join(source, name);
     const to = join(destination, name);
     const stat = await lstat(from);

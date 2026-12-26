@@ -103,7 +103,10 @@ vi.mock("./phone-display-native.js", () => ({
 }));
 vi.mock("./display-input.js", () => ({ DisplayControls: () => null }));
 vi.mock("./app-mark.js", () => ({ MacAppIcon: () => null }));
-vi.mock("../ui/foreground.js", () => ({ useAppForeground: () => true }));
+vi.mock("../ui/foreground.js", () => ({
+  useAppForeground: () => true,
+  useAppNotBackground: () => true,
+}));
 vi.mock("../ui/last-picture-chip.js", () => ({ LastPictureChip: () => null }));
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({ useVoiceValue: () => false }));
@@ -182,7 +185,7 @@ async function draw(phone: boolean, clearance = noInsets) {
           <PaneClearance clearance={clearance}>
             <ComputerOwnerView
               // Nothing streams: only where things stand is read here.
-              active={false}
+              presence={{ interactive: false, shown: false }}
               appKey={phone ? null : "net.imput.helium"}
               generation={1}
               hostClient={host(phone)}

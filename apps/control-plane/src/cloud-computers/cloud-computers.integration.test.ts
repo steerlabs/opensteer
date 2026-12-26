@@ -1790,6 +1790,37 @@ integration("Cloud Computer Account service", () => {
     ).toBeNull();
   });
 
+  it("sells again on a replica that is always second to the billing pass", async () => {
+    const second = createBillingStore();
+    stripe.validateOffer.mockRejectedValueOnce(new Error("Stripe unavailable"));
+    await expect(second.checkOffer()).rejects.toThrow("Stripe unavailable");
+    const inPass = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await cloud.checkOffer();
+    const pass = database.connection().execute(async (db) => {
+      await sql`select pg_advisory_lock(hashtextextended('cloud-computer-billing-reconcile',0))`.execute(
+        db,
+      );
+      inPass.resolve();
+      await release.promise;
+      await sql`select pg_advisory_unlock(hashtextextended('cloud-computer-billing-reconcile',0))`.execute(
+        db,
+      );
+    });
+    await inPass.promise;
+    try {
+      const failed = vi.fn();
+      expect(await second.reconcileBilling(failed)).toBe(false);
+      expect(failed).not.toHaveBeenCalled();
+      const customer = await createAccount();
+      const order = purchase(customer.id);
+      await expect(second.checkout(customer.id, order.requestId)).resolves.toBeDefined();
+    } finally {
+      release.resolve();
+      await pass;
+    }
+  });
+
   it("blocks sales on an invalid Stripe offer and recovers missed completion, paused collection and payment", async () => {
     const customer = await createAccount();
     const order = purchase(customer.id);
@@ -2287,6 +2318,19 @@ integration("Cloud Computer Account service", () => {
           mainComputerKind: "mac",
           mainComputerName: "This Mac",
           mainComputerSeenAt: fixture.now,
+        })
+        .execute();
+      // As every Deployment has from the moment it is made.
+      await database
+        .insertInto("deploymentConnect")
+        .values({
+          accessRoute: null,
+          deploymentId: id,
+          generation: 0,
+          observedAt: null,
+          origin: null,
+          state: "disabled",
+          updatedAt: fixture.now,
         })
         .execute();
       return id;
@@ -3986,22 +4030,28 @@ integration("Cloud Computer Account service", () => {
   it("rate limits boot attempts and admits only signed Stripe webhooks", async () => {
     const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
     const path = cloudComputerBootPath(id);
-    for (let attempt = 0; attempt < 20; attempt++) {
-      const response = await http({
+    // The limit counts by the minute, and this server's minute began in an earlier test: stand still.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const response = await http({
+          method: "POST",
+          url: path,
+          payload: { hostname: "unknown.example.test", bootstrapToken: "guessed" },
+        });
+        expect(response.statusCode).toBe(401);
+        expect(response.body).not.toContain("guessed");
+      }
+      const limited = await http({
         method: "POST",
         url: path,
         payload: { hostname: "unknown.example.test", bootstrapToken: "guessed" },
       });
-      expect(response.statusCode).toBe(401);
-      expect(response.body).not.toContain("guessed");
+      expect(limited.statusCode).toBe(429);
+      expect(limited.headers["retry-after"]).toBe("60");
+    } finally {
+      vi.useRealTimers();
     }
-    const limited = await http({
-      method: "POST",
-      url: path,
-      payload: { hostname: "unknown.example.test", bootstrapToken: "guessed" },
-    });
-    expect(limited.statusCode).toBe(429);
-    expect(limited.headers["retry-after"]).toBe("60");
     expect(logs.join("")).not.toContain("guessed");
     const forged = await http({
       method: "POST",

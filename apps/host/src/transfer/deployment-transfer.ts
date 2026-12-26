@@ -75,7 +75,7 @@ import { z } from "zod";
 import { CredentialService, loadCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
-import { homeMigrations } from "../runtime/home-migrations.js";
+import { homeMigrationNames, homeMigrations } from "../runtime/home-migrations.js";
 import {
   agentHomeHandoverDirectory,
   agentHomeHandoverPending,
@@ -126,6 +126,22 @@ function openDatabase(config: HostConfig) {
     // One more than the work needs: adoption keeps the authority lock on its own connection.
     maxConnections: 3,
   });
+}
+
+/** Run the candidate's migrations alone, before any Host or agent may take work. */
+export async function checkDeploymentUpdate(config: HostConfig): Promise<"changed" | "unchanged"> {
+  const database = openDatabase(config);
+  let authority: DeploymentAuthorityLease | undefined;
+  try {
+    authority = await acquireDeploymentAuthorityLease(database);
+    if (await deploymentAdoptionUnfinished(database))
+      throw new Error("This Home has not finished moving.");
+    const result = await migrateToLatest(database, homeMigrations);
+    return result.results?.length ? "changed" : "unchanged";
+  } finally {
+    await authority?.close().catch(() => undefined);
+    await database.destroy();
+  }
 }
 
 /**
@@ -511,7 +527,7 @@ export async function adoptDeployment(
       await nothingHere();
     }
     await assertCredentialKeyFolder(keyPath);
-    const known = new Set(Object.keys(await homeMigrations.getMigrations()));
+    const known = new Set(await homeMigrationNames());
     const localMajor = await serverMajor(database);
     let arrived: ArrivedHostCopy | undefined;
     const { manifest, credentialKey, directoryModes } = await unpackArchive(
@@ -622,9 +638,7 @@ export async function adoptDeployment(
       dump: join(work, "database.dump"),
       // The Host builds it once it runs. A migration still to come may expect it.
       withoutIndexes:
-        manifest.database.latestMigration === [...known].sort().at(-1)
-          ? [messageSearchIndexName]
-          : [],
+        manifest.database.latestMigration === [...known].at(-1) ? [messageSearchIndexName] : [],
       lz4: compressions.rows[0]?.lz4 === true,
     });
     await rm(join(work, "database.dump"));

@@ -34,7 +34,7 @@ it.each(["stop", "force", "crash"])(
       const message = { type: "init", content: "é".repeat(128 * 1024) };
       engine.child.send(message);
       const [result] = await reply;
-      expect(result.pid).toBe(await engine.pid);
+      expect(result.pid).toBe((await engine.target).pid);
       expect(result.pid).not.toBe(engine.child.pid);
       expect(result.message).toEqual(message);
       if (mode === "force") await engine.force();

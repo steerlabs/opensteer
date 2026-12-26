@@ -1,25 +1,14 @@
+import { codeFrames, errorOrigin } from "@opensteer/protocol";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { desktopBridge } from "../desktop/desktop-bridge.js";
 import { StartupFailure } from "./onboarding-card.js";
 
-/** Stack lines only: the error's own words can carry what must not reach a log. */
-function codeFrames(stack: string | null | undefined): string[] {
-  return (stack ?? "")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("at "))
-    .slice(0, 32)
-    .map((line) => line.slice(0, 512));
-}
-
 function reportFailure(error: unknown, componentStack: string | null | undefined) {
-  const name = error instanceof Error ? error.name : "";
   try {
     void desktopBridge()
       ?.reportRendererFailure?.({
         componentFrames: codeFrames(componentStack),
-        errorFrames: codeFrames(error instanceof Error ? error.stack : null),
-        errorName: /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(name) ? name : "Error",
+        ...errorOrigin(error),
       })
       .catch(() => undefined);
   } catch {

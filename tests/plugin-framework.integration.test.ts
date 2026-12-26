@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
@@ -137,7 +138,7 @@ test("builds every plugin against the Host's framework and checks other packages
   context.onTestFinished(() => registry.close());
   const service = new PluginService({
     processEntry: new URL("../apps/host/dist/plugin-engine.js", import.meta.url),
-    bridge: new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url).pathname,
+    bridge: fileURLToPath(new URL("../apps/host/dist/plugin-engine-bridge.json", import.meta.url)),
     databaseUrl: clone.url,
     dataDirectory: directory,
     owner: "owner",

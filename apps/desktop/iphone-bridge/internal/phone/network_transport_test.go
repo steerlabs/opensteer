@@ -526,6 +526,14 @@ func TestWifiProbeChecksReachabilityWithoutOpeningTunnel(t *testing.T) {
 	matched.AuthTag = base64.StdEncoding.EncodeToString(remoteAuthTag(record.PeerIRK, matched.Identifier))
 	params, _ := json.Marshal(wire.IdentityParams{CandidateID: candidate.LocalPhoneID})
 
+	// As shipped, with no test hook: it looks on the real network, here for no time at all.
+	m.browse = nil
+	expired, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+	if res, err := m.Call(expired, wire.Request{Method: "wifi.probe", Params: params}); err == nil && res.(wire.WifiProbeResult).Reachable {
+		t.Fatal("a phone nobody looked for was reachable")
+	}
+
 	// Miss over mDNS.
 	m.browse = func(context.Context) ([]NetworkCandidate, error) { return nil, nil }
 	res, err := m.Call(context.Background(), wire.Request{Method: "wifi.probe", Params: params})

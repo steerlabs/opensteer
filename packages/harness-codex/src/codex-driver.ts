@@ -1,18 +1,10 @@
-import {
-  type HarnessWorkerContext,
-  type HarnessWorkerLaunch,
-  type WorkerEngine,
-  EngineInstallationResolver,
-  engineFileIdentity,
-  workerEligibility,
-} from "@opensteer/harness";
+import { EngineInstallationResolver, engineFileIdentity } from "@opensteer/harness";
 import { toolOutputWithImages } from "@opensteer/harness";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { CodexAdditionalContext, legacyCodexContextKeys } from "./additional-context.js";
 import { requestToolNames } from "@opensteer/agent-tools";
-import { tmpdir } from "node:os";
-import { backgroundLightModels, harnessMinimumVersion, voiceCallSeed } from "@opensteer/core";
+import { backgroundLightModels, voiceCallSeed } from "@opensteer/core";
 import {
   forwardLoopbackOAuthCallback,
   parseLoopbackOAuthAuthorizationUrl,
@@ -20,19 +12,7 @@ import {
   validateLoopbackOAuthCallbackUrl,
 } from "@opensteer/harness";
 import { startRealtime } from "./voice.js";
-import {
-  CodexHostSignIn,
-  codexTokenUsable,
-  readCodexHostTokens,
-  renewCodexHostSignIn,
-  type CodexRenewal,
-} from "./worker-sign-in.js";
-import { examineCodexHostTokens, noLongerTakesTokens } from "./worker-check.js";
-import { codexWorkerConfigToml } from "./worker-config.js";
-import {
-  readPrivateFileText,
-  replacePrivateFileAtomically,
-} from "@opensteer/shared/atomicPrivateFile";
+import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import {
   engineDiagnosticSecrets,
   networkCredentialSecrets,
@@ -59,7 +39,6 @@ import {
   unlink,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { hostCommandPlatform, resolveCommand } from "@opensteer/shared/command";
 import {
   utf8Tail,
   attachmentMaxBytes,
@@ -178,6 +157,10 @@ import {
   type SupervisedProcess,
   linkDirectory,
   linkNames,
+  elicitationContent,
+  elicitationHasFields,
+  parseElicitationForm,
+  type ParsedElicitationForm,
 } from "@opensteer/harness";
 import { z } from "zod";
 import { CodexHarnessConfigSchema, type CodexHarnessConfig } from "./config.js";
@@ -381,15 +364,9 @@ interface PendingInput {
   readonly type: "input";
 }
 
-interface PendingElicitationFormField {
-  readonly id: string;
-  readonly kind: "boolean" | "integer" | "multi-enum" | "number" | "string";
-  readonly required: boolean;
-}
-
 interface PendingElicitationForm {
   readonly id: JsonRpcId;
-  readonly fields: readonly PendingElicitationFormField[];
+  readonly form: ParsedElicitationForm;
   readonly providerKey: string;
   readonly type: "elicitation-form";
 }
@@ -1206,34 +1183,6 @@ class CodexHarnessAdapter implements HarnessAdapter {
     this.#retryBudgetMs = retryBudgetMs;
   }
 
-  async workerEngine(context: Pick<HarnessWorkerContext, "environment" | "providerState">) {
-    // The packaged app-server is a native executable. A custom launcher
-    // with additional, unclassified arguments stays on the computer.
-    if (this.#launch.arguments.length || this.#source.sourceId === codexCompatibleSourceId)
-      return undefined;
-    if (!(await readCodexHostTokens(codexAuthFile(context.providerState)))) return undefined;
-    return codexWorkerEngine(this.#launch, this.#transport, context);
-  }
-
-  async workerLaunch(context: HarnessWorkerContext) {
-    if (this.#launch.arguments.length) return undefined;
-    return codexWorkerLaunch(
-      context,
-      this.#source,
-      codexWorkerEngine(this.#launch, this.#transport, context),
-      () =>
-        codexRenewal({
-          environment: context.environment,
-          providerState: context.providerState,
-          source: this.#source,
-          launch: this.#launch,
-          transport: this.#transport,
-          workingDirectory: context.environment.HOME ?? tmpdir(),
-          log: this.#log,
-        }),
-    );
-  }
-
   recycle(): void {
     const shared = this.#shared;
     this.#shared = undefined;
@@ -1529,52 +1478,20 @@ class CodexHarnessAdapter implements HarnessAdapter {
     const workingDirectory = shared?.workingDirectory ?? context.workspacePath;
     if (shared) await mkdir(shared.workingDirectory, { recursive: true, mode: 0o700 });
     const baseEnvironment = shared?.environment ?? context.environment;
-    const environment = context.worker
-      ? codexWorkerEnvironment(baseEnvironment)
-      : await codexProcessEnvironment(baseEnvironment, context.providerState, this.#source, {
-          ...context,
-          transport: this.#transport,
-          launch: this.#launch,
-          workingDirectory,
-        });
+    const environment = await codexProcessEnvironment(
+      baseEnvironment,
+      context.providerState,
+      this.#source,
+      { ...context, transport: this.#transport, launch: this.#launch, workingDirectory },
+    );
     // A call's text log can hold its session descriptions, so it lives in the
     // call's private directory, removed when the call ends. Codex also keeps a
     // TRACE SQLite log in the account's state home that nothing disables.
     const callLog = context.voiceCall ? join(context.threadStateDirectory, "codex-log") : undefined;
     if (callLog) await mkdir(callLog, { recursive: true, mode: 0o700 });
-    // A ChatGPT sign-in's access token is lent to a worker's process, in
-    // memory only, and renewed only here by the computer's own Codex.
-    let lentTo: CodexAppServer | undefined;
-    const hostSignIn =
-      context.worker &&
-      !context.environment.CODEX_API_KEY &&
-      this.#source.sourceId !== codexCompatibleSourceId
-        ? new CodexHostSignIn(
-            codexAuthFile(context.providerState),
-            await codexRenewal({
-              environment: context.environment,
-              providerState: context.providerState,
-              source: this.#source,
-              launch: this.#launch,
-              transport: this.#transport,
-              workingDirectory: context.workspacePath,
-              log: this.#log,
-            }),
-            (value) => lentTo?.client.registerDiagnosticSecret(value),
-          )
-        : undefined;
-    // Until its process ends, the sign-in it was lent is kept from expiring.
-    let ended = false;
-    let release: (() => void) | undefined;
     const server = await CodexAppServer.start({
-      ...(!shared && context.onStartupStep ? { onStartupStep: context.onStartupStep } : {}),
-      ...(hostSignIn
-        ? {
-            onAccountRequest: hostSignIn.answer,
-          }
-        : {}),
       appServerArgs: [
-        ...codexProcessArgs(context.providerState, !!context.worker),
+        ...codexProcessArgs(context.providerState),
         // A conversation no session holds unloads at once, so its next load
         // takes that Run's configuration and nothing it ran outlives it.
         "-c",
@@ -1594,30 +1511,12 @@ class CodexHarnessAdapter implements HarnessAdapter {
       ...(this.#log ? { log: this.#log } : {}),
       onEnded: (closed) => {
         this.#servers.delete(closed);
-        ended = true;
-        release?.();
       },
       wrapProcessLaunch: shared?.wrapProcessLaunch ?? context.wrapProcessLaunch,
       signal: lifetime,
       ...(shared ? {} : { dedicated: true as const }),
     });
     this.#servers.add(server);
-    if (hostSignIn) {
-      lentTo = server;
-      try {
-        await signInWithHostTokens(
-          server.client,
-          hostSignIn,
-          context.workspacePath,
-          this.#transport,
-        );
-      } catch (error) {
-        if (noLongerTakesTokens(error)) context.worker?.signInRefused?.();
-        await server.close();
-        throw error;
-      }
-      if (!ended) release = hostSignIn.keepFresh();
-    }
     if (callLog) {
       // Refuse a managed override that would move the call's text log elsewhere.
       const effective = requireObject(
@@ -2436,7 +2335,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     if (pending.type === "elicitation-form") {
       if (response.kind !== "form") throw invalidCodexRequestResponse();
       const parsed = RequestFormAnswersSchema.parse(response.answers);
-      const content = coerceMcpElicitationFormContent(pending.fields, parsed);
+      const content = elicitationContent(pending.form, parsed);
       await this.#respondToPendingRequest(requestId, pending.providerKey, pending.id, {
         _meta: null,
         action: "accept",
@@ -4226,11 +4125,15 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
     });
 
     if (mode === "form") {
-      const form = parseMcpElicitationForm(params.requestedSchema);
-      if (form && form.fields.length > 0) {
+      if (elicitationHasFields(params.requestedSchema)) {
+        const form = parseElicitationForm(params.requestedSchema, promptMessage);
+        if (!form) {
+          void this.#respondResult(id, { _meta: null, action: "cancel", content: null });
+          return;
+        }
         const requestId = createId("request");
         this.#pendingRequests.set(requestId, {
-          fields: form.metaFields,
+          form,
           id,
           providerKey,
           type: "elicitation-form",
@@ -4243,7 +4146,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
               "harness.input",
               {
                 ...(promptMessage ? { detail: promptMessage } : {}),
-                fields: form.fields,
+                fields: [...form.fields],
                 kind: "form",
                 title: `Input requested by ${serverName}`,
               },
@@ -4506,24 +4409,12 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         turnMessage ||
         "Codex turn failed";
       if (this.#retryFailure(active, codexErrorVariant(codexErrorInfo), message)) return;
-      // On a worker, a sign-in the computer could not supply is said in
-      // Opensteer's words, not the engine's advice to sign out and in there.
-      const signIn = this.#server?.accountFailure;
-      if (signIn ? signIn.refused : codexErrorVariant(codexErrorInfo) === "unauthorized")
-        this.#context.worker?.signInRefused?.(signIn?.pauseMs);
-      const failure = signIn
-        ? new OpensteerError({
-            code: signIn.signedOut ? "unauthorized" : "harness_error",
-            details: { workerSignIn: signIn.signedOut ? "signed-out" : "unavailable" },
-            message: signIn.message,
-            retryable: !signIn.signedOut,
-          })
-        : new OpensteerError({
-            code: "harness_error",
-            details: { codexError: mergedError },
-            message,
-            retryable: codexErrorIsRetryable(codexErrorInfo),
-          });
+      const failure = new OpensteerError({
+        code: "harness_error",
+        details: { codexError: mergedError },
+        message,
+        retryable: codexErrorIsRetryable(codexErrorInfo),
+      });
       this.#resolveAndPublishFailure(active, failure);
     } else {
       throw protocolError(`Unknown Codex turn status ${status}`);
@@ -5441,7 +5332,6 @@ async function inspectCodexHarness(
       models: parsed,
       lightModel: resolveLightModel(parsed, codexLightModels),
       setupMethods: codexSetupMethods(context.providerState),
-      workerEligibility: workerEligibility(connection.authKind, { subscription: true }),
       status: "ready",
     };
   } catch (error) {
@@ -5720,7 +5610,6 @@ async function inspectCodexCompatibleEndpoint(
     detail: `${host} is reachable and ready`,
     models,
     setupMethods: [codexCompatibleApiKeySetupMethod],
-    workerEligibility: workerEligibility("api-key"),
     status: "ready",
   };
 }
@@ -5886,10 +5775,7 @@ function identityString(value: unknown): string | undefined {
  * configuration: only what keeps the Runner's engine and command environment
  * its own.
  */
-function codexProcessArgs(
-  providerState: Pick<HarnessProviderState, "kind">,
-  worker = false,
-): string[] {
+function codexProcessArgs(providerState: Pick<HarnessProviderState, "kind">): string[] {
   return [
     // An engine that updates itself while a Run uses it can end that Run.
     "-c",
@@ -5907,10 +5793,7 @@ function codexProcessArgs(
     `shell_environment_policy.inherit=${JSON.stringify(codexShellEnvironmentInherit)}`,
     "-c",
     `shell_environment_policy.exclude=${JSON.stringify(codexShellEnvironmentExclude)}`,
-    // A worker's process keeps the sign-in it is lent in memory only.
-    ...(worker
-      ? ["-c", 'cli_auth_credentials_store="ephemeral"']
-      : codexCredentialStoreArgs(providerState)),
+    ...codexCredentialStoreArgs(providerState),
   ];
 }
 
@@ -6444,345 +6327,7 @@ function codexSourceApiKey(providerState: HarnessProviderState) {
   });
 }
 
-// The pinned app-server ignores CODEX_API_KEY at startup. Give it the
-// key over its private protocol only, once it confirms in-memory storage.
-function codexWorkerEnvironment(base: Readonly<Record<string, string>>) {
-  const environment = { ...base };
-  delete environment.CODEX_API_KEY;
-  delete environment.CODEX_HOME;
-  delete environment.CODEX_SQLITE_HOME;
-  return environment;
-}
-
-function codexAuthFile(providerState: HarnessProviderState): string {
-  return join(providerState.providerHomeDirectory ?? providerState.store.directory, "auth.json");
-}
-
 export const codexCliVersion = { args: ["--version"], pattern: /codex-cli\s+(\d+\.\d+\.\d+)/m };
-
-// Standalone adapters have no Runner registry. Keep their environments separate.
-const standaloneVersions = new WeakMap<object, EngineInstallationResolver>();
-function workerVersion(
-  launch: CodexLaunch,
-  executable: string,
-  environment: Readonly<Record<string, string>>,
-) {
-  let versions = launch.versions ?? standaloneVersions.get(environment);
-  if (!versions) {
-    versions = new EngineInstallationResolver({ environment });
-    standaloneVersions.set(environment, versions);
-  }
-  return versions.readVersion(executable, {
-    executableName: "Codex",
-    minimumVersion: harnessMinimumVersion("codex"),
-    version: codexCliVersion,
-  });
-}
-
-/** The exact file a launch starts. */
-function codexExecutable(
-  { executable }: CodexLaunch,
-  environment: Readonly<Record<string, string>>,
-): string {
-  if (isAbsolute(executable)) return executable;
-  return (
-    resolveCommand(executable, {
-      cwd: process.cwd(),
-      environment,
-      platform: hostCommandPlatform(),
-    })?.path ?? executable
-  );
-}
-
-/** How long placing a Run waits for a renewal; the Runner allows three seconds in all. */
-const placementRenewalWaitMs = 2_000;
-
-/** An installed Codex, examined as a Run on a worker starts it and signs it in. */
-export function codexWorkerEngine(
-  launch: CodexLaunch,
-  transport: CodexTransport,
-  { environment, providerState }: Pick<HarnessWorkerContext, "environment" | "providerState">,
-): WorkerEngine {
-  const executable = codexExecutable(launch, environment);
-  return {
-    name: "Codex",
-    executable,
-    // 2: the computer's own copy must also be seen to renew a sign-in.
-    revision: 2,
-    version: () => workerVersion(launch, executable, environment),
-    examine: (examination) =>
-      examineCodexHostTokens({
-        ...examination,
-        environment: codexWorkerEnvironment(environment),
-        async start({ hostSignIn, onStarted, overrides, ...options }) {
-          const server = await CodexAppServer.start({
-            ...options,
-            appServerArgs: [...codexProcessArgs(providerState, true), ...overrides],
-            // It holds no conversation to finish saving.
-            transport: { ...transport, shutdownGraceMs: 1_000 },
-            launch,
-            wrapProcessLaunch: examination.wrapProcessLaunch,
-            dedicated: true,
-          });
-          onStarted(server);
-          try {
-            await signInWithHostTokens(server.client, hostSignIn, options.cwd, transport);
-          } catch (error) {
-            await server.close();
-            throw error;
-          }
-          return server;
-        },
-        renewal: (home, surroundings) =>
-          codexRenewal({
-            environment: surroundings,
-            // This account's kind of home, in the check's folder.
-            providerState: {
-              ...providerState,
-              privateStateRoot: examination.directory,
-              providerHomeDirectory: providerState.kind === "isolated" ? home : undefined,
-              store: { id: "engine-check", directory: home },
-            },
-            source: { sourceId: "openai", baseUrl: undefined },
-            launch,
-            transport: { ...transport, shutdownGraceMs: 1_000 },
-            workingDirectory: examination.directory,
-            wrapProcessLaunch: examination.wrapProcessLaunch,
-            signal: examination.signal,
-          }),
-      }),
-  };
-}
-
-/**
- * A file login may contain both token and account metadata. Never forward the
- * file. An API key goes to the worker as is. A ChatGPT sign-in is renewed only
- * on the computer: the app-server Opensteer starts on a worker is signed in
- * over its own protocol with the computer's current access token, in memory,
- * and asks this Runner for a newer one (`account/chatgptAuthTokens/refresh`);
- * see `CodexHostSignIn`. The sign-in file stays in the shared home, which the
- * worker mounts; that app-server is pointed away from it.
- */
-async function codexWorkerSignIn(
-  { engineVerdicts, providerState }: HarnessWorkerContext,
-  source: CodexSourceSelection,
-  engine: WorkerEngine,
-  renewal: () => Promise<CodexRenewal>,
-): Promise<Pick<HarnessWorkerLaunch, "credentials" | "signInRefused"> | undefined> {
-  if (source.sourceId === codexCompatibleSourceId) {
-    const key = await codexSourceApiKey(providerState).read();
-    return key ? { credentials: { [codexSourceApiKeyEnvironmentVariable]: key } } : undefined;
-  }
-  const invalid = () => new Error("Cannot read Codex sign-in");
-  const text = await readPrivateFileText(codexAuthFile(providerState), 128 * 1024, {
-    exposed: invalid,
-    invalid,
-  });
-  if (!text) return undefined;
-  const auth: unknown = JSON.parse(text);
-  if (!isRecord(auth)) return undefined;
-  if (auth.tokens != null || auth.auth_mode === "chatgpt") {
-    if (!(await readCodexHostTokens(codexAuthFile(providerState)))) return undefined;
-    // An engine not seen to take the sign-in this way keeps its runs on the computer.
-    if (!(await engineVerdicts?.placeable(engine))) return undefined;
-    // A sign-in this computer cannot renew just now would fail the Run on a
-    // worker. On the computer Codex has its own ways to renew it.
-    const usable = async () => {
-      const tokens = await readCodexHostTokens(codexAuthFile(providerState));
-      return tokens !== undefined && codexTokenUsable(tokens.accessToken);
-    };
-    if (!(await usable())) {
-      await renewCodexHostSignIn(
-        codexAuthFile(providerState),
-        await renewal(),
-        placementRenewalWaitMs,
-      );
-      if (!(await usable())) return undefined;
-    }
-    return {
-      credentials: {},
-      signInRefused: (pauseMs) => engineVerdicts?.distrust(engine, pauseMs),
-    };
-  }
-  if (auth.auth_mode != null && auth.auth_mode !== "apikey") return undefined;
-  const key = auth.OPENAI_API_KEY;
-  return typeof key === "string" && key.trim()
-    ? { credentials: { CODEX_API_KEY: key } }
-    : undefined;
-}
-
-interface CodexRenewalInput {
-  readonly environment: Readonly<Record<string, string>>;
-  readonly providerState: HarnessProviderState;
-  readonly source: CodexSourceSelection;
-  readonly launch: CodexLaunch;
-  readonly transport: CodexTransport;
-  readonly workingDirectory: string;
-  /** The self-check's containment. */
-  readonly wrapProcessLaunch?: HarnessProcessLaunchWrapper;
-  /** The end of the self-check's time, or a renewal given up on. */
-  readonly signal?: AbortSignal;
-}
-
-/**
- * The exact copy of Codex that Runs use, set up to renew one account's
- * sign-in. The self-check builds its renewal here too, so a copy is trusted
- * only for what was seen of it.
- */
-async function codexRenewal({
-  log,
-  ...input
-}: CodexRenewalInput & { readonly log?: HarnessLog | undefined }): Promise<CodexRenewal> {
-  const found = codexExecutable(input.launch, input.environment);
-  // An update moves the link it was found by; the copy itself stays.
-  const executable = await realpath(found).catch(() => found);
-  const currentVersion = () => workerVersion(input.launch, executable, input.environment);
-  const version = await currentVersion();
-  // One that was abandoned may still answer while the next is under way.
-  let latest: { answered: boolean } = { answered: false };
-  return {
-    start: async (givenUp) => {
-      const attempt = { answered: false };
-      latest = attempt;
-      if ((await currentVersion()) !== version) throw new CodexReplacedError();
-      await renewCodexSignIn({
-        ...input,
-        launch: { ...input.launch, executable },
-        signal: input.signal ? AbortSignal.any([input.signal, givenUp]) : givenUp,
-      });
-      attempt.answered = true;
-    },
-    // Only what this Runner knows itself: Codex's own words may quote its provider.
-    finished: ({ abandoned, elapsedMs, error, renewed }) =>
-      log?.(renewed ? "info" : "warn", "codex.sign-in-renewal", {
-        executable,
-        version: version ?? null,
-        answered: latest.answered,
-        ...(abandoned ? { abandoned } : {}),
-        elapsedMs,
-        expiryMoved: renewed,
-        ...(error instanceof CodexReplacedError ? { error: error.message } : {}),
-      }),
-  };
-}
-
-class CodexReplacedError extends Error {
-  constructor() {
-    super("The Codex chosen for this sign-in is no longer the one installed");
-  }
-}
-
-/**
- * Has the computer's own Codex renew its ChatGPT sign-in: the same start as
- * inspecting the account, asking `account/read` for its ordinary refresh.
- * Once asked, Codex is left to answer however long it takes: the provider may
- * already have retired the old sign-in before Codex has written the new one.
- * Only `signal` ends it.
- * Runs only through the sign-in's one coordinator (`CodexHostSignIn`).
- */
-export async function renewCodexSignIn(input: CodexRenewalInput): Promise<void> {
-  input.signal?.throwIfAborted();
-  const lifetime = new AbortController();
-  const stop = () => lifetime.abort(input.signal?.reason);
-  input.signal?.addEventListener("abort", stop, { once: true });
-  let client: CodexStdioClient | undefined;
-  try {
-    const { launch, transport, providerState, workingDirectory } = input;
-    const environment = await codexProcessEnvironment(
-      input.environment,
-      providerState,
-      input.source,
-      { launch, transport, signal: lifetime.signal, workingDirectory },
-    );
-    client = await CodexStdioClient.start({
-      appServerArgs: codexProcessArgs(providerState),
-      transport,
-      cwd: workingDirectory,
-      environment,
-      launch,
-      onFailure: () => undefined,
-      onMethodMessage: () => undefined,
-      ...(input.wrapProcessLaunch ? { wrapProcessLaunch: input.wrapProcessLaunch } : {}),
-      signal: lifetime.signal,
-    });
-    await initializeCodexClient(
-      client,
-      {
-        capabilities: { experimentalApi: true },
-        clientInfo: { name: "Opensteer", title: "Opensteer", version: "0.0.0" },
-      },
-      { verifyVersion: false },
-    );
-    await client.request("account/read", { refreshToken: true }, null);
-  } finally {
-    input.signal?.removeEventListener("abort", stop);
-    lifetime.abort(new Error("Codex renewal completed"));
-    await client?.close().catch(() => undefined);
-  }
-}
-
-export async function codexWorkerLaunch(
-  context: HarnessWorkerContext,
-  source: CodexSourceSelection,
-  engine: WorkerEngine,
-  renewal: () => Promise<CodexRenewal>,
-): Promise<HarnessWorkerLaunch | undefined> {
-  const signIn = await codexWorkerSignIn(context, source, engine, renewal);
-  if (!signIn) return undefined;
-  let config = "";
-  if (context.providerState.kind === "ambient") {
-    const home = codexAmbientHome(context.environment);
-    const ambient = home === undefined ? undefined : await codexWorkerConfigToml(home);
-    if (ambient === undefined) return undefined;
-    config = ambient;
-  } else if (source.sourceId === codexCompatibleSourceId && source.baseUrl) {
-    config = codexCompatibleConfigToml(source.baseUrl);
-  }
-  return {
-    ...signIn,
-    executable: engine.executable,
-    store: context.providerState.store.directory,
-    homeVariable: "CODEX_HOME",
-    directories: { CODEX_SQLITE_HOME: "sqlite" },
-    links: codexStoreLinkedEntries,
-    files: { "config.toml": config },
-  };
-}
-
-/** Signs a worker's app-server in, in memory only, with the computer's current access token. */
-async function signInWithHostTokens(
-  client: CodexStdioClient,
-  hostSignIn: CodexHostSignIn,
-  cwd: string,
-  transport: CodexTransport,
-): Promise<void> {
-  const configRead = requireObject(
-    await client.request("config/read", { cwd, includeLayers: false }, transport.startupTimeoutMs),
-    "config/read result",
-  );
-  const effectiveConfig = requireObject(configRead.config, "config/read result.config");
-  if (effectiveConfig.cli_auth_credentials_store !== "ephemeral")
-    throw protocolError("Codex could not keep the worker sign-in in memory");
-  const tokens = await hostSignIn.current();
-  const login = await client
-    .request(
-      "account/login/start",
-      { type: "chatgptAuthTokens", ...tokens },
-      transport.startupTimeoutMs,
-    )
-    .catch((error: unknown) => {
-      // Codex's own answer, as opposed to a process that is gone or too slow.
-      if (!(error instanceof OpensteerError) || error.details?.rpcCode === undefined) throw error;
-      throw protocolError(error.message, {
-        cause: error,
-        details: { rpcCode: error.details.rpcCode, workerSignIn: "refused" },
-      });
-    });
-  if (requireObject(login, "worker sign-in").type !== "chatgptAuthTokens")
-    throw protocolError("Codex did not accept the worker sign-in", {
-      details: { workerSignIn: "refused" },
-    });
-}
 
 /**
  * The environment a Codex process of this profile runs in. An ambient profile
@@ -6849,18 +6394,6 @@ async function codexThreadRuntimeConfig(
   );
   const effectiveConfig = requireObject(configRead.config, "config/read result.config");
   assertCodexCommandEnvironment(effectiveConfig);
-  if (context.worker && context.environment.CODEX_API_KEY) {
-    if (effectiveConfig.cli_auth_credentials_store !== "ephemeral")
-      throw protocolError("Codex could not keep the worker sign-in in memory");
-    client.registerDiagnosticSecret(context.environment.CODEX_API_KEY);
-    const login = await client.request(
-      "account/login/start",
-      { type: "apiKey", apiKey: context.environment.CODEX_API_KEY },
-      timeoutMs,
-    );
-    if (requireObject(login, "worker sign-in").type !== "apiKey")
-      throw protocolError("Codex did not accept the worker sign-in");
-  }
   const configuredMcpServers = isRecord(effectiveConfig.mcp_servers)
     ? effectiveConfig.mcp_servers
     : {};
@@ -7012,8 +6545,12 @@ function codexMcpTools(tools: readonly string[]): ReadonlyMap<string, readonly s
 const mcpStatusPageLimit = 64;
 
 /**
- * Opensteer's servers are connected with exactly the tools this Run has. The
- * person's own servers are theirs and listed only to page past them.
+ * Opensteer's servers are connected with exactly the tools this Run has.
+ *
+ * Codex refuses by itself to open a conversation while a server marked `required` is down, but one
+ * its policy does not allow it leaves out without a word, and a tool the policy turns off or an
+ * older Host does not serve is simply absent. Asking by name reads the connection the conversation
+ * already has, so the person's own servers are neither waited for nor started a second time.
  */
 async function assertOpensteerMcpServers(
   client: CodexStdioClient,
@@ -7021,56 +6558,64 @@ async function assertOpensteerMcpServers(
   context: HarnessSessionContext,
   timeoutMs: number,
 ): Promise<void> {
-  const expected = new Map(
-    [...codexMcpTools(context.agentTools.tools)].map(([name, tools]) => [name, new Set(tools)]),
-  );
-  const connected = new Set<string>();
-  let cursor: string | undefined;
-  for (let page = 0; page < mcpStatusPageLimit; page += 1) {
-    const response = requireObject(
-      await client.request(
-        "mcpServerStatus/list",
-        { detail: "full", threadId, ...(cursor === undefined ? {} : { cursor }) },
-        timeoutMs,
-      ),
-      "mcpServerStatus/list result",
-    );
-    if (!Array.isArray(response.data)) {
-      throw protocolError("Codex returned an invalid MCP server inventory");
+  const expected = codexMcpTools(context.agentTools.tools);
+  const missing = new Set(expected.keys());
+  for (const serverName of missing) {
+    let cursor: string | undefined;
+    // A Codex from before `serverName` ignores it and pages through every server instead, so its
+    // first pages can answer for both of Opensteer's.
+    for (let page = 0; missing.size > 0 && page < mcpStatusPageLimit; page += 1) {
+      const response = requireObject(
+        await client.request(
+          "mcpServerStatus/list",
+          {
+            detail: "toolsAndAuthOnly",
+            serverName,
+            threadId,
+            ...(cursor === undefined ? {} : { cursor }),
+          },
+          timeoutMs,
+        ),
+        "mcpServerStatus/list result",
+      );
+      if (!Array.isArray(response.data)) {
+        throw protocolError("Codex returned an invalid MCP server inventory");
+      }
+      response.data.forEach((value, index) => {
+        const status = requireObject(value, `MCP server status ${index}`);
+        const name = requireString(status.name, `MCP server ${index}.name`);
+        const planned = expected.get(name);
+        // Null says Codex is not connected; an older Codex does not have the field.
+        if (!planned || status.serverInfo === null) return;
+        const actual = Object.keys(requireObject(status.tools, `MCP server ${name}.tools`));
+        const missingTools = planned.filter((tool) => !actual.includes(tool));
+        const extraTools = actual.filter((tool) => !planned.includes(tool));
+        const toolsError = optionalString(status.toolsError);
+        if (toolsError || missingTools.length > 0 || extraTools.length > 0) {
+          throw protocolError(
+            "Codex has different Opensteer tools than this task needs. Update Opensteer on every computer and try again. If that does not help, a setting or policy of this Codex may turn some of them off.",
+            {
+              details: {
+                extraTools,
+                missingTools,
+                server: name,
+                ...(toolsError ? { toolsError } : {}),
+              },
+            },
+          );
+        }
+        missing.delete(name);
+      });
+      if (response.nextCursor === null || response.nextCursor === undefined) break;
+      cursor = requireString(response.nextCursor, "mcpServerStatus/list nextCursor");
     }
-    response.data.forEach((value, index) => {
-      const status = requireObject(value, `MCP server status ${index}`);
-      const name = requireString(status.name, `MCP server ${index}.name`);
-      const expectedTools = expected.get(name);
-      if (!expectedTools) return;
-      const tools = requireObject(status.tools, `MCP server ${name}.tools`);
-      if (!Array.isArray(status.resources) || !Array.isArray(status.resourceTemplates)) {
-        throw protocolError(`MCP server ${name} returned an invalid capability inventory`);
-      }
-      if (status.serverInfo === null) {
-        throw protocolError(`Required Opensteer MCP server ${name} is not connected`);
-      }
-      if (status.resources.length > 0 || status.resourceTemplates.length > 0) {
-        throw protocolError(`Opensteer MCP server ${name} exposed unsupported resources`);
-      }
-      const actualTools = Object.keys(tools);
-      const missingTools = [...expectedTools].filter((tool) => !actualTools.includes(tool));
-      const extraTools = actualTools.filter((tool) => !expectedTools.has(tool));
-      if (missingTools.length > 0 || extraTools.length > 0) {
-        throw protocolError(`Opensteer MCP server ${name} exposed an unexpected tool contract`, {
-          details: { extraTools, missingTools },
-        });
-      }
-      connected.add(name);
-    });
-    if (connected.size === expected.size) return;
-    if (response.nextCursor === null || response.nextCursor === undefined) break;
-    cursor = requireString(response.nextCursor, "mcpServerStatus/list nextCursor");
+    if (missing.has(serverName)) {
+      throw protocolError(
+        "Codex opened the conversation without Opensteer's tools. Try again. If that does not help, a setting or policy of this Codex may not allow them.",
+        { details: { missingServers: [...missing] } },
+      );
+    }
   }
-  const missingServers = [...expected.keys()].filter((name) => !connected.has(name));
-  throw protocolError(`Codex did not connect every required Opensteer MCP server`, {
-    details: { missingServers },
-  });
 }
 
 function codexMcpConfigPath(name: string, property: string): string {
@@ -8479,164 +8024,6 @@ function codexMcpElicitationSupportsSessionPersist(params: JsonObject): boolean 
   if (persist === "session") return true;
   if (Array.isArray(persist)) return persist.includes("session");
   return isCodexMcpToolApprovalElicitation(params);
-}
-
-function parseMcpElicitationForm(rawSchema: unknown):
-  | {
-      readonly fields: RequestFormField[];
-      readonly metaFields: readonly PendingElicitationFormField[];
-    }
-  | undefined {
-  if (!isRecord(rawSchema) || !isRecord(rawSchema.properties)) return undefined;
-  const requiredSet = new Set(
-    Array.isArray(rawSchema.required)
-      ? rawSchema.required.filter((entry): entry is string => typeof entry === "string")
-      : [],
-  );
-  const fields: RequestFormField[] = [];
-  const metaFields: PendingElicitationFormField[] = [];
-  for (const [id, rawProperty] of Object.entries(rawSchema.properties)) {
-    if (!id || !isRecord(rawProperty)) continue;
-    const prompt =
-      optionalString(rawProperty.title)?.trim() ||
-      optionalString(rawProperty.description)?.trim() ||
-      id;
-    const required = requiredSet.has(id);
-    const propType = optionalString(rawProperty.type);
-    if (propType === "boolean") {
-      fields.push({
-        choices: [
-          { label: "Yes", value: "true" },
-          { label: "No", value: "false" },
-        ],
-        custom: false,
-        id,
-        multiSelect: false,
-        prompt,
-        secret: false,
-      });
-      metaFields.push({ id, kind: "boolean", required });
-      continue;
-    }
-    if (propType === "array") {
-      const items = isRecord(rawProperty.items) ? rawProperty.items : undefined;
-      const choices = extractMcpEnumChoices(items);
-      fields.push({
-        ...(choices ? { choices } : {}),
-        custom: !choices,
-        id,
-        multiSelect: true,
-        prompt,
-        secret: false,
-      });
-      metaFields.push({ id, kind: "multi-enum", required });
-      continue;
-    }
-    if (propType === "integer" || propType === "number") {
-      fields.push({
-        custom: true,
-        id,
-        multiSelect: false,
-        prompt,
-        secret: false,
-      });
-      metaFields.push({ id, kind: propType, required });
-      continue;
-    }
-    const choices = extractMcpEnumChoices(rawProperty);
-    fields.push({
-      ...(choices ? { choices } : {}),
-      custom: !choices,
-      id,
-      multiSelect: false,
-      prompt,
-      secret: false,
-    });
-    metaFields.push({ id, kind: "string", required });
-  }
-  return { fields, metaFields };
-}
-
-function extractMcpEnumChoices(
-  schema: JsonObject | undefined,
-): Array<{ description?: string; label: string; value: string }> | undefined {
-  if (!schema) return undefined;
-  const oneOf = Array.isArray(schema.oneOf)
-    ? schema.oneOf
-    : Array.isArray(schema.anyOf)
-      ? schema.anyOf
-      : undefined;
-  if (oneOf && oneOf.length > 0) {
-    const choices = oneOf.flatMap((entry) => {
-      if (!isRecord(entry) || typeof entry.const !== "string") return [];
-      const label = optionalString(entry.title)?.trim() || entry.const;
-      return [{ label, value: entry.const }];
-    });
-    if (choices.length > 0) return choices;
-  }
-  if (Array.isArray(schema.enum) && schema.enum.length > 0) {
-    const names = Array.isArray(schema.enumNames) ? schema.enumNames : [];
-    const choices = schema.enum.flatMap((entry, index) => {
-      if (typeof entry !== "string") return [];
-      const label = typeof names[index] === "string" && names[index] ? names[index] : entry;
-      return [{ label, value: entry }];
-    });
-    if (choices.length > 0) return choices;
-  }
-  return undefined;
-}
-
-function coerceMcpElicitationFormContent(
-  fields: readonly PendingElicitationFormField[],
-  answers: RequestFormAnswers,
-): JsonObject {
-  const byId = new Map(fields.map((field) => [field.id, field]));
-  for (const id of Object.keys(answers)) {
-    if (!byId.has(id)) {
-      throw new OpensteerError({
-        code: "bad_request",
-        message: `Unexpected answer for Codex elicitation field ${id}`,
-      });
-    }
-  }
-  const content: JsonObject = {};
-  for (const field of fields) {
-    const values = answers[field.id];
-    if (!values || values.length === 0) {
-      if (field.required) {
-        throw new OpensteerError({
-          code: "bad_request",
-          message: `Missing answer for Codex elicitation field ${field.id}`,
-        });
-      }
-      continue;
-    }
-    const first = values[0]!;
-    switch (field.kind) {
-      case "boolean":
-        content[field.id] = first === "true" || first.toLowerCase() === "yes";
-        break;
-      case "integer":
-      case "number": {
-        const parsed = Number(first);
-        if (!Number.isFinite(parsed) || (field.kind === "integer" && !Number.isInteger(parsed))) {
-          throw new OpensteerError({
-            code: "bad_request",
-            message: `Invalid numeric answer for Codex elicitation field ${field.id}`,
-          });
-        }
-        content[field.id] = parsed;
-        break;
-      }
-      case "multi-enum":
-        content[field.id] = [...values];
-        break;
-      case "string":
-        content[field.id] = first;
-        break;
-    }
-  }
-  return content;
 }
 
 const codexResumeArchivedPattern =

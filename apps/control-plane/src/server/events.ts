@@ -19,6 +19,8 @@ export const accountEvents = {
   "account.cloud_computer.unstable": "warn",
   /** A ready Cloud Computer has not sent its health report for an hour. */
   "account.cloud_computer.report_missing": "warn",
+  /** A Cloud Computer's lapse is over. It is kept until a person deletes it. */
+  "account.cloud_computer.deletion_due": "warn",
   /** A Cloud Computer's health report names a problem that needs someone. */
   "account.cloud_computer.unhealthy": "warn",
   /** A billing pass step failed; it is retried every 60 seconds. */

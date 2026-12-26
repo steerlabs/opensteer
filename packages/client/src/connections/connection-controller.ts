@@ -65,6 +65,16 @@ export interface ClientConnection {
 export interface ClientSession {
   readonly connection: ClientConnection;
 }
+/** Calls `listener` each time the Home is reached, the first time too. */
+export function onReached(connection: ClientConnection, listener: () => void): () => void {
+  let reached = connection.getSnapshot().readyRevision;
+  return connection.subscribe(() => {
+    const now = connection.getSnapshot().readyRevision;
+    if (now === reached) return;
+    reached = now;
+    listener();
+  });
+}
 export interface ConnectionAttempt {
   readonly signal: AbortSignal;
   readonly epoch: number;
@@ -115,7 +125,7 @@ export interface ConnectionControllerOptions {
 }
 
 const defaultOfflineBackoffBaseMs = 1_500;
-const defaultOfflineBackoffMaximumMs = 15_000;
+export const defaultOfflineBackoffMaximumMs = 15_000;
 
 /** Abort reasons that end a probe without failing the lease. */
 const probeAnsweredByProgress = new Error("A frame arrived while the probe was outstanding");
@@ -280,6 +290,9 @@ class SessionConnectionController implements ConnectionController {
   stop = (): void => {
     this.#recovery++;
     this.#desired = false;
+    this.#attempt = 0;
+    this.#unreadable = 0;
+    this.#retryNotBefore = 0;
     this.#cancel();
     this.#clearHold();
     this.#publish({ phase: "idle", trying: false, showInterruption: false, issue: null });
@@ -328,7 +341,15 @@ class SessionConnectionController implements ConnectionController {
   #suspended(): boolean {
     return this.#state.visibility === "background" && !this.#keepsAlive();
   }
-  #cancel(clearScope = false): void {
+  #cancel(clearScope = false, unreadable = false): void {
+    if (this.#lease) {
+      // Only a connection that lasted ends the slowing down. One that synced and failed at once, on a
+      // frame this app cannot read, would otherwise be made again every fraction of a second. One that
+      // ended any other way was no such failure.
+      const lasted = Date.now() - (this.#state.lastConnectedAt ?? 0) >= 10_000;
+      if (lasted) this.#attempt = 0;
+      if (lasted || !unreadable) this.#unreadable = 0;
+    }
     if (this.#retry) clearTimeout(this.#retry);
     if (this.#idle) clearTimeout(this.#idle);
     this.#retry = null;
@@ -396,8 +417,6 @@ class SessionConnectionController implements ConnectionController {
       if (this.#lease === lease) return;
       this.#recovery++;
       this.#lease = lease;
-      if (this.#unreadable) this.#attempt = 0;
-      this.#unreadable = 0;
       this.#clearHold();
       this.#publish({
         phase: "ready",
@@ -498,19 +517,13 @@ class SessionConnectionController implements ConnectionController {
     };
   }
   #failed(failure: ClientFailure, explicit = false): void {
-    if (
-      this.#state.phase === "ready" &&
-      this.#state.lastConnectedAt !== null &&
-      Date.now() - this.#state.lastConnectedAt >= 10_000
-    )
-      this.#attempt = 0;
     const accessLost =
       failure.code === "unauthorized" ||
       (!failure.retryable &&
         ((failure.provenance === "host" && ["forbidden", "not_found"].includes(failure.code)) ||
           failure.reason === "identity-mismatch"));
     const epoch = this.#state.epoch + 1;
-    this.#cancel(accessLost);
+    this.#cancel(accessLost, failure.reason === "unreadable-frame");
     if (!this.#desired || this.#state.epoch !== epoch) return;
     if (!failure.retryable && failure.kind !== "cancelled") {
       this.#clearHold();

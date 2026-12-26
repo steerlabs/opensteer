@@ -1,3 +1,4 @@
+import { useScreenVisible } from "./screen-visible.js";
 import { useEffect, useMemo, useState } from "react";
 import type { HostClient, HostSnapshot } from "../host/client.js";
 import { SubagentCache } from "../host/subagent-model.js";
@@ -60,15 +61,21 @@ export function useBackgroundOutput(
   hostClient: Pick<HostClient, "readBackgroundWork">,
   threadId: string | null,
 ): ReadonlyMap<string, string> | null {
+  const visible = useScreenVisible(threadId !== null);
   const [output, setOutput] = useState<ReadonlyMap<string, string> | null>(null);
+  // Keep the last output on screen until its replacement arrives after a pause.
+  useEffect(() => () => setOutput(null), [hostClient, threadId]);
   useEffect(() => {
-    if (threadId === null) return;
+    if (threadId === null || !visible) return;
     const lifetime = new AbortController();
     const read = async (): Promise<void> => {
       // A read that fails says nothing new; the next one may.
-      await hostClient
-        .readBackgroundWork(threadId, lifetime.signal)
-        .then(setOutput, () => undefined);
+      await hostClient.readBackgroundWork(threadId, lifetime.signal).then(
+        (value) => {
+          if (!lifetime.signal.aborted) setOutput(value);
+        },
+        () => undefined,
+      );
       if (!lifetime.signal.aborted) timer = setTimeout(read, outputEveryMs);
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -76,8 +83,7 @@ export function useBackgroundOutput(
     return () => {
       lifetime.abort();
       clearTimeout(timer);
-      setOutput(null);
     };
-  }, [hostClient, threadId]);
+  }, [hostClient, threadId, visible]);
   return output;
 }

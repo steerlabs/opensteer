@@ -141,6 +141,21 @@ export function runnerEnrollmentIssuance(input: {
   return { issuanceTranscript, requestFingerprint };
 }
 
+const advertisedToComputers = {
+  runEventsVersion,
+  usageWindowProviderIds: true,
+  harnessCatalogReconciled: true,
+  harnessCatalogV2: true,
+  catalogSignInAge: true,
+  taskWork: true,
+  harnessDriverUpdates: true,
+  // Kept for 0.1.808: tells a Runner of this tree it may send `confirmed`. Removal order: this
+  // goes last, once no supported Runner keeps the gate that drops `confirmed` without it
+  // (`module-handler.ts` `#send`); dropped earlier, those would stop confirming closes and
+  // every session would end unknown.
+  mcpClosedConfirmed: true,
+} as const;
+
 export class RunnerAuthenticator {
   readonly #challengeLifetimeMs: number;
   readonly #issuancePrivateKey: KeyObject;
@@ -493,26 +508,16 @@ export class RunnerAuthenticator {
     };
   }
 
-  issueChallenge(): RunnerChallenge {
+  /** Released phone apps refuse any challenge field they do not know. */
+  issueChallenge(client: "computer" | "phone" = "computer"): RunnerChallenge {
     return RunnerChallengeSchema.parse({
       challengeId: RunnerChallengeIdSchema.parse(`rch_${randomUUID()}`),
       expiresAt: new Date(this.#now() + this.#challengeLifetimeMs).toISOString(),
       hostSessionId: randomBytes(24).toString("base64url"),
       nonce: randomBytes(32).toString("base64url"),
       type: "host.challenge",
-      runEventsVersion,
       proofFormatVersion: runnerProofFormatVersion,
-      usageWindowProviderIds: true,
-      harnessCatalogReconciled: true,
-      harnessCatalogV2: true,
-      catalogSignInAge: true,
-      taskWork: true,
-      harnessDriverUpdates: true,
-      // Kept for 0.1.808: tells a Runner of this tree it may send `confirmed`. Removal order: this
-      // goes last, once no supported Runner keeps the gate that drops `confirmed` without it
-      // (`module-handler.ts` `#send`); dropped earlier, those would stop confirming closes and
-      // every session would end unknown.
-      mcpClosedConfirmed: true,
+      ...(client === "phone" ? {} : advertisedToComputers),
     });
   }
 

@@ -33,7 +33,11 @@ var (
 // inspector in a service with a signal. Through one, a same-user program could
 // read a service's memory, which holds the Runner's bridge tokens, and drive
 // the desktop's computer use helper without an approval the Host checked.
-var interpreterFlags = []string{"--disable-sigusr1"}
+//
+// --max-semi-space-size=16 keeps the space for new objects at 32 MB, as in the
+// plugin engine. V8 otherwise lets it grow to 128 MB under load, and a service
+// that has gone quiet again keeps it.
+var interpreterFlags = []string{"--disable-sigusr1", "--max-semi-space-size=16"}
 
 func main() {
 	if err := run(); err != nil {

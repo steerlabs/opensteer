@@ -199,6 +199,7 @@ export function cloudComputerFixture(
     cipher,
     stripe,
     now: () => now,
+    deletesLapsed: true,
   };
   const cloud = new CloudComputerStore(database, cloudOptions);
   const connectProvider = new MemoryConnectProvider();

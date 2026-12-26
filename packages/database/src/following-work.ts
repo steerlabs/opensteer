@@ -40,11 +40,6 @@ import { moveWatchActivation, watchEndUnconfirmed } from "./trigger-store.js";
  * The person can still have either go on at the main computer (`continueAtMainComputer`).
  */
 
-/** Not a memory job: those are placed by themselves, with the choice made for them. */
-const anchorsNoSystemJob = sql<boolean>`not exists (
-  select 1 from triggers system_job
-  where system_job.anchor_thread_id = threads.id and system_job.system_role is not null)`;
-
 /** Marks what follows the main computer away from `environmentIds`. Agent home is still the former one's. */
 export async function markFollowingTasks(
   transaction: Transaction<DatabaseSchema>,
@@ -56,7 +51,6 @@ export async function markFollowingTasks(
     .select(["id", "folder"])
     .where("environmentId", "in", environmentIds)
     .where("removedAt", "is", null)
-    .where(anchorsNoSystemJob)
     .orderBy("id")
     .forNoKeyUpdate()
     .execute();
@@ -584,7 +578,6 @@ export async function followingWork(
     .where("executionEnvironments.runnerId", "=", agentHome.computerId)
     .where("threads.createdBy", "=", ownerId)
     .where("threads.removedAt", "is", null)
-    .where(anchorsNoSystemJob)
     .groupBy("threads.folder")
     .orderBy("threads.folder")
     .execute();

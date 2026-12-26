@@ -12,9 +12,10 @@ import type { TranscriptState } from "./thread-transcript-store.js";
  * in the mobile file header for bounded startup reads. 73 reloads shells that could have dropped
  * group IDs or whole task rows while keeping the cursor past their last change. 74: likewise, a
  * version that did not know the shell's `main-computer` row dropped it and kept an ended pause. 75: a
- * task's work counts the tasks that ask under another name.
+ * task's work counts the tasks that ask under another name. 76: a version that did not know chats
+ * saved them as ordinary tasks.
  */
-export const personalCacheFormat = 75;
+export const personalCacheFormat = 76;
 
 export interface PersonalCacheScope {
   readonly deploymentId: string;
@@ -36,6 +37,8 @@ export type PersonalStreamCheckpoint = {
   | {
       readonly kind: "detail";
       readonly cursor: PersonalResumeCursor;
+      /** Read with its long work folded. Absent, some of its steps may be missing without a mark. */
+      readonly folded?: true;
       readonly state: NonNullable<TranscriptState["snapshot"]>;
     }
   /**

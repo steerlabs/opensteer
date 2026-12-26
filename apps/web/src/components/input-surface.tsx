@@ -2,7 +2,13 @@ import { useShowsAsks } from "./asks-in-view.js";
 import { RequestExtras, RequestExtrasSlot } from "./request-extras.js";
 import { commandRequestView, requestDecision } from "@opensteer/client/host";
 import { clientScopeKey } from "@opensteer/client/connections";
-import { assertMessageLogin, enqueueDraft, hostMessageOutbox } from "@opensteer/client/host";
+import {
+  assertMessageLogin,
+  enqueueDraft,
+  hostMessageOutbox,
+  startedTask,
+  taskStart,
+} from "@opensteer/client/host";
 import { presentClientIssue, feedbackActions } from "@opensteer/client/feedback";
 import { browserNoticeDismissals } from "./usage-notice.js";
 import { compactionKeepLabel, compactionOfferText } from "@opensteer/client/host";
@@ -58,7 +64,7 @@ import { sendMessageCommand, storageUnavailable } from "../host/message-outbox.j
 import { ActionLine } from "./action-line.js";
 import { OperationRequestPanel, useOperationRequest } from "./agent-work.js";
 import { CommandRequestPanel } from "./command-request-panel.js";
-import { requestAnswer, useAction } from "./use-action.js";
+import { Refusal, requestAnswer, useAction } from "./use-action.js";
 import { VoiceButton, VoiceDock } from "./voice.js";
 import { ThreadBrowserRequestAction } from "./thread-browser-access-action.js";
 import { ThreadBrowserSignInAction } from "./thread-browser-sign-in-action.js";
@@ -232,6 +238,10 @@ export function InputSurface({
     if (!body.trim() && attachments.length === 0 && places.length === 0) return;
     if (!outbox) throw storageUnavailable();
     if (!scope || !draftKey || !draftRevision) throw storageUnavailable();
+    // A reply to a task still being made goes once the Home has it, and not at all without it.
+    const start = taskStart(outbox.getSnapshot(), threadId);
+    if (start && !(await startedTask(outbox, hostClient.connection, start.localId)))
+      throw new Refusal("This task hasn’t started yet.");
     const login = clientScopeKey(scope)!;
     const assertCurrent = () => {
       assertMessageLogin(scope, hostClient.connection.getSnapshot().scope);
@@ -268,7 +278,8 @@ export function InputSurface({
   const asked = docked ? dock.question : question;
   const questionKey = useQuestionSessionKey(asked?.surface.request ?? null);
   const answering = useAnswersInComposer(threadId, questionKey);
-  const messageHidden = composerHidden || (docked && dock.composerHidden) || answering;
+  const formInstead = composerHidden || (docked && dock.composerHidden);
+  const messageHidden = formInstead || answering;
   // A Host that reopens a Done task for its writer keeps the composer; an older one asks first.
   if (done && !quietTasksAvailable) {
     return (
@@ -309,9 +320,7 @@ export function InputSurface({
         {awayLine && ((docked && dock.items.length > 0) || (answering && asked)) ? (
           <ComposerNotice about="away" title={awayLine} tone="waiting" />
         ) : null}
-        {composerHidden || (docked && dock.composerHidden) ? null : (
-          <VoiceDock hidden={voiceHidden} />
-        )}
+        {formInstead ? null : <VoiceDock hidden={voiceHidden} />}
         {answering && asked ? (
           <AnswerField
             composer
@@ -329,6 +338,21 @@ export function InputSurface({
             {...(stopLabel === undefined ? {} : { stopLabel })}
             stopping={stopping}
           />
+        ) : null}
+        {/* The message box holds the one Stop there is, so a form in its place keeps it. */}
+        {formInstead && running && onStop ? (
+          <div className="input-surface__stop">
+            <button
+              className="btn btn--small btn--ghost"
+              disabled={stopping || readOnly || awayLine !== null}
+              onClick={() => void onStop()}
+              title={awayLine ?? undefined}
+              type="button"
+            >
+              <Icon name="stop" />
+              {stopLabel ?? "Stop"}
+            </button>
+          </div>
         ) : null}
         <div hidden={messageHidden}>
           {freshContext ? (

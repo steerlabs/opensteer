@@ -104,8 +104,9 @@ describe("Home UI build cache", () => {
     await expect(cache.store(homeA, manifest, fetch, { signal: signal() })).rejects.toThrow(
       `${a} does not match`,
     );
-    // Not the third file.
-    expect(steps).toEqual([`asked ${a}`, `asked ${b}`, `stopped ${b}`]);
+    // The two start side by side, in either order. Not the third file.
+    expect(steps.slice(0, 2).sort()).toEqual([`asked ${a}`, `asked ${b}`]);
+    expect(steps.slice(2)).toEqual([`stopped ${b}`]);
     expect(await readdir(path.join(directory, "blobs"))).toEqual([]);
   });
 

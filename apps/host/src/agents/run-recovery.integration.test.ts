@@ -377,6 +377,9 @@ integration.sequential("Run recovery acceptance", () => {
       release: () => writeFile(release, ""),
     };
     fixtureState = value;
+    // Each heartbeat renews the lease, and a lease outlasts three that are lost.
+    const welcome = active.wire!.frames.find(({ frame }) => frame.type === "host.welcome");
+    expect(welcome?.frame.heartbeatIntervalMs).toBe((options.leaseMs ?? 60_000) / 4);
     return value;
   }
   async function queue(current: Fixture, text = "Finish the recovery acceptance task.") {
@@ -501,7 +504,10 @@ integration.sequential("Run recovery acceptance", () => {
     expect(executeFrames(current.active).at(-1)!.inputs).toHaveLength(1);
     expect(nativeMessageInputs(resumed.input)).toHaveLength(1);
     expect(textOf(resumed.input)).toContain(textOf(message.content));
-    expect(textOf(resumed.input)).not.toContain("Finish the recovery acceptance task.");
+    // The engine's own file may lack it.
+    expect(textOf(resumed.input)).toMatch(
+      /Quoted input .*\n.*Finish the recovery acceptance task\./u,
+    );
     await finish(current, runId);
     expect((await attempts(current.active, runId))[1]).toMatchObject({
       outcome: "completed",
@@ -763,34 +769,129 @@ integration.sequential("Run recovery acceptance", () => {
         );
     }, 120_000);
   }
-  it("4. describes unfinished tools and contains their real processes", async () => {
-    const current = await start({
-      engineArguments: ["--recovery-tool"],
-    });
-    const { runId } = await held(current);
-    await current.active.waitForToolStart(runId);
-    const child = (await current.captures()).find((entry) => entry.recoveryChild)!.recoveryChild!;
-    expect(alive(child.pid)).toBe(true);
-    expect(child.scope).toBeTruthy();
-    // What leaves often stands at the end of a command, after what it writes down first.
-    const command = `echo "${"about to send ".repeat(40)}" >> sent.md; sleep 600 # recovery acceptance`;
-    await current.active.host.store.database
-      .updateTable("toolCalls")
-      .set({ arguments: JSON.stringify({ command }) })
+  /** Steps of the present work that the Home knows of, and how much of each was really seen. */
+  async function seenSteps(current: Fixture, runId: RunId) {
+    const { database } = current.active.host.store;
+    const open = await database
+      .selectFrom("toolCalls")
+      .selectAll()
       .where("runId", "=", runId)
       .where("status", "=", "open")
-      .execute();
-    await current.active.restartRunner();
-    const message = await recovery(current, runId);
-    expect(textOf(message.content)).toContain("Started, completion unknown:");
-    expect(textOf(message.content)).toContain("sleep 600 # recovery acceptance");
-    expect(textOf(message.content)).toMatch(/Check before repeating anything with side effects/iu);
-    // The computer ran on, so what the engine had written is there: nothing is quoted again.
-    expect(textOf(message.content)).not.toContain("Quoted input");
-    expect(alive(child.pid)).toBe(false);
-    await finish(current, runId);
-  }, 120_000);
-  it("4a. says after a power loss what a conversation without its last minute lacks", async () => {
+      .executeTakeFirstOrThrow();
+    const steps = [
+      { to: "alex", isError: false, text: "sent", behind: null },
+      { to: "pat", isError: true, text: "Exit code 1", behind: null },
+      // Its mail had left when the stop killed the command, and the engine still wrote this.
+      { to: "kim", isError: true, text: "Exit code 137. The command was cut off.", behind: null },
+      { to: "lee", isError: false, text: "Running in the background", behind: "completed" },
+      { to: "sam", isError: false, text: "Running in the background", behind: "running" },
+    ] as const;
+    for (const [index, { to, isError, text, behind }] of steps.entries()) {
+      const callId = `${open.callId}-${to}`;
+      await database
+        .insertInto("toolCalls")
+        .values({
+          ...open,
+          id: `${open.id}-${to}`,
+          callId,
+          tool: JSON.stringify(open.tool) as never,
+          step: JSON.stringify(open.step) as never,
+          integration: null,
+          arguments: JSON.stringify({ command: `send-the-mail --to ${to}` }) as never,
+          status: "completed",
+          completedAt: new Date(),
+          isError,
+          output: JSON.stringify({ text }) as never,
+          completionOrder: String(index + 1),
+        })
+        .execute();
+      if (!behind) continue;
+      await database
+        .insertInto("executionNodes")
+        .values({
+          id: createId("executionNode"),
+          attemptId: open.attemptId!,
+          runId,
+          status: behind,
+          kind: "task",
+          effort: null,
+          phaseIndex: null,
+          phases: JSON.stringify([]) as never,
+          title: `the mail --to ${to}`,
+          startedAt: new Date(),
+          endedAt: behind === "running" ? null : new Date(),
+          nativeRef: `background-${to}`,
+          originCallId: callId,
+          parentNodeId: null,
+          prompt: null,
+          result: null,
+          sessionRef: null,
+          model: null,
+        })
+        .execute();
+    }
+  }
+  /** "Finished" stands only before what was seen to end well, and each step is named once. */
+  function expectSeenSteps(said: string, sam: RegExp) {
+    const finished = /^- Finished in the present work: /u;
+    const unknown =
+      /^- Failed or was cut off in the present work, unknown whether it took effect: /u;
+    for (const [to, words] of [
+      ["alex", finished],
+      ["pat", unknown],
+      ["kim", unknown],
+      ["lee", finished],
+      ["sam", sam],
+    ] as const)
+      expect(said.split("\n").filter((line) => line.includes(`--to ${to}`))).toEqual([
+        expect.stringMatching(words),
+      ]);
+  }
+  it.each([
+    ["crash", { planned: false, reachable: true }],
+    ["orderly stop", { planned: true, reachable: true }],
+    ["orderly stop, the Home out of reach", { planned: true, reachable: false }],
+  ])(
+    "4. describes unfinished tools and contains their real processes (%s)",
+    async (_, { planned, reachable }) => {
+      const current = await start({
+        engineArguments: ["--recovery-tool"],
+      });
+      const { runId } = await held(current);
+      await current.active.waitForToolStart(runId);
+      const child = (await current.captures()).find((entry) => entry.recoveryChild)!.recoveryChild!;
+      expect(alive(child.pid)).toBe(true);
+      expect(child.scope).toBeTruthy();
+      // What leaves often stands at the end of a command, after what it writes down first.
+      const command = `echo "${"about to send ".repeat(40)}" >> sent.md; sleep 600 # recovery acceptance`;
+      await current.active.host.store.database
+        .updateTable("toolCalls")
+        .set({ arguments: JSON.stringify({ command }) })
+        .where("runId", "=", runId)
+        .where("status", "=", "open")
+        .execute();
+      await seenSteps(current, runId);
+      if (!reachable) current.active.network.block();
+      const restart = current.active.restartRunner(undefined, { planned });
+      if (!reachable) setTimeout(() => current.active.network.unblock(), 3_000);
+      await restart;
+      const message = await recovery(current, runId);
+      expect(textOf(message.content)).toContain("Started, completion unknown:");
+      expect(textOf(message.content)).toContain("sleep 600 # recovery acceptance");
+      expect(textOf(message.content)).toMatch(
+        /Check before repeating anything with side effects/iu,
+      );
+      // The computer ran on, and yet its engine may not have written everything, on a full disk say.
+      // After an orderly stop an older disk can come back.
+      expect(textOf(message.content)).toContain("Quoted input");
+      expect(textOf(message.content)).not.toContain("Your conversation is kept");
+      expectSeenSteps(textOf(message.content), /^- Background task: /u);
+      expect(alive(child.pid)).toBe(false);
+      await finish(current, runId);
+    },
+    120_000,
+  );
+  it("4a. says after a crash what a conversation without its last minute lacks", async () => {
     const current = await start({ child: true, engineArguments: ["--recovery-tool"] });
     const { runId } = await held(current);
     await current.active.waitForToolStart(runId);
@@ -801,54 +902,24 @@ integration.sequential("Run recovery acceptance", () => {
       .select("messages.content")
       .where("threadInputs.runId", "=", runId)
       .executeTakeFirstOrThrow();
-    // What a new start of the computer itself looks like to the Home.
-    const powerLoss = () =>
-      database
-        .updateTable("runAttempts")
-        .set({ machineBootId: "before-the-loss" })
-        .where("runId", "=", runId)
-        .execute();
-    await powerLoss();
-    // The Home saw this step end, and the engine's own file may not have it.
-    const open = await database
-      .selectFrom("toolCalls")
-      .selectAll()
-      .where("runId", "=", runId)
-      .where("status", "=", "open")
-      .executeTakeFirstOrThrow();
-    await database
-      .insertInto("toolCalls")
-      .values({
-        ...open,
-        id: `${open.id}-done`,
-        callId: `${open.callId}-done`,
-        tool: JSON.stringify(open.tool) as never,
-        step: JSON.stringify(open.step) as never,
-        integration: null,
-        arguments: JSON.stringify({ command: "send-the-mail --to alex" }) as never,
-        status: "completed",
-        completedAt: new Date(),
-        isError: false,
-        output: JSON.stringify({ text: "sent" }) as never,
-        completionOrder: "1",
-      })
-      .execute();
+    // The Home saw these steps, and the engine's own file may not have them.
+    await seenSteps(current, runId);
     await current.active.crashRunner(async () => {}, { killSupervisors: true });
     const said = textOf((await recovery(current, runId)).content);
     expect(said).toContain("Your conversation may have lost the messages below");
     expect(said).toContain(textOf(input.content));
-    expect(said).toMatch(/Finished in the present work: .*send-the-mail --to alex/u);
+    expectSeenSteps(said, /^- Background task: /u);
     // A second crash says it again, and does not quote the first note.
     const first = (await recovery(current, runId)).id;
     await waitFor(
       async () => (await inputState(current.active, first)).state === "delivered",
       "the note is read",
     );
-    await powerLoss();
     await current.active.crashRunner(async () => {}, { killSupervisors: true });
     const again = textOf((await recovery(current, runId, 3)).content);
     expect(again).toContain(textOf(input.content));
     expect(again.match(/Quoted input/gu)).toHaveLength(1);
+    expectSeenSteps(again, /unknown whether it took effect: /u);
     await finish(current, runId);
   }, 120_000);
   it("5. cancels a lost live approval and accepts a fresh approval", async () => {
@@ -2382,6 +2453,8 @@ integration.sequential("Run recovery acceptance", () => {
   it("dispatches another task's queued work at once beside a Run whose outcome the Host settles later", async () => {
     let retiredRun: RunId | undefined;
     const current = await start({
+      // For a heartbeat every three seconds. No lease runs out here: its clock stands still.
+      leaseMs: 12_000,
       filter(direction, frame) {
         if (direction !== "runner" || frame.type !== "runner.event") return true;
         const event = eventSchema.parse(frame.event);
@@ -2412,17 +2485,20 @@ integration.sequential("Run recovery acceptance", () => {
     const first = eventSchema.parse(original.event);
     await current.release();
     const before = wire.frames.length;
-    await waitFor(
-      async () =>
-        wire.frames
-          .slice(before)
-          .some(
-            ({ frame }) =>
-              frame.type === "runner.heartbeat" &&
-              !z.array(z.string()).parse(frame.activeRunIds).includes(runId),
-          ),
-      "Runner keeps heartbeating after its unreported outcome",
-    );
+    // The Host takes heartbeats one at a time and answers each: with its second answer it is done
+    // with the first heartbeat that left the Run out.
+    await waitFor(async () => {
+      const since = wire.frames.slice(before).map(({ frame }) => frame);
+      const without = since.findIndex(
+        (frame) =>
+          frame.type === "runner.heartbeat" &&
+          !z.array(z.string()).parse(frame.activeRunIds).includes(runId),
+      );
+      const answers = since.filter(
+        (frame, index) => index > without && frame.type === "host.connection.lease-renewed",
+      );
+      return without >= 0 && answers.length >= 2;
+    }, "Runner keeps heartbeating after its unreported outcome");
     expect((await row(current.active, runId)).status).toBe("running");
     await current.active.host.store.failRunForRefusedRunnerEvent({
       bindingGeneration: first.bindingGeneration,

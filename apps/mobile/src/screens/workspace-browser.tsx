@@ -154,7 +154,7 @@ import { browserOrigin, isTabsGrid } from "../navigation-places.js";
 import { browserExit, enterTopLevel, leaveBrowser, placeTarget } from "../top-level.js";
 import { DeploymentGate } from "./deployment-gate.js";
 import { Screen } from "../ui/screen.js";
-import { useScreenPresence, type PagePresence } from "../ui/page-presence.js";
+import { useScreenDrawn, useScreenPresence, type PagePresence } from "../ui/page-presence.js";
 import { TabSwipeLayer } from "../browser/tab-swipe-stage.js";
 import { NewTaskPane } from "./new-task.js";
 import { ThreadTitlePill } from "./thread-header.js";
@@ -849,6 +849,13 @@ function Focused(
     },
     [navigation],
   );
+  // A manager is set up on Home, never beside a page: one taken back here is in its draft there.
+  const onManager = useCallback(
+    (manager: boolean) => {
+      if (manager) enterTopLevel(navigation, { name: "Home", params: { deploymentId, manager } });
+    },
+    [deploymentId, navigation],
+  );
 
   // A new tab asked for from this page's bar answers over the page.
   const here = useBrowserHere(hostClient, deploymentId);
@@ -1119,7 +1126,7 @@ function Focused(
       </ConversationLinksProvider>
     ) : viewer.kind === "phone" || viewer.kind === "window" ? (
       <ComputerOwnerView
-        active={props.presence.interactive}
+        presence={props.presence}
         appKey={
           viewer.view.target.kind === "app" ? computerAppIdentityKey(viewer.view.target.app) : null
         }
@@ -1195,6 +1202,7 @@ function Focused(
               <NewTaskCompanion
                 deploymentId={deploymentId}
                 hostClient={hostClient}
+                onManager={onManager}
                 onStarted={onStarted}
               />
             ),
@@ -1667,6 +1675,7 @@ const AppTab = memo(function AppTab(props: {
 }): ReactNode {
   const { pluginId, hostClient, onTyping, pair } = props;
   const focused = useIsFocused();
+  const drawn = useScreenDrawn();
   const handleAppUiAction = useAppUiActionHandler(
     hostClient.getSnapshot().deploymentId ?? "",
     hostClient,
@@ -1700,8 +1709,9 @@ const AppTab = memo(function AppTab(props: {
     onTyping(typing);
     return () => onTyping(false);
   }, [onTyping, typing]);
-  // A covered page could run a second copy; locking the phone must not lose the app's state.
-  if (!focused) return null;
+  // Under another screen it could run a second copy. A sheet over it or locking the phone must not
+  // lose the app's state.
+  if (!drawn) return null;
   const clear = {
     paddingBottom: chrome.bottom,
     paddingLeft: chrome.left,
@@ -1724,6 +1734,7 @@ const AppTab = memo(function AppTab(props: {
           onUiAction={handleAppUiAction}
           pluginId={pluginId}
           tab={tab}
+          uiActionsEnabled={focused}
         />
       )}
       {props.closeFailure === null ? null : (
@@ -2059,7 +2070,10 @@ const companionPillGap = { above: space[8], below: space[4] } as const;
 
 /** A new task beside the page. It has no route of its own, so it holds the group it starts in. */
 function NewTaskCompanion(
-  props: Pick<ComponentProps<typeof NewTaskPane>, "deploymentId" | "hostClient" | "onStarted">,
+  props: Pick<
+    ComponentProps<typeof NewTaskPane>,
+    "deploymentId" | "hostClient" | "onManager" | "onStarted"
+  >,
 ): ReactNode {
   const [groupId, setGroupId] = useState<string | null>(null);
   return (

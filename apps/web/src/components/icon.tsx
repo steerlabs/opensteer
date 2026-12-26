@@ -137,6 +137,7 @@ const paths = {
   dot: <circle cx="12" cy="12" r="4" fill="currentColor" stroke="none" />,
   download: <path d="M12 4v11m-5-5 5 5 5-5M5 19.5h14" />,
   expand: <path d="M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7" />,
+  shrink: <path d="M19 11h-6V5m0 6 7-7M5 13h6v6m0-6-7 7" />,
   eye: (
     <>
       <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
@@ -326,6 +327,7 @@ const paths = {
       <path d="m13.8 7.2 3 3" />
     </>
   ),
+  power: <path d="M12 3.5v8M7.2 6.3a7.6 7.6 0 1 0 9.6 0" />,
   pushpin: (
     <>
       <path d="M9 4h6l-1 5 3 3v2H7v-2l3-3-1-5Z" />

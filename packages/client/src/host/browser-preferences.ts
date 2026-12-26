@@ -40,6 +40,8 @@ export class BrowserPreferences {
   #choiceLoaded = false;
   #pinned: readonly string[] | null = null;
   #place: string | null = null;
+  /** Null until it is chosen here or read. */
+  #suggestsManager: boolean | null = null;
   readonly #listeners = new Set<() => void>();
   #unwatchStorage: (() => void) | null = null;
   readonly storage: BrowserPreferencesStorage | undefined;
@@ -68,6 +70,7 @@ export class BrowserPreferences {
     this.#suggesting = null;
     this.#pinned = null;
     this.#place = null;
+    this.#suggestsManager = null;
     this.#notify();
   }
   #key(): string | null {
@@ -249,7 +252,7 @@ export class BrowserPreferences {
     if (!keys.some((key) => current.includes(key))) return;
     this.pinnedItems = current.filter((key) => !keys.includes(key));
   }
-  /** Calls back whenever `pinnedItems` or `browserChoice` may read differently. */
+  /** Calls back whenever `pinnedItems`, `browserChoice` or `suggestsManager` may read differently. */
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     // Another window's preferences are heard only while someone here is listening; without anyone,
@@ -264,8 +267,10 @@ export class BrowserPreferences {
           key === null ||
           (choiceKey !== null && key === choiceKey) ||
           (legacyChoiceKey !== null && key === legacyChoiceKey);
-        if (!pinsChanged && !choiceChanged) return;
+        const managerChanged = key === null || key === this.#managerKey();
+        if (!pinsChanged && !choiceChanged && !managerChanged) return;
         if (pinsChanged) this.#pinned = null;
+        if (managerChanged) this.#suggestsManager = null;
         if (choiceChanged) this.#choiceLoaded = false;
         this.#notify();
       });
@@ -340,5 +345,32 @@ export class BrowserPreferences {
     } catch {
       /* The in-memory preference still applies for this session. */
     }
+  }
+  #managerKey(): string | null {
+    return this.#scope
+      ? `opensteer.suggest-manager.v1:${encodeURIComponent(this.#scope.deploymentId)}:${encodeURIComponent(this.#scope.userId)}`
+      : null;
+  }
+  /** Whether this device suggests a personal manager, until it has seen one (`useSuggestsManager`). */
+  get suggestsManager(): boolean {
+    if (this.#suggestsManager === null)
+      try {
+        const key = this.#managerKey();
+        const stored = key ? this.storage?.getItem(key) : null;
+        if (stored != null) this.#suggestsManager = stored !== "false";
+      } catch {
+        /* Storage can be disabled by the person. */
+      }
+    return this.#suggestsManager ?? true;
+  }
+  set suggestsManager(on: boolean) {
+    this.#suggestsManager = on;
+    try {
+      const key = this.#managerKey();
+      if (key) this.storage?.setItem(key, String(on));
+    } catch {
+      /* The in-memory preference still applies for this session. */
+    }
+    this.#notify();
   }
 }

@@ -1,23 +1,19 @@
 import {
   backgroundModelWants,
   catalogDefaultModelSelection,
-  DEFAULT_THREAD_ACCESS_MODE,
   excludedBackgroundAccounts,
-  ExecutionPreferencesSchema,
   isPersonsChoice,
   modelEffortLabel,
   resolveModelCandidates,
   type AgentHomeSettings,
   type AuthorizedModelAccountSnapshot,
   type EnvironmentId,
-  type ExecutionPreferences,
   type ModelRunEligibility,
   type ModelUsageFact,
   type ModelWant,
   type OriginalModelSelection,
   type ResolvedModelCandidate,
   type SkippedModelCandidate,
-  type ThreadAccessMode,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -44,16 +40,11 @@ export interface AutomaticModelDependencies {
   readonly runners: Pick<RunnerRegistry, "isAvailable">;
 }
 export type ModelRunPredicate = (account: AuthorizedModelAccountSnapshot) => ModelRunEligibility;
-type Runners = Pick<
-  RunnerRegistry,
-  "canRunHarness" | "harnessAccessModes" | "identityForEnvironment"
->;
+type Runners = Pick<RunnerRegistry, "canRunHarness" | "identityForEnvironment">;
 const ok: ModelRunEligibility = {
   ok: true,
 };
-export function backgroundTextSupport(
-  runners: Pick<Runners, "canRunHarness" | "identityForEnvironment">,
-): ModelRunPredicate {
+export function backgroundTextSupport(runners: Runners): ModelRunPredicate {
   return (account) =>
     runners
       .identityForEnvironment(account.environmentId)
@@ -64,33 +55,6 @@ export function backgroundTextSupport(
           ok: false,
           reason: "unsupported-capability",
         };
-}
-export function personalExecution(
-  runners: Pick<Runners, "canRunHarness" | "harnessAccessModes">,
-  boundary: {
-    readonly environmentId: EnvironmentId;
-    readonly accessMode: ThreadAccessMode;
-  },
-): ModelRunPredicate {
-  return (account) =>
-    account.environmentId !== boundary.environmentId
-      ? {
-          ok: false,
-          reason: "wrong-computer",
-        }
-      : !runners.canRunHarness(account.environmentId, account.driverKind)
-        ? {
-            ok: false,
-            reason: "unsupported-capability",
-          }
-        : runners
-              .harnessAccessModes(account.environmentId, account.driverKind)
-              ?.includes(boundary.accessMode)
-          ? ok
-          : {
-              ok: false,
-              reason: "unsupported-access-mode",
-            };
 }
 function usageFacts(catalog: HarnessInstanceCatalog | null): ModelUsageFact[] {
   if (!catalog) return [];
@@ -165,8 +129,8 @@ export async function readAuthorizedModelAccounts(
   { store, runners }: AutomaticModelDependencies,
   userId: UserId,
 ): Promise<AuthorizedModelAccounts> {
-  // Background text (naming) and the memory passes run on the Home's own computer with its
-  // accounts, on purpose, wherever the task they serve runs: the Home's is the `main` one.
+  // Background text (naming) runs on the Home's own computer with its accounts, on purpose,
+  // wherever the task it serves runs: the Home's is the `main` one.
   const environments = (await store.listEnvironmentsForUser(userId)).filter(
     (environment) => environment.kind === "main",
   );
@@ -212,6 +176,7 @@ export interface AutomaticModelRequest {
 }
 export interface AutomaticModelResolution extends AuthorizedModelAccounts {
   readonly settings: AgentHomeSettings;
+  readonly file: AutomaticModelsView["file"];
   readonly candidates: readonly ResolvedModelCandidate[];
   readonly skipped: readonly SkippedModelCandidate[];
 }
@@ -225,11 +190,15 @@ function currentChoice(
   const modelSelection = catalogDefaultModelSelection(account?.catalog ?? null);
   return modelSelection ? { ...original, modelSelection } : undefined;
 }
-function resolveWithin(
-  settings: AgentHomeSettings,
-  snapshot: AuthorizedModelAccounts,
-  request: Omit<AutomaticModelRequest, "userId">,
-): AutomaticModelResolution {
+/** Every automatic site resolves through here: the person's settings.json over their own accounts. */
+export async function resolveAutomaticModels(
+  dependencies: AutomaticModelDependencies,
+  request: AutomaticModelRequest,
+): Promise<AutomaticModelResolution> {
+  const [{ settings, file }, snapshot] = await Promise.all([
+    dependencies.store.getAgentHomeSettings(request.userId),
+    readAuthorizedModelAccounts(dependencies, request.userId),
+  ]);
   const original = request.original && currentChoice(request.original, snapshot);
   const resolved = resolveModelCandidates({
     wants: request.wants(settings),
@@ -242,139 +211,60 @@ function resolveWithin(
   return {
     ...snapshot,
     settings,
+    file,
     ...resolved,
   };
 }
 
-/** Every automatic site resolves through here: the person's settings.json over their own accounts. */
-export async function resolveAutomaticModels(
-  dependencies: AutomaticModelDependencies,
-  request: AutomaticModelRequest,
-): Promise<AutomaticModelResolution> {
-  const [{ settings }, snapshot] = await Promise.all([
-    dependencies.store.getAgentHomeSettings(request.userId),
-    readAuthorizedModelAccounts(dependencies, request.userId),
-  ]);
-  return resolveWithin(settings, snapshot, request);
-}
-
-/** Task preferences span all computers. Memory can only reuse a choice on its own computer. */
-export function rememberedMemorySelection(
-  preferences: ExecutionPreferences,
-  environmentId: EnvironmentId,
-) {
-  return preferences.history.find((choice) => choice.environmentId === environmentId);
-}
-
-export function memoryPassModelRequest(input: {
-  readonly role: "light" | "deep";
-  readonly environmentId: EnvironmentId;
-  readonly accessMode?: ThreadAccessMode;
-  readonly preferences?: ExecutionPreferences | undefined;
-  readonly runners: Pick<Runners, "canRunHarness" | "harnessAccessModes">;
-}): Omit<AutomaticModelRequest, "userId"> {
-  return {
-    wants: (settings) => backgroundModelWants(settings, input.role),
-    original:
-      input.role === "deep" && input.preferences
-        ? rememberedMemorySelection(input.preferences, input.environmentId)
-        : undefined,
-    canRun: personalExecution(input.runners, {
-      environmentId: input.environmentId,
-      accessMode: input.accessMode ?? DEFAULT_THREAD_ACCESS_MODE,
-    }),
-  };
-}
-
 /**
- * What runs each background job now, as Settings shows it. Naming needs
- * background text on the Home's computer, with its accounts; memory runs on each managed
- * worker's computer and access mode (or the hosting computer in full access
- * before provisioning), and nightly memory falls back to Chat's model on that computer.
+ * What runs background work now, as Settings shows it: naming, which needs background text on the
+ * Home's computer, with its accounts.
  */
 export async function readAutomaticModelPreview(
   dependencies: AutomaticModelDependencies & {
     readonly store: Pick<OpensteerStore, "database">;
-    readonly runners: Pick<
-      Runners,
-      "canRunHarness" | "harnessAccessModes" | "identityForEnvironment"
-    >;
+    readonly runners: Runners;
   },
   userId: UserId,
 ): Promise<AutomaticModelsView> {
   const { store, runners } = dependencies;
   const personal = await store.database
     .selectFrom("personalSettings")
-    .select(["agentHomeComputerId", "executionPreferences"])
+    .select("ownerId")
     .where("ownerId", "=", userId)
     .executeTakeFirst();
   if (!personal) {
     await requirePersonalOwner(store.database, userId);
     throw hostingComputerNotReady();
   }
-  const [environment, workers, { settings, file }, snapshot] = await Promise.all([
-    store.database
-      .selectFrom("executionEnvironments")
-      .select("id")
-      .where("runnerId", "=", personal.agentHomeComputerId)
-      .executeTakeFirstOrThrow(),
-    store.database
-      .selectFrom("triggers")
-      .innerJoin("threads", "threads.id", "triggers.anchorThreadId")
-      .select(["triggers.systemRole", "threads.environmentId", "threads.accessMode"])
-      .where("triggers.createdBy", "=", userId)
-      .where("triggers.systemRole", "in", ["memory-light", "memory-nightly"])
-      .execute(),
-    store.getAgentHomeSettings(userId),
-    readAuthorizedModelAccounts(dependencies, userId),
-  ]);
-  const preferences = ExecutionPreferencesSchema.parse(personal.executionPreferences);
-  const memoryBoundary = (systemRole: "memory-light" | "memory-nightly") => {
-    const worker = workers.find((row) => row.systemRole === systemRole);
-    return {
-      environmentId: worker?.environmentId ?? environment.id,
-      accessMode: worker?.accessMode ?? DEFAULT_THREAD_ACCESS_MODE,
-    };
-  };
-  const inUse = (request: Omit<AutomaticModelRequest, "userId">) => {
-    const chosen = resolveWithin(settings, snapshot, request).candidates[0];
-    if (!chosen) return null;
-    const { modelId, providerId } = chosen.storedModelSelection;
-    const harness = snapshot.harnesses.find(({ id }) => id === chosen.harnessInstanceId);
-    const computer = snapshot.environments.find(({ id }) => id === chosen.environmentId);
-    const model = chosen.account.catalog?.models.find(
-      (entry) => entry.modelId === modelId && entry.providerId === providerId,
-    );
-    return {
-      harnessInstanceId: chosen.harnessInstanceId,
-      accountDisplayName: harness?.name ?? "AI account",
-      computerDisplayName: computer?.name ?? "Computer",
-      modelDisplayName: model?.displayName ?? modelId,
-      effortDisplayName: model ? modelEffortLabel(model, chosen.runModelSelection.options) : null,
-      usageLimited: chosen.usageLimited,
-    };
-  };
+  const { file, settings, candidates, harnesses, environments } = await resolveAutomaticModels(
+    dependencies,
+    { userId, wants: backgroundModelWants, canRun: backgroundTextSupport(runners) },
+  );
+  const chosen = candidates[0];
+  const model = chosen?.account.catalog?.models.find(
+    ({ modelId, providerId }) =>
+      modelId === chosen.storedModelSelection.modelId &&
+      providerId === chosen.storedModelSelection.providerId,
+  );
   return {
     file,
     excludedAccounts: [...excludedBackgroundAccounts(settings)],
-    naming: inUse({
-      wants: (current) => backgroundModelWants(current, "naming"),
-      canRun: backgroundTextSupport(runners),
-    }),
-    light: inUse(
-      memoryPassModelRequest({
-        role: "light",
-        ...memoryBoundary("memory-light"),
-        runners,
-      }),
-    ),
-    deep: inUse(
-      memoryPassModelRequest({
-        role: "deep",
-        ...memoryBoundary("memory-nightly"),
-        preferences,
-        runners,
-      }),
-    ),
+    naming: chosen
+      ? {
+          harnessInstanceId: chosen.harnessInstanceId,
+          accountDisplayName:
+            harnesses.find(({ id }) => id === chosen.harnessInstanceId)?.name ?? "AI account",
+          computerDisplayName:
+            environments.find(({ id }) => id === chosen.environmentId)?.name ?? "Computer",
+          modelDisplayName: model?.displayName ?? chosen.storedModelSelection.modelId,
+          effortDisplayName: model
+            ? modelEffortLabel(model, chosen.runModelSelection.options)
+            : null,
+          usageLimited: chosen.usageLimited,
+        }
+      : null,
+    light: null,
+    deep: null,
   };
 }

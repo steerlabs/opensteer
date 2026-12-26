@@ -14,6 +14,7 @@ import {
   CopyLostError,
   ServedCopy,
   copyAnswerHeader,
+  copyMigrationHeader,
   type CopyAnswer,
   type CopyPosition,
   type CopyProgress,
@@ -105,6 +106,8 @@ export interface MoveCopiesOptions {
   readonly reach: (target: TransferTarget, signal: AbortSignal) => Promise<boolean>;
   /** Agent home's full name on the computer that has it. */
   readonly agentHome: () => Promise<string>;
+  /** This Home's own migrations, oldest first. */
+  readonly migrations: readonly string[];
 }
 
 /**
@@ -120,6 +123,8 @@ export class MoveCopies {
   /** Since `begin`: who asked, and how often each copy had been looked over by then. */
   readonly #askedAgain = new Set<TransferCopyName>();
   readonly #looksBefore = new Map<TransferCopyName, number>();
+  /** The move whose target said that it cannot read this Home's database. */
+  #tooOldFor: string | undefined;
 
   constructor(options: MoveCopiesOptions) {
     this.#options = options;
@@ -131,6 +136,23 @@ export class MoveCopies {
 
   agentHome(): Promise<string> {
     return this.#options.agentHome();
+  }
+
+  /**
+   * Hears the newest migration the target of a move knows (`copyMigrationHeader`), and answers whether
+   * its Opensteer is too old: one this Home knows too, and has left behind. One this Home does not
+   * know is a newer Opensteer's, which brings this database forward.
+   */
+  heard(transferId: string, latestMigration: string): boolean {
+    const at = this.#options.migrations.indexOf(latestMigration);
+    if (at === -1 || at === this.#options.migrations.length - 1) return false;
+    this.#tooOldFor = transferId;
+    return true;
+  }
+
+  /** Whether the target of this move said that its Opensteer is too old for this Home's database. */
+  tooOld(transferId: string): boolean {
+    return this.#tooOldFor === transferId;
   }
 
   /** Whether every copy's target has asked for a part of this move since this start. */
@@ -233,7 +255,7 @@ const PositionSchema = z.strictObject({
  */
 export function registerMoveCopies(
   app: FastifyInstance,
-  copies: Pick<MoveCopies, "next">,
+  copies: Pick<MoveCopies, "heard" | "next">,
   offered: (transferId: string) => Promise<MoveCopyOffer | null>,
 ): void {
   app.get<{ Params: { transferId: string; copy: string } }>(
@@ -255,6 +277,13 @@ export function registerMoveCopies(
         !position.success
       )
         return reply.code(404).send(notFound);
+      const knows = request.headers[copyMigrationHeader];
+      if (typeof knows === "string" && copies.heard(offer.transferId, knows))
+        // Nothing travels to it: the move ends in a moment, and this offer with it.
+        return reply
+          .header(copyAnswerHeader, "unchanged" satisfies CopyAnswer)
+          .code(204)
+          .send();
       const failed = (error: unknown) => {
         if (error instanceof CopyLostError)
           return reply

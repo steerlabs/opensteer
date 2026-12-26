@@ -71,6 +71,8 @@
   place-items: center;
   width: 24px;
   height: 24px;
+  /* On touch its target reaches past it (`::before`), so it stays level with the words. */
+  min-height: 0;
   padding: 0;
   border: 0;
   border-radius: var(--radius-xs);

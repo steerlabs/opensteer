@@ -3,7 +3,7 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDatabase, migrateToLatest, type DatabaseSchema } from "@opensteer/database";
-import { cloneTestDatabase } from "@opensteer/database/test-support/database";
+import { cloneTestDatabase, type TestDatabase } from "@opensteer/database/test-support/database";
 import { seedDevice } from "@opensteer/database/test-support/device-approvals";
 import {
   beforePluginCutover,
@@ -14,7 +14,7 @@ import { loadReleasedHome } from "@opensteer/database/test-support/released-home
 import { createId } from "@opensteer/core";
 import { createIntegrationId } from "@opensteer/integration-core/ids";
 import { sql, type Kysely } from "kysely";
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import { parseHostConfig } from "@opensteer/config";
 import { loadOrCreateHostInstance } from "../identity/host-instance.js";
 import { pluginAccessView } from "../access/plugin-access-view.js";
@@ -296,14 +296,26 @@ interface Expected {
   readonly refused?: readonly string[];
 }
 
+// The released Home, migrated up to the plugin cutover once; each case damages its own copy.
+let released: TestDatabase | undefined;
+beforeAll(async () => {
+  released = await cloneTestDatabase("host");
+  await loadReleasedHome(released.url, "0.1.808");
+  const db = createDatabase({ connectionString: released.url });
+  try {
+    await migrateToLatest(db, beforePluginCutover);
+  } finally {
+    await db.destroy();
+  }
+});
+afterAll(() => released?.drop());
+
 /** What an old Home may hold and no Home makes now. None of it keeps the person from their Home. */
 it.each(Object.keys(damages))("starts an old Home with %s, and loosens nothing", async (damage) => {
-  const clone = await cloneTestDatabase("host");
+  const clone = await cloneTestDatabase("host", { fromSnapshotOf: released! });
   const db = createDatabase({ connectionString: clone.url });
   let host: Awaited<ReturnType<typeof start>> | undefined;
   try {
-    await loadReleasedHome(clone.url, "0.1.808");
-    await migrateToLatest(db, beforePluginCutover);
     // The released fixture holds no rows but its ledger; every real Home has this one.
     await sql`insert into personal_remote_access(singleton_key,generation,mode,route_origin)
  values('personal',0,'off',null) on conflict do nothing`.execute(db);

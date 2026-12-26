@@ -510,9 +510,11 @@ describe("Host signing keys", () => {
           "mcp-servers-v1",
           "restore-resume-v1",
           "message-execution-v1",
+          "task-id-v1",
           "automation-reschedule-v1",
           "file-pieces-v1",
           "work-follows-main-computer-v1",
+          "chat-tasks-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
           "ownerViewWindows",
@@ -674,9 +676,11 @@ describe("Host signing keys", () => {
           "mcp-servers-v1",
           "restore-resume-v1",
           "message-execution-v1",
+          "task-id-v1",
           "automation-reschedule-v1",
           "file-pieces-v1",
           "work-follows-main-computer-v1",
+          "chat-tasks-v1",
           "harness-update-v1",
           "automatic-engine-updates-v1",
           "ownerViewWindows",
@@ -2601,7 +2605,7 @@ describe("durable harness catalogs", () => {
         id: threadId,
       }),
       hasAcceptedThreadInput: async () => false,
-      // A command on a task reads it through the reader rule (`readTask`), as the real store does.
+      // A command on a task reads it with `readTask`, as the real store does.
       readTask: async () => ({
         accessMode: "full-access" as const,
         environmentId,

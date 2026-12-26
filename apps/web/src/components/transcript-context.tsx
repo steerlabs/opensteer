@@ -25,8 +25,10 @@ export const TranscriptBrowsers = createContext<TranscriptTabSource>(noTabs);
 
 /** Whose transcript this is, which says who speaks in it and where its text is read from. */
 export const Speakers = createContext<{
+  /** A chat's work log, where its automations are lines (`noteAuthor`). */
+  readonly log: boolean;
   readonly threadId: string | null;
-}>({ threadId: null });
+}>({ log: false, threadId: null });
 
 /** Persists disclosure open/closed state across virtualized row unmounts, keyed by stable id. */
 export const TranscriptDisclosures = createContext<Map<string, boolean> | null>(null);

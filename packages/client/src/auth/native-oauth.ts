@@ -10,7 +10,6 @@ import {
   IdentityEmailSchema,
   bareServiceOrigin,
   isSecureOrLoopbackOrigin,
-  opensteerAccountDeleteOAuthScopes,
   opensteerAccountOAuthScopes,
   opensteerHostOAuthScopes,
   type AccountSignInProvider,
@@ -120,8 +119,6 @@ type NativeOAuthFlow =
        */
       readonly reauthorization: {
         readonly subject: ControlPlaneAccountId;
-        /** For "Confirm it's you" (`reverifyAccount`): the account's ordinary scopes. */
-        readonly presence?: true;
       } | null;
       readonly state: string;
       readonly verifier: string;
@@ -456,7 +453,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     return authorizationUrl(
       accountEndpoints(flow.issuerOrigin),
       flow,
-      accountAuthorizationScopes(flow),
+      opensteerAccountOAuthScopes,
       this.#oauth.clientId,
     );
   }
@@ -494,7 +491,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     if (this.#accountOrigin === null || !session) return false;
     let committed: Promise<boolean> = Promise.resolve(false);
     await this.#beginAccountAuthorization(
-      { subject: session.credential.subject, presence: true },
+      { subject: session.credential.subject },
       undefined,
       (state) => {
         committed = new Promise((resolve) => this.#reverifying.set(state, resolve));
@@ -541,11 +538,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
       verifier: this.#randomValue(64),
     };
     started?.(flow.state);
-    await this.#begin(
-      flow,
-      accountEndpoints(this.#accountOrigin),
-      accountAuthorizationScopes(flow),
-    );
+    await this.#begin(flow, accountEndpoints(this.#accountOrigin), opensteerAccountOAuthScopes);
     return this.state();
   }
 
@@ -733,7 +726,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
           flow.verifier,
           callback.code,
           flow.issuerOrigin,
-          accountAuthorizationScopes(flow),
+          opensteerAccountOAuthScopes,
         );
         const { idToken, ...credentialTokens } = tokens;
         // Claimed from here on: every later failure must revoke it remotely.
@@ -1517,8 +1510,8 @@ export class NativeOAuthManager implements HostCredentialProvider {
     operation?: string,
   ): Promise<OAuthCredentialFields> {
     // RFC 6749 §6: a refresh without an explicit scope inherits whatever the
-    // grant carries, so one elevated re-verification would otherwise elevate
-    // the long-lived credential forever.
+    // grant carries, so a credential an earlier app elevated would otherwise
+    // stay elevated forever.
     const response = await this.#tokenRequest(
       endpoints.token,
       {
@@ -2080,14 +2073,6 @@ function parseOAuthCallback(
   }
   if (issuer !== normalizedIssuer) return null;
   return { callback, code, error, issuer, state };
-}
-
-function accountAuthorizationScopes(
-  flow: Extract<NativeOAuthFlow, { readonly kind: "account" }>,
-): readonly string[] {
-  return flow.reauthorization && !flow.reauthorization.presence
-    ? opensteerAccountDeleteOAuthScopes
-    : opensteerAccountOAuthScopes;
 }
 
 function nativeCallbackIdentity(url: URL): string {

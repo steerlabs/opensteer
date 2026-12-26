@@ -8,7 +8,7 @@ import {
   taskWorkView,
   threadActivity,
   threadActivityIndicator,
-  threadStartHold,
+  threadStartWait,
   threadStopTarget,
   transcriptVoice,
   type MessageEntry,
@@ -25,6 +25,7 @@ import { Message, TranscriptGroupRow, WorkingIndicator } from "./transcript.js";
 
 // The indicator is drawn by the real component with DOM hosts; the platform
 // primitives and animation drivers are outside this check.
+vi.mock("../ui/page-presence.js", () => ({ useScreenPresence: () => ({ shown: true }) }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock("./settings/engine-mark.js", () => ({ EngineMark: () => null }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
@@ -230,7 +231,8 @@ describe("a Thread's activity on the phone", () => {
         runQueue: scenario.runQueue,
         thread,
       });
-      const startHold = threadStartHold({ environments, runQueue: scenario.runQueue, thread });
+      const startHold =
+        threadStartWait({ environments, runQueue: scenario.runQueue, thread })?.label ?? null;
       const indicator = threadActivityIndicator(activity, {
         conversation: false,
         groups: groupTranscriptEntries(scenario.entries, { startHold }),

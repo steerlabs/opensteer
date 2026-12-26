@@ -11,6 +11,7 @@ import { lockRequestThreads, refreshRequestState } from "./request-persistence.j
 import { commitPersonalMutation } from "./personal-mutation.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
+import { assignmentsAbove } from "./work-predicates.js";
 interface Cancellation {
   readonly reason: RequestCancellationReason;
   readonly resolvedAt: Date;
@@ -135,6 +136,16 @@ async function cancelInTransaction(
     .map(({ responseCommandId }) => responseCommandId)
     .filter((id): id is NonNullable<typeof id> => id !== null);
   if (responseCommandIds.length > 0) {
+    const threadIds = locked.flatMap(({ originatingThreadId }) => originatingThreadId ?? []);
+    if (refresh && threadIds.length)
+      await transaction
+        .selectFrom("delegations")
+        .select("id")
+        .where("id", "in", assignmentsAbove(threadIds))
+        .where("status", "=", "open")
+        .orderBy("id")
+        .forNoKeyUpdate()
+        .execute();
     await transaction
       .selectFrom("commands")
       .select("id")

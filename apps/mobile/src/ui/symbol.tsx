@@ -68,6 +68,7 @@ export type SFSymbolName =
   | "chevron.up"
   | "circle.dotted"
   | "clock"
+  | "clock.arrow.circlepath"
   | "cloud"
   | "cpu"
   | "desktopcomputer"
@@ -117,6 +118,7 @@ export type SFSymbolName =
   | "pin.slash"
   | "play"
   | "plus"
+  | "power"
   | "powerplug"
   | "puzzlepiece.extension"
   | "qrcode.viewfinder"
@@ -314,6 +316,7 @@ const glyph: Record<SFSymbolName, string> = {
   "chevron.up": "▴",
   "circle.dotted": "◌",
   clock: "◷",
+  "clock.arrow.circlepath": "↺",
   cloud: "☁",
   cpu: "▣",
   desktopcomputer: "▭",
@@ -363,6 +366,7 @@ const glyph: Record<SFSymbolName, string> = {
   "pin.slash": "⊘",
   play: "▶\uFE0E",
   plus: "+",
+  power: "⏻",
   powerplug: "⌁",
   "puzzlepiece.extension": "⧉",
   "qrcode.viewfinder": "⌗",

@@ -138,6 +138,7 @@ describe("Windows machine access", () => {
   it("uses Windows OpenSSH quoting and publishes SFTP drive paths", () => {
     const target = {
       ...machine("win", "Windows"),
+      commands: false,
       platform: "win32" as const,
       shares: [{ mode: "read" as const, path: "D:\\My Projects" }],
     };
@@ -493,7 +494,7 @@ describe("machine access launch setup", () => {
 
     expect(await readdir(join(setup.launchDirectory, "bin"))).toEqual(["ssh"]);
     expect(setup.machineAccessNotice).toContain(
-      "alpha (macOS, online): shares /Users/test/Projects (read-write); commands allowed; port forwarding allowed.",
+      "alpha (macOS, online): all files; commands allowed; port forwarding allowed.",
     );
     await setup.close();
   });
@@ -882,6 +883,7 @@ describe("machine access notice", () => {
   it("preserves smaller computers after a machine with oversized share paths", () => {
     const oversized = {
       ...machine("large", "Large"),
+      commands: false,
       shares: Array.from({ length: 32 }, () => ({
         mode: "read" as const,
         path: `/${"界".repeat(340)}`,
@@ -905,6 +907,7 @@ describe("machine access notice", () => {
   it("lists complete short paths after an oversized path without changing the access snapshot", () => {
     const computer = {
       ...machine("alpha", "Alpha"),
+      commands: false,
       shares: [
         { mode: "read" as const, path: `/${"x".repeat(1020)}` },
         { mode: "read-write" as const, path: "/shared" },
@@ -943,6 +946,7 @@ describe("machine access notice", () => {
     const listed = machine("alpha", "Alpha");
     const oversized = {
       ...machine("beta", "Beta"),
+      commands: false,
       shares: Array.from({ length: 32 }, (_, share) => ({
         mode: "read" as const,
         path: `/Users/person/Projects/${"x".repeat(90)}/${share}`,
@@ -953,7 +957,10 @@ describe("machine access notice", () => {
       machines: [
         listed,
         oversized,
-        ...Array.from({ length: 30 }, (_, index) => machine(`extra-${index}`, `Extra ${index}`)),
+        ...Array.from({ length: 30 }, (_, index) => ({
+          ...machine(`extra-${index}`, `Extra ${index}`),
+          commands: false,
+        })),
       ],
       omittedMachines: 0,
     };

@@ -60,6 +60,8 @@ import {
   liveReadersCapability,
   runWorkingCapability,
   runPlacementCapability,
+  workspaceDiskCapability,
+  type WorkspaceDisk,
   RunnerCommandSchema,
   sameRunnerConnectionFence,
   type HostToRunnerMessage,
@@ -176,6 +178,16 @@ export type RunnerCommandReceipt = Omit<RunnerCommandAccepted, keyof RunnerConne
  * the Runner's Runs are gone; a lost or superseded connection, or a stopping
  * Host, leaves them to their leases and to reattachment.
  */
+/**
+ * What an AI account's Runs wait for: its engine being prepared, or somebody signing in to it. The
+ * same object for as long as the account's answers say the same, and another one after that.
+ */
+export interface HarnessWait {
+  readonly status: Extract<
+    HarnessInstanceCatalog["status"],
+    "preparing" | "authentication-required"
+  >;
+}
 export type RunnerDisconnectReason = "lost" | "replaced" | "revoked" | "shutdown" | "superseded";
 export interface RunnerDisconnectScope {
   readonly reason: RunnerDisconnectReason;
@@ -362,7 +374,7 @@ export interface RunnerRegistryHooks {
   ): Promise<RunnerProxyTokenRenewAnswer>;
   /** The Runner's Runs are settled and new work may be dispatched to it. */
   onAttached?(identity: RunnerIdentity): Promise<void>;
-  /** A held Run slot or a preparing harness became available for dispatch. */
+  /** A held Run slot or an AI account that Runs waited for became available for dispatch. */
   onRunDispatchAvailable?(): void;
   onHarnessCatalogInvalidated?(
     identity: RunnerIdentity,
@@ -633,6 +645,7 @@ interface RunnerConnection {
    * it is never written to the database, so an idle heartbeat stays free.
    */
   machine: RunnerMachineFacts | undefined;
+  workspaceDisk: WorkspaceDisk | undefined;
   /**
    * Orders authoritative reconciliations against one another, and nothing else.
    * Two reconciliations disagree about the complete desired set, so the later
@@ -689,10 +702,11 @@ interface RunnerConnection {
     }
   >;
   /**
-   * AI accounts whose last answer was that they are still preparing. Their
-   * Runs wait undispatched until the Runner reports preparation settled.
+   * AI accounts that could take no Run at their last answer, and why. Their
+   * Runs wait undispatched until an answer says something else; one still
+   * preparing also until its Runner reports preparation settled.
    */
-  readonly preparingHarnesses: Set<HarnessInstanceId>;
+  readonly waitingHarnesses: Map<HarnessInstanceId, HarnessWait>;
   catalogRequestRevision: number;
   readonly catalogGenerations: Map<HarnessInstanceId, number>;
   lastSeenAt: number;
@@ -744,7 +758,7 @@ interface RunnerSleep {
   readonly generation: number;
   /** The Home can wake it: it is asleep for as long as nothing does. */
   readonly wakeable: boolean;
-  /** There was no room to wake it, so it comes back without what was open. */
+  /** Its memory is gone or could not be woken, so it comes back without what was open. */
   readonly startsAnew?: true;
   /** What it said of its tasks and engines when it was last connected. */
   readonly agents: RunnerDescriptor["modules"]["agents"];
@@ -960,7 +974,7 @@ export class RunnerRegistry {
         sleep && confirmed?.bootId === identity.bootId
           ? catalogsAfterSleep(confirmed.catalogs, now - sleep.since)
           : new Map(),
-      preparingHarnesses: new Set(),
+      waitingHarnesses: new Map(),
       catalogGenerations: new Map(),
       catalogRequestRevision: 0,
       lastHeartbeatSentAt: undefined,
@@ -994,6 +1008,7 @@ export class RunnerRegistry {
       observedRunIds: new Set(),
       observedTriggerOccurrenceIds: new Set(),
       machine: undefined,
+      workspaceDisk: undefined,
       sleepAnnouncedAtMs: undefined,
       agentsStoppedAtMs:
         identity.agentsStoppedSince && identity.capabilities.includes(runnerAgentStopCapability)
@@ -1047,6 +1062,9 @@ export class RunnerRegistry {
           : {}),
         ...(identity.capabilities.includes(messagePhaseCapability)
           ? { messagePhaseEvents: true as const }
+          : {}),
+        ...(identity.capabilities.includes(workspaceDiskCapability)
+          ? { acceptsWorkspaceDisk: true as const }
           : {}),
         ...(identity.capabilities.includes(runPlacementCapability)
           ? { acceptsRunPlacement: true as const }
@@ -1215,6 +1233,12 @@ export class RunnerRegistry {
     if (!connection?.machine || connection.leaseExpiresAt <= this.#now()) return undefined;
     return { ...connection.machine, runningTasks: connection.ownedRunIds.size };
   }
+  workspaceDisk(environmentId: EnvironmentId): WorkspaceDisk | undefined {
+    const connection = this.#byEnvironment.get(environmentId);
+    if (!connection?.attached || connection.leaseExpiresAt <= this.#now()) return;
+    return connection.workspaceDisk;
+  }
+
   /**
    * When this disconnected Runner reported it was going to sleep, or null when
    * it is online, never reported sleep, was removed, or exceeded the sleep bound.
@@ -1633,10 +1657,12 @@ export class RunnerRegistry {
       );
     }
   }
-  isHarnessPreparing(environmentId: EnvironmentId, harnessInstanceId: HarnessInstanceId): boolean {
-    return (
-      this.#byEnvironment.get(environmentId)?.preparingHarnesses.has(harnessInstanceId) ?? false
-    );
+  /** Why Runs on this AI account wait, or undefined when nothing it last answered holds them. */
+  harnessWait(
+    environmentId: EnvironmentId,
+    harnessInstanceId: HarnessInstanceId,
+  ): HarnessWait | undefined {
+    return this.#byEnvironment.get(environmentId)?.waitingHarnesses.get(harnessInstanceId);
   }
   canRunHarness(environmentId: EnvironmentId, driverKind: HarnessId): boolean {
     const connection = this.#byEnvironment.get(environmentId);
@@ -1690,13 +1716,9 @@ export class RunnerRegistry {
       return "The selected AI engine's image input capability is unverified";
     }
     const model = findModel(catalog.models, input.modelSelection);
-    // An id nobody lists: the engine takes the picture or says it cannot.
-    if (!model) return null;
-    if (model.acceptsImages === undefined) {
-      return "The selected model's image input capability is unverified";
-    }
-    if (!model.acceptsImages) return "The selected model does not accept images";
-    return null;
+    // Only a list that says no refuses. An id nobody lists, or one whose list does not say, such as
+    // a new model or one on a person's own server: the engine takes the picture or says it cannot.
+    return model?.acceptsImages === false ? "The selected model does not accept images" : null;
   }
   supportsLongRequestHold(environmentId: EnvironmentId, driverKind: HarnessId): boolean {
     const driver = this.#byEnvironment
@@ -2082,10 +2104,14 @@ export class RunnerRegistry {
       return catalogs.map((catalog) => {
         const cached = connection.catalogCache.get(catalog.harnessInstanceId);
         if (cached && cached.revision > revision) return cached.catalog;
-        if (catalog.status === "preparing")
-          connection.preparingHarnesses.add(catalog.harnessInstanceId);
-        else if (connection.preparingHarnesses.delete(catalog.harnessInstanceId))
-          this.#hooks.onRunDispatchAvailable?.();
+        const waited = connection.waitingHarnesses.get(catalog.harnessInstanceId);
+        if (waited?.status !== catalog.status) {
+          const { status } = catalog;
+          if (status === "preparing" || status === "authentication-required")
+            connection.waitingHarnesses.set(catalog.harnessInstanceId, { status });
+          else connection.waitingHarnesses.delete(catalog.harnessInstanceId);
+          if (waited) this.#hooks.onRunDispatchAvailable?.();
+        }
         const definitionFingerprint = definitionFingerprints.get(catalog.harnessInstanceId);
         if (!definitionFingerprint) {
           throw new Error("Runner returned a catalog for an unrequested AI account");
@@ -2488,6 +2514,7 @@ export class RunnerRegistry {
         bootId: string;
         signal: AbortSignal;
         phone?: true;
+        withoutApps?: true;
         withoutPluginServers?: string;
       }
     | undefined {
@@ -2500,6 +2527,7 @@ export class RunnerRegistry {
       bootId: connection.identity.bootId,
       signal: connection.disconnected.controller.signal,
       ...(phone ? { phone: true as const } : {}),
+      ...(connection.identity.environmentIds.length ? {} : { withoutApps: true as const }),
       // Kept for 0.1.808: a Runner that cannot run the plugin servers this tree places.
       ...(!phone && !connection.identity.capabilities.includes(pluginServersCapability)
         ? { withoutPluginServers: pluginServersUpdateReason }
@@ -3642,6 +3670,7 @@ export class RunnerRegistry {
         connection.observedTriggerOccurrenceIds = new Set(message.activeTriggerOccurrenceIds);
         // A heartbeat without facts clears the last ones rather than letting them go stale.
         connection.machine = message.machine;
+        connection.workspaceDisk = message.workspaceDisk;
         await connection.peer.send({
           ...connection.identity.fence,
           connectionLeaseExpiresAt: new Date(connection.leaseExpiresAt).toISOString(),
@@ -4042,9 +4071,12 @@ export class RunnerRegistry {
         );
         connection.catalogCache.delete(message.harnessInstanceId);
         // Preparation settled, so work waiting on it may be dispatched; the
-        // inspection that follows says what the account is now.
-        if (connection.preparingHarnesses.delete(message.harnessInstanceId))
+        // inspection that follows says what the account is now. Whether somebody
+        // signed in only that inspection knows.
+        if (connection.waitingHarnesses.get(message.harnessInstanceId)?.status === "preparing") {
+          connection.waitingHarnesses.delete(message.harnessInstanceId);
           this.#hooks.onRunDispatchAvailable?.();
+        }
         // Existing callers still own their request, but a recapture prompted by
         // this signal must observe the state after preparation completed.
         for (const [fingerprint, entry] of connection.inFlightCatalogs) {
@@ -4529,6 +4561,7 @@ export class RunnerRegistry {
     connection.observedRunIds.clear();
     connection.observedTriggerOccurrenceIds.clear();
     connection.machine = undefined;
+    connection.workspaceDisk = undefined;
     connection.peer.close(code, error.message);
     connection.disconnected.controller.abort(new Error("App connection was lost"));
     connection.disconnected.resolve();
@@ -4703,6 +4736,8 @@ function deferred<T>(): {
     resolve = resolvePromise;
     reject = rejectPromise;
   });
+  // It can fail before anybody waits for it, such as when the computer goes away during the send.
+  promise.catch(() => undefined);
   return {
     promise,
     reject,

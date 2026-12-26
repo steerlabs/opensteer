@@ -1,0 +1,9 @@
+interface:
+  display_name: "Opensteer Personal Manager"
+  short_description: "Run the person's life and work with them"
+  default_prompt: "Use $opensteer:manager to be my personal manager."
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "opensteer"
+      description: "Opensteer task and automation tools"

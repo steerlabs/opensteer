@@ -62,6 +62,7 @@ export function useWorkspaceSidebar({
   scope,
   openTask,
   scroll,
+  standing,
   top,
   bottom,
 }: {
@@ -71,6 +72,8 @@ export function useWorkspaceSidebar({
   scope: PhoneTreeScope | null;
   openTask: PhoneTreeScope["openTask"];
   scroll: RefObject<ScrollViewInstance | null>;
+  /** The tasks in view above the list, which it scrolls under. */
+  standing: readonly string[];
   top: number;
   bottom: number;
 }) {
@@ -81,11 +84,11 @@ export function useWorkspaceSidebar({
     return register({
       hostClient,
       docked,
-      visibleTasks: () => visibleWorkspaceRows(rows, scroll.current, top, bottom),
+      visibleTasks: () => [...standing, ...visibleWorkspaceRows(rows, scroll.current, top, bottom)],
       openTask,
       openPage: scope?.openPage,
       destinations: tree && scope ? sidebarDestinations(tree, scope) : new Map(),
     });
-  }, [bottom, docked, hostClient, openTask, register, rows, scope, scroll, top, tree]);
+  }, [bottom, docked, hostClient, openTask, register, rows, scope, scroll, standing, top, tree]);
   return register ? rows : null;
 }

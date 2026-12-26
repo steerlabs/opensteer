@@ -6,6 +6,7 @@ import {
   createId,
   ModelSelectionSchema,
   PlaceContentPartSchema,
+  messageTextPartMaxLength,
 } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -612,12 +613,19 @@ describe("createThreadDraftStore", () => {
     expect(relaunched.readDraft(deploymentId, userId, "one-more")).toBeNull();
   });
 
-  it("bounds one draft rather than refusing to store it", async () => {
-    const { drafts } = open();
+  it("keeps a long paste whole, up to what a message can hold", async () => {
+    const { drafts, privateFiles } = open();
     await drafts.load();
-    await drafts.writeDraft(deploymentId, userId, threadId, "x".repeat(20_000));
+    const paste = `${"word ".repeat(messageTextPartMaxLength / 5 - 1)}end`;
+    await drafts.writeDraft(deploymentId, userId, threadId, paste);
+    const relaunched = open(privateFiles).drafts;
+    await relaunched.load();
+    expect(relaunched.readDraft(deploymentId, userId, threadId)?.text === paste).toBe(true);
 
-    expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toHaveLength(16_000);
+    await drafts.writeDraft(deploymentId, userId, threadId, paste.repeat(2));
+    expect(drafts.readDraft(deploymentId, userId, threadId)?.text).toHaveLength(
+      messageTextPartMaxLength,
+    );
   });
 
   it("loses drafts rather than the app when the file cannot be read", async () => {
@@ -754,6 +762,59 @@ describe("new-task drafts", () => {
     ).not.toContain(`new-task:${second}`);
   });
 
+  it("keeps a manager being set up through a relaunch, apart from the new task", async () => {
+    const { drafts, privateFiles } = open();
+    await drafts.load();
+    const home = newTaskDraftKey("home");
+    const manager = newTaskDraftKey("manager");
+    const file = {
+      attachmentId: null,
+      localUri: "file:///hiring.draft",
+      mediaType: "image/png",
+      name: "hiring.png",
+      sizeBytes: 3,
+      status: "staged" as const,
+    };
+    await drafts.writeDraft(deploymentId, userId, home, "Plan the offsite");
+    await drafts.writeDraftPlaces(deploymentId, userId, home, [page]);
+    await drafts.writeDraft(deploymentId, userId, manager, "Run my hiring");
+    await drafts.writeDraftPlaces(deploymentId, userId, manager, [phone]);
+    await drafts.writeDraftAttachments(deploymentId, userId, manager, [file]);
+    const forgetDraftFiles = vi.fn();
+    const relaunched = createThreadDraftStore({
+      filePath,
+      now: () => new Date(),
+      privateFiles,
+      forgetDraftFiles,
+    });
+    await relaunched.load();
+    const task = relaunched.readDraft(deploymentId, userId, home);
+    expect(task).toMatchObject({ text: "Plan the offsite", places: [page] });
+    expect(task).not.toHaveProperty("attachments");
+    expect(relaunched.readDraft(deploymentId, userId, manager)).toMatchObject({
+      text: "Run my hiring",
+      places: [phone],
+      attachments: [file],
+    });
+    expect(relaunched.readDraft(deploymentId, otherUserId, manager)).toBeNull();
+    expect(relaunched.readDraft("other", userId, manager)).toBeNull();
+    expect(forgetDraftFiles).not.toHaveBeenCalled();
+  });
+
+  it("puts a manager's refused start back in the manager's draft, and a task's in the task's", async () => {
+    const { drafts } = open();
+    await drafts.load();
+    const words = (draftId: string) =>
+      drafts.readDraft(deploymentId, userId, newTaskDraftKey(draftId))?.text;
+    await drafts.writeDraft(deploymentId, userId, newTaskDraftKey("home"), "Half a task");
+    await drafts.restoreMessage(scope, startRow({ text: "Hey!", key: "chat" }, { chat: true }));
+    expect(words("home")).toBe("Half a task");
+    expect(words("manager")).toBe("Hey!");
+    await drafts.restoreMessage(scope, startRow({ text: "Plan it", key: "task" }));
+    expect(words("home")).toBe("Plan it\n\nHalf a task");
+    expect(words("manager")).toBe("Hey!");
+  });
+
   it("forgets a discarded draft for good, and only that draft", async () => {
     const files = new FlakyFilesystem();
     const { drafts } = open(files);
@@ -776,7 +837,7 @@ describe("new-task drafts", () => {
     const { drafts } = open();
     await drafts.load();
     const key = newTaskDraftKey("home");
-    const full = "a".repeat(50_000);
+    const full = "a".repeat(messageTextPartMaxLength);
     await drafts.writeDraft(deploymentId, userId, key, full);
     const changed = vi.fn();
     const subscribedKey = threadDraftKey(deploymentId, userId, key);
@@ -1125,7 +1186,9 @@ it("skips disk writes and resolves earlier unchanged edits when completeEdit rej
   const target = drafts.captureEdit(deploymentId, userId, threadId);
   const writes = vi.spyOn(privateFiles, "writeFileAtomic");
   const unchanged = drafts.writeDraft(deploymentId, userId, threadId, "same");
-  const rejected = drafts.completeEdit(target, () => ({ text: "a".repeat(16_001) }));
+  const rejected = drafts.completeEdit(target, () => ({
+    text: "a".repeat(messageTextPartMaxLength + 1),
+  }));
   await expect(rejected).rejects.toThrow("The combined draft exceeds its limit.");
   await expect(unchanged).resolves.toBeUndefined();
   await expect(drafts.flush()).resolves.toBeUndefined();

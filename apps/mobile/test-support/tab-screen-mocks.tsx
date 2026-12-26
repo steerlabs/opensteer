@@ -91,6 +91,7 @@ export const reactNative = {
   },
   KeyboardAvoidingView: ({ children }: Children) => <div>{children}</div>,
   ScrollView: ({ children }: Children) => <div>{children}</div>,
+  Text: ({ children }: Children) => <span>{children}</span>,
   // A field by its label; Enter submits it, as the keyboard's return key does.
   TextInput: (props: Typing) => {
     const input = useRef<HTMLInputElement>(null);

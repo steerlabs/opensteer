@@ -40,13 +40,19 @@ import {
 } from "@opensteer/core";
 import { apiVersionHeaders, hostKeyFingerprint } from "@opensteer/deployment-authority";
 import { z } from "zod";
-import { verifyAccessEndpoint, type VerifiedHostEndpoint } from "@opensteer/client/connections";
+import {
+  HostVersionMismatchError,
+  verifyAccessEndpoint,
+  type VerifiedHostEndpoint,
+} from "@opensteer/client/connections";
 import { createDesktopHostApi } from "../connections/desktop-host-api.js";
 import { clientTimeoutError } from "@opensteer/client/connections";
 import type { PersonalDeploymentManifest } from "../secrets/personal-deployment-store.js";
 import {
   PersonalHostRuntimeRecordSchema,
+  assertSamePersonalHostAuthority,
   type PersonalHostRuntimeRecord,
+  type PersonalHostRuntimeSource,
 } from "./personal-host-runtime.js";
 
 export interface PersonalHostBootstrapResult {
@@ -174,15 +180,22 @@ function hostAnswer<T>(schema: z.ZodType<T>, value: unknown): T {
   return parsed.data;
 }
 
+/** The Home gave no answer, or said to ask again, so nothing is known to be wrong with it. */
+class PersonalHostUnansweredError extends PersonalHostCallFailedError {}
+
 /** A request that never answered is a failed call; a cancellation stays itself. */
 async function answered(signal: AbortSignal, request: () => Promise<Response>): Promise<Response> {
   try {
     return await request();
   } catch (error) {
     if (signal.aborted) throw error;
-    throw new PersonalHostCallFailedError(error);
+    throw new PersonalHostUnansweredError(error);
   }
 }
+
+/** The longest one question waits for its answer before it is put again. */
+const maximumAnswerMs = 30_000;
+const unanswered = (error: unknown): boolean => error instanceof PersonalHostUnansweredError;
 
 export class NativePersonalHostControl implements PersonalHostControlPort {
   readonly #fetch: PersonalHostFetch;
@@ -210,21 +223,23 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     signal: AbortSignal,
   ): Promise<boolean | null> {
     try {
-      const response = await this.#request(
-        deploymentId,
-        new URL("/healthz", origin),
-        signal,
-        false,
-        "GET",
-      );
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
-        return null;
-      }
-      const answer = z
-        .object({ ok: z.literal(true), superseded: z.literal(true).optional() })
-        .safeParse(await readBoundedJson(response, personalHostJsonOptions(4 * 1_024)));
-      return answer.success ? answer.data.superseded === true : null;
+      return await this.#ask(signal, async (deadline) => {
+        const response = await this.#request(
+          deploymentId,
+          new URL("/healthz", origin),
+          deadline,
+          false,
+          "GET",
+        );
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
+          return null;
+        }
+        const answer = z
+          .object({ ok: z.literal(true), superseded: z.literal(true).optional() })
+          .safeParse(await readBoundedJson(response, personalHostJsonOptions(4 * 1_024)));
+        return answer.success ? answer.data.superseded === true : null;
+      });
     } catch {
       return null;
     }
@@ -238,14 +253,13 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     const expectedDeploymentId = DeploymentIdSchema.parse(manifest.deploymentId);
     const expectedHostInstanceId = HostInstanceIdSchema.parse(manifest.hostInstanceId);
     const expectedFingerprint = HostKeyFingerprintSchema.parse(manifest.hostKeyFingerprint);
-    let pollMs = Math.min(25, this.#pollIntervalMs);
-    while (true) {
-      throwIfAborted(signal, "Personal setup was cancelled.");
-      try {
+    return this.#ask(
+      signal,
+      async (deadline) => {
         const health = await this.#request(
           manifest.deploymentId,
           new URL("/healthz", origin),
-          signal,
+          deadline,
           false,
           "GET",
         );
@@ -255,8 +269,8 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
           fetch: (input, init) => this.#fetch(manifest.deploymentId, input, init ?? {}),
           kind: "canonical",
           origin,
-          signal,
-          timeoutMs: this.#requestTimeoutMs,
+          signal: deadline,
+          timeoutMs: maximumAnswerMs,
         });
         const discovery = verified.discovery;
         if (
@@ -267,13 +281,13 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
           throw new PersonalHostAuthorityMismatchError();
         }
         return verified;
-      } catch (error) {
-        if (error instanceof PersonalHostAuthorityMismatchError) throw error;
-        throwIfAborted(signal, "Personal setup was cancelled.");
-        await delay(pollMs, signal);
-        pollMs = Math.min(this.#pollIntervalMs, pollMs * 2);
-      }
-    }
+      },
+      (error) =>
+        !(
+          error instanceof PersonalHostAuthorityMismatchError ||
+          error instanceof HostVersionMismatchError
+        ),
+    );
   }
 
   /**
@@ -285,27 +299,21 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
    */
   async waitForMessaging(origin: string, deploymentId: string, signal: AbortSignal): Promise<void> {
     const readiness = new URL("/readyz", origin);
-    let pollMs = Math.min(25, this.#pollIntervalMs);
-    while (true) {
-      throwIfAborted(signal, "Personal setup was cancelled.");
-      try {
-        const response = await this.#request(deploymentId, readiness, signal, false, "GET");
-        if (response.ok) {
-          const answer = MessagingReadinessSchema.safeParse(
-            await readBoundedJson(response, personalHostJsonOptions(64 * 1_024)),
-          );
-          if (answer.success && answer.data.ok && answer.data.hostAuthenticated) return;
-        } else {
-          await response.body?.cancel().catch(() => undefined);
-        }
-      } catch {
-        // A service that has not bound its loopback port yet is the ordinary
-        // case while it starts.
-      }
-      throwIfAborted(signal, "Personal setup was cancelled.");
-      await delay(pollMs, signal);
-      pollMs = Math.min(this.#pollIntervalMs, pollMs * 2);
-    }
+    await this.#ask(
+      signal,
+      async (deadline) => {
+        const response = await this.#request(deploymentId, readiness, deadline, false, "GET");
+        if (!response.ok) await response.body?.cancel().catch(() => undefined);
+        const answer = MessagingReadinessSchema.safeParse(
+          response.ok
+            ? await readBoundedJson(response, personalHostJsonOptions(64 * 1_024))
+            : undefined,
+        );
+        if (!answer.success || !answer.data.ok || !answer.data.hostAuthenticated)
+          throw new Error("Messaging is not attached yet.");
+      },
+      () => true,
+    );
   }
 
   async bootstrap(
@@ -315,38 +323,42 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     signal: AbortSignal,
   ): Promise<PersonalHostBootstrapResult> {
     const claimToken = OwnerClaimTokenSchema.parse(ownerClaimToken);
-    let response = await this.#request(
-      manifest.deploymentId,
-      new URL("/v1/local-bootstrap", origin),
-      signal,
-      false,
-      "GET",
-      { authorization: `Bearer ${claimToken}` },
-    );
-    if (!response.ok) {
-      throw new Error(`Personal Host bootstrap returned HTTP ${response.status}.`);
-    }
-    hostAnswer(
-      LocalBootstrapSchema,
-      await readBoundedJson(response, personalHostJsonOptions(64 * 1_024)),
-    );
+    const read = (credentials: boolean) =>
+      this.#ask(
+        signal,
+        async (deadline) => {
+          const response = await this.#request(
+            manifest.deploymentId,
+            new URL("/v1/local-bootstrap", origin),
+            deadline,
+            credentials,
+            "GET",
+            { authorization: `Bearer ${claimToken}` },
+          );
+          if (response.ok)
+            return hostAnswer(
+              LocalBootstrapSchema,
+              await readBoundedJson(response, personalHostJsonOptions(64 * 1_024)),
+            );
+          if (credentials) throw new PersonalOwnerClaimRequiredError();
+          throw new Error(`Personal Host bootstrap returned HTTP ${response.status}.`);
+        },
+        unanswered,
+      );
+    await read(false);
     // The process-launch capability bootstraps the desktop's ordinary owner
     // session after every Host start; it grants no extra administrative powers.
     // The Host keeps the session this partition already holds instead of minting one.
-    await this.claimOwner(origin, manifest, claimToken, signal);
-    response = await this.#request(
-      manifest.deploymentId,
-      new URL("/v1/local-bootstrap", origin),
-      signal,
-      true,
-      "GET",
-      { authorization: `Bearer ${claimToken}` },
-    );
-    if (!response.ok) throw new PersonalOwnerClaimRequiredError();
-    const afterClaim = hostAnswer(
-      LocalBootstrapSchema,
-      await readBoundedJson(response, personalHostJsonOptions(64 * 1_024)),
-    );
+    // The first claim makes the owner, and one put again while it still runs is refused for good:
+    // that one is put once and waited for, for as long as the start waits.
+    if (manifest.ownerInitialized)
+      await this.#ask(
+        signal,
+        (deadline) => this.#claim(origin, manifest, claimToken, deadline),
+        unanswered,
+      );
+    else await this.#claim(origin, manifest, claimToken, signal, { once: true });
+    const afterClaim = await read(true);
     if (afterClaim.setupUrl !== null) throw new PersonalOwnerClaimRequiredError();
     return { runnerEnrollmentToken: afterClaim.runnerEnrollmentToken };
   }
@@ -357,10 +369,19 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     signal: AbortSignal,
   ): Promise<void> {
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
-    const result = await this.#withDeadline(signal, (deadline) =>
-      this.#hostApi(deploymentId, origin)["personal.shell.get"]({}, { signal: deadline }),
+    await this.#ask(
+      signal,
+      async (deadline) => {
+        const result = await this.#hostApi(deploymentId, origin)["personal.shell.get"](
+          {},
+          { signal: deadline },
+        );
+        if (result.ok) return;
+        if (result.error.retryable) throw new PersonalHostUnansweredError(result.error);
+        throw bootstrapRefusal(result.error);
+      },
+      unanswered,
     );
-    if (!result.ok) throw bootstrapRefusal(result.error);
   }
 
   async claimOwner(
@@ -371,18 +392,30 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     options: { readonly present?: true } = {},
   ): Promise<string> {
     const claimToken = OwnerClaimTokenSchema.parse(ownerClaimToken);
-    const claimed = await this.#withDeadline(signal, (deadline) =>
-      this.#hostApi(manifest.deploymentId, origin)["auth.setup.claim"](
-        {
-          kind: "local-machine-owner",
-          token: claimToken,
-          ...(options.present ? { present: true as const } : {}),
-        },
-        { signal: deadline },
-      ),
+    return this.#ask(signal, (deadline) =>
+      this.#claim(origin, manifest, claimToken, deadline, options),
     );
-    if (!claimed.ok) throw new PersonalOwnerClaimRequiredError();
-    return claimed.data.session.id;
+  }
+
+  async #claim(
+    origin: string,
+    manifest: PersonalDeploymentManifest,
+    token: string,
+    signal: AbortSignal,
+    options: { readonly once?: true; readonly present?: true } = {},
+  ): Promise<string> {
+    const api = this.#hostApi(manifest.deploymentId, origin, options.once);
+    const claimed = await api["auth.setup.claim"](
+      {
+        kind: "local-machine-owner",
+        token,
+        ...(options.present ? { present: true as const } : {}),
+      },
+      { signal },
+    );
+    if (claimed.ok) return claimed.data.session.id;
+    if (claimed.error.retryable) throw new PersonalHostUnansweredError(claimed.error);
+    throw new PersonalOwnerClaimRequiredError();
   }
 
   async waitForRunner(
@@ -417,7 +450,7 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     const environmentId = EnvironmentIdSchema.parse(environmentIdInput);
     const runnerId = RunnerIdSchema.parse(runnerIdInput);
     const read = this.#hostApi(deploymentId, origin)["personal.readiness.get"];
-    const result = await this.#withDeadline(signal, (deadline) =>
+    const result = await this.#ask(signal, (deadline) =>
       read({ kind: "runner", environmentId, runnerId }, { signal: deadline }),
     );
     if (!result.ok) throw bootstrapRefusal(result.error);
@@ -449,7 +482,7 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
   ): Promise<boolean> {
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
     try {
-      const result = await this.#withDeadline(signal, (deadline) =>
+      const result = await this.#ask(signal, (deadline) =>
         this.#hostApi(deploymentId, origin)["channels.get"]({}, { signal: deadline }),
       );
       if (!result.ok) return true;
@@ -472,48 +505,58 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     onPending?: (pending: "agent-home" | undefined) => void,
   ) {
     const read = this.#hostApi(deploymentId, origin)["personal.readiness.get"];
-    let pollMs = Math.min(25, this.#pollIntervalMs);
-    for (;;) {
-      throwIfAborted(signal, "Personal setup was cancelled.");
-      try {
-        const result = await this.#withDeadline(signal, (deadline) =>
-          read(target, { signal: deadline }),
-        );
+    await this.#ask(
+      signal,
+      async (deadline) => {
+        const result = await read(target, { signal: deadline });
         if (!result.ok) throw bootstrapRefusal(result.error);
         onPending?.(result.data.ready ? undefined : result.data.pending);
-        if (result.data.ready) return;
-      } catch (error) {
-        throwIfAborted(signal, "Personal setup was cancelled.");
-        if (error instanceof PersonalHostBootstrapRefusedError) throw error;
-      }
-      await delay(pollMs, signal);
-      pollMs = Math.min(this.#pollIntervalMs, pollMs * 2);
-    }
+        if (!result.data.ready) throw new Error("The Host is not ready yet.");
+      },
+      (error) => !(error instanceof PersonalHostBootstrapRefusedError),
+    );
   }
 
-  #hostApi(deploymentId: string, origin: string): HostApiClient {
+  #hostApi(deploymentId: string, origin: string, callerDeadline = false): HostApiClient {
     return createDesktopHostApi({
+      callerDeadline,
       origin,
       fetch: (input, init) => this.#fetch(deploymentId, input, init),
     });
   }
 
-  /** One request's budget: the caller's abort, or this control's per-request timeout. */
-  async #withDeadline<T>(signal: AbortSignal, request: (deadline: AbortSignal) => Promise<T>) {
-    const controller = new AbortController();
-    const timeout = setTimeout(
-      () => controller.abort(clientTimeoutError("Personal Host request timed out.")),
-      this.#requestTimeoutMs,
-    );
-    timeout.unref?.();
-    const relayAbort = () => controller.abort(signal.reason);
-    if (signal.aborted) relayAbort();
-    else signal.addEventListener("abort", relayAbort, { once: true });
-    try {
-      return await request(controller.signal);
-    } finally {
-      clearTimeout(timeout);
-      signal.removeEventListener("abort", relayAbort);
+  /**
+   * The one way this control asks. No answer in time is no failure: a busy computer answers late,
+   * and an answer lost on the way never comes, so the question is put again with twice the time.
+   * `again` says which failures are worth asking again after too; every other one is the answer.
+   * How long to go on is the caller's alone to say, with `signal`.
+   */
+  async #ask<T>(
+    signal: AbortSignal,
+    question: (deadline: AbortSignal) => Promise<T>,
+    again: (error: unknown) => boolean = () => false,
+  ): Promise<T> {
+    let answerMs = this.#requestTimeoutMs;
+    let pollMs = Math.min(25, this.#pollIntervalMs);
+    for (;;) {
+      throwIfAborted(signal, "Personal setup was cancelled.");
+      const late = new AbortController();
+      const timeout = setTimeout(
+        () => late.abort(clientTimeoutError("Personal Host request timed out.")),
+        answerMs,
+      );
+      timeout.unref?.();
+      try {
+        return await question(AbortSignal.any([signal, late.signal]));
+      } catch (error) {
+        throwIfAborted(signal, "Personal setup was cancelled.");
+        if (late.signal.aborted) answerMs = Math.min(answerMs * 2, maximumAnswerMs);
+        else if (!again(error)) throw error;
+      } finally {
+        clearTimeout(timeout);
+      }
+      await delay(pollMs, signal);
+      pollMs = Math.min(this.#pollIntervalMs, pollMs * 2);
     }
   }
 
@@ -526,20 +569,18 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
     headers: Readonly<Record<string, string>> = {},
     body?: BodyInit,
   ): Promise<Response> {
-    return this.#withDeadline(signal, (deadline) =>
-      answered(deadline, () =>
-        this.#fetch(deploymentId, url, {
-          cache: "no-store",
-          ...(body === undefined ? {} : { body }),
-          credentials: credentials ? "include" : "omit",
-          // These control routes sit outside the typed API; the Host exempts nobody from the epoch.
-          headers: { accept: "application/json", ...apiVersionHeaders(), ...headers },
-          method,
-          redirect: "error",
-          referrerPolicy: "no-referrer",
-          signal: deadline,
-        }),
-      ),
+    return answered(signal, () =>
+      this.#fetch(deploymentId, url, {
+        cache: "no-store",
+        ...(body === undefined ? {} : { body }),
+        credentials: credentials ? "include" : "omit",
+        // These control routes sit outside the typed API; the Host exempts nobody from the epoch.
+        headers: { accept: "application/json", ...apiVersionHeaders(), ...headers },
+        method,
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        signal,
+      }),
     );
   }
 }
@@ -555,13 +596,16 @@ export type PersonalHostFetch = (
 export class NativePersonalRemoteHostControl {
   readonly #fetch: PersonalHostFetch;
   readonly #requestTimeoutMs: number;
+  readonly #runtime: PersonalHostRuntimeSource;
   readonly #executorAuthorization: ((runtime: PersonalHostRuntimeRecord) => string) | undefined;
 
   constructor(options: {
     readonly fetch?: PersonalHostFetch;
     readonly requestTimeoutMs?: number;
+    readonly runtime: PersonalHostRuntimeSource;
     readonly executorAuthorization?: (runtime: PersonalHostRuntimeRecord) => string;
   }) {
+    this.#runtime = options.runtime;
     this.#executorAuthorization = options.executorAuthorization;
     this.#fetch = options.fetch ?? ((_deploymentId, input, init) => globalThis.fetch(input, init));
     this.#requestTimeoutMs = boundedDuration(
@@ -572,15 +616,9 @@ export class NativePersonalRemoteHostControl {
 
   async status(runtimeInput: PersonalHostRuntimeRecord) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
-    const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
-      "/v1/personal-remote-access",
-      {
-        method: "GET",
-        origin: runtime.localOrigin,
-      },
-    );
+    const response = await this.#request(runtime, "/v1/personal-remote-access", {
+      method: "GET",
+    });
     return hostAnswer(PersonalRemoteAccessStatusSchema, await this.#json(response));
   }
 
@@ -589,16 +627,10 @@ export class NativePersonalRemoteHostControl {
     input: ConfigurePersonalRemoteAccessRequest,
   ) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
-    const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
-      "/v1/personal-remote-access",
-      {
-        body: ConfigurePersonalRemoteAccessRequestSchema.parse(input),
-        method: "PUT",
-        origin: runtime.localOrigin,
-      },
-    );
+    const response = await this.#request(runtime, "/v1/personal-remote-access", {
+      body: ConfigurePersonalRemoteAccessRequestSchema.parse(input),
+      method: "PUT",
+    });
     return hostAnswer(PersonalRemoteAccessStatusSchema, await this.#json(response));
   }
 
@@ -611,14 +643,12 @@ export class NativePersonalRemoteHostControl {
   ) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
     const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
+      runtime,
       `/v1/personal-remote-access/executor/connect-${rotate ? "rotate" : "provision"}`,
       {
         authorization: this.#requireExecutorAuthorization(runtime),
         body: input,
         method: "POST",
-        origin: runtime.localOrigin,
         timeoutMs: 35_000,
       },
     );
@@ -632,13 +662,11 @@ export class NativePersonalRemoteHostControl {
   ): Promise<void> {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
     const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
+      runtime,
       "/v1/personal-remote-access/executor/main-computer-lease",
       {
         authorization: this.#requireExecutorAuthorization(runtime),
         method: "DELETE",
-        origin: runtime.localOrigin,
         timeoutMs: options.timeoutMs ?? 5_000,
       },
     );
@@ -652,13 +680,11 @@ export class NativePersonalRemoteHostControl {
   ): Promise<void> {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
     const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
+      runtime,
       "/v1/personal-remote-access/executor/main-computer-lease/renew",
       {
         authorization: this.#requireExecutorAuthorization(runtime),
         method: "POST",
-        origin: runtime.localOrigin,
         timeoutMs: options.timeoutMs ?? 5_000,
       },
     );
@@ -670,16 +696,10 @@ export class NativePersonalRemoteHostControl {
     challenge: IssuePersonalHostAccountLinkChallengeResponse,
   ) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
-    const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
-      "/v1/personal-remote-access/account-link/proof",
-      {
-        body: ApprovePersonalHostAccountLinkRequestSchema.parse(challenge),
-        method: "POST",
-        origin: runtime.localOrigin,
-      },
-    );
+    const response = await this.#request(runtime, "/v1/personal-remote-access/account-link/proof", {
+      body: ApprovePersonalHostAccountLinkRequestSchema.parse(challenge),
+      method: "POST",
+    });
     return hostAnswer(ApprovePersonalHostAccountLinkResponseSchema, await this.#json(response));
   }
 
@@ -689,13 +709,11 @@ export class NativePersonalRemoteHostControl {
   ) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
     const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
+      runtime,
       "/v1/personal-remote-access/account-link/consume",
       {
         body: ConsumePersonalHostAccountLinkRequestSchema.parse(input),
         method: "POST",
-        origin: runtime.localOrigin,
       },
       true,
     );
@@ -707,13 +725,11 @@ export class NativePersonalRemoteHostControl {
   async resumeAccountLink(runtimeInput: PersonalHostRuntimeRecord) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
     const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
+      runtime,
       "/v1/personal-remote-access/account-link/resume",
       {
         body: ResumePersonalHostAccountLinkRequestSchema.parse({ schemaVersion: 1 }),
         method: "POST",
-        origin: runtime.localOrigin,
       },
       true,
     );
@@ -728,16 +744,10 @@ export class NativePersonalRemoteHostControl {
    */
   async requestReach(runtimeInput: PersonalHostRuntimeRecord, idempotencyKey: string) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
-    const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
-      "/v1/personal-remote-access/reach-request",
-      {
-        body: RequestPersonalHostReachRequestSchema.parse({ idempotencyKey, schemaVersion: 1 }),
-        method: "POST",
-        origin: runtime.localOrigin,
-      },
-    );
+    const response = await this.#request(runtime, "/v1/personal-remote-access/reach-request", {
+      body: RequestPersonalHostReachRequestSchema.parse({ idempotencyKey, schemaVersion: 1 }),
+      method: "POST",
+    });
     return hostAnswer(PersonalRemoteAdministrationOperationSchema, await this.#json(response));
   }
 
@@ -754,16 +764,10 @@ export class NativePersonalRemoteHostControl {
     input: PublishPersonalConnectProjectionRequest,
   ): Promise<void> {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
-    const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
-      "/v1/personal-remote-access/connect-projection",
-      {
-        body: PublishPersonalConnectProjectionRequestSchema.parse(input),
-        method: "PUT",
-        origin: runtime.localOrigin,
-      },
-    );
+    const response = await this.#request(runtime, "/v1/personal-remote-access/connect-projection", {
+      body: PublishPersonalConnectProjectionRequestSchema.parse(input),
+      method: "PUT",
+    });
     if (response.status !== 204) {
       await response.body?.cancel();
       throw new Error("Personal Host returned an invalid Connect projection response.");
@@ -775,16 +779,10 @@ export class NativePersonalRemoteHostControl {
     input: RevokeConnectRequest,
   ) {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
-    const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
-      "/v1/personal-remote-access/connect-resource",
-      {
-        body: RevokeConnectRequestSchema.parse(input),
-        method: "DELETE",
-        origin: runtime.localOrigin,
-      },
-    );
+    const response = await this.#request(runtime, "/v1/personal-remote-access/connect-resource", {
+      body: RevokeConnectRequestSchema.parse(input),
+      method: "DELETE",
+    });
     return hostAnswer(RevokeConnectResponseSchema, await this.#json(response));
   }
 
@@ -794,13 +792,11 @@ export class NativePersonalRemoteHostControl {
   ): Promise<void> {
     const runtime = PersonalHostRuntimeRecordSchema.parse(runtimeInput);
     const response = await this.#request(
-      runtime.discovery.deploymentId,
-      runtime.localOrigin,
+      runtime,
       `/v1/personal-remote-access/account-unlink/${step}`,
       {
         body: PersonalHostAccountUnlinkStepRequestSchema.parse({ schemaVersion: 1 }),
         method: "POST",
-        origin: runtime.localOrigin,
       },
     );
     if (response.status !== 204) {
@@ -814,21 +810,24 @@ export class NativePersonalRemoteHostControl {
     return this.#executorAuthorization(runtime);
   }
 
+  /** Sends to the Home named, and only while it is the one that runs: another one in its place can
+   * have its address and sign-in. */
   async #request(
-    deploymentId: string,
-    baseOrigin: string,
+    home: PersonalHostRuntimeRecord,
     path: string,
     input: {
       readonly authorization?: string;
       readonly body?: unknown;
       readonly method: "DELETE" | "GET" | "POST" | "PUT";
-      readonly origin: string;
       readonly signal?: AbortSignal;
       readonly timeoutMs?: number;
     },
     allowErrorStatus = false,
   ): Promise<Response> {
-    const endpoint = new URL(path, baseOrigin).toString();
+    const running = await this.#runtime.current();
+    if (!running) throw new Error("Opensteer isn’t running on this computer yet.");
+    assertSamePersonalHostAuthority(home, running);
+    const endpoint = new URL(path, home.localOrigin).toString();
     const controller = new AbortController();
     const timeout = setTimeout(
       () => controller.abort(clientTimeoutError("Personal Host request timed out.")),
@@ -840,7 +839,7 @@ export class NativePersonalRemoteHostControl {
     else input.signal?.addEventListener("abort", relayAccountAbort, { once: true });
     try {
       const response = await answered(controller.signal, () =>
-        this.#fetch(deploymentId, endpoint, {
+        this.#fetch(home.discovery.deploymentId, endpoint, {
           ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
           cache: "no-store",
           credentials: input.authorization ? "omit" : "include",
@@ -848,7 +847,7 @@ export class NativePersonalRemoteHostControl {
             accept: "application/json",
             ...apiVersionHeaders(),
             ...(input.authorization ? { authorization: input.authorization } : {}),
-            origin: input.origin,
+            origin: home.localOrigin,
             ...(input.body === undefined ? {} : { "content-type": "application/json" }),
           },
           method: input.method,

@@ -1,0 +1,122 @@
+// @vitest-environment happy-dom
+import { act, createElement, memo, useContext } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vitest";
+import type { MessageEntry } from "../host/client.js";
+import { MockHostClient } from "../mock/mock-host-client.js";
+import { TaskHistoryContext, useTaskHistory } from "./use-task-history.js";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+/**
+ * Editing cuts a task back to a message, so it must name the revision the person was looking at:
+ * the Host refuses the cut when the task moved on since. The actions reach each row through a
+ * context, and a row may not draw again when only they changed.
+ */
+let root: Root | null = null;
+let client: MockHostClient | null = null;
+afterEach(() => {
+  act(() => root?.unmount());
+  root = null;
+  client?.dispose();
+  client = null;
+});
+
+const message = { id: "msg_1" } as MessageEntry;
+
+async function open(initial: { readonly threadId: string; readonly revision: string | undefined }) {
+  const host = new MockHostClient({ latencyMs: 0 });
+  client = host;
+  await host.load();
+  const dispatch = vi.fn(async (command: { readonly type: string; readonly threadId: string }) =>
+    command.type === "thread.fork"
+      ? { type: "thread.fork", threadId: `${command.threadId}-copy` }
+      : { type: "thread.rewind", content: [{ type: "text", text: "Earlier words" }] },
+  );
+  vi.spyOn(host, "dispatch").mockImplementation(dispatch as never);
+  const log: string[] = [];
+  let accept: (() => void) | undefined;
+  let actions: React.ContextType<typeof TaskHistoryContext> = null;
+  // A row as the transcript has it: it draws again only for its own message.
+  const Row = memo(function Row() {
+    actions = useContext(TaskHistoryContext);
+    return null;
+  });
+  function Task(props: typeof initial) {
+    const { threadId, revision } = props;
+    const value = useTaskHistory(
+      host,
+      threadId,
+      true,
+      (id) => log.push(`${threadId} opened ${id}`),
+      ({ title }) => log.push(`${threadId} failed: ${title}`),
+      revision,
+      (go) => {
+        accept = go;
+      },
+      async ({ text }) => {
+        log.push(`${threadId} restored ${text}`);
+        return true;
+      },
+    );
+    return createElement(TaskHistoryContext, { value }, createElement(Row));
+  }
+  const container = document.createElement("div");
+  root = createRoot(container);
+  const show = (props: typeof initial) => act(() => root!.render(createElement(Task, props)));
+  show(initial);
+  return {
+    log,
+    show,
+    sent: () => dispatch.mock.calls.map(([command]) => command),
+    /** The actions as the row last received them. */
+    row: () => actions!,
+    async confirm() {
+      await act(async () => accept!());
+    },
+  };
+}
+
+it("edits from the revision on screen when Edit was pressed", async () => {
+  const task = await open({ threadId: "thr_a", revision: "4" });
+  task.show({ threadId: "thr_a", revision: "5" });
+  task.row().edit(message);
+  // More arrives while the person reads the question. Accepting must not cut what they never saw.
+  task.show({ threadId: "thr_a", revision: "6" });
+  await task.confirm();
+  expect(task.sent()).toEqual([
+    expect.objectContaining({
+      type: "thread.rewind",
+      threadId: "thr_a",
+      messageId: "msg_1",
+      expectedRevision: "5",
+    }),
+  ]);
+  expect(task.log).toEqual(["thr_a restored Earlier words"]);
+});
+
+it("edits a task that finished loading after its rows were drawn", async () => {
+  const task = await open({ threadId: "thr_a", revision: undefined });
+  task.row().edit(message);
+  expect(task.log).toEqual(["thr_a failed: This task is still loading."]);
+  task.show({ threadId: "thr_a", revision: "1" });
+  task.row().edit(message);
+  await task.confirm();
+  expect(task.sent()).toEqual([expect.objectContaining({ expectedRevision: "1" })]);
+});
+
+it("acts on the task now shown, and drops an edit accepted for the one before", async () => {
+  const task = await open({ threadId: "thr_a", revision: "4" });
+  task.row().edit(message);
+  task.show({ threadId: "thr_b", revision: "9" });
+  await task.confirm();
+  expect(task.sent()).toEqual([]);
+  await act(async () => task.row().fork!("msg_2"));
+  task.row().edit(message);
+  await task.confirm();
+  expect(task.sent()).toEqual([
+    expect.objectContaining({ type: "thread.fork", threadId: "thr_b" }),
+    expect.objectContaining({ type: "thread.rewind", threadId: "thr_b", expectedRevision: "9" }),
+  ]);
+  expect(task.log).toEqual(["thr_b opened thr_b-copy", "thr_b restored Earlier words"]);
+});

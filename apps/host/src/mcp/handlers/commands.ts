@@ -87,7 +87,7 @@ import {
   type CommandProposer,
   type CommandRequestService,
 } from "../../commands/requests.js";
-import { callerTaskList, type AgentCaller } from "../agent-caller.js";
+import { readsListedTasksOnly, type AgentCaller } from "../agent-caller.js";
 import { readConnectionDirectory } from "../connection-directory.js";
 import { operationId } from "../operations.js";
 import type { AdministrationToolHandlers } from "./administration.js";
@@ -111,25 +111,34 @@ type ListedCommand = {
   answer: Answer;
 };
 
-/** Rank only the current caller's visible catalog, before taking the first page. */
+/**
+ * Rank only the current caller's visible catalog, before taking the first page. A need described
+ * in several words rarely has them all in one title, so what matches most of them comes first and
+ * what matches clearly fewer is left out.
+ */
 function searchCommands(held: readonly ListedCommand[], query: string): ListedCommand[] {
   const normalized = query.toLowerCase();
-  const terms = normalized.split(/[^a-z0-9]+/u).filter(Boolean);
-  if (!terms.length) return [];
-  return held
-    .flatMap((entry) => {
-      const type = entry.type.toLowerCase();
-      const title = entry.title.toLowerCase();
-      const fields = [type, title, entry.family, commandAliases[entry.type] ?? ""];
-      let score = type === normalized ? 1000 : 0;
-      for (const term of terms) {
-        const match = fields.findIndex((field) => field.includes(term));
-        if (match === -1) return [];
-        score += fields.length - match;
-      }
-      return [{ entry, score }];
-    })
-    .sort((a, b) => b.score - a.score || a.entry.type.localeCompare(b.entry.type))
+  const terms = [...new Set(normalized.split(/[^a-z0-9]+/u).filter(Boolean))];
+  const found = held.flatMap((entry) => {
+    const type = entry.type.toLowerCase();
+    const title = entry.title.toLowerCase();
+    const fields = [type, title, entry.family, commandAliases[entry.type] ?? ""];
+    const matches = terms
+      .map((term) => fields.findIndex((field) => field.includes(term)))
+      .filter((match) => match !== -1);
+    if (!matches.length) return [];
+    const score = matches.reduce((sum, match) => sum + fields.length - match, 0);
+    return [{ entry, matched: matches.length, score: score + (type === normalized ? 1000 : 0) }];
+  });
+  const most = Math.max(0, ...found.map(({ matched }) => matched));
+  // One word of several is chance, such as "use" in "Pause": better nothing than something else.
+  if (most < 2 && terms.length > 2) return [];
+  return found
+    .filter(({ matched }) => matched * 2 > most)
+    .sort(
+      (a, b) =>
+        b.matched - a.matched || b.score - a.score || a.entry.type.localeCompare(b.entry.type),
+    )
     .slice(0, 15)
     .map(({ entry }) => entry);
 }
@@ -162,10 +171,12 @@ export class CommandTools {
   readonly #registry: CommandRegistry;
   readonly #requests: () => CommandRequestService | undefined;
   readonly #administration: AdministrationToolHandlers;
-  readonly #authentication: Pick<HarnessAuthenticationCoordinator, "activeMethod"> | undefined;
+  readonly #authentication:
+    Pick<HarnessAuthenticationCoordinator, "activeMethod" | "failure"> | undefined;
   readonly #reads: () => Partial<OwnerStateReads> | undefined;
   readonly #secretDigestKey: Buffer;
   readonly #counted: AgentCommandDoor["counted"];
+  readonly #scope: AgentCommandDoor["scope"];
   constructor(options: {
     /** The person's read handlers, as the Host registered them. */
     readonly screens?: Pick<ScreenTools, "look">;
@@ -174,12 +185,15 @@ export class CommandTools {
     readonly registry: CommandRegistry;
     readonly requests: () => CommandRequestService | undefined;
     readonly administration: AdministrationToolHandlers;
-    readonly authentication?: Pick<HarnessAuthenticationCoordinator, "activeMethod">;
+    readonly authentication?: Pick<HarnessAuthenticationCoordinator, "activeMethod" | "failure">;
     readonly secretDigestKey: Buffer;
     /** Counts an agent's command for the seal's drain (`SealedHome.count`). */
     readonly counted?: AgentCommandDoor["counted"];
+    /** What the caller holds; read from the database by default. */
+    readonly scope?: AgentCommandDoor["scope"];
   }) {
     this.#database = options.database;
+    this.#scope = options.scope ?? agentCommandScope(options.database);
     this.#screens = options.screens;
     this.#registry = options.registry;
     this.#requests = options.requests;
@@ -208,7 +222,7 @@ export class CommandTools {
   }
 
   async opensteer_commands({ caller, input }: ToolCall<"opensteer_commands">) {
-    const holder = await agentCommandScope(this.#database)(caller);
+    const holder = await this.#scope(caller);
     if (holder === "gone") throw notFound();
     if (input.type) {
       if (!Object.hasOwn(commandTable, input.type)) throw unknownCommandType();
@@ -258,18 +272,25 @@ export class CommandTools {
       };
     }
     const held = this.#held(caller, holder);
-    // Family names are public: an unknown one is a mistake, a known one may hold nothing for you.
-    if (input.family && !(commandFamilies as readonly string[]).includes(input.family))
+    // A family, or the first part of a command's own name, such as ui.
+    const inFamily = ({ family, type }: { family: string; type: string }) =>
+      family === input.family || type.startsWith(`${input.family}.`);
+    // These names are public: an unknown one is a mistake, a known one may hold nothing for you.
+    if (
+      input.family &&
+      !(commandFamilies as readonly string[]).includes(input.family) &&
+      !Object.keys(commandTable).some((type) => type.startsWith(`${input.family}.`))
+    )
       throw new OpensteerError({
         code: "bad_request",
         message: `No such family. Families: ${commandFamilies.join(", ")}.`,
       });
     if (input.query) {
-      const commands = input.family ? held.filter((entry) => entry.family === input.family) : held;
+      const commands = input.family ? held.filter(inFamily) : held;
       return { query: input.query, commands: searchCommands(commands, input.query) };
     }
     if (input.family) {
-      const commands = held.filter((entry) => entry.family === input.family);
+      const commands = held.filter(inFamily);
       return {
         family: input.family,
         commands: commands.map(({ type, title, answer }) => ({ type, title, answer })),
@@ -453,7 +474,7 @@ export class CommandTools {
 
   /** The Agents directory, admitted like every other area and cut by who reads it (X13). */
   async #readConnections({ caller, input }: ToolCall<"opensteer_state">) {
-    const holder = await agentCommandScope(this.#database)(caller);
+    const holder = await this.#scope(caller);
     if (holder === "gone") throw notFound();
     const execution = holder.execution;
     const connectionId = execution?.agentConnection?.agentConnectionId;
@@ -468,7 +489,7 @@ export class CommandTools {
       return { area: input.area, view: await this.#readConnections(call) };
     // Admitted like a command: the live grant from the same read the door makes (AD2). An ended
     // connection reads nothing; a chat anyone may speak in counts as selected.
-    const holder = await agentCommandScope(this.#database)(caller);
+    const holder = await this.#scope(caller);
     if (holder === "gone") throw notFound();
     const { scope, grant, mode } = holder;
     const connectionId =
@@ -734,14 +755,22 @@ export class CommandTools {
               item.catalog.driverKind === harness.driverKind,
           );
           const catalog = record?.catalog;
+          const status = harness.reportedSignedOut
+            ? "authentication-required"
+            : (catalog?.status ?? "unobserved");
+          const account = [
+            harness.environmentId as EnvironmentId,
+            harness.id as HarnessInstanceId,
+          ] as const;
+          const signIn = this.#authentication?.activeMethod(...account) ?? null;
+          const signInFailure =
+            signIn || status === "ready" ? null : this.#authentication?.failure(...account);
           return {
             ...harness,
             connected: Boolean(
               environment?.runnerId && runners.isRunnerConnected(environment.runnerId),
             ),
-            status: harness.reportedSignedOut
-              ? "authentication-required"
-              : (catalog?.status ?? "unobserved"),
+            status,
             ...(harness.reportedSignedOut
               ? { catalogStatus: catalog?.status ?? "unobserved" }
               : {}),
@@ -764,11 +793,8 @@ export class CommandTools {
                 label,
                 kind,
               })) ?? [],
-            signIn:
-              this.#authentication?.activeMethod(
-                harness.environmentId as EnvironmentId,
-                harness.id as HarnessInstanceId,
-              ) ?? null,
+            signIn,
+            ...(signInFailure ? { signInFailure } : {}),
           };
         });
         return { area: input.area, view: { harnesses, drivers } };
@@ -963,7 +989,7 @@ export class CommandTools {
         if (scope === "selected") throw refuseArea();
         return {
           area: input.area,
-          view: { ...(await readTaskUsage(this.#database, callerTaskList(caller))) },
+          view: { ...(await readTaskUsage(this.#database, readsListedTasksOnly(caller))) },
         };
       }
     }

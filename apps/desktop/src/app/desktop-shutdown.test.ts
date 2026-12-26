@@ -337,7 +337,8 @@ it("still installs the update when a step had to be forced to stop", async () =>
     step: "graceful",
     order: 1,
     timeoutMs: 100,
-    stop: () => Promise.reject(new Error("Couldn't confirm that one task on this Mac stopped.")),
+    stop: () =>
+      Promise.reject(new Error("Couldn't confirm that one task on this computer stopped.")),
   });
   const install = vi.fn(({ markArmed }: { markArmed(): void }) => markArmed());
   void shutdown.requestUpdate(install);

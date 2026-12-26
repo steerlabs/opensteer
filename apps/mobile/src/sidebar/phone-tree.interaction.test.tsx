@@ -146,6 +146,7 @@ vi.mock("react-native", () => ({
       </div>
     );
   },
+  useWindowDimensions: () => ({ fontScale: 1, height: 852, width: 393 }),
 }));
 vi.mock(
   "../../modules/context-menu/index.js",
@@ -201,6 +202,10 @@ vi.mock("../ui/glass.js", () => ({
   GlassSurface: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../ui/edge-fade.js", () => ({ EdgeFade: () => null }));
+vi.mock("../ui/pop-up.js", () => ({
+  usePopUps: () => ({ done: () => undefined }),
+  useReportFailure: () => () => () => undefined,
+}));
 vi.mock("../ui/native-layout.js", () => ({
   deriveComposerBottomInset: () => 0,
   useDuoBottomBarInset: () => null,
@@ -280,6 +285,7 @@ vi.mock("../layout.js", () => ({
   verticalBarHead: 172,
 }));
 vi.mock("../threads/task-row.js", () => ({
+  ContactLine: () => null,
   setTaskDone: () => undefined,
   plainTaskTextInset: 24,
   // The drawer's own live row: its title, its press, and the items its menu holds.
@@ -428,6 +434,7 @@ async function panel(host: HostClient, visible = true) {
     onOpenTask: vi.fn(),
     onOpenLayoutPage: vi.fn(),
     onSearch: vi.fn(),
+    onSetUpManager: vi.fn(),
     onSettings: vi.fn(),
     onTabs: vi.fn(),
   };

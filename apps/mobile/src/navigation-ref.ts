@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+import { presentedFrom } from "./navigation-presentations.js";
 import {
   StackActions,
   createNavigationContainerRef,
@@ -15,6 +17,17 @@ import { deploymentRoot, deploymentsRoot, selectionRootTransition } from "./navi
  * them is a reference to the container that is already mounted.
  */
 export const navigationRef = createNavigationContainerRef<RootParamList>();
+
+const watchNavigation = (listener: () => void) => navigationRef.addListener("state", listener);
+const sheetOver = (): boolean => {
+  const state = navigationRef.isReady() ? navigationRef.getRootState() : undefined;
+  return state !== undefined && presentedFrom(state) >= 0;
+};
+
+/** A root overlay must wait while the native stack owns the presenter. */
+export function useStackCovered(): boolean {
+  return useSyncExternalStore(watchNavigation, sheetOver, sheetOver);
+}
 
 /** Whether the root stack is already the bare Home screen for `deploymentId`. */
 function isAtDeploymentRoot(deploymentId: string): boolean {

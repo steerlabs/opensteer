@@ -1,4 +1,3 @@
-import { personTaskReader } from "./task-reader.js";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
 import { commitPersonalMutation, installPersonalMutationHooks } from "./personal-mutation.js";
 
@@ -32,6 +31,11 @@ import { OpensteerStore } from "./store.js";
 import { TriggerStore } from "./trigger-store.js";
 const databaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 const integration = databaseUrl ? describe : describe.skip;
+/**
+ * Half a day from now. These tests fire what is due in the next two minutes, so at a fixed hour the
+ * daily automations beside it would fire as well, once a day.
+ */
+const farHour = `0 ${(new Date().getUTCHours() + 12) % 24} * * *`;
 const modelSelection = ModelSelectionSchema.parse({
   modelId: "gpt-5.6-sol",
   options: {
@@ -179,7 +183,7 @@ integration.sequential("automation failure notices", () => {
         source: {
           kind: "schedule",
           schedule: {
-            expression: "0 9 * * *",
+            expression: farHour,
             kind: "cron",
             timezone: "UTC",
           },
@@ -193,9 +197,7 @@ integration.sequential("automation failure notices", () => {
       return occurrence;
     }
     async function listed(fixture: Fixture) {
-      return (
-        await triggers.listForOwner({ reader: personTaskReader, ownerId: fixture.userId })
-      ).map(({ id }) => id);
+      return (await triggers.listForOwner({ ownerId: fixture.userId })).map(({ id }) => id);
     }
     function fireManual(fixture: Fixture, triggerId: TriggerId) {
       return triggers.enqueueManual({
@@ -205,7 +207,7 @@ integration.sequential("automation failure notices", () => {
       });
     }
     async function detail(triggerId: TriggerId, userId: UserId) {
-      const value = await triggers.getForOwner(triggerId, userId, 25, personTaskReader);
+      const value = await triggers.getForOwner(triggerId, userId, 25);
       if (!value) throw new Error("Expected Trigger detail");
       return value;
     }
@@ -462,7 +464,6 @@ integration.sequential("automation failure notices", () => {
     const created = await createOneShotTrigger(fixture, "one-shot-retried");
     await complete(fixture, await fireOneShot(created.trigger.id), "failed", "retried-first");
     const [failed] = await triggers.listForOwner({
-      reader: personTaskReader,
       ownerId: fixture.userId,
     });
     expect(failed).toMatchObject({
@@ -529,7 +530,6 @@ integration.sequential("automation failure notices", () => {
       "summary",
     );
     const summaries = await triggers.listForOwner({
-      reader: personTaskReader,
       ownerId: fixture.userId,
     });
     const byId = Object.fromEntries(summaries.map((summary) => [summary.id, summary]));
@@ -564,7 +564,7 @@ integration.sequential("automation failure notices", () => {
       source: {
         kind: "schedule",
         schedule: {
-          expression: "0 9 * * *",
+          expression: farHour,
           kind: "cron",
           timezone: "UTC",
         },
@@ -956,7 +956,7 @@ integration.sequential("automation failure notices", () => {
       },
       source: {
         kind: "schedule",
-        schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
+        schedule: { expression: farHour, kind: "cron", timezone: "UTC" },
       },
     });
     const conn1Run = await start(
@@ -1020,7 +1020,7 @@ integration.sequential("automation failure notices", () => {
       },
       source: {
         kind: "schedule",
-        schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
+        schedule: { expression: farHour, kind: "cron", timezone: "UTC" },
       },
     });
     const conn2Run = await start(
@@ -1104,7 +1104,7 @@ integration.sequential("automation failure notices", () => {
       },
       source: {
         kind: "schedule",
-        schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
+        schedule: { expression: farHour, kind: "cron", timezone: "UTC" },
       },
     });
     const first = await start(
@@ -1214,7 +1214,6 @@ integration.sequential("automation failure notices", () => {
     });
     const summaries = await triggers.listForOwner({
       ownerId: fixture.userId,
-      reader: personTaskReader,
     });
     const racingSummary = summaries.find((item) => item.id === racingTrigger.trigger.id)!;
     expect(racingSummary.latestOccurrence?.status).toBe("running");
@@ -1304,7 +1303,6 @@ integration.sequential("automation failure notices", () => {
     expect(afterFail.occurrences[0]?.status).toBe("failed");
     const listAfterFail = await triggers.listForOwner({
       ownerId: fixture.userId,
-      reader: personTaskReader,
     });
     expect(
       listAfterFail.find((item) => item.id === created.trigger.id)?.latestOccurrence?.status,
@@ -1329,7 +1327,6 @@ integration.sequential("automation failure notices", () => {
     expect(afterCancel.occurrences.find((o) => o.id === second.id)?.sent).toBe(false);
     const listAfterCancel = await triggers.listForOwner({
       ownerId: fixture.userId,
-      reader: personTaskReader,
     });
     expect(
       listAfterCancel.find((item) => item.id === created.trigger.id)?.latestOccurrence?.status,

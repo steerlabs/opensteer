@@ -297,6 +297,40 @@ describe("Host RPC slow-link deadlines", () => {
     };
   }
 
+  it("leaves how long an answer may take to a caller that says it knows", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn<typeof globalThis.fetch>(
+        (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+          }),
+      );
+      const caller = new AbortController();
+      let settled = false;
+      const pending = createHttpHostApiClient({
+        baseUrl: new URL("https://host.test"),
+        callerDeadline: true,
+        fetch,
+        onAuthenticationRequired: () => undefined,
+      })
+        ["auth.setup.claim"](
+          { kind: "local-machine-owner", token: "a".repeat(43) },
+          { signal: caller.signal },
+        )
+        .finally(() => (settled = true));
+      pending.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(settled).toBe(false);
+      caller.abort(new Error("The caller's time is over."));
+      await expect(pending).rejects.toThrow("The caller's time is over.");
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("aborts stalled headers as a retryable operation error without replaying a POST", async () => {
     vi.useFakeTimers();
     try {

@@ -26,7 +26,6 @@ import {
 import {
   PluginAccountReadinessSchema,
   PluginResourceCategorySchema,
-  pluginIconsMaxRefs,
 } from "@opensteer/protocol/plugins";
 import {
   PluginOAuthClientChoiceSchema,
@@ -306,19 +305,6 @@ export const operations = {
     input: z.strictObject({}),
     output: z.strictObject({ pid: z.number().int(), rss: z.number(), startupMs: z.number() }),
   },
-  /**
-   * Images for refs the owner's plugins declare, and for the catalog's, whose addresses the Host
-   * gives by ref; a ref with none is left out.
-   */
-  icons: {
-    input: z.strictObject({
-      refs: z.array(id).min(1).max(pluginIconsMaxRefs),
-      catalog: z.record(id, id).optional(),
-    }),
-    output: z.strictObject({
-      icons: z.array(z.strictObject({ ref: id, image: z.string() })).max(pluginIconsMaxRefs),
-    }),
-  },
   list: { input: z.strictObject({}), output: z.array(PluginSummarySchema) },
   installed: {
     input: z.strictObject({
@@ -575,6 +561,8 @@ export const operations = {
       calls: z.union([call, z.array(call).min(1)]),
       reviewed: PluginWriteReviewSchema.optional(),
       executionId: id.optional(),
+      /** For an agent: answers too long to return keep their start. Any other caller is refused. */
+      preview: z.literal(true).optional(),
     }),
     output: ExecutionSchema,
   },
@@ -1015,6 +1003,7 @@ export const EngineInitSchema = z.strictObject({
       namespace: id,
       pid: z.number().int().positive(),
       machineId: id.optional(),
+      tree: id.optional(),
     })
     .optional(),
   npmRegistry: z.string().url().optional(),

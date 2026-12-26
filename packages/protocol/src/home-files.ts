@@ -257,7 +257,7 @@ export const HostHomeFileRequestSchema = z.discriminatedUnion("type", [
   }),
   /**
    * Agent home's AGENTS.md, read by the Agent home computer's Runner with the same read a Run there
-   * makes, for a Run away from the Home and the memory passes.
+   * makes, for a Run away from the Home.
    */
   z.strictObject({
     ...base,

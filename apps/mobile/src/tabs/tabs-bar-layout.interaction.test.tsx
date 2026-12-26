@@ -212,7 +212,7 @@ vi.mock("../screens/tab-picture.js", async () => {
 vi.mock("../navigation-header.js", () => ({ useAsking: () => false }));
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => geometry.keyboard }));
 vi.mock("../ui/mobile-client-context.js", () => ({ useSelectedHostClient: () => null }));
-vi.mock("../voice/use-voice-action.js", () => ({ useVoiceAction: () => ({}) }));
+vi.mock("../ui/bar-new-task.js", () => ({ useBarNewTask: () => true }));
 vi.mock("../ui/glass.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ui/glass.js")>()),
   useLiquidGlass: () => geometry.glass,

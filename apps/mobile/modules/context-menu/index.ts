@@ -1,4 +1,4 @@
-import { requireNativeView } from "expo";
+import { requireOptionalNativeModule, requireNativeView } from "expo";
 import type { ComponentType, ReactNode } from "react";
 import type { NativeSyntheticEvent, StyleProp, ViewStyle } from "react-native";
 
@@ -28,6 +28,11 @@ interface ContextMenuProps {
   readonly previewBottomEndRadius?: number | undefined;
   readonly style?: StyleProp<ViewStyle>;
 }
+
+// A binary from before menu images still presents the same choices by name.
+export const menuImages = requireOptionalNativeModule<{
+  profileMark?: (initial: string, tint: string) => string | null;
+}>("OpensteerContextMenu");
 
 export const ContextMenu: ComponentType<ContextMenuProps> =
   requireNativeView<ContextMenuProps>("OpensteerContextMenu");

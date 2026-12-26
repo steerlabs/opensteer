@@ -127,6 +127,7 @@ it("keeps deletion and inventory authority exact under the single current contra
 
 it("preserves legacy profile reads and names a home at creation", () => {
   const profile = { id: binding.profileId, name: "Work" };
+  expect(BrowserProfileSchema.parse({ ...profile, colour: 0 })).toMatchObject({ colour: 0 });
   expect(BrowserProfileSchema.parse(profile)).toEqual({ ...profile, homeRunnerId: null });
   expect(BrowserProfileSchema.parse({ ...profile, homeRunnerId: binding.runnerId })).toEqual({
     ...profile,

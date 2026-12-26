@@ -1,12 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createId, type TriggerId, type UserId } from "@opensteer/core";
-import {
-  createDatabase,
-  migrateToLatest,
-  OpensteerStore,
-  personTaskReader,
-  TriggerStore,
-} from "@opensteer/database";
+import { createDatabase, migrateToLatest, OpensteerStore, TriggerStore } from "@opensteer/database";
 import { cloneTestDatabase, type TestDatabase } from "@opensteer/database/test-support/database";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { loadReleasedHome } from "@opensteer/database/test-support/released-home";
@@ -126,7 +120,7 @@ it("rotates a main-era webhook address in 0113 so the old address reads like an 
   });
 
   // 1. Read migrated state, replace the legacy program with a script, and resume as the product does.
-  const migrated = await triggers.get(home.userId as UserId, triggerId, 25, personTaskReader);
+  const migrated = await triggers.get(home.userId as UserId, triggerId, 25);
   const newRouteKey = migrated.trigger.webhookRouteKey;
 
   const updated = await triggers.update(

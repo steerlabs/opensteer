@@ -228,34 +228,6 @@ describe("TriggerControlService", () => {
       },
     );
   });
-  it("finds managed memory passes by system role", async () => {
-    const manage = vi.fn(async () => ({
-      triggers: [],
-    }));
-    const { service } = makeService({
-      manage,
-    });
-    await service.handle("trigger-token", {
-      input: {
-        limit: 1,
-        operation: "list",
-        systemRole: "memory-light",
-      },
-      requestId: crypto.randomUUID(),
-      tool: "trigger.read",
-      type: "trigger.control",
-    });
-    expect(manage).toHaveBeenCalledWith(
-      ownerId,
-      {
-        limit: 1,
-        operation: "list",
-        systemRole: "memory-light",
-      },
-      threadId,
-      undefined,
-    );
-  });
 });
 function makeService(options: {
   admitTriggerControlRequest?: () => Promise<TriggerControlAdmissionResult>;

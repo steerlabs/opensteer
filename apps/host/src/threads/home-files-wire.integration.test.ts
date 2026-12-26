@@ -487,11 +487,6 @@ it("serves Agent home files, published output images, folder plugins, static app
       ),
     ).rejects.toMatchObject({ code: "conflict" });
 
-    await writeFile(
-      join(expectedCanonicalAgentHome, "AGENTS.md"),
-      "Memory: off at the person's request\n",
-    );
-
     // 5. Run with generated output image -> Runner publishes to Host-owned storage.
     const harness = await waitUntil(async () => {
       const instances = await personalHost.store.listHarnessInstances({
@@ -585,20 +580,6 @@ it("serves Agent home files, published output images, folder plugins, static app
         source: { kind: "path", path: "hello.txt", runId: createId("run") },
       }),
     ).toMatchObject({ ok: true, data: { status: "unavailable" } });
-
-    const memoryPasses = await waitUntil(async () => {
-      const rows = await personalHost.store.database
-        .selectFrom("triggers")
-        .select(["systemRole", "pauseReason"])
-        .where("systemRole", "in", ["memory-light", "memory-nightly"])
-        .orderBy("systemRole")
-        .execute();
-      return rows.length === 2 ? rows : null;
-    }, "memory pass provisioning");
-    expect(memoryPasses).toEqual([
-      { systemRole: "memory-light", pauseReason: "Memory is off at your request." },
-      { systemRole: "memory-nightly", pauseReason: "Memory is off at your request." },
-    ]);
 
     // An unanswered publish cannot block the Run or the reads of its image.
     await publishRequested.promise;

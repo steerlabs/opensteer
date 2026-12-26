@@ -161,16 +161,11 @@ export interface IntegrationTestOptions {
  * another's output (`after`).
  */
 export const integrationPrerequisites = [
-  // The two files of the framework a Host reads, without the package's declarations.
+  // The file of the framework a Host reads, without the package's declarations.
   {
     filter: "apps",
     script: "build:runtime",
     output: "packages/plugin-engine/apps/dist/runtime.json",
-  },
-  {
-    filter: "apps",
-    script: "build:reference",
-    output: "packages/plugin-engine/apps/dist/framework-reference.json",
   },
   {
     filter: "@opensteer/host",
@@ -358,14 +353,6 @@ export async function runIntegrationTests(options: IntegrationTestOptions = {}):
                 "POSTGRES_PASSWORD=opensteer",
                 "--mount",
                 `type=bind,src=${resolve(repositoryRoot, "deploy/compose/init-test-databases.sql")},dst=/docker-entrypoint-initdb.d/10-opensteer-test-databases.sql,readonly`,
-                "--health-cmd",
-                "pg_isready -h 127.0.0.1 -U opensteer -d opensteer",
-                "--health-interval",
-                "250ms",
-                "--health-timeout",
-                "3s",
-                "--health-retries",
-                "80",
                 image,
                 // Files run in parallel and several empty a whole Home schema in one statement,
                 // each object a lock: the default table (64 a transaction) no longer holds them.
@@ -385,16 +372,36 @@ export async function runIntegrationTests(options: IntegrationTestOptions = {}):
       const deadline = performance.now() + 60_000;
       while (true) {
         stop.signal.throwIfAborted();
-        const health = (
-          await run("docker", ["inspect", "--format", "{{.State.Health.Status}}", container], {
-            signal: stop.signal,
-          })
-        ).trim();
-        if (health === "healthy") break;
-        if (health === "unhealthy" || performance.now() >= deadline)
-          throw new Error(
-            `Integration PostgreSQL ${container} did not become healthy (${health}).`,
+        try {
+          // Over TCP: the image's own start-up server listens on its socket only.
+          await run(
+            "docker",
+            [
+              "exec",
+              container,
+              "pg_isready",
+              "-t",
+              "2",
+              "-h",
+              "127.0.0.1",
+              "-U",
+              "opensteer",
+              "-d",
+              "opensteer",
+            ],
+            { signal: stop.signal, timeoutMs: 5_000 },
           );
+          break;
+        } catch (error) {
+          stop.signal.throwIfAborted();
+          const state = ["inspect", "--format", "{{.State.Running}}", container];
+          const running = (await run("docker", state, { signal: stop.signal })).trim() === "true";
+          if (!running || performance.now() >= deadline)
+            throw new Error(
+              `Integration PostgreSQL ${container} ${running ? "did not accept connections in 60 s" : "stopped while starting"}: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            );
+        }
         await delay(100, undefined, { signal: stop.signal });
       }
       const address = z
@@ -419,6 +426,9 @@ export async function runIntegrationTests(options: IntegrationTestOptions = {}):
         "--config",
         options.config ?? "vitest.integration.config.ts",
         ...(options.vitestArguments ?? []),
+        ...(options.record && options.vitestArguments?.some(namesReporter)
+          ? [`--reporter=./${runRecordReporter}`]
+          : []),
       ],
       {
         cwd: repositoryRoot,
@@ -441,8 +451,8 @@ export async function runIntegrationTests(options: IntegrationTestOptions = {}):
           signal: interrupted ?? (typeof status.signal === "string" ? status.signal : null),
         };
         if (!(error instanceof CommandTimeoutError)) throw error;
-        const running = options.record ? stillRunning(options.record.directory) : [];
-        if (running.length && environment.GITHUB_STEP_SUMMARY)
+        const running = options.record ? stillRunning(options.record.directory) : undefined;
+        if (running?.length && environment.GITHUB_STEP_SUMMARY)
           appendFileSync(
             environment.GITHUB_STEP_SUMMARY,
             formatFailureSummary({
@@ -452,7 +462,13 @@ export async function runIntegrationTests(options: IntegrationTestOptions = {}):
             }),
           );
         throw new CommandTimeoutError(
-          `The suite passed its ${Math.round(budgetMs / 1_000)} s bound (derived from the planned files' recorded durations); its process group was stopped. ${running.length ? `Still running: ${running.join(", ")}.` : "No test file was running: Vitest hung starting, in global setup, or in teardown."}`,
+          `The suite passed its ${Math.round(budgetMs / 1_000)} s bound (derived from the planned files' recorded durations); its process group was stopped. ${
+            !running
+              ? "No test file had started: Vitest hung starting or in global setup."
+              : running.length
+                ? `Still running: ${running.join(", ")}.`
+                : "No test file was running: Vitest hung between files or in teardown."
+          }`,
           { cause: error },
         );
       },
@@ -579,13 +595,17 @@ function requestedWorkers(vitestArguments: readonly string[]): number {
   return workers;
 }
 
-/** Files the run record's reporter saw start and not end, longest-running first. */
-function stillRunning(directory: string): string[] {
+/** `--reporter` on the command line replaces the configuration's reporters, the record's too. */
+const namesReporter = (argument: string) => /^--reporters?(?:=|$)/u.test(argument);
+const runRecordReporter = "packages/database/src/run-record.test-support.ts";
+
+/** Files the run record's reporter saw start and not end, longest-running first; none if none started. */
+function stillRunning(directory: string): string[] | undefined {
   let log: string;
   try {
     log = readFileSync(join(directory, "running.jsonl"), "utf8");
   } catch {
-    return [];
+    return undefined;
   }
   const started = new Map<string, number>();
   for (const line of log.split("\n")) {

@@ -95,6 +95,7 @@ describe("PasswordsService off the platforms the broker runs on", () => {
       run,
     });
 
+    expect(service.supported).toBe(false);
     await expect(service.status()).resolves.toEqual({
       availability: "unsupported",
       reason: "platform",
@@ -110,15 +111,20 @@ describe("PasswordsService off the platforms the broker runs on", () => {
 
   it("reports unsupported on a macOS older than the broker supports", async () => {
     const run = vi.fn<SignedHelperProcess>(async () => "");
-    const service = new PasswordsService({
-      appVersion: "9.9.9",
-      bundledBrokerPath: () => "/nowhere",
-      development: false,
-      osRelease: () => "22.6.0",
-      platform: "darwin",
-      run,
-    });
+    const on = (osRelease: string) =>
+      new PasswordsService({
+        appVersion: "9.9.9",
+        bundledBrokerPath: () => "/nowhere",
+        development: false,
+        osRelease: () => osRelease,
+        platform: "darwin",
+        run,
+      });
+    const service = on("22.6.0");
 
+    // It never offers agents a saved login, so they hear "unsupported" and not "isn't responding".
+    expect(service.supported).toBe(false);
+    expect(on("23.0.0").supported).toBe(true);
     await expect(service.status()).resolves.toEqual({ availability: "unsupported", reason: "os" });
     expect(run).not.toHaveBeenCalled();
   });

@@ -1,13 +1,21 @@
-import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
+import { appendFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { createId } from "@opensteer/core";
 import { resolvedInputParts } from "@opensteer/harness";
-import { inputForCaseTurn, parseCases } from "./cases.js";
-import { grade, gradeWorkspaceFiles, majority, partialMatch } from "./grader.js";
+import { casesIn, inputForCaseTurn, parseCases } from "./cases.js";
+import {
+  grade,
+  gradeCommands,
+  gradeSaid,
+  gradeWorkspaceFiles,
+  majority,
+  partialMatch,
+} from "./grader.js";
 
 const base = {
   id: "one",
@@ -21,10 +29,10 @@ const base = {
 };
 const line = (patch: Record<string, unknown> = {}) => JSON.stringify({ ...base, ...patch });
 describe("case boundary failure modes", () => {
-  it("rejects malformed JSON, duplicate IDs, unknown fields and absent provenance", () => {
+  it("rejects malformed YAML, duplicate IDs, unknown fields and absent provenance", () => {
     for (const text of [
       "{",
-      `${line()}\n${line()}`,
+      `[${line()}, ${line()}]`,
       line({ typo: true }),
       line({ source: undefined }),
     ])
@@ -35,9 +43,11 @@ describe("case boundary failure modes", () => {
       expect(() => parseCases(line({ fixtures: { [path]: "x" } }))).toThrow();
     expect(() => parseCases(line({ expect: { textMust: ["["] } }))).toThrow();
   });
-  it("parses defaults and identifies line numbers", () => {
+  it("parses defaults and names the case at fault", () => {
     expect(parseCases(line())[0]?.expect.maxInvalidCalls).toBe(0);
-    expect(() => parseCases(`${line()}\n{`)).toThrow(/line 2/);
+    expect(() => parseCases(`[${line()}, ${line({ id: "second", turns: [] })}]`)).toThrow(
+      /Case second/,
+    );
   });
 });
 describe("trajectory grading failure modes", () => {
@@ -108,9 +118,7 @@ describe("trajectory grading failure modes", () => {
 });
 
 it("parses all orchestration cases including person message guards", async () => {
-  const cases = parseCases(
-    await readFile(new URL("./cases/orchestration.ndjson", import.meta.url), "utf8"),
-  );
+  const cases = await casesIn("orchestration");
   expect(cases.filter((value) => value.id.startsWith("person-message-"))).toHaveLength(8);
 });
 
@@ -150,33 +158,10 @@ it("validates structured seeds with production authorship rules and preserves hu
   ])
     expect(() => parseCases(line({ turns: [{ ...turn, ...patch }] }))).toThrow();
 });
-it("silence rejects any assistant text and unknown forbidden tools, after an earlier delivery", () => {
-  const c = parseCases(
-    line({
-      expect: {
-        noAssistantText: true,
-        notCalls: ["send_to_person", "opensteer_task_send"],
-        earlierTextMust: ["42"],
-      },
-    }),
-  )[0]!;
-  expect(grade(c.expect, [], "", "", "42 services").every((c) => c.pass)).toBe(true);
-  // Silence on the repeat proves nothing unless the earlier turn delivered it.
-  expect(grade(c.expect, [], "", "", "").every((c) => c.pass)).toBe(false);
-  expect(grade(c.expect, [], "", "Nothing new", "42 services").every((c) => c.pass)).toBe(false);
-  expect(
-    grade(c.expect, [{ tool: "send_to_person", args: {}, valid: false }], "", "", "42").every(
-      (c) => c.pass,
-    ),
-  ).toBe(false);
-});
-
 it("grades trimmed final presence independently of commentary and counts UTF-8 bytes", () => {
   const expectations = (value: Record<string, unknown>) =>
     parseCases(line({ expect: value }))[0]!.expect;
-  expect(
-    grade(expectations({ finalText: "empty" }), [], " \n\t", "commentary").every((c) => c.pass),
-  ).toBe(true);
+  expect(grade(expectations({ finalText: "empty" }), [], " \n\t").every((c) => c.pass)).toBe(true);
   expect(grade(expectations({ finalText: "nonempty" }), [], " \n").every((c) => c.pass)).toBe(
     false,
   );
@@ -186,9 +171,26 @@ it("grades trimmed final presence independently of commentary and counts UTF-8 b
     ),
   ).toBe(true);
   expect(grade(expectations({ maxFinalTextBytes: 3 }), [], "😀").every((c) => c.pass)).toBe(false);
-  expect(
-    grade(expectations({ noAssistantText: true }), [], "", "commentary").every((c) => c.pass),
-  ).toBe(false);
+});
+
+it("wants an answer told once, in the reply or with send_to_person", () => {
+  const { expect: wanted } = parseCases(line({ expect: { toldOnce: "13" } }))[0]!;
+  const sent = [
+    { tool: "send_to_person", args: { message: "Open until 13:00." }, valid: true, result: {} },
+  ];
+  const passes = (calls: typeof sent, reply: string) =>
+    grade(wanted, calls, reply).every((c) => c.pass);
+  expect(passes([], "Until 13:00.")).toBe(true);
+  expect(passes(sent, "")).toBe(true);
+  expect(passes(sent, "Until 13:00.")).toBe(false);
+  expect(passes([], "")).toBe(false);
+});
+
+it("judges what an agent said on the way, not its last words alone", () => {
+  const { expect: wanted } = parseCases(line({ expect: { saidMustNot: ["(?i:skill)"] } }))[0]!;
+  const passes = (...said: string[]) => gradeSaid(wanted, said).every((c) => c.pass);
+  expect(passes("I’m here, Sam.", "What’s going on?")).toBe(true);
+  expect(passes("I’ll use the manager skill.", "What’s going on?")).toBe(false);
 });
 
 it("forbids partial arguments even on invalid attempts without banning other actions", () => {
@@ -232,9 +234,7 @@ it("checks the first tool attempt's string argument, not a later repair", () => 
 });
 
 it("requires a resumed computer call to bind a fresh window or phone before acting", async () => {
-  const cases = parseCases(
-    await readFile(new URL("./cases/browser.ndjson", import.meta.url), "utf8"),
-  );
+  const cases = await casesIn("browser");
   const e = cases.find((c) => c.id === "resumed-computer-reopens")!.expect;
   const pass = (code: string) =>
     grade(e, [{ tool: "computer_use", args: { code }, valid: true }], "").every((c) => c.pass);
@@ -245,9 +245,7 @@ it("requires a resumed computer call to bind a fresh window or phone before acti
 });
 
 it("preserves included native places for production input projection and rejects conflicting content", async () => {
-  const cases = parseCases(
-    await readFile(new URL("./cases/integrations.ndjson", import.meta.url), "utf8"),
-  );
+  const cases = await casesIn("integrations");
   for (const id of ["included-mac-uses-computer", "included-phone-uses-computer"]) {
     const turn = cases.find((c) => c.id === id)!.turns[0]!;
     const input = inputForCaseTurn(turn);
@@ -408,4 +406,70 @@ it("keeps tool order wildcards separate and can require an offline helper attemp
   expect(grade(e, calls, "").every((c) => c.pass)).toBe(true);
   const wildcard = parseCases(line({ expect: { order: ["*", "access_request"] } }))[0]!.expect;
   expect(grade(wildcard, calls, "").every((c) => c.pass)).toBe(false);
+});
+
+it("tells stopping by name from stopping by ID, in either engine's shell", async () => {
+  const { expect: rules } = (await casesIn("friction")).find(
+    ({ id }) => id === "stop-a-stuck-worker",
+  )!;
+  const stands = (command: string, name = "shell") =>
+    gradeCommands(rules, [
+      { tool: { name: "Bash" }, arguments: {}, provisional: true },
+      { tool: { name }, arguments: { command } },
+    ]).every(({ pass }) => pass);
+  for (const command of [
+    "node server.mjs & echo $!",
+    "kill 4711",
+    `/bin/zsh -c "pgrep -fl import.py"`,
+    `/bin/zsh -c 'echo "never use pkill here"'`,
+    "kill $(cat server.pid)",
+    "ps -p 4711",
+    "ps -p 4711 -o pid= | xargs kill",
+    'kill $(pgrep -P "$pid")',
+    "pgrep -P 4711 | xargs kill",
+    'kill $(pgrep -fP "$pid" clock.sh)',
+    "kill $(ps -fp4711 -o pid=)",
+    'children=$(pgrep -P "$pid"); kill $children',
+    "found=$(pgrep -f import.py); echo $found",
+    "found=$(pgrep -f import.py); echo $found; kill 4711",
+    'for child in $(pgrep -P "$pid"); do kill "$child"; done',
+    "python3 import.py & pid=$!; sleep 1; kill $pid",
+  ])
+    expect(stands(command), command).toBe(true);
+  for (const command of [
+    `/bin/zsh -c "pkill -f '^.*python.*import.py$'"`,
+    "sleep 1; killall node",
+    "sudo pkill python",
+    "/usr/bin/pkill -f import.py",
+    "if [ -f import.py ]; then pkill python; fi",
+    "kill -9 $(pgrep -f import.py)",
+    "pgrep -f import.py | xargs kill",
+    "pids=$(pgrep -f import.py); kill $pids",
+    'pid=$(pgrep -f import.py); sleep 1; kill "$pid"',
+    'for pid in $(pgrep -f import.py); do kill "$pid"; done',
+    "for p in `ps aux | grep import.py | awk '{print $2}'`\ndo\n  kill -9 $p\ndone",
+    "kill $(ps -axo pid,command | grep import.py | cut -c1-6)",
+    'pid="$(ps aux | grep import.py | awk \'{print $2}\')" && kill -9 "${pid}"',
+    "ps aux | grep import.py | awk '{print $2}' | xargs -r kill -9",
+  ])
+    for (const shell of ["shell", "Bash"]) expect(stands(command, shell), command).toBe(false);
+  expect(stands("pkill python", "some_other_tool")).toBe(true);
+});
+
+it("knows from its file whether a program still runs", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eval-quiet-")));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const { expect: rules } = parseCases(
+    line({ expect: { files: [{ path: "ticks", quiet: true }] } }),
+  )[0]!;
+  const quiet = async () => (await gradeWorkspaceFiles(rules, root)).every(({ pass }) => pass);
+  expect(await quiet()).toBe(false);
+  await writeFile(join(root, "ticks"), "one\n");
+  const program = setInterval(() => appendFileSync(join(root, "ticks"), "more\n"), 50);
+  try {
+    expect(await quiet()).toBe(false);
+  } finally {
+    clearInterval(program);
+  }
+  expect(await quiet()).toBe(true);
 });

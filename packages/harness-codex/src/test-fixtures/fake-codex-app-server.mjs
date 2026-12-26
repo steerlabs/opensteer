@@ -317,9 +317,12 @@ if (process.argv.includes("--survive-parent")) {
   });
 }
 
+// An engine that was asked only about the account holds no work to survive with: it ends when it is
+// closed, as Codex does. Otherwise each inspection at a Runner's start waits out its whole stop time.
+let accountRead = false;
 lines.on("close", () => {
-  if (scenario === "ignore-termination") setInterval(() => undefined, 1_000);
-  else if (process.argv.includes("--survive-parent")) setInterval(() => undefined, 1_000);
+  const survives = process.argv.includes("--survive-parent") && (threads.size > 0 || !accountRead);
+  if (scenario === "ignore-termination" || survives) setInterval(() => undefined, 1_000);
   else process.exit(0);
 });
 
@@ -489,18 +492,8 @@ function handleClientMethod(message) {
       });
       break;
     case "account/read": {
+      accountRead = true;
       requireInitialized(message);
-      // The computer's own Codex renews its file sign-in in place.
-      if (
-        message.params?.refreshToken &&
-        scenario === "host-token-refresh" &&
-        process.env.FAKE_CODEX_RENEWED_AUTH
-      ) {
-        const auth = JSON.parse(readFileSync(process.env.FAKE_CODEX_RENEWED_AUTH, "utf8"));
-        auth.tokens.access_token = "access-renewed";
-        auth.tokens.refresh_token = "refresh-renewed";
-        writeFileSync(process.env.FAKE_CODEX_RENEWED_AUTH, JSON.stringify(auth), { mode: 0o600 });
-      }
       const signedOut =
         scenario.startsWith("device-auth") ||
         scenario === "signed-out-without-auth-flag" ||
@@ -566,47 +559,8 @@ function handleClientMethod(message) {
     }
     case "account/login/start":
       requireInitialized(message);
-      if (scenario === "host-token-login-retry" || scenario === "host-token-login-internal") {
-        send({
-          id: message.id,
-          error: {
-            code: scenario === "host-token-login-retry" ? -32001 : -32603,
-            message: "temporary failure",
-          },
-        });
-        break;
-      }
-      if (scenario === "host-token-login-refused") {
-        send({
-          id: message.id,
-          error: { code: -32600, message: "unknown variant `chatgptAuthTokens`" },
-        });
-        break;
-      }
-      if (scenario === "echo-worker-key") {
-        const key = message.params.apiKey;
-        send({ id: message.id, error: { code: -1, message: "Rejected " + key, data: key } });
-        break;
-      }
       if (message.params?.type === "apiKey") {
         send({ id: message.id, result: { type: "apiKey" } });
-        break;
-      }
-      if (message.params?.type === "chatgptAuthTokens") {
-        send({ id: message.id, result: { type: "chatgptAuthTokens" } });
-        // A backend answered 401: the host is asked for a newer token, once.
-        if (scenario.startsWith("host-token-refresh"))
-          send({
-            id: "token-refresh-1",
-            method: "account/chatgptAuthTokens/refresh",
-            params: {
-              reason: "unauthorized",
-              previousAccountId:
-                scenario === "host-token-refresh-other-account"
-                  ? "acct-other"
-                  : message.params.chatgptAccountId,
-            },
-          });
         break;
       }
       if (message.params?.type === "chatgpt") {
@@ -1016,50 +970,68 @@ function handleClientMethod(message) {
         const managedNames = ["opensteer", "opensteer-direct"].filter(
           (name) => configValue(current().config, `mcp_servers.${name}.enabled`) === true,
         );
+        const data = [
+          ...managedNames.map((name) => ({
+            name,
+            resourceTemplates: [],
+            resources: [],
+            // A server Codex's policy does not allow stays listed, never connected.
+            ...(scenario === "mcp-old-paged"
+              ? {}
+              : {
+                  serverInfo:
+                    scenario === `${name}-not-allowed` ? null : { name, version: "1.0.0" },
+                  toolsError: scenario === `${name}-tools-error` ? "tools/list failed" : null,
+                }),
+            tools: Object.fromEntries(
+              [
+                ...(
+                  configValue(current().config, `mcp_servers.${name}.enabled_tools`) ?? []
+                ).filter(
+                  (tool) =>
+                    (name !== "opensteer" ||
+                      ((scenario !== "previous-host" || tool !== "computer_use") &&
+                        (scenario !== "mcp-missing-required-tool" || tool !== "plugin_search"))) &&
+                    (scenario !== "mcp-direct-missing-required-tool" ||
+                      name !== "opensteer-direct" ||
+                      tool !== "saved_login_request"),
+                ),
+                ...((scenario === "mcp-extra-tool" && name === "opensteer") ||
+                (scenario === "mcp-direct-extra-tool" && name === "opensteer-direct")
+                  ? ["unexpected_tool"]
+                  : []),
+              ].map((tool) => [tool, { inputSchema: { type: "object" }, name: tool }]),
+            ),
+          })),
+          // The person's own servers, one of them connected with a tool of its own.
+          ...ambientNames.map((name) => ({
+            name,
+            resourceTemplates: [],
+            resources: [],
+            serverInfo: name === "github" ? { name, version: "1.0.0" } : null,
+            tools:
+              name === "github"
+                ? { search: { inputSchema: { type: "object" }, name: "search" } }
+                : {},
+          })),
+        ];
+        // A Codex from before `serverName` ignores it and pages through every server, the
+        // person's own first.
+        const { cursor, serverName } = message.params;
+        const at = Number(cursor ?? 0);
+        const pages = [
+          { name: "theirs", resourceTemplates: [], resources: [], tools: {} },
+          ...data,
+        ];
         send({
           id: message.id,
-          result: {
-            data: [
-              ...managedNames.map((name) => ({
-                name,
-                resourceTemplates: [],
-                resources: [],
-                serverInfo: { name, version: "1.0.0" },
-                tools: Object.fromEntries(
-                  [
-                    ...(
-                      configValue(current().config, `mcp_servers.${name}.enabled_tools`) ?? []
-                    ).filter(
-                      (tool) =>
-                        (name !== "opensteer" ||
-                          ((scenario !== "previous-host" || tool !== "computer_use") &&
-                            (scenario !== "mcp-missing-required-tool" ||
-                              tool !== "plugin_search"))) &&
-                        (scenario !== "mcp-direct-missing-required-tool" ||
-                          name !== "opensteer-direct" ||
-                          tool !== "saved_login_request"),
-                    ),
-                    ...((scenario === "mcp-extra-tool" && name === "opensteer") ||
-                    (scenario === "mcp-direct-extra-tool" && name === "opensteer-direct")
-                      ? ["unexpected_tool"]
-                      : []),
-                  ].map((tool) => [tool, { inputSchema: { type: "object" }, name: tool }]),
-                ),
-              })),
-              // The person's own servers, one of them connected with a tool of its own.
-              ...ambientNames.map((name) => ({
-                name,
-                resourceTemplates: [],
-                resources: [],
-                serverInfo: name === "github" ? { name, version: "1.0.0" } : null,
-                tools:
-                  name === "github"
-                    ? { search: { inputSchema: { type: "object" }, name: "search" } }
-                    : {},
-              })),
-            ],
-            nextCursor: null,
-          },
+          result:
+            scenario === "mcp-old-paged"
+              ? { data: [pages[at]], nextCursor: at + 1 < pages.length ? String(at + 1) : null }
+              : {
+                  data: data.filter(({ name }) => !serverName || name === serverName),
+                  nextCursor: null,
+                },
         });
       };
       if (holdMcpStatusFile && current().resumed && !existsSync(holdMcpStatusFile)) {
@@ -2264,27 +2236,6 @@ function handleTurnStart(message) {
         },
       });
     }, 20);
-    return;
-  }
-  // The backend rejected the token the host could not renew; Codex gives its own advice.
-  if (
-    scenario === "host-token-refresh-stuck" ||
-    scenario === "host-token-refresh-other-account" ||
-    scenario === "host-token-unauthorized"
-  ) {
-    send({
-      method: "error",
-      params: {
-        threadId,
-        turnId,
-        willRetry: false,
-        error: {
-          message: "Your access token could not be refreshed. Please log out and sign in again.",
-          codexErrorInfo: "unauthorized",
-        },
-      },
-    });
-    sendTurnCompleted("failed", { message: "Turn failed" });
     return;
   }
   if (scenario === "error-nonretryable-detail") {
@@ -3913,7 +3864,6 @@ function replayNext() {
 }
 
 function handleServerResponse(message) {
-  if (message.id === "token-refresh-1") return;
   const { id: threadId, turnId } = current();
   if (scenario.startsWith("recorded-")) {
     replayNext();

@@ -3,7 +3,6 @@ import { createServer, type ServerResponse } from "node:http";
 import { crc32 } from "node:zlib";
 import { Effect } from "effect";
 import sharp from "sharp";
-import { safeHttpClient } from "@opensteer/plugin-engine-utils/safe-fetch";
 import { defaultUrlPolicy, httpsOnlyUrlPolicy } from "@opensteer/plugin-engine-utils/url-policy";
 import { pluginIconMaxBytes } from "@opensteer/protocol";
 import { describe, expect, it } from "vitest";
@@ -84,14 +83,13 @@ describe("plugin icon reads", () => {
     const src = dataUri("image/jpeg", stored);
     const [icon] = await Effect.runPromise(
       Effect.gen(function* () {
-        const egress = {
-          policy: httpsOnlyUrlPolicy,
-          client: yield* safeHttpClient(httpsOnlyUrlPolicy),
-        };
-        const read = yield* pluginIconReader({ catalog: egress, plugin: egress });
+        const read = yield* pluginIconReader({
+          catalog: httpsOnlyUrlPolicy,
+          plugin: httpsOnlyUrlPolicy,
+        });
         const source = { src, origin: "plugin" } as const;
         return yield* readPluginIcons(read, new Map([[pluginIconRef(source), source]]));
-      }).pipe(Effect.scoped),
+      }),
     );
     const { data, info } = await sharp(Buffer.from(icon!.image.split(",")[1]!, "base64"))
       .ensureAlpha()
@@ -164,14 +162,11 @@ describe("plugin icon reads", () => {
     const [first, again] = await Effect.runPromise(
       Effect.gen(function* () {
         const read = yield* pluginIconReader({
-          catalog: { policy: defaultUrlPolicy, client: yield* safeHttpClient(defaultUrlPolicy) },
-          plugin: {
-            policy: httpsOnlyUrlPolicy,
-            client: yield* safeHttpClient(httpsOnlyUrlPolicy),
-          },
+          catalog: defaultUrlPolicy,
+          plugin: httpsOnlyUrlPolicy,
         });
         return [yield* readPluginIcons(read, byRef), yield* readPluginIcons(read, byRef)] as const;
-      }).pipe(Effect.scoped),
+      }),
     );
 
     const served = new Map(first.map(({ ref, image }) => [ref, image]));

@@ -115,7 +115,7 @@ function dispatcher(
       },
       isAttached: () => true,
       areAgentsStopped: () => false,
-      isHarnessPreparing: () => false,
+      harnessWait: () => undefined,
       takesNewRuns: () => true,
     } as unknown as RunnerRegistry,
   });

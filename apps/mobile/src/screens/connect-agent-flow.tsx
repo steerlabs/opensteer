@@ -13,7 +13,9 @@ import {
   connectAddress,
   connectAgent,
   createAccessToken,
+  makeDraftProfile,
   expectAgentConnection,
+  agentsUseRemoteAccess,
   externalAgentsReach,
   genericConnectAddress,
   quietAttempt,
@@ -60,10 +62,10 @@ export function useConnectAgentFlow(input: {
 }) {
   const { host, onReview, onAccount } = input;
   const snapshot = useSettingsHost(host);
-  const personal = snapshot !== null && snapshot.identityConfig?.exposure !== "networked";
+  const identity = snapshot?.identityConfig ?? null;
   const agents = useConnectedAgents(host);
-  const remote = usePersonalRemoteAccess(personal ? host : null);
-  const reach = externalAgentsReach({ identity: snapshot?.identityConfig ?? null, remote });
+  const remote = usePersonalRemoteAccess(agentsUseRemoteAccess(identity) ? host : null);
+  const reach = externalAgentsReach({ identity, remote });
   // Try again appears the moment reconnecting has gone on too long, not at the next redraw.
   useReachStallTick(reach);
   const [connecting, setConnecting] = useState(false);
@@ -201,11 +203,15 @@ export function useConnectAgentFlow(input: {
     setCreatingToken(true);
     setTokenError(null);
     try {
+      const draft = await makeDraftProfile(host, form.name, tokenDraft);
+      if (sheet.current !== opening) return;
+      // Once made, the profile is part of this draft, including on a retry.
+      if (draft !== tokenDraft) setTokenForm({ ...form, draft });
       const created = await createAccessToken(host, {
         idempotencyKey: (tokenKey.current ??= accessTokenIdempotencyKey()),
         label: form.name,
         accessMode: form.mode,
-        grant: grantFromDraft(tokenDraft),
+        grant: grantFromDraft(draft),
       });
       // The sheet closed while the Home answered: nothing is left to show the token in. Nor
       // does a late answer replace a token already shown.

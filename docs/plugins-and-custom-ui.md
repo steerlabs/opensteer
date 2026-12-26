@@ -83,4 +83,4 @@ Choose **Use Standard** in General → Interface or the desktop View menu. **Use
 
 When the Home changes release, the main computer merges that release into the saved source in a separate copy and builds it. A successful update offers **Undo**, which skips that release. If the source is missing, the merge conflicts or the build fails, **Open task** prepares a message for you to send.
 
-Keep the [source checkout](../apps/runner/agent-skills/skills/interface/references/web.md) in Agent home at `ui/opensteer`. Automatic merge commits are retained as `ui/updates/<commit>.bundle`. Back up both when moving computers.
+Keep the [source checkout](../apps/runner/agent-skills/skills/interface/references/web.md) in Agent home at `ui/opensteer`. Automatic merge commits are retained as `ui/updates/<commit>.bundle`. When a merge doesn't build, `<commit>.log` beside it holds what the build printed. Back up both when moving computers.

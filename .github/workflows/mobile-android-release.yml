@@ -135,11 +135,9 @@ jobs:
             node .github/scripts/ci-released-api.mjs --candidate "android-$TRACK" "$SHA"
           fi
           git checkout --detach "$SHA"
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: ./.github/actions/ci-setup
         with:
-          node-version-file: package.json
-          cache: pnpm
+          go: "false"
       - uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c
         with:
           distribution: temurin
@@ -162,7 +160,7 @@ jobs:
           restore-keys: |
             mobile-android-ccache-${{ hashFiles('apps/mobile/package.json', 'pnpm-lock.yaml') }}-
             mobile-android-ccache-
-      - name: Install EAS, bundletool, ccache and workspace dependencies
+      - name: Install EAS, bundletool and ccache
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ccache
           mkdir -p "$HOME/.cache/opensteer-android-ccache"
@@ -180,7 +178,6 @@ jobs:
             https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
           echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
           npm install --global eas-cli@28.3.1
-          pnpm install --frozen-lockfile
       - name: Load Firebase and optional update signing inputs
         env:
           GOOGLE_SERVICES: ${{ secrets.MOBILE_ANDROID_GOOGLE_SERVICES_JSON }}

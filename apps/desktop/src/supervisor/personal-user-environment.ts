@@ -110,6 +110,11 @@ const allowedEnvironmentNames = new Set([
   ...networkEnvironmentNames,
 ]);
 
+interface UserEnvironmentAnswer {
+  readonly environment: Readonly<Record<string, string>>;
+  readonly answered: boolean;
+}
+
 export interface PersonalUserEnvironmentPort {
   resolve(): Promise<Readonly<Record<string, string>>>;
   refresh?(): Promise<Readonly<Record<string, string>>>;
@@ -175,7 +180,8 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
   readonly #environment: NodeJS.ProcessEnv;
   readonly #isDirectory: (directory: string) => boolean;
   readonly #log: (event: string, fields: Readonly<Record<string, unknown>>) => void;
-  readonly #onUpdated: ((environment: Readonly<Record<string, string>>) => void) | undefined;
+  readonly #onUpdated: ((environment: Readonly<Record<string, string>> | null) => void) | undefined;
+  #probeGeneration = 0;
   readonly #platform: NodeJS.Platform;
   readonly #probe: LoginShellProbe;
   readonly #readLaunchctlPath: (() => Promise<string | undefined>) | undefined;
@@ -190,7 +196,8 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
       readonly environment?: NodeJS.ProcessEnv;
       readonly isDirectory?: (directory: string) => boolean;
       readonly log?: (event: string, fields: Readonly<Record<string, unknown>>) => void;
-      readonly onUpdated?: (environment: Readonly<Record<string, string>>) => void;
+      /** Only a current shell or registry answer, or null if unavailable. */
+      readonly onUpdated?: (environment: Readonly<Record<string, string>> | null) => void;
       readonly platform?: NodeJS.Platform;
       readonly probe?: LoginShellProbe;
       readonly readLaunchctlPath?: () => Promise<string | undefined>;
@@ -239,7 +246,24 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
   async #resolve(options: {
     readonly allowCache: boolean;
   }): Promise<Readonly<Record<string, string>>> {
-    if (this.#platform === "win32") return this.#resolveWindows();
+    const generation = ++this.#probeGeneration;
+    // A cached PATH can start the Runner immediately. Only the latest live shell
+    // or registry read can say whether the person has opted out of telemetry.
+    return this.#probeLive(options, generation).catch((error: unknown) => {
+      if (generation === this.#probeGeneration) this.#onUpdated?.(null);
+      throw error;
+    });
+  }
+
+  async #probeLive(options: { readonly allowCache: boolean }, generation: number) {
+    const publish = ({ environment, answered }: UserEnvironmentAnswer) => {
+      if (generation === this.#probeGeneration) {
+        this.#resolved = Promise.resolve(environment);
+        this.#onUpdated?.(answered ? environment : null);
+      }
+      return environment;
+    };
+    if (this.#platform === "win32") return publish(await this.#resolveWindows());
     const account = this.#userInfo();
     const shell = account.shell?.trim();
     if (!shell || !path.isAbsolute(shell) || shell.length > 4_096 || /\p{Control}/u.test(shell)) {
@@ -247,30 +271,20 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
         "Opensteer could not determine this account's login shell for local agents.",
       );
     }
-    if (options.allowCache && this.#cachePath) {
-      const cached = await this.#readCache(account.homedir, shell);
-      if (cached) {
-        // Return cached shell environment immediately for instant boot, then refresh in background.
-        void this.#probePosixLive(account, shell)
-          .then((fresh) => {
-            this.#resolved = Promise.resolve(fresh);
-            this.#onUpdated?.(fresh);
-          })
-          .catch(() => undefined);
-        return cached;
-      }
-    }
-    const fresh = await this.#probePosixLive(account, shell);
-    if (!options.allowCache) {
-      this.#onUpdated?.(fresh);
-    }
-    return fresh;
+    const cached =
+      options.allowCache && this.#cachePath
+        ? await this.#readCache(account.homedir, shell)
+        : undefined;
+    const live = this.#probePosixLive(account, shell).then(publish);
+    if (!cached) return live;
+    void live.catch(() => {
+      if (generation === this.#probeGeneration) this.#onUpdated?.(null);
+    });
+    return cached;
   }
 
-  async #probePosixLive(
-    account: UserInfo<string>,
-    shell: string,
-  ): Promise<Readonly<Record<string, string>>> {
+  async #probePosixLive(account: UserInfo<string>, shell: string): Promise<UserEnvironmentAnswer> {
+    let answered = false;
     const startEnvironment = filterUserEnvironment(this.#environment, this.#platform);
     startEnvironment.HOME = account.homedir;
     startEnvironment.LOGNAME = account.username;
@@ -286,20 +300,29 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
         timeoutMs: this.#timeoutMs,
       });
       resolved = parseLoginShellEnvironment(output);
+      answered = true;
     } catch (error) {
-      const fallbackPath = await this.#fallbackPosixPath(account.homedir);
-      if (!fallbackPath) {
+      const failure = {
+        error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300),
+        shell,
+      };
+      // A busy computer can need longer over a login shell than one that hangs is given. What the
+      // same shell answered before is closer to the person's terminal than any other PATH.
+      const kept = await this.#readCache(account.homedir, shell);
+      const fallbackPath = kept ? undefined : await this.#fallbackPosixPath(account.homedir);
+      if (kept) {
+        this.#log("personal.user_environment.login_shell_kept", failure);
+        resolved = { ...kept };
+      } else if (fallbackPath) {
+        this.#log("personal.user_environment.login_shell_fallback", failure);
+        resolved = { ...startEnvironment, PATH: fallbackPath };
+      } else {
         if (error instanceof PersonalUserEnvironmentError) throw error;
         throw new PersonalUserEnvironmentError(
           "Opensteer could not read the login-shell environment for local agents.",
           { cause: error },
         );
       }
-      this.#log("personal.user_environment.login_shell_fallback", {
-        error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300),
-        shell,
-      });
-      resolved = { ...startEnvironment, PATH: fallbackPath };
     }
     resolved.HOME = account.homedir;
     resolved.LOGNAME = account.username;
@@ -329,7 +352,7 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
     if (this.#cachePath) {
       await this.#writeCache(account.homedir, shell, usable);
     }
-    return usable;
+    return { environment: usable, answered };
   }
 
   async #fallbackPosixPath(homedir: string): Promise<string | undefined> {
@@ -401,7 +424,8 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
     }
   }
 
-  async #resolveWindows(): Promise<Readonly<Record<string, string>>> {
+  async #resolveWindows(): Promise<UserEnvironmentAnswer> {
+    let answered = false;
     const inherited = definedEnvironment(this.#environment);
     let registry: readonly WindowsRegistryValue[] = [];
     try {
@@ -413,6 +437,7 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
         log: this.#log,
       });
       registry = parseWindowsRegistryEnvironment(exports);
+      answered = true;
     } catch (error) {
       this.#log("personal.user_environment.windows_registry_unavailable", {
         detail:
@@ -420,7 +445,7 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
         error: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500),
       });
     }
-    return requireUsablePath(
+    const environment = requireUsablePath(
       filterUserEnvironment(
         composeWindowsEnvironment({ inherited, isDirectory: this.#isDirectory, registry }),
         "win32",
@@ -428,6 +453,7 @@ export class NativePersonalUserEnvironment implements PersonalUserEnvironmentPor
       "Windows account",
       "win32",
     );
+    return { environment, answered };
   }
 }
 

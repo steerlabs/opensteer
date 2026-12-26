@@ -252,6 +252,8 @@ protocol MacVideoProducing: AnyObject, Sendable {
   var canResume: Bool { get }
   var inputMap: MacOwnerInputMap? { get }
   var inputVisible: Bool { get }
+  /// Counts the pictures captured. ScreenCaptureKit completes one only when the content changed.
+  var pictures: UInt64 { get }
   func start(maxLongSide: Int, maxFps: Int) async
   func resume(maxLongSide: Int, maxFps: Int) async
   /// Set once before start; `setLinkCap` then follows the Host's viewer cap.
@@ -275,6 +277,7 @@ extension MacVideoProducing {
   var protected: Bool { false }
   var inputMap: MacOwnerInputMap? { nil }
   var inputVisible: Bool { false }
+  var pictures: UInt64 { 0 }
   func setDiagnosticHandler(_ handler: @escaping @Sendable (MacVideoLifecycleDiagnostic) -> Void) {}
   func stop() { stop(reason: "sharing-stopped", failed: false) }
 }
@@ -449,6 +452,7 @@ final class MacWindowVideoProducer: NSObject, MacVideoProducing, SCStreamOutput,
   }
 
   var inputVisible: Bool { publication.withLock { $0.visible && !$0.ended && $0.protection == nil } }
+  var pictures: UInt64 { publication.withLock { $0.sampleSequence } }
 
   var inputMap: MacOwnerInputMap? {
     guard eligible() else { return nil }

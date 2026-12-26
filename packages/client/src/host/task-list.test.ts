@@ -7,6 +7,7 @@ import {
   idleTaskWork,
   TabIdSchema,
   PendingRequestViewSchema,
+  runTerminationUnprovenCode,
   ThreadIdSchema,
   WaitingRequestSchema,
   type ThreadId,
@@ -21,6 +22,7 @@ import {
   type HostSnapshot,
   type TaskEntry,
   type TaskPlacement,
+  type ThreadSummary,
   type WaitingRequestView,
 } from "./client.js";
 import {
@@ -63,6 +65,18 @@ const template = { ...base.threads[0]!, pendingRequests: 0 };
 const pending = Object.values(base.requests)
   .flat()
   .find((request) => request.status === "pending")!;
+
+it("says stopped only for an interrupted run with no newer work", () => {
+  const task = entry(1, "Review", "idle", 1, 1);
+  const current = (change: Partial<ThreadSummary>) =>
+    taskList(snapshot([{ ...task, thread: { ...task.thread, ...change } }])).open[0]!;
+  const stopped = current({ latestRunStatus: "interrupted" });
+  expect(stopped).toMatchObject({ tone: "stopped", stopped: true, line: "Stopped" });
+  expect(taskRowLabel(stopped)).toMatch(/, stopped$/u);
+  expect(current({ latestRunStatus: "interrupted", status: "running" }).tone).toBe("working");
+  expect(current({ latestRunStatus: "completed" }).tone).toBe("finished");
+  expect(current({ inputQueuePaused: true }).tone).toBe("finished");
+});
 
 it("moves a snoozed row out of its group until the Home wakes it", () => {
   const task = entry(1, "Review", "idle", 1, 1);
@@ -499,16 +513,97 @@ describe("taskList", () => {
   });
 });
 
+describe("a chat's row", () => {
+  const list = (status: ThreadStatus, facts: Partial<ThreadSummary> = {}) => {
+    const source = snapshot([entry(1, "Ada", status, 3, 0)]);
+    const [held] = source.tasks!.entries;
+    const thread = { ...held!.thread, chat: true, latestRunCompletedAt: null, ...facts };
+    return taskList({ ...source, tasks: { ...source.tasks!, entries: [{ ...held!, thread }] } });
+  };
+  const row = (status: ThreadStatus, facts?: Partial<ThreadSummary>) =>
+    list(status, facts).chats[0]!;
+
+  it("types while the person waits for an answer, and never for work of its own", () => {
+    expect(row("running", { personWaiting: true }).chat).toEqual({ at: hoursAgo(3), typing: true });
+    // Its own Run, with nothing answered yet, and one after an answer.
+    for (const latestRunCompletedAt of [null, hoursAgo(2)])
+      expect(row("running", { personWaiting: false, latestRunCompletedAt }).chat!.typing).toBe(
+        false,
+      );
+    expect(
+      row("idle", { latestRunCompletedAt: hoursAgo(2), latestDirectMessageAt: hoursAgo(1) }).chat,
+    ).toEqual({ at: hoursAgo(1), typing: false });
+  });
+
+  it("says nothing of what it works on or waits for by itself", () => {
+    const work = (tasks: Partial<ThreadSummary["work"]["tasks"]>) => ({
+      ...idleTaskWork,
+      tasks: { ...idleTaskWork.tasks, ...tasks },
+    });
+    for (const own of [
+      row("running"),
+      row("waiting"),
+      row("idle", { work: work({ working: 2 }) }),
+      row("idle", { work: work({ stalled: 1 }) }),
+      row("idle", { inputQueuePaused: true, work: work({ stalled: 1 }) }),
+      row("idle"),
+    ]) {
+      expect(own).toMatchObject({ tone: "idle", line: "", workLine: null, quiet: false });
+      expect(own.badge).toBeUndefined();
+      expect(taskRowLabel(own)).toBe("Ada");
+    }
+    expect(taskRowLabel(row("running", { personWaiting: true }))).toBe("Ada, typing");
+  });
+
+  it("still asks, fails and says it may not have stopped", () => {
+    expect(row("waiting", { pendingRequests: 1 })).toMatchObject({
+      tone: "asking",
+      line: "Waiting for your answer",
+    });
+    expect(
+      row("failed", {
+        failureCode: "engine",
+        latestRunCompletedAt: hoursAgo(1),
+        lastVisitedAt: hoursAgo(2),
+      }),
+    ).toMatchObject({ tone: "failed", line: "Couldn’t finish" });
+    expect(row("failed", { failureCode: runTerminationUnprovenCode })).toMatchObject({
+      tone: "waiting",
+      line: "Couldn’t confirm it stopped",
+    });
+  });
+
+  it("steps back once it is Done, with nothing under way to say", () => {
+    const [over] = list("idle", {
+      doneAt: hoursAgo(1),
+      latestRunCompletedAt: hoursAgo(2),
+      lastVisitedAt: hoursAgo(1),
+    }).done;
+    expect(over).toMatchObject({ tone: "finished", line: "", quiet: true });
+    expect(taskRowLabel(over!)).toBe("Ada");
+  });
+
+  it("is no part of an ordinary task", () => {
+    expect(taskList(snapshot([entry(1, "Trip", "idle", 2, 1)])).open[0]!.chat).toBeUndefined();
+  });
+});
+
 describe("taskAfter", () => {
   const rows = (...ids: string[]) => ids.map((id) => ({ threadId: id }) as TaskRow);
 
   it("goes down the list, up from the bottom, and nowhere from the last task", () => {
-    const list = { open: rows("a", "b", "c") };
+    const list = { chats: [], open: rows("a", "b", "c") };
     expect(taskAfter(list, "a")).toBe("b");
     expect(taskAfter(list, "b")).toBe("c");
     expect(taskAfter(list, "c")).toBe("b");
-    expect(taskAfter({ open: rows("a") }, "a")).toBeNull();
+    expect(taskAfter({ chats: [], open: rows("a") }, "a")).toBeNull();
     expect(taskAfter(list, "unlisted")).toBeNull();
+  });
+
+  it("goes from a chat to the next one, then to the tasks under it", () => {
+    const list = { chats: rows("ada", "max"), open: rows("a") };
+    expect(taskAfter(list, "ada")).toBe("max");
+    expect(taskAfter(list, "max")).toBe("a");
   });
 });
 
@@ -840,7 +935,7 @@ describe("taskWaitingReason", () => {
     expect(taskRowLabel(unprovenRow).toLowerCase()).not.toContain("couldn’t finish");
   });
 
-  it("dismisses a genuine failure badge once visited and does not resurrect it on direct messages", () => {
+  it("keeps a read failure distinct from success without announcing it again on a direct message", () => {
     const failedEntry: TaskEntry = {
       ...entry(101, "Broken task", "failed", 1, 1, {
         failure: "Provider error",
@@ -859,13 +954,14 @@ describe("taskWaitingReason", () => {
 
     const seen = taskList(snapshot([failedEntry])).open[0]!;
     expect(seen).toMatchObject({
-      tone: "finished",
-      line: "Checked the logs.",
+      tone: "failed",
+      failureSeen: true,
+      line: "Provider error",
       unread: false,
       stopped: true,
       quiet: true,
     });
-    expect(seen.failureCode).toBeUndefined();
+    expect(taskRowLabel(seen)).toContain("couldn’t finish");
 
     const withDirectMessage = snapshot([failedEntry]);
     const dmEntry = withDirectMessage.tasks!.entries[0]!;
@@ -885,12 +981,13 @@ describe("taskWaitingReason", () => {
       },
     }).open[0]!;
     expect(afterDirectMessage).toMatchObject({
-      tone: "finished",
+      tone: "failed",
+      failureSeen: true,
       unread: true,
       stopped: true,
       quiet: false,
     });
-    expect(afterDirectMessage.failureCode).toBeUndefined();
+    expect(taskRowLabel(afterDirectMessage)).toContain("unread");
   });
 
   it("settles a stopped parent with only stalled children quietly", () => {

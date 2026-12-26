@@ -30,12 +30,16 @@ vi.mock("electron", () => ({
   webContents: {},
 }));
 
-vi.mock("./extensions/web-store.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./extensions/web-store.js")>()),
-  fetchStoreUpdates: vi.fn(),
-  stageCrx3FromUrl: vi.fn(),
-  applyStoreUpdateIfSafe: vi.fn(),
-}));
+vi.mock("./extensions/web-store.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./extensions/web-store.js")>();
+  return {
+    ...original,
+    fetchStoreUpdates: vi.fn(),
+    stageCrx3FromUrl: vi.fn(),
+    applyStoreUpdateIfSafe: vi.fn(),
+    writeStoreLedger: vi.fn(original.writeStoreLedger),
+  };
+});
 
 const { ProfileExtensions, isExtensionId, siteAccess } = await import("./profile-extensions.js");
 const { ExtensionRouter } = await import("./extensions/extension-router.js");
@@ -286,6 +290,75 @@ describe("profile extension lifecycle", () => {
       { path: folder, id, version: "1.0" },
     ]);
     expect(installed).not.toHaveBeenCalled();
+  });
+
+  it.each(["store.json", "unpacked.json"])(
+    "loads the other extensions when %s can't be read, and never writes over it",
+    async (unreadable) => {
+      const { session } = fakeSession();
+      const extensions = path.join(directory, "Extensions");
+      const folder = path.join(directory, "unpacked");
+      await writeManifest(folder, "1.0");
+      await writeManifest(path.join(extensions, id, "1.0_0"), "1.0");
+      const lists = {
+        "store.json": JSON.stringify({ [id]: { version: "1.0", dirName: "1.0_0" } }),
+        "unpacked.json": JSON.stringify([folder]),
+        [unreadable]: "{ cut off",
+      };
+      for (const [name, text] of Object.entries(lists))
+        await writeFile(path.join(extensions, name), text, { mode: 0o600 });
+      vi.mocked(store.stageCrx3FromUrl).mockResolvedValue({
+        ...stage("1.0"),
+        extensionId: changedId,
+      });
+      const profile = open(session);
+      await profile.ready();
+      expect(profile.describe()).toMatchObject([{ id }]);
+
+      // The folder has the Store extension's ID, so loading it would take that one off its list.
+      const added =
+        unreadable === "store.json"
+          ? profile.installFromStore(changedId)
+          : profile.loadUnpacked(folder);
+      await expect(added).rejects.toThrow();
+      expect(profile.describe()).toMatchObject([{ id }]);
+      for (const [name, text] of Object.entries(lists))
+        if (name !== "unpacked.json" || unreadable === name)
+          expect(await readFile(path.join(extensions, name), "utf8")).toBe(text);
+    },
+  );
+
+  it("leaves both lists as they were when a folder can't take a Store extension's place", async () => {
+    const { session } = fakeSession();
+    const extensions = path.join(directory, "Extensions");
+    const folder = path.join(directory, "unpacked");
+    await writeManifest(folder, "2.0");
+    const profile = open(session);
+    vi.mocked(store.stageCrx3FromUrl).mockResolvedValue(stage("1.0"));
+    await profile.installFromStore(id);
+    vi.mocked(store.writeStoreLedger).mockRejectedValueOnce(new Error("The disk is full."));
+    await expect(profile.loadUnpacked(folder)).rejects.toThrow("The disk is full.");
+    const list = async (name: string) =>
+      JSON.parse(await readFile(path.join(extensions, name), "utf8"));
+    expect(await list("unpacked.json")).toEqual([]);
+    expect(await list("store.json")).toEqual({ [id]: { version: "1.0", dirName: "1.0_0" } });
+  });
+
+  it("keeps a Store extension it can't load now on the list, through the next install too", async () => {
+    const { session } = fakeSession();
+    const extensions = path.join(directory, "Extensions");
+    const ledger = path.join(extensions, "store.json");
+    const away = { [changedId]: { version: "3.0", dirName: "3.0_0" } };
+    await mkdir(extensions, { mode: 0o700 });
+    await writeFile(ledger, JSON.stringify(away), { mode: 0o600 });
+    const profile = open(session);
+    await profile.ready();
+    vi.mocked(store.stageCrx3FromUrl).mockResolvedValue(stage("1.0"));
+    await profile.installFromStore(id);
+    expect(JSON.parse(await readFile(ledger, "utf8"))).toEqual({
+      ...away,
+      [id]: { version: "1.0", dirName: "1.0_0" },
+    });
   });
 
   it("dispatches Store install and update only after the persisted ledger commits", async () => {

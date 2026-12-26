@@ -1,9 +1,15 @@
 import type { HostSnapshot } from "@opensteer/client/host";
-import { useNavigation, useNavigationState, useRoute } from "@react-navigation/native";
+import { isRecord } from "@opensteer/shared/isRecord";
+import {
+  useNavigation,
+  useNavigationState,
+  useRoute,
+  type NavigationAction,
+} from "@react-navigation/native";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, View, type HostInstance } from "react-native";
-import { isTopLevel, topLevelScreenOptions, type StackView } from "./top-level.js";
+import { enterTopLevel, isTopLevel, topLevelScreenOptions, type StackView } from "./top-level.js";
 import {
   sidebarDockedRef,
   sidebarRef,
@@ -14,7 +20,7 @@ import { color, headerFontScaleLimit, space, touchTarget } from "./theme.js";
 import { useHostValue, useSelectedHostClient } from "./ui/mobile-client-context.js";
 import { AppText } from "./ui/primitives.js";
 import { Symbol } from "./ui/symbol.js";
-import { useVoiceAction } from "./voice/use-voice-action.js";
+import { barOffersNewTask, useBarNewTask } from "./ui/bar-new-task.js";
 import { nativeHeaderItem, type HeaderActionSpec } from "./ui/header-item.js";
 
 /**
@@ -80,15 +86,16 @@ function useIsTopLevel(): boolean {
 }
 
 /**
- * The leading Menu options for a top-level screen. Used both from static
- * `rootScreenOptions` (so the Menu is present on the route's very first frame,
- * before any effect runs) and from `InstallMenu` (which updates the docked state live). It
- * carries no badge: a task that asks says so on its own row.
+ * What leads a top-level screen's bar: the Menu, where the tasks are, and New task beside it. Used
+ * both from static `rootScreenOptions` (so they are present on the route's very first frame,
+ * before any effect runs) and from `InstallMenu` (which keeps up with the sidebar and with Home's
+ * place in front). The Menu carries no badge: a task that asks says so on its own row.
  */
 export function menuHeaderOptions(options: {
   readonly docked: boolean;
   readonly onOpen: (trigger?: HostInstance | null) => void;
-  readonly voice?: HeaderActionSpec | null;
+  /** Null where a new task is in front already, or the sidebar stands docked with its own. */
+  readonly onNewTask: (() => void) | null;
 }): NativeStackNavigationOptions {
   const menu: HeaderActionSpec = {
     accessibilityHint: menuHint,
@@ -97,22 +104,31 @@ export function menuHeaderOptions(options: {
     label: "Menu",
     onPress: () => options.onOpen(),
   };
-  const voice = options.voice;
+  const newTask: HeaderActionSpec | null =
+    options.onNewTask === null
+      ? null
+      : {
+          accessibilityHint: "Opens a new task",
+          accessibilityLabel: "New task",
+          icon: "square.and.pencil",
+          label: "New task",
+          onPress: options.onNewTask,
+        };
   const leading = options.docked ? null : <MenuHeaderButton {...menu} onOpen={options.onOpen} />;
   return {
     headerBackVisible: false,
     headerLeft: () =>
-      voice ? (
+      newTask === null ? (
+        leading
+      ) : (
         <View style={styles.leading}>
           {leading}
-          <TalkButton onPress={voice.onPress} />
+          <NewTaskHeaderButton {...newTask} />
         </View>
-      ) : (
-        leading
       ),
     unstable_headerLeftItems: () => [
       ...(options.docked ? [] : [nativeHeaderItem(menu)]),
-      ...(voice ? [nativeHeaderItem(voice)] : []),
+      ...(newTask === null ? [] : [nativeHeaderItem(newTask)]),
     ],
   };
 }
@@ -120,80 +136,83 @@ export function menuHeaderOptions(options: {
 /**
  * Recomputed as the stack changes, so a root's transition and Menu are in force
  * on its first frame rather than waiting on a post-mount effect. Menu leads a
- * root's bar and native Back leads a drill-in. The voice button sits beside
- * either when this Home supports calls. A presented flow and screens
- * outside a Home (such as Your Opensteers) keep their own leading action.
+ * root's bar, with New task beside it, and native Back leads a drill-in alone. A
+ * presented flow and screens outside a Home (such as Your Opensteers) keep
+ * their own leading action.
  */
 export function rootScreenOptions({
   navigation,
   route,
 }: {
-  readonly navigation: { readonly getState: () => StackView };
+  readonly navigation: StackNavigation<StackView>;
   readonly route: { readonly key: string };
 }): NativeStackNavigationOptions {
-  return isTopLevel(navigation.getState(), route.key)
+  const state = navigation.getState();
+  const docked = sidebarDockedRef.current;
+  return isTopLevel(state, route.key)
     ? {
         ...stackScreenOptions,
         ...topLevelScreenOptions,
         ...menuHeaderOptions({
-          docked: sidebarDockedRef.current,
+          docked,
+          onNewTask: barOffersNewTask(state, route.key, docked) ? () => newTask(navigation) : null,
           onOpen: (trigger) => sidebarRef.current?.open(trigger),
         }),
       }
     : stackScreenOptions;
 }
 
-/** Keep the native Menu or Back while offering a call wherever the current Home has a bar. */
+interface StackNavigation<State = StackView | undefined> {
+  readonly dispatch: (action: NavigationAction) => void;
+  readonly getState: () => State;
+}
+
+/** Home's own Deployment, whose new task this is. */
+function newTask(navigation: StackNavigation): void {
+  const params = navigation.getState()?.routes[0]?.params;
+  const deploymentId = isRecord(params) ? params["deploymentId"] : undefined;
+  if (typeof deploymentId === "string")
+    enterTopLevel(navigation, { name: "Home", params: { deploymentId } });
+}
+
+/** Keeps a root's Menu and New task current wherever the current Home has a bar. */
 export function TopLevelMenu(): ReactNode {
   const onHome = useNavigationState((state) => state.routes[0]?.name === "Home");
   const root = useIsTopLevel();
-  if (!onHome) return null;
-  return root ? <InstallMenu /> : <DrillVoice />;
+  return onHome && root ? <InstallMenu /> : null;
 }
 
-function TalkButton({ onPress }: { readonly onPress: () => void }) {
+function NewTaskHeaderButton(props: HeaderActionSpec): ReactNode {
   return (
     <Pressable
-      accessibilityLabel="Talk to Opensteer"
+      accessibilityHint={props.accessibilityHint}
+      accessibilityLabel={props.accessibilityLabel}
       accessibilityRole="button"
-      onPress={onPress}
-      style={({ pressed }) => [styles.talk, pressed && { opacity: 0.6 }]}
+      onPress={props.onPress}
+      style={({ pressed }) => [styles.newTask, pressed && { opacity: 0.6 }]}
     >
-      <Symbol name="waveform" size={20} tint={color.text} />
+      <Symbol name="square.and.pencil" size={22} tint={color.text} />
     </Pressable>
   );
-}
-
-function DrillVoice(): null {
-  const navigation = useNavigation();
-  const voice = useVoiceAction();
-  useLayoutEffect(() => {
-    if (!voice) return undefined;
-    navigation.setOptions({
-      headerBackVisible: true,
-      headerLeft: () => <TalkButton onPress={voice.onPress} />,
-      unstable_headerLeftItems: () => [nativeHeaderItem(voice)],
-    });
-    return () =>
-      navigation.setOptions({
-        headerLeft: () => null,
-        unstable_headerLeftItems: () => [],
-      });
-  }, [navigation, voice]);
-  return null;
 }
 
 function InstallMenu(): null {
   const navigation = useNavigation();
   const sidebar = useSidebarControl();
   const docked = useSidebarDocked();
-  const voice = useVoiceAction();
+  const offersNewTask = useBarNewTask();
   useLayoutEffect(() => {
     if (sidebar === null) return;
     // Docked, the sidebar is in view with its marks on its rows: there is
     // nothing to open, and a top-level screen has no Back.
-    navigation.setOptions(menuHeaderOptions({ docked, onOpen: sidebar.open, voice }));
-  }, [docked, navigation, sidebar, voice]);
+    navigation.setOptions(
+      menuHeaderOptions({
+        docked,
+        onNewTask: offersNewTask ? () => newTask(navigation) : null,
+        onOpen: sidebar.open,
+      }),
+    );
+  }, [docked, navigation, offersNewTask, sidebar]);
   return null;
 }
 
@@ -282,7 +301,7 @@ function HeaderAction(props: HeaderActionSpec & { readonly leading?: boolean }):
 
 const styles = StyleSheet.create({
   leading: { flexDirection: "row", alignItems: "center" },
-  talk: { alignItems: "center", height: 48, justifyContent: "center", width: 48 },
+  newTask: { alignItems: "center", height: 48, justifyContent: "center", width: 48 },
   headerAction: { justifyContent: "center", minHeight: touchTarget },
   // Android's header sets a leading action's words straight against the title: a gap keeps a
   // "Settings" from running into a title such as "Choose where to open Opensteer".

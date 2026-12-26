@@ -112,6 +112,7 @@ vi.mock("react-native", async () => {
       </div>
     ),
     ScrollView: View,
+    Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
     StyleSheet: {
       absoluteFill: {},
       create: <T,>(styles: T) => styles,
@@ -228,6 +229,14 @@ function item(title: string): HTMLButtonElement {
   if (found === undefined) throw new Error(`No menu item "${title}"`);
   return found;
 }
+
+it("keeps a profile's mark and selection together", () => {
+  openInline({
+    actions: [{ id: "work", title: "Work", state: "on", mark: { initial: "W", tint: "#CC3355" } }],
+  });
+  expect(item("Work").textContent).toContain("WWork");
+  expect(item("Work").querySelector('[data-symbol="check"]')).not.toBeNull();
+});
 
 it("mounts no Compose menu for a trigger until the menu opens", () => {
   const menu = render({});

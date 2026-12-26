@@ -231,6 +231,22 @@ function rule(id, build, config = false) {
   };
 }
 const rules = {
+  // `/C:/…` on Windows, and `%20` for a space anywhere: no file has that name.
+  "no-url-pathname-as-file": rule(
+    "no-url-pathname-as-file",
+    (_source, report) => ({
+      MemberExpression(node) {
+        const url = node.object;
+        if (member(node) !== "pathname" || url.type !== "NewExpression") return;
+        if (url.callee.name !== "URL") return;
+        const own = (argument) =>
+          member(argument) === "url" && argument.object.type === "MetaProperty";
+        if (url.arguments.some(own))
+          report(node, "Use fileURLToPath(new URL(…)): a URL's pathname is no path of a file.");
+      },
+    }),
+    "all",
+  ),
   "no-unbounded-created-promise": rule("no-unbounded-created-promise", (source, report) => ({
     AwaitExpression(node) {
       if (node.argument.type !== "Identifier") return;

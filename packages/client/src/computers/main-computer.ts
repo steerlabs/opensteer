@@ -82,8 +82,7 @@ export const mainComputerCopy = {
   "move.stop": "Stop",
   "move.stopTitle": "Stop moving Opensteer?",
   "move.stopDetail": "Opensteer stays on {name}.",
-  "move.held": "Sends when the move finishes",
-  "move.heldDetail": "Sends when done",
+  "move.held": "You may need to send again after the move.",
   "moved.title": "Opensteer now runs on {target}. This computer is one of your devices.",
   "stayed.disk-full":
     "Opensteer didn’t move: the disk of the computer it runs on is full. Free up space there, then move it again.",

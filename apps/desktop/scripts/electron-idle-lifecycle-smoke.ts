@@ -125,6 +125,7 @@ export async function idleLifecyclePhase(platform: CdpSession, directory: string
     runner: { subscribe },
     personalRemote: { subscribe },
     passwords: { subscribe, signIns: { subscribe }, signInWindows: { subscribe } },
+    permissions: { subscribe, guide: { subscribe } },
   } as unknown as DesktopBridgeOptions);
   // Only this fixture's content policy allows its loopback Host. The shipped
   // app policy remains exercised by the full browser and transport smokes.

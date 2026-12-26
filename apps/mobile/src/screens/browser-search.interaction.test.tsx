@@ -151,6 +151,7 @@ vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
 type MenuOption = {
+  readonly mark?: { readonly initial: string; readonly tint: string };
   readonly detail?: string;
   readonly disabled?: boolean;
   readonly id: string;
@@ -167,6 +168,7 @@ vi.mock("../thread/composer-menu.js", () => ({
       {props.children}
       {(props.options.flat() as MenuOption[]).map((option) => (
         <button
+          data-mark={option.mark && option.mark.initial + option.mark.tint}
           disabled={option.disabled}
           key={option.id}
           onClick={option.onPress}
@@ -210,6 +212,7 @@ vi.mock("react-native", async () => ({
   },
   StyleSheet: { create: (styles: object) => styles, hairlineWidth: 1 },
   useWindowDimensions: () => ({ fontScale: 1, height: 852, scale: 3, width: 393 }),
+  Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
   View: ({
     children,
     accessibilityLabel,
@@ -1370,6 +1373,19 @@ it("says at the foot when an open fails, and opens nothing else meanwhile", asyn
   );
   expect(container.textContent).not.toContain("Port in use");
   expect(state.dispatch).not.toHaveBeenCalled();
+});
+
+it("shows the same profile mark in Browse with and beside the chosen name", async () => {
+  const w = await setup();
+  w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!.colour = 3;
+  await w.render();
+  expect(container.querySelector('[data-mark="W#CC3355"]')?.textContent).toBe("Work · Mac mini");
+  expect(container.querySelector('[data-mark="P#447eab"]')).not.toBeNull();
+  await press("Work · Mac mini");
+  expect(
+    container.querySelector('[aria-label="Browse with Work"] [data-testid="search-browse-with"]')
+      ?.textContent,
+  ).toBe("WWork");
 });
 
 it("remembers the profile chosen from Browse with, and opens sites with it", async () => {

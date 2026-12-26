@@ -4,9 +4,11 @@ import { Client, Pool } from "pg";
 import { expect, vi } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import { createDatabase, withDatabaseTransaction } from "./connection.js";
-import { liveAgentConnection } from "./resource-access.js";
+import { assertActiveGrant } from "./execution-authority.js";
+import { bindingAgentConnectionId, liveAgentConnection } from "./resource-access.js";
 import type { DatabaseSchema } from "./schema.js";
 import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
+import { readTaskWork } from "./task-work.js";
 import { ownTestDatabaseProducer } from "./test-database.test-support.js";
 
 const grant: AgentGrant = {
@@ -46,10 +48,11 @@ async function oneSession(storeFixture: StoreFixture) {
 }
 
 /** What the session holds prepared, and how often each ran. */
-async function prepared(database: Kysely<DatabaseSchema>) {
+async function prepared(database: Kysely<DatabaseSchema>, marker = "agent_connections") {
   const { rows } = await sql<{ runs: number }>`
     select (generic_plans + custom_plans)::int as runs from pg_prepared_statements
-    where statement like '%agent_connections%' order by runs desc
+    where statement like ${`%${marker}%`} and statement not like '%pg_prepared_statements%'
+    order by runs desc
   `.execute(database);
   return rows.map(({ runs }) => runs);
 }
@@ -138,5 +141,34 @@ describeStore("where a connection stands, as a prepared statement", (it) => {
     expect(await prepared(database)).toEqual([]);
     await expect(standing()).resolves.toMatchObject({ agentConnectionId: id });
     expect(await prepared(database)).toEqual([1]);
+  });
+
+  it("is joined by what every tool call asks: each is planned once, and read on each ask", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("asked-by-every-call");
+    const { database } = await oneSession(storeFixture);
+    const authority = { ...f, requestedBy: f.userId, runId: f.run.id, threadId: f.thread.id };
+    for (let ask = 0; ask < 8; ask++) {
+      expect(await assertActiveGrant(database, authority)).toMatchObject({
+        agentConnectionId: null,
+      });
+      expect(await bindingAgentConnectionId(database, `run:${f.run.id}`)).toBeNull();
+      await withDatabaseTransaction(database, async (tx) => {
+        expect((await readTaskWork(tx, [f.thread.id])).size).toBe(1);
+      });
+    }
+    for (const marker of ["has_active_grant", "task_mode", "roots(id)"])
+      expect([marker, await prepared(database, marker)]).toEqual([marker, [8]]);
+
+    // A Run whose authority has ended is refused by the very next ask.
+    await storeFixture.database
+      .updateTable("grants")
+      .set({ status: "revoked" })
+      .where("runId", "=", f.run.id)
+      .execute();
+    await expect(assertActiveGrant(database, authority)).rejects.toMatchObject({
+      code: "forbidden",
+    });
   });
 });

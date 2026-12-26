@@ -37,7 +37,7 @@ export function directBrowser(fixture: StoreFixture, browser: BrowserService, ro
       closeOwnerViews: unexpected,
       onTargetAcquired: () => () => {},
     },
-    plugins: { page: unexpected },
+    plugins: { page: unexpected, pages: unexpected },
     computer: async () => ({ name: "Browser Device", connected: true, removed: false }),
     canRead: canReadTab,
     readableWork: readableTabWork,

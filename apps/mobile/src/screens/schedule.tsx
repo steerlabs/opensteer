@@ -53,7 +53,7 @@ import {
 } from "../theme.js";
 import { useAppForeground } from "../ui/foreground.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
-import { actionLine, notDone, useScreenAction } from "../ui/client-feedback.js";
+import { actionLine, useScreenAction } from "../ui/client-feedback.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 import { Screen, useListContentInsets } from "../ui/screen.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
@@ -148,12 +148,7 @@ function ScheduleView(props: {
   } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
-  const name =
-    detail?.item.systemRole === "memory-light"
-      ? "Light memory pass"
-      : detail?.item.systemRole === "memory-nightly"
-        ? "Nightly memory pass"
-        : (detail?.item.name ?? "");
+  const name = detail?.item.name ?? "";
   useLayoutEffect(() => {
     navigation.setOptions({ title: name });
   }, [name, navigation]);
@@ -278,40 +273,6 @@ function ScheduleBody(props: {
 }): ReactNode {
   const { detail, pending } = props;
   const { item, definition } = detail;
-  const managed = item.systemRole != null;
-  const worker = definition.anchorThread;
-  // Reopen and Resume are separate actions, so an outcome keeps the words of the verb tapped.
-  const verb = worker?.doneAt ? "reopen" : "resume";
-  const done = verb === "reopen" ? "reopened" : "resumed";
-  const recovery = useScreenAction<"reopen" | "resume", void>(
-    props.hostClient,
-    `schedule-worker:${verb}:${worker?.id ?? item.id}`,
-    {
-      label: "restart the worker",
-      done,
-      happened: `the worker was ${done}`,
-      execute: async (kind) => {
-        if (!worker) return;
-        if (kind === "reopen") await props.hostClient.setTaskDone(worker.id, false);
-        else await props.hostClient.resumeThreadInputQueue(worker.id);
-        void schedulesClient(props.hostClient).detail(item.id).refresh();
-      },
-      reconcile: async (kind) => {
-        const resource = schedulesClient(props.hostClient).detail(item.id);
-        await resource.refresh();
-        const shown = resource.getSnapshot();
-        const anchor = shown.status === "ready" ? shown.data.definition.anchorThread : null;
-        if (!anchor) return null;
-        const stillStopped = kind === "reopen" ? anchor.doneAt !== null : anchor.inputQueuePaused;
-        return stillStopped
-          ? notDone(kind === "reopen" ? "reopened" : "resumed")
-          : { kind: "confirmed", value: undefined };
-      },
-      retry: () => void recovery.run(verb),
-    },
-  );
-  const recovering = recovery.running;
-  const recover = () => recovery.run(verb);
   const source = definition.revision.source;
   const now = Date.now();
   const watch =
@@ -334,8 +295,7 @@ function ScheduleBody(props: {
       : (item.waitingReason ??
         (watch?.tone === "warn" ? (definition.activation?.lastError ?? null) : null));
   const changeable = item.status !== "archived";
-  const canRun =
-    item.kind !== "watch" && (!managed || (item.status === "active" && !item.waitingReason));
+  const canRun = item.kind !== "watch";
   // What it asks in a task of its own, which no row of the task list says.
   const asks = useAsksWithoutRow(props.hostClient).filter(
     ({ request }) => request.originatingThreadId === item.anchor.threadId,
@@ -344,13 +304,6 @@ function ScheduleBody(props: {
 
   return (
     <View style={styles.body}>
-      {managed ? (
-        <AppText role="secondary" tone="muted">
-          {item.systemRole === "memory-light"
-            ? "Light memory pass — checks what’s new and tells you when something matters."
-            : "Nightly memory pass — tidies memory and prepares tomorrow."}
-        </AppText>
-      ) : null}
       <View accessible accessibilityLabel={status} style={styles.status}>
         <StatusDot
           live={watch?.text === "Watching"}
@@ -410,9 +363,7 @@ function ScheduleBody(props: {
           </AppText>
           <AppText role="caption" tone="muted">
             {item.anchor.visible
-              ? managed
-                ? "It tells you when something matters"
-                : "Each run posts its result there"
+              ? "Each run posts its result there"
               : "That task isn’t available to you"}
           </AppText>
         </View>
@@ -479,41 +430,13 @@ function ScheduleBody(props: {
         </View>
       ) : null}
 
-      {managed && worker && (worker.doneAt || worker.inputQueuePaused) ? (
-        <View style={styles.actionsBlock}>
-          <ActionButton
-            busy={recovering}
-            disabled={pending !== null}
-            icon="play"
-            label={worker.doneAt ? "Reopen worker" : "Resume worker"}
-            onPress={() => void recover()}
-          />
-          <AppText role="caption" tone="muted">
-            {worker.doneAt
-              ? "Reopening the worker leaves the memory pass paused until you resume it."
-              : "Resuming the worker leaves the memory pass’s schedule unchanged."}
-          </AppText>
-        </View>
-      ) : null}
-      {recovery.line === null ? null : (
-        <ActionLine line={recovery.line} onDismiss={recovery.dismiss} />
-      )}
-      {managed ? (
-        <View style={styles.plate}>
-          <Fact
-            label="Source"
-            value={definition.revision.script?.text ?? definition.revision.legacySource ?? ""}
-          />
-        </View>
-      ) : (
-        <AutomationSecretsCard
-          changeable={changeable}
-          hostClient={props.hostClient}
-          names={definition.secretNames ?? []}
-          triggerId={item.id}
-          unreadable={definition.secretsUnreadable === true}
-        />
-      )}
+      <AutomationSecretsCard
+        changeable={changeable}
+        hostClient={props.hostClient}
+        names={definition.secretNames ?? []}
+        triggerId={item.id}
+        unreadable={definition.secretsUnreadable === true}
+      />
       <View style={styles.runs}>
         <ScheduleGroupHead title="Recent runs" />
         {detail.occurrences.length === 0 ? (

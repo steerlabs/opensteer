@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { networkCredentialSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
-import { DeploymentIdSchema, type DeploymentId } from "@opensteer/core";
+import type { DeploymentId } from "@opensteer/core";
 import {
   ConnectCredentialResponseSchema,
   ConnectOperationIdSchema,
@@ -24,6 +24,7 @@ import {
   PersonalHostConnectProjectionSchema,
   PersonalHostRuntimeRecordSchema,
   assertSamePersonalHostAuthority,
+  authorityFence,
   type PersonalHostConnectProjectionSink,
   type PersonalHostConnectProjection,
   type PersonalHostRuntimeRecord,
@@ -49,10 +50,13 @@ export interface PersonalHostConnectorSupervisor {
 }
 
 export interface PersonalHostConnectResourceRevoker {
-  revokeConnectResource(operationId: ConnectOperationId): Promise<void>;
+  revokeConnectResource(
+    home: PersonalHostRuntimeRecord,
+    operationId: ConnectOperationId,
+  ): Promise<void>;
 }
 
-type ConnectStore = Pick<DesktopConnectCredentialStore, "clear" | "load" | "save">;
+type ConnectStore = Pick<DesktopConnectCredentialStore, "load" | "replace">;
 
 /**
  * Always-available, authority-reducing half of Connect. It deliberately has no
@@ -61,6 +65,7 @@ type ConnectStore = Pick<DesktopConnectCredentialStore, "clear" | "load" | "save
  */
 export class PersonalHostConnectTeardownCoordinator {
   readonly #deploymentId: DeploymentId;
+  readonly #home: PersonalHostRuntimeRecord;
   readonly #newOperationId: () => ConnectOperationId;
   readonly #projection: PersonalHostConnectProjectionSink;
   readonly #revocation: PersonalHostConnectResourceRevoker;
@@ -70,7 +75,7 @@ export class PersonalHostConnectTeardownCoordinator {
   readonly #mutations = new MutationQueue();
 
   constructor(options: {
-    readonly deploymentId: DeploymentId | string;
+    readonly home: PersonalHostRuntimeRecord;
     readonly newOperationId?: () => ConnectOperationId;
     readonly projection: PersonalHostConnectProjectionSink;
     readonly revocation: PersonalHostConnectResourceRevoker;
@@ -78,7 +83,8 @@ export class PersonalHostConnectTeardownCoordinator {
     readonly store: ConnectStore;
     readonly supervisor: PersonalHostConnectorSupervisor;
   }) {
-    this.#deploymentId = DeploymentIdSchema.parse(options.deploymentId);
+    this.#deploymentId = options.home.discovery.deploymentId;
+    this.#home = options.home;
     this.#newOperationId =
       options.newOperationId ?? (() => ConnectOperationIdSchema.parse(`cop_${randomUUID()}`));
     this.#projection = options.projection;
@@ -90,9 +96,10 @@ export class PersonalHostConnectTeardownCoordinator {
 
   /** Stops the connector, revokes the external resource, and publishes the
    * disabled projection. Identical whether an owner asked for it or a
-   * reconcile pass found enabled Host state with no Desktop intent behind it. */
-  async disable(): Promise<void> {
-    await this.#execute(null, false);
+   * reconcile pass found enabled Host state with no Desktop intent behind it.
+   * `began` is the record that pass is finishing. */
+  async disable(began?: DesktopConnectCredentialState): Promise<void> {
+    await this.#execute(null, false, began);
   }
 
   async revokeResourceForUnlink(operationId: ConnectOperationId): Promise<void> {
@@ -109,93 +116,39 @@ export class PersonalHostConnectTeardownCoordinator {
     return this.#supervisor.stop(signal);
   }
 
-  #execute(operationId: ConnectOperationId | null, requireStoredState: boolean): Promise<boolean> {
+  #execute(
+    operationId: ConnectOperationId | null,
+    requireStoredState: boolean,
+    began?: DesktopConnectCredentialState,
+  ): Promise<boolean> {
     return this.#mutations.run(async () => {
-      const authority = await this.#requireCurrentRuntime();
-      let state = await this.#store.load(this.#deploymentId);
+      let state = began ?? (await this.#store.load(this.#deploymentId));
       if (!state && requireStoredState) return false;
       await this.#supervisor.stop();
-      if (state) {
-        this.#assertStoredAuthority(state, authority);
-        state = await this.#store.load(this.#deploymentId, authority);
-      }
+      const authority = await requireRunning(this.#runtime, this.#home);
+      if (state) assertSamePersonalHostAuthority(state.authority, authority);
 
       const revokeOperationId =
         state?.pendingOperation?.kind === "revoke"
           ? state.pendingOperation.operationId
           : (operationId ?? this.#newOperationId());
-      if (
-        !state ||
-        state.pendingOperation?.kind !== "revoke" ||
-        state.desiredState !== "disabled"
-      ) {
-        state = await this.#store.save(this.#deploymentId, {
-          authority,
-          credential: state?.credential ?? null,
-          desiredState: "disabled",
-          pendingOperation: { kind: "revoke", operationId: revokeOperationId },
-          schemaVersion: 2,
-        });
-      }
+      // Also when it is written down already: another manager may have finished it meanwhile.
+      state = await this.#store.replace(this.#deploymentId, state, {
+        authority,
+        credential: state?.credential ?? null,
+        desiredState: "disabled",
+        pendingOperation: { kind: "revoke", operationId: revokeOperationId },
+        schemaVersion: 2,
+      });
 
       // Revoking wins over any interrupted provision/rotate intent. The new
       // revoke operation is durable before the first authority-reducing side
       // effect, so a crash can only replay this same operation.
-      await this.#revocation.revokeConnectResource(revokeOperationId);
-      await this.#publish(authority);
-      await this.#store.clear(this.#deploymentId);
+      await this.#revocation.revokeConnectResource(authority, revokeOperationId);
+      await this.#projection.publish({ accessRoute: null, authority, state: "disabled" });
+      await this.#store.replace(this.#deploymentId, state, null);
       return true;
     });
-  }
-
-  async #publish(authority: PersonalHostRuntimeRecord): Promise<void> {
-    await this.#assertCurrentAuthority(authority);
-    await this.#projection.publish(
-      PersonalHostConnectProjectionSchema.parse({
-        accessRoute: null,
-        authority,
-        state: "disabled",
-      }),
-    );
-    await this.#assertCurrentAuthority(authority);
-  }
-
-  async #requireCurrentRuntime(): Promise<PersonalHostRuntimeRecord> {
-    const runtime = await this.#runtime.current();
-    if (!runtime) {
-      throw authorityFence("A ready Desktop-owned Personal Host is required for Connect teardown.");
-    }
-    const parsed = PersonalHostRuntimeRecordSchema.parse(runtime);
-    if (parsed.discovery.deploymentId !== this.#deploymentId) {
-      throw authorityFence("The Personal Host runtime belongs to another Deployment.");
-    }
-    return parsed;
-  }
-
-  async #assertCurrentAuthority(
-    expected: PersonalHostRuntimeRecord,
-  ): Promise<PersonalHostRuntimeRecord> {
-    const current = await this.#requireCurrentRuntime();
-    try {
-      assertSamePersonalHostAuthority(expected, current);
-    } catch (error) {
-      throw authorityFence("The Personal Host authority changed during Connect teardown.", error);
-    }
-    return current;
-  }
-
-  #assertStoredAuthority(
-    state: DesktopConnectCredentialState,
-    runtime: PersonalHostRuntimeRecord,
-  ): void {
-    try {
-      assertSamePersonalHostAuthority(state.authority, runtime);
-    } catch (error) {
-      throw authorityFence(
-        "Stored Connect credentials belong to an earlier Personal Host authority.",
-        error,
-      );
-    }
   }
 }
 
@@ -210,6 +163,7 @@ const maxSelfHealRepairCooldownMs = 15 * 60_000;
 export class PersonalHostConnectOrchestrator {
   readonly #controlPlane: Pick<PersonalHostConnectControlPlane, "provision" | "rotate">;
   readonly #deploymentId: DeploymentId;
+  readonly #home: PersonalHostRuntimeRecord;
   readonly #livenessIntervalMs: number;
   readonly #newOperationId: () => ConnectOperationId;
   readonly #now: () => Date;
@@ -241,7 +195,7 @@ export class PersonalHostConnectOrchestrator {
 
   constructor(options: {
     readonly controlPlane: Pick<PersonalHostConnectControlPlane, "provision" | "rotate">;
-    readonly deploymentId: DeploymentId | string;
+    readonly home: PersonalHostRuntimeRecord;
     readonly jitter?: (delayMs: number) => number;
     readonly livenessIntervalMs?: number;
     readonly newOperationId?: () => ConnectOperationId;
@@ -257,13 +211,16 @@ export class PersonalHostConnectOrchestrator {
     readonly teardown: PersonalHostConnectTeardownCoordinator;
   }) {
     this.#controlPlane = options.controlPlane;
-    this.#deploymentId = DeploymentIdSchema.parse(options.deploymentId);
+    this.#deploymentId = options.home.discovery.deploymentId;
+    this.#home = options.home;
     this.#livenessIntervalMs =
       options.livenessIntervalMs ?? connectLivenessRefreshIntervalMilliseconds;
     this.#newOperationId =
       options.newOperationId ?? (() => ConnectOperationIdSchema.parse(`cop_${randomUUID()}`));
     this.#now = options.now ?? (() => new Date());
-    this.#onConnectorReachChange = options.onConnectorReachChange;
+    this.#onConnectorReachChange = (healthy) => {
+      if (!this.#stopping) options.onConnectorReachChange?.(healthy);
+    };
     this.#projection = options.projection;
     this.#repairCooldownMs = options.repairCooldownMs ?? defaultRepairCooldownMs;
     this.#retryBackoffMs =
@@ -300,14 +257,13 @@ export class PersonalHostConnectOrchestrator {
   reconcile(): Promise<PersonalHostConnectStatus> {
     this.#quiesced = false;
     return this.#execute(async () => {
-      const runtime = await this.#runtime.current();
-      if (!runtime) {
+      const authority = await running(this.#runtime, this.#home);
+      if (!authority) {
         await this.#stopConnector();
         this.#scheduleReconcile("retry");
         return this.#setStatus("unavailable", null, "No Desktop-owned Personal Host is running.");
       }
-      const authority = this.#parseRuntime(runtime);
-      let state = await this.#store.load(this.#deploymentId);
+      const state = await this.#store.load(this.#deploymentId, authority);
       if (!state) {
         this.#stopReconcileTimer();
         this.#failureCount = 0;
@@ -315,8 +271,6 @@ export class PersonalHostConnectOrchestrator {
         await this.#stopConnector();
         return this.#setStatus("disabled", null, null);
       }
-      this.#assertStoredAuthority(state, authority);
-      state = (await this.#store.load(this.#deploymentId, authority)) ?? state;
       return this.#reconcileState(state);
     });
   }
@@ -347,7 +301,7 @@ export class PersonalHostConnectOrchestrator {
         (this.#quiesced || requiredEpoch !== this.#generationEpoch)
       )
         return this.#status;
-      const authority = await this.#requireCurrentRuntime();
+      const authority = await requireRunning(this.#runtime, this.#home);
       const current = await this.#store.load(this.#deploymentId, authority);
       if (!current || current.desiredState === "disabled") {
         this.#stopReconcileTimer();
@@ -364,7 +318,8 @@ export class PersonalHostConnectOrchestrator {
         current.pendingOperation?.kind === "provision"
           ? current.pendingOperation.operationId
           : this.#newOperationId());
-      const state = await this.#store.save(this.#deploymentId, {
+      if (this.#stopping) return this.#status;
+      const state = await this.#store.replace(this.#deploymentId, current, {
         ...current,
         desiredState: "enabled",
         pendingOperation: { kind: "repair", operationId: nextOperationId },
@@ -417,21 +372,17 @@ export class PersonalHostConnectOrchestrator {
     this.#quiesced = false;
     this.#consecutiveSelfHealRepairs = 0;
     return this.#execute(async () => {
-      let authority = await this.#requireCurrentRuntime();
-      let state = await this.#store.load(this.#deploymentId);
-      if (state) {
-        this.#assertStoredAuthority(state, authority);
-        state = (await this.#store.load(this.#deploymentId, authority)) ?? state;
-        if (state.desiredState === "disabled") {
-          // A new enable cannot supersede durable authority-reducing work.
-          // Drain the exact revoke before recording a fresh provision intent.
-          await this.#reconcileState(state);
-          authority = await this.#requireCurrentRuntime();
-          state = null;
-        }
+      let authority = await requireRunning(this.#runtime, this.#home);
+      let state = await this.#store.load(this.#deploymentId, authority);
+      if (state?.desiredState === "disabled") {
+        // A new enable cannot supersede durable authority-reducing work.
+        // Drain the exact revoke before recording a fresh provision intent.
+        await this.#reconcileState(state);
+        authority = await requireRunning(this.#runtime, this.#home);
+        state = null;
       }
       if (!state) {
-        state = await this.#store.save(this.#deploymentId, {
+        state = await this.#store.replace(this.#deploymentId, null, {
           authority,
           credential: null,
           desiredState: "enabled",
@@ -445,7 +396,7 @@ export class PersonalHostConnectOrchestrator {
 
   rotate(operationId: ConnectOperationId): Promise<PersonalHostConnectStatus> {
     return this.#execute(async () => {
-      const authority = await this.#requireCurrentRuntime();
+      const authority = await requireRunning(this.#runtime, this.#home);
       const current = await this.#store.load(this.#deploymentId, authority);
       if (
         current?.pendingOperation?.kind === "rotate" &&
@@ -454,7 +405,7 @@ export class PersonalHostConnectOrchestrator {
         return this.#reconcileState(current);
       if (!current?.credential || current.desiredState !== "enabled" || current.pendingOperation)
         throw new Error("Enable Connect before rotating its credential.");
-      const state = await this.#store.save(this.#deploymentId, {
+      const state = await this.#store.replace(this.#deploymentId, current, {
         ...current,
         desiredState: "rotating",
         pendingOperation: { kind: "rotate", operationId },
@@ -520,8 +471,8 @@ export class PersonalHostConnectOrchestrator {
   async #reconcileState(input: DesktopConnectCredentialState): Promise<PersonalHostConnectStatus> {
     if (input.desiredState === "disabled") this.#stopReconcileTimer();
     if (input.desiredState === "disabled" || input.pendingOperation?.kind === "revoke") {
-      await this.#routes.disableConnect();
-      await this.#teardown.disable();
+      await this.#routes.disableConnect(input.authority);
+      await this.#teardown.disable(input);
       this.#clearPublishedRoute();
       this.#activeConfiguration = null;
       this.#activeIdentity = null;
@@ -530,17 +481,7 @@ export class PersonalHostConnectOrchestrator {
       return this.#setStatus("disabled", null, null);
     }
     const state = await this.#reconcileStateRecord(input);
-    if (this.#stopping) return this.#status;
-    if (!state) {
-      this.#stopReconcileTimer();
-      this.#clearPublishedRoute();
-      return this.#setStatus("disabled", null, null);
-    }
-    if (state.desiredState === "disabled") {
-      this.#stopReconcileTimer();
-      this.#clearPublishedRoute();
-      return this.#setStatus("disabled", null, null);
-    }
+    if (!state || this.#stopping) return this.#status;
     if (!state.credential) {
       throw new Error("Opensteer Connect has no usable connector credential.");
     }
@@ -572,7 +513,7 @@ export class PersonalHostConnectOrchestrator {
         if (nowMs - this.#lastRepairAtMs >= this.#nextSelfHealCooldownMs()) {
           this.#lastRepairAtMs = nowMs;
           this.#consecutiveSelfHealRepairs += 1;
-          const repairState = await this.#store.save(this.#deploymentId, {
+          const repairState = await this.#store.replace(this.#deploymentId, state, {
             ...state,
             desiredState: "enabled",
             pendingOperation: { kind: "repair", operationId: this.#newOperationId() },
@@ -583,7 +524,11 @@ export class PersonalHostConnectOrchestrator {
       throw error;
     }
     if (this.#stopping) return this.#status;
-    const route = await this.#routes.configureConnect(state.credential.routeOrigin);
+    const route = await this.#routes.configureConnect(
+      state.authority,
+      state.credential.routeOrigin,
+    );
+    if (this.#stopping) return this.#status;
     const connectorState = this.#supervisor.status.state;
     const healthy = connectorState === "healthy";
     const projectionState = healthy ? "ready" : "offline";
@@ -641,12 +586,14 @@ export class PersonalHostConnectOrchestrator {
     );
   }
 
+  /** Null once it is shut down: another manager may own the record by then, and an answer that
+   * comes late must not undo what that one stored. */
   async #reconcileStateRecord(
     input: DesktopConnectCredentialState,
   ): Promise<DesktopConnectCredentialState | null> {
     const operation = input.pendingOperation;
     if (!operation) return input;
-    const authority = await this.#assertCurrentAuthority(input.authority);
+    const authority = await requireRunning(this.#runtime, this.#home);
     const discovery = authority.discovery;
     if (operation.kind === "provision" || operation.kind === "repair") {
       const credential = await this.#controlPlane.provision(this.#deploymentId, {
@@ -654,9 +601,10 @@ export class PersonalHostConnectOrchestrator {
         localOrigin: authority.localOrigin,
         operationId: operation.operationId,
       });
-      await this.#assertCurrentAuthority(authority);
+      await requireRunning(this.#runtime, this.#home);
       this.#assertCredential(credential, authority);
-      return this.#store.save(this.#deploymentId, {
+      if (this.#stopping) return null;
+      return this.#store.replace(this.#deploymentId, input, {
         ...input,
         credential,
         desiredState: "enabled",
@@ -668,9 +616,10 @@ export class PersonalHostConnectOrchestrator {
         hostInstanceId: discovery.hostInstanceId,
         operationId: operation.operationId,
       });
-      await this.#assertCurrentAuthority(authority);
+      await requireRunning(this.#runtime, this.#home);
       this.#assertCredential(credential, authority);
-      return this.#store.save(this.#deploymentId, {
+      if (this.#stopping) return null;
+      return this.#store.replace(this.#deploymentId, input, {
         ...input,
         credential,
         desiredState: "enabled",
@@ -684,7 +633,7 @@ export class PersonalHostConnectOrchestrator {
   async #ensureConnector(state: DesktopConnectCredentialState): Promise<void> {
     const credential = state.credential;
     if (!credential) throw new Error("Opensteer Connect has no connector credential.");
-    await this.#assertCurrentAuthority(state.authority);
+    await requireRunning(this.#runtime, this.#home);
     if (this.#stopping) return;
     const configuration: CloudflaredConnectorConfiguration = {
       discovery: state.authority.discovery,
@@ -737,11 +686,10 @@ export class PersonalHostConnectOrchestrator {
 
   async #publish(
     authority: PersonalHostRuntimeRecord,
-    state: "disabled" | "offline" | "ready",
+    state: "offline" | "ready",
     accessRoute: PersonalHostConnectProjection["accessRoute"],
     connector?: PersonalHostConnectProjection["connector"],
   ): Promise<void> {
-    await this.#assertCurrentAuthority(authority);
     await this.#projection.publish(
       PersonalHostConnectProjectionSchema.parse({
         accessRoute,
@@ -750,52 +698,6 @@ export class PersonalHostConnectOrchestrator {
         state,
       }),
     );
-    await this.#assertCurrentAuthority(authority);
-  }
-
-  async #requireCurrentRuntime(): Promise<PersonalHostRuntimeRecord> {
-    const runtime = await this.#runtime.current();
-    if (!runtime) {
-      throw authorityFence("A ready Desktop-owned Personal Host is required for Connect.");
-    }
-    return this.#parseRuntime(runtime);
-  }
-
-  #parseRuntime(input: PersonalHostRuntimeRecord): PersonalHostRuntimeRecord {
-    const runtime = PersonalHostRuntimeRecordSchema.parse(input);
-    if (runtime.discovery.deploymentId !== this.#deploymentId) {
-      throw authorityFence("The Personal Host runtime belongs to another Deployment.");
-    }
-    return runtime;
-  }
-
-  async #assertCurrentAuthority(
-    expected: PersonalHostRuntimeRecord,
-  ): Promise<PersonalHostRuntimeRecord> {
-    const current = await this.#requireCurrentRuntime();
-    try {
-      assertSamePersonalHostAuthority(expected, current);
-    } catch (error) {
-      throw authorityFence(
-        "The Personal Host authority changed during Connect reconciliation.",
-        error,
-      );
-    }
-    return current;
-  }
-
-  #assertStoredAuthority(
-    state: DesktopConnectCredentialState,
-    runtime: PersonalHostRuntimeRecord,
-  ): void {
-    try {
-      assertSamePersonalHostAuthority(state.authority, runtime);
-    } catch (error) {
-      throw authorityFence(
-        "Stored Connect credentials belong to an earlier Personal Host authority.",
-        error,
-      );
-    }
   }
 
   #assertCredential(input: ConnectCredentialResponse, authority: PersonalHostRuntimeRecord): void {
@@ -833,10 +735,24 @@ function connectorIdentity(configuration: CloudflaredConnectorConfiguration): st
   ].join("|");
 }
 
-function authorityFence(message: string, cause?: unknown): Error {
-  return Object.assign(new Error(message, cause === undefined ? undefined : { cause }), {
-    code: "personal_host_authority_fenced",
-  });
+/** `home` as it runs now, or null while none does. Another one in its place ends the work. */
+async function running(
+  source: PersonalHostRuntimeSource,
+  home: PersonalHostRuntimeRecord,
+): Promise<PersonalHostRuntimeRecord | null> {
+  const current = await source.current();
+  if (!current) return null;
+  assertSamePersonalHostAuthority(home, current);
+  return PersonalHostRuntimeRecordSchema.parse(current);
+}
+
+async function requireRunning(
+  source: PersonalHostRuntimeSource,
+  home: PersonalHostRuntimeRecord,
+): Promise<PersonalHostRuntimeRecord> {
+  const current = await running(source, home);
+  if (!current) throw authorityFence("A ready Desktop-owned Personal Host is required.");
+  return current;
 }
 
 function isAuthorityFence(error: unknown): boolean {

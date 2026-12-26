@@ -1,3 +1,4 @@
+import { useMinuteClock } from "../ui-utils.js";
 import {
   agentSignInRow,
   formatRelativeTime,
@@ -9,7 +10,6 @@ import {
   useConnectedAgentRoster,
   useConnectedAgents,
   useConnectedAgentsNow,
-  useMinuteClock,
 } from "@opensteer/client/react";
 import { AgentConnectionIdSchema } from "@opensteer/core";
 import type { AgentConnectionPendingSignIn } from "@opensteer/protocol";
@@ -131,7 +131,7 @@ function AgentsPanel({
 }) {
   const roster = useConnectedAgentRoster(client);
   const { error, readFailed } = useConnectedAgents(client);
-  const now = useMinuteClock(true);
+  const now = useMinuteClock();
   const waiting = (signIns ?? []).map((signIn) => agentSignInRow(signIn, new Date(now)));
   // The panel opens before the list is read, with focus on what it holds then (Connect). When the
   // rows arrive and the person has not moved yet, focus goes to the first of them.

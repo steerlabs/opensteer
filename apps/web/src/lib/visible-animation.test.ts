@@ -1,5 +1,8 @@
 // @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WorkingRing } from "../components/workspace/task-mark.js";
 import { observeOffscreenCssAnimation, observeVisibleAnimation } from "./visible-animation.js";
 import {
   installPageVisibilityAttribute,
@@ -84,7 +87,7 @@ describe("observeVisibleAnimation and page visibility GPU gating", () => {
     expect(disconnectCount).toBe(1);
   });
 
-  it("pauses and resumes offscreen CSS pseudo-element animations via Web Animations API without mutating DOM style", () => {
+  it("pauses and resumes offscreen CSS pseudo-element animations via Web Animations API without mutating DOM style", async () => {
     const el = document.createElement("span");
     let playState: AnimationPlayState = "running";
     const anim = {
@@ -99,6 +102,7 @@ describe("observeVisibleAnimation and page visibility GPU gating", () => {
       }),
     } as unknown as Animation;
     el.getAnimations = vi.fn(() => [anim]);
+    document.body.append(el);
 
     const stop = observeOffscreenCssAnimation(el);
     expect(typeof stop).toBe("function");
@@ -119,7 +123,7 @@ describe("observeVisibleAnimation and page visibility GPU gating", () => {
     );
     expect(anim.play).toHaveBeenCalledTimes(1);
 
-    // Window hides -> pauses again; detach resumes cleanly.
+    // Window hides -> pauses again; an element that is no longer watched but stays resumes.
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
       value: "hidden",
@@ -128,8 +132,168 @@ describe("observeVisibleAnimation and page visibility GPU gating", () => {
     expect(anim.pause).toHaveBeenCalledTimes(2);
 
     stop?.();
+    await Promise.resolve();
     expect(anim.play).toHaveBeenCalledTimes(2);
     expect(disconnectCount).toBe(1);
+    el.remove();
+  });
+
+  describe("when React lets go of the element", () => {
+    const see = (target: Element, isIntersecting: boolean) =>
+      activeObserver!.callback(
+        [{ target, isIntersecting } as unknown as IntersectionObserverEntry],
+        activeObserver!.instance,
+      );
+    /** An element with one endless CSS animation, and what was asked of the page for it. */
+    const spinning = (tag = "span") => own(document.createElement(tag));
+    function own(element: HTMLElement) {
+      const asked: string[] = [];
+      let state: AnimationPlayState = "running";
+      const animation = {
+        get playState() {
+          asked.push("playState");
+          return state;
+        },
+        pause: () => void (state = "paused"),
+        play: () => void (state = "running"),
+      } as unknown as Animation;
+      element.getAnimations = () => {
+        asked.push("getAnimations");
+        return [animation];
+      };
+      return { asked, element, end: () => void (state = "idle"), state: () => state };
+    }
+    let container: HTMLElement;
+    let root: Root;
+    beforeEach(() => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      container = document.body.appendChild(document.createElement("div"));
+      root = createRoot(container);
+    });
+    afterEach(async () => {
+      await act(async () => root.unmount());
+      container.remove();
+    });
+    const get = (selector: string) => container.querySelector<HTMLElement>(selector)!;
+
+    it("asks nothing of elements that leave, in view or out of it", async () => {
+      const seen = spinning();
+      const away = spinning();
+      container.append(seen.element, away.element);
+      const stops = [seen, away].map(({ element }) => observeOffscreenCssAnimation(element));
+      see(away.element, false);
+      seen.asked.length = away.asked.length = 0;
+      for (const stop of stops) stop?.();
+      // Taken out after its cleanup, as React does.
+      seen.element.remove();
+      away.element.remove();
+      await Promise.resolve();
+      expect([seen.asked, away.asked]).toEqual([[], []]);
+      expect(away.state()).toBe("paused");
+    });
+
+    it("lets a ring that stays go on once its ref goes, as when it starts to settle", async () => {
+      await act(async () => root.render(createElement(WorkingRing)));
+      const ring = get(".working-ring");
+      const { asked, state } = own(ring);
+      see(ring, false);
+      expect(state()).toBe("paused");
+      asked.length = 0;
+      await act(async () => root.render(createElement(WorkingRing, { settling: true })));
+      expect(get(".working-ring")).toBe(ring);
+      expect(state()).toBe("running");
+    });
+
+    it("lets a parent go on when only the child that watched it leaves", async () => {
+      const watchParent = (child: HTMLElement | null) =>
+        observeOffscreenCssAnimation(child?.parentElement ?? null);
+      const view = (live: boolean) =>
+        createElement("p", null, "words", live ? createElement("i", { ref: watchParent }) : null);
+      const words = spinning("p");
+      const create = document.createElement.bind(document);
+      const made = vi
+        .spyOn(document, "createElement")
+        .mockImplementation(((tag: string) =>
+          tag === "p" ? words.element : create(tag)) as typeof document.createElement);
+      await act(async () => root.render(view(true)));
+      made.mockRestore();
+      see(words.element, false);
+      expect(words.state()).toBe("paused");
+      await act(async () => root.render(view(false)));
+      expect(words.state()).toBe("running");
+    });
+
+    it("does not start an animation its style ended meanwhile", async () => {
+      const ring = spinning();
+      container.append(ring.element);
+      const stop = observeOffscreenCssAnimation(ring.element);
+      see(ring.element, false);
+      stop?.();
+      ring.end();
+      await Promise.resolve();
+      expect(ring.state()).toBe("idle");
+    });
+
+    it("keeps an element watched again in the same commit, and paused while it is out of view", async () => {
+      const ring = spinning();
+      container.append(ring.element);
+      const first = observeOffscreenCssAnimation(ring.element);
+      see(ring.element, false);
+      first?.();
+      ring.element.remove();
+      container.append(ring.element);
+      const second = observeOffscreenCssAnimation(ring.element);
+      await Promise.resolve();
+      // Watching starts with the observer's word on where the element is.
+      see(ring.element, false);
+      expect(ring.state()).toBe("paused");
+      see(ring.element, true);
+      expect(ring.state()).toBe("running");
+      second?.();
+      ring.element.remove();
+    });
+
+    it.each(["hidden page", "reduced motion"])(
+      "keeps the ring right when its ref changes under a %s",
+      async (why) => {
+        let changed = () => {};
+        let still = false;
+        vi.stubGlobal("matchMedia", () => ({
+          get matches() {
+            return still;
+          },
+          addEventListener: (_: string, listener: () => void) => (changed = listener),
+          removeEventListener: () => {},
+        }));
+        const rest = (value: boolean) => {
+          if (why === "reduced motion") {
+            still = value;
+            changed();
+            return;
+          }
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: value ? "hidden" : "visible",
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+        };
+        const ring = spinning();
+        container.append(ring.element);
+        const first = observeOffscreenCssAnimation(ring.element);
+        see(ring.element, true);
+        rest(true);
+        expect(ring.state()).toBe("paused");
+        first?.();
+        const second = observeOffscreenCssAnimation(ring.element);
+        await Promise.resolve();
+        see(ring.element, true);
+        expect(ring.state()).toBe("paused");
+        rest(false);
+        expect(ring.state()).toBe("running");
+        second?.();
+        ring.element.remove();
+      },
+    );
   });
 
   it("toggles html[data-page-hidden] as document.visibilityState changes", () => {

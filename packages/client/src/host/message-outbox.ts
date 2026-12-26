@@ -1,7 +1,8 @@
 import type { ThreadViewSource } from "./scoped-thread-reader.js";
 /*
  * One durable FIFO per task and login. A new task is one entry too: the whole start, its AI
- * choice included, under the key the Home knows it by. Enqueue appends waiting. Browser drafts
+ * choice included, under the key the Home knows it by. It names the task it makes, so the task
+ * can be open before the Home has it. Enqueue appends waiting. Browser drafts
  * record the consumed revision in the same commit, so discard and send have
  * one winner.
  * A dispatcher claims the head with an expiring lease before sending the frozen
@@ -25,6 +26,7 @@ import {
   isOutboxCommand,
   messageDraftParts,
   outboxLane,
+  startedTaskId,
   type OutboxCommand,
   type StoredCommand,
 } from "./pending-send.js";
@@ -33,6 +35,7 @@ import type { HostClient, MessageEntry, TranscriptEntry } from "./client.js";
 import { hostApi } from "@opensteer/protocol";
 import {
   clientScopeKey,
+  type ClientConnectionState,
   type ClientScope,
   type ClientSession,
 } from "../connections/connection-controller.js";
@@ -99,8 +102,19 @@ export interface MessageOutboxStorage {
   forgetMigrations?(scope: ClientScope, sourceExists: (id: string) => boolean): Promise<void>;
   forgetHandoff?(scope: ClientScope, id: string): Promise<void>;
   remove(scope: ClientScope, localId: string): Promise<void>;
+  /**
+   * What this device still keeps for the same person in the same Opensteer under another key, the
+   * one that Opensteer had before it moved. `waits`: this same sign-in kept it before the key was
+   * known, so nothing has happened to it.
+   */
+  beforeMove?(scope: ClientScope): Promise<readonly KeptElsewhere[]>;
   exclusive?<T>(scope: ClientScope, work: () => Promise<T>): Promise<T>;
   subscribe?(listener: () => void): () => void;
+}
+interface KeptElsewhere {
+  readonly place: ClientScope;
+  readonly entry: StoredMessage;
+  readonly waits: boolean;
 }
 /**
  * Puts a taken-back message in the durable draft it was written in, above any words
@@ -244,6 +258,71 @@ function storageFailure(): ClientOperationError {
     retryable: false,
   });
 }
+/**
+ * A message waits under the exact Opensteer key and sign-in it was written with, and is only ever
+ * sent there. A move gives the Opensteer a new key, so what was waiting then would never be sent
+ * and never be seen. Once the moved Opensteer has confirmed who is signed in, it comes back into
+ * its task as unconfirmed: it may have arrived, so only the person sends it again.
+ */
+function withMessagesBeforeMove({
+  legacy,
+  session,
+  storage,
+}: Pick<MessageOutboxOptions, "legacy" | "session" | "storage">): MessageOutboxOptions["legacy"] {
+  if (!storage.beforeMove) return legacy;
+  const own = new Set<string>();
+  const left = new Map<string, KeptElsewhere>();
+  let place: string | null = null;
+  /** Nothing is left under another key. Until then every load reads it anew: another window may have taken it. */
+  let looked = false;
+  /** Whether this load knows what is left there. */
+  let known = false;
+  return {
+    async load(scope) {
+      const held = (await legacy?.load(scope)) ?? [];
+      own.clear();
+      left.clear();
+      for (const { command } of held) own.add(command.idempotencyKey);
+      if (place !== clientScopeKey(scope)) {
+        place = clientScopeKey(scope);
+        looked = false;
+      }
+      // Until then the person may only be the one this device remembers.
+      const { phase, scope: confirmed } = session.connection.getSnapshot();
+      const found =
+        !looked && phase === "ready" && clientScopeKey(confirmed) === place
+          ? // What waits here still goes out when this fails; the next load looks again.
+            await storage.beforeMove!(scope).catch(() => null)
+          : null;
+      for (const one of found ?? [])
+        if (!own.has(one.entry.localId)) left.set(one.entry.localId, one);
+      looked ||= found?.length === 0;
+      known = looked || found !== null;
+      return [
+        ...held,
+        ...[...left.values()].map(({ entry, waits }) => (waits ? entry : unconfirmed(entry))),
+      ];
+    },
+    has: (scope, id) =>
+      !known || left.has(id) || (legacy?.has ? legacy.has(scope, id) : own.has(id)),
+    async remove(scope, id) {
+      const found = left.get(id);
+      if (found) {
+        await storage.remove(found.place, id);
+        left.delete(id);
+        return;
+      }
+      await legacy?.remove(scope, id);
+      own.delete(id);
+    },
+  };
+}
+/** A refusal and a message on its way back to a draft say already what became of them. */
+function unconfirmed({ lease: _lease, ...entry }: StoredMessage): StoredMessage {
+  return entry.phase === "waiting" || entry.phase === "sending"
+    ? { ...entry, phase: "rejected", rejection: { code: "unconfirmed" } }
+    : entry;
+}
 const dispatchLeaseMs = 90_000;
 type ActiveDelivery = {
   readonly key: string;
@@ -256,6 +335,7 @@ export function createMessageOutbox(options: MessageOutboxOptions): MessageOutbo
 }
 class SessionMessageOutbox implements MessageOutbox {
   readonly #options: MessageOutboxOptions;
+  readonly #legacy: MessageOutboxOptions["legacy"];
   readonly #listeners = new Set<() => void>();
   readonly #unsubscribe: () => void;
   readonly #storageRelease: (() => void) | undefined;
@@ -285,6 +365,7 @@ class SessionMessageOutbox implements MessageOutbox {
   #lastConnection: ReturnType<ClientSession["connection"]["getSnapshot"]> | undefined;
   constructor(options: MessageOutboxOptions) {
     this.#options = options;
+    this.#legacy = withMessagesBeforeMove(options);
     this.#unsubscribe = options.session.connection.subscribe(() => this.#connection());
     this.#storageRelease = options.storage.subscribe?.(() => {
       void this.#reload();
@@ -375,7 +456,7 @@ class SessionMessageOutbox implements MessageOutbox {
   async #load(scope: ClientScope, generation: number, migrate = true): Promise<void> {
     if (!this.#current(scope, generation)) return;
     try {
-      const legacy = this.#options.legacy;
+      const legacy = this.#legacy;
       let remaining = this.#legacyPending;
       const legacyBlocked = new Map(this.#legacyBlocked);
       if (legacy && migrate) {
@@ -894,9 +975,7 @@ class SessionMessageOutbox implements MessageOutbox {
   }
 
   #startsRun(command: OutboxCommand): boolean {
-    return (
-      command.type === "thread.sendMessage" && this.#options.startsRun?.(command.threadId) === true
-    );
+    return command.type === "thread.start" || this.#options.startsRun?.(command.threadId) === true;
   }
 
   #storageFailed(): void {
@@ -986,8 +1065,14 @@ export function initializeMessageOutbox(
       );
     },
     prepare: (command) => {
-      const origin = client.messageOrigin?.();
-      return command.origin || !origin ? command : { ...command, origin };
+      const origin = command.origin ?? client.messageOrigin?.();
+      return {
+        ...command,
+        ...(origin ? { origin } : {}),
+        ...(command.type === "thread.start" && client.getSnapshot().taskIdAvailable
+          ? { threadId: startedTaskId(command.idempotencyKey) }
+          : {}),
+      };
     },
     dispatch: async (command, expectedLogin) => {
       const result = await client.dispatch(command, { preserveOrigin: true, expectedLogin });
@@ -1066,6 +1151,35 @@ export function hostMessageOutbox(client: HostClient): MessageOutbox | null {
   return hostOutboxes.get(client) ?? null;
 }
 
+/** The start this device holds for a task it named, which the Home may not have made yet. */
+export function taskStart(
+  { messages }: MessageOutboxSnapshot,
+  threadId: string,
+): StoredMessage | null {
+  return (
+    messages.find(
+      ({ command }) => command.type === "thread.start" && command.threadId === threadId,
+    ) ?? null
+  );
+}
+
+type Phase = ClientConnectionState["phase"];
+
+/** Whether a start is on its way to the Home now, rather than waiting for it or refused. */
+export function startUnderWay(row: StoredMessage, phase: Phase): boolean {
+  return (
+    phase === "ready" && (row.phase === "sending" || (row.phase === "waiting" && !row.uncertain))
+  );
+}
+
+/**
+ * Whether a start stands on New task for the person: refused, or never sent. One that may have
+ * reached the Home stays in its task, whatever the connection does.
+ */
+export function startHeldBack(row: StoredMessage, phase: Phase): boolean {
+  return row.phase === "rejected" || (takeable(row) && !startUnderWay(row, phase));
+}
+
 /**
  * The task a start this device sent became, once the Home has it. Null once it has to wait or
  * was refused; the outbox still holds it then, for the person to see on Home.
@@ -1080,10 +1194,7 @@ export function startedTask(
       const { messages, started } = outbox.getSnapshot();
       const row = messages.find(({ localId }) => localId === key);
       const threadId = started.get(key)?.threadId ?? null;
-      const underWay =
-        connection.getSnapshot().phase === "ready" &&
-        (row?.phase === "sending" || (row?.phase === "waiting" && !row.uncertain));
-      if (threadId === null && underWay) return;
+      if (threadId === null && row && startUnderWay(row, connection.getSnapshot().phase)) return;
       release.forEach((stop) => stop());
       resolve(threadId);
     };

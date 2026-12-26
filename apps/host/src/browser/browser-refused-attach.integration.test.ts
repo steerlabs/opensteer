@@ -84,6 +84,9 @@ async function refusingHome(label: string) {
       page: async () => {
         throw new Error("unexpected");
       },
+      pages: async () => {
+        throw new Error("unexpected");
+      },
     },
     computer: async () => ({
       name: "Computer",

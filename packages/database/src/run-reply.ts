@@ -11,17 +11,15 @@ import {
   type ThreadId,
   type TurnReplyEntry,
 } from "@opensteer/core";
-import type { Transaction } from "kysely";
+import { sql, type Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 
 export interface RunReplyMessage {
   readonly content: readonly ContentPart[];
   readonly id: MessageId;
-  readonly sequence: string;
-}
-
-interface StretchMessage extends RunReplyMessage {
+  /** What its engine calls it: a remark on the way or an answer. Most engines do not say. */
   readonly phase: MessagePhase | null;
+  readonly sequence: string;
 }
 
 const stretchMessageLimit = 64;
@@ -31,7 +29,7 @@ function messageText(content: readonly ContentPart[]): string {
   return content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
 }
 
-function assistantEntry(message: StretchMessage): Extract<TurnReplyEntry, { kind: "assistant" }> {
+function assistantEntry(message: RunReplyMessage): Extract<TurnReplyEntry, { kind: "assistant" }> {
   return {
     kind: "assistant",
     id: message.id,
@@ -41,11 +39,18 @@ function assistantEntry(message: StretchMessage): Extract<TurnReplyEntry, { kind
   };
 }
 
+/**
+ * A message is the Run's own words: not one it sent the person beside them (`send_to_person`), but
+ * still one the person was told as a message because its turn ended before the Run did.
+ */
+export const runOwnWords = sql<boolean>`(messages.addressed_to_user_id is null or messages.id =
+  (select turn_reply_message_id from runs where runs.id = messages.run_id))`;
+
 async function readRunTerminalReply(
   transaction: Transaction<DatabaseSchema>,
   run: { readonly id: RunId; readonly threadId: ThreadId },
   terminalMessageId?: MessageId | null,
-): Promise<StretchMessage | null> {
+): Promise<RunReplyMessage | null> {
   if (terminalMessageId) {
     const message = await transaction
       .selectFrom("messages")
@@ -54,7 +59,7 @@ async function readRunTerminalReply(
       .where("threadId", "=", run.threadId)
       .where("runId", "=", run.id)
       .where("kind", "=", "assistant")
-      .where("addressedToUserId", "is", null)
+      .where(runOwnWords)
       .executeTakeFirst();
     if (!message) return null;
     const content = ContentPartSchema.array().parse(message.content);
@@ -72,7 +77,7 @@ async function readRunTerminalReply(
       .where("threadId", "=", run.threadId)
       .where("runId", "=", run.id)
       .where("kind", "=", "assistant")
-      .where("addressedToUserId", "is", null)
+      .where(runOwnWords)
       .$if(before !== null, (query) => query.where("sequence", "<", before ?? "0"))
       .orderBy("sequence", "desc")
       .limit(1)
@@ -100,8 +105,8 @@ export async function runReply(
 }
 
 interface LoadedRunStretch {
-  readonly terminal: StretchMessage;
-  readonly byId: ReadonlyMap<MessageId, StretchMessage>;
+  readonly terminal: RunReplyMessage;
+  readonly byId: ReadonlyMap<MessageId, RunReplyMessage>;
   readonly entries: readonly TurnReplyEntry[];
   readonly hasToolEvidence: boolean;
 }
@@ -160,7 +165,7 @@ async function loadRunStretch(
       .execute();
   }
 
-  const stretch: StretchMessage[] = [];
+  const stretch: RunReplyMessage[] = [];
   for (const row of [...earlierFinalRows, ...tailRows.reverse()]) {
     const content = ContentPartSchema.array().parse(row.content);
     if (!contentSaysSomething(content)) continue;
@@ -171,7 +176,7 @@ async function loadRunStretch(
       sequence: row.sequence,
     });
   }
-  const byId = new Map<MessageId, StretchMessage>();
+  const byId = new Map<MessageId, RunReplyMessage>();
   for (const message of stretch) byId.set(message.id, message);
   if (!byId.has(terminal.id)) {
     byId.set(terminal.id, terminal);
@@ -308,14 +313,9 @@ export async function runAnswers(
   const ordered: RunReplyMessage[] = [];
   for (const id of retained) {
     const message = loaded.byId.get(id as MessageId);
-    if (message)
-      ordered.push({ id: message.id, content: message.content, sequence: message.sequence });
+    if (message) ordered.push(message);
   }
-  ordered.push({
-    id: loaded.terminal.id,
-    content: loaded.terminal.content,
-    sequence: loaded.terminal.sequence,
-  });
+  ordered.push(loaded.terminal);
   return ordered;
 }
 
@@ -332,17 +332,12 @@ export async function runNotificationAnswer(
   const loaded = await loadRunStretch(transaction, run, { terminalMessageId });
   if (!loaded) return null;
   if (!loaded.hasToolEvidence) {
-    return {
-      id: loaded.terminal.id,
-      content: loaded.terminal.content,
-      sequence: loaded.terminal.sequence,
-    };
+    return loaded.terminal;
   }
   const chosenId = selectNotificationAnswerId(loaded.entries, loaded.terminal.id, {
     allowThinHeuristic: true,
   });
-  const chosen = loaded.byId.get(chosenId as MessageId) ?? loaded.terminal;
-  return { id: chosen.id, content: chosen.content, sequence: chosen.sequence };
+  return loaded.byId.get(chosenId as MessageId) ?? loaded.terminal;
 }
 
 /** Filters `answers` to messages strictly newer than an already-delivered `turnReplyMessageId`. */

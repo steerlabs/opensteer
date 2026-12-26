@@ -1617,6 +1617,8 @@ export function closeLocalTab(client: HostClient, tabId: TabId) {
   if (!opening || opening.closed) return;
   opening.closed = true;
   opening.dispose();
+  // Of the page closed here: sent late, it says nothing of one opened again elsewhere since.
+  const closed = { tabId, generation: client.getSnapshot().tabs.get(tabId)?.generation ?? 1 };
   client.markLocalClosed(tabId);
   // A close must be ordered after an outstanding registration, even if its
   // answer is lost. A tombstone contains no Guest history or address.
@@ -1625,7 +1627,9 @@ export function closeLocalTab(client: HostClient, tabId: TabId) {
       client.syncLocalTabs({
         runnerId: opening.input.runnerId,
         tabs: [],
-        closedTabIds: [tabId],
+        ...(client.getSnapshot().tabCloseGenerationAvailable
+          ? { closedTabs: [closed] }
+          : { closedTabIds: [tabId] }),
       }),
     );
   });

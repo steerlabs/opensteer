@@ -17,7 +17,7 @@ import {
   accountGettingReady,
   environmentWakesForTask,
   wakingWords,
-  threadAccountPreparing,
+  threadAccountStatus,
 } from "./thread-placement.js";
 
 /**
@@ -144,7 +144,13 @@ export type ThreadStartWaitKind =
   | "agents-stopped"
   | "files-arriving"
   | "tasks-off"
-  | "account-preparing";
+  | "account-preparing"
+  | "account-signed-out";
+
+export interface ThreadStartWait {
+  readonly kind: ThreadStartWaitKind;
+  readonly label: string;
+}
 
 /**
  * Why a task's next Run waits, for the web and the phone alike. What holds it now comes before
@@ -159,7 +165,7 @@ export function threadStartWait(
       "environmentId" | "harnessInstanceId" | "harnessLabel" | "runStartHoldReason"
     >;
   },
-): { readonly kind: ThreadStartWaitKind; readonly label: string } | null {
+): ThreadStartWait | null {
   const queued = nextQueuedRun(input);
   if (queued === null) return null;
   const environment = input.environments.find(({ id }) => id === input.thread.environmentId);
@@ -192,28 +198,38 @@ export function threadStartWait(
       kind: "files-arriving",
       label: `Waiting: ${environment.name} is still taking over your agents’ files. This starts by itself. If it takes more than a few minutes, shut the computer down and start it again in Settings.`,
     };
-  // Connected, and its "Run tasks here" is off. A computer that lost its tools can't run any
-  // either, and says so on each of its engines.
-  if (
-    environment &&
-    !environment.can.executeTasks &&
-    !(
-      environment.harnessDrivers.length > 0 &&
-      environment.harnessDrivers.every((driver) => driver.readiness === "unavailable")
-    )
-  )
-    return {
-      kind: "tasks-off",
-      label: `Waiting: tasks are turned off on ${environment.name}. Turn them on for it in Devices.`,
-    };
-  return threadAccountPreparing(input.environments, input.thread)
-    ? { kind: "account-preparing", label: accountGettingReady(input.thread.harnessLabel) }
-    : null;
+  const tasksOff = tasksOffLabel(environment);
+  if (tasksOff) return { kind: "tasks-off", label: tasksOff };
+  const { harnessLabel } = input.thread;
+  switch (threadAccountStatus(input.environments, input.thread)) {
+    case "preparing":
+      return { kind: "account-preparing", label: accountGettingReady(harnessLabel) };
+    case "authentication-required":
+      return {
+        kind: "account-signed-out",
+        label: `Waiting: sign in to ${harnessLabel}. This starts by itself after that.`,
+      };
+    default:
+      return null;
+  }
 }
 
-/** The words of `threadStartWait`, which the transcript shows in place of "Starting". */
-export function threadStartHold(input: Parameters<typeof threadStartWait>[0]): string | null {
-  return threadStartWait(input)?.label ?? null;
+/** A disconnected computer or one that lost its tools is not evidence of a switch being off. */
+export function tasksOffLabel(environment: EnvironmentSummary | undefined): string | null {
+  if (
+    !environment?.connected ||
+    environment.agentsStoppedSince ||
+    environment.filesArriving ||
+    environment.can.executeTasks ||
+    (environment.harnessDrivers.length > 0 &&
+      environment.harnessDrivers.every((driver) => driver.readiness === "unavailable"))
+  )
+    return null;
+  return `Waiting: tasks are turned off on ${environment.name}. Turn them on for it in Devices.`;
+}
+
+export function sameThreadStartWait(a: ThreadStartWait | null, b: ThreadStartWait | null): boolean {
+  return a?.kind === b?.kind && a?.label === b?.label;
 }
 
 /**
@@ -307,7 +323,7 @@ export type ThreadActivityIndicator =
  * latest turn already says what it is doing while it is live, so the line
  * stands in only until there is one. A conversation shows Opensteer typing
  * instead, and nothing while it waits: the question is docked in the composer.
- * Work held back from starting says why, as `threadStartHold` words it:
+ * Work held back from starting says why, as `threadStartWait` words it:
  * typing would claim a reply nobody is writing yet.
  */
 export function threadActivityIndicator(

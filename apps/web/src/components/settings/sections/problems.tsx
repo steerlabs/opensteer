@@ -1,11 +1,9 @@
 import { useState } from "react";
 import { harnessCatalogEntry } from "@opensteer/core";
-import { unwrapRpcResult } from "@opensteer/client/host";
+import type { useProblemReport } from "@opensteer/client/react";
 import type { ProblemReporting } from "@opensteer/protocol";
 import { problemText, type Problem } from "@opensteer/protocol/problems";
 import { Dialog } from "../../dialog.js";
-import { useShell } from "../../app-shell.js";
-import { useSettingsRead } from "../use-settings-read.js";
 import { SettingsDisclosure, SettingsError, SettingsRow } from "../primitives.js";
 
 const operationWords = {
@@ -79,37 +77,47 @@ function ReportPreview({
 }
 
 /** This Home's problems in plain words, and what it sends about them, if anything. */
-export function ProblemsGroup() {
-  const { hostClient } = useShell();
-  const read = useSettingsRead(
-    async () => unwrapRpcResult(await hostClient.rpc["problems.get"]({})),
-    "problems",
-    false,
-    undefined,
-    "problems",
-  );
+export function ProblemsGroup({ read }: { readonly read: ReturnType<typeof useProblemReport> }) {
   const [showing, setShowing] = useState(false);
   const view = read.data;
   if (!view) return read.error ? <SettingsError message={read.error} /> : null;
-  const { problems, reporting, body } = view;
+  const { problems, reporting, body, workspaceDisk } = view;
+  const count = problems.length + (workspaceDisk ? 1 : 0);
   return (
     <SettingsDisclosure
       id="settings-general-problems"
       title="Diagnostics"
       icon="activity"
       status={
-        problems.length === 0 ? (
+        count === 0 ? (
           <>
             <span aria-hidden className="status-dot status-dot--ok" />
             No problems
           </>
         ) : (
-          `${problems.length} ${problems.length === 1 ? "problem" : "problems"}`
+          `${count} ${count === 1 ? "problem" : "problems"}`
         )
       }
-      attention={problems.length > 0 || !!read.error}
+      attention={count > 0 || !!read.error}
     >
       <SettingsError message={read.error} />
+      {workspaceDisk && (
+        <SettingsRow
+          title="Your Ubuntu disk is almost full."
+          detail={
+            <>
+              {Math.floor(workspaceDisk.freeBytes / 1024 ** 2).toLocaleString()} MiB free. Ask an
+              agent to show what you can clear.
+              {workspaceDisk.folders.map(({ name, bytes }, index) => (
+                <span key={index}>
+                  <br />
+                  <bdi>~/{name}</bdi> · {Math.ceil(bytes / 1024 ** 2).toLocaleString()} MiB
+                </span>
+              ))}
+            </>
+          }
+        />
+      )}
       {problems.map((problem) => (
         <SettingsRow
           detail={problemDetail(problem)}
@@ -126,7 +134,7 @@ export function ProblemsGroup() {
               {reporting.destination === "operator"
                 ? "Opensteer runs this Cloud Computer and receives its health report every 15 minutes."
                 : "This Opensteer sends its health report every 15 minutes to the address the person who runs it set."}{" "}
-              <button className="link" type="button" onClick={() => setShowing(true)}>
+              <button className="link-button" type="button" onClick={() => setShowing(true)}>
                 See what is sent
               </button>
             </>

@@ -1,6 +1,10 @@
+import { Box, RNHostView, Text, TextButton } from "@expo/ui/jetpack-compose";
+import { semantics } from "@expo/ui/jetpack-compose/modifiers";
 import { deviceWords } from "@opensteer/client/computers";
+import { managerWords } from "@opensteer/client/host";
 import type { ReactNode } from "react";
 import { Linking } from "react-native";
+import { color } from "../theme.js";
 import {
   ActionButton,
   ActionRow,
@@ -34,8 +38,10 @@ export function GeneralSettingsForm(
     | "storageError"
     | "quietTasks"
     | "searchSuggestions"
+    | "manager"
     | "interface"
     | "version"
+    | "cloudVersion"
   >,
 ): ReactNode {
   const notifications = props.notifications;
@@ -43,6 +49,7 @@ export function GeneralSettingsForm(
   const update = props.desktopUpdate;
   const quietTasks = props.quietTasks ?? null;
   const search = props.searchSuggestions ?? null;
+  const manager = props.manager ?? null;
   const ui = props.interface ?? null;
   return (
     <>
@@ -117,6 +124,43 @@ export function GeneralSettingsForm(
           )}
         </Section>
       )}
+      {manager === null ? null : manager.kind === "suggest" ? (
+        <Section footer={managerWords.suggestDetail}>
+          <ToggleRow onChange={manager.onChange} title={managerWords.suggest} value={manager.on} />
+        </Section>
+      ) : (
+        <Section>
+          {manager.chats.map((chat) => (
+            <LinkRow
+              detail={chat.detail}
+              key={chat.id}
+              lead={
+                <Box modifiers={[]}>
+                  <RNHostView matchContents>{chat.avatar}</RNHostView>
+                </Box>
+              }
+              title={chat.name}
+              trailing={
+                <TextButton
+                  modifiers={[
+                    semantics({ contentDescription: `${managerWords.turnOff} ${chat.name}` }),
+                  ]}
+                  onClick={chat.onTurnOff}
+                >
+                  <Text color={color.ember}>{managerWords.turnOff}</Text>
+                </TextButton>
+              }
+            />
+          ))}
+          {manager.line === null ? null : (
+            <Footer
+              link={manager.line.link ?? null}
+              text={manager.line.text}
+              tone={manager.line.tone}
+            />
+          )}
+        </Section>
+      )}
       {search === null ? null : (
         <Section footer={searchSuggestionsFooter} title="Browser">
           <ToggleRow onChange={search.onChange} title="Search suggestions" value={search.enabled} />
@@ -140,7 +184,14 @@ export function GeneralSettingsForm(
         </Section>
       )}
       <Section title="About">
-        <ValueRow title="Version" value={props.version} />
+        {props.cloudVersion ? (
+          <>
+            <LinkRow title={`This app · ${props.version}`} />
+            <LinkRow {...props.cloudVersion} />
+          </>
+        ) : (
+          <ValueRow title="Version" value={props.version} />
+        )}
         <LinkRow
           detail="How Opensteer handles your data"
           onPress={() => void Linking.openURL(privacyPolicyUrl)}

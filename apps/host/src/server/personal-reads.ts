@@ -503,6 +503,13 @@ export function createPersonalReads(
             failure: task.failurePreview,
             lastReply: task.lastReplyPreview,
             runQueued: task.runQueued,
+            personWaiting: task.personWaiting,
+            // Active rows already carry their work. Keep the outcome for settled rows,
+            // including an explicit null when a rewind clears an earlier outcome.
+            latestRunStatus:
+              task.status === "running" || task.status === "waiting"
+                ? undefined
+                : task.latestRunStatus,
             work: task.work,
             retry: task.retry ?? null,
           });

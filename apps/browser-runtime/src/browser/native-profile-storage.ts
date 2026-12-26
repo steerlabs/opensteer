@@ -1,5 +1,3 @@
-import type { BrowserCookie } from "@opensteer/browser-profile/cookies";
-import { browserCookieFromCdp } from "@opensteer/browser-profile/cookies";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -35,33 +33,6 @@ export async function initializeNativePreferences(directory: string): Promise<vo
   ).catch((error) => {
     if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
   });
-}
-
-export function assertImportedCookies(
-  expected: readonly BrowserCookie[],
-  actual: readonly unknown[],
-): void {
-  const identity = (cookie: BrowserCookie) =>
-    JSON.stringify([
-      cookie.name,
-      cookie.domain.replace(/^\./u, "").toLowerCase(),
-      cookie.hostOnly ?? !cookie.domain.startsWith("."),
-      cookie.path,
-      cookie.partitionKey ? new URL(cookie.partitionKey).origin : null,
-      cookie.partitionKey ? (cookie.partitionKeyHasCrossSiteAncestor ?? true) : null,
-    ]);
-  const readback = new Map(
-    actual.map((value) => {
-      const cookie = browserCookieFromCdp(value);
-      return [identity(cookie), cookie.value];
-    }),
-  );
-  for (const cookie of expected) {
-    if (cookie.expires >= 0 && cookie.expires <= Date.now() / 1000) continue;
-    if (readback.get(identity(cookie)) !== cookie.value) {
-      throw new Error("Chromium rejected an imported profile cookie.");
-    }
-  }
 }
 
 /**

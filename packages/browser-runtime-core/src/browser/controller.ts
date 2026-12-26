@@ -267,6 +267,11 @@ const screenshotParameters = z.object({
   optimizeForSpeed: z.boolean().optional(),
 });
 
+/** The producer's viewer is gone, or shows this page no longer; a blur or a lost pointer is neither. */
+function producerLeft(message: Extract<BrowserClientMessage, { type: "input.cancel" }>): boolean {
+  return message.ended === true || message.releaseViewport === true;
+}
+
 // A release sent to a departed document is over. Finish clearing ownership
 // and release the remaining buttons and keys. Real dispatch errors still fence.
 function ignoreDepartedInput(error: unknown): void {
@@ -747,7 +752,7 @@ export class BrowserController {
   private readonly canceledGenerations = new Map<string, number>();
   private readonly hoverOwners = new Map<
     BrowserSurfaceId,
-    { owner: string; cdp: PointerGesture["cdp"]; point: { x: number; y: number } }
+    { owner: string; point: { x: number; y: number } }
   >();
   private readonly cleanupReservations = new Set<string>();
   private readonly laneIdleTimers = new Map<BrowserSurfaceId, ReturnType<typeof setTimeout>>();
@@ -1781,9 +1786,20 @@ export class BrowserController {
     this.canceledGenerations.set(producer, message.inputGeneration ?? 0);
     if (this.canceledGenerations.size > 256)
       this.canceledGenerations.delete(this.canceledGenerations.keys().next().value!);
+    // The pointer of a viewer that is gone leaves the page, before anything sent after this. One that
+    // only pointed may have no lane by now. An agent's stays: each of its programs lets go of the
+    // page at its end, and the next goes on in the menu it opened.
+    const pointedAt = new Set<BrowserSurfaceId>();
+    if (producerLeft(message))
+      for (const [surfaceId, { owner }] of this.hoverOwners)
+        if (owner === producer) {
+          pointedAt.add(surfaceId);
+          this.inputLane(surfaceId);
+        }
     return [...this.lanes].flatMap(([surfaceId, lane]) => {
       if (message.surfaceId && message.surfaceId !== surfaceId) return [];
       const concerned =
+        pointedAt.has(surfaceId) ||
         lane.contains((entry) => inputProducer(entry) === producer) ||
         this.liveGesture(surfaceId)?.owner === producer ||
         this.keyOwners.get(surfaceId) === producer;
@@ -2074,7 +2090,10 @@ export class BrowserController {
       this.editingCounters[message.type] = (this.editingCounters[message.type] ?? 0) + 1;
     if (message.type === "input.cancel") {
       this.clipboardParts.cancel(message.producerId);
-      if (admittedSurface) await this.releaseSurface(admittedSurface, inputProducer(message));
+      if (admittedSurface) {
+        await this.releaseSurface(admittedSurface, inputProducer(message), message.inputGeneration);
+        if (producerLeft(message)) await this.leavePointer(admittedSurface, inputProducer(message));
+      }
       return;
     }
     if (message.type === "input.pointer" && message.action === "leave") {
@@ -3123,7 +3142,7 @@ export class BrowserController {
     try {
       this.recordPasskeyInput(message, message.surfaceId);
       const cdp = gesture?.cdp ?? binding.cdp;
-      this.hoverOwners.set(message.surfaceId, { owner: inputProducer(message), cdp, point });
+      this.hoverOwners.set(message.surfaceId, { owner: inputProducer(message), point });
       await cdp.send("Input.dispatchMouseEvent", {
         button: effectiveButton,
         buttons: pressedButtonMask(held),
@@ -3220,7 +3239,12 @@ export class BrowserController {
     );
   }
 
-  private async releaseSurface(surfaceId: BrowserSurfaceId, owner?: string): Promise<void> {
+  /** `through`: the last generation let go of. A press of a later one is still to be released. */
+  private async releaseSurface(
+    surfaceId: BrowserSurfaceId,
+    owner?: string,
+    through?: number,
+  ): Promise<void> {
     const buttons = this.liveGesture(surfaceId)?.buttons.size ?? 0;
     const keysCount = this.keys.get(surfaceId)?.size ?? 0;
     if (this.releases.length >= 254) this.releases.splice(0, 2);
@@ -3249,13 +3273,22 @@ export class BrowserController {
       this.keyOwners.delete(surfaceId);
     }
     this.releases.push({ surfaceId, buttons, keys: keysCount, outcome: "completed" });
-    this.clearReservations(surfaceId, owner);
+    this.clearReservations(surfaceId, owner, through);
   }
 
-  private clearReservations(surfaceId: BrowserSurfaceId, owner?: string): void {
+  private clearReservations(
+    surfaceId: BrowserSurfaceId,
+    owner?: string,
+    through = Number.POSITIVE_INFINITY,
+  ): void {
     for (const key of this.cleanupReservations) {
       const values: unknown = JSON.parse(key);
-      if (Array.isArray(values) && values[0] === surfaceId && (!owner || values[1] === owner))
+      if (
+        Array.isArray(values) &&
+        values[0] === surfaceId &&
+        (!owner || values[1] === owner) &&
+        values[2] <= through
+      )
         this.cleanupReservations.delete(key);
     }
   }
@@ -3307,8 +3340,10 @@ export class BrowserController {
   private async leavePointer(surfaceId: BrowserSurfaceId, owner: string): Promise<void> {
     const hover = this.hoverOwners.get(surfaceId);
     if (!hover || hover.owner !== owner || this.liveGesture(surfaceId)) return;
-    if (this.ledger.binding(surfaceId))
-      await hover.cdp
+    const binding = this.ledger.binding(surfaceId);
+    // The person at the page's own window moved over it since: the hover is theirs.
+    if (binding && !binding.page.ownPointerHovers?.())
+      await binding.cdp
         .send("Input.dispatchMouseEvent", {
           type: "mouseMoved",
           button: "none",
@@ -3346,7 +3381,7 @@ export class BrowserController {
           return this.observers.get(surfaceId)?.observer.guardInput(method, params, send) ?? send();
         },
       };
-      this.hoverOwners.set(surfaceId, { owner: inputProducer(message), cdp, point: { x, y } });
+      this.hoverOwners.set(surfaceId, { owner: inputProducer(message), point: { x, y } });
       let gesture = this.liveGesture(surfaceId);
       if (type === "mousePressed" && button && button !== "none") {
         gesture ??= {

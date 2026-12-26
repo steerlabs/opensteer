@@ -15,10 +15,10 @@
  * live upgraded PostgreSQL 18 directory.
  */
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
-import { delay } from "@opensteer/shared/delay";
 import { nodeErrorCode } from "@opensteer/shared/nodeError";
 import { ensurePrivateDirectory, syncDirectory } from "@opensteer/shared/privateFiles";
 import { throwIfAborted } from "@opensteer/shared/throwIfAborted";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, statfs } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -34,6 +34,7 @@ import {
   finalizeDatabaseSnapshot,
   snapshotDirectoryName,
 } from "./personal-database-snapshot.js";
+import { waitForPostgresReady } from "./personal-postgres-readiness.js";
 import type {
   PersonalChildProcess,
   PersonalProcessPort,
@@ -985,7 +986,6 @@ async function waitForTemporaryPostgres(input: {
   readonly signal: AbortSignal;
   readonly startupTimeoutMs: number;
 }): Promise<void> {
-  const deadline = Date.now() + input.startupTimeoutMs;
   const exitedEarly = input.server.exit.then((outcome) => {
     const detail = input.server.stderr();
     if (outcome.error) {
@@ -1001,37 +1001,36 @@ async function waitForTemporaryPostgres(input: {
   // Prevent unhandled rejection if readiness succeeds before exit resolves.
   void exitedEarly.catch(() => undefined);
 
-  const ready = (async () => {
-    while (true) {
-      throwIfAborted(input.signal, "PostgreSQL upgrade was cancelled.");
-      if (Date.now() > deadline) {
-        const detail = input.server.stderr();
-        throw new PersonalDatabaseUpgradeError(
-          `Temporary PostgreSQL did not become ready within ${input.startupTimeoutMs}ms${detail ? `: ${detail}` : ""}`,
-        );
-      }
-      const probe = await input.processes.run(
-        {
-          arguments: [
-            "--host=127.0.0.1",
-            `--port=${input.port}`,
-            "--username=opensteer",
-            "--dbname=postgres",
-            "--quiet",
-          ],
-          component: "postgresql",
+  const waiting = new AbortController();
+  const signal = AbortSignal.any([input.signal, waiting.signal]);
+  try {
+    await withTimeout(
+      Promise.race([
+        waitForPostgresReady({
           cwd: input.deploymentRoot,
           environment: postgresCommandEnvironment(),
-          executable: input.pgIsReady,
+          pgIsReady: input.pgIsReady,
+          port: input.port,
+          processes: input.processes,
+          signal,
+        }),
+        exitedEarly,
+      ]),
+      input.startupTimeoutMs,
+      {
+        abortFallback: "PostgreSQL upgrade was cancelled.",
+        signal: input.signal,
+        timeoutError: () => {
+          const detail = input.server.stderr();
+          return new PersonalDatabaseUpgradeError(
+            `Temporary PostgreSQL did not become ready within ${input.startupTimeoutMs}ms${detail ? `: ${detail}` : ""}`,
+          );
         },
-        { signal: input.signal, timeoutMs: Math.min(input.startupTimeoutMs, 2_000) },
-      );
-      if (probe.code === 0) return;
-      await delay(100, input.signal);
-    }
-  })();
-
-  await Promise.race([ready, exitedEarly]);
+      },
+    );
+  } finally {
+    waiting.abort(new Error("The wait for temporary PostgreSQL ended."));
+  }
 }
 
 async function stopTemporaryPostgres(

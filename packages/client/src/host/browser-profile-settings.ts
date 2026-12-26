@@ -8,7 +8,13 @@ import {
   type DeviceElsewhere,
 } from "../computers/computers.js";
 import { browserSiteLabel } from "./browser-sign-in.js";
-import { hostedMissingWords, hostedPlaces } from "./browser-controller.js";
+import { cloudBrowserMissingWords } from "../feedback/client-issue.js";
+import {
+  cloudWithoutBrowser,
+  missingBrowser,
+  hostedMissingWords,
+  hostedPlaces,
+} from "./browser-controller.js";
 import type { BrowserProfileSummary, HostSnapshot } from "./client.js";
 
 import { placeList, type PlaceListSource } from "./places.js";
@@ -20,7 +26,7 @@ export interface BrowserProfileSettingsRow {
   readonly identity: PlaceBrowserIdentity;
   /** Its tabs, waiting ones included: deleting the profile closes them. */
   readonly tabs: number;
-  /** The device it lives on, named only when that is not the one the reader is at. */
+  /** The assigned computer, including this one for a person’s profile. */
   readonly device: DeviceElsewhere | null;
   /** Why its cloud browser cannot open, while it cannot. */
   readonly missing: string | null;
@@ -29,6 +35,7 @@ export interface BrowserProfileSettingsRow {
 }
 
 export type BrowserProfileSettingsSource = PlaceListSource &
+  Partial<Pick<HostSnapshot, "identityConfig">> &
   Pick<
     HostSnapshot,
     "browserPlacements" | "browserProfileHomes" | "engineSignInProfiles" | "machines"
@@ -42,19 +49,11 @@ function buildSettingsRow(
   hereId: string | null,
   unopened: boolean,
 ): BrowserProfileSettingsRow {
-  const { missing } =
-    hostedPlaces(snapshot.browserPlacements).find((p) => p.profileId === profile.id) ?? {};
+  const missing = missingBrowser(snapshot, profile);
   return {
     profile,
     identity: browserIdentity(profile.id, catalog),
-    device: deviceElsewhere(
-      snapshot.machines,
-      snapshot.machines.find(
-        (machine) =>
-          profile.homeRunnerId !== null && machineSelfRunnerId(machine) === profile.homeRunnerId,
-      )?.id ?? null,
-      hereId,
-    ),
+    device: deviceElsewhere(snapshot.machines, profile.homeRunnerId, hereId),
     missing: missing ? hostedMissingWords(missing) : null,
     unopened,
     tabs: places.filter(
@@ -65,7 +64,6 @@ function buildSettingsRow(
 
 export function browserProfileSettingsRows(
   snapshot: BrowserProfileSettingsSource,
-  hereId: string | null,
 ): BrowserProfileSettingsRow[] {
   const places = placeList(snapshot);
   return [...snapshot.browserProfiles]
@@ -76,58 +74,10 @@ export function browserProfileSettingsRows(
         snapshot.browserProfiles,
         snapshot,
         places,
-        hereId,
+        null,
         profile.homeRunnerId === null,
       ),
     );
-}
-
-/**
- * Default From/To pair when opening "Copy sign-ins…" on a browser profile row.
- * Uses the already-sorted Settings rows: when this computer has one local
- * profile and there is one cloud profile — and the person opened the action on
- * one of those two profiles — pre-fills local → cloud so the common move is one
- * click; otherwise defaults from the clicked profile into the first other
- * profile (or from the first connected Chrome into the clicked profile when
- * there is only one profile).
- */
-export function browserSignInCopyDefaults(
-  rows: readonly BrowserProfileSettingsRow[],
-  snapshot: Pick<HostSnapshot, "browserPlacements" | "machines">,
-  hereId: string | null,
-  rowProfileId: string,
-  chromeSources: readonly { readonly id: string; readonly connected: boolean }[] = [],
-): { readonly from: string; readonly to: string } | null {
-  if (rows.length === 0) return null;
-  const cloudProfileIds = new Set(
-    hostedPlaces(snapshot.browserPlacements)
-      .map((place) => place.profileId)
-      .filter((id): id is string => Boolean(id)),
-  );
-  const cloudRows = rows.filter((entry) => cloudProfileIds.has(entry.profile.id));
-  const hereMachine = hereId
-    ? snapshot.machines.find(
-        (machine) => machine.id === hereId || machineSelfRunnerId(machine) === hereId,
-      )
-    : null;
-  const hereRunnerId = hereMachine ? machineSelfRunnerId(hereMachine) : null;
-  const localRows = rows.filter((entry) => {
-    if (cloudProfileIds.has(entry.profile.id)) return false;
-    return hereRunnerId ? entry.profile.homeRunnerId === hereRunnerId : true;
-  });
-  if (
-    localRows.length === 1 &&
-    cloudRows.length === 1 &&
-    localRows[0]!.profile.id !== cloudRows[0]!.profile.id &&
-    (rowProfileId === localRows[0]!.profile.id || rowProfileId === cloudRows[0]!.profile.id)
-  ) {
-    return { from: localRows[0]!.profile.id, to: cloudRows[0]!.profile.id };
-  }
-  const other = rows.find((entry) => entry.profile.id !== rowProfileId);
-  if (other) return { from: rowProfileId, to: other.profile.id };
-  const connectedChrome = chromeSources.find((source) => source.connected);
-  if (connectedChrome) return { from: connectedChrome.id, to: rowProfileId };
-  return null;
 }
 
 export interface BrowserSignInCopyStorageIssue {
@@ -273,9 +223,12 @@ function fullComputers(placements: HostSnapshot["browserPlacements"] | undefined
  */
 export function profileRoomRefusal(
   snapshot: Pick<HostSnapshot, "browserProfileHomes"> &
-    Partial<Pick<HostSnapshot, "browserPlacements">>,
+    Partial<Pick<HostSnapshot, "browserPlacements" | "identityConfig" | "machines">>,
 ): string | null {
   const homes = snapshot.browserProfileHomes ?? [];
+  const absent = cloudWithoutBrowser(snapshot);
+  if (absent && snapshot.browserProfileHomes && homes.every((id) => id === absent))
+    return cloudBrowserMissingWords;
   const full = fullComputers(snapshot.browserPlacements);
   if (!homes.length || homes.some((id) => !full.some((p) => p.placement.runnerId === id)))
     return null;
@@ -285,23 +238,17 @@ export function profileRoomRefusal(
     : "This Cloud Computer has room for one browser profile.";
 }
 
-/**
- * The devices a new profile can be kept on, in the one device order, or null
- * when there is nothing to choose: one device, a Host that does not say, or
- * no room anywhere, which `profileRoomRefusal` tells apart.
- * It starts on the device the reader is at, else the Deployment's main
- * computer, else the first. One an agent asked for starts where the Host
- * would put it instead: the computer that agent works on, else the main one.
- */
+/** Show even a sole destination. Start on the Home unless an agent requested its own computer. */
 export function profileHomeChoice(
   snapshot: Pick<HostSnapshot, "browserProfileHomes" | "machines"> &
-    Partial<Pick<HostSnapshot, "browserPlacements">>,
+    Partial<Pick<HostSnapshot, "browserPlacements" | "identityConfig">>,
   hereId: string | null,
   asking?: { readonly runnerId: string | null },
 ): ProfileHomeChoice | null {
   const eligible = snapshot.browserProfileHomes ?? [];
   const full = fullComputers(snapshot.browserPlacements).map((p) => p.placement.runnerId);
-  const homes = eligible.filter((runnerId) => !full.includes(runnerId));
+  const absent = cloudWithoutBrowser(snapshot);
+  const homes = eligible.filter((runnerId) => runnerId !== absent && !full.includes(runnerId));
   const hereMachine = snapshot.machines.find(({ id }) => id === hereId);
   const hereRunnerId = hereMachine ? machineSelfRunnerId(hereMachine) : null;
   const options = orderDevices(
@@ -321,12 +268,9 @@ export function profileHomeChoice(
     }),
     hereRunnerId,
   );
-  // One device is no choice, unless the Host would take the full one by itself.
-  if (options.length < (homes.length < eligible.length ? 1 : 2)) return null;
+  if (!options.length) return null;
   const initial =
-    (asking
-      ? options.find(({ id }) => id === asking.runnerId)
-      : options.find(({ here }) => here)) ??
+    options.find(({ id }) => id === asking?.runnerId) ??
     options.find(({ main }) => main) ??
     options[0]!;
   return {

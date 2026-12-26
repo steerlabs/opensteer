@@ -1,10 +1,20 @@
 import { maximumPreviewMessage } from "./notification-preview.test-support.js";
 import { generateKeyPairSync } from "node:crypto";
+import { once } from "node:events";
+import { constants, createServer, type ServerHttp2Stream } from "node:http2";
+import type { AddressInfo } from "node:net";
 import { createId } from "@opensteer/core";
 import { decodeProtectedHeader, decodeJwt } from "jose";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ApnsClient, type ApnsTransport } from "./apns-client.js";
 import { notificationMessage } from "./notification-message.js";
+
+/** Where a client without a transport of its own connects instead of Apple. */
+const apple = vi.hoisted(() => ({ origin: "" }));
+vi.mock("node:http2", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:http2")>();
+  return { ...original, connect: () => original.connect(apple.origin) };
+});
 
 const deploymentId = createId("deployment");
 const threadId = createId("thread");
@@ -17,14 +27,14 @@ beforeAll(() => {
   privateKeyPem = pair.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
 });
 
-function client(transport: ApnsTransport, now = () => new Date("2026-09-14T12:00:00.000Z")) {
+function client(transport?: ApnsTransport, now = () => new Date("2026-09-14T12:00:00.000Z")) {
   return new ApnsClient({
     keyId: "ABCDE12345",
     now,
     privateKeyPem,
     teamId: "TEAM123456",
     topic: "com.opensteer.mobile",
-    transport,
+    ...(transport ? { transport } : {}),
   });
 }
 
@@ -175,6 +185,21 @@ describe("ApnsClient", () => {
     expect(providers[2]).not.toBe(providers[0]);
   });
 
+  it("makes one provider token for all alerts sent at once, at first and once it is old", async () => {
+    const transport = vi.fn<ApnsTransport>(async () => ({ body: "", status: 200 }));
+    let now = new Date("2026-09-14T12:00:00.000Z");
+    const instance = client(transport, () => now);
+    const tokens = () => new Set(transport.mock.calls.map(([call]) => call.headers.authorization));
+    const sendTen = () => Promise.all(Array.from({ length: 10 }, () => send(instance)));
+
+    await sendTen();
+    expect(tokens().size).toBe(1);
+    now = new Date("2026-09-14T13:00:00.000Z");
+    await sendTen();
+    expect(transport).toHaveBeenCalledTimes(20);
+    expect(tokens().size).toBe(2);
+  });
+
   it.each([
     [410, '{"reason":"Unregistered"}', "apns:Unregistered"],
     [400, '{"reason":"BadDeviceToken"}', "apns:BadDeviceToken"],
@@ -200,6 +225,34 @@ describe("ApnsClient", () => {
         }),
       ),
     ).resolves.toMatchObject({ status: "retry" });
+  });
+
+  it.each<[string, (stream: ServerHttp2Stream) => void]>([
+    ["resets the stream", (stream) => stream.close(constants.NGHTTP2_NO_ERROR)],
+    ["cancels the stream", (stream) => stream.close(constants.NGHTTP2_CANCEL)],
+    ["closes the connection", (stream) => stream.session?.destroy()],
+    ["drops the connection", (stream) => stream.session?.socket.destroy()],
+  ])("sends the alert again when Apple %s without an answer", async (_how, end) => {
+    const server = createServer();
+    let received = 0;
+    server.on("stream", (stream: ServerHttp2Stream) => {
+      stream.on("error", () => undefined);
+      received += 1;
+      if (received === 1) return end(stream);
+      stream.respond({ ":status": 200 });
+      stream.end();
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    apple.origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const instance = client();
+    try {
+      await expect(send(instance)).resolves.toEqual({ outcome: "apns:transport", status: "retry" });
+      await expect(send(instance)).resolves.toEqual({ outcome: "accepted", status: "delivered" });
+    } finally {
+      instance.close();
+      server.close();
+    }
   });
 
   it("gives up on a message Apple will keep refusing", async () => {

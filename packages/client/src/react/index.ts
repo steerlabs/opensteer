@@ -24,8 +24,10 @@ export * from "./use-schedules.js";
 export * from "./use-search-suggestions.js";
 export * from "./use-app-cover.js";
 export * from "./use-app-icon.js";
+export * from "./use-task-menu.js";
 export * from "./use-following-work.js";
 export * from "./use-host-read.js";
+export * from "./use-problem-report.js";
 export * from "./use-remote-desktop-update.js";
 
 export * from "./use-personal-remote-access.js";
@@ -45,6 +47,7 @@ export * from "./use-tool-output.js";
 
 export * from "./use-browser-tabs.js";
 export * from "./use-browser-choice.js";
+export * from "./use-suggests-manager.js";
 export * from "./use-hosted-browser.js";
 export * from "./use-tab-return.js";
 export * from "./use-viewer-grace.js";
@@ -95,4 +98,7 @@ export * from "./use-task-execution.js";
 export * from "./use-new-task-choice.js";
 export * from "./use-task-search.js";
 export * from "./use-task-history.js";
+export * from "./use-thread-history.js";
 export * from "./use-model-name.js";
+export * from "./use-browser-sign-in-copy.js";
+export { ScreenVisibility } from "./screen-visible.js";

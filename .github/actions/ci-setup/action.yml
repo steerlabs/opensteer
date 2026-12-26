@@ -74,6 +74,8 @@ runs:
         done
         pnpm install --frozen-lockfile "${args[@]}"
     # Only main publishes pnpm caches so PR traffic cannot evict release caches from the 10 GB repo cap.
+    # Release workflows install through this action too: setup-node's own pnpm cache is a second copy
+    # of each store, 3 GB for the three systems, and helps evict what a release builds from source.
     - if: github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:

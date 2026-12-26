@@ -554,7 +554,7 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         closeOwnerViews: async () => {},
         onTargetAcquired: () => () => {},
       },
-      plugins: { page: unused },
+      plugins: { page: unused, pages: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: true,
@@ -737,7 +737,7 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         closeOwnerViews: async () => {},
         onTargetAcquired: () => () => {},
       },
-      plugins: { page: unused },
+      plugins: { page: unused, pages: unused },
       computer: async (owner, id, db) => ({
         ...(await tabComputer(owner, id, db)),
         connected: true,
@@ -1822,7 +1822,6 @@ describeStore("a selected connection reads only its own lineage", (it) => {
     const scopedAssignmentA = await storeFixture.store.getAssignmentForOwner({
       assignmentId: childA.assignment.id,
       ownerId: f.userId,
-      reader: { kind: "person" },
       connectionAuthority: authorityA,
     });
     expect(scopedAssignmentA?.pendingRequests).toBe(0);

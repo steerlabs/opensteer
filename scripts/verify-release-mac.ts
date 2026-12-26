@@ -360,7 +360,7 @@ async function child(
       stderr += chunk.toString();
     });
     process_.once("error", reject);
-    process_.once("exit", (code) =>
+    process_.once("close", (code) =>
       code === 0 ? resolve(stdout) : reject(new Error(`Child failed (${code}): ${stderr}`)),
     );
   });

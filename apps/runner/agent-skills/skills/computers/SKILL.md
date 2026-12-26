@@ -5,7 +5,7 @@ description: Use Opensteer SSH access for another computer’s files, commands o
 
 # Opensteer Computers
 
-The latest other-computers note is this Run's SSH inventory: aliases, platform, online state, live memory, tasks and power, shared folders, whether commands and port forwarding are allowed, Mac Full Disk Access, and, when this Run is away from Home, the Home's alias and Agent home path. Ordinary `ssh`, `scp`, `sftp`, `rsync` and `git` use those aliases directly. A computer the note omits cannot be addressed from this Run; relay the note's reason rather than inventing setup advice.
+The latest other-computers note is this Run's SSH inventory: aliases, platform, online state, live memory, tasks and power, whether all files or only shared folders are open, whether commands and port forwarding are allowed, Mac Full Disk Access, and, when this Run is away from Home, the Home's alias and Agent home path. Ordinary `ssh`, `scp`, `sftp`, `rsync` and `git` use those aliases directly. A computer the note omits cannot be addressed from this Run; relay the note's reason rather than inventing setup advice.
 
 `computer_list` shows every visible computer and phone without granting SSH. `opensteer_command` covers `machine.rename`, `machine.revoke` and `machine.access.session.stop`; enrolling, pairing and new grants need the person.
 

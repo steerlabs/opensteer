@@ -25,7 +25,7 @@ description: Compare current offers against the saved requirements, including to
 
 ## Settings
 
-`settings.json` in Agent home is read as it changes. `taskTitleInstructions` is style guidance for naming tasks, at most 2,000 characters; the title's format stays Opensteer's. `backgroundModels` chooses the models for background work (opensteer:memory, controls).
+`settings.json` in Agent home is read as it changes. `taskTitleInstructions` is style guidance for naming tasks, at most 2,000 characters; the title's format stays Opensteer's. `backgroundModels` says what names new tasks, changed only when the person asks: `naming` is a list of `{ "engine", "model"?, "account"?, "effort"? }` tried in order before Opensteer's own, and `excludedAccounts` keeps AI accounts out of it; after the main computer changed, an account named there means the one that took its place there. Strict JSON with only these keys; while it is invalid the last valid settings stay in use, and your next Run says why.
 
 ## What files can't do
 

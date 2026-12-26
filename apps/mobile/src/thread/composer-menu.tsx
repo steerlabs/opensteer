@@ -10,6 +10,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import type { ProfileMark } from "../ui/profile-disc.js";
 import { MenuView } from "./menu-view.js";
 
 /**
@@ -44,6 +45,7 @@ export type NativeMenuIcon =
   | "chevron.backward"
   | "chevron.forward"
   | "clock"
+  | "clock.arrow.circlepath"
   | "desktopcomputer"
   | "doc.on.doc"
   | "exclamationmark.bubble"
@@ -62,6 +64,7 @@ export type NativeMenuIcon =
   | "pin"
   | "pin.slash"
   | "plus.square.on.square"
+  | "power"
   | "safari"
   | "server.rack"
   | "smartphone"
@@ -84,6 +87,7 @@ export interface NativeMenuOption {
   /** Drawn dimmed and unselectable: the choice exists but cannot be made. */
   readonly disabled?: boolean;
   readonly icon?: NativeMenuIcon;
+  readonly mark?: ProfileMark;
   readonly id: string;
   readonly label: string;
   readonly onPress: () => void;
