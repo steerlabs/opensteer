@@ -1,75 +1,66 @@
-import type { ControlPlaneAccountId } from "@opensteer/control-plane-protocol";
-import type { DeploymentId, HostInstanceId } from "@opensteer/core";
 import type { Transaction } from "kysely";
 import type { ControlPlaneDatabaseSchema } from "../database/schema.js";
 import { ControlPlaneError } from "../server/errors.js";
 
-export interface CurrentMainComputer {
-  readonly deploymentId: DeploymentId;
-  readonly ownerAccountId: ControlPlaneAccountId;
-  readonly hostInstanceId: HostInstanceId;
+interface Fence {
+  readonly deploymentId: string;
+  readonly hostInstanceId: string;
   readonly epoch: number;
 }
 
-/**
- * The Deployment whose current credential this is, its row locked for the rest of the
- * transaction so a flip cannot pass in between. A flip rotates the credential, so holding it is
- * being the current instance at the current epoch; a former instance's credential matches nothing.
- */
-export async function lockCurrentMainComputer(
+/** Only a renewal can answer a former instance, so let it distinguish a replaced credential. */
+export async function lockMainComputerByCredential(
   transaction: Transaction<ControlPlaneDatabaseSchema>,
   credentialHash: string,
-  fence: {
-    readonly deploymentId?: string;
-    readonly hostInstanceId?: string;
-    readonly epoch?: number;
-  },
-  mode: "share" | "update" = "share",
-): Promise<CurrentMainComputer> {
-  const candidate = await transaction
+  fence: Fence | undefined,
+) {
+  const candidate = transaction
     .selectFrom("deploymentCredentials")
     .select("deploymentId")
-    .where("tokenHash", "=", credentialHash)
-    .executeTakeFirst();
-  if (!candidate) throw new ControlPlaneError("unauthorized", "Host credential is invalid");
-  const query = transaction
+    .where("tokenHash", "=", credentialHash);
+  const row = await transaction
     .selectFrom("deployments")
     .select([
-      "id as deploymentId",
+      "id",
       "ownerAccountId",
-      "activeHostInstanceId as hostInstanceId",
+      "activeHostInstanceId",
       "epoch",
       "lifecycle",
+      "mainComputerSignedOutAt",
+      "mainComputerLeaseGeneration",
+      "mainComputerLeaseStart",
+      "mainComputerLeaseStartsEnded",
     ])
-    .where("id", "=", candidate.deploymentId);
-  const row = await (
-    mode === "update" ? query.forNoKeyUpdate() : query.forShare()
-  ).executeTakeFirst();
-  // Read the credential in its own statement after locking `deployments` so a racing flip's
-  // rotation is always visible here.
-  const credential = row
-    ? await transaction
-        .selectFrom("deploymentCredentials")
-        .select("tokenHash")
-        .where("deploymentId", "=", row.deploymentId)
-        .executeTakeFirst()
-    : undefined;
-  if (!row || !credential || credential.tokenHash !== credentialHash)
-    throw new ControlPlaneError("unauthorized", "Host credential is invalid");
+    .where("id", "=", candidate)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (!row) return;
+  // The first statement can see a credential that was rotated while it waited for the lock.
+  // Read it again in its own statement with the Deployment locked.
+  const credential = await transaction
+    .selectFrom("deploymentCredentials")
+    .select("tokenHash")
+    .where("deploymentId", "=", row.id)
+    .executeTakeFirst();
+  if (credential?.tokenHash !== credentialHash) return;
   if (
     row.lifecycle !== "active" ||
-    (fence.deploymentId !== undefined && fence.deploymentId !== row.deploymentId) ||
-    (fence.hostInstanceId !== undefined && fence.hostInstanceId !== row.hostInstanceId)
+    (fence && (fence.deploymentId !== row.id || fence.hostInstanceId !== row.activeHostInstanceId))
   )
     throw new ControlPlaneError("forbidden", "Host authority fence is stale");
-  if (fence.epoch !== undefined && fence.epoch !== row.epoch)
+  if (fence && fence.epoch !== row.epoch)
     throw new ControlPlaneError("conflict", "This Opensteer is at another epoch", {
       reason: "main-computer-epoch-moved",
     });
-  return {
-    deploymentId: row.deploymentId,
-    ownerAccountId: row.ownerAccountId,
-    hostInstanceId: row.hostInstanceId,
-    epoch: row.epoch,
-  };
+  return row;
+}
+
+export async function lockCurrentMainComputer(
+  transaction: Transaction<ControlPlaneDatabaseSchema>,
+  credentialHash: string,
+  fence?: Fence,
+) {
+  const current = await lockMainComputerByCredential(transaction, credentialHash, fence);
+  if (!current) throw new ControlPlaneError("unauthorized", "Host credential is invalid");
+  return current;
 }
