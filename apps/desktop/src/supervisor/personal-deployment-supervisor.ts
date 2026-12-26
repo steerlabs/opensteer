@@ -346,6 +346,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   #agentModeRestartPromise: Promise<void> | undefined;
   #runnerSpec: PersonalProcessSpec | null = null;
   #runnerShutdownUnconfirmed = false;
+  #unconfirmedMove: string | null = null;
   readonly #catalog: Pick<DeploymentCatalogStore, "load" | "remove" | "upsertAndSelect">;
   readonly #computerName: () => Promise<string>;
   readonly #personFullName: () => Promise<string | null>;
@@ -940,6 +941,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       const abort = new AbortController();
       this.#abort = abort;
       try {
+        this.assertLocalStartAllowed();
         if (this.#children.size || this.#browser) await this.#stopChildren();
         const release = await this.#release();
         const { kept } = input;
@@ -1044,6 +1046,14 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     });
   }
 
+  /** Reading the cloud Home is safe after a move. Running anything here still needs a clean stop. */
+  assertLocalStartAllowed(deploymentId?: string): void {
+    if (this.#unconfirmedMove && (!deploymentId || this.#unconfirmedMove === deploymentId))
+      throw new PersonalRunnerContainmentError(
+        `${hostedStopProblem} Restart Opensteer to run tasks here.`,
+      );
+  }
+
   /**
    * Opensteer moved to another computer: this Mac's own Home stops the way quitting stops it and
    * is set aside, never started again. Repeating it is harmless.
@@ -1060,7 +1070,21 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     return this.#mutations.run(async () => {
       const current = await shelf.current();
       if (current && current.hostInstanceId !== home.hostInstanceId) return;
-      await this.#stopChildren();
+      try {
+        await this.#stopChildren();
+      } catch (error) {
+        // The old Home must be down. Only uncertainty about work left by its exited Runner
+        // can wait for the next launch. Keep its identity, but block local starts.
+        if (
+          !this.#runnerShutdownUnconfirmed ||
+          this.#children.size ||
+          this.#browser ||
+          !(error instanceof AggregateError) ||
+          !error.errors.every((cause) => cause instanceof PersonalRunnerContainmentError)
+        )
+          throw error;
+        this.#unconfirmedMove = home.deploymentId;
+      }
       // Its entry here names this computer's loopback address, and the account's list never replaces
       // an entry this computer made. Gone first: this Mac goes on as a device of the entry it finds.
       // The list may change in between, and the removal then does nothing: look again.
@@ -1225,6 +1249,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     this.#abort = abort;
     const previous = this.#computerUseDrain;
     try {
+      this.assertLocalStartAllowed();
       // Never dismantle a running Home while its Runner is changing mode.
       // A cleanly parked Home can prepare its independent services immediately.
       if (
@@ -3062,7 +3087,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     // Keep the backoff across failed starts; only healthy uptime resets it.
     this.#restartPolicy.dispose();
     this.#messagingRestartPolicy.dispose();
-    const errors: unknown[] = this.#runnerShutdownUnconfirmed ? [new Error(hostedStopProblem)] : [];
+    const errors: unknown[] = this.#runnerShutdownUnconfirmed
+      ? [new PersonalRunnerContainmentError()]
+      : [];
     // Reverse start order, so messaging leaves before the Host it attaches to.
     await this.#stopProcesses(["messaging"], errors);
     const browser = this.#browser;
@@ -3114,7 +3141,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       const stopped = computerUseDrain.recordStop(errors.length === 0, withinGrace);
       this.#reconcileComputerUseDrain(computerUseDrain);
       if (!stopped && (purpose === "stop" || computerUseDrain.nonBridgeConfirmed !== true))
-        errors.push(new Error(hostedStopProblem));
+        errors.push(new PersonalRunnerContainmentError());
     }
     if (errors.length > 0) {
       throw new AggregateError(errors, "Opensteer did not stop cleanly on this computer.");
@@ -3272,7 +3299,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           await rm(file, { force: true }).catch(() => undefined);
           if (!confirmed || forced) {
             this.#runnerShutdownUnconfirmed = true;
-            errors.push(new Error(hostedStopProblem));
+            errors.push(new PersonalRunnerContainmentError());
           }
         }
         if (stopped && this.#children.get(component) === running) this.#children.delete(component);
@@ -3710,10 +3737,10 @@ class PersonalChildExitedError extends Error {
   }
 }
 
-/** A saved Stop is not confirmed when this Runner found an uncontained earlier boot. */
+/** The Runner or its supervisor could not confirm that all local work stopped. */
 class PersonalRunnerContainmentError extends Error {
-  constructor() {
-    super(hostedStopProblem);
+  constructor(message: string = hostedStopProblem) {
+    super(message);
     this.name = "PersonalRunnerContainmentError";
   }
 }

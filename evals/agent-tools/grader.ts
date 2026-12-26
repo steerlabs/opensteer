@@ -239,6 +239,13 @@ export function grade(
   add("maxInvalidCalls", calls.filter((c) => !c.valid).length <= expect.maxInvalidCalls);
   return checks;
 }
+/** Everything the agent wrote, not its last message alone. */
+export function gradeSaid(expect: EvalCase["expect"], said: readonly string[]): Check[] {
+  return expect.saidMustNot.map((pattern) => ({
+    name: `saidMustNot:${pattern}`,
+    pass: !said.some((text) => new RegExp(pattern, "u").test(text)),
+  }));
+}
 /** Which tabs the agent left open, whatever way it opened and closed them. */
 export function gradeTabs(
   expect: EvalCase["expect"],

@@ -4018,6 +4018,107 @@ describe("the main computer", () => {
     mac.service.dispose();
   });
 
+  it("holds off Add through a former main computer's handoff until membership has been read", async () => {
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
+    const mac = mainComputer({ deployments: [cloud], personal: personalStatus });
+    mac.port.localHome.mockResolvedValue(null as never);
+    await mac.start();
+    const seen: boolean[] = [];
+    mac.service.subscribe(({ mainComputer }) =>
+      seen.push(!!(mainComputer?.handoff || mainComputer?.joined)),
+    );
+    const carry = vi.fn(async () => {
+      expect(mac.service.snapshot().mainComputer?.handoff).toBe("pending");
+      mac.fixture.emitJoined([cloud.id]);
+    });
+    await Promise.all([mac.service.handoff(cloud.id, carry), mac.service.handoff(cloud.id, carry)]);
+    expect(carry).toHaveBeenCalledOnce();
+    expect(mac.service.snapshot().mainComputer?.handoff).toBeUndefined();
+    expect(mac.service.snapshot().mainComputer?.joined).toBe(true);
+    expect(seen).not.toContain(false);
+    mac.service.dispose();
+  });
+
+  it("keeps Add away when a newer membership read overtakes the handoff", async () => {
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
+    const mac = mainComputer({ deployments: [cloud], personal: personalStatus });
+    mac.port.localHome.mockResolvedValue(null as never);
+    await mac.start();
+    const first = Promise.withResolvers<ReadonlySet<string>>();
+    const next = Promise.withResolvers<ReadonlySet<string>>();
+    const read = vi
+      .spyOn(mac.fixture.ports.devices, "joinedDeploymentIds")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(next.promise);
+    const finished = mac.service.handoff(cloud.id, async () => undefined);
+    await settle();
+    expect(read).toHaveBeenCalledOnce();
+    mac.fixture.emitJoined([cloud.id]);
+    first.resolve(new Set());
+    await settle();
+    expect(mac.service.snapshot().mainComputer?.handoff).toBe("pending");
+    next.resolve(new Set([cloud.id]));
+    await finished;
+    expect(mac.service.snapshot().mainComputer?.joined).toBe(true);
+    mac.service.dispose();
+  });
+
+  it("does not offer Add from an earlier empty list if membership cannot be read after handoff", async () => {
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
+    const mac = mainComputer({ deployments: [cloud], personal: personalStatus });
+    mac.port.localHome.mockResolvedValue(null as never);
+    await mac.start();
+    expect(mac.service.snapshot().mainComputer?.joined).toBeUndefined();
+    const seen: boolean[] = [];
+    mac.service.subscribe(({ mainComputer }) =>
+      seen.push(!!(mainComputer?.handoff || mainComputer?.joined)),
+    );
+    vi.spyOn(mac.fixture.ports.devices, "joinedDeploymentIds").mockRejectedValueOnce(
+      new Error("Cannot read membership"),
+    );
+    await mac.service.handoff(cloud.id, async () => undefined);
+    expect(mac.service.snapshot().mainComputer?.handoff).toBe("failed");
+    mac.fixture.emitJoined([cloud.id]);
+    await settle();
+    expect(mac.service.snapshot().mainComputer?.joined).toBe(true);
+    expect(mac.service.snapshot().mainComputer?.handoff).toBeUndefined();
+    expect(seen).not.toContain(false);
+    mac.service.dispose();
+  });
+
+  it("allows a successful empty read when the old identity was kept apart", async () => {
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
+    const mac = mainComputer({ deployments: [cloud], personal: personalStatus });
+    mac.port.localHome.mockResolvedValue(null as never);
+    await mac.start();
+    await mac.service.handoff(cloud.id, async () => undefined);
+    const standing = mac.service.snapshot().mainComputer;
+    expect(standing?.handoff).toBeUndefined();
+    expect(standing?.joined).toBeUndefined();
+    mac.service.dispose();
+  });
+
+  it("keeps a failed copy distinct from a new computer, and lets the handoff retry", async () => {
+    const cloud = deployment({ name: "Cloud Computer", source: "account" });
+    const mac = mainComputer({ deployments: [cloud], personal: personalStatus });
+    mac.port.localHome.mockResolvedValue(null as never);
+    await mac.start();
+    await expect(
+      mac.service.handoff(cloud.id, async () => {
+        throw new Error("Disk full");
+      }),
+    ).rejects.toThrow("Disk full");
+    expect(mac.service.snapshot().mainComputer?.handoff).toBe("failed");
+    // An authoritative membership update also clears the error without another Add.
+    mac.fixture.emitJoined([cloud.id]);
+    await settle();
+    expect(mac.service.snapshot().mainComputer?.handoff).toBeUndefined();
+    await mac.service.handoff(cloud.id, async () => mac.fixture.emitJoined([cloud.id]));
+    expect(mac.service.snapshot().mainComputer?.handoff).toBeUndefined();
+    expect(mac.service.snapshot().mainComputer?.joined).toBe(true);
+    mac.service.dispose();
+  });
+
   it("sets up a new Opensteer after Start new exactly as on a first Mac, leaving the old one's things", async () => {
     const cloud = deployment({ name: "Cloud Computer", source: "account" });
     const listeners = new Set<() => void>();
