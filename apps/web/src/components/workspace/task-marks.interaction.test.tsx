@@ -81,6 +81,8 @@ describe("task marks", () => {
         candidate.querySelector(".task-state")?.getAttribute("data-state") === "working",
     );
     if (!row) throw new Error("The sidebar lists no working task");
+    expect(row.querySelector(".task-state__activity")).not.toBeNull();
+    expect(row.querySelector(".working-ring")).toBeNull();
     const icon = element(".task-mark", row).getAttribute("data-icon");
     await click(element(".side-task__main", row));
     expect(element(".conv-header .task-mark").getAttribute("data-icon")).toBe(icon);
@@ -99,8 +101,10 @@ describe("task marks", () => {
     const row = () => element(`.side-task[data-thread-id="${id}"]`);
     await act(async () => client.stopRun(id));
     await until("The stop never reached the row", () =>
-      expect(element(".task-state", row()).getAttribute("data-state")).toBe("finished"),
+      expect(element(".task-state", row()).getAttribute("data-state")).toBe("stopped"),
     );
+    expect(element(".side-task__main", row()).getAttribute("aria-label")).toContain("stopped");
+    expect(element(".task-state", row()).textContent).toBe("Stopped");
     // Open, it reads like the conversation beside it; nothing about it is news.
     expect(row().classList.contains("is-quiet")).toBe(false);
     expect(element(".task-mark", row()).classList.contains("task-mark--quiet")).toBe(false);

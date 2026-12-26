@@ -958,7 +958,23 @@
   width: 12px;
   height: 12px;
 }
-/* A question waits: one dot, the same in every list. */
+.task-state__activity {
+  width: 12px;
+  height: 12px;
+  color: var(--ember);
+}
+.side-task[data-thread-id] .task-state--asking {
+  color: var(--amber);
+}
+.side-task[data-thread-id] :is(.task-state--asking, .task-state--stopped) {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
 .task-state__dot {
   width: 8px;
   height: 8px;
@@ -973,6 +989,10 @@
   border-radius: 50%;
   background: var(--red);
   color: var(--ink-on-ember);
+}
+.task-state__disc[data-seen] {
+  background: transparent;
+  color: var(--muted);
 }
 .task-state__disc svg {
   width: 12px;
@@ -2193,22 +2213,8 @@
 }
 
 .side-task__origin,
-.side-task__work,
-.side-task__work-count {
+.side-task__work {
   color: var(--muted);
-}
-
-.side-task__work-count {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-shrink: 0;
-  font-size: var(--text-xs);
-}
-
-.side-task__work-count svg {
-  width: var(--space-12);
-  height: var(--space-12);
 }
 
 /* A task with no state to show keeps no column for one. */

@@ -213,10 +213,6 @@ export async function runRunnerDaemon(
   const readiness = applicationConfig.readinessPath
     ? new RunnerReadinessFile(applicationConfig.readinessPath)
     : undefined;
-  // A process that has not connected is not ready, whatever a crashed
-  // predecessor left behind on the volume; clear the marker before anything
-  // else, including the wait for its lease to go stale.
-  await readiness?.initialize();
   const logger = new JsonRunnerLogger();
   const lock = await RunnerDataDirectoryLock.acquire(config.dataDirectory);
   const shutdown = new AbortController();
@@ -307,6 +303,8 @@ export async function runRunnerDaemon(
     logger.error("A failure nobody waited for", { ...failure, at: at?.join("\n") }),
   );
   try {
+    // A losing contender must leave the current owner's readiness intact.
+    await readiness?.initialize();
     const identityStore = new FileRunnerIdentityStore({
       dataDirectory: config.dataDirectory,
       environmentless: !config.modules.includes("agents"),
@@ -651,6 +649,7 @@ async function startAgentsRunner(input: {
     waveResults[4] as PromiseFulfilledResult<Awaited<ReturnType<typeof loadAgentSkillBundle>>>
   ).value;
   let messagingModule: PreparedMessagingModule | undefined;
+  let pruning: Promise<void> | undefined;
   let pluginPruner: ReturnType<typeof setInterval> | undefined;
   try {
     messagingModule =
@@ -676,11 +675,10 @@ async function startAgentsRunner(input: {
     pluginPruner = setInterval(
       () => {
         pruneLogs();
-        void prunePluginCache(resolve(config.dataDirectory, "private", "harness-state")).catch(
-          (error: unknown) =>
-            logger.error("Plugin cache pruning failed", {
-              error: error instanceof Error ? error.message : String(error),
-            }),
+        pruning = prunePluginCache(privateStateDirectory).catch((error: unknown) =>
+          logger.error("Plugin cache pruning failed", {
+            error: error instanceof Error ? error.message : String(error),
+          }),
         );
       },
       24 * 60 * 60 * 1000,
@@ -740,6 +738,7 @@ async function startAgentsRunner(input: {
       },
       close: async () => {
         clearInterval(startedPruner);
+        await pruning;
         let proof: RunnerShutdownProof | undefined;
         try {
           await startedMessaging?.module.close();
@@ -758,6 +757,7 @@ async function startAgentsRunner(input: {
     };
   } catch (error) {
     if (pluginPruner) clearInterval(pluginPruner);
+    await pruning;
     await Promise.resolve(messagingModule?.module.close()).catch(() => undefined);
     await Promise.resolve(integrationsModule?.close?.()).catch(() => undefined);
     throw error;

@@ -25,6 +25,10 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     counts: { homeKind: 1 },
     reason: "A Device page chooses its server address display from the projected Home kind.",
   },
+  "apps/mobile/src/screens/settings-devices-controller.tsx": {
+    counts: { "homeKind.kind": 1 },
+    reason: "Add a device names the Home's own address only where the Home is a server.",
+  },
   "apps/web/src/components/devices/device-page.tsx": {
     counts: { "homeKind.kind": 1 },
     reason: "A server Home runs no Opensteer app, so its Device page shows no app version line.",

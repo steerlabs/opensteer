@@ -186,12 +186,15 @@ export class AutomationScriptExecutor {
         privateDirectory: privateExecutionRoot,
         workspacePath: input.workspace.path,
       });
-      const launch = wrap({
-        args,
-        cwd: input.workspace.path,
-        environment,
-        executable,
-      });
+      const launch = wrap(
+        {
+          args,
+          cwd: input.workspace.path,
+          environment,
+          executable,
+        },
+        "command",
+      );
       const child = this.#spawn({
         ...launch,
         output: "raw",

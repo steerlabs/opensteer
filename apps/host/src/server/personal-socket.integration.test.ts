@@ -988,7 +988,10 @@ it("reads fifty tasks with their continuation and return details within a fixed 
     if (!page.ok) throw new Error("Task page did not succeed");
     expect(page.data.tasks).toHaveLength(50);
     expect(
-      page.data.tasks.every(({ runQueued, work }) => runQueued && work?.phase === "queued"),
+      page.data.tasks.every(
+        ({ runQueued, work, latestRunStatus }) =>
+          runQueued && work?.phase === "queued" && latestRunStatus === undefined,
+      ),
     ).toBe(true);
     expect(page.data.window).toMatchObject({ hasMore: true, nextBefore: expect.any(String) });
     expect(page.data.tasks.find(({ thread }) => thread.id === pageTask.id)?.thread).toMatchObject({

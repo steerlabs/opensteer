@@ -671,7 +671,7 @@ describe("focus never lands on the body", () => {
 });
 
 describe("a task asking something", () => {
-  it("says so with one dot on its own row, and opens on the question beside the place", async () => {
+  it("says whose turn it is on its own row, and opens on the question beside the place", async () => {
     await mount((source) => `/${tabSearch(pageTab(source))}`);
     const place = pageTab();
     const snapshot = client.getSnapshot();
@@ -681,6 +681,7 @@ describe("a task asking something", () => {
     const tasks = element(".side-section--tasks");
     const row = element(`.side-task[data-thread-id="${asking.threadId}"]`);
     expect(row.querySelectorAll(".task-state--asking")).toHaveLength(1);
+    expect(row.querySelector(".task-state--asking")?.textContent).toBe("Your turn");
     expect(row.textContent).not.toContain(ask.title);
     const open = row.querySelector<HTMLAnchorElement>(".side-task__main")!;
     expect(open.getAttribute("aria-label")).toBe(`${asking.title} — asking: ${ask.title}`);

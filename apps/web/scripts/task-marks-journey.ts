@@ -1,6 +1,6 @@
 /**
- * Failure checklist: subject/state independence, quiet done rows without dimming
- * failures, 16/20/22px optical sizes, connected agents' marks at those sizes,
+ * Failure checklist: subject/state independence, quiet done rows and distinct
+ * read and unread failures, 16/20/22px optical sizes, connected agents' marks at those sizes,
  * pending/old metadata, generated arrival, icon-only edits in
  * rows/headers/occupants/cursors without new activity, default locking,
  * keyboard/focus, reduced motion, cursor contrast and the isolated glass transport.
@@ -467,6 +467,7 @@ try {
             rows.map((row) => ({
               classes: row.className,
               done,
+              failureSeen: row.querySelector(".task-state__disc")?.hasAttribute("data-seen"),
               state: row.querySelector(".task-state")?.getAttribute("data-state"),
               quiet: row.querySelector(".task-mark")?.classList.contains("task-mark--quiet"),
               unread:
@@ -485,8 +486,8 @@ try {
       await page.getByRole("list", { name: "Tasks", exact: true }).waitFor();
       const observed = [...doneRows, ...(await read(false))];
       const quiet = observed.filter((row) => row.done && row.state === "finished");
-      // A failure stays bright while it is news; once seen it settles like any stopped task.
-      const failed = observed.filter((row) => row.state === "failed");
+      // A read failure keeps its cross, muted like the rest of the row.
+      const unreadFailures = observed.filter((row) => row.state === "failed" && row.unread);
       const seenFailure = observed.find((row) =>
         row.title?.includes("Download the September card statements"),
       );
@@ -495,13 +496,15 @@ try {
         { rows: observed },
         quiet.length > 0 &&
           quiet.every((row) => row.quiet) &&
-          failed.length > 0 &&
-          failed.every((row) => row.unread && !row.quiet) &&
-          seenFailure?.state === "finished" &&
+          unreadFailures.length > 0 &&
+          unreadFailures.every((row) => !row.quiet && row.failureSeen === false) &&
+          seenFailure?.state === "failed" &&
+          seenFailure.failureSeen === true &&
+          !seenFailure.unread &&
           seenFailure.quiet === true &&
           asking.length > 0 &&
           asking.every((row) => !row.quiet),
-        "done rows are loud, an unread failure or an ask was muted, or a seen failure stays bright",
+        "done rows are loud, an unread failure or an ask was muted, or a read failure lost its quiet cross",
       );
       return { rows: observed };
     });

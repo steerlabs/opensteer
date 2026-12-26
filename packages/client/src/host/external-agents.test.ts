@@ -206,12 +206,16 @@ describe("where agents reach this Deployment", () => {
     const reach = (status: ReturnType<typeof remote>["status"] | null) =>
       externalAgentsReach({ identity, remote: { status, error: null }, local: true, now });
     expect(reach(null)).toEqual({ kind: "loading" });
-    expect(reach(remote("off", null).status)).toEqual({ kind: "off", thisComputer: null });
     const route = "https://main.connect.example";
-    expect(reach(remote("connect", route, null).status)).toMatchObject({
-      kind: "connecting",
-      thisComputer: null,
-    });
+    for (const unavailable of [
+      remote("off", null),
+      remote("connect", route, null),
+      remote("connect", route, { state: "down", since: ago(600_000) }),
+    ]) {
+      const waiting = reach(unavailable.status);
+      expect(waiting).toMatchObject({ kind: "connecting", stalled: false, thisComputer: null });
+      expect(reachStallsAt(waiting)).toBeNull();
+    }
     expect(reach(remote("connect", route, { state: "live", since: ago(1_000) }).status)).toEqual({
       kind: "ready",
       personal: true,

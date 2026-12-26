@@ -331,21 +331,24 @@ describe("Schedules", () => {
     expect(button(screen, /^Morning email summary\./).getAttribute("aria-label")).toMatch(/Next /);
   });
 
-  it("says when the Host's 100-row answer may be truncated", async () => {
+  it("shows the second page without a first-100 warning", async () => {
     const f = host();
     const seed = (await f.summaries())[0]!;
-    f.list.mockResolvedValue({
-      ok: true,
-      data: {
-        triggers: Array.from({ length: 100 }, (_, index) => ({
-          ...seed,
-          id: createId("trigger"),
-          name: `Schedule ${index}`,
-        })),
-      },
-    });
+    const triggers = Array.from({ length: 100 }, (_, index) => ({
+      ...seed,
+      id: createId("trigger"),
+      name: `Schedule ${index}`,
+    }));
+    const last = triggers.at(-1)!;
+    const next = { id: last.id, updatedAt: last.updatedAt, archived: false };
+    f.list.mockImplementation(async (input) =>
+      input.after
+        ? { ok: true, data: { triggers: [{ ...seed, name: "Last schedule" }] } }
+        : { ok: true, data: { triggers, next } },
+    );
     const screen = listScreen();
-    await shown(screen, "Showing the first 100 automations.", "the cap warning was missing");
+    await shown(screen, "Last schedule", "the last page was missing");
+    expect(screen.textContent).not.toContain("Showing the first 100 automations.");
   });
 
   it("lists one conversation's automations alone when opened from its menu", async () => {

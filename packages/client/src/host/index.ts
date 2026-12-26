@@ -111,6 +111,7 @@ export * from "./browser-passkeys.js";
 
 export * from "./browser-address.js";
 export * from "./automation-presentation.js";
+export * from "./list-automations.js";
 export * from "./schedules.js";
 export * from "./app-icons.js";
 export * from "./run-place.js";

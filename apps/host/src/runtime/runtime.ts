@@ -3177,13 +3177,15 @@ export async function createHostRuntime(
       const answered = ready.some(({ main }) => main);
       const empty: string[] = [];
       for (const browserId of unnamed) {
-        // Only a main one is "Personal" without anybody's word.
-        const givenNames = browserId.startsWith(furtherBrowserMark)
-          ? [hostedProfileName]
-          : [hostedProfileName, mainBrowserName];
+        // Every further browser was explicitly named, even when its name matches a default.
         if (
           answered &&
-          (await store.putAwayEmptyHostedBrowserProfile({ browserId, ownerId, givenNames }))
+          !browserId.startsWith(furtherBrowserMark) &&
+          (await store.putAwayEmptyHostedBrowserProfile({
+            browserId,
+            ownerId,
+            givenNames: [hostedProfileName, mainBrowserName],
+          }))
         ) {
           await store.failActiveBrowserSessions("hosted:" + browserId);
           empty.push(browserId);
@@ -3241,11 +3243,12 @@ export async function createHostRuntime(
     };
     /**
      * Tells the Account what the person did here since it last answered: the names they gave and the
-     * browsers whose profiles they deleted. Answers whether nothing is left to tell.
+     * browsers whose profiles they deleted. Either change can affect other names, so ask for
+     * the new list after a confirmed write. Keep the usual delay when the answer was lost.
      */
     const tellAccount = async (home: HostedHome, { browsers }: HostedPlacement) => {
       const { ownerId } = home.main.catalog;
-      let told = true;
+      let settled = true;
       for (const { browserId, erased, name: listed } of browsers) {
         if (erased) continue;
         const one = { browserId, ownerId, givenName: hostedProfileName };
@@ -3255,21 +3258,29 @@ export async function createHostRuntime(
         const browser = home.ofBrowser(browserId);
         if (browser) browser.catalog.profileName = name;
         if (!tell) continue;
-        if (await home.name(browserId, name).catch(() => false))
+        settled = false;
+        if (await home.name(browserId, name).catch(() => false)) {
           await store.heardHostedBrowserName({ browserId, ownerId, name });
-        else told = false;
+          questions?.now();
+        }
       }
       for (const browserId of await store.listHostedBrowserErasures(ownerId)) {
         const state = await home.erase(browserId).catch(() => "erasing" as const);
-        if (state === "erasing") told = false;
-        else
-          await store.settleHostedBrowserErasure({
-            browserId,
-            // An Account that knows no such browser cannot say that it is erased.
-            state: state === "erased" ? "deleted" : "unconfirmed",
-          });
+        if (state === "erasing") {
+          settled = false;
+          continue;
+        }
+        await store.settleHostedBrowserErasure({
+          browserId,
+          // An Account that knows no such browser cannot say that it is erased.
+          state: state === "erased" ? "deleted" : "unconfirmed",
+        });
+        if (state === "erased") {
+          settled = false;
+          questions?.now();
+        }
       }
-      return told;
+      return settled;
     };
     await bindBrowsers(initialMain, initialPlacement);
     if (hostedAccount) {

@@ -127,11 +127,13 @@ export class TriggerService {
     ownerId: UserId,
     input: {
       readonly limit?: number;
+      readonly after?: Parameters<TriggerStore["listForOwner"]>[0]["after"];
       readonly anchorThreadId?: Parameters<TriggerStore["listForOwner"]>[0]["anchorThreadId"];
       readonly originConnectionId?: string;
     },
   ) {
     const triggers = await this.#store.listForOwner({
+      ...(input.after ? { after: input.after } : {}),
       ...(input.originConnectionId === undefined
         ? {}
         : { originConnectionId: input.originConnectionId }),

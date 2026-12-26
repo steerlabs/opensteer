@@ -1,4 +1,5 @@
 import { releaseWorkspaceBrowsers } from "./browser-controller.js";
+import { listAutomations } from "./list-automations.js";
 import { unwrapRpcResult, rpcErrorStatus, mutationIdempotencyKey } from "./rpc-result.js";
 import { getAccess, setAccess } from "../access/client.js";
 import { presenceSubject, sendWithPresence, type PresenceProver } from "./presence.js";
@@ -1982,6 +1983,7 @@ export class HttpHostClient {
             context: row.context ?? null,
             nextExecution: row.nextExecution ?? null,
             personWaiting: row.personWaiting,
+            latestRunStatus: row.latestRunStatus,
             ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
             ...(row.retry === undefined ? {} : { retry: row.retry }),
           },
@@ -2484,6 +2486,7 @@ export class HttpHostClient {
               inputQueuePaused: row.inputQueuePaused ?? held.inputQueuePaused,
               runQueued: row.runQueued,
               personWaiting: row.personWaiting,
+              latestRunStatus: row.latestRunStatus,
               runStartHoldReason: row.runStartHoldReason ?? null,
               failureCode: row.failureCode ?? null,
               failureProviderCode: row.failureProviderCode ?? null,
@@ -3235,14 +3238,12 @@ export class HttpHostClient {
     const generation = this.#viewerGeneration;
     const userId = this.#snapshot.user?.id;
     try {
-      const response = unwrapRpcResult(
-        await this.#readDetailSideChannel(signal, () =>
-          this.rpc["triggers.list"]({ anchorThreadId: threadId }, { signal }),
-        ),
+      const response = await this.#readDetailSideChannel(signal, () =>
+        listAutomations(this, threadId, signal),
       );
       if (signal.aborted || !this.#viewerStillCurrent(generation, userId)) return;
       if (this.#automationReads.get(threadId) !== read) return;
-      const automations = familyAutomations(response.triggers, threadId);
+      const automations = familyAutomations(response, threadId);
       // None is an answer too: until it is held, nobody knows whether the task has one.
       const held = this.#snapshot.threadAutomations[threadId];
       if (held && JSON.stringify(held) === JSON.stringify(automations)) return;
@@ -5041,6 +5042,9 @@ export class HttpHostClient {
               ...thread,
               ...(entry.runQueued === undefined ? {} : { runQueued: entry.runQueued }),
               ...(entry.personWaiting === undefined ? {} : { personWaiting: entry.personWaiting }),
+              ...(entry.latestRunStatus === undefined
+                ? {}
+                : { latestRunStatus: entry.latestRunStatus }),
               ...(entry.retry === undefined ? {} : { retry: entry.retry }),
             },
             page.asOfSequence,
@@ -6754,6 +6758,7 @@ function compactThread(
     harnessInstanceId: row.harnessInstanceId,
     runQueued: row.runQueued,
     ...(row.personWaiting === undefined ? {} : { personWaiting: row.personWaiting }),
+    ...(row.latestRunStatus === undefined ? {} : { latestRunStatus: row.latestRunStatus }),
     runStartHoldReason: row.runStartHoldReason ?? null,
     failureCode: row.failureCode ?? null,
     failureProviderCode: row.failureProviderCode ?? null,

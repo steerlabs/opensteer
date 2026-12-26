@@ -367,6 +367,7 @@ it("sends the outcome-unknown sentence for started-unknown without wording it as
       .join("");
     expect(text).toContain("ended without saying whether its effect happened");
     expect(text).toContain("was not run again");
+    expect(text).not.toContain("still active");
     expect(text).not.toContain("started failing");
   } finally {
     await service.close();

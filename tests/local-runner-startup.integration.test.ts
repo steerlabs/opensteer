@@ -116,6 +116,10 @@ integration("local Runner startup with a real credentialed worker", () => {
             load: async () => {
               if (fault === "catalog" && inject && workers.length > 0) {
                 await credentials.promise;
+                // Crash with the lease published, including on a slow machine.
+                const { dataDirectory } = config.localExecution;
+                const slot = path.join(dataDirectory, "deployments", catalog.selectedDeploymentId!);
+                await vi.waitFor(() => access(path.join(slot, ".runner.lock")), 10_000);
                 events.push("catalog-failed-after-credentials");
                 throw failure;
               }

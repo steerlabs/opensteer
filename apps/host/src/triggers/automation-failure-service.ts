@@ -115,7 +115,7 @@ function noticeText(notice: PendingAutomationFailure): string {
     ].join("\n");
   }
   if (notice.reason === "started-unknown") {
-    return `${automation} ended without saying whether its effect happened, so its outcome is unknown. It was not run again, and the automation is still active.\n\nDetail: ${JSON.stringify(notice.detail)}`;
+    return `${automation} ended without saying whether its effect happened, so its outcome is unknown. It was not run again. Check what it did before starting any more work.\n\nDetail: ${JSON.stringify(notice.detail)}`;
   }
   if (notice.reason === "final-occurrence-interrupted") {
     return [

@@ -1127,6 +1127,7 @@ describe("networked Personal Home", () => {
       OPENSTEER_MANAGED_HOME_OIDC_CLIENT_SECRET: `ocs_${"s".repeat(43)}`,
     } as const;
     const config = parseHostConfig(managed);
+    expect(config.identity.nativeOAuth).toBeUndefined();
     expect(config.managedHome).toEqual({
       accountOrigin: new URL("https://accounts.example.com"),
       cloudComputerId: "cc_0192f4a1-1111-4000-8000-000000000001",

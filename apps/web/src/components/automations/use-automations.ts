@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   resolveDeviceDisplayName,
-  unwrapRpcResult,
+  listAutomations,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
@@ -48,7 +48,7 @@ export function useAutomations(hostClient: HostClient, active = true): Automatio
     let current = true;
     void runRead(hostClient, {
       resource: "automations",
-      read: async () => unwrapRpcResult(await hostClient.rpc["triggers.list"]({})).triggers,
+      read: () => listAutomations(hostClient),
     }).then((result) => {
       if (!current) return;
       setAnswer((previous) => ({

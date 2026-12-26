@@ -372,8 +372,8 @@ class AcpHarnessSession implements HarnessSession {
             onUpdate: (sessionId, update) => this.#handleUpdate(sessionId, update),
             signal: () => this.#context.signal,
             spawn: dependencies.spawn,
-            wrapProcessLaunch: (launch) => {
-              const wrapped = this.#context.wrapProcessLaunch(launch);
+            wrapProcessLaunch: (launch, role) => {
+              const wrapped = this.#context.wrapProcessLaunch(launch, role);
               this.#sanitizer.addEnvironment(wrapped.environment);
               return wrapped;
             },

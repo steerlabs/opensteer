@@ -1,3 +1,4 @@
+import { discoverOAuthServerInfo } from "@modelcontextprotocol/sdk/client/auth.js";
 import { accessView } from "../access/access-view.js";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { once } from "node:events";
@@ -1697,9 +1698,15 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
       case "name":
         if (!kept || kept.erasing !== undefined) return { closed: true };
         kept.name = body.name!;
+        if (kept.name === "Personal") account.get("main")!.name = "Personal 2";
         return { browser: shape([body.browserId!, kept]) };
       case "erase":
         if (!kept) return { closed: true };
+        if (kept.name === "Personal") {
+          account.get("main")!.name = "Personal";
+          kept.erasing = 0;
+          return { erased: true };
+        }
         // It takes a moment.
         kept.erasing = (kept.erasing ?? 3) - 1;
         return kept.erasing > 0 ? { erasing: true } : { erased: true };
@@ -1828,10 +1835,19 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
     account.get("main")!.name = "Personal";
     await host.browser.hosted!.refresh!();
     expect((await shown()).profiles).toEqual(["Personal", "Shop", "Studio"]);
+    // A name given here can also change another browser's name on the Account list.
+    await host.browser.renameProfile({ ownerId, profileId: shop, name: "Personal" });
+    await expect
+      .poll(async () => (await shown()).profiles, { timeout: 4_000 })
+      .toEqual(["Personal", "Personal 2", "Studio"]);
+    account.get("main")!.name = "Personal";
+    account.get("x-2")!.name = "Shop";
+    await host.browser.hosted!.refresh!();
+    expect((await shown()).profiles).toEqual(["Personal", "Shop", "Studio"]);
     account.get("main")!.name = "Mail";
     await host.browser.hosted!.refresh!();
     expect((await shown()).profiles).toEqual(["Mail", "Shop", "Studio"]);
-    expect(told()).toBe(4);
+    expect(told()).toBe(5);
 
     // Deleted here: gone at once, and shown as not erased until the Account says that it is, also
     // when the Home starts again in between.
@@ -1875,6 +1891,24 @@ it("makes, names and erases cloud browsers with its Account, whatever answer is 
       .poll(shown, { timeout: 10_000 })
       .toEqual({ profiles: ["Again", "Mail"], room: 1, erasing: 0 });
     expect(host.browser.hosted!.ofBrowser("x-2")).toBeUndefined();
+    // A completed erasure frees a name, too.
+    account.get("main")!.name = "Personal 2";
+    const personal = await make("Personal");
+    expect((await shown()).profiles).toEqual(["Again", "Personal", "Personal 2"]);
+    await host.browser.deleteProfile({ ownerId, profileId: personal.id });
+    await expect
+      .poll(async () => (await shown()).profiles, { timeout: 4_000 })
+      .toEqual(["Again", "Personal"]);
+    account.get("main")!.name = "Mail";
+    // An empty further browser has an explicit name, even if it matches a default for the main one.
+    account.set("x-5", { name: "Cloud Computer" });
+    account.get("x-3")!.name = "Personal";
+    await host.browser.hosted!.refresh!();
+    account.delete("x-3");
+    account.delete("x-5");
+    await host.browser.hosted!.refresh!();
+    expect((await shown()).profiles).toEqual(["Cloud Computer", "Mail", "Personal"]);
+    expect(host.browser.hosted!.ofBrowser("x-3")!.missing).toBe("unlisted");
   } finally {
     main?.socket.close();
     if (main) await closed(main.socket);
@@ -2003,6 +2037,26 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
       .setSubject(subject)
       .sign(accountKeys.privateKey);
     const atRoute = { host: new URL(stable).host, "x-forwarded-proto": "https" };
+    // Agents falling back to discovery at the root must get the same Connect
+    // endpoints as those following the MCP resource's authorization server.
+    for (const fallback of [false, true]) {
+      const info = await discoverOAuthServerInfo(stable + "/mcp", {
+        fetchFn: async (url) => {
+          const path = new URL(url).pathname;
+          if (fallback && path.startsWith("/.well-known/oauth-protected-resource"))
+            return new Response(null, { status: 404 });
+          const result = await host.app.inject({ method: "GET", url: path, headers: atRoute });
+          return new Response(result.body, { status: result.statusCode });
+        },
+      });
+      expect(info.authorizationServerMetadata).toMatchObject({
+        issuer: stable + "/oauth/mcp",
+        authorization_endpoint: stable + "/oauth/mcp/authorize",
+        token_endpoint: stable + "/oauth/mcp/token",
+        registration_endpoint: stable + "/oauth/mcp/register",
+      });
+    }
+
     const exchanged = await host.app.inject({
       method: "POST",
       url: sessionExchangePath,

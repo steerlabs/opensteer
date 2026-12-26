@@ -4,7 +4,7 @@ import { inspectRunnerIdentity } from "@opensteer/runner-client";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { closeSync, openSync } from "node:fs";
-import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
@@ -105,6 +105,36 @@ describe("Runner machine access wiring", () => {
   });
 });
 
+it("leaves an older Runner's readiness alone when its lease is renewing", async () => {
+  const directory = await temporaryDirectory();
+  const path = join(directory, ".runner.lock");
+  const readiness = join(directory, "ready");
+  const owner = JSON.stringify({ nonce: randomUUID(), pid: process.pid, startedAt: new Date() });
+  await writeFile(path, owner, { mode: 0o600 });
+  await writeFile(readiness, "connected", { mode: 0o600 });
+  const renew = setInterval(() => {
+    const now = new Date();
+    void utimes(path, now, now);
+  }, 100);
+  try {
+    await expect(
+      runRunnerDaemon({
+        ...configEnvironment(),
+        OPENSTEER_COMPUTER_USE_BRIDGE_URL: undefined,
+        OPENSTEER_NODE_EXECUTABLE: process.execPath,
+        OPENSTEER_RUNNER_MODULES: "agents",
+        OPENSTEER_RUNNER_DATA_DIR: directory,
+        OPENSTEER_RUNNER_ENROLLMENT_TOKEN: "s".repeat(32),
+        OPENSTEER_RUNNER_READINESS_PATH: readiness,
+      }),
+    ).rejects.toThrow("already using");
+    expect(await readFile(readiness, "utf8")).toBe("connected");
+    expect(await readFile(path, "utf8")).toBe(owner);
+  } finally {
+    clearInterval(renew);
+  }
+});
+
 it("contains the Runner, reports shutdown proof, and releases the lock when plugin cleanup fails", async () => {
   const directory = await temporaryDirectory();
   const error = new Error("Plugin cache lock could not be acquired");
@@ -132,7 +162,8 @@ it("contains the Runner, reports shutdown proof, and releases the lock when plug
   expect(onShutdown).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ termination: "proven" }),
   );
-  expect(await readdir(directory)).not.toContain(".runner.lock");
+  // Released: the next Runner, of this version or an earlier one, takes it for long abandoned.
+  expect((await stat(join(directory, ".runner.lock"))).mtimeMs).toBe(0);
 });
 
 it("writes down a failure nobody waited for and goes on with its work", async () => {
@@ -468,7 +499,7 @@ describe("reach-only Runner startup", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
     // Shutdown flushes the optional macOS hardware cache, including any pending rename.
-    const files = await readdir(directory);
+    const files = (await readdir(directory)).filter((name) => !name.startsWith(".runner.lock"));
     if (process.platform === "darwin" && files.includes("private")) {
       expect(await readdir(join(directory, "private"))).toEqual(["startup-cache.v1.json"]);
       const cache = await readFile(join(directory, "private", "startup-cache.v1.json"), "utf8");

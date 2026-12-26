@@ -46,7 +46,7 @@ import {
   threadPathLinks,
   type ChannelLinks,
 } from "./store-primitives.js";
-import { resumedScheduleFireAt } from "./trigger-store.js";
+import { pauseTriggerInTransaction, resumedScheduleFireAt } from "./trigger-store.js";
 
 /**
  * Present only while an adoption is unfinished. It is created before anything is restored and
@@ -1153,12 +1153,27 @@ async function settleInFlightWork(
   }
 
   // An automation's firing the old computer was running. None runs again.
+  // A previous release may already have settled this seal's firing as unknown without
+  // pausing the automation. Don't disturb earlier, unrelated unknown outcomes.
+  const sealedAt = adoption
+    ? (await database.selectFrom("mainComputer").select("sealedAt").executeTakeFirst())?.sealedAt
+    : null;
   const firings = await database
     .selectFrom("triggerOccurrences")
-    .select(["id", "commandId", "triggerId"])
+    .select(["id", "commandId", "triggerId", "status"])
     .where((eb) =>
       eb.or([
         eb("status", "=", "running"),
+        ...(sealedAt
+          ? [
+              eb.and([
+                eb("status", "=", "unknown"),
+                eb("completedAt", ">=", sealedAt),
+                eb("contactLostAt", "=", eb.ref("completedAt")),
+                eb("terminalEvidenceAt", "is", null),
+              ]),
+            ]
+          : []),
         // A claim can commit before the Runner announces the script.
         // The old command's fate is unknown. Never treat it as a fresh tick.
         eb.and([
@@ -1177,6 +1192,30 @@ async function settleInFlightWork(
     .execute();
   for (const occurrence of firings)
     await step(async (transaction) => {
+      // Losing contact does not stop a script. Hold just its automation, including
+      // any unsent tick behind this one, until the person can check the old computer.
+      if (!input.restored) {
+        const current = await transaction
+          .selectFrom("triggerOccurrences")
+          .select("status")
+          .where("id", "=", occurrence.id)
+          .forNoKeyUpdate()
+          .executeTakeFirst();
+        // A late terminal report can win while the live seal is settling.
+        if (current?.status !== occurrence.status) return;
+        const trigger = await transaction
+          .selectFrom("triggers")
+          .selectAll()
+          .where("id", "=", occurrence.triggerId)
+          .forNoKeyUpdate()
+          .executeTakeFirstOrThrow();
+        await pauseTriggerInTransaction(transaction, trigger, {
+          pausedBy: "system",
+          pauseReason:
+            "The last run may still be running on the old computer. Check that it stopped and what it did before resuming. Waiting runs will start when you resume.",
+        });
+        if (occurrence.status === "unknown") return;
+      }
       await transaction
         .updateTable("triggerOccurrences")
         .set({
@@ -1216,7 +1255,7 @@ async function settleInFlightWork(
   return {
     runsSettledUnknown: runs.length,
     commandsSettledUnknown: commands.length,
-    occurrencesSettledUnknown: firings.length,
+    occurrencesSettledUnknown: firings.filter((row) => row.status !== "unknown").length,
     operationsSettledUnknown,
     commandAttemptsSettledUnknown,
     shellSessionsEnded,

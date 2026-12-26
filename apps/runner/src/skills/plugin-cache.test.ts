@@ -1,7 +1,12 @@
-import { readdir, readFile, rm, utimes, lstat, writeFile, mkdir } from "node:fs/promises";
+import { chmod, readdir, readFile, rm, utimes, lstat, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchPluginPackage, prunePluginCache, resolveCachedRunPlugins } from "./plugin-cache.js";
+import {
+  fetchPluginPackage,
+  prunePluginCache,
+  retainPluginPackages,
+  resolveCachedRunPlugins,
+} from "./plugin-cache.js";
 import { fixture, fixtureDirectories, launchFixture } from "./plugin-cache.test-support.js";
 
 it("fences an MCP open stopped while its package is arriving", async () => {
@@ -31,6 +36,33 @@ afterEach(async () => {
   );
 });
 describe("plugin package cache", () => {
+  it("prunes on startup even if the previous Runner died holding the old cache lock", async () => {
+    const { stateDirectory } = await fixture();
+    await mkdir(join(stateDirectory, "plugins.lock"));
+    await prunePluginCache(stateDirectory);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "releases and prunes without creating files in the state directory",
+    async () => {
+      const { stateDirectory, digest } = await fixture();
+      const root = join(stateDirectory, "plugins", digest);
+      await mkdir(root, { recursive: true });
+      const release = await retainPluginPackages(stateDirectory, [digest]);
+      await chmod(stateDirectory, 0o500);
+      try {
+        const later = Date.now() + 40 * 86_400_000;
+        await prunePluginCache(stateDirectory, later);
+        await lstat(root);
+        await release();
+        await prunePluginCache(stateDirectory, later);
+        await expect(lstat(root)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        await chmod(stateDirectory, 0o700);
+      }
+    },
+  );
+
   it("coalesces misses, verifies and atomically publishes a whole package, then hits disk", async () => {
     const f = await fixture();
     const fetchSnapshot = vi.fn(async () => f.snapshot);

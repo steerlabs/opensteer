@@ -1389,17 +1389,16 @@ describe("a turn's trace", () => {
       "note",
     ]);
     expect(trace(live([command("ls")])).at(-1)?.kind).toBe("group");
-    // Its subagents are all that is at work.
+    // A visible group already says how many are at work, even if the last one settled.
     const waiting = trace(live([message(), node(), node(), node({ status: "completed" })]));
-    expect(waiting.at(-1)).toEqual({
-      key: "thinking",
-      kind: "thinking",
-      label: "Waiting on 2 subagents",
+    expect(waiting.at(-1)).toMatchObject({ kind: "row", row: { kind: "subagent" } });
+    expect(trace(live([node({ status: "completed" })])).at(-1)).toMatchObject({
+      label: "Thinking",
     });
-    // A background task runs on by itself, so it does not say the agent is busy.
+    // A background task runs on by itself.
     expect(
-      trace(live([message(), node({ nodeKind: "task", title: "pnpm dev" }), node()])).at(-1),
-    ).toMatchObject({ label: "Waiting on 1 subagent" });
+      trace(live([message(), node(), node({ nodeKind: "task", title: "pnpm dev" })])).at(-1),
+    ).toMatchObject({ group: { live: { head: { label: "Waiting on 1 subagent" } } } });
     // A step finished after the subagent started does not hide that it waits on it.
     expect(trace(live([message(), node(), command("ls")])).at(-1)).toMatchObject({
       group: { live: { head: { label: "Waiting on 1 subagent" } } },
@@ -1568,6 +1567,27 @@ describe("a stretch's sentence", () => {
     ).toBe("Thought");
     // Thoughts beside steps are not counted.
     expect(onlyGroup([reasoning(), command("ls")]).summary).toBe("Ran 1 command");
+  });
+
+  it.each(["cancelled", "withdrawn"])("does not count a %s approval as answered", (status) => {
+    const requestId = createId("request");
+    const entry = transcriptCard({
+      id: `request:${requestId}`,
+      requestId,
+      kind: "request",
+      requestKind: "harness.approval",
+      createdAt: at(2),
+      position: "1",
+      revision: "2",
+      isTurnStart: false,
+      runId: createId("run"),
+      attemptId: createId("runAttempt"),
+      nodeId: null,
+      view: { status, title: "Run a command" },
+    });
+    if (entry?.kind !== "request") throw new Error("Expected a receipt");
+    expect(onlyGroup([command("ls"), entry]).summary).toBe("Ran 1 command and made 1 request");
+    expect(activityStepHead(entry)).toMatchObject({ icon: "stop", tone: "stopped" });
   });
 
   it("counts everything else as other actions, and says one by itself", () => {

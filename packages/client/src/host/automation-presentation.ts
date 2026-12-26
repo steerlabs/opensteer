@@ -1,7 +1,31 @@
 import type { TriggerOccurrence } from "@opensteer/triggers/models";
-import type { TriggerDetail } from "./client.js";
+import { tasksOffLabel } from "./thread-activity.js";
+import type { EnvironmentSummary, TriggerDetail } from "./client.js";
 import cronstrue from "cronstrue";
 import type { TriggerSchedule, TriggerSource, TriggerSummary } from "@opensteer/triggers/models";
+
+/** A pending invocation stays on the computer chosen when it was queued,
+ * even if the task has since moved. A sent command may already be running. */
+function pendingScriptWait(
+  occurrence: {
+    status: string;
+    sent?: boolean | undefined;
+    environmentId?: string | undefined;
+  } | null,
+  environments: readonly EnvironmentSummary[],
+) {
+  if (occurrence?.status !== "pending" || occurrence.sent !== false || !occurrence.environmentId)
+    return null;
+  return tasksOffLabel(environments.find(({ id }) => id === occurrence.environmentId));
+}
+export function withAutomationWait(
+  summary: TriggerSummary,
+  environments: readonly EnvironmentSummary[],
+): TriggerSummary {
+  if (summary.status !== "active" || summary.waitingReason) return summary;
+  const waitingReason = pendingScriptWait(summary.latestOccurrence, environments);
+  return waitingReason ? { ...summary, waitingReason } : summary;
+}
 
 /** What an automation is, told by when it runs. */
 export type AutomationShape = "once" | "repeating" | "webhook" | "watch";
@@ -394,7 +418,10 @@ export function runOutcome(
   replyIn: string | null,
   replyStatus: TriggerDetail["downstreamRuns"][number]["run"]["status"] | null,
   now: number,
+  environments: readonly EnvironmentSummary[] = [],
 ): string {
+  const wait = pendingScriptWait(occurrence, environments);
+  if (wait) return wait;
   const exit = exitCodeSuffix(occurrence.exitCode);
   switch (occurrence.status) {
     case "pending":
