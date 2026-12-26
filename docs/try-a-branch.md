@@ -55,3 +55,33 @@ with a trusted PostgreSQL custom-format dump outside the checkout. Prefer synthe
 data. Even an offline copy can reveal secrets to the candidate. This restores
 into fresh volumes, runs the updater's migration check alone and removes the
 copy. It never serves the copied data, connects a Runner or starts copied jobs.
+
+## Optional live trial on self-built Linux
+
+Only for the operator of a Home installed with `--local-images` at the default
+location. The Host has access to everyone's data and secrets. Trust the code
+and builder as much as the Home. A rollback keeps writes and cannot undo
+actions taken on devices or elsewhere. A matching migration list cannot prove
+the old Host understands everything the branch writes.
+
+Review [the operator helper](../scripts/try-local.sh) independently and install
+that copy once as root at `/usr/local/sbin/opensteer-try-local` with mode 0700.
+Do not give a Runner sudo or access to the Home's Docker daemon. As the operator,
+with the same Docker daemon and an already trusted checkout, run
+
+```sh
+sudo /usr/local/sbin/opensteer-try-local "$(node scripts/try.mjs host image)"
+```
+
+For a separate builder of the same architecture, transfer the image with
+`docker image save` and `docker image load` over a trusted channel and supply
+the exact image ID from the builder. The Home and checkout must use the same
+version. The helper takes the Home lock, requires matching migrations and uses the installed updater's version checks, safety
+dump and health checks. Only the Host image changes. Use the printed
+`sudo opensteer-try-local back sha256:…` before trying another build. A later
+normal update can replace the trial. Local-image installations still need the
+next images on the machine. The back command refuses to undo a later update.
+
+Managed Cloud Computers accept only releases chosen by the Account. Neither an
+agent grant nor this helper installs a branch Host there. For those Homes and
+the desktop Home, use the live interface or the separate Host trial above.
