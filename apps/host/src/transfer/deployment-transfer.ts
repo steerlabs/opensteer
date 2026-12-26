@@ -689,7 +689,6 @@ export async function adoptDeployment(
       database,
       {
         deploymentId: manifest.deploymentId,
-        archiveCreatedAt: new Date(manifest.createdAt),
         source: {
           hostInstanceId: manifest.source.hostInstanceId,
           epoch: manifest.source.epoch,
