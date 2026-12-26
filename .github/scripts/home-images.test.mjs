@@ -19,6 +19,7 @@ const script = fileURLToPath(new URL("home-images.sh", import.meta.url));
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const version = "0.2.160";
 const sha = "a".repeat(40);
+const runnerFile = "opensteer-runner-linux-amd64.tar.gz";
 const names = ["host", "gateway", "channel-runtime"];
 const digest = (text) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
 const image = (name) => `ghcr.io/steerlabs/opensteer-home-${name}:${version}@${digest(name)}`;
@@ -40,6 +41,7 @@ function run(t, args, { release, env = {}, readable = true, part, archive = name
   }
   if (release) writeFileSync(path.join(dir, "release.json"), JSON.stringify(release));
   writeFileSync(path.join(dir, "opensteer-home.sh"), "installer");
+  writeFileSync(path.join(dir, runnerFile), "runner");
   const stand = (name, body) =>
     writeFileSync(
       path.join(dir, "bin", name),
@@ -169,6 +171,30 @@ test("stage pushes this build's OCI files and produces only the Home list for si
     assert.match(calls, /--preserve-digests/);
     assert.match(calls, /https:\/\/ghcr.io\/token/);
     assert.doesNotMatch(calls, /secret-token|^gh /mu);
+  }
+});
+test("only a successful trial offers the Runner to the cloud and desktop", (t) => {
+  const runner = { sha256: digest("runner").slice(7) };
+  for (const guard of ["migration", "passed"]) {
+    const staged = run(t, ["stage", "OUT"], {
+      part: { ...part, guard, runner },
+      env: publishEnv,
+    });
+    assert.equal(staged.status, 0, staged.stderr);
+    const release = JSON.parse(readFileSync(path.join(staged.out, "home/release.json")));
+    if (guard !== "passed") {
+      assert.equal(release.home.runner, undefined);
+      assert.equal(release.assets[runnerFile], undefined);
+      continue;
+    }
+    assert.deepEqual(release.home.runner, runner);
+    assert.equal(release.assets[runnerFile], runner.sha256);
+    const env = { INSIDER_TAG: publishEnv.TAG };
+    const taken = run(t, ["promote", "OUT"], { release, env });
+    assert.equal(taken.status, 0, taken.stderr);
+    assert.equal(readFileSync(path.join(taken.out, "home", runnerFile), "utf8"), "runner");
+    release.assets[runnerFile] = digest("other").slice(7);
+    assert.notEqual(run(t, ["promote", "OUT"], { release, env }).status, 0);
   }
 });
 test("stage checks identity and every archive before logging in", (t) => {

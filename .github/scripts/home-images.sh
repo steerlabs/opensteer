@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+runner_file=opensteer-runner-linux-amd64.tar.gz
 usage="Usage: home-images.sh build|stage|promote /abs/directory
 The container images a Cloud Computer's Home runs, and its installer, for one release.
   build OUT     from this checkout: OUT/images/NAME.tar, OUT/home/{home.json,opensteer-home.sh}
@@ -89,8 +90,15 @@ promote() {
     public "$name" "$digest" || fail "$INSIDER_TAG names a $name image nobody can fetch."
   done
   mkdir -p "$out/home"
-  gh release download "$INSIDER_TAG" --repo "$repo" --pattern opensteer-home.sh --dir "$out/home"
-  (cd "$out/home" && jq -r '.assets["opensteer-home.sh"] + "  opensteer-home.sh"' "$work/release.json" | shasum -a 256 --check --strict)
+  for name in opensteer-home.sh "$runner_file"; do
+    if [[ $name == "$runner_file" ]]; then
+      jq -e '.home.runner' "$work/release.json" >/dev/null || continue
+      jq -e --arg name "$name" '.home.runner.sha256 == .assets[$name]' "$work/release.json" >/dev/null ||
+        fail "The Runner digest differs from the release asset."
+    fi
+    gh release download "$INSIDER_TAG" --repo "$repo" --pattern "$name" --dir "$out/home"
+    (cd "$out/home" && jq -r --arg name "$name" '.assets[$name] + "  " + $name' "$work/release.json" | shasum -a 256 --check --strict)
+  done
   write_home "$(jq -c '.home | del(.guard)' "$work/release.json")" "$out/home"
 }
 
@@ -104,10 +112,10 @@ stage() {
     "$home/home.json" > /dev/null || fail "This is not the Home we built."
   # A failed trial is signed too so Account can hold it. No registry or Runner publication.
   jq -e '.guard | type == "string" and length > 0' "$home/home.json" >/dev/null || fail "Missing Home trial."
-  jq --arg tag "$TAG" 'if .guard == "passed" then . else del(.runner) end | {
+  jq --arg tag "$TAG" --arg runner "$runner_file" 'if .guard == "passed" then . else del(.runner) end | {
     channel:"beta", $tag, version, sourceSha,
     assets: ({"opensteer-home.sh":.installerSha256} +
-      if .runner then {"opensteer-runner-linux-amd64.tar.gz":.runner.sha256} else {} end),
+      if .runner then {($runner):.runner.sha256} else {} end),
     home: del(.version,.sourceSha,.installerSha256)
   }' "$home/home.json" > "$home/release.json"
   if ! jq -e '.guard == "passed"' "$home/home.json" >/dev/null; then
