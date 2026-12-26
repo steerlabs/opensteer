@@ -101,7 +101,12 @@ case "$*" in
   "artifacts docker images describe "*--format=*) echo "sha256:${"b".repeat(64)}" ;;
   "artifacts docker images list "*)
     [[ "$FAIL" != list ]] || exit 1
-    echo "$CACHE_DIGEST" ;;
+    # The untagged attestation was written last. Only the tagged index has all the layers.
+    if [[ "$*" == *"--include-tags --filter=tags:* "* ]]; then
+      echo "$CACHE_DIGEST"
+    else
+      echo "sha256:${"d".repeat(64)}"
+    fi ;;
   "artifacts docker images describe "*) [[ "$HAS_IMAGE" == 1 ]] ;;
   *) exit 98 ;;
 esac`,
@@ -262,7 +267,7 @@ test("Account reuses the latest available image across skipped commits and build
     previous.calls.includes(
       "gcloud artifacts docker images list " +
         registry +
-        "/account --sort-by=~updateTime --limit=1 --format=value(version)",
+        "/account --include-tags --filter=tags:* --sort-by=~updateTime --limit=1 --format=value(version)",
     ),
   );
   assert.ok(
