@@ -2409,7 +2409,7 @@ class MuseHarnessSession implements HarnessSession {
       const wasAnswered = existing.stageDecided || this.#answering.get(nativeKey) === sourceIndex;
       if (sourceIndex === request.currentRequirementId.sourceIndex) {
         if (wasAnswered) {
-          existing.since = request;
+          if (existing.since || !asksTheSame(existing.request, request)) existing.since = request;
           return;
         }
         // The person answers what they were asked: anything else at this stage is asked anew.
@@ -3209,10 +3209,19 @@ function normalizeResumeError(error: unknown, resume: boolean): unknown {
 /** Whether two states of an approval ask for the same thing, and offer the same for it. */
 function asksTheSame(one: ApprovalRequestParams, other: ApprovalRequestParams): boolean {
   return (
+    one.toolName === other.toolName &&
+    one.rawArgs === other.rawArgs &&
     isDeepStrictEqual(one.subject, other.subject) &&
     isDeepStrictEqual(one.availableChoices, other.availableChoices)
   );
 }
+
+/** How long a choice holds, where that is more than this once. */
+const lasting: Readonly<Record<string, string>> = {
+  localPersistent: " (from now on)",
+  once: "",
+  session: " (for this session)",
+};
 
 /** What the person is shown of an approval, with the rule each choice makes. */
 function approvalPresentation(request: ApprovalRequestParams): PendingRequest["presentation"] {
@@ -3220,7 +3229,8 @@ function approvalPresentation(request: ApprovalRequestParams): PendingRequest["p
   const lines = (values: readonly (string | false | null | undefined)[], most: number) =>
     values.filter(Boolean).join("\n").slice(0, most);
   const rules = request.availableChoices.map(
-    ({ label, rulePreview }) => rulePreview && `${label}: ${rulePreview}`,
+    ({ label, rulePreview, scope }) =>
+      rulePreview && `${label}${lasting[scope] ?? ` (${scope})`}: ${rulePreview}`,
   );
   const subject = [
     command?.slice(0, 10_000),

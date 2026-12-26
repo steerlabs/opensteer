@@ -2127,7 +2127,7 @@ describe("Muse Code MSP lifecycle, approvals, and userInput parity", () => {
     }
   });
 
-  it("shows all of what an approval grants, and asks again when only its rule changes", async () => {
+  it("shows all of what an approval grants, and asks again when its rule or duration changes", async () => {
     const fixture = await setup("approval-rule-changed");
     const adapter = await fixture.driver.create({
       config: {},
@@ -2146,9 +2146,15 @@ describe("Muse Code MSP lifecycle, approvals, and userInput parity", () => {
         (event): event is typeof first =>
           event.type === "request.opened" && event.data.request.id !== first.data.request.id,
       );
+      const third = await observer.waitForMatching(
+        (event): event is typeof first =>
+          event.type === "request.opened" &&
+          ![first, second].some((one) => one.data.request.id === event.data.request.id),
+      );
       for (const [event, rule] of [
         [first, "Allow: git status:*"],
         [second, "Allow: git:*"],
+        [third, "Allow (from now on): git:*"],
       ] as const)
         expect(
           (event.data.request.presentation as { detail: string }).detail.split("\n").slice(1, 4),

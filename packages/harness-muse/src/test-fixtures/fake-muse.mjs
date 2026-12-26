@@ -117,7 +117,7 @@ function serve() {
   let turnId = "019a2222-2222-7222-8222-222222222222";
   let changedBack = false;
   /** An approval at one stage, as it is while its one choice grants `rule`. */
-  const changing = (rule) => ({
+  const changing = (rule, scope = "once") => ({
     approvalId: "chg-1",
     availableChoices: [
       {
@@ -125,7 +125,7 @@ function serve() {
         decision: "approved",
         label: "Allow",
         rulePreview: rule,
-        scope: "once",
+        scope,
       },
     ],
     change: { kind: "reviewCompleted" },
@@ -582,8 +582,10 @@ function serve() {
               turnId,
             },
           });
-          if (scenario === "approval-rule-changed")
+          if (scenario === "approval-rule-changed") {
             notification("approval/updated", changing("git:*"));
+            notification("approval/updated", changing("git:*", "localPersistent"));
+          }
           return;
         }
         if (scenario === "approval-updated-same-stage") {
