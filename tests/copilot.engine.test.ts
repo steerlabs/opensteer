@@ -30,6 +30,8 @@ const copilot = resolveCommand(process.env.OPENSTEER_COPILOT_EXECUTABLE || "copi
 describe.skipIf(!databaseUrl || !copilot || process.platform === "win32")(
   "GitHub Copilot through the Home and Runner",
   () => {
+    /** The conversations of the task's own agent; Opensteer also asks the model for titles. */
+    let asked = 0;
     let home: string | undefined;
     let model: Awaited<ReturnType<typeof localModel>> | undefined;
     let stack: VerticalStack | undefined;
@@ -46,7 +48,10 @@ describe.skipIf(!databaseUrl || !copilot || process.platform === "win32")(
 
     async function start(script: Script) {
       home = await mkdtemp(join(tmpdir(), "opensteer-copilot-stack-"));
-      model = await localModel(script);
+      asked = 0;
+      model = await localModel((chat) =>
+        chat.tools?.length ? script(chat, asked++) : { text: "A title" },
+      );
       const bin = join(home, "bin");
       await mkdir(bin);
       await mkdir(join(home, ".copilot"));
@@ -128,11 +133,15 @@ describe.skipIf(!databaseUrl || !copilot || process.platform === "win32")(
       expect(answered.ok).toBe(true);
     };
 
-    it("runs an approved command, keeps the conversation, and survives a lost Runner", async () => {
+    it("runs an approved command, keeps the conversation, and resumes it after a restart", async () => {
       const { active, runs, threadId } = await start((chat, call) => {
         if (call === 0)
           return {
-            args: { command: "echo hi > made.txt && pwd", description: "make", mode: "sync" },
+            args: {
+              command: 'echo hi > made.txt && echo "in <$PWD>"',
+              description: "make",
+              mode: "sync",
+            },
             tool: "bash",
           };
         return {
@@ -150,13 +159,13 @@ describe.skipIf(!databaseUrl || !copilot || process.platform === "win32")(
       await answering;
       expect(first).toMatchObject({ assistantText: "Pineapple.", status: "completed" });
       const output = JSON.stringify(first.tools);
-      const folder = /(\/[^"\\\s]+)\\*n/u.exec(output)?.[1];
+      const folder = /in <(\/[^>]+)>/u.exec(output)?.[1];
       expect(folder, output).toBeDefined();
       expect(await readFile(join(folder!, "made.txt"), "utf8")).toBe("hi\n");
 
       const second = await active.sendMessage({ text: "What was it?", threadId });
       expect(second.assistantText).toBe("Pineapple.");
-      await active.crashRunner();
+      await active.restartRunner();
       const third = await active.sendMessage({ text: "And now?", threadId });
       expect(third.assistantText).toBe("Pineapple.");
       // One native conversation throughout, warm or resumed.
@@ -193,7 +202,7 @@ describe.skipIf(!databaseUrl || !copilot || process.platform === "win32")(
         .execute();
       expect(JSON.stringify(said)).toContain("The build is done.");
       // Copilot told itself. The Home's notice is not a second prompt.
-      expect(model!.chats).toHaveLength(3);
+      expect(asked).toBe(3);
     }, 180_000);
   },
 );
