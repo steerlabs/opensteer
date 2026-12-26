@@ -57,6 +57,7 @@ function filename(name: string) {
 export class HostedDownloads {
   private files = new Map<string, Transfer>();
   private changed: () => void;
+  private oversized: string | undefined;
   error: string | null = null;
   stopped: string | null = null;
   constructor(changed: () => void) {
@@ -109,12 +110,18 @@ export class HostedDownloads {
     for (const id of this.files.keys()) this.discard(id);
     this.error = null;
     this.stopped = null;
+    this.oversized = undefined;
     this.changed();
   }
   interrupt(pending?: string) {
     if (pending && pending !== this.stopped && !this.files.has(pending))
       this.fail(pending, resuming);
     for (const [id, file] of this.files) if (!file.ready) this.fail(id, resuming);
+  }
+  completed(id: string, size: number) {
+    if (size <= limit || this.oversized === id) return;
+    this.oversized = id;
+    this.fail(id, "This file is too large for this phone. It stays in the cloud browser.");
   }
   failed(id: string, missing = false) {
     const file = this.files.get(id);
@@ -142,7 +149,10 @@ export class HostedDownloads {
       this.discard(id);
       entry = undefined;
     }
-    if (size > limit) return this.fail(id, "This file is larger than the 512 MB limit.");
+    if (size > limit) {
+      this.completed(id, size);
+      return false;
+    }
     if (!entry) {
       if (this.files.size >= 3) return this.fail(id, "Finish another download first.");
       let dir: Directory | undefined;

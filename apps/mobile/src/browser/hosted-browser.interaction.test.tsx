@@ -181,6 +181,23 @@ it("uses the top-level native carrier once, checks the sender and hides a backgr
     message("https://other.example/", piece);
     message(current, { ...piece, tabId: "other" });
     expect(native.write).not.toHaveBeenCalled();
+    const tooLarge = {
+      t: "download",
+      tabId: "one",
+      id: "big",
+      name: "export.zip",
+      state: "done",
+      received: 536870913,
+      total: 536870913,
+    };
+    message(current, tooLarge);
+    expect(container.textContent).toContain(
+      "This file is too large for this phone. It stays in the cloud browser.",
+    );
+    expect(native.write).not.toHaveBeenCalled();
+    act(() => container.querySelector("button")!.click());
+    message(current, tooLarge);
+    expect(container.textContent).not.toContain("too large");
     message(current, piece);
     expect(native.write).toHaveBeenCalledWith("Ym9vaw==", { encoding: "base64", append: true });
     expect(native.injectJavaScript).toHaveBeenLastCalledWith(

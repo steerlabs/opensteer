@@ -108,6 +108,7 @@ export function NativeFrame({
   }, [downloads, foreground, shown, phase, pending]);
   useLayoutEffect(() => {
     if (download?.state === "failed") downloads.failed(download.id, download.missing);
+    if (download?.state === "done") downloads.completed(download.id, download.total);
   }, [downloads, download]);
   const retryMessage = hostedRetryMessage(phase);
   const mismatch = !browser.frame.watch && !!tabId && browser.inputTab() !== browser.guest(tabId);

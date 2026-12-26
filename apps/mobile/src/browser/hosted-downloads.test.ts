@@ -213,3 +213,14 @@ it("trims spaces and dots exposed by taking the last 60 code points", () => {
   expect(downloads.ready?.name).toBe("a".repeat(50) + ".pdf");
   downloads.clear();
 });
+
+it("replaces a paused notice with one size notice when a large file finishes in the cloud", () => {
+  const downloads = new HostedDownloads(() => {});
+  downloads.interrupt("big");
+  downloads.completed("big", 512 * 1024 * 1024 + 1);
+  expect(downloads.error).toContain("too large");
+  downloads.dismiss();
+  downloads.completed("big", 512 * 1024 * 1024 + 1);
+  downloads.completed("boundary", 512 * 1024 * 1024);
+  expect(downloads.error).toBeNull();
+});
