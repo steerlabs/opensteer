@@ -136,3 +136,14 @@ describe("a plugin server on a phone", () => {
     expect(sent).toEqual([expect.objectContaining({ type: "host.apps.sync", apps: [] })]);
   });
 });
+
+it("never sends a private preview to an older Runner or treats it as a plugin", async () => {
+  const { tunnel: hub, sent } = tunnel({});
+  await expect(
+    hub.connect(
+      { appId, preview: true, targetRunnerId: secondMac, port: 5173 },
+      AbortSignal.timeout(500),
+    ),
+  ).rejects.toThrow("Update");
+  expect(sent).toEqual([]);
+});

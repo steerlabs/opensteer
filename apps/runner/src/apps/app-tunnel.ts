@@ -1,3 +1,4 @@
+import { connectTaskPreview } from "./task-preview.js";
 import { once } from "node:events";
 import { connect, type Socket } from "node:net";
 import { pipeline } from "node:stream";
@@ -12,6 +13,7 @@ export async function openAppTunnel(
   port: number,
   signal: AbortSignal,
   setupSignal: AbortSignal,
+  kind: "app" | "preview" = "app",
 ): Promise<{ readonly done: Promise<void> }> {
   signal.throwIfAborted();
   const path = `${hostInternalRoutePaths.appTunnel}?ticket=${encodeURIComponent(ticket)}`;
@@ -34,9 +36,13 @@ export async function openAppTunnel(
   signal.addEventListener("abort", abort, { once: true });
   try {
     await once(ws, "open", { signal: AbortSignal.any([signal, setupSignal]) });
-    const tcp = connect({ host: "127.0.0.1", port });
+    const setup = AbortSignal.any([signal, setupSignal]);
+    const tcp =
+      kind === "preview"
+        ? await connectTaskPreview(port, Number(hostTransport.origin.port), setup)
+        : connect({ host: "127.0.0.1", port });
     plugin = tcp;
-    const connected = once(tcp, "connect", { signal: AbortSignal.any([signal, setupSignal]) });
+    const connected = kind === "preview" ? undefined : once(tcp, "connect", { signal: setup });
     const stream = createWebSocketStream(ws, { highWaterMark: 16 * 1_024 });
     const done = new Promise<void>((resolve) => {
       pipeline(stream, tcp, stream, () => {

@@ -33,7 +33,7 @@ export const RunnerAppResultSchema = z.strictObject({
   fence: TaskRuntimeFenceSchema,
   ok: z.boolean(),
   generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  port: z.number().int().min(49152).max(65535).optional(),
+  port: z.number().int().min(1024).max(65535).optional(),
   reason: z.enum(["port_in_use", "termination_unknown", "data_removal_failed"]).optional(),
   error: z.string().max(2_000).optional(),
   logTail: z.string().max(16_384).optional(),
@@ -63,6 +63,15 @@ export const HostAppRequestSchema = z.discriminatedUnion("type", [
     removeData: z.literal(true).optional(),
   }),
   z.strictObject({ ...request, type: z.literal("host.app.cancel"), appId: PublishedAppIdSchema }),
+  // A person's task preview has no launch spec, folder, or choice of host.
+  z.strictObject({
+    ...request,
+    type: z.literal("host.app.preview"),
+    appId: PublishedAppIdSchema,
+    generation,
+    port: z.number().int().min(1024).max(65535),
+    ticket: z.string().min(1).max(200),
+  }),
 ]);
 export type HostAppRequest = z.infer<typeof HostAppRequestSchema>;
 export const HostAppsSyncSchema = z.strictObject({

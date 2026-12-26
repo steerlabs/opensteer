@@ -57,6 +57,7 @@ export interface PluginRunnerConnection {
    * which its strict frames refuse by ending its connection.
    */
   readonly withoutPluginServers?: string;
+  readonly taskPreview?: true;
 }
 
 /**
@@ -211,13 +212,21 @@ export class PluginTunnel {
 
   /** Opens one exchange to the exact running spec; a connect never starts a server. */
   async connect(
-    spec: AppRuntimeSpec,
+    spec:
+      | AppRuntimeSpec
+      | {
+          readonly preview: true;
+          readonly appId: AppId;
+          readonly targetRunnerId: RunnerId;
+          readonly port: number;
+        },
     signal: AbortSignal,
     expectedConnection?: RunnerConnectionId,
   ): Promise<{ stream: Duplex; port: number }> {
     const count = this.#counts.get(spec.appId) ?? 0;
     if (count >= 64) throw new PluginTunnelError("Too many requests to this app");
-    const computerId = spec.targetRunnerId ?? spec.folder.computerId;
+    const computerId =
+      "preview" in spec ? spec.targetRunnerId : (spec.targetRunnerId ?? spec.folder.computerId);
     const connection = this.#runners.appConnection(computerId);
     if (!connection || (expectedConnection && connection.connectionId !== expectedConnection))
       throw new PluginTunnelError("The app's computer is not connected");
@@ -225,6 +234,10 @@ export class PluginTunnel {
     // Kept for 0.1.808: its strict frames refuse this tree's spec, and it was sent no start.
     if (connection.withoutPluginServers)
       throw new PluginTunnelError(connection.withoutPluginServers);
+    if ("preview" in spec && (!connection.taskPreview || connection.withoutApps))
+      throw new PluginTunnelError(
+        "Update Opensteer on the task’s computer to preview a dev server.",
+      );
     this.#counts.set(spec.appId, count + 1);
     const release = () => {
       const n = this.#counts.get(spec.appId) ?? 1;
@@ -258,7 +271,16 @@ export class PluginTunnel {
         await this.#runners.requestApp(
           computerId,
           connection.connectionId,
-          { type: "host.app.connect", requestId: randomUUID(), spec, ticket },
+          "preview" in spec
+            ? {
+                type: "host.app.preview",
+                requestId: randomUUID(),
+                appId: spec.appId,
+                generation: 1,
+                port: spec.port,
+                ticket,
+              }
+            : { type: "host.app.connect", requestId: randomUUID(), spec, ticket },
           setup,
         ),
       );

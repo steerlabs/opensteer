@@ -2539,6 +2539,7 @@ export class RunnerRegistry {
         phone?: true;
         withoutApps?: true;
         withoutPluginServers?: string;
+        taskPreview?: true;
       }
     | undefined {
     const connection = this.#byRunner.get(computerId);
@@ -2551,6 +2552,9 @@ export class RunnerRegistry {
       signal: connection.disconnected.controller.signal,
       ...(phone ? { phone: true as const } : {}),
       ...(connection.identity.environmentIds.length ? {} : { withoutApps: true as const }),
+      ...(connection.identity.capabilities.includes("task-preview-v1")
+        ? { taskPreview: true as const }
+        : {}),
       // Kept for 0.1.808: a Runner that cannot run the plugin servers this tree places.
       ...(!phone && !connection.identity.capabilities.includes(pluginServersCapability)
         ? { withoutPluginServers: pluginServersUpdateReason }

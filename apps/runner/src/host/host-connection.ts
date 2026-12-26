@@ -2209,6 +2209,7 @@ function finishingWork(message: RunnerWorkMessage): boolean {
 export const stoppedWorkAllowed = {
   "host.app.cancel": false,
   "host.app.connect": false,
+  "host.app.preview": false,
   "host.app.start": false,
   "host.app.stop": false,
   "host.apps.sync": false,
@@ -2623,6 +2624,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
       }
       case "host.app.start":
       case "host.app.connect":
+      case "host.app.preview":
       case "host.app.stop":
       case "host.app.cancel":
         void this.#answerAppRequest(message).catch(() => this.#options.fail("App response failed"));
@@ -3245,7 +3247,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
     const generation =
       request.type === "host.app.start" || request.type === "host.app.connect"
         ? request.spec.generation
-        : request.type === "host.app.stop"
+        : request.type === "host.app.stop" || request.type === "host.app.preview"
           ? request.generation
           : request.fence.bindingGeneration;
     const echo = {
@@ -3297,17 +3299,20 @@ export class AgentsWorkSession implements RunnerWorkSession {
       if ([...this.#appRequests.values()].filter((entry) => entry.appId === appId).length > 64)
         throw new Error("Too many app tunnels");
       // A connect opens only the exact running generation's port; it never starts a server.
-      if (!manager.running(request.spec)) throw new Error("This app's server is not running");
+      if (request.type === "host.app.connect" && !manager.running(request.spec))
+        throw new Error("This app's server is not running");
+      const port = request.type === "host.app.preview" ? request.port : request.spec.port;
       const tunnel = await openAppTunnel(
         this.#options.hostTransport,
         request.ticket,
-        request.spec.port,
+        port,
         AbortSignal.any([this.#signal, controller.signal]),
         signal,
+        request.type === "host.app.preview" ? "preview" : "app",
       );
       retained = true;
       void tunnel.done.finally(() => this.#appRequests.delete(request.requestId));
-      await this.#sendAppReport({ ...echo, ok: true, port: request.spec.port });
+      await this.#sendAppReport({ ...echo, ok: true, port });
     } catch (error) {
       if (request.type === "host.app.cancel") return;
       const logTail =
@@ -3597,6 +3602,7 @@ function reachOnlyWorkSession(
             error: notRunningAgents,
           });
           return;
+        case "host.app.preview":
         case "host.app.stop":
           await sink.send({
             type: "runner.app.result",
@@ -4037,6 +4043,7 @@ function hostMessageFence(message: PostAuthenticationHostMessage): RunnerConnect
   switch (message.type) {
     case "host.app.start":
     case "host.app.connect":
+    case "host.app.preview":
     case "host.app.stop":
     case "host.app.cancel":
     case "host.apps.sync":
@@ -4085,6 +4092,9 @@ export function runnerCapabilities(
     // Kept for 0.1.808: tells a Home this Runner runs the plugin servers it places. Removal order:
     // advertised until no supported Home gates on it (`pluginServersCapability`).
     pluginServersCapability,
+    ...(process.platform === "darwin" || process.platform === "linux"
+      ? ["task-preview-v1" as const]
+      : []),
     "native-session-continuation-v1",
     "requester-time-zone-v1",
     "message-origin-v1",
