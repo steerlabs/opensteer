@@ -515,9 +515,12 @@ export class HostedHome {
   ) {
     const browser = this.check(ownerId, input.browserId);
     const { catalog } = browser;
-    const watch = input.watch
+    if (!input.watch && input.update && this.earlier) throw unavailable();
+    const request = input.watch
       ? { watch: true, tab: await catalog.watch(TabIdSchema.parse(input.tabId)) }
-      : {};
+      : input.update
+        ? { update: input.update }
+        : {};
     const db = catalog.store.database;
     const session = await db.transaction().execute(async (tx) => {
       const current = await tx
@@ -564,7 +567,7 @@ export class HostedHome {
     const reply = await this.#ask(
       browser,
       "open",
-      { ...session, ...watch, ...(parent !== undefined && { parent }) },
+      { ...session, ...request, ...(parent !== undefined && { parent }) },
       signal,
       !input.watch,
     ).catch((error: unknown) => {

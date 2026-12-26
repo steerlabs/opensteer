@@ -183,6 +183,10 @@
       "watch": {
        "type": "boolean",
        "const": false
+      },
+      "update": {
+       "type": "string",
+       "pattern": "^(check|follow|[a-f0-9]{32})$"
       }
      },
      "required": [
@@ -21263,6 +21267,10 @@
       "waiting": {
        "type": "string",
        "maxLength": 80
+      },
+      "update": {
+       "type": "string",
+       "pattern": "^(none|busy|pending|opened|[a-f0-9]{32})$"
       }
      },
      "required": [

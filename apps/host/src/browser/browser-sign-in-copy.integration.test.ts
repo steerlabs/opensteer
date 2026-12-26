@@ -2460,7 +2460,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
       });
 
       // An older Cloud browser refusing Storage.getCookies / Storage.setCookies reports
-      // cloud-browser-outdated (distinct from a Mac/Runner's runtime-outdated).
+      // the side that refused, even if both choices are cloud profiles.
       f.setCloudOutdated(true);
       await expect(
         f.sources.copySignIns({
@@ -2469,7 +2469,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
           to: f.macAId,
           idempotencyKey: `cloud-outdated-read-${randomUUID()}`,
         }),
-      ).rejects.toMatchObject({ code: "conflict", reason: "cloud-browser-outdated" });
+      ).rejects.toMatchObject({ code: "conflict", reason: "cloud-browser-outdated-source" });
 
       f.macJars.set(f.macAId, [cookie("example.com", "sid", "1")]);
       await expect(
@@ -2479,7 +2479,7 @@ describeStore("browser.sign-in.copy (profile-to-profile transfer)", (it) => {
           to: f.cloudProfileId,
           idempotencyKey: `cloud-outdated-write-${randomUUID()}`,
         }),
-      ).rejects.toMatchObject({ code: "conflict", reason: "cloud-browser-outdated" });
+      ).rejects.toMatchObject({ code: "conflict", reason: "cloud-browser-outdated-target" });
     } finally {
       for (const close of closeChromes) await close();
       await f.cleanup();

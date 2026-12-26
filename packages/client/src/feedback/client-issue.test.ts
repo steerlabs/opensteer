@@ -118,6 +118,14 @@ describe("safe client issues", () => {
     ],
     ["browser-placement-ambiguous", "Not copied. Choose a computer for this profile."],
     ["cloud-browser-outdated", "This cloud browser needs an update. For now, sign in on the site."],
+    [
+      "cloud-browser-outdated-source",
+      "This cloud browser needs an update. For now, sign in on the site.",
+    ],
+    [
+      "cloud-browser-outdated-target",
+      "This cloud browser needs an update. For now, sign in on the site.",
+    ],
     ["runtime-outdated", "Not copied. Update Opensteer on that computer, then copy again."],
   ])(
     "explains a browser sign-in copy refusal by its reason, never the Host's text (%s)",

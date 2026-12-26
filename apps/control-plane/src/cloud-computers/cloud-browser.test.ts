@@ -1,3 +1,4 @@
+import { HostedUpdateReplySchema } from "@opensteer/protocol/browser";
 import { expect, it } from "vitest";
 import { z } from "zod";
 import fixture from "../../../../packages/control-plane-protocol/fixtures/cloud-browser/controller.json" with { type: "json" };
@@ -32,7 +33,14 @@ const replies = {
     200: z.union([issued, z.strictObject({ provisioned: z.literal(true) })]),
     409: z.union([stopped, z.strictObject({ conflict: z.literal(true) })]),
   },
-  "/open": { 200: z.union([issued, z.strictObject({ asleep: z.literal(true) })]), 409: stopped },
+  "/open": {
+    200: z.union([
+      issued,
+      z.strictObject({ asleep: z.literal(true) }),
+      z.strictObject({ update: HostedUpdateReplySchema }),
+    ]),
+    409: stopped,
+  },
   "/agent": { 200: issued, 409: stopped },
   "/end": {
     200: z.strictObject({ ended: z.literal(true) }),

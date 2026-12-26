@@ -519,6 +519,11 @@ it("asks Account for the presenting page on this open only", async () => {
     const input = { watch: false as const, browserId: f.catalog.browserId };
     await f.home.open(f.catalog.ownerId, f.id, input, undefined, parent);
     expect(f.call.mock.calls.at(-1)?.[1]).toMatchObject({ parent });
+    for (const update of ["check", "a".repeat(32), "follow"]) {
+      f.call.mockResolvedValueOnce({ waiting: "update", update: "pending" });
+      await f.home.open(f.catalog.ownerId, f.id, { ...input, update }, undefined, parent);
+      expect(f.call.mock.calls.at(-1)?.[1]).toMatchObject({ parent, update });
+    }
     await f.open();
     expect(f.call.mock.calls.at(-1)?.[1]).not.toHaveProperty("parent");
   } finally {

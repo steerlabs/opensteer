@@ -8188,7 +8188,9 @@ export class BrowserService {
       if (hosted) {
         const read = await this.#withHostedCdp(hosted, (cdp) => cdp.readCookies());
         if (typeof read === "string")
-          throw profileTransferError(read === "runtime-outdated" ? "cloud-browser-outdated" : read);
+          throw profileTransferError(
+            read === "runtime-outdated" ? "cloud-browser-outdated-source" : read,
+          );
         jar = read;
       } else {
         jar = await this.#withProfileBroker(ownerId, profileId, async (broker) => {
@@ -8253,11 +8255,11 @@ export class BrowserService {
       const applied = await this.#applyHostedSitesCookies(hosted, entries);
       if (typeof applied === "string")
         throw profileTransferError(
-          applied === "runtime-outdated" ? "cloud-browser-outdated" : applied,
+          applied === "runtime-outdated" ? "cloud-browser-outdated-target" : applied,
         );
       if (applied.status !== "applied")
         throw profileTransferError(
-          applied.status === "runtime-outdated" ? "cloud-browser-outdated" : applied.status,
+          applied.status === "runtime-outdated" ? "cloud-browser-outdated-target" : applied.status,
         );
       return { copied: applied.copied, skipped: applied.skipped };
     }
@@ -10555,13 +10557,17 @@ function noCloudBrowser() {
 }
 
 function profileTransferError(
-  status: "cloud-browser-outdated" | "runtime-outdated" | "session-closed",
+  status:
+    | "cloud-browser-outdated-source"
+    | "cloud-browser-outdated-target"
+    | "runtime-outdated"
+    | "session-closed",
 ): OpensteerError {
   return raisedBeforeEffect(
-    status === "cloud-browser-outdated"
+    status === "cloud-browser-outdated-source" || status === "cloud-browser-outdated-target"
       ? new OpensteerError({
           code: "conflict",
-          reason: "cloud-browser-outdated",
+          reason: status,
           message: "This cloud browser needs an update before it can copy sign-ins.",
         })
       : status === "runtime-outdated"

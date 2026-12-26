@@ -1345,8 +1345,17 @@ const hostedTabId = z
   .max(256)
   .refine((id) => !id.includes("\0"));
 const hostedLocation = { url: z.string().max(8192), title: z.string().max(4096) };
+/** The offer identifies a single live run. Following a close cannot request another one. */
+export const HostedUpdateRequestSchema = z.string().regex(/^(check|follow|[a-f0-9]{32})$/);
+export const HostedUpdateReplySchema = z
+  .string()
+  .regex(/^(none|busy|pending|opened|[a-f0-9]{32})$/);
 export const HostedOpenSchema = z.discriminatedUnion("watch", [
-  z.strictObject({ browserId: hostedBrowserIdSchema, watch: z.literal(false) }),
+  z.strictObject({
+    browserId: hostedBrowserIdSchema,
+    watch: z.literal(false),
+    update: HostedUpdateRequestSchema.optional(),
+  }),
   z.strictObject({
     browserId: hostedBrowserIdSchema,
     watch: z.literal(true),
@@ -1355,7 +1364,7 @@ export const HostedOpenSchema = z.discriminatedUnion("watch", [
 ]);
 export const HostedOpenResultSchema = z.union([
   z.strictObject({ url: z.url({ protocol: /^https$/ }) }),
-  z.strictObject({ waiting: z.string().max(80) }),
+  z.strictObject({ waiting: z.string().max(80), update: HostedUpdateReplySchema.optional() }),
   z.strictObject({ asleep: z.literal(true) }),
   z.strictObject({ signedOut: z.literal(true) }),
   z.strictObject({ closed: z.literal(true) }),

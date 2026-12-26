@@ -368,6 +368,45 @@ integration("Cloud browser lifetime", () => {
       open: () => service.open(deploymentId, input),
     };
   }
+  it("keeps an update on the current named browser and rechecks the person before reporting it", async () => {
+    const { input, browserId, open, session } = await prepare();
+    const update = (request: string, parent = f.portalOrigin.origin) =>
+      service.open(deploymentId, { ...input, update: request, parent }, browserId);
+    const ticket = "a".repeat(32);
+    expect(await service.open(deploymentId, { ...input, update: "check" })).toEqual({
+      closed: true,
+    });
+    expect(await update("check")).not.toHaveProperty("update", ticket);
+    expect(writes()).toEqual([]);
+    expect(await open()).toHaveProperty("url");
+    controller.mockClear();
+    for (const request of ["check", ticket, "follow"])
+      await expect(update(request, "https://other.example")).rejects.toMatchObject({
+        code: "bad_request",
+      });
+    expect(writes()).toEqual([]);
+    controller.mockResolvedValueOnce({ update: ticket });
+    expect(await update("check")).toEqual({ waiting: "update", update: ticket });
+    expect(bodyOf("/open", writes()[0])).toMatchObject({ browser: browserId, update: "check" });
+    expect(bodyOf("/open", writes()[0])).not.toHaveProperty("login");
+    controller.mockResolvedValueOnce({ update: "pending" });
+    expect(await update(ticket)).toEqual({ waiting: "update", update: "pending" });
+    expect(bodyOf("/open", writes()[1])).toMatchObject({ browser: browserId, update: ticket });
+    expect(bodyOf("/open", writes()[1])).not.toHaveProperty("login");
+    // An old controller can send an ordinary viewer URL. It is never update evidence.
+    expect(await update("follow")).toEqual({ waiting: "opening" });
+    controller.mockImplementationOnce(async () => {
+      await db.deleteFrom("authSessions").where("id", "=", session.id).execute();
+      return { update: "opened" };
+    });
+    expect(await update("follow")).toEqual({ signedOut: true });
+    for (const request of writes()) expect(bodyOf("/open", request)).not.toHaveProperty("parent");
+    for (const request of writes().slice(2))
+      expect(bodyOf("/open", request)).toHaveProperty("login");
+    expect(await update(ticket)).toEqual({ signedOut: true });
+    expect(writes()).toHaveLength(4);
+  });
+
   it("takes a free exit at the first open, keeps it, and gives a used one out only with a new password", async () => {
     const { id, open } = await prepare(false);
     const input = {
