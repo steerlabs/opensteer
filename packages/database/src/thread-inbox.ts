@@ -81,7 +81,6 @@ import {
   placeInputFailure,
   ContentPartSchema,
   MessageContentSchema,
-  MessageIdSchema,
   MessageAuthorSchema,
   nonTerminalRunStatuses,
   normalizeThreadFolder,
@@ -3123,34 +3122,6 @@ export async function enqueueThreadInputInTransaction(
     }
     return replayThreadInput(transaction, existing);
   }
-  // A tick that released a limit hold by reusing an older input has a
-  // command receipt of its own. The input may already have been delivered.
-  if (request.source.kind === "trigger") {
-    const receipt = await findCommandByIdempotency(
-      transaction,
-      request.requestedBy,
-      request.idempotencyKey,
-    );
-    if (receipt) {
-      const saved = z
-        .object({ messageId: MessageIdSchema, requestFingerprint: z.string() })
-        .safeParse(receipt.payload);
-      if (
-        receipt.type !== "thread.sendMessage" ||
-        !saved.success ||
-        saved.data.requestFingerprint !== requestFingerprint
-      )
-        throw idempotencyConflict(request.idempotencyKey);
-      const reused = await transaction
-        .selectFrom("threadInputs")
-        .selectAll()
-        .where("messageId", "=", saved.data.messageId)
-        .where("threadId", "=", request.threadId)
-        .where("requestedBy", "=", request.requestedBy)
-        .executeTakeFirstOrThrow();
-      return replayThreadInput(transaction, reused);
-    }
-  }
   // Preferences precede Runs and Threads in lock order. A replay never writes them again.
   if (request.execution && request.source.kind === "human")
     await transaction
@@ -3397,25 +3368,7 @@ export async function enqueueThreadInputInTransaction(
     thread = { ...thread, inputQueuePaused: false, inputQueuePausedBy: null };
     await publishRunQueue(transaction, thread.id);
     if (waiting) {
-      // Releasing the hold spends this tick, even if the reply never arrives.
-      await transaction
-        .insertInto("commands")
-        .values({
-          id: createId("command"),
-          type: "thread.sendMessage",
-          requestedBy: request.requestedBy,
-          idempotencyKey: request.idempotencyKey,
-          environmentId: thread.environmentId,
-          threadId: thread.id,
-          runId: null,
-          actorPrincipalId: facts.actorPrincipalId,
-          authoritySource: jsonValue(facts.authoritySource),
-          status: "succeeded",
-          dispatcherId: null,
-          lastError: null,
-          payload: jsonValue({ messageId: waiting.messageId, requestFingerprint }),
-        })
-        .execute();
+      // A fresh tick with the same words needs no second message.
       await refreshInputQueue(transaction, thread.id);
       await ensureQueuedRun(transaction, thread);
       return { ...(await replayThreadInput(transaction, waiting)), inputQueuePaused: false };
