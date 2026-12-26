@@ -76,6 +76,13 @@ a.devices-main__open:focus-visible {
   font-size: var(--text-lg);
 }
 
+.main-hold__actions {
+  display: flex;
+  flex-direction: column;
+  align-self: center;
+  gap: var(--space-4);
+}
+
 .main-hold__stop {
   flex: none;
   align-self: center;

@@ -12,6 +12,7 @@ const rows = (scene?: Parameters<typeof mockMainComputerStatus>[0]) =>
     computer,
     onChange: vi.fn(),
     onStop: vi.fn(),
+    onCloud: vi.fn(),
   });
 const words = (list: readonly NativeSettingsRow[]) =>
   list.map((row) => ("detail" in row && row.detail ? `${row.label} · ${row.detail}` : row.label));
@@ -31,11 +32,35 @@ describe("the phone's main computer rows", () => {
       expect(words(rows(scene))).toEqual([
         "Studio Mac",
         "Your Cloud Computer is ready · When you switch, running tasks stop and Opensteer is back in a minute or two. Sign in to your AI accounts there once.",
+        "Switch",
+        "Stop",
         "Change…",
       ]);
     expect(words(rows("cloud-copying"))[1]).toBe(
       "Getting your Cloud Computer ready · Copying your files there while you work · 46%",
     );
+  });
+
+  it("offers preparation and a separate Stop on Devices", () => {
+    const onCloud = vi.fn();
+    for (const [scene, label, action] of [
+      ["cloud-offered", "Get it ready", "prepare"],
+      ["cloud-copying", "Stop", "stop"],
+      ["cloud-ready", "Switch", "switch"],
+      ["cloud-ready", "Stop", "stop"],
+    ] as const) {
+      const list = mainComputerRows({
+        status: status(scene),
+        computer,
+        onChange: vi.fn(),
+        onStop: vi.fn(),
+        onCloud,
+      });
+      const button = list.find((row) => row.label === label);
+      expect(button?.kind).toBe("button");
+      if (button?.kind === "button") button.onPress();
+      expect(onCloud).toHaveBeenLastCalledWith(action, "cc_mock_ready");
+    }
   });
 
   it("says where Opensteer moves and the step, with Stop until it is stopping", () => {
@@ -54,6 +79,7 @@ describe("the phone's main computer rows", () => {
       computer,
       onChange: vi.fn(),
       onStop: vi.fn(),
+      onCloud: vi.fn(),
       onResume,
     });
     expect(words(list)[0]).toContain("Restored from a backup");

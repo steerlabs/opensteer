@@ -44,7 +44,11 @@ import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings
 import { ChangeMainComputer } from "./change-main-computer.js";
 import { selectMachinesLoaded } from "./device-page-model.js";
 import { mainComputerRows } from "./main-computer-model.js";
-import { mainComputerWords } from "@opensteer/client/computers";
+import {
+  mainComputerWords,
+  waitingCloudComputerCommand,
+  type WaitingCloudAction,
+} from "@opensteer/client/computers";
 import { useSettingsHost } from "./use-settings-host.js";
 import { shareMacLink } from "./welcome-model.js";
 
@@ -106,6 +110,15 @@ export function DevicesSettingsController(): ReactNode {
             restoreId,
             idempotencyKey: mutationIdempotencyKey("main-computer-restore-resume"),
           }),
+  });
+  const cloudChoice = useScreenAction(host, "main-computer-cloud", {
+    label: "change your Cloud Computer",
+    done: "changed",
+    happened: "your Cloud Computer changed",
+    execute: ({ action, computerId }: { action: WaitingCloudAction; computerId: string }) =>
+      host === null
+        ? Promise.reject(new Error("No Opensteer is open."))
+        : host.dispatch(waitingCloudComputerCommand(action, computerId)),
   });
   const stopMove = useScreenAction(host, "main-computer-change-cancel", {
     label: "stop moving Opensteer",
@@ -226,7 +239,9 @@ export function DevicesSettingsController(): ReactNode {
 
   const answer =
     failure === null
-      ? settingsFooter(resumeRestore.line ?? signOutDevice.line ?? stopMove.line)
+      ? settingsFooter(
+          resumeRestore.line ?? signOutDevice.line ?? stopMove.line ?? cloudChoice.line,
+        )
       : { text: failure, tone: "danger" as const };
   const mainName =
     snapshot?.machines.find((machine) => machine.kind === "home")?.name ?? deploymentName;
@@ -317,6 +332,7 @@ export function DevicesSettingsController(): ReactNode {
             computer: section.rows[0],
             onChange: live ? () => setChanging(true) : null,
             onStop: stop,
+            onCloud: (action, computerId) => void cloudChoice.run({ action, computerId }),
             onResume: (id) => void resumeRestore.run(id),
           }),
         }

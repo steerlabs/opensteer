@@ -108,7 +108,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `device.exit.enable` | a paired desktop | identity | ask | ask | ask | nf | The person approves the exit change |
 | `device.exit.disable` | a paired desktop | identity | nf | nf | nf | nf | Owner only |
 
-## Remote access, account link, sign-ins (12)
+## Remote access, account link, sign-ins (13)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -119,6 +119,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `personal.accountLink.complete` | same | identity | nf | nf | nf | nf | Proof is exchanged only on the signed-in Account screen. |
 | `personal.accountLink.resume` | same | identity | ask | ask | ask | nf |  |
 | `personal.accountLink.unlink` | same | identity | ask | ask | ask | nf |  |
+| `mainComputer.change.prepare` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.change.start` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.restore.resume` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `mainComputer.change.notNow` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
