@@ -17,10 +17,11 @@ const offer = (
   here: EnvironmentSummary,
   thread: { folder?: string; environmentId?: string } = {},
   automations?: Parameters<typeof continueOnMainOffer>[0]["automations"],
+  onto = main,
 ) =>
   continueOnMainOffer({
     automations,
-    environments: [main, here],
+    environments: [onto, here],
     runQueue: [],
     thread: {
       id: "thr_1",
@@ -71,4 +72,12 @@ it("offers to go on at the main computer while a task's own computer is away", (
   );
   expect(offer(environment("Studio Mac"))).toBeNull();
   expect(offer(mac, { environmentId: main.id })).toBeNull();
+});
+
+it("says nothing while the main computer takes over, as right after a switch: the task goes on there by itself", () => {
+  const mac = environment("Studio Mac", { connected: false });
+  const onto = (patch: Partial<EnvironmentSummary>) => offer(mac, {}, [], { ...main, ...patch });
+  expect(onto({ takingOver: true })).toBeNull();
+  expect(onto({ connected: false, takingOver: true })).toBeNull();
+  expect(onto({})?.action).toBe("Continue on Cloud Computer");
 });
