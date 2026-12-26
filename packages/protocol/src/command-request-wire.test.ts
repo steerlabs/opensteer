@@ -140,3 +140,19 @@ describe("a command Request on the wire", () => {
     expect(approve({ command: {} })).toBe(false);
   });
 });
+
+it("accepts a move, never a separate command to start copying files", () => {
+  const commands = hostApi["commands.dispatch"].payload;
+  const idempotencyKey = "move-to-cloud";
+  const computerId = "cc_1";
+  const move = {
+    type: "mainComputer.change.start",
+    idempotencyKey,
+    target: { kind: "cloud-computer", computerId },
+  };
+  expect(commands.safeParse(move).success).toBe(true);
+  expect(
+    commands.safeParse({ type: "mainComputer.change.prepare", idempotencyKey, computerId }).success,
+  ).toBe(false);
+  expect(commands.safeParse({ ...move, ifReady: true }).success).toBe(false);
+});
