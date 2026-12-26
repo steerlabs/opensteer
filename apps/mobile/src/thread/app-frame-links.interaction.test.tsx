@@ -394,6 +394,16 @@ it("shows a conversation's localhost link only in its private preview and closes
   });
   expect(preview).toHaveBeenCalledWith({ threadId, port: 5173, path: "/dev", theme: "dark" });
   expect(webViews.at(-1)!.source).toEqual({ uri: entryUrl });
+  const view = webViews.at(-1)!;
+  for (const navigationType of [undefined, "click"]) {
+    expect(
+      view.onShouldStartLoadWithRequest!({
+        url: "https://outside.example.test/",
+        isTopFrame: true,
+        navigationType,
+      } as Parameters<NonNullable<WebViewProps["onShouldStartLoadWithRequest"]>>[0]),
+    ).toBe(false);
+  }
   expect(open).not.toHaveBeenCalled();
   expect(linking.openURL).not.toHaveBeenCalled();
   act(() => roots.pop()!.unmount());

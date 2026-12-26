@@ -8,7 +8,7 @@ import { color } from "../theme.js";
 import { useIsolationProps } from "./app-frame.js";
 
 function Page({ url }: { url: string }) {
-  const props = useIsolationProps(url, { uri: url }, () => {});
+  const props = useIsolationProps(url, { uri: url }, null);
   return <WebView {...props} style={{ flex: 1 }} />;
 }
 

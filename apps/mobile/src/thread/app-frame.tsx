@@ -222,7 +222,7 @@ const renderAppLoading = () => <ActivityIndicator accessibilityLabel="Loading ap
 export function useIsolationProps(
   url: string,
   source: FrameSource,
-  open: (url: string) => void,
+  open: ((url: string) => void) | null,
 ): WebViewProps {
   return useMemo(
     () => ({
@@ -245,13 +245,14 @@ export function useIsolationProps(
       onShouldStartLoadWithRequest: (request): boolean => {
         if (request.url === "about:blank" || isAppNavigation(request.url, url)) return true;
         if (
+          open &&
           request.isTopFrame !== false &&
           (request.navigationType === "click" || request.navigationType === undefined)
         )
           openExternal(request.url);
         return false;
       },
-      onOpenWindow: (event) => open(event.nativeEvent.targetUrl),
+      onOpenWindow: (event) => open?.(event.nativeEvent.targetUrl),
     }),
     [open, source, url],
   );
