@@ -27,7 +27,10 @@ export type CantOpenReason =
   | "cloud-stopped";
 
 export interface Opensteer {
+  /** `entry.name` is the Opensteer's own name: it keeps that of its first computer after a move. */
   readonly entry: AccountDeploymentDirectoryEntry;
+  /** The computer it runs on now, by the name that one told the Account; null until it did. */
+  readonly computer: string | null;
   /** What it runs on. Kept when it can't be opened, so the words fit the computer. */
   readonly kind: "cloud" | "computer" | "server";
   /** How it opens now, or why it can't. */
@@ -87,7 +90,10 @@ export function openableOpensteers(
     const computer = runningCloudComputer(entry, computers);
     const kind = opensteerKind(entry, computers);
     const cloud = kind === "cloud";
-    const one = (reach: Opensteer["reach"]): Opensteer[] => [{ entry, kind, reach }];
+    const name = entry.mainComputer?.name ?? null;
+    const one = (reach: Opensteer["reach"]): Opensteer[] => [
+      { entry, computer: name, kind, reach },
+    ];
     // Before anything else: a stopped Cloud Computer answers nowhere, at its address or not.
     if (computer?.status === "suspended" || computer?.status === "needs_attention")
       return one({ cant: "cloud-stopped" });

@@ -17,6 +17,10 @@ const exceptions: Record<string, { counts: Record<string, number>; reason: strin
     reason:
       "The Home configuration identifies its physical host form, independently of Deployment policy.",
   },
+  "packages/control-plane-protocol/src/cant-open-copy.ts": {
+    counts: { kind: 1 },
+    reason: "Where the computer has no known name, a server is called one and not a computer.",
+  },
   "apps/web/src/components/devices/home-facts.tsx": {
     counts: { "home.kind": 1 },
     reason: "The server facts row is selected by the projected Home kind.",

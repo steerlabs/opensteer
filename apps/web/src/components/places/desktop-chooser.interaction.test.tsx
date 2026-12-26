@@ -53,6 +53,7 @@ async function mount(
     readonly select?: () => Promise<undefined>;
     readonly opensItself?: (deploymentId: string) => boolean;
     readonly selected?: string;
+    readonly mainComputer?: object;
   } = {},
 ) {
   const snapshotOf = (deployments: readonly ReturnType<typeof place>[]) =>
@@ -77,6 +78,7 @@ async function mount(
         deployments.find(({ id, status }) => status === "connected" || id === options.selected)
           ?.id ?? null,
       unavailable: [],
+      ...(options.mainComputer ? { mainComputer: options.mainComputer } : {}),
     });
   const select = vi.fn(options.select ?? (async () => undefined));
   const checkDeployments = vi.fn(async () => undefined);
@@ -139,26 +141,44 @@ describe("a saved sign-in that can't be read", () => {
 
 describe("an account with one Opensteer", () => {
   it("is never a list: a place that is ready opens by itself, with nothing to press", async () => {
-    const lab = place();
+    const lab = place({ computer: "Studio Mac" });
     const fixture = await mount([lab], {}, { select: unanswered });
     expect(fixture.select).toHaveBeenCalledExactlyOnceWith({ deploymentId: lab.id });
     expect(document.querySelector("h1")?.textContent).toBe("Opening Opensteer…");
-    expect(document.body.textContent).toContain("Your agents run on Lab server.");
+    expect(document.body.textContent).toContain("Your agents run on Studio Mac.");
     expect(buttons()).toEqual([]);
     expect(document.querySelector("ul.place-list")).toBeNull();
     expect(document.body.textContent).not.toMatch(/Choose|Switch|Your Opensteers/u);
   });
 
   it("opens by itself only once: after that failed, Open tries again", async () => {
-    const lab = place();
+    const lab = place({ computer: "Studio Mac" });
     const fixture = await mount([lab], {}, { select: () => Promise.reject(new Error("private")) });
     expect(fixture.select).toHaveBeenCalledOnce();
     expect(document.querySelector("h1")?.textContent).toBe("Open Opensteer");
-    expect(document.body.textContent).toContain("Your agents run on Lab server.");
+    expect(document.body.textContent).toContain("Your agents run on Studio Mac.");
     expect(document.body.textContent).not.toContain("private");
     expect(buttons()).toEqual(["Open"]);
     await act(async () => button("Open")!.click());
     expect(fixture.select).toHaveBeenCalledTimes(2);
+  });
+
+  it("never says the Opensteer's own name of the computer it runs on, which stays after a move", async () => {
+    const moved = place({ name: "Alex’s MacBook Pro (2)", source: "account" });
+    const elsewhere = { deploymentId: moved.id, kind: "cloud", name: "Cloud Computer" } as const;
+    for (const [known, says] of [
+      [{ elsewhere }, "Your agents run on your Cloud Computer."],
+      [{ elsewhere: null }, null],
+    ] as const) {
+      const main = { accountKnown: true, here: "none", hereName: null, online: true } as const;
+      await mount([moved], {}, { mainComputer: { ...main, ...known }, opensItself: () => false });
+      const text = document.body.textContent!;
+      expect(text).not.toContain("Alex’s MacBook Pro");
+      if (says) expect(text).toContain(says);
+      else expect(text).not.toContain("Your agents run on");
+      act(() => root?.unmount());
+      document.body.replaceChildren();
+    }
   });
 
   it("waits to be asked when the window says this place doesn't open by itself", async () => {
@@ -175,7 +195,7 @@ describe("an account with one Opensteer", () => {
       statusInfo: { status: "attention", reason: "This server did not answer." },
     });
     const fixture = await mount([lab]);
-    expect(document.querySelector("h1")?.textContent).toBe("Lab server isn’t available right now");
+    expect(document.querySelector("h1")?.textContent).toBe("Opensteer isn’t available right now");
     expect(document.body.textContent).toContain("This server did not answer.");
     expect(buttons()).toEqual(["Try again", "Open anyway"]);
     await act(async () => button("Try again")!.click());
@@ -188,7 +208,7 @@ describe("an account with one Opensteer", () => {
     const fixture = await mount(
       [
         place({
-          name: "Alex’s MacBook Pro",
+          computer: "Alex’s MacBook Pro",
           source: "account",
           statusInfo: { status: "attention", reason: "Sign in to see this computer." },
         }),

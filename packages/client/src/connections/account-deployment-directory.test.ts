@@ -635,7 +635,15 @@ describe("AccountDeploymentDirectoryService", () => {
       ownedDeploymentIds: [deploymentId],
       mainComputers: expect.any(Array),
       syncedDeploymentIds: [],
-      unavailable: [{ deploymentId, kind: "server", name: "Home", reason: "identity-mismatch" }],
+      unavailable: [
+        {
+          computer: null,
+          deploymentId,
+          kind: "server",
+          name: "Home",
+          reason: "identity-mismatch",
+        },
+      ],
       // A record whose identity doesn't hold up is never somewhere to go.
       destination: { kind: "where" },
     });
@@ -808,6 +816,7 @@ describe("AccountDeploymentDirectoryService", () => {
         kind: "cant-open",
         opensteer: {
           cantOpen: "paused",
+          computer: "Studio Mac",
           deploymentId: personalDeploymentId,
           kind: "computer",
           name: expect.any(String),

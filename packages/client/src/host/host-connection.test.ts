@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { canRespondToRequests, describeHostConnection, showsHostLive } from "./host-connection.js";
+import { describe, expect, it, vi } from "vitest";
+import {
+  canRespondToRequests,
+  describeHostConnection,
+  nameConnectionFromHost,
+  showsHostLive,
+} from "./host-connection.js";
 
 describe("describeHostConnection", () => {
   it("asks for a sign-in ahead of any network state", () => {
@@ -75,5 +80,26 @@ describe("canRespondToRequests", () => {
         }
       }
     }
+  });
+});
+
+describe("the name a connection goes by", () => {
+  it("is the computer the agents run on, never the Opensteer's own name, which stays after a move", () => {
+    let state = { name: "Studio (2)" as string | null, route: "connect", target: "computer" };
+    const connection = {
+      getSnapshot: () => state,
+      setPresentation: vi.fn((next: typeof state) => void (state = next)),
+    } as unknown as Parameters<typeof nameConnectionFromHost>[0];
+    const home = (name: string | null) =>
+      nameConnectionFromHost(connection, {
+        machines: [{ kind: "computer", name: "Studio" }, ...(name ? [{ kind: "home", name }] : [])],
+      } as unknown as Parameters<typeof nameConnectionFromHost>[1]);
+    // Its devices aren't read yet.
+    home(null);
+    expect(connection.setPresentation).not.toHaveBeenCalled();
+    home("Mac mini");
+    expect(state).toEqual({ name: "Mac mini", route: "connect", target: "computer" });
+    home("Mac mini");
+    expect(connection.setPresentation).toHaveBeenCalledOnce();
   });
 });

@@ -52,6 +52,7 @@ import {
   emptyDeploymentCatalog,
   resolveConnection,
   usesHostNativeOAuth,
+  destinationComputer,
   type AccountDeploymentDirectoryUnavailable,
   type AccountDestination,
   type DeploymentCatalog,
@@ -1828,7 +1829,11 @@ export class MobileClient {
       liveness: { idleMs: realtimeIdleProbeMs, deadlineMs: realtimeIdleProbeDeadlineMs },
       ...(this.#lifecycle ? { lifecycle: this.#lifecycle } : {}),
       presentation: {
-        name: this.#state.rows.find((row) => row.deploymentId === id)?.name ?? null,
+        // Until its Home says so itself (`nameConnectionFromHost`), by the account's word.
+        name:
+          selected?.source.kind === "manual"
+            ? selected.name
+            : destinationComputer(this.#directoryState.destination, id),
         target: "computer",
         route: selected?.source.kind === "manual" ? "private-network" : "connect",
         asleep: this.#effectiveAsleep(id, selected),

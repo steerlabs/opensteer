@@ -245,7 +245,7 @@ vi.mock("./welcome.js", () => ({
       {props.failure ? <span data-failure>{props.failure}</span> : null}
       {props.unavailable?.map((entry) => (
         <span data-unavailable={entry.deploymentId} key={entry.deploymentId}>
-          {entry.name}
+          {entry.computer}
         </span>
       ))}
       <button onClick={() => props.onAccount()} type="button">
@@ -504,7 +504,8 @@ describe("DeploymentsScreen", () => {
         unavailable: [
           {
             deploymentId: dep1,
-            name: "Tim's MacBook Pro",
+            computer: "Tim's MacBook Pro",
+            name: "Its first computer",
             reason: "host-unavailable",
             kind: "computer",
           },
@@ -757,7 +758,8 @@ describe("DeploymentsScreen", () => {
           {
             deploymentId: dep1,
             kind: "computer",
-            name: "Tim's MacBook Pro",
+            computer: "Tim's MacBook Pro",
+            name: "Its first computer",
             reason: "host-unavailable",
           },
         ],

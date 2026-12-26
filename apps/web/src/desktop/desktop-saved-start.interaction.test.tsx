@@ -493,7 +493,7 @@ describe("a Mac last used on a task waiting for an approval", () => {
       );
     // Its place is held by the connection: whether it still waits is the Host's to say.
     await opened.shows("ENG-412 shipped yesterday");
-    await opened.shows("Connecting to Workshop…");
+    await opened.shows("Connecting to your computer…");
     expect(answers()).toEqual([]);
     expect(opened.container.textContent).not.toContain("Offline");
     await mac.goLive(opened);
@@ -529,7 +529,7 @@ describe("a Mac last used on a conversation", () => {
   /** Sending is off and says why, and pressing it all the same does nothing. */
   const cannotSend = async (opened: Opened, composer: HTMLElement, text: string) => {
     expect(sendButton(opened).disabled).toBe(true);
-    expect(opened.container.textContent).toContain("Connecting to Workshop…");
+    expect(opened.container.textContent).toContain("Connecting to your computer…");
     sendButton(opened).click();
     composer.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
     for (let reads = 0; reads < 4; reads++) await savedCount();

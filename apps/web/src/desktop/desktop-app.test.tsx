@@ -1261,7 +1261,7 @@ it("keeps a verified local owner client connecting while the browser reports off
 });
 
 it.each([
-  ["listed", () => ({ deployments: [{ ...accessDeployment("idle"), name: "Studio" }] })],
+  ["listed", () => ({ deployments: [{ ...accessDeployment("idle"), computer: "Studio" }] })],
   [
     "listed but unavailable",
     () => ({
@@ -1269,7 +1269,8 @@ it.each([
       unavailable: [
         {
           deploymentId: createId("deployment"),
-          name: "Studio",
+          computer: "Studio",
+          name: "Its first computer",
           reason: "host-too-old" as const,
         },
       ],
@@ -3108,6 +3109,7 @@ it("wires mainComputerAsleep into the remote Host connection (true vs false)", a
   });
   const remoteRow = (asleep: boolean): DeploymentAccessDeployment => ({
     ...accessDeployment("connected"),
+    computer: "Studio Mac",
     ...remoteSummary,
     ...(asleep ? { mainComputerAsleep: true } : {}),
     source: "account",

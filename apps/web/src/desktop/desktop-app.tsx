@@ -365,6 +365,12 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   }
   const admitted = slot.identity === hostTransportIdentity;
   const opens = admitted || (slot.identity === null && Boolean(savedCopy));
+  // Until its Home says so itself (`nameConnectionFromHost`), by the account's word. One added by
+  // its address goes by the name it was added under.
+  const runsOnComputer =
+    (selectedConnection?.source === "manual"
+      ? selectedConnection.name
+      : selectedConnection?.computer) ?? null;
   const opened = useMemo(() => {
     if (!selected || passkeyMode === null || !opens) return null;
     const arrival = admitted ? null : Promise.withResolvers<DeploymentAccessDeployment>();
@@ -387,7 +393,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
         ? { authorityKey: selectedConnection.authorityKey }
         : {}),
       presentation: {
-        name: selected.name,
+        name: runsOnComputer,
         target: "computer",
         route: sameComputerOwner
           ? "same-computer"
@@ -446,7 +452,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
   // Only whether this window's connection was ever ready; the surface never redraws per publish.
   const everReady = useClientConnectionEverReady(opened?.client.connection ?? null);
   const hostToCome =
-    opened?.arrival && !everReady && selected ? presentConnectionStarting(selected.name) : null;
+    opened?.arrival && !everReady && selected ? presentConnectionStarting(runsOnComputer) : null;
   // A start that takes long is main's own screen to explain, from then until the Host answers. The
   // reads held for it are given up with the app, well before their own time limit.
   const [tookLong, setTookLong] = useState<typeof opened>(null);
@@ -1162,7 +1168,7 @@ export function chooserNotice(
   if (place.source === "account" && !account.available && account.status === "error") {
     return {
       action: { label: "Try again", run: () => bridge.signIn() },
-      body: `Opensteer couldn’t read your sign-in from this computer’s password storage. If it’s locked, unlock it, then try again. Your work on ${place.name} is safe and still running.`,
+      body: `Opensteer couldn’t read your sign-in from this computer’s password storage. If it’s locked, unlock it, then try again. Your work is safe and still running.`,
       signIn: true,
       title: "Couldn’t read your sign-in",
     };
@@ -1176,7 +1182,7 @@ export function chooserNotice(
     };
     return {
       action: account.available ? { label: "Sign in again", run: signIn } : null,
-      body: `Your sign-in on this computer ended. Your work on ${place.name} is safe and still running.`,
+      body: `Your sign-in on this computer ended. Your work is safe and still running.`,
       signIn: true,
       title: `Sign in again to keep using ${place.name}`,
     };
@@ -1198,7 +1204,7 @@ export function chooserNotice(
       action: { label: "Try again", run: () => bridge.checkDeployments() },
       body: away?.detail ?? place.statusInfo.reason,
       signIn: false,
-      title: away?.title ?? `${place.name} isn’t available right now`,
+      title: away?.title ?? "Opensteer isn’t available right now",
     };
   }
   return null;

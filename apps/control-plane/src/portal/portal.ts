@@ -260,8 +260,8 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         return sendCantOpen(reply, account, {
           cloudOffered: false,
           cloudReason: cloudComputerReason(destination.computer),
+          computer: null,
           kind: "cloud",
-          name: "Cloud Computer",
           reason: "cloud-stopped",
         });
       case "cant-open":
@@ -288,7 +288,7 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
   async function openOrSayWhy(
     reply: FastifyReply,
     session: PortalSession,
-    { entry, kind, reach }: Opensteer,
+    { computer, entry, kind, reach }: Opensteer,
     computers: readonly CloudComputerView[] | null,
   ): Promise<string | FastifyReply> {
     if ("cant" in reach) {
@@ -300,8 +300,8 @@ export function createPortalRouter(dependencies: PortalDependencies): PortalRout
         cloudOffered:
           reach.cant === "asleep" &&
           (await cloudOffer(ControlPlaneAccountIdSchema.parse(session.accountId))) !== null,
+        computer,
         kind,
-        name: entry.name,
         reason: reach.cant,
       });
     }
