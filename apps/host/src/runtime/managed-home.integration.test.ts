@@ -1,3 +1,4 @@
+import { discoverOAuthServerInfo } from "@modelcontextprotocol/sdk/client/auth.js";
 import { accessView } from "../access/access-view.js";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { once } from "node:events";
@@ -2003,6 +2004,26 @@ it("is reached at its Opensteer's stable address, and the route survives the Hos
       .setSubject(subject)
       .sign(accountKeys.privateKey);
     const atRoute = { host: new URL(stable).host, "x-forwarded-proto": "https" };
+    // Agents falling back to discovery at the root must get the same Connect
+    // endpoints as those following the MCP resource's authorization server.
+    for (const fallback of [false, true]) {
+      const info = await discoverOAuthServerInfo(stable + "/mcp", {
+        fetchFn: async (url) => {
+          const path = new URL(url).pathname;
+          if (fallback && path.startsWith("/.well-known/oauth-protected-resource"))
+            return new Response(null, { status: 404 });
+          const result = await host.app.inject({ method: "GET", url: path, headers: atRoute });
+          return new Response(result.body, { status: result.statusCode });
+        },
+      });
+      expect(info.authorizationServerMetadata).toMatchObject({
+        issuer: stable + "/oauth/mcp",
+        authorization_endpoint: stable + "/oauth/mcp/authorize",
+        token_endpoint: stable + "/oauth/mcp/token",
+        registration_endpoint: stable + "/oauth/mcp/register",
+      });
+    }
+
     const exchanged = await host.app.inject({
       method: "POST",
       url: sessionExchangePath,
