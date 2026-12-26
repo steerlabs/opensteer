@@ -459,12 +459,13 @@ describe("worker native messaging auto-connect", () => {
   });
 
   it.each([
-    { confirmed: true, reconnect: false },
-    { confirmed: false, reconnect: false },
-    { confirmed: false, reconnect: true },
+    { scenario: "the desktop confirms replacement", confirmed: true },
+    { scenario: "the desktop does not confirm replacement" },
+    { scenario: "the person reconnects an ended profile", reconnect: true },
+    { scenario: "an older desktop needs an update", older: true, confirmed: true },
   ])(
-    "follows a move with a confirmed replacement ($confirmed) or explicit reconnect of an ended profile ($reconnect)",
-    async ({ confirmed, reconnect }) => {
+    "after a move, $scenario and Chrome keeps the saved site choices",
+    async ({ confirmed, reconnect, older }) => {
       const before = await makeSignedInvitation(origin, deploymentId);
       const after = await makeSignedInvitation(origin, deploymentId);
       const previous = {
@@ -476,6 +477,13 @@ describe("worker native messaging auto-connect", () => {
       stored.connections = [previous];
       const nextId = BrowserSourceIdSchema.parse("bsr_22222222-2222-4222-8222-222222222222");
       const moved = { ok: true, invitation: after.invitation };
+      if (older) {
+        // A shipped desktop rejects the extended request. The original request succeeds,
+        // but its signed invitation cannot establish that the new key succeeds this one.
+        sendNativeMessage
+          .mockResolvedValueOnce({ ok: false, reason: "unavailable" })
+          .mockResolvedValueOnce(moved);
+      }
       sendNativeMessage.mockResolvedValue(confirmed ? { ...moved, replaces: sourceId } : moved);
       const pair = vi.fn();
       fetchMock.mockImplementation(async (input, init) => {
@@ -498,8 +506,23 @@ describe("worker native messaging auto-connect", () => {
       });
       await import("./worker.js");
       await vi.advanceTimersByTimeAsync(5_000);
+      if (older) {
+        expect(sendNativeMessage).toHaveBeenCalledTimes(2);
+        expect(sendNativeMessage).toHaveBeenLastCalledWith(opensteerChromeNativeHostName, {
+          type: "connect",
+          version: 1,
+        });
+        expect(pair).not.toHaveBeenCalled();
+        expect(stored.connections).toMatchObject([
+          { sourceId, publicKey: before.spki, stoppedSites: previous.stoppedSites },
+        ]);
+        expect(await ask({ type: "ui.status" })).toMatchObject({
+          value: { connections: [{ state: "move-unconfirmed", sourceId }] },
+        });
+        sendNativeMessage.mockClear();
+      }
       if (reconnect) expect(sendNativeMessage).not.toHaveBeenCalled();
-      const requested = reconnect ? ask({ type: "ui.connect.local" }) : undefined;
+      const requested = reconnect || older ? ask({ type: "ui.connect.local" }) : undefined;
       await vi.waitFor(async () => {
         expect(sendNativeMessage).toHaveBeenCalledOnce();
         expect(await ask({ type: "ui.status" })).toMatchObject({
