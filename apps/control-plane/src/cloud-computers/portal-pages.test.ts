@@ -192,9 +192,9 @@ describe("Cloud Computer website pages", () => {
       refusal: null,
     });
     for (const fact of [
-      "that computer stays one of your devices",
-      "You switch when you like",
-      "its files are copied to your Cloud Computer while you work",
+      "Your computer stays one of your devices",
+      "You decide when to switch",
+      "choose Get it ready in Devices to copy Opensteer’s files to the cloud",
       "Sign in to your sites and AI accounts again on the Cloud Computer.",
     ])
       expect(body).toContain(words(fact));

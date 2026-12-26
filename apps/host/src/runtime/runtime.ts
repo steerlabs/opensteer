@@ -5838,7 +5838,9 @@ export async function createHostRuntime(
               mainComputer: {
                 startChange: (target, press) =>
                   mainComputerReady(mainComputerChange).start(target, press),
-                cancelChange: () => mainComputerReady(mainComputerChange).cancel(),
+                prepare: (computerId, press) =>
+                  mainComputerReady(mainComputerChange).copyAhead(computerId, press),
+                cancelChange: (copyTo) => mainComputerReady(mainComputerChange).cancel(copyTo),
                 notNow: (computerId) => mainComputerReady(mainComputerChange).notNow(computerId),
                 releaseLease: () => mainComputerReady(leaseKeeper).release(),
                 renewLease: () => mainComputerReady(leaseKeeper).renewNow(),
@@ -6331,10 +6333,6 @@ export async function createHostRuntime(
             void mainComputerState
               .recordWaitingCloudComputer(computer?.computerId ?? null)
               .catch(reportMainComputerError("Recording the waiting Cloud Computer failed"));
-            if (computer)
-              void mainComputerChange
-                ?.copyAhead(computer.computerId)
-                .catch(reportMainComputerError("Copying ahead to the Cloud Computer failed"));
           },
           onError: (error) => app.log.warn({ err: error }, "Main computer lease renewal failed"),
         })

@@ -3711,6 +3711,7 @@ async function executeMockCommand(
     }
     case "mainComputer.restore.resume":
       return rpcNotFound("No restored Home is waiting.");
+    case "mainComputer.change.prepare":
     case "mainComputer.change.start":
     case "mainComputer.change.notNow":
     case "mainComputer.change.cancel": {
@@ -4299,6 +4300,7 @@ type MockHistoryWindow = {
 export const mockMainComputerScenes = [
   "ok",
   "cloud-copying",
+  "cloud-offered",
   "cloud-ready",
   "cloud-put-off",
   "moving",
@@ -4326,6 +4328,7 @@ export function mockMainComputerStatus(
     case "ok":
       return ok;
     case "cloud-copying":
+    case "cloud-offered":
     case "cloud-ready":
     case "cloud-put-off":
       return {
@@ -4333,7 +4336,9 @@ export function mockMainComputerStatus(
         waitingCloudComputer: {
           computerId: "cc_mock_ready",
           notNow: scene === "cloud-put-off",
-          ...(scene === "cloud-copying" ? { copied: 0.46 } : {}),
+          ...(scene === "cloud-offered"
+            ? { preparation: "available" as const }
+            : { copied: scene === "cloud-copying" ? 0.46 : 1 }),
         },
       };
     case "moving":
@@ -9249,15 +9254,34 @@ class MockHostState {
             | { readonly kind: "device"; readonly deviceId: string }
             | { readonly kind: "cloud-computer"; readonly computerId: string };
         }
+      | { readonly type: "mainComputer.change.prepare"; readonly computerId: string }
       | { readonly type: "mainComputer.change.notNow"; readonly computerId: string }
-      | { readonly type: "mainComputer.change.cancel" },
+      | { readonly type: "mainComputer.change.cancel"; readonly copyTo?: string | undefined },
   ): import("@opensteer/protocol/personal-sync").MainComputerStatus | null {
     const status = this.snapshot.mainComputer;
     if (!status) return null;
+    if (
+      command.type === "mainComputer.change.prepare" ||
+      (command.type === "mainComputer.change.cancel" && command.copyTo)
+    ) {
+      const next = {
+        ...status,
+        waitingCloudComputer:
+          command.type === "mainComputer.change.prepare"
+            ? { computerId: command.computerId, notNow: false, copied: 0 }
+            : { computerId: command.copyTo!, notNow: true, preparation: "available" as const },
+      };
+      this.update({ ...this.snapshot, mainComputer: next });
+      return next;
+    }
     if (command.type === "mainComputer.change.notNow") {
       const next = {
         ...status,
-        waitingCloudComputer: { computerId: command.computerId, notNow: true },
+        waitingCloudComputer: {
+          ...status.waitingCloudComputer,
+          computerId: command.computerId,
+          notNow: true,
+        },
       };
       this.update({ ...this.snapshot, mainComputer: next });
       return next;

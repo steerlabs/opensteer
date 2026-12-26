@@ -777,6 +777,7 @@ describeStore("The main computer's one fact: may this Home start work", (it) => 
   it("hides and refuses mainComputer.* for every agent caller", () => {
     const personOnlyCommands = [
       "mainComputer.change.notNow",
+      "mainComputer.change.prepare",
       "mainComputer.change.start",
       "mainComputer.change.cancel",
       "mainComputer.restore.resume",

@@ -334,6 +334,37 @@ describe("Devices: the main computer card", () => {
     );
   });
 
+  it("offers to copy, never moves or copies just because a computer was offered", async () => {
+    const { container } = await render(
+      <>
+        <MainComputerHeldNotice />
+        <DevicesSection />
+      </>,
+      { main: "cloud-offered", onThisComputer: true },
+    );
+    await vi.waitFor(() => expect(container.textContent).toContain("Get it ready"));
+    const notice = container.querySelector(".composer-notice")!;
+    expect(notice.textContent).toContain("Copy Opensteer’s files to your Cloud Computer");
+    expect(container.textContent).not.toContain("Switch");
+    const dispatch = vi.spyOn(host!, "dispatch");
+    await act(async () => button("Get it ready")!.click());
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "mainComputer.change.prepare", computerId: "cc_mock_ready" }),
+    );
+    expect(host!.getSnapshot().mainComputer?.waitingCloudComputer?.copied).toBe(0);
+    expect(container.textContent).not.toContain("Switch");
+  });
+
+  it("lets the person stop even after the last file arrived", async () => {
+    await render(<DevicesSection />, { main: "cloud-ready", onThisComputer: true });
+    await vi.waitFor(() => expect(button("Stop")).toBeTruthy());
+    const dispatch = vi.spyOn(host!, "dispatch");
+    await act(async () => button("Stop")!.click());
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "mainComputer.change.cancel", copyTo: "cc_mock_ready" }),
+    );
+  });
+
   it("says a Cloud Computer is ready with what happens, and switches on one press", async () => {
     const { container } = await render(
       <>
@@ -382,7 +413,7 @@ describe("Devices: the main computer card", () => {
     const dispatch = vi.spyOn(host!, "dispatch");
     await act(async () => button("Stop")!.click());
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ type: "mainComputer.change.notNow", computerId: "cc_mock_ready" }),
+      expect.objectContaining({ type: "mainComputer.change.cancel", copyTo: "cc_mock_ready" }),
     );
   });
 

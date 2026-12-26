@@ -516,6 +516,8 @@ export const MainComputerStatusSchema = z.object({
       computerId: z.string().min(1).max(200),
       notNow: z.boolean(),
       copied: z.number().min(0).max(1).optional(),
+      /** No progress yet, or waiting to stop. Older Homes do not offer preparation. */
+      preparation: z.enum(["available", "stopping"]).optional(),
     })
     .optional(),
   /**
