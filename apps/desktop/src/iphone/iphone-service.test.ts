@@ -451,19 +451,67 @@ it("answers for the other iPhones while one that was removed is still being let 
   expect(f.native.calls.filter(({ method }) => method === "setup.withdrawWifi")).toHaveLength(1);
 });
 
-it("lets go of a removed iPhone whose Wi-Fi setting it can't change", async () => {
+it("keeps a removed iPhone on record while its helper may still hold it, and tries again", async () => {
   const f = await fixture();
   cleanups.push(f.cleanup);
   await f.bind();
+  // A reservation that is only busy says the same as one of another Opensteer.
   f.native.failures.set(
     "setup.withdrawWifi",
     new IphoneServiceError("owned-by-another-deployment"),
   );
-  await f.service
-    .forSlot(ownerA)
-    .connect(() => undefined)
-    .request("iphone.targets", { assignments: [], retainedDeviceIds: [] }, f.options());
-  await vi.waitFor(async () => expect(await f.store.records()).toEqual([]));
+  const update = () =>
+    f.service
+      .forSlot(ownerA)
+      .connect(() => undefined)
+      .request("iphone.targets", { assignments: [], retainedDeviceIds: [] }, f.options());
+  await update();
+  // Stopping the slot waits for what runs on the side.
+  await f.service.stopForSlot(ownerA.deploymentId);
+  expect(await f.store.records()).toMatchObject([{ deviceId: f.deviceId, phase: "bound" }]);
+  f.native.failures.clear();
+  await update();
+  await f.service.stopForSlot(ownerA.deploymentId);
+  expect(await f.store.records()).toEqual([]);
+});
+
+it("moves its iPhones to another main computer side by side, and tries one it can't let go again", async () => {
+  const f = await fixture();
+  cleanups.push(f.cleanup);
+  await f.bind();
+  const [first] = await f.store.records();
+  const other = createId("device");
+  await f.store.reserve({
+    ...first!,
+    udid: "synthetic-second-phone",
+    localPhoneId: "second",
+    setupId: crypto.randomUUID(),
+    deviceId: other,
+  });
+  await f.service.stop();
+  const service = f.restart();
+  await service.start();
+  const connection = service.forSlot(moved).connect(() => undefined);
+  const update = () =>
+    connection.request(
+      "iphone.targets",
+      { assignments: [screen(f.deviceId), screen(other)] },
+      f.options(),
+    );
+  const forgets = () => f.native.calls.filter(({ method }) => method === "binding.forget");
+  f.native.failures.set("binding.forget", new IphoneServiceError("owned-by-another-deployment"));
+  await expect(update()).resolves.toMatchObject({ targets: [] });
+  expect(await f.store.records()).toMatchObject([ownerA, ownerA]);
+
+  f.native.failures.clear();
+  f.native.calls.length = 0;
+  const held = Promise.withResolvers<void>();
+  f.native.held.set("binding.forget", held.promise);
+  const moving = update();
+  await vi.waitFor(() => expect(forgets()).toHaveLength(2));
+  held.resolve();
+  expect((await moving).targets).toHaveLength(2);
+  expect(await f.store.records()).toMatchObject([moved, moved]);
 });
 
 it("invalidates old sessions on helper loss and generation replacement, never replaying effects", async () => {

@@ -618,12 +618,8 @@ export class IphoneService {
     );
     if (!record || (idempotencyKey !== undefined && record.detachKey !== idempotencyKey))
       throw new IphoneServiceError("no-session");
-    await this.#forget(record, options?.keepPhoneWifiSetting === true);
-  }
-  /** Takes a removed iPhone off this Mac, whether or not the iPhone is here to change its Wi-Fi. */
-  #forget(record: IphoneMapping, keepPhoneWifiSetting: boolean): Promise<void> {
-    const work = (async () => {
-      if (!this.#stopped) {
+    try {
+      if (record.wifiEnabledByOpensteer && !this.#stopped) {
         await this.#wifiWork.get(record.udid);
         await (
           await this.#connect()
@@ -632,28 +628,44 @@ export class IphoneService {
             "setup.withdrawWifi",
             {
               ...this.#privateBindingRef(record),
-              ...(keepPhoneWifiSetting ? { keepPhoneWifiSetting: true } : {}),
+              ...(options?.keepPhoneWifiSetting ? { keepPhoneWifiSetting: true } : {}),
             },
             empty,
             { timeoutMs: 2000 },
           )
           .catch(() => undefined);
       }
-      await this.#giveUp(record);
-      await this.store.remove(record);
-      this.#records = await this.store.records();
-    })().finally(() => this.#forgetting.delete(record.udid));
-    this.#forgetting.set(record.udid, work);
-    return work;
-  }
-  /** Ends this Mac's claim to an iPhone. Another Opensteer's claim to it means ours is gone. */
-  async #giveUp(record: IphoneMapping): Promise<void> {
-    try {
       await this.#release(record, true);
     } catch (error) {
       if (!(error instanceof IphoneServiceError) || error.code !== "owned-by-another-deployment")
         throw error;
     }
+    await this.store.remove(record);
+    this.#records = await this.store.records();
+  }
+  /**
+   * Takes an iPhone that was removed elsewhere off this Mac. The record stays until its helper let
+   * the iPhone go: without it nothing would try again, and no other Opensteer could have it.
+   */
+  #forget(record: IphoneMapping, keepPhoneWifiSetting: boolean): Promise<void> {
+    const work = (async () => {
+      await this.#wifiWork.get(record.udid);
+      await (
+        await this.#connect()
+      ).request(
+        "setup.withdrawWifi",
+        {
+          ...this.#privateBindingRef(record),
+          ...(keepPhoneWifiSetting ? { keepPhoneWifiSetting: true } : {}),
+        },
+        empty,
+      );
+      await this.#release(record, true);
+      await this.store.remove(record);
+      this.#records = await this.store.records();
+    })().finally(() => this.#forgetting.delete(record.udid));
+    this.#forgetting.set(record.udid, work);
+    return work;
   }
   standbyTargets(
     deploymentId: string,
@@ -755,28 +767,28 @@ export class IphoneService {
                 standby: update.standby ?? [],
                 key,
               });
-              for (const record of this.#records.filter(
+              const moved = this.#records.filter(
                 (r) => r.deploymentId === deploymentId && !sameOwner(r, owner),
-              )) {
-                this.#invalidate(record, "no-session");
-                await this.#wifiWork.get(record.udid);
-                // One this Mac can't let go of now is tried again with the next update.
-                try {
-                  await this.#giveUp(record);
-                } catch {
-                  continue;
-                }
-                // This Mac is still the same device of the same Opensteer, which moved to a new
-                // main computer. Added to it anew, it has another ID and starts without iPhones.
-                // A setup that isn't finished starts over.
-                if (
-                  record.runnerId !== owner.runnerId ||
-                  !["bound", "pending-detach"].includes(record.phase) ||
-                  !(await this.store.follow(record, owner.hostInstanceId))
-                )
-                  await this.store.remove(record);
-                this.#records = await this.store.records();
-              }
+              );
+              // Side by side, and one that can't be let go now is tried again with the next update.
+              await Promise.all(
+                moved.map(async (record) => {
+                  this.#invalidate(record, "no-session");
+                  await this.#wifiWork.get(record.udid);
+                  const released = this.#release(record, true);
+                  if (!(await released.then(() => true).catch(() => false))) return;
+                  // This Mac is still the same device of the same Opensteer, which moved to a new
+                  // main computer. Added to it anew, it has another ID and starts without iPhones.
+                  // A setup that isn't finished starts over.
+                  if (
+                    record.runnerId !== owner.runnerId ||
+                    !["bound", "pending-detach"].includes(record.phase) ||
+                    !(await this.store.follow(record, owner.hostInstanceId))
+                  )
+                    await this.store.remove(record);
+                }),
+              );
+              if (moved.length) this.#records = await this.store.records();
               for (const record of this.#records.filter((r) => r.deploymentId === deploymentId)) {
                 if (
                   record.phase === "bound" &&
@@ -792,7 +804,6 @@ export class IphoneService {
                     !update.retainedDeviceIds.includes(record.deviceId)
                   ) {
                     // On the side: the other iPhones' answer waits for no iPhone that is gone.
-                    // One that could not be let go is tried again with the next update.
                     if (!this.#forgetting.has(record.udid))
                       this.#cleanup(
                         this.#forget(
