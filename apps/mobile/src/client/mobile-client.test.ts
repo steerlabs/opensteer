@@ -2908,7 +2908,17 @@ describe("MobileClient sign-in", () => {
               : "identity-mismatch",
         }),
         undefined,
-        { accountOrigin, fetch: accountFetch() },
+        {
+          accountOrigin,
+          fetch: accountFetch(),
+          iphoneApps: {
+            enrolledDeploymentId: () => serverId,
+            stop: () => null,
+            tellHost: async () => "unconfirmed",
+            sessionBound: () => false,
+            onRemoved: () => () => {},
+          },
+        },
       );
       const establish = vi
         .spyOn(client.sessionExchange, "establish")

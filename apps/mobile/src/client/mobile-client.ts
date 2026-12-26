@@ -368,6 +368,7 @@ export class MobileClient {
   #initialAttachment: {
     readonly attempt: number;
     readonly promise: Promise<AttachmentOutcome>;
+    readonly signingIn?: DeploymentConnection["source"];
   } | null = null;
   #initialShell: PromiseWithResolvers<void> | undefined;
   /** The fence generation the open attachment was made against. */
@@ -1805,7 +1806,7 @@ export class MobileClient {
       return this.#hostClient ? { kind: "attached" } : { kind: "unroutable" };
     }
     const initial = Promise.withResolvers<AttachmentOutcome>();
-    this.#initialAttachment = { attempt: selectionAttempt, promise: initial.promise };
+
     let unwatch = () => {};
     const first = (outcome: AttachmentOutcome) => {
       if (this.#initialAttachment?.attempt === selectionAttempt) {
@@ -1817,6 +1818,13 @@ export class MobileClient {
     const selected = this.#state.catalog.deployments.find(
       (row) => row.authority.document.deploymentId === id,
     );
+    this.#initialAttachment = {
+      attempt: selectionAttempt,
+      promise: initial.promise,
+      ...(options.establishPersonal && selected?.source.kind === "account"
+        ? { signingIn: selected.source }
+        : {}),
+    };
     // A phone on a weak link can sit on a dead socket; a quiet foreground
     // socket is probed and replaced within idle + deadline (35 s). Background
     // pauses the probe.
@@ -2829,8 +2837,14 @@ export class MobileClient {
           await this.#republish();
           return;
         }
+        // A move can replace the route while the person's Sign in is still in flight.
+        // Only the same Account on this selection inherits that tap.
+        const signingIn = this.#initialAttachment?.signingIn;
         const attempt = await this.#selectLocallyNow(deploymentId, this.#connection !== null);
-        if (attempt !== null) void this.#attachSelection(deploymentId, attempt).catch(noop);
+        if (attempt !== null)
+          void this.#attachSelection(deploymentId, attempt, {
+            establishPersonal: !!signingIn && sameConnectionSource(signingIn, connection.source),
+          }).catch(noop);
       } catch {
         // A revision this release cannot resolve leaves the phone detached and
         // saying so, rather than holding a client for a route that is gone.
