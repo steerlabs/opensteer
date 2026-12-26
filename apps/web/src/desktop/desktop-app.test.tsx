@@ -237,7 +237,7 @@ it("carries setup from creating this computer straight into the app it opens", a
     ),
   );
   await vi.waitFor(() =>
-    expect(container.textContent).toContain("Which AI should your agents use?"),
+    expect(container.textContent).toContain("What can agents use on this computer?"),
   );
   expect(container.textContent).not.toContain("Opening Opensteer…");
 

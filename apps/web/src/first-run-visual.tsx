@@ -166,7 +166,7 @@ if (scenario.kind !== "setup") {
       />,
     );
   } else if (scenario.kind === "opening") {
-    render(<SetupOpening />);
+    render(<SetupOpening deployment={{ id: createId("deployment"), onThisComputer: true }} />);
   }
 } else {
   const client = new MockHostClient({
