@@ -19,16 +19,3 @@ export function storableJson<Value>(value: Value): Value {
 export function storableText(text: string): string {
   return text.toWellFormed().replaceAll("\u0000", "\uFFFD");
 }
-
-/**
- * `JSON.stringify` for a jsonb parameter. It writes both as escapes, so the finished text can be
- * put right in one pass: a cut that split an emoji must not take a whole transaction back.
- */
-export function storableJsonText(value: unknown): string {
-  const text = JSON.stringify(value);
-  if (!/\\u(?:0000|d[89a-f])/u.test(text)) return text;
-  // Escapes are read whole from the left, so a written-out "\\ud83d" is not taken for one.
-  return text.replace(/\\(?:u0000|ud[89a-f][0-9a-f]{2}|.)/gu, (escape) =>
-    escape.length > 2 ? "\\ufffd" : escape,
-  );
-}
