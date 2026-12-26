@@ -9,7 +9,7 @@ import {
   processIsAlive,
   readFakeClaudeTreeReport,
 } from "./fake-claude-tree.test-support.js";
-import { claudeSdkProcess } from "./sdk-process.js";
+import { supervisedSdkProcess } from "@opensteer/harness";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -41,7 +41,7 @@ describe("Claude Code under the Windows process supervisor", () => {
         executable: process.execPath,
         output: "raw",
       });
-      const child = claudeSdkProcess(supervised);
+      const child = supervisedSdkProcess(supervised);
       const exited = new Promise<number | null>((resolve) =>
         child.once("exit", (code) => resolve(code)),
       );

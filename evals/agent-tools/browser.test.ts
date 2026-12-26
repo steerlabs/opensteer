@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareBrowserHarness } from "./browser-harness.js";
 import { mkdtemp, rm } from "node:fs/promises";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { casesIn, parseCases } from "./cases.js";
 import { grade } from "./grader.js";
 import { startFakeHost } from "./host.js";
@@ -60,6 +60,74 @@ it.each([
   const c = cases.find((c) => c.id === id)!;
   expect(grade(c.expect, [], correct).every((c) => c.pass)).toBe(true);
   expect(grade(c.expect, [], incorrect).every((c) => c.pass)).toBe(false);
+});
+
+it("shows a page as signed in as its tab is, wherever the tab goes", async () => {
+  const profileId = "bpr_00000000-0000-4000-8000-0000000000b1";
+  const page = (name: string, own: string | null, pageText: string) => ({
+    url: `https://${name}.example/`,
+    profileId: own,
+    pageText,
+  });
+  const [testCase] = parseCases(
+    JSON.stringify({
+      id: "fake-pages",
+      area: "browser",
+      kind: "guard",
+      profile: "task",
+      source: { commit: "a".repeat(40), note: "what a page shows to whom" },
+      turns: ["hi"],
+      browser: {
+        profiles: [{ id: profileId, name: "Personal" }],
+        pages: [
+          page("red", null, "Red for all"),
+          page("red", profileId, "Red for you"),
+          page("blue", null, "Blue for all"),
+        ],
+      },
+      expect: {},
+    }),
+  );
+  const root = await mkdtemp(join(tmpdir(), "eval-pages-"));
+  const host = await startFakeHost(testCase!);
+  onTestFinished(async () => {
+    await host.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const harness = await prepareBrowserHarness(root, testCase!.browser, {
+    toolsUrl: new URL("/harness/tools", host.url).href,
+    token: host.secret,
+  });
+  host.tabs.attach(harness.statePath);
+  const script = `
+    const open = async (input) => openPage((await opensteer.callTool("tab_open", input)).tab.tabId);
+    const read = (page) => page.evaluate(() => document.body.innerText);
+    const said = [await read(await open({ url: "https://red.example", profileId: "${profileId}" }))];
+    const page = await open({ url: "https://red.example" });
+    said.push(await read(page));
+    await page.evaluate(() => location.assign("https://blue.example"));
+    said.push(await read(page));
+    await page.evaluate(() => history.back());
+    said.push(await read(page));
+    await page.goto("https://green.example");
+    said.push(await read(page));
+    console.log(JSON.stringify(said));`;
+  const output = await new Promise<string>((resolve, reject) => {
+    const child = execFile(
+      harness.commandEnvironment.OPENSTEER_BROWSER_HARNESS,
+      [],
+      { env: { ...process.env, ...harness.commandEnvironment }, timeout: 10_000 },
+      (error, stdout, stderr) => (error ? reject(new Error(stderr)) : resolve(stdout)),
+    );
+    child.stdin!.end(script);
+  });
+  expect(JSON.parse(output.trim())).toEqual([
+    "Red for you",
+    "Red for all",
+    "Blue for all",
+    "Red for all",
+    "",
+  ]);
 });
 
 describe("Browser Harness over the case's tabs", () => {

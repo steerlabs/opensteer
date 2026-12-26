@@ -58,17 +58,24 @@ export function validateResults(
     plan.lanes?.["native-mac"] !== tasks.length > 0
   )
     throw new Error("Missing/invalid plan output: native-mac-tasks");
+  const justLint =
+    !tasks.length &&
+    Object.entries(plan.lanes).every(([lane, selected]) => selected === (lane === "lint"));
   // Only a scheduled run may find nothing new on main since its last full run.
   const unchanged = plan.unchangedSince !== undefined;
-  if (
-    unchanged &&
-    (event !== "schedule" ||
-      plan.unchangedSince !== sha ||
-      tasks.length ||
-      !plan.lanes.lint ||
-      Object.entries(plan.lanes).some(([lane, selected]) => lane !== "lint" && selected))
-  )
+  if (unchanged && (event !== "schedule" || plan.unchangedSince !== sha || !justLint))
     throw new Error("Only a scheduled run on an unchanged main may run just lint");
+  // ci-check.ts then asks GitHub whether that full run still vouches for this commit.
+  if (
+    plan.fullRun !== undefined &&
+    (event !== "push" ||
+      unchanged ||
+      plan.reused !== undefined ||
+      !justLint ||
+      !Number.isSafeInteger(plan.fullRun?.run) ||
+      !/^[0-9a-f]{40}$/u.test(plan.fullRun.head ?? ""))
+  )
+    throw new Error("Only a main push may rest on a full run of its tree, and it still lints");
   // The scheduled and manual runs back up the per-change selection of PRs and main.
   const full = !unchanged && (event === "schedule" || event === "workflow_dispatch");
   if (full && tasks.length !== allNativeMacTasks.length)

@@ -46,6 +46,7 @@ import {
 } from "./execution-changes.js";
 import { projectThreadState, publishRunQueue } from "./thread-status.js";
 import { ensureQueuedRun } from "./thread-inbox.js";
+import { refreshInputQueue, queuesPausedByRetiredEngine } from "./waiting-inputs.js";
 export interface RecoveredRunTarget {
   readonly environmentId: EnvironmentId;
   readonly runId: RunId;
@@ -361,13 +362,14 @@ export async function recoverThreadWorkQueues(database: Kysely<DatabaseSchema>):
       await updateExecutionThread(transaction, thread.id, now);
     });
   }
+  const retired = queuesPausedByRetiredEngine(database);
   // Pending work is itself the durable wake obligation. Reports are absent
   // from this view, including when a Host restarts with a large backlog.
   const pending = await database
     .selectFrom("threadWorkInputs")
     .select("threadId")
-    .distinct()
     .where("state", "=", "pending")
+    .union(retired)
     .execute();
   for (const { threadId } of pending) {
     await commitPersonalMutation(database, async (transaction) => {
@@ -377,6 +379,19 @@ export async function recoverThreadWorkQueues(database: Kysely<DatabaseSchema>):
         .selectAll()
         .where("id", "=", threadId)
         .executeTakeFirstOrThrow();
+      if (thread.inputQueuePaused && thread.inputQueuePausedBy === null) {
+        const released = await transaction
+          .updateTable("threads")
+          .set({ inputQueuePaused: false })
+          .where("id", "=", threadId)
+          .where("id", "in", retired)
+          .returning("id")
+          .executeTakeFirst();
+        if (!released) return;
+        thread.inputQueuePaused = false;
+        await refreshInputQueue(transaction, threadId);
+        await publishRunQueue(transaction, threadId);
+      }
       await ensureQueuedRun(transaction, thread);
     });
   }

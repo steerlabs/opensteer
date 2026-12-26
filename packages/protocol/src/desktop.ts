@@ -1509,6 +1509,8 @@ function boundedUtf8String(minimumBytes: number, maximumBytes: number) {
  * in the address, so every request names the Deployment it was made for.
  */
 export const desktopHostRouteOrigin = "app://opensteer";
+/** Desktop main sets Origin to the Home for transport. This names the page showing the frame. */
+export const desktopBrowserParentHeader = "x-opensteer-browser-parent";
 /**
  * Where the desktop serves one Home's own build of the UI: an origin per Home,
  * so its storage, Host routes and bridge authority are that Home's alone. Its

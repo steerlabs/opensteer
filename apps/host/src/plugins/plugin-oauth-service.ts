@@ -1053,7 +1053,11 @@ export class PluginOAuthService {
       provider: input.binding.provider,
       registryRevision: input.binding.revision,
       requestedScopes: input.binding.scopes,
-      binding: authorization.context.binding,
+      // The person may have signed in on a computer this Opensteer has moved away from since.
+      binding: {
+        ...authorization.context.binding,
+        deploymentAuthorityDigest: broker.deploymentAuthorityDigest,
+      },
     };
     if (operation === "oauthRefresh") {
       const refresh = raw as PluginBrokerInput<"oauthRefresh">;
@@ -1091,7 +1095,11 @@ export class PluginOAuthService {
         pending.context.binding.requirementDigest !== base.binding.requirementDigest
       )
         throw new PluginBrokerError("binding_changed");
-      await broker.client.refreshPlugin(pending.request);
+      // A request from before a move may already have rotated the refresh token. Its proof
+      // cannot be sent again, but the saved key can still open the Account's answer. An
+      // unanswered pull keeps the request until the same two-minute expiry as on the old Home.
+      if (pending.context.binding.deploymentAuthorityDigest === broker.deploymentAuthorityDigest)
+        await broker.client.refreshPlugin(pending.request);
       const pulled = await broker.client.pullRefresh(pending.context.transactionId);
       if (!pulled.sealedResult) {
         // The last word on this request: the next try is a new one. A request whose answer did not

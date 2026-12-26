@@ -178,6 +178,7 @@ function resolveWatchTargets(
       envVar: "CLAUDE_CONFIG_DIR",
       files: [".credentials.json", "settings.json"],
     },
+    { driverKind: "copilot", envVar: "COPILOT_HOME", files: ["config.json"] },
     { driverKind: "grok", envVar: "GROK_HOME", files: ["auth.json", "config.json"] },
     {
       driverKind: "fx",

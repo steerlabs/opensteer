@@ -1,4 +1,5 @@
 import type { AgentPersonTools } from "./agent-person.js";
+import { guestPageHint, tabOpenTarget } from "@opensteer/agent-tools/tools";
 import { refused } from "@opensteer/core";
 import { discoverHandler } from "./discover.js";
 import { TabToolHandlers, tabOpenResult } from "./tabs.js";
@@ -96,9 +97,9 @@ export function agentToolHandlers(options: {
     tab_open: async (c) => {
       const outcome = await door().opensteer_command({
         ...c,
-        input: { command: { type: "tab.open", target: c.input.target } },
+        input: { command: { type: "tab.open", target: tabOpenTarget(c.input) } },
       });
-      return tabOpenResult(outcome);
+      return tabOpenResult(outcome, guestPageHint(c.input));
     },
     tab_close: (c) => options.tabs.tab_close(c),
     tab_organize: (c) => options.tabs.tab_organize(c),

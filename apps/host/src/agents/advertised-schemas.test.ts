@@ -153,12 +153,12 @@ it.each(["run", "program", "connection"] as const)(
         { type: "string" },
         { type: "null" },
       ]);
-      const tabOpenSchema = listed.find((t) => t.name === "tab_open")!.inputSchema as {
+      const showSchema = listed.find((t) => t.name === "show_to_person")!.inputSchema as {
         properties: { target: { anyOf?: { required?: string[] }[] } };
       };
-      expect(
-        tabOpenSchema.properties.target.anyOf?.some((v) => v.required?.includes("pluginId")),
-      ).toBe(true);
+      expect(showSchema.properties.target.anyOf?.some((v) => v.required?.includes("tabId"))).toBe(
+        true,
+      );
     }
   },
 );

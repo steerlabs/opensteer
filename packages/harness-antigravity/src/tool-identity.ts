@@ -86,7 +86,8 @@ export function isAntigravityOpensteerMcpRequest(
  * unwrapped before running either by the bare tool name or prefixed as
  * `mcp_opensteer_<tool>` / `mcp__opensteer__<tool>`, with no server metadata,
  * so any prefixed Opensteer name or listed Opensteer tool resolves to the
- * canonical `opensteer` namespace.
+ * canonical `opensteer` namespace. Any other call it marks as MCP belongs to a
+ * server it did not name, never to Antigravity itself.
  */
 export function antigravityToolIdentity(
   call: AcpToolCall,
@@ -97,9 +98,11 @@ export function antigravityToolIdentity(
   if (swarm && !swarm.mcp) {
     return { name: swarm.tool, namespace: antigravityToolNamespace };
   }
-  if (call.kind === "execute") return { name: "run_command", namespace: antigravityToolNamespace };
+  const mcp = call.meta?.is_mcp_tool_call === true;
+  if (call.kind === "execute" && !mcp)
+    return { name: "run_command", namespace: antigravityToolNamespace };
   const name = call.title?.match(antigravityToolTitle)?.groups?.name;
-  if (!name) return undefined;
+  if (!name) return mcp ? opensteerToolIdentity(undefined, undefined) : undefined;
   const stripped = stripOpensteerToolPrefix(name);
   if (stripped !== null) {
     if (stripped === "tool_call") {
@@ -119,7 +122,9 @@ export function antigravityToolIdentity(
   return validToolIdentity(
     context.agentTools.tools.includes(name)
       ? opensteerToolIdentity("opensteer", name)
-      : { name, namespace: antigravityToolNamespace },
+      : mcp
+        ? opensteerToolIdentity(undefined, name)
+        : { name, namespace: antigravityToolNamespace },
   );
 }
 

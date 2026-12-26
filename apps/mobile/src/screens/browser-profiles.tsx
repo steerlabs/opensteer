@@ -17,13 +17,14 @@ import {
 } from "@opensteer/client/host";
 import {
   useBrowserExit,
+  useProfileCopyNotices,
   useProfileSignIns,
   useHostSelector,
   useNewProfileSignIns,
   useOtherCloudBrowsers,
   useUnreadableResources,
 } from "@opensteer/client/react";
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useRef, useState, type ReactNode } from "react";
 import {
   Alert,
@@ -43,6 +44,7 @@ import { computerSymbols } from "./settings-model.js";
 import { NewProfileForm, CopyResult, SignInSource } from "./new-profile.js";
 import { ProfileDisc } from "../ui/profile-disc.js";
 import { ActionLine } from "../ui/action-line.js";
+import { usePopUps } from "../ui/pop-up.js";
 import { notDone, useScreenAction } from "../ui/client-feedback.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, Field, Notice, RowGroup, SecondaryButton } from "../ui/primitives.js";
@@ -104,6 +106,7 @@ function BrowserProfilesSettings({
   readonly deploymentId: string;
 }): ReactNode {
   const navigation = useNavigation();
+  useProfileCopyNotices(hostClient, usePopUps(), useIsFocused());
   const snapshot = useHostSelector(hostClient, selectSnapshot);
   const profilesRead = useUnreadableResources(hostClient, profileKinds);
   const hereId = useHereDeviceId(deploymentId);
@@ -468,23 +471,38 @@ function ProfileRow({
         {stacked || sharedDevice ? null : <ProfileHome row={row} stacked={false} />}
       </Pressable>
       {signIns.pending ? (
-        <AppText role="secondary">Copying sign-ins…</AppText>
+        <AppText role="secondary">{signIns.pendingWords}</AppText>
       ) : receipt ? (
-        <CopyResult result={receipt} />
+        <>
+          <CopyResult result={receipt} />
+          {signIns.dismissError && (
+            <AppText role="secondary">Couldn’t dismiss this result.</AppText>
+          )}
+          {(signIns.saved || copying) && (
+            <View style={styles.actions}>
+              {signIns.details && (
+                <SecondaryButton
+                  compact
+                  label={signIns.details.label}
+                  onPress={signIns.details.toggle}
+                />
+              )}
+              <SecondaryButton
+                compact
+                label="Done"
+                disabled={busy}
+                onPress={() => {
+                  signIns.dismiss();
+                  setCopying(false);
+                }}
+              />
+            </View>
+          )}
+        </>
       ) : null}
       {!expanded ? null : (
         <>
-          {signIns.pending ? null : copying && signIns.result ? (
-            <SecondaryButton
-              compact
-              label="Done"
-              disabled={busy}
-              onPress={() => {
-                signIns.dismiss();
-                setCopying(false);
-              }}
-            />
-          ) : copying && canCopy ? (
+          {signIns.pending || (copying && receipt) ? null : copying && canCopy ? (
             <CopyToProfile signIns={signIns} onClose={() => setCopying(false)} />
           ) : (
             draft === null && (

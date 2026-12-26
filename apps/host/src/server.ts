@@ -4,6 +4,7 @@ import {
   accessDeviceId,
   assertCommandAdmitted,
   assertHomeMayStartWork,
+  dismissSignInCopy,
   setAccessRule,
   type DeviceAccessEffects,
 } from "@opensteer/database";
@@ -20,6 +21,7 @@ import {
 } from "./commands/owner-commands.js";
 import { commandActivity, reconcileCommandActivity } from "./commands/activity.js";
 import type { CommandProposal } from "./commands/actor.js";
+import { desktopBrowserParentHeader } from "@opensteer/protocol/desktop";
 import { runnerRestartingCloseCode } from "@opensteer/protocol";
 import { registerStandardCdpRoute } from "./browser/standard-cdp-route.js";
 import { installSealedHomeGate } from "./main-computer/sealed-edge.js";
@@ -2238,7 +2240,12 @@ export async function createHostServer(
       const hosted = dependencies.browser.hosted;
       if (!hosted) return rpcSuccess({ closed: true as const });
       if (input.watch) await dependencies.tabs.get(session.user.id, TabIdSchema.parse(input.tabId));
-      return rpcSuccess(await hosted.open(session.user.id, session.id, input, context.signal));
+      const parent = context.headers[desktopBrowserParentHeader] ?? context.headers.origin;
+      if (parent !== undefined && typeof parent !== "string")
+        throw new OpensteerError({ code: "bad_request", message: "Invalid browser parent" });
+      return rpcSuccess(
+        await hosted.open(session.user.id, session.id, input, context.signal, parent),
+      );
     },
     "browser.hosted.hint": async (input, context) => {
       const ownerId = requireRpcSession(context).user.id;
@@ -3481,6 +3488,9 @@ export async function createHostServer(
           }),
         );
         return { type: command.type };
+      case "browser.sign-in.copy.dismiss":
+        await dismissSignInCopy(dependencies.store.database, userId, command.attemptId);
+        return { type: command.type };
       case "machine.notice.dismiss":
         await dependencies.store.dismissDeviceConnectedNotice({
           deviceId: command.machineId,
@@ -4423,6 +4433,7 @@ export function advertisedCapabilities(
     "file-pieces-v1",
     "chat-tasks-v1",
     ...(dependencies.passkeys === true ? ["browser-passkeys-v1" as const] : []),
+    "browser-sign-in-copy-status-v1",
     "browser-sign-in-copy-v1",
     ...(offersBrowserExits(dependencies.browser?.hosted) ? [browserExitCapability] : []),
     ...(dependencies.browser?.hosted ? ["hosted-browser-v1" as const] : []),

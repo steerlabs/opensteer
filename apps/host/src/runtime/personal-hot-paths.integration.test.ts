@@ -508,22 +508,26 @@ it.skipIf(Boolean(reportPath))(
         ]),
       );
       close.unshift(() => host.close());
-      // Startup's one read for command Requests (an approval a restart cut off) is served by its
-      // partial index, never a scan of every Request the Home has ever had.
-      const recovery = recorded["home startup"]!.find((statement) =>
-        statement.includes("'running'"),
-      );
-      expect(recovery).toBeDefined();
+      // Ordinary startup probes only the partial indexes for interrupted approvals and attempts.
       const planner = new pg.Client({ connectionString: database.url });
       await planner.connect();
       try {
         await planner.query("begin");
         await planner.query("set local enable_seqscan = off");
-        const plan = (await planner.query(`explain ${recovery!}`)).rows
-          .map((row: Record<string, string>) => row["QUERY PLAN"])
-          .join("\n");
-        expect(plan).toContain("requests_command_running");
-        expect(plan).not.toContain("Seq Scan");
+        for (const [table, index] of [
+          ["requests", "requests_command_running"],
+          ["command_attempts", "command_attempts_running"],
+        ] as const) {
+          const recovery = recorded["home startup"]!.find(
+            (statement) => statement.includes(`from "${table}"`) && statement.includes("'running'"),
+          );
+          expect(recovery).toBeDefined();
+          const plan = (await planner.query(`explain ${recovery!}`)).rows
+            .map((row: Record<string, string>) => row["QUERY PLAN"])
+            .join("\n");
+          expect(plan).toContain(index);
+          expect(plan).not.toContain("Seq Scan");
+        }
         await planner.query("rollback");
       } finally {
         await planner.end();
@@ -1174,7 +1178,7 @@ it.skipIf(!reportPath)(
         if (!reply.ok) throw new Error(reply.error.message);
         return reply.data;
       };
-      const target = { kind: "page", guest: true, url: "about:blank" } as const;
+      const page = { url: "about:blank" };
 
       await measure("Run MCP task read", iterations, () =>
         tool("opensteer_task_read", { taskId: run.threadId }),
@@ -1187,7 +1191,7 @@ it.skipIf(!reportPath)(
         host.api["commands.dispatch"]({
           type: "tab.open",
           idempotencyKey: "owner-page",
-          target,
+          target: { kind: "page", guest: true, ...page },
         }),
       )) as { tab: { tabId: Parameters<TabStore["get"]>[1] } };
       const tabId = opened.tab.tabId;
@@ -1205,29 +1209,29 @@ it.skipIf(!reportPath)(
       await measure(
         "Run MCP tab open",
         Math.min(iterations, 17),
-        () => tool("tab_open", { target }),
+        () => tool("tab_open", page),
         async (value) => {
           const openedTab = (value as { tab: { tabId: string } }).tab.tabId;
-          await tool("tab_close", { tabIds: [openedTab] });
+          await tool("tab_close", { tabId: openedTab });
         },
       );
       // Measure moving from one open task tab back to the owner page, with the same open set as before.
-      let closing = await tool("tab_open", { target });
+      let closing = await tool("tab_open", page);
       await measure(
         "Run MCP tab close",
         Math.min(iterations, 17),
         async () => {
           const openedTab = (closing as { tab: { tabId: string } }).tab.tabId;
-          expect(await tool("tab_close", { tabIds: [openedTab] })).toMatchObject({
+          expect(await tool("tab_close", { tabId: openedTab })).toMatchObject({
             closed: [openedTab],
             failed: [],
           });
         },
         async () => {
-          closing = await tool("tab_open", { target });
+          closing = await tool("tab_open", page);
         },
       );
-      await tool("tab_close", { tabIds: [(closing as { tab: { tabId: string } }).tab.tabId] });
+      await tool("tab_close", { tabId: (closing as { tab: { tabId: string } }).tab.tabId });
 
       await measure("personal shell RPC", iterations, () =>
         rpc(host.api["personal.shell.get"]({})),

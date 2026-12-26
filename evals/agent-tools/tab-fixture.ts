@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import type { ToolError } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
 import type { BrowserFixture } from "./cases.js";
-import { withTabState, writeTabState } from "./tab-lock.js";
+import { pageAt, withTabState, writeTabState } from "./tab-lock.js";
 
 /** Tab state shared by the fake Host's tab tools and the fake Browser Harness. */
 export type TabState = BrowserFixture & { nextTab?: number };
@@ -206,7 +206,10 @@ export class TabFixture {
               url,
               profile,
               computer,
-              pageText: state.tabs.find((tab) => tab.url === url)?.pageText ?? "Fixture page",
+              pageText:
+                pageAt(state.pages, url, profile?.profileId ?? null)?.pageText ??
+                state.tabs.find((tab) => tab.url === url)?.pageText ??
+                "Fixture page",
             }),
           );
         }

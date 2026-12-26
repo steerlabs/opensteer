@@ -45,6 +45,32 @@ import {
 } from "./thread-inbox.js";
 import { isDeepStrictEqual } from "node:util";
 
+// An older Home paused even an empty queue when a neighbouring task
+// retired its engine. Repair only that last outcome, never a person's
+// Stop, a queued Run held after a restore, or an unconfirmed stop.
+export function queuesPausedByRetiredEngine(database: Kysely<DatabaseSchema>) {
+  return database
+    .selectFrom("threads")
+    .select("id as threadId")
+    .where("inputQueuePaused", "=", true)
+    .where("inputQueuePausedBy", "is", null)
+    .where("removedAt", "is", null)
+    .where("doneAt", "is", null)
+    .where("status", "!=", "archived")
+    .where("unconfirmedStopRunId", "is", null)
+    .where(({ eb, selectFrom }) =>
+      eb(
+        selectFrom("runs")
+          .select("interruptedCause")
+          .whereRef("threadId", "=", "threads.id")
+          .orderBy("runOrdinal", "desc")
+          .limit(1),
+        "=",
+        "engine-retired",
+      ),
+    );
+}
+
 type InputRow = Selectable<ThreadInputTable>;
 export const clearInputLease = {
   editLeaseId: null,

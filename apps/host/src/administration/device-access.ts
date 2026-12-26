@@ -1,5 +1,5 @@
 import { OpensteerError, type DeviceId, type RunnerId } from "@opensteer/core";
-import { deviceSwitchAdmits, type DatabaseSchema } from "@opensteer/database";
+import { activeSelfDevices, deviceSwitchAdmits, type DatabaseSchema } from "@opensteer/database";
 import { deviceAccess } from "@opensteer/protocol";
 import type { Kysely } from "kysely";
 
@@ -130,16 +130,9 @@ export async function requireRunnerDeviceAccess(
     readonly stopped?: boolean;
   } = {},
 ): Promise<void> {
-  const runner = await database
-    .selectFrom("deviceDrivers")
-    .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
-    .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+  const runner = await activeSelfDevices(database)
     .select(["devices.id", "devices.accessPolicy", "devices.name"])
     .where("deviceDrivers.runnerId", "=", runnerId)
-    .where("deviceDrivers.role", "=", "self")
-    .where("deviceDrivers.detachedAt", "is", null)
-    .where("devices.removedAt", "is", null)
-    .where("runners.revokedAt", "is", null)
     .executeTakeFirst();
   if (!runner)
     throw new OpensteerError({ code: "not_found", message: "Active self Device not found" });

@@ -615,9 +615,9 @@ it("discovers changed tasks from message times and reads own handoffs", async ()
     expect(await call("opensteer_task_read", { taskId, limit: 2 })).toMatchObject({
       items: [{ text: "Newest" }, { text: "New" }],
       hasMore: true,
-      nextCursor: "2",
+      nextCursor: "messages:New",
     });
-    expect(await call("opensteer_task_read", { taskId, limit: 2, cursor: "2" })).toMatchObject({
+    expect(await call("opensteer_task_read", { taskId, cursor: "messages:New" })).toMatchObject({
       items: [{ text: "Boundary" }, { text: "Old" }],
       hasMore: false,
     });

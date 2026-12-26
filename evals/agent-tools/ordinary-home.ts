@@ -14,6 +14,11 @@ const accounts = [
   aiAccountId: `hin_00000000-0000-4000-8000-0000000000${index}1`,
 }));
 
+const missingMessage = {
+  $error: "Message is unavailable in this conversation",
+  $code: "not_found",
+};
+
 /**
  * An unremarkable Home around a case, for every tool the case says nothing about: one computer,
  * four AI accounts, this one task, and helpers that work once they are started. An agent that
@@ -69,8 +74,18 @@ export class OrdinaryHome {
           requests: [],
           window: { byteCount: 0, hasMore: false, itemCount: 0, nextCursor: null, totalItems: 0 },
         };
-      case "browser_profile_list":
-        return { profiles: [], sites: [] };
+      case "browser_profile_list": {
+        const state = this.#tabs.read();
+        return {
+          profiles: state.profiles.map(({ id, name, computer }) => {
+            const home = computer ?? state.hostingComputer;
+            const computerId = this.#tabs.computerId(state, home);
+            const reachable = !state.offlineComputers.includes(home);
+            return { id, name, home: { computerId, name: home, reachable } };
+          }),
+          sites: [],
+        };
+      }
       case "opensteer_task_update":
         return this.#taskUpdate(args);
       case "opensteer_automation_list":
@@ -225,6 +240,7 @@ export class OrdinaryHome {
     );
     if (!known) {
       if (args.taskId !== undefined && args.taskId !== this.#selfId) return undefined;
+      if (args.aroundMessageId !== undefined) return missingMessage;
       const now = new Date().toISOString();
       return {
         task: {
@@ -258,50 +274,41 @@ export class OrdinaryHome {
     const newest = [...known.items].sort(
       (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
     );
+    // A cursor names its view and the last item read there, and goes on with what is older.
     const limit = typeof args.limit === "number" ? args.limit : 20;
+    const place = args.view === "activity" ? "activity:" : "messages:";
+    const page = (items: typeof newest, from = 0) => {
+      const shown = items.slice(from, from + limit);
+      const hasMore = from + limit < items.length;
+      return {
+        task: known.task,
+        recentRuns: [],
+        recentPlaces: [],
+        items: shown,
+        hasMore,
+        nextCursor: hasMore ? place + shown.at(-1)!.itemId : null,
+      };
+    };
     // An item named by its ID is read whatever the view is, as the product reads it.
     if (typeof args.itemId === "string")
-      return this.#page(
-        known.task,
-        newest.filter(({ itemId }) => itemId === args.itemId),
-        1,
-        args,
-      );
-    if (typeof args.aroundMessageId === "string") {
-      const messages = newest.filter(isMessage);
-      const at = messages.findIndex(({ itemId }) => itemId === args.aroundMessageId);
-      if (at < 0) return this.#page(known.task, [], limit, args);
-      return this.#page(known.task, messages.slice(Math.max(0, at - 5), at + 6), limit, args);
-    }
-    const { query } = args;
-    return this.#page(
-      known.task,
-      newest.filter((item) =>
+      return page(newest.filter(({ itemId }) => itemId === args.itemId));
+    const { aroundMessageId, cursor, query } = args;
+    const read = newest.findIndex(({ itemId }) => place + itemId === cursor);
+    if (cursor !== undefined && read < 0)
+      return { $error: "Cursor is invalid for this history", $code: "bad_request" };
+    const listed = newest
+      .slice(read + 1)
+      .filter((item) =>
         typeof query === "string"
           ? isMessage(item) && !!item.text?.toLowerCase().includes(query.toLowerCase())
-          : args.view === "activity" || isMessage(item) || isSettledQuestion(item),
-      ),
-      limit,
-      args,
-    );
-  }
-
-  #page(
-    task: unknown,
-    all: readonly unknown[],
-    limit: number,
-    { cursor }: Record<string, unknown>,
-  ) {
-    const offset = typeof cursor === "string" ? Number(cursor) : 0;
-    const more = offset + limit < all.length;
-    return {
-      task,
-      recentRuns: [],
-      recentPlaces: [],
-      items: all.slice(offset, offset + limit),
-      hasMore: more,
-      nextCursor: more ? String(offset + limit) : null,
-    };
+          : args.view === "activity" ||
+            isMessage(item) ||
+            (aroundMessageId === undefined && isSettledQuestion(item)),
+      );
+    if (aroundMessageId === undefined) return page(listed);
+    const at = listed.findIndex((item) => isMessage(item) && item.itemId === aroundMessageId);
+    if (at < 0) return missingMessage;
+    return page(listed, Math.max(0, at - Math.floor(limit / 2)));
   }
 
   #taskList(args: Record<string, unknown>) {
