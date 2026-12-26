@@ -6311,6 +6311,7 @@ export async function createHostRuntime(
             ...(options.managedConnectorBinary
               ? { binaryPath: options.managedConnectorBinary }
               : {}),
+            onEnded: (ending) => app.log.warn(ending, "The Cloud Computer's connector ended"),
             onError: (error) =>
               app.log.warn({ err: error }, "The Cloud Computer's Connect route is not up yet"),
           })
