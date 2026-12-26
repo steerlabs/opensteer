@@ -4202,7 +4202,11 @@ export async function createHostRuntime(
                   reportHarnessCatalogConvergenceError(error);
                   return;
                 }
-                if (current()) catalogResetCompleted.add(identity.connectionId);
+                if (current()) {
+                  catalogResetCompleted.add(identity.connectionId);
+                  // Also after a first try that failed: nothing else says so where no AI is enabled.
+                  followingWork?.wake();
+                }
                 // Rejoin a sign-in that could have finished during the outage.
                 // Registration and catalog capture can continue in parallel.
                 for (const environmentId of identity.environmentIds) {
