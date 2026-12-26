@@ -110,6 +110,19 @@ export interface CloudComputerHealthTable {
   report: ColumnType<import("@opensteer/protocol/problems").HomeHealthReport, string, string>;
 }
 
+/** Releases of the public list this Account looked at; see home-releases.ts. */
+export interface HomeReleaseTable {
+  version: string;
+  /** Null for one that is held or refused before it was ever named. */
+  release: ColumnType<unknown, string | null, string | null>;
+  sourceSha: string | null;
+  state: "named" | "held" | "refused";
+  /** Why nobody is given it. */
+  why: string | null;
+  lookedAt: Timestamp;
+  namedAt: Timestamp | null;
+}
+
 export interface CloudComputerCheckoutTable {
   personalLinux: Generated<boolean>;
   timeZone: Generated<string | null>;

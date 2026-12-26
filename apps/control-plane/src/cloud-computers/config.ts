@@ -11,6 +11,7 @@ import {
   CloudComputerReleaseSchema,
 } from "@opensteer/control-plane-protocol";
 import { z } from "zod";
+import { RestoreReadSchema } from "./home-releases.js";
 
 const prefix = "OPENSTEER_CLOUD_COMPUTER_";
 
@@ -112,6 +113,25 @@ export function loadCloudComputerConfig(env: NodeJS.ProcessEnv) {
       ? { snapshotCapacity: read("SNAPSHOT_CAPACITY", integer(0, 1_000_000)) }
       : {}),
     release,
+    // Set: this Account follows the public list of Betas by itself, up to what this says.
+    ...(has("RESTORE_READ_JSON")
+      ? {
+          restoreRead: read(
+            "RESTORE_READ_JSON",
+            z
+              .string()
+              .transform((text, ctx) => {
+                try {
+                  return JSON.parse(text) as unknown;
+                } catch {
+                  ctx.addIssue({ code: "custom", message: "Invalid JSON" });
+                  return z.NEVER;
+                }
+              })
+              .pipe(RestoreReadSchema),
+          ),
+        }
+      : {}),
     ...(env[`${prefix}BACKUP_KEY_PROJECT`] !== undefined ||
     env[`${prefix}BACKUP_KEY_PROJECT_FILE`] !== undefined
       ? {

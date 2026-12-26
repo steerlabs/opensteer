@@ -42,6 +42,11 @@ const otherProducts: readonly { readonly file: string; readonly line: string }[]
   { file: "packages/database/src/schema.ts", line: "organizationId: string | null;" },
   // Claude's and Perplexity's settings are called this in their apps.
   { file: "packages/client/src/host/agent-setup.ts", line: "Organization settings" },
+  // Sigstore's public list of its certificates names who made each one.
+  {
+    file: "apps/control-plane/src/cloud-computers/sigstore-trusted-root.json",
+    line: `"organization": "sigstore.dev",`,
+  },
 ];
 
 it("names no organization, work Home or work policy in the product's source", () => {

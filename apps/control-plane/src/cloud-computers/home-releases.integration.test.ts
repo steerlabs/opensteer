@@ -1,0 +1,311 @@
+import { randomUUID } from "node:crypto";
+import {
+  accountCloudComputerCheckoutPath,
+  CloudComputerReleaseFeedResponseSchema,
+  cloudComputerReleaseFeedPath,
+} from "@opensteer/control-plane-protocol";
+import { expect, it } from "vitest";
+import { cloudComputerFixture, integration } from "./cloud-computers.test-support.js";
+import { newerVersion } from "./home-releases.js";
+import { runCloudComputerOperator } from "./operator.js";
+
+it("compares versions as numbers", () => {
+  expect(newerVersion("0.2.100", "0.2.99")).toBe(true);
+  expect(newerVersion("0.3.0", "0.2.999")).toBe(true);
+  expect(newerVersion("0.2.99", "0.2.100")).toBe(false);
+  expect(newerVersion("1.2.3", "1.2.3")).toBe(false);
+});
+
+integration("the release a Cloud Computer is given", () => {
+  const f = cloudComputerFixture();
+  const { cloud, config, database } = f;
+  Object.assign(config, {
+    restoreRead: { database: "0001_read", postgres: `postgres:18-alpine@sha256:${"e".repeat(64)}` },
+  });
+  const operator = (...args: string[]) => runCloudComputerOperator(cloud, args);
+  const name = async (version: string) => {
+    const digest = version.replaceAll(".", "").padEnd(64, "b");
+    const images = Object.fromEntries(
+      Object.keys(config.release.images).map((image) => [
+        image,
+        `example.test/${image}@sha256:${digest}`,
+      ]),
+    );
+    const release = { ...config.release, version, installerSha256: digest, images };
+    const row = {
+      release: JSON.stringify(release),
+      sourceSha: "c".repeat(40),
+      state: "named" as const,
+      why: null,
+      lookedAt: f.now,
+      namedAt: f.now,
+    };
+    await database
+      .insertInto("homeReleases")
+      .values({ version, ...row })
+      .execute();
+    return release;
+  };
+  const given = async () => ((await operator("home-releases")) as { given: string | null }).given;
+
+  it("is the newest one named, never older than the settings', and falls back on a hold", async () => {
+    expect(await given()).toBe("1.2.3");
+    await name("1.2.2");
+    expect(await given()).toBe("1.2.3");
+    await name("1.2.9");
+    await name("1.2.10");
+    expect(await given()).toBe("1.2.10");
+
+    await expect(operator("home-release-hold", "1.2.10")).rejects.toThrow("Usage");
+    expect(await operator("home-release-hold", "1.2.10", "tasks", "stop")).toMatchObject({
+      given: "1.2.9",
+      releases: [{ version: "1.2.10", state: "held", why: "tasks stop" }, {}, {}],
+    });
+    // Also one this Account has not seen yet.
+    await operator("home-release-hold", "1.2.11", "reported by a person");
+    expect(await given()).toBe("1.2.9");
+    // The end of a hold names nothing by itself: the release is looked at anew.
+    await operator("home-release-unhold", "1.2.10");
+    expect(await given()).toBe("1.2.9");
+    await expect(operator("home-release-unhold", "1.2.9")).rejects.toThrow("Nobody holds");
+    await expect(operator("home-release-hold", "latest", "why")).rejects.toThrow("x.y.z");
+  });
+
+  it("is none, and a Home is told nothing, while the only one there is is held", async () => {
+    const { id } = await f.buy();
+    const made = (await f.getDesired(id))!;
+    const booted = await f.bootable(made);
+    expect((await f.complete(made)).statusCode).toBe(200);
+    const { clientId, clientSecret } = booted.managedHome!.oidc;
+    const authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+    const feed = () =>
+      f.http({ method: "GET", url: cloudComputerReleaseFeedPath(id), headers: { authorization } });
+    expect((await feed()).statusCode).toBe(200);
+    expect(await operator("home-release-hold", "1.2.3", "tasks stop")).toMatchObject({
+      given: null,
+    });
+    expect((await feed()).statusCode).toBe(503);
+    await operator("home-release-unhold", "1.2.3");
+    expect((await feed()).statusCode).toBe(200);
+  });
+
+  it("keeps a release held after payment out of the first boot", async () => {
+    await name("1.2.10");
+    const { id } = await f.buy();
+    expect(await operator("home-release-hold", "1.2.10", "tasks stop")).toMatchObject({
+      given: "1.2.3",
+    });
+    const made = (await f.getDesired(id))!;
+    const booted = await f.bootable(made);
+    expect([made.release.version, booted.release.version]).toEqual(["1.2.3", "1.2.3"]);
+  });
+
+  it("waits before giving out an installer if every release is held, then boots", async () => {
+    const { id } = await f.buy();
+    await operator("home-release-hold", "1.2.3", "tasks stop");
+    expect(await f.getDesired(id)).toBeUndefined();
+    await name("1.2.4");
+    const made = (await f.getDesired(id))!;
+    expect(made.release.version).toBe("1.2.4");
+    expect((await f.bootable(made)).release.version).toBe("1.2.4");
+  });
+
+  it("replaces a held installer before the VM is requested and fences the old request", async () => {
+    await name("1.2.10");
+    const { id } = await f.buy();
+    const sent = (await f.getDesired(id))!;
+    await operator("home-release-hold", "1.2.10", "tasks stop");
+    const next = (await f.getDesired(id))!;
+    expect(next.generation).toBe(sent.generation);
+    expect(next.revision).toBeGreaterThan(sent.revision);
+    expect(next.bootstrapToken).not.toBe(sent.bootstrapToken);
+    expect(await cloud.check(id, { operation: "create", revision: sent.revision })).toBe(false);
+    expect((await f.bootable(next)).release.version).toBe("1.2.3");
+  });
+
+  it("changes generation if the request to make the VM has left but no answer came", async () => {
+    await name("1.2.10");
+    const { id } = await f.buy();
+    const sent = (await f.getDesired(id))!;
+    const token = randomUUID();
+    expect(
+      await cloud.check(id, {
+        operation: "begin-provider-write",
+        revision: sent.revision,
+        write: { kind: "create", generation: sent.generation, token },
+      }),
+    ).toBe(true);
+    await operator("home-release-hold", "1.2.10", "tasks stop");
+    const [next, repeated] = await Promise.all([f.getDesired(id), f.getDesired(id)]);
+    expect(next!.generation).toBe(sent.generation + 1);
+    expect(repeated).toEqual(next);
+    expect(await cloud.check(id, { operation: "finish-provider-write", token })).toBe(true);
+    expect((await f.bootable(next!)).release.version).toBe("1.2.3");
+  });
+
+  it("replaces a held first boot by itself, even twice in succession", async () => {
+    await name("1.2.9");
+    await name("1.2.10");
+    const { id } = await f.buy();
+    let sent = (await f.getDesired(id))!;
+    for (const version of ["1.2.10", "1.2.9"]) {
+      expect(sent.release.version).toBe(version);
+      expect(
+        (await f.report(sent, { phase: "provisioning", observedIdentity: null })).json(),
+      ).toEqual({ recorded: true });
+      await operator("home-release-hold", version, "tasks stop");
+      // Exercise both orders of discovery, by the installer and by the provisioner.
+      if (version === "1.2.10") expect((await f.boot(sent)).statusCode).toBe(409);
+      const next = (await f.getDesired(id))!;
+      expect(next.generation).toBe(sent.generation + 1);
+      expect(next.previousProviderServerId).toBe(7);
+      expect((await f.boot(sent)).statusCode).toBe(401);
+      sent = next;
+    }
+    expect((await f.bootable(sent)).release.version).toBe("1.2.3");
+  });
+
+  it.each([true, false])(
+    "waits out a hold longer than the first boot token (new release %s)",
+    async (newRelease) => {
+      const { id } = await f.buy();
+      const sent = (await f.getDesired(id))!;
+      await f.report(sent, { phase: "provisioning", observedIdentity: null });
+      await operator("home-release-hold", sent.release.version, "tasks stop");
+      expect((await f.boot(sent)).statusCode).toBe(503);
+      f.now = new Date(+f.now + 21 * 60_000);
+      expect(await cloud.lease(f.lease, true)).toBe(true);
+      expect((await f.boot(sent)).statusCode).toBe(401);
+      expect(await Promise.all([f.getDesired(id), f.getDesired(id)])).toEqual([
+        undefined,
+        undefined,
+      ]);
+      if (newRelease) await name("1.2.4");
+      else await operator("home-release-unhold", sent.release.version);
+      const next = (await f.getDesired(id))!;
+      expect(next.generation).toBe(sent.generation + 1);
+      expect((await f.bootable(next)).release.version).toBe(
+        newRelease ? "1.2.4" : sent.release.version,
+      );
+    },
+  );
+
+  it("remembers a hold seen only by the installer while the provisioner was offline", async () => {
+    const { id } = await f.buy();
+    const sent = (await f.getDesired(id))!;
+    await f.report(sent, { phase: "provisioning", observedIdentity: null });
+    await operator("home-release-hold", sent.release.version, "tasks stop");
+    expect((await f.boot(sent)).statusCode).toBe(503);
+    f.now = new Date(+f.now + 21 * 60_000);
+    await operator("home-release-unhold", sent.release.version);
+    expect(await cloud.lease(f.lease, true)).toBe(true);
+    const next = (await f.getDesired(id))!;
+    expect(next.generation).toBe(sent.generation + 1);
+    expect((await f.bootable(next)).release.version).toBe(sent.release.version);
+  });
+
+  it("repeats the boot answer if a hold comes after the images have already gone out", async () => {
+    const { id } = await f.buy();
+    const made = (await f.getDesired(id))!;
+    const booted = await f.bootable(made);
+    await operator("home-release-hold", "1.2.3", "tasks stop");
+    expect((await f.boot(made)).json()).toEqual(booted);
+  });
+
+  it("reaches a new computer, and a running Home through its feed", async () => {
+    await name("1.2.10");
+    const { id } = await f.buy();
+    const made = (await f.getDesired(id))!;
+    expect(made.release.version).toBe("1.2.10");
+    const booted = await f.bootable(made);
+    expect((await f.complete(made)).statusCode).toBe(200);
+    const { clientId, clientSecret } = booted.managedHome!.oidc;
+    const authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+    const next = await name("1.3.0");
+    const answer = await f.http({
+      method: "GET",
+      url: cloudComputerReleaseFeedPath(id),
+      headers: { authorization },
+    });
+    expect(CloudComputerReleaseFeedResponseSchema.parse(answer.json())).toMatchObject({
+      release: { version: "1.3.0", images: next.images },
+      recipe: { url: next.installerUrl, sha256: next.installerSha256 },
+    });
+    // Rebuilt, it starts on what is given out then.
+    await operator("reissue-bootstrap", id);
+    expect((await f.getDesired(id))!.release.version).toBe("1.3.0");
+  });
+});
+
+integration("what a person has or pays for while every release is held", () => {
+  const f = cloudComputerFixture({ snapshotCapacity: 20 });
+  const { cloud } = f;
+  const operator = (...args: string[]) => runCloudComputerOperator(cloud, args);
+  const hold = () => operator("home-release-hold", "1.2.3", "tasks stop");
+  const start = (account: Awaited<ReturnType<typeof f.createAccount>>, requestId: string) =>
+    f.requestAs(account, "POST", accountCloudComputerCheckoutPath, { requestId });
+  const settle = () => operator("billing-reconcile");
+
+  it("pages past waiting computers and names only a computer on the page as its cursor", async () => {
+    const ids = [];
+    for (let i = 0; i < 5; i++) ids.push((await f.buy()).id);
+    ids.sort();
+    // An entire page waits, then a page ends with another one that waits.
+    await cloud.mutate(ids[2]!, "suspend");
+    await cloud.mutate(ids[4]!, "suspend");
+    await hold();
+    const first = await cloud.desired(undefined, 2);
+    expect(first.computers.map(({ id }) => id)).toEqual([ids[2]]);
+    expect(first.next).toBe(ids[2]);
+    const last = await cloud.desired(first.next, 2);
+    expect(last.computers.map(({ id }) => id)).toEqual([ids[4]]);
+    expect(last.next).toBeUndefined();
+  });
+
+  it("is a computer as soon as there is a release again, and nobody else is asked to pay", async () => {
+    const account = await f.createAccount();
+    const order = f.purchase(account.id);
+    expect((await start(account, order.requestId)).statusCode).toBe(200);
+    await hold();
+    const paid = await f.webhook("checkout.session.completed", order.session);
+    expect(paid.statusCode).toBe(200);
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(await cloud.listForAccount(account.id)).toEqual([]);
+    expect(await operator("checkout-list")).toMatchObject({
+      paidAttempts: [{ accountId: account.id, paidAt: expect.any(Date) }],
+      deferredEvents: [{ stripeSessionId: order.session.id }],
+    });
+    const other = await start(await f.createAccount(), randomUUID());
+    expect(other.json()).toMatchObject({ error: { reason: "cloud-computer-no-capacity" } });
+
+    await operator("home-release-unhold", "1.2.3");
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(await cloud.listForAccount(account.id)).toHaveLength(1);
+    expect(f.stripe.refundCheckout).not.toHaveBeenCalled();
+  });
+
+  it("is theirs again when they pay again for a computer that needs no release", async () => {
+    const { account, id, order } = await f.buy();
+    const made = (await f.getDesired(id))!;
+    await f.report(made, { phase: "provisioning", observedIdentity: null });
+    expect((await f.boot(made)).statusCode).toBe(200);
+    expect((await f.complete(made)).statusCode).toBe(200);
+    f.subscriptions.set(order.subscription, { ...order.details, status: "canceled" });
+    expect(await settle()).toEqual({ ran: true, errors: [] });
+    expect(await cloud.show(id)).toMatchObject({ status: "suspended" });
+    await hold();
+    expect((await f.buy(account)).id).toBe(id);
+    expect((await f.getDesired(id))!.state).toBe("active");
+  });
+
+  it("is theirs again when it is given again", async () => {
+    const account = await f.createAccount();
+    const { id } = (await operator("give", account.id)) as { id: string };
+    await hold();
+    await operator("take-back", id);
+    expect(await operator("give", account.id)).toEqual({ id, given: true });
+    await expect(operator("give", (await f.createAccount()).id)).rejects.toMatchObject({
+      code: "unavailable",
+    });
+  });
+});

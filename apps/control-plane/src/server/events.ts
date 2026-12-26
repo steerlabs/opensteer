@@ -37,6 +37,10 @@ export const accountEvents = {
   "account.browser_apps.paused": "warn",
   /** A sign-in used the one the operator allowed with `company-operator-main.js allow`. */
   "account.company.allowance_used": "info",
+  /** Every Cloud Computer is given this release from now on. */
+  "account.home_release.named": "info",
+  /** The newest public release is given to nobody. Said once for each reason. */
+  "account.home_release.refused": "warn",
   /** A heartbeat request was not answered with success. */
   "account.heartbeat.failed": "warn",
 } as const satisfies Record<string, "error" | "warn" | "info">;

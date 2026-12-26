@@ -1,5 +1,14 @@
 import { CloudBrowsers, browserErased, issueCloudBrowser } from "./cloud-browser.js";
 import { FleetEgress } from "./fleet-egress.js";
+import {
+  currentHomeRelease,
+  findHomeRelease,
+  endHomeReleaseHold,
+  holdHomeRelease,
+  homeReleaseHeld,
+  listHomeReleases,
+  type HomeRelease,
+} from "./home-releases.js";
 import { givenBilling, givenSubscription, isGiven } from "./given.js";
 import { CloudComputerInvitations } from "./invitations.js";
 import { provenDeployment } from "./proven-opensteer.js";
@@ -53,6 +62,7 @@ import {
   type CloudComputerBootRequest,
   type CloudComputerNegotiatedBoot,
   type CloudComputerDesired,
+  type CloudComputerDesiredResponse,
   type CloudComputerId,
   accountOpensteerCapacity,
   type CloudComputerReport,
@@ -433,6 +443,9 @@ export class CloudComputerStore {
         });
       if (!replay) {
         if (!existing && !canPlace) throw noComputerCapacity();
+        // It could not be made after the payment either.
+        if ((!existing || existing.leftAt) && !(await findHomeRelease(tx, this.#options.config)))
+          throw noComputerCapacity();
         const open = await attempts.where("status", "=", "open").executeTakeFirst();
         if (open)
           throw new ControlPlaneError("conflict", "You already have a checkout in progress.", {
@@ -855,7 +868,11 @@ export class CloudComputerStore {
         // Its last Home was superseded when Opensteer left. A new one takes Opensteer back; the
         // Linux computer and the browser are still this computer's.
         const returning = existing.leftAt !== null;
-        if (returning && !existing.diskSnapshots && !(await replaceBackupTarget(tx, existing.id))) {
+        const release = returning ? await findHomeRelease(tx, this.#options.config) : undefined;
+        if (
+          returning &&
+          (!release || (!existing.diskSnapshots && !(await replaceBackupTarget(tx, existing.id))))
+        ) {
           if (expired) await refund();
           else await defer();
           return;
@@ -864,8 +881,12 @@ export class CloudComputerStore {
           .updateTable("cloudComputers")
           .where("id", "=", existing.id)
           .set({
-            ...(returning
-              ? { ...this.#nextGeneration(existing, now), backupKeyVersion: null, leftAt: null }
+            ...(release
+              ? {
+                  ...this.#nextGeneration(existing, now, release),
+                  backupKeyVersion: null,
+                  leftAt: null,
+                }
               : {}),
             ...(!existing.deploymentId && !existing.adoptDeploymentId && owned
               ? { adoptDeploymentId: owned.id }
@@ -894,6 +915,12 @@ export class CloudComputerStore {
         await refund();
         return;
       }
+      const release = await findHomeRelease(tx, this.#options.config);
+      if (!release) {
+        if (expired) await refund();
+        else await defer();
+        return;
+      }
       const id = CloudComputerIdSchema.parse(`cc_${randomUUID()}`);
       const billing = billingStatus(subscription);
       let target: { id: string } | undefined;
@@ -919,6 +946,7 @@ export class CloudComputerStore {
       }
       await this.#createComputer(tx, {
         id,
+        release,
         personalLinux: attempt.personalLinux,
         timeZone: attempt.timeZone,
         diskSnapshots: attempt.diskSnapshots,
@@ -975,6 +1003,7 @@ export class CloudComputerStore {
     tx: TransactionDb,
     paid: {
       id: CloudComputerId;
+      release: HomeRelease;
       personalLinux: boolean;
       timeZone: string | null;
       diskSnapshots: boolean;
@@ -1012,7 +1041,7 @@ export class CloudComputerStore {
         hostname: `${paid.id.replace("_", "-")}.${config.domain}`,
         region: config.region,
         serverType: config.serverType,
-        release: JSON.stringify(config.release),
+        release: JSON.stringify(paid.release),
         setupCodeDigest: digestSecret(setupCode),
         sealedSetupCode: cipher.seal(paid.id, 1, setupCode),
         bootstrapDigest: null,
@@ -1116,6 +1145,7 @@ export class CloudComputerStore {
         await this.#createComputer(tx, {
           ...billing,
           id,
+          release: await currentHomeRelease(tx, config),
           accountId,
           personalLinux: config.personalLinux === true,
           timeZone: null,
@@ -1125,12 +1155,13 @@ export class CloudComputerStore {
         });
         return { id, given: true };
       }
+      const release = existing.leftAt ? await currentHomeRelease(tx, config) : undefined;
       await tx
         .updateTable("cloudComputers")
         .where("id", "=", existing.id)
         .set({
           ...billing,
-          ...(existing.leftAt ? { ...this.#nextGeneration(existing, now), leftAt: null } : {}),
+          ...(release ? { ...this.#nextGeneration(existing, now, release), leftAt: null } : {}),
           ...(adopts && !existing.adoptDeploymentId ? { adoptDeploymentId: adopts } : {}),
           billingStatus: "active",
           billingLapsedAt: null,
@@ -1912,7 +1943,43 @@ export class CloudComputerStore {
     });
   }
 
-  async desired(after?: CloudComputerId, limit = 100, provider?: "google") {
+  /** First handoff, or its replacement after a hold. The computer is locked and has never
+   * received its boot answer. A VM already requested may have the old installer on its disk. */
+  async #issueFirstBoot(tx: TransactionDb, row: Computer) {
+    const release = await findHomeRelease(tx, this.#options.config);
+    if (!release) {
+      // Even if the same release comes back, do not leave it with an expired token.
+      if (row.bootstrapDigest)
+        await tx
+          .updateTable("cloudComputers")
+          .where("id", "=", row.id)
+          .set(clearBootToken)
+          .execute();
+      return undefined;
+    }
+    const replace = row.createAttempted || !needsVm(row);
+    const generation = replace ? row.generation + 1 : row.generation;
+    const token = newSecret();
+    return tx
+      .updateTable("cloudComputers")
+      .where("id", "=", row.id)
+      .set({
+        ...(replace
+          ? this.#nextGeneration(row, this.#now(), release)
+          : { release: JSON.stringify(release) }),
+        bootstrapDigest: bootDigest({ id: row.id, generation }, token),
+        sealedBootstrapToken: this.#options.cipher.seal(`boot:${row.id}`, generation, token),
+        bootstrapExpiresAt: null,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+  }
+
+  async desired(
+    after?: CloudComputerId,
+    limit = 100,
+    provider?: "google",
+  ): Promise<CloudComputerDesiredResponse> {
     let query = this.#db
       .selectFrom("cloudComputers")
       .selectAll()
@@ -1925,26 +1992,18 @@ export class CloudComputerStore {
     const computers = await Promise.all(
       page.map(async (snapshot) => {
         let row = snapshot;
-        if (needsVm(row) && !row.bootstrapDigest) {
-          row = await this.#db.transaction().execute(async (tx) => {
+        if (awaitsFirstBoot(row)) {
+          const issued = await this.#db.transaction().execute(async (tx) => {
             const current = await lockedComputer(tx, snapshot.id);
-            if (!needsVm(current) || current.bootstrapDigest) return current;
-            const token = newSecret();
-            return tx
-              .updateTable("cloudComputers")
-              .where("id", "=", current.id)
-              .set({
-                bootstrapDigest: bootDigest(current, token),
-                sealedBootstrapToken: this.#options.cipher.seal(
-                  `boot:${current.id}`,
-                  current.generation,
-                  token,
-                ),
-                bootstrapExpiresAt: null,
-              })
-              .returningAll()
-              .executeTakeFirstOrThrow();
+            if (
+              !awaitsFirstBoot(current) ||
+              (current.bootstrapDigest && !(await homeReleaseHeld(tx, current.release.version)))
+            )
+              return current;
+            return this.#issueFirstBoot(tx, current);
           });
+          if (!issued) return undefined;
+          row = issued;
         }
         const token =
           needsVm(row) &&
@@ -2000,7 +2059,14 @@ export class CloudComputerStore {
         });
       }),
     );
-    return { computers, ...(rows.length > limit ? { next: page.at(-1)!.id } : {}) };
+    const listed = computers.filter((computer) => computer !== undefined);
+    if (rows.length <= limit) return { computers: listed };
+    // The provisioner checks the cursor against the last computer it saw. Skip a whole
+    // page that waits for a release here, and never give it a cursor it cannot check.
+    const last = listed.at(-1);
+    return last
+      ? { computers: listed, next: last.id }
+      : this.desired(page.at(-1)!.id, limit, provider);
   }
 
   async report(report: CloudComputerReport) {
@@ -2268,7 +2334,7 @@ export class CloudComputerStore {
     input: CloudComputerBootRequest,
     acceptsSnapshots = false,
   ): Promise<CloudComputerNegotiatedBoot> {
-    return this.#db.transaction().execute(async (tx) => {
+    const answer = await this.#db.transaction().execute(async (tx) => {
       await sql`select pg_advisory_xact_lock(hashtextextended(${`cloud-computer-boot:${id}`},0))`.execute(
         tx,
       );
@@ -2307,6 +2373,14 @@ export class CloudComputerStore {
         );
       const owner = snapshot.accountId;
       if (!owner || owner !== locked?.accountId) throw invalidBoot();
+      if (awaitsFirstBoot(snapshot) && (await homeReleaseHeld(tx, snapshot.release.version))) {
+        const current = await lockedComputer(tx, id);
+        if (current.revision !== snapshot.revision || !awaitsFirstBoot(current))
+          throw invalidBoot();
+        return (await this.#issueFirstBoot(tx, current))
+          ? new ControlPlaneError("conflict", "This Home installer was replaced.")
+          : new ControlPlaneError("unavailable", "This Home release is held for now.");
+      }
       const { managedHome, credentials } = await this.#prepareManagedHome(tx, snapshot, owner);
       const row = await tx
         .selectFrom("cloudComputers")
@@ -2347,6 +2421,9 @@ export class CloudComputerStore {
           : { backup: await this.#repositoryCredentials(tx, row) }),
       };
     });
+    // Commit the replacement or the cleared token even if no provisioner saw the hold.
+    if (answer instanceof ControlPlaneError) throw answer;
+    return answer;
   }
 
   async #repositoryCredentials(tx: TransactionDb, row: Computer) {
@@ -2660,11 +2737,31 @@ export class CloudComputerStore {
     return appsDomain ? `${row.id.replace("_", "-")}.${appsDomain}` : null;
   }
 
+  /** For the operator: the releases this Account looked at, and the one every computer is given. */
+  async operatorHomeReleases() {
+    const given = await findHomeRelease(this.#db, this.#options.config);
+    return { given: given?.version ?? null, releases: await listHomeReleases(this.#db) };
+  }
+
+  /** Stops a release for every Home that does not run it yet. */
+  async holdHomeRelease(version: string, why: string) {
+    await holdHomeRelease(this.#db, version, why, this.#now());
+    return this.operatorHomeReleases();
+  }
+
+  async endHomeReleaseHold(version: string) {
+    await endHomeReleaseHold(this.#db, version);
+    return this.operatorHomeReleases();
+  }
+
   /** The feed this account gives now, to a booted Home that proves its credentials. */
   async releaseFeedForHome(id: CloudComputerId, authorization: string | undefined) {
     return this.#db.transaction().execute(async (tx) => {
       const row = await this.#requireBootedHome(tx, id, authorization, "share");
-      const { images, installerSha256, installerUrl, version } = this.#options.config.release;
+      const { images, installerSha256, installerUrl, version } = await currentHomeRelease(
+        tx,
+        this.#options.config,
+      );
       return {
         release: { version, images },
         ...this.#portal(),
@@ -3036,7 +3133,7 @@ export class CloudComputerStore {
           .set({
             ...clearBootToken,
             generation,
-            release: JSON.stringify(this.#options.config.release),
+            release: JSON.stringify(await currentHomeRelease(tx, this.#options.config)),
             generationReady: false,
             adoptDeploymentId: existingOther.id,
             deploymentId: null,
@@ -3689,7 +3786,11 @@ export class CloudComputerStore {
         if (row.state !== "active")
           throw new ControlPlaneError("conflict", "Resume the Cloud Computer before rebuilding");
         const credentialsIssued = Boolean(row.sealedHostCredential);
-        changes = this.#nextGeneration(row, now);
+        changes = this.#nextGeneration(
+          row,
+          now,
+          await currentHomeRelease(tx, this.#options.config),
+        );
         if (!row.adoptDeploymentId) {
           // A fresh Home that never became ready is forgotten. The next one's claim retires its
           // browser (`cloud_browser_retire`).
@@ -3772,7 +3873,7 @@ export class CloudComputerStore {
   }
 
   /** A new Home for this computer, with nothing of the last one's: machine, identity or secrets. */
-  #nextGeneration(row: Computer, now: Date): Updateable<CloudComputerTable> {
+  #nextGeneration(row: Computer, now: Date, release: HomeRelease): Updateable<CloudComputerTable> {
     const generation = row.generation + 1;
     const setupCode = newSecret();
     return {
@@ -3780,7 +3881,7 @@ export class CloudComputerStore {
       generation,
       // What is given out now, not what its first Home was made with: Opensteer has been updated
       // since, and an older Home refuses a newer one's data.
-      release: JSON.stringify(this.#options.config.release),
+      release: JSON.stringify(release),
       generationReady: false,
       bootCompletedAt: null,
       completedBootDigest: null,
@@ -4231,6 +4332,16 @@ function validBoot(
 
 function invalidBoot() {
   return new ControlPlaneError("unauthorized", "Invalid or expired Cloud Computer bootstrap token");
+}
+
+function awaitsFirstBoot(row: Computer) {
+  return (
+    row.state === "active" &&
+    !row.deletionRequestedAt &&
+    !row.deploymentId &&
+    !row.bootCompletedAt &&
+    !row.sealedHostCredential
+  );
 }
 
 function needsVm(row: Computer) {
