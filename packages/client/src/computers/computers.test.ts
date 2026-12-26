@@ -11,6 +11,7 @@ import {
   deviceElsewhere,
   deviceLendsApps,
   deviceRemovalImpact,
+  macRemovalErases,
   isServiceMachine,
   orderDevices,
   phoneNoun,
@@ -80,6 +81,10 @@ it("limits Linux removal advice to the exact managed Runner, even after a rename
   );
   expect(deviceRemovalImpact(ordinary, [], [{ kind: "local", runnerId: macId }])).toBe(unchanged);
   expect(deviceRemovalImpact(ordinary, [], [{ ...environment, kind: "main" }])).toBe(unchanged);
+  // Only a Mac has saved passwords to lose.
+  const mac = machine({ device: { ...ordinary.device!, platform: "macos" } });
+  expect(deviceRemovalImpact(mac, [], [])).toBe(`${unchanged} ${macRemovalErases}`);
+  expect(deviceRemovalImpact(mac, profiles, [])).toContain(macRemovalErases);
   const missing = { ...ordinary, selfRunnerId: null };
   expect(deviceRemovalImpact(missing, [], [environment])).toBe(unchanged);
 });
