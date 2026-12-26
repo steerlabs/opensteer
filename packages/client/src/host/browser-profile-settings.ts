@@ -130,7 +130,7 @@ function formatSiteList(sites: readonly string[]): {
 }
 
 const skipWords: Readonly<Record<BrowserSignInProblem, string>> = {
-  "no-state": "no sign-in found",
+  "no-state": "no data to copy",
   stopped: "sharing stopped",
   "chrome-blocked": "blocked by Chrome",
   limit: "sharing limit reached",
@@ -146,7 +146,7 @@ const skipWords: Readonly<Record<BrowserSignInProblem, string>> = {
   "site-removed": "sharing removed",
 };
 
-/** Plain summary for a completed `browser.sign-in.copy` command. */
+/** A receipt counts sites with copied data. Only the sites can confirm a sign-in. */
 export function browserSignInCopyResultWords(
   result: {
     readonly copied: number;
@@ -163,9 +163,9 @@ export function browserSignInCopyResultWords(
       ? storage.length > 0
         ? `Some site data may not have come over${skippedPart}.`
         : skipped.length > 0
-          ? `No sign-ins were copied${skippedPart}.`
-          : "No sign-ins to copy."
-      : `Copied sign-ins for ${copied} ${copied === 1 ? "site" : "sites"}${skippedPart}.`;
+          ? `No site data was copied${skippedPart}.`
+          : "No site data to copy."
+      : `Copied data for ${copied} ${copied === 1 ? "site" : "sites"}${skippedPart}. You may still need to sign in.`;
 
   const unknown = formatSiteList(
     storage.filter((item) => item.reason === "unknown").map((item) => item.site),
@@ -210,10 +210,7 @@ export function browserSignInCopyResultWords(
     for (const [words, sites] of groups) {
       notes.push(`Skipped ${formatSiteList(sites).text} (${words}).`);
     }
-    notes.push("Sign in on skipped sites if needed.");
-  }
-  if (copied > 0 && !notes.length) {
-    notes.push("Some sites may ask you to sign in again.");
+    if (copied === 0) notes.push("Sign in on skipped sites if needed.");
   }
   return { summary, note: notes.length > 0 ? notes.join(" ") : null };
 }

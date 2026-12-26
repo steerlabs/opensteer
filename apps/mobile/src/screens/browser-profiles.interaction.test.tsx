@@ -535,7 +535,9 @@ describe("mobile browser profiles", () => {
     expect(button("Copy").disabled).toBe(true);
     expect(document.querySelector('[aria-label="Choose Work"]')).toBeNull();
     await press("Choose Personal");
-    expect(text()).toContain("Copies sign-ins and site data for all available sites.");
+    expect(text()).toContain(
+      "Copies cookies and other data for all available sites. Some sites require a new sign-in on each computer.",
+    );
     expect(dispatch).not.toHaveBeenCalled();
     dispatch.mockResolvedValueOnce({
       type: "browser.sign-in.copy",
@@ -550,7 +552,7 @@ describe("mobile browser profiles", () => {
         to: "bpr_work",
       }),
     );
-    expect(text()).toContain("Copied sign-ins for 1 site.");
+    expect(text()).toContain("Copied data for 1 site. You may still need to sign in.");
   });
 
   it("keeps progress and the unknown result on a collapsed destination without offering a repeat", async () => {

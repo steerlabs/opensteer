@@ -311,7 +311,9 @@ describe("Settings → Browser profiles", () => {
     await click(radioMenuItem("Work"));
     expect(
       page.querySelector('.browser-profile-settings__create [role="status"]')?.textContent,
-    ).toBe("Copies sign-ins and site data for all available sites.");
+    ).toBe(
+      "Copies cookies and other data for all available sites. Some sites require a new sign-in on each computer.",
+    );
     dispatch
       .mockResolvedValueOnce({ type: "browser.profile.create", profile } as never)
       .mockResolvedValueOnce({
@@ -378,7 +380,9 @@ describe("Settings → Browser profiles", () => {
     await click(radioMenuItem("Chrome, Desk"));
     expect(
       page.querySelector('.browser-profile-settings__create [role="status"]')?.textContent,
-    ).toBe("Copies cookies for all sites Chrome can share.");
+    ).toBe(
+      "Copies cookies for all sites Chrome can share. Some sites require a new sign-in on each computer.",
+    );
     dispatch
       .mockResolvedValueOnce({ type: "browser.profile.create", profile } as never)
       .mockRejectedValueOnce(
@@ -414,7 +418,7 @@ describe("Settings → Browser profiles", () => {
       copy,
       copy,
     ]);
-    expect(row.textContent).toContain("Copied sign-ins for 1 site.");
+    expect(row.textContent).toContain("Copied data for 1 site. You may still need to sign in.");
   });
 
   it.each([
@@ -542,7 +546,7 @@ describe("Settings → Browser profiles", () => {
     expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Cloud");
     await click(radioMenuItem("Mac (Desk Mac)"));
     expect(page.textContent).toContain(
-      "Copies sign-ins and site data for all available sites. Replaces matching sign-ins in Cloud.",
+      "Copies cookies and other data for all available sites. Some sites require a new sign-in on each computer. Replaces matching sign-ins in Cloud.",
     );
     expect(dispatch).not.toHaveBeenCalled();
     // No per-site picker or checkboxes.
@@ -557,13 +561,14 @@ describe("Settings → Browser profiles", () => {
       }),
     );
     expect("sites" in (dispatch.mock.calls[0]![0] as Record<string, unknown>)).toBe(false);
-    expect(page.textContent).toContain("Copied sign-ins for 4 sites (1 skipped).");
+    expect(page.textContent).toContain(
+      "Copied data for 4 sites (1 skipped). You may still need to sign in.",
+    );
     expect(page.querySelector('form[aria-label="Copy sign-ins"]')).toBeNull();
     expect(button(page, "Done")).toBeDefined();
     expect(page.textContent).toContain("Skipped 127.0.0.1 (not allowed).");
-    expect(page.textContent).toContain("Sign in on skipped sites if needed.");
     await click(button(page, "Done"));
-    expect(page.textContent).not.toContain("Copied sign-ins for 4 sites");
+    expect(page.textContent).not.toContain("Copied data for 4 sites");
   });
 
   it("shows storage details (unknown, open in target, may-ask-again, and copied=0 with storage), renames Cancel to Close while copying, refuses missing receipts, and never silently redirects selections", async () => {
@@ -638,7 +643,7 @@ describe("Settings → Browser profiles", () => {
       });
       await Promise.resolve();
     });
-    expect(page.textContent).toContain("Copied sign-ins for 5 sites.");
+    expect(page.textContent).toContain("Copied data for 5 sites. You may still need to sign in.");
     expect(page.textContent).toContain(
       "We can’t tell whether everything came over for x.com. Check it before you copy it again.",
     );
@@ -650,7 +655,7 @@ describe("Settings → Browser profiles", () => {
     );
     expect(page.textContent).not.toContain("Some sites may ask you to sign in again.");
 
-    // copied === 0 with storage never says "No sign-ins to copy" — surfaces honest summary + note.
+    // copied === 0 with storage never says "No site data to copy" — surfaces honest summary + note.
     dispatch.mockResolvedValueOnce({
       type: "browser.sign-in.copy",
       copied: 0,
@@ -659,8 +664,8 @@ describe("Settings → Browser profiles", () => {
     } as never);
     await start();
     expect(page.textContent).toContain("Some site data may not have come over.");
-    expect(page.textContent).not.toContain("No sign-ins to copy.");
-    expect(page.textContent).not.toContain("No sign-ins were copied");
+    expect(page.textContent).not.toContain("No site data to copy.");
+    expect(page.textContent).not.toContain("No site data was copied");
     expect(page.textContent).toContain(
       "We can’t tell whether everything came over for history-only.test. Check it before you copy it again.",
     );
@@ -736,7 +741,7 @@ describe("Settings → Browser profiles", () => {
     await click(radioMenuItem(longChromeName));
     expect(button(page, "Copy sign-ins from").title).toBe(longChromeName);
     expect(page.textContent).toContain(
-      "Copies cookies for all sites Chrome can share. Replaces matching sign-ins in Work.",
+      "Copies cookies for all sites Chrome can share. Some sites require a new sign-in on each computer. Replaces matching sign-ins in Work.",
     );
     await click(button(page, "Copy"));
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
@@ -746,7 +751,7 @@ describe("Settings → Browser profiles", () => {
         to: "bpr_work",
       }),
     );
-    expect(page.textContent).toContain("Copied sign-ins for 1 site.");
+    expect(page.textContent).toContain("Copied data for 1 site. You may still need to sign in.");
     expect(page.textContent).toContain(
       "Chrome has limited access to site27.test. Sign in there if asked.",
     );

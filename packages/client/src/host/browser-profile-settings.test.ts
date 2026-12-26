@@ -308,8 +308,19 @@ describe("browser profile settings", () => {
     }
   });
 
+  it("counts sites with copied data without claiming the sites accepted a sign-in", () => {
+    expect(browserSignInCopyResultWords({ copied: 300, skipped: [] })).toEqual({
+      summary: "Copied data for 300 sites. You may still need to sign in.",
+      note: null,
+    });
+    expect(browserSignInCopyResultWords({ copied: 0, skipped: [] })).toEqual({
+      summary: "No site data to copy.",
+      note: null,
+    });
+  });
+
   it.each([
-    ["no-state", "no sign-in found"],
+    ["no-state", "no data to copy"],
     ["stopped", "sharing stopped"],
     ["chrome-blocked", "blocked by Chrome"],
     ["limit", "sharing limit reached"],
@@ -331,7 +342,7 @@ describe("browser profile settings", () => {
         skipped: [{ site: "https://example.test", reason }],
       }),
     ).toEqual({
-      summary: "No sign-ins were copied (1 skipped).",
+      summary: "No site data was copied (1 skipped).",
       note: `Skipped example.test (${words}). Sign in on skipped sites if needed.`,
     });
   });
@@ -343,7 +354,7 @@ describe("browser profile settings", () => {
     }));
     skipped.push({ site: "https://other.test", reason: "too-large" });
     expect(browserSignInCopyResultWords({ copied: 1, skipped }).note).toBe(
-      "Skipped one.test, two.test, three.test and 1 more (sharing stopped). Skipped other.test (too much site data). Sign in on skipped sites if needed.",
+      "Skipped one.test, two.test, three.test and 1 more (sharing stopped). Skipped other.test (too much site data).",
     );
   });
 
@@ -355,7 +366,7 @@ describe("browser profile settings", () => {
         skipped: [],
       }),
     ).toEqual({
-      summary: "Copied sign-ins for 1 site.",
+      summary: "Copied data for 1 site. You may still need to sign in.",
       note: "Chrome has limited access to site27.test. Sign in there if asked.",
     });
 
@@ -366,7 +377,7 @@ describe("browser profile settings", () => {
         skipped: [],
       }),
     ).toEqual({
-      summary: "Copied sign-ins for 2 sites.",
+      summary: "Copied data for 2 sites. You may still need to sign in.",
       note: "Chrome has limited access to alpha.test and beta.test. Sign in there if asked.",
     });
   });

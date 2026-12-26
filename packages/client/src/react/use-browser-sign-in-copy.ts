@@ -23,9 +23,11 @@ function profileLabel({ profile, device }: BrowserProfileSettingsRow) {
 }
 
 function copyScope(source: ReturnType<typeof useSignInSources>["available"][number]) {
-  return "chrome" in source
-    ? "Copies cookies for all sites Chrome can share."
-    : "Copies sign-ins and site data for all available sites.";
+  const scope =
+    "chrome" in source
+      ? "Copies cookies for all sites Chrome can share."
+      : "Copies cookies and other data for all available sites.";
+  return `${scope} Some sites require a new sign-in on each computer.`;
 }
 
 function chromeUnavailable(reason?: BrowserSourceReconnectReason | null) {
