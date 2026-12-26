@@ -1380,6 +1380,30 @@ prepare_rollback() {
     printf '%s\n' "$2" > "$failed.new" && publish_file "$failed.new" "$failed"
 }
 
+# A running Cloud Computer's PostgreSQL has no network. Stop every service that
+# can write to it, then check both sides of the socket: a backend can still be
+# finishing a request after its client has gone. A stopped Home, an older Compose
+# that stopped everything, or an outstanding query takes the full restart path.
+stop_for_switch() {
+  local snapshot clients
+  if [[ -n ${OPENSTEER_HOME_UPDATING:-} && -f $home_dir/personal-linux ]]; then
+    compose down "${services[@]}" || return
+    snapshot=$(pod_snapshot) || return
+    case $snapshot in
+      *$'\n'*) return 1 ;;
+      'postgres running healthy '*)
+        if clients=$(postgres_tool psql -XAtc "select count(*) from pg_stat_activity
+          where backend_type = 'client backend' and pid <> pg_backend_pid()") && [[ $clients == 0 ]]; then
+          return 0
+        fi ;;
+      '' | 'postgres '*) ;;
+      *) return 1 ;;
+    esac
+  fi
+  compose down && { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] ||
+    compose up -d --wait --wait-timeout 240 --pull never postgres; }
+}
+
 # cutover FROM TO [ROLLBACK_RECORD]: the switch from the running release FROM to the prepared TO: update.pending is
 # written, FROM stops with its own files, TO starts with its own code and passes its gate, and
 # `current` is renamed to TO: the commit. Returns 0 when TO is current; 1 when TO's own gate
@@ -1397,10 +1421,8 @@ cutover() {
     return 2
   fi
   local rejected=false
-  if ! { release_dir=$from compose down &&
-    { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] ||
-      { release_dir=$from compose up -d --wait --wait-timeout 240 --pull never postgres &&
-        release_dir=$from snapshot_for_update "$to"; }; } &&
+  if ! { release_dir=$from stop_for_switch &&
+    { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] || release_dir=$from snapshot_for_update "$to"; } &&
     { run_release "$to" release-gate || { rejected=true && false; }; } &&
     sync -f -- "$to" && { [[ -z ${3:-} ]] || prepare_rollback "$from" "$3"; } &&
     switch_link "releases/${to##*/}" "$home_dir/current"; } && [[ $(current_release) != "$to" ]]; then

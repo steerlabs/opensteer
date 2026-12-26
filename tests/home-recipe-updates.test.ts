@@ -196,7 +196,7 @@ compose() {
   case $1 in
     run) echo unchanged ;;
     config) configured "${postgres}" "\${release_env:-$release_dir/images.env}" ;;
-    exec) case "$*" in *psql*) echo 1048576 ;; *pg_dump*) echo 'dump of the database' ;; esac ;;
+    exec) case "$*" in *pg_stat_activity*) echo 0 ;; *psql*) echo 1048576 ;; *pg_dump*) echo 'dump of the database' ;; esac ;;
   esac
 }
 ${dockerStub(work, log)}
@@ -1693,6 +1693,47 @@ it("takes the database copy only once the old Home has stopped writing", () => {
   const dump = steps.indexOf("pg_dump");
   expect(dump).toBeGreaterThan(steps.indexOf(`compose down (${running})`));
   expect(dump).toBeLessThan(steps.indexOf("release B release-gate"));
+});
+
+it("keeps PostgreSQL running alone for the Cloud Computer's stopped copy", () => {
+  writeFileSync(join(home, "personal-linux"), "");
+  pinned(release("B"));
+  const result = update(newer);
+  expect(result.status, result.stderr).toBe(0);
+  const steps = said();
+  expect(steps).toContain(
+    "compose down host gateway runner browser-runtime browser-egress channel-runtime",
+  );
+  expect(steps).not.toContain("compose up ");
+  expect(steps.indexOf("pg_dump")).toBeGreaterThan(steps.indexOf("compose down"));
+  expect(steps.indexOf("release B release-gate")).toBeGreaterThan(steps.indexOf("pg_dump"));
+});
+
+it("refuses the stopped copy if a Cloud Computer writer is still present", () => {
+  writeFileSync(join(home, "personal-linux"), "");
+  const result = offlineCheck(
+    "echo changed",
+    'pod_snapshot() { printf "postgres running healthy 42\\nhost running healthy 43\\n"; }',
+  );
+  expect(result.status).not.toBe(0);
+  expect(said()).not.toContain("pg_dump");
+  expect(said()).not.toContain("offline");
+  expect(current()).toBe(`releases/${running}`);
+});
+
+it("restarts PostgreSQL before the copy if a backend has outlived its client", () => {
+  writeFileSync(join(home, "personal-linux"), "");
+  const result = offlineCheck(
+    "echo changed",
+    `
+    eval "test_$(declare -f compose)"
+    compose() {
+      if [[ $* == *pg_stat_activity* ]]; then echo 1; else test_compose "$@"; fi
+    }
+  `,
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(said()).toMatch(/compose down \(.*\)\ncompose up .* postgres [\s\S]*pg_dump[\s\S]*offline/u);
 });
 
 it("takes a database copy even when the Home was stopped, then releases it", () => {
