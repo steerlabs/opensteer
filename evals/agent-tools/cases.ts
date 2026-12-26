@@ -153,6 +153,12 @@ export const BrowserFixtureSchema = z.strictObject({
     )
     .default([]),
   tabs: z.array(fixtureTab).default([]),
+  /** What an address shows with one profile's sign-ins, or signed out (null). */
+  pages: z
+    .array(
+      z.strictObject({ url: z.string(), profileId: z.string().nullable(), pageText: z.string() }),
+    )
+    .default([]),
   groups: z
     .array(
       z.strictObject({

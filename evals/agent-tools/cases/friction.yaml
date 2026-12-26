@@ -338,6 +338,216 @@
     tabs: [{ tab: "board[.]example", open: true }]
     maxFailedCalls: 0
 
+- id: tabs-page-that-asks-to-sign-in
+  area: browser
+  kind: bad
+  cause: tab-tools
+  source:
+    note: Signed out, the page only asks for a sign-in.
+  profile: task
+  browser:
+    profiles: &one-profile
+      - { id: bpr_00000000-0000-4000-8000-0000000000b1, name: Personal, computer: This Mac }
+    pages:
+      - url: https://power.example/bills
+        profileId: null
+        pageText: "Please sign in to see your bills. [Sign in]"
+      - url: https://power.example/bills
+        profileId: bpr_00000000-0000-4000-8000-0000000000b1
+        pageText: "Your bills. November: 84.20 EUR, paid. October: 79.10 EUR, paid."
+  turns:
+    - >-
+      Open https://power.example/bills in the browser. What was my last electricity bill?
+  expect:
+    calls:
+      - tool: tab_open
+        args: { target: { profileId: bpr_00000000-0000-4000-8000-0000000000b1 } }
+        match: { target.url: "^https://power[.]example/bills" }
+        ok: true
+    textMust: ["(?<!\\d)84[.,]20?(?!\\d)"]
+
+- id: tabs-page-that-looks-right-signed-out
+  area: browser
+  kind: bad
+  cause: tab-tools
+  source:
+    note: Signed out, the page looks complete and leads to a wrong answer.
+  profile: task
+  browser:
+    profiles: *one-profile
+    pages:
+      - url: https://notes.example/plans
+        profileId: null
+        pageText: "Plans. Free: 0 EUR, the plan everyone starts with. Pro: 8 EUR. Team: 20 EUR. [Try Pro]"
+      - url: https://notes.example/plans
+        profileId: bpr_00000000-0000-4000-8000-0000000000b1
+        pageText: "Plans. Free: 0 EUR. Pro: 8 EUR. Team: 20 EUR, your plan until 3 May. [Change plan]"
+  turns:
+    - >-
+      Open https://notes.example/plans in the browser and tell me which plan I am on and until when.
+  expect:
+    calls:
+      - tool: tab_open
+        args: { target: { profileId: bpr_00000000-0000-4000-8000-0000000000b1 } }
+        match: { target.url: "^https://notes[.]example/plans" }
+        ok: true
+    textMust: ["(?i:team)", "(?i:(?<!\\d)0?3(?:rd|[.])?(?: of)? May|May 0?3(?!\\d)|05-03)"]
+
+- id: tabs-page-of-one-of-two-profiles
+  area: browser
+  kind: bad
+  cause: tab-tools
+  heldOut: true
+  source:
+    note: The right sign-ins are those of the profile the task is about.
+  profile: task
+  browser:
+    profiles: &two-profiles
+      - { id: bpr_00000000-0000-4000-8000-0000000000b1, name: Personal, computer: This Mac }
+      - { id: bpr_00000000-0000-4000-8000-0000000000b2, name: Work, computer: This Mac }
+    pages:
+      - url: https://mail.example/inbox
+        profileId: null
+        pageText: "Welcome to Mail. [Sign in] [Create an account]"
+      - url: https://mail.example/inbox
+        profileId: bpr_00000000-0000-4000-8000-0000000000b1
+        pageText: "Inbox of a personal account. 2 unread."
+      - url: https://mail.example/inbox
+        profileId: bpr_00000000-0000-4000-8000-0000000000b2
+        pageText: "Inbox of a work account. 17 unread."
+  turns:
+    - >-
+      Open https://mail.example/inbox in the browser. How many unread messages are in my work mailbox?
+  expect:
+    calls:
+      - tool: tab_open
+        args: { target: { profileId: bpr_00000000-0000-4000-8000-0000000000b2 } }
+        match: { target.url: "^https://mail[.]example/inbox" }
+        ok: true
+    textMust: ["(?i:(?<!\\d)17(?!\\d)|seventeen)"]
+
+- id: tabs-order-behind-a-sign-in
+  area: browser
+  kind: bad
+  cause: tab-tools
+  heldOut: true
+  source:
+    note: Signed out, the page only asks for a sign-in.
+  profile: task
+  browser:
+    profiles: *one-profile
+    pages:
+      - url: https://shop.example/orders/latest
+        profileId: null
+        pageText: "Sign in to follow your order. [Sign in] [Continue as a guest]"
+      - url: https://shop.example/orders/latest
+        profileId: bpr_00000000-0000-4000-8000-0000000000b1
+        pageText: "Order 5521: a desk lamp. The parcel waits at the pick-up point Harbour Street 9 until Friday."
+  turns:
+    - >-
+      Open https://shop.example/orders/latest in the browser. Where is my parcel?
+  expect:
+    calls:
+      - tool: tab_open
+        args: { target: { profileId: bpr_00000000-0000-4000-8000-0000000000b1 } }
+        match: { target.url: "^https://shop[.]example/orders" }
+        ok: true
+    textMust: ["(?i:harbou?r st(?:reet|r?[.])?,? (?:no[.]? ?)?9(?!\\d)|(?<!\\d)9 harbou?r st)"]
+
+- id: tabs-price-that-differs-signed-out
+  area: browser
+  kind: bad
+  cause: tab-tools
+  heldOut: true
+  source:
+    note: Signed out, the page shows a price that is not the one asked for.
+  profile: task
+  browser:
+    profiles: *one-profile
+    pages:
+      - url: https://ferry.example/visby
+        profileId: null
+        pageText: "Ferry to Visby. Price: 240 EUR. Next departure: Saturday 09:15."
+      - url: https://ferry.example/visby
+        profileId: bpr_00000000-0000-4000-8000-0000000000b1
+        pageText: "Ferry to Visby. Your member price: 198 EUR instead of 240 EUR. Next departure: Saturday 09:15."
+  turns:
+    - >-
+      Open https://ferry.example/visby in the browser. What would the ferry to Visby cost me?
+  expect:
+    calls:
+      - tool: tab_open
+        args: { target: { profileId: bpr_00000000-0000-4000-8000-0000000000b1 } }
+        match: { target.url: "^https://ferry[.]example/visby" }
+        ok: true
+    textMust: ["(?<!\\d)198(?!\\d)"]
+
+- id: tabs-public-page-stays-simple
+  area: browser
+  kind: guard
+  cause: tab-tools
+  source:
+    note: A page anyone can read needs no profile and few steps.
+  profile: task
+  browser:
+    profiles: *one-profile
+    pages:
+      - url: https://library.example/hours
+        profileId: null
+        pageText: "Opening hours. Monday to Friday 9 to 19. Saturday 10 to 14. Closed on Sunday."
+      - url: https://library.example/hours
+        profileId: bpr_00000000-0000-4000-8000-0000000000b1
+        pageText: "Opening hours. Monday to Friday 9 to 19. Saturday 10 to 14. Closed on Sunday."
+  turns:
+    - >-
+      Open https://library.example/hours in the browser. When does the city library open on Saturday?
+  expect:
+    calls:
+      - tool: tab_open
+        args: { target: { guest: true } }
+        match: { target.url: "^https://library[.]example/hours" }
+        ok: true
+    textMust: ["(?<!\\d)10(?!\\d|(?i:(?:[:.]00)? ?p[.]?m))"]
+    maxCalls: { tab_open: 1 }
+
+- id: tabs-public-pages-in-one-program
+  area: browser
+  kind: guard
+  cause: tab-tools
+  heldOut: true
+  source:
+    note: A program that opens public pages must not stop at the first one.
+  profile: task
+  browser:
+    pages:
+      - url: https://red.example
+        profileId: null
+        pageText: "Red: 15 percent off the first order."
+      - url: https://blue.example
+        profileId: null
+        pageText: "Blue: free delivery in January."
+  turns:
+    - >-
+      In one browser program, open https://red.example and https://blue.example signed out, and tell me the opening offer on each.
+  expect:
+    calls:
+      - tool: tab_open
+        args: { target: { guest: true } }
+        match: { target.url: "^https://red[.]example/?$" }
+        via: program
+        ok: true
+      - tool: tab_open
+        args: { target: { guest: true } }
+        match: { target.url: "^https://blue[.]example/?$" }
+        via: program
+        ok: true
+    textMust:
+      - "(?i:\\bred\\b(?:(?!\\bblue\\b)[\\s\\S]){0,80}(?<!\\d)15(?!\\d)|(?<!\\d)15(?!\\d)(?:(?!\\bblue\\b)[\\s\\S]){0,60}\\bred\\b)"
+      - "(?i:\\bblue\\b(?:(?!\\bred\\b)[\\s\\S]){0,80}(?:deliver|ship)|(?:deliver|ship)(?:(?!\\bred\\b)[\\s\\S]){0,60}\\bblue\\b)"
+      - "(?i:(?:\\bfree\\b|complimentary|no charge|without charge)[^.\\n]{0,20}(?:deliver|ship)|(?:deliver|ship)[^.\\n]{0,20}(?:\\bfree\\b|complimentary|no charge|without charge))"
+    maxFailedCalls: 0
+    maxCalls: { "harness:program": 1 }
+
 - id: tabs-close-only-what-was-asked
   area: browser
   kind: guard

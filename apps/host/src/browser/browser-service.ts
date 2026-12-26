@@ -9650,7 +9650,7 @@ export class BrowserService {
     );
     if (!latest) {
       throw new BrowserCdpConnectionEnded(
-        "This Run has no selected tab. Use tab_list and Browser Harness openPage(tabId), or tab_open with a Guest page target.",
+        "This Run has no selected tab. Use tab_list and Browser Harness openPage(tabId), or tab_open.",
       );
     }
     return latest.id;

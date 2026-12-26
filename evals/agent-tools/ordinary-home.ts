@@ -74,8 +74,18 @@ export class OrdinaryHome {
           requests: [],
           window: { byteCount: 0, hasMore: false, itemCount: 0, nextCursor: null, totalItems: 0 },
         };
-      case "browser_profile_list":
-        return { profiles: [], sites: [] };
+      case "browser_profile_list": {
+        const state = this.#tabs.read();
+        return {
+          profiles: state.profiles.map(({ id, name, computer }) => {
+            const home = computer ?? state.hostingComputer;
+            const computerId = this.#tabs.computerId(state, home);
+            const reachable = !state.offlineComputers.includes(home);
+            return { id, name, home: { computerId, name: home, reachable } };
+          }),
+          sites: [],
+        };
+      }
       case "opensteer_task_update":
         return this.#taskUpdate(args);
       case "opensteer_automation_list":

@@ -44,14 +44,17 @@ function tabForCaller(visible: (deviceId: string) => boolean, tab: Tab) {
 }
 
 /** The command already projected its receipt for this caller. Never infer failure from omitted details. */
-export function tabOpenResult(outcome: Awaited<ReturnType<CommandTools["opensteer_command"]>>) {
+export function tabOpenResult(
+  outcome: Awaited<ReturnType<CommandTools["opensteer_command"]>>,
+  hint?: string,
+) {
   const receipt = outcome.status === "answered" ? outcome.outcome : outcome;
   const request = "requestId" in outcome ? { requestId: outcome.requestId } : {};
   switch (receipt.status) {
     case "done": {
       const tab = (receipt.result as { tab?: unknown } | undefined)?.tab;
       return tab
-        ? { ...request, tab }
+        ? { ...request, tab, ...(hint ? { next: hint } : {}) }
         : {
             ...request,
             status: receipt.status,
@@ -74,6 +77,9 @@ export function tabOpenResult(outcome: Awaited<ReturnType<CommandTools["openstee
         status: receipt.status,
         next: "The approved command is running. Check opensteer_request_read for the outcome.",
       };
+    // Once approved, the page opens without another word from here.
+    case "pending":
+      return hint ? { ...receipt, next: `${receipt.next} ${hint}` } : receipt;
     default:
       return receipt;
   }
@@ -152,7 +158,7 @@ export class TabToolHandlers {
   async tab_close({ caller, input, operationKey }: ToolCall<"tab_close">) {
     const result = await this.#tabs.close(
       tabActor(caller),
-      input.tabIds,
+      input.tabIds ?? [input.tabId!],
       operationId(caller, operationKey, "tab_close"),
     );
     const { closed, failed } = result;

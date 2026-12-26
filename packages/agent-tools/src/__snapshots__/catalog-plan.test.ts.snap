@@ -483,241 +483,79 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Open a website, desktop window, phone screen or plugin page in the shared tab list. A profile stays on its home computer. Use windowId from computer_use or an approved bundleId for Mac apps. Phone screens and plugin pages reuse their tab. Use the returned tabId with tab tools and show_to_person.",
+    "description": "Open a page, desktop window, phone screen or plugin page in the shared tab list. A page gets the person's sign-ins only with a profileId. Phone screens and plugin pages reuse their tab. Use the returned tabId with tab tools and show_to_person.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
+        "bundleId": {
+          "description": "Approved app from computer_use apps(), with its computerId. Binds one window.",
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string",
+        },
+        "computerId": {
+          "anyOf": [
+            {
+              "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string",
+            },
+            {
+              "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string",
+            },
+          ],
+          "description": "From computer_list. Alone, it opens that phone's screen. A page needs none.",
+        },
         "operationKey": {
           "description": "Identifies a repeated open command.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string",
         },
-        "target": {
-          "anyOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "const": "page",
-                  "type": "string",
-                },
-                "profileId": {
-                  "description": "Profile ID from browser_profile_list; the profile's home selects its computer.",
-                  "pattern": "^bpr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                  "type": "string",
-                },
-                "url": {
-                  "maxLength": 8192,
-                  "minLength": 1,
-                  "type": "string",
-                },
-                "viewport": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "height": {
-                      "maximum": 8192,
-                      "minimum": 1,
-                      "type": "integer",
-                    },
-                    "width": {
-                      "maximum": 8192,
-                      "minimum": 1,
-                      "type": "integer",
-                    },
-                  },
-                  "required": [
-                    "width",
-                    "height",
-                  ],
-                  "type": "object",
-                },
-              },
-              "required": [
-                "kind",
-                "url",
-                "profileId",
-              ],
-              "type": "object",
+        "pluginId": {
+          "description": "Plugin whose page to open, from opensteer_plugin_list or opensteer_plugin_publish.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string",
+        },
+        "profileId": {
+          "description": "Opens the page with this profile's sign-ins, on its home computer. From browser_profile_list.",
+          "pattern": "^bpr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string",
+        },
+        "url": {
+          "description": "Page to open. Without a profileId it does not get the person's sign-ins.",
+          "maxLength": 8192,
+          "minLength": 1,
+          "type": "string",
+        },
+        "viewport": {
+          "additionalProperties": false,
+          "properties": {
+            "height": {
+              "maximum": 8192,
+              "minimum": 1,
+              "type": "integer",
             },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "computerId": {
-                  "anyOf": [
-                    {
-                      "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                      "type": "string",
-                    },
-                    {
-                      "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                      "type": "string",
-                    },
-                  ],
-                  "description": "Computer ID from computer_list; for Guest, omitted means the Home computer.",
-                },
-                "guest": {
-                  "const": true,
-                  "type": "boolean",
-                },
-                "kind": {
-                  "const": "page",
-                  "type": "string",
-                },
-                "url": {
-                  "maxLength": 8192,
-                  "minLength": 1,
-                  "type": "string",
-                },
-                "viewport": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "height": {
-                      "maximum": 8192,
-                      "minimum": 1,
-                      "type": "integer",
-                    },
-                    "width": {
-                      "maximum": 8192,
-                      "minimum": 1,
-                      "type": "integer",
-                    },
-                  },
-                  "required": [
-                    "width",
-                    "height",
-                  ],
-                  "type": "object",
-                },
-              },
-              "required": [
-                "kind",
-                "url",
-                "guest",
-              ],
-              "type": "object",
+            "width": {
+              "maximum": 8192,
+              "minimum": 1,
+              "type": "integer",
             },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "computerId": {
-                  "anyOf": [
-                    {
-                      "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                      "type": "string",
-                    },
-                    {
-                      "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                      "type": "string",
-                    },
-                  ],
-                  "description": "Computer ID from computer_list.",
-                },
-                "kind": {
-                  "const": "window",
-                  "type": "string",
-                },
-                "windowId": {
-                  "description": "Opaque exact-window handle from computer_use app.windows() or the Host window picker; valid on this computer only.",
-                  "pattern": "^win_[0-9a-f-]{36}$",
-                  "type": "string",
-                },
-              },
-              "required": [
-                "kind",
-                "computerId",
-                "windowId",
-              ],
-              "type": "object",
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "bundleId": {
-                  "description": "Installed approved app bundle ID from computer_use apps(); binds one window after opening the app.",
-                  "maxLength": 255,
-                  "minLength": 1,
-                  "type": "string",
-                },
-                "computerId": {
-                  "anyOf": [
-                    {
-                      "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                      "type": "string",
-                    },
-                    {
-                      "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                      "type": "string",
-                    },
-                  ],
-                  "description": "Computer ID from computer_list.",
-                },
-                "kind": {
-                  "const": "window",
-                  "type": "string",
-                },
-              },
-              "required": [
-                "kind",
-                "computerId",
-                "bundleId",
-              ],
-              "type": "object",
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "computerId": {
-                  "anyOf": [
-                    {
-                      "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                      "type": "string",
-                    },
-                    {
-                      "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                      "type": "string",
-                    },
-                  ],
-                  "description": "Computer ID from computer_list.",
-                },
-                "kind": {
-                  "const": "phone",
-                  "type": "string",
-                },
-              },
-              "required": [
-                "kind",
-                "computerId",
-              ],
-              "type": "object",
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "const": "plugin",
-                  "type": "string",
-                },
-                "pluginId": {
-                  "description": "Plugin ID from opensteer_plugin_list or opensteer_plugin_publish; the plugin must have a page.",
-                  "maxLength": 200,
-                  "minLength": 1,
-                  "type": "string",
-                },
-              },
-              "required": [
-                "kind",
-                "pluginId",
-              ],
-              "type": "object",
-            },
+          },
+          "required": [
+            "width",
+            "height",
           ],
+          "type": "object",
+        },
+        "windowId": {
+          "description": "Window from computer_use app.windows(), with its computerId.",
+          "pattern": "^win_[0-9a-f-]{36}$",
+          "type": "string",
         },
       },
-      "required": [
-        "target",
-      ],
       "type": "object",
     },
     "name": "tab_open",
@@ -728,7 +566,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Remove entries from the shared tab list. The underlying program keeps running. The result includes successes and per-tab errors. Use opensteer_plugin_stop to stop a plugin server.",
+    "description": "Remove one tab from the shared tab list. Its program keeps running; use opensteer_plugin_stop to stop a plugin server.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -739,20 +577,15 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "minLength": 1,
           "type": "string",
         },
-        "tabIds": {
-          "description": "Tab ID(s) from tab_list, tab_open, or a bound computer_use handle.",
-          "items": {
-            "maxLength": 512,
-            "minLength": 1,
-            "type": "string",
-          },
-          "maxItems": 500,
-          "minItems": 1,
-          "type": "array",
+        "tabId": {
+          "description": "From tab_list or tab_open.",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string",
         },
       },
       "required": [
-        "tabIds",
+        "tabId",
       ],
       "type": "object",
     },
@@ -1862,7 +1695,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version, with the expectedVersion your files were made from. Choose pageSource when several parts serve a page. Folders start at Agent home, not where you work. Read opensteer:plugins for PORT, persistent data and connection grants. A version with a page shows a card in this task. tab_open with kind plugin opens a page.",
+    "description": "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version, with the expectedVersion your files were made from. Choose pageSource when several parts serve a page. Folders start at Agent home, not where you work. Read opensteer:plugins for PORT, persistent data and connection grants. A version with a page shows a card in this task. tab_open({ pluginId }) opens its page.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
