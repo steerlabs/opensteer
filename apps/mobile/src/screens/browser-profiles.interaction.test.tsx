@@ -496,6 +496,15 @@ describe("mobile browser profiles", () => {
     expect(text()).toContain("Copied sign-ins for 1 site.");
   });
 
+  it("names the computer just once when all profiles live there", async () => {
+    const { snapshot } = host();
+    for (const profile of snapshot.browserProfiles)
+      Object.assign(profile, { homeRunnerId: snapshot.machines[1]!.selfRunnerId });
+    await render();
+    expect(text().match(/Desk Mac/g)).toHaveLength(1);
+    expect(button("Work, on Desk Mac")).toBeDefined();
+  });
+
   it("shows the computer beside the sign-in choice and respects a different selection", async () => {
     const { dispatch, snapshot } = host();
     const [mac, main] = snapshot.machines;

@@ -71,7 +71,9 @@ export function orderedBrowserProfiles(
   hereMachineId: string | null,
 ): BrowserProfileSummary[] {
   const devices = orderDevices(snapshot.machines, hereMachineId);
-  const rank = new Map<string | null, number>(devices.map((machine, i) => [machineSelfRunnerId(machine), i]));
+  const rank = new Map<string | null, number>(
+    devices.map((machine, i) => [machineSelfRunnerId(machine), i]),
+  );
   const hosted = hostedPlaces(snapshot.browserPlacements);
   const position = new Map(hosted.map((place, i) => [place.profileId, i]));
   const device = (profile: BrowserProfileSummary) =>

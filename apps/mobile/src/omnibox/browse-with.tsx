@@ -1,4 +1,5 @@
 import {
+  commonProfileDevice,
   profileAwayWords,
   sameIdentity,
   type BrowserIdentityChoice,
@@ -34,13 +35,14 @@ export function BrowseWith(props: {
 }): ReactNode {
   const { presentation } = props.selected;
   const { create, creating } = props.localProfile;
+  const common = commonProfileDevice(props.profiles);
   const profiles: readonly NativeMenuOption[] = props.profiles.map((profile) => ({
     ...optionalDetail(profileAwayWords(profile)),
     ...(profile.presentation.kind === "profile" ? { mark: profile.presentation } : {}),
     disabled: !profile.available,
     id: profile.identity.kind === "guest" ? "guest" : profile.identity.profileId,
     label:
-      profile.device === null
+      common || profile.device === null
         ? profile.presentation.name
         : `${profile.presentation.name} · ${profile.device.name}`,
     onPress: () => props.onPick(profile.identity),
@@ -66,7 +68,7 @@ export function BrowseWith(props: {
             : []),
         ],
       ]}
-      title="Browse with"
+      title={common ? `Browse with · ${common.name}` : "Browse with"}
     >
       <View style={styles.with} testID="search-browse-with">
         {presentation.kind === "profile" ? (

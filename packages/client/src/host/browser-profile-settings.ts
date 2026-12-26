@@ -30,6 +30,14 @@ export function browserProfileAccount(
     : null;
 }
 
+/** Name a shared computer once. Keep offline warnings and mixed destinations on their rows. */
+export function commonProfileDevice(rows: readonly { readonly device: DeviceElsewhere | null }[]) {
+  const first = rows[0]?.device;
+  return rows.length > 1 && first?.online && rows.every((row) => row.device?.id === first.id)
+    ? first
+    : null;
+}
+
 /** One profile as Settings lists it: who may browse as it, and what deleting it closes. */
 export interface BrowserProfileSettingsRow {
   readonly profile: BrowserProfileSummary;

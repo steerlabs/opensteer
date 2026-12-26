@@ -86,6 +86,22 @@ describe("Settings → Browser profiles", () => {
     expect(page.textContent).not.toContain("Deleted profile");
   });
 
+  it("names a shared computer once while keeping each destination in Copy", async () => {
+    const home = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
+    const { page } = await mount({
+      homes: [home],
+      profiles: [
+        { homeRunnerId: home, id: "bpr_work", name: "Work" },
+        { homeRunnerId: home, id: "bpr_shopping", name: "Shopping" },
+      ],
+    });
+    expect(page.textContent?.match(/Desk Mac/g)).toHaveLength(1);
+    await click(button(page, "Manage Work"));
+    await click(menuItem("Copy sign-ins…"));
+    await click(button(page, "Copy sign-ins to"));
+    expect(radioMenuItem("Shopping (Desk Mac)")).toBeDefined();
+  });
+
   it("renames a profile in place", async () => {
     const { dispatch, page } = await mount();
     await click(button(page, "Manage Work"));

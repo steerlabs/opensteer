@@ -20,6 +20,7 @@ import {
   workspaceBrowsers,
   browserCapabilities,
   browserProfileSettingsRows,
+  commonProfileDevice,
   profileHomeChoice,
   profileRoomRefusal,
   approvedAppItemKey,
@@ -1495,19 +1496,18 @@ function BrowseWithMenu({
   readonly onPick: (identity: BrowserIdentityChoice) => void;
   readonly profiles: readonly StartPageProfileChoice[];
 }) {
-  const first = profiles[0]?.device;
-  const common = first && profiles.every((p) => p.device?.id === first.id) ? first : null;
+  const common = commonProfileDevice(profiles);
   return (
     <Popover
       anchor={anchor}
       below
       className="popover--surface popover--profiles"
-      label="Browse with"
+      label={common ? `Browse with · ${common.name}` : "Browse with"}
       onClose={onClose}
     >
       <div className="picker__section">
         {common && (
-          <span className="picker__heading">
+          <span aria-hidden className="picker__heading">
             <DeviceLabel device={common} />
           </span>
         )}

@@ -7,6 +7,7 @@ import {
   engineSignInSettingsRows,
   mutationIdempotencyKey,
   browserProfileAccount,
+  commonProfileDevice,
   browserProfileMark,
   profileHomeChoice,
   profileRoomRefusal,
@@ -125,6 +126,7 @@ function BrowserProfilesSettings({
   );
   const scroll = useRef<ScrollViewInstance>(null);
   const account = browserProfileAccount(snapshot);
+  const common = engineRows.length ? null : commonProfileDevice(rows);
   return (
     <Screen edgeToEdge>
       {/* Android ignores the scroll view's keyboard insets; it gives up the keyboard's height. */}
@@ -196,9 +198,9 @@ function BrowserProfilesSettings({
               )}
             </RowGroup>
           ) : null}
-          {account && (
+          {(account || common) && (
             <AppText role="caption" tone="muted">
-              {account}
+              {[common?.name, account].filter(Boolean).join(" · ")}
             </AppText>
           )}
           {rows.length === 0 && engineRows.length === 0 && deletions.length === 0 ? (
@@ -209,6 +211,7 @@ function BrowserProfilesSettings({
             <RowGroup>
               {rows.map((row) => (
                 <ProfileRow
+                  sharedDevice={!!common}
                   key={row.profile.id}
                   row={row}
                   snapshot={snapshot}
@@ -305,6 +308,7 @@ function ProfileRow({
   copyRows,
   copied,
   engineSignIn = false,
+  sharedDevice = false,
   row,
   snapshot,
   hostClient,
@@ -312,6 +316,7 @@ function ProfileRow({
 }: {
   /** What a device keeps from signing its AI engines in: erased here, never browsed with or named. */
   readonly engineSignIn?: boolean;
+  readonly sharedDevice?: boolean;
   readonly row: BrowserProfileSettingsRow;
   readonly snapshot: HostSnapshot;
   readonly hostClient: HostClient;
@@ -447,9 +452,9 @@ function ProfileRow({
               {row.missing}
             </AppText>
           ) : null}
-          {stacked ? <ProfileHome row={row} stacked /> : null}
+          {stacked && !sharedDevice ? <ProfileHome row={row} stacked /> : null}
         </View>
-        {stacked ? null : <ProfileHome row={row} stacked={false} />}
+        {stacked || sharedDevice ? null : <ProfileHome row={row} stacked={false} />}
       </Pressable>
       {copied && !copying && <CopyResult result={copied} retry={!!canCopy} />}
       {!expanded ? null : (

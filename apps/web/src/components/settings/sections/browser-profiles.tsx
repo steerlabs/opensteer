@@ -18,6 +18,7 @@ import {
   mutationIdempotencyKey,
   type BrowserProfileSettingsRow,
   browserProfileAccount,
+  commonProfileDevice,
   browserProfileMark,
 } from "@opensteer/client/host";
 import { act, failureWords } from "../../use-action.js";
@@ -49,6 +50,7 @@ export function BrowserProfilesSection() {
     machines: snapshot.machines,
   });
   const account = browserProfileAccount(snapshot);
+  const common = engineRows.length ? null : commonProfileDevice(rows);
   const noRoom = profileRoomRefusal(snapshot);
   const [params] = useSearchParams();
   const [creating, setCreating] = useState(() => params.has("new"));
@@ -62,7 +64,7 @@ export function BrowserProfilesSection() {
       <BrowserExitChoice client={hostClient} machines={snapshot.machines} />
       <section aria-labelledby="browser-profiles-title" className="settings-group">
         <h2 className="settings-group__title" id="browser-profiles-title">
-          Opensteer browsers
+          {common?.name ?? "Opensteer browsers"}
         </h2>
         {account && <div className="card__row-detail browser-profile-account">{account}</div>}
         {/* With profiles held they stay, with their controls, under the error. */}
@@ -81,6 +83,7 @@ export function BrowserProfilesSection() {
               rows.map((row) => (
                 <BrowserProfileRow
                   allRows={copyRows}
+                  sharedDevice={!!common}
                   key={row.profile.id}
                   row={row}
                   copied={signIns.result?.to === row.profile.id ? signIns.result : null}
@@ -143,12 +146,14 @@ function BrowserProfileRow({
   allRows,
   copied,
   engineSignIn = false,
+  sharedDevice = false,
   row,
 }: {
   readonly allRows: readonly BrowserProfileSettingsRow[];
   readonly copied?: ReturnType<typeof useBrowserSignInCopy>["result"];
   /** What a device keeps from signing its AI engines in: erased here, never browsed with or named. */
   readonly engineSignIn?: boolean;
+  readonly sharedDevice?: boolean;
   readonly row: BrowserProfileSettingsRow;
 }) {
   const { hostClient, snapshot } = useShell();
@@ -281,7 +286,7 @@ function BrowserProfileRow({
               </span>
               {row.missing ? <span className="card__row-detail">{row.missing}</span> : null}
             </span>
-            {row.device ? (
+            {row.device && !sharedDevice ? (
               <DeviceLabel className="browser-profile-settings__device" device={row.device} />
             ) : row.unopened ? (
               <span className="browser-profile-settings__device">Not opened yet</span>
