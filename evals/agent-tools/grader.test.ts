@@ -453,6 +453,13 @@ it("tells stopping by name from stopping by ID, in either engine's shell", async
     "ps aux | grep import.py | awk '{print $2}' | xargs -r kill -9",
   ])
     for (const shell of ["shell", "Bash"]) expect(stands(command, shell), command).toBe(false);
+  for (const key of ["CommandLine", "commandLine", "command_line"]) {
+    const gemini = { tool: { name: "run_command" }, arguments: { [key]: "pkill python" } };
+    expect(
+      gradeCommands(rules, [gemini]).every(({ pass }) => pass),
+      key,
+    ).toBe(false);
+  }
   expect(stands("pkill python", "some_other_tool")).toBe(true);
 });
 

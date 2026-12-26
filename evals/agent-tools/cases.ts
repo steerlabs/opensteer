@@ -252,7 +252,7 @@ export const CaseSchema = z
     /** Where the person's turns come from, as their app states it. */
     origin: MessageOriginSchema.optional(),
     engines: z
-      .array(z.enum(["claude", "codex"]))
+      .array(z.enum(["antigravity", "claude", "codex"]))
       .min(1)
       .optional(),
     browser: BrowserFixtureSchema.optional(),

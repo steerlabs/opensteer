@@ -31,6 +31,7 @@ import {
 import { resolveSkillPlan } from "../../apps/runner/src/skills/skill-plan.js";
 import { discoverAgentHomeSkills } from "../../apps/runner/src/skills/agent-home-skills.js";
 import { AgentHomeManager } from "../../apps/runner/src/folders/agent-home.js";
+import { antigravity } from "./antigravity.js";
 import { inputForCaseTurn, type EvalCase } from "./cases.js";
 import { withFixtureUrls, type startFakeHost } from "./host.js";
 import { isolate } from "./isolation.js";
@@ -54,7 +55,8 @@ const inspectClaude: typeof inspectClaudeExecutable = (...given) =>
   (claudeInspection ??= inspectClaudeExecutable(...given));
 
 // Adding an engine is one factory, with no replay prompt or native-tool copy.
-const drivers: Record<"claude" | "codex", () => HarnessDriver> = {
+const drivers: Record<"antigravity" | "claude" | "codex", () => HarnessDriver> = {
+  antigravity,
   claude: () =>
     new ClaudeHarnessDriver({
       executable: claudeExecutable,
@@ -71,19 +73,22 @@ const drivers: Record<"claude" | "codex", () => HarnessDriver> = {
 /**
  * Tools a sample may call: the eval's own Opensteer server and the engine's native tools. Codex
  * reports its built-in MCP resource listing under `mcp:codex`; listing reads nothing, but reading
- * a resource could reach a server outside the eval.
+ * a resource could reach a server outside the eval. Gemini reports some of its own tools without a
+ * name, as `acp`; a tool of another server keeps that server's.
  */
 export function evalToolNamespace(engine: Engine, namespace: string, name: string): boolean {
   if (namespace === `mcp:${engine}`) return /^list_mcp_resource(?:s|_templates)$/u.test(name);
+  if (engine === "antigravity" && namespace === "acp") return true;
   return namespace === "opensteer" || namespace === engine || namespace.startsWith(`${engine}.`);
 }
 export type Engine = keyof typeof drivers;
 
-/** Codex ships with Opensteer; Claude Code is the person's own install. */
+/** Codex ships with Opensteer; Claude Code is the person's own install; Google's is downloaded. */
 export async function engineVersion(
   engine: Engine,
-  { environment }: PreparedEngine,
+  { driver, environment }: PreparedEngine,
 ): Promise<string> {
+  if (driver.downloadedVersion) return driver.downloadedVersion;
   if (engine === "codex") return harnessRuntimeExpectedVersion("codex");
   const inspected = await inspectClaude(claudeExecutable, environment);
   if (inspected.status !== "available") throw new Error(inspected.detail);
