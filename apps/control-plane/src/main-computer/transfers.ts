@@ -252,16 +252,7 @@ export class DeploymentTransferService {
     const credentialHash = presentedHostCredentialHash(authorization);
     const request = HostTransferBeginRequestSchema.parse(input);
     return this.#database.transaction().execute(async (tx) => {
-      const current = await lockCurrentMainComputer(
-        tx,
-        credentialHash,
-        {
-          deploymentId: request.deploymentId,
-          hostInstanceId: request.hostInstanceId,
-          epoch: request.epoch,
-        },
-        "update",
-      );
+      const current = await lockCurrentMainComputer(tx, credentialHash, request);
       // A Host from before kept its archive with the Account, which takes none: it would seal
       // and then have nowhere to put it.
       if (request.archive !== "source")
@@ -269,7 +260,7 @@ export class DeploymentTransferService {
           "Update Opensteer on this computer to move it.",
           "main-computer-update-needed",
         );
-      const open = await openTransfer(tx, current.deploymentId);
+      const open = await openTransfer(tx, current.id);
       if (open) {
         if (
           open.kind === "change" &&
@@ -284,7 +275,7 @@ export class DeploymentTransferService {
         !(await this.#cloudComputers?.isAdoptingTarget(
           tx,
           current.ownerAccountId,
-          current.deploymentId,
+          current.id,
           request.target.computerId,
         ))
       )
@@ -295,7 +286,7 @@ export class DeploymentTransferService {
       // The target fetches the archive at the Deployment's Connect address; without one no claim
       // could succeed and the source would stay sealed for nothing. Its tunnel comes up on its own,
       // so this computer asks again later rather than taking it as a no.
-      if (!(await connectOrigin(tx, current.deploymentId)))
+      if (!(await connectOrigin(tx, current.id)))
         throw new ControlPlaneError(
           "unavailable",
           "This computer cannot be reached from your other computers yet. Opensteer will try again.",
@@ -305,7 +296,7 @@ export class DeploymentTransferService {
         .insertInto("deploymentTransfers")
         .values({
           id,
-          deploymentId: current.deploymentId,
+          deploymentId: current.id,
           kind: "change",
           fromEpoch: current.epoch,
           state: "preparing",
@@ -336,8 +327,8 @@ export class DeploymentTransferService {
     const credentialHash = presentedHostCredentialHash(authorization);
     const copy = HostTransferCopyRequestSchema.parse(input);
     const target = await this.#database.transaction().execute(async (tx) => {
-      const current = await lockCurrentMainComputer(tx, credentialHash, {}, "update");
-      const transfer = await lockTransfer(tx, transferId, current.deploymentId);
+      const current = await lockCurrentMainComputer(tx, credentialHash);
+      const transfer = await lockTransfer(tx, transferId, current.id);
       if (transfer.kind !== "change" || transfer.fromEpoch !== current.epoch)
         throw transferNotFound();
       const target = TransferTargetSchema.nullable().parse(transfer.target);
@@ -486,8 +477,8 @@ export class DeploymentTransferService {
     const credentialHash = presentedHostCredentialHash(authorization);
     const archive = HostTransferArchiveRequestSchema.parse(input);
     return this.#database.transaction().execute(async (tx) => {
-      const current = await lockCurrentMainComputer(tx, credentialHash, {}, "update");
-      const transfer = await lockTransfer(tx, transferId, current.deploymentId);
+      const current = await lockCurrentMainComputer(tx, credentialHash);
+      const transfer = await lockTransfer(tx, transferId, current.id);
       if (transfer.kind !== "change" || transfer.fromEpoch !== current.epoch)
         throw transferNotFound();
       if (transfer.state === "ready" && transfer.sealedArchive) {
@@ -525,8 +516,8 @@ export class DeploymentTransferService {
   async cancelBySource(authorization: string | undefined, transferId: string) {
     const credentialHash = presentedHostCredentialHash(authorization);
     return this.#database.transaction().execute(async (tx) => {
-      const current = await lockCurrentMainComputer(tx, credentialHash, {}, "update");
-      const transfer = await lockTransfer(tx, transferId, current.deploymentId);
+      const current = await lockCurrentMainComputer(tx, credentialHash);
+      const transfer = await lockTransfer(tx, transferId, current.id);
       if (transfer.fromEpoch !== current.epoch || transfer.kind !== "change")
         throw transferNotFound();
       return this.#cancel(tx, transfer);
