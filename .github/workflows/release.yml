@@ -28,7 +28,7 @@ on:
         default: false
 permissions:
   contents: read
-# Home builds can overlap. Only retries of the same source share a queue.
+# One Home builds and only one waits. Re-select the newest eligible source when it starts.
 # One insider run at a time, automatic or dispatched, and never cancelled once started. GitHub
 # keeps only the newest run waiting behind it, which batches the merges that land meanwhile;
 # preflight then releases main's newest green commit. Stable dispatches have their own queue.
@@ -36,7 +36,7 @@ permissions:
 # so it never replaces a waiting release; preflight's condition below skips it.
 concurrency:
   group: >-
-    release-desktop-${{ inputs.home && format('home-{0}', github.event.workflow_run.head_sha) ||
+    release-desktop-${{ inputs.home && 'home' ||
     github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.channel ||
     github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
     github.event.workflow_run.head_branch == 'main' &&
@@ -51,7 +51,9 @@ jobs:
     if: >-
       github.repository == 'steerlabs/opensteer' &&
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_run' && (github.event.workflow_run.conclusion == 'success' || (github.event.action == 'requested' && inputs.home)) && github.event.workflow_run.event == 'push' &&
+      (github.event_name == 'workflow_run' && ((github.event.workflow_run.event == 'push' && (github.event.workflow_run.conclusion == 'success' || inputs.home)) ||
+      (inputs.home && github.event.workflow_run.name == 'Desktop release' && github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.event == 'workflow_run' || github.event.workflow_run.event == 'workflow_dispatch'))) &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
@@ -67,6 +69,7 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       superseded: ${{ steps.resolve.outputs.superseded }}
       home: ${{ steps.resolve.outputs.home }}
+      ordinary: ${{ steps.resolve.outputs.ordinary }}
       windows: ${{ steps.resolve.outputs.windows }}
       preview: ${{ steps.resolve.outputs.preview }}
     steps:
@@ -91,13 +94,12 @@ jobs:
           PUBLISH: ${{ github.event_name == 'workflow_run' || inputs.publish }}
         run: node .github/scripts/release-plan.mjs preflight
   discover:
-    if: needs.preflight.outputs.superseded != 'true'
+    if: needs.preflight.outputs.home != 'true' && needs.preflight.outputs.superseded != 'true'
     needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
-      actions: read
     outputs:
       reuse: ${{ steps.discover.outputs.reuse }}
       skip: ${{ steps.discover.outputs.skip }}
@@ -111,11 +113,6 @@ jobs:
           node-version: "24.24.0"
       - name: Check the plugins and catalog keys every Host carries
         run: node .github/scripts/release-plugins.mjs
-      - if: needs.preflight.outputs.home == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ needs.preflight.outputs.sha }}
-        run: node .github/scripts/release-plan.mjs wait-home
       - id: discover
         env:
           GH_TOKEN: ${{ github.token }}
@@ -124,7 +121,6 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
           TAG: ${{ needs.preflight.outputs.tag }}
           WINDOWS: ${{ needs.preflight.outputs.windows }}
-          HOME_RELEASE: ${{ needs.preflight.outputs.home }}
           PREVIEW: ${{ needs.preflight.outputs.preview }}
         run: node .github/scripts/release-plan.mjs discover
   build:
@@ -785,7 +781,7 @@ jobs:
   # When this fails, `account` builds the image itself.
   account-image:
     needs: preflight
-    if: needs.preflight.outputs.superseded != 'true' && needs.preflight.outputs.channel == 'beta' && needs.preflight.outputs.preview != 'true'
+    if: needs.preflight.outputs.home != 'true' && needs.preflight.outputs.superseded != 'true' && needs.preflight.outputs.channel == 'beta' && needs.preflight.outputs.preview != 'true'
     runs-on: ubuntu-latest
     environment: account
     timeout-minutes: 20
@@ -920,9 +916,10 @@ jobs:
         with:
           node-version: "24.24.0"
       - run: node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.SHA, process.env.VERSION)'
+      - run: node .github/scripts/release-plugins.mjs
       - run: bash .github/scripts/home-images.sh build "$RUNNER_TEMP/home-images"
       - run: bash .github/scripts/home-guard.sh "$RUNNER_TEMP/home-images"
-      - name: Wait for the same main checks as the Account before pushing any image
+      - name: Wait for the exact main checks before pushing any image
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ needs.preflight.outputs.sha }}
@@ -1086,9 +1083,9 @@ jobs:
           SOURCE_SHA: ${{ needs.preflight.outputs.sha }}
         run: pnpm desktop:public-release publish --repo steerlabs/opensteer --tag "$TAG" --source-sha "$SOURCE_SHA"
   home-publish:
-    needs: [preflight, home-images, sign, account]
+    needs: [preflight, home-images, sign]
     # The desktop draft is skipped on this path. Check every direct dependency explicitly.
-    if: ${{ !cancelled() && needs.preflight.outputs.home == 'true' && needs['home-images'].result == 'success' && needs.sign.result == 'success' && needs.account.result == 'success' }}
+    if: ${{ !cancelled() && needs.preflight.outputs.home == 'true' && needs['home-images'].result == 'success' && needs.sign.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1097,6 +1094,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.preflight.outputs.tooling_sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/ci-setup
         with:
@@ -1115,5 +1113,6 @@ jobs:
           TAG: ${{ needs.preflight.outputs.tag }}
           SHA: ${{ needs.preflight.outputs.sha }}
           VERSION: ${{ needs.preflight.outputs.version }}
+          ORDINARY: ${{ needs.preflight.outputs.ordinary }}
           LIST: ${{ needs.home-images.outputs.list }}
         run: bash .github/scripts/publish-home.sh "$RUNNER_TEMP/home"

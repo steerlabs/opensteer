@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import { sameAccountWire, ordinaryAccountReady } from "./home-account.mjs";
 import { parseDocument } from "yaml";
 import {
   execute,
@@ -310,7 +311,7 @@ test("read-only preflight, secret-free discovery and only stable publication app
       )
         ? "write"
         : "read",
-      ...(["preflight", "discover", "home-images"].includes(name) ? { actions: "read" } : {}),
+      ...(["preflight", "home-images"].includes(name) ? { actions: "read" } : {}),
       // Account and Windows signing federate the run's identity; neither holds a secret.
       ...(["account", "account-image", "build-windows"].includes(name)
         ? { "id-token": "write" }
@@ -755,10 +756,14 @@ test("builds can start with main CI but neither Account nor Home can proceed wit
   const run = f.state.runs[0];
   run.status = "in_progress";
   run.conclusion = null;
-  const build = preflight({ ...f.automatic(), home: true, prepare: true }, f.run);
+  const build = preflight(
+    { ...f.automatic(), home: true, live: f.source.sha, prepare: true },
+    f.run,
+  );
   assert.equal(build.sha, f.source.sha);
   const gate = () =>
-    waitForHomeChecks(build.sha, f.run, f.root, async () => {
+    waitForHomeChecks(build.sha, f.run, f.root, async (ms) => {
+      assert.equal(ms, 30000);
       run.status = "completed";
       run.conclusion = "success";
     });
@@ -772,25 +777,127 @@ test("builds can start with main CI but neither Account nor Home can proceed wit
   await assert.rejects(gate(), /Check must succeed/);
 });
 
-test("each green Home gets its own source even when the desktop or next Home is already out", (t) => {
+test("an Account wire change waits for an immutable desktop release of that exact source", (t) => {
+  const f = fixture({ publishedInsider: false });
+  t.after(f.close);
+  const live = f.source.sha;
+  mkdirSync(path.join(f.root, ".github/scripts"), { recursive: true });
+  mkdirSync(path.join(f.root, ".github/workflows"), { recursive: true });
+  writeFileSync(path.join(f.root, ".github/workflows/home-release.yml"), "trial");
+  writeFileSync(path.join(f.root, ".github/scripts/home-images.sh"), "changed signed document");
+  f.git("add", ".");
+  f.git("commit", "-m", "change");
+  const sha = f.git("rev-parse", "HEAD");
+  f.git("update-ref", "refs/remotes/origin/main", sha);
+  f.state.runs.push({ ...f.state.runs[0], id: 44, run_number: 8, head_sha: sha });
+  const home = (source) => preflight({ ...f.automatic(), home: true, live: source }, f.run);
+  assert.equal(home(live).superseded, true);
+  assert.equal(home(undefined).superseded, true);
+  assert.equal(home(sha).sha, sha);
+  const tag = "v1.2.5-insider";
+  f.git("tag", "--no-sign", tag, sha);
+  const release = {
+    id: 55,
+    tag_name: tag,
+    target_commitish: sha,
+    prerelease: true,
+    immutable: true,
+    draft: true,
+  };
+  f.state.releases.push(release);
+  f.state.manifest = { ...f.state.manifest, sourceSha: sha, version: "1.2.5", tag };
+  assert.throws(() => home(undefined), /immutable Insider/);
+  release.draft = false;
+  assert.equal(home(live).superseded, true);
+  assert.equal(home(undefined).ordinary, "true");
+  assert.equal(home(undefined).sha, sha);
+  // A further green merge cannot borrow a previous Beta's Account proof.
+  writeFileSync(path.join(f.root, ".github/scripts/home-images.sh"), "another change");
+  f.git("commit", "-am", "arrived while desktop was building");
+  const next = f.git("rev-parse", "HEAD");
+  f.git("update-ref", "refs/remotes/origin/main", next);
+  f.state.runs.push({ ...f.state.runs[0], id: 45, run_number: 9, head_sha: next });
+  assert.equal(home(sha).sha, sha);
+  assert.equal(home(sha).ordinary, "true");
+  assert.equal(home(next).sha, next);
+  f.state.manifest.launchCheck = "failed";
+  assert.throws(() => home(undefined), /launch-checked/);
+  f.state.manifest.launchCheck = "passed";
+  f.state.manifest.sourceSha = live;
+  assert.throws(() => home(undefined), /manifest disagrees/);
+});
+
+test("only unchanged Home calls and signed documents may precede a desktop rollout", (t) => {
+  const f = fixture({ publishedInsider: false });
+  t.after(f.close);
+  const change = (file, text) => {
+    const name = path.join(f.root, file);
+    mkdirSync(path.dirname(name), { recursive: true });
+    writeFileSync(name, text);
+    f.git("add", ".");
+    f.git("commit", "-m", "change");
+    return f.git("rev-parse", "HEAD");
+  };
+  const shell = "deploy/home/common.sh";
+  const contents = readFileSync(shell, "utf8");
+  const live = change(shell, contents);
+  const unrelated = change("apps/host/src/main.ts", "local only");
+  assert.equal(sameAccountWire(f.root, live, unrelated), true);
+  assert.equal(sameAccountWire(f.root, unrelated, live), false);
+  assert.equal(sameAccountWire(f.root, "b".repeat(40), unrelated), false);
+  assert.equal(ordinaryAccountReady(f.root, unrelated, live, unrelated), false);
+  assert.equal(ordinaryAccountReady(f.root, unrelated, undefined, unrelated), true);
+  assert.equal(ordinaryAccountReady(f.root, unrelated, unrelated, live), true);
+  assert.equal(ordinaryAccountReady(f.root, unrelated, "b".repeat(40), live), false);
+  const modified = change(
+    shell,
+    contents.replace("ask_account release-feed", "ask_account new-feed"),
+  );
+  assert.equal(sameAccountWire(f.root, live, modified), false);
+  const restored = change(shell, contents);
+  assert.equal(sameAccountWire(f.root, live, restored), true);
+  for (const file of [
+    "apps/host/src/identity/managed-home-claim.ts",
+    "packages/control-plane-protocol/wire.lock.json",
+    "packages/deployment-authority/src/document.ts",
+    ".github/scripts/home-account-clients.json",
+  ]) {
+    const previous = f.git("rev-parse", "HEAD");
+    assert.equal(sameAccountWire(f.root, previous, change(file, "new")), false, file);
+  }
+});
+
+test("a late success picks the newest green Home and never backfills an older one", (t) => {
   const f = fixture();
   t.after(f.close);
-  const older = f.source.sha;
+  mkdirSync(path.join(f.root, "deploy/home"), { recursive: true });
+  writeFileSync(path.join(f.root, "deploy/home/common.sh"), readFileSync("deploy/home/common.sh"));
+  f.git("add", ".");
+  f.git("commit", "--amend", "--no-edit");
+  const older = f.git("rev-parse", "HEAD");
+  f.state.runs[0].head_sha = older;
   writeFileSync(path.join(f.root, "change"), "second");
   f.git("commit", "-am", "second");
   const newer = f.git("rev-parse", "HEAD");
   f.git("update-ref", "refs/remotes/origin/main", newer);
   f.state.runs.push({ ...f.state.runs[0], id: 44, run_number: 8, head_sha: newer });
-  const home = (sourceSha) => preflight({ ...f.automatic(), sourceSha, home: true }, f.run);
-  assert.equal(home(newer).tag, "home-v1.2.5");
-  f.git("tag", "--no-sign", "home-v1.2.5", newer);
-  assert.equal(home(older).tag, "home-v1.2.4");
-  assert.equal(home(older).sha, older);
+  const home = (sourceSha) =>
+    preflight(
+      {
+        ...f.automatic(),
+        sourceSha,
+        home: true,
+        live: older,
+      },
+      f.run,
+    );
+  assert.equal(home(older).tag, "home-v1.2.5");
+  assert.equal(home(older).sha, newer);
   assert.equal(home(older).superseded, undefined);
+  f.git("tag", "--no-sign", "home-v1.2.5", newer);
+  assert.equal(home(older).superseded, true);
   assert.equal(home(newer).superseded, true);
-  f.state.runs[0].conclusion = "failure";
-  assert.throws(() => home(older), /must succeed/);
-  f.state.runs[0].conclusion = "cancelled";
+  f.state.runs[1].conclusion = "failure";
   assert.equal(home(older).superseded, true);
 });
 
@@ -1220,7 +1327,7 @@ test("insiders auto-publish from green main CI, dispatch stops at draft unless p
   assert.equal(workflow.jobs["publish-stable"].environment, "publish");
 });
 
-test("the Home signer only signs this build, and publication needs a working Account and proof", () => {
+test("the Home signer only signs this build and publication rechecks the serving Account", () => {
   const { sign, "home-publish": publish, "home-images": build } = workflow.jobs;
   assert.deepEqual(sign.needs, ["preflight", "home-images"]);
   assert.equal(sign.environment, undefined);
@@ -1234,7 +1341,7 @@ test("the Home signer only signs this build, and publication needs a working Acc
     "sha256:${{ needs.home-images.outputs.list }}",
   );
   assert.match(build.steps.find(({ id }) => id === "list").run, /home\/release.json/);
-  assert.deepEqual(publish.needs, ["preflight", "home-images", "sign", "account"]);
+  assert.deepEqual(publish.needs, ["preflight", "home-images", "sign"]);
   assert.equal(sign.if, undefined);
   for (const job of [sign, publish, workflow.jobs.account])
     assert.equal(job["continue-on-error"], undefined);
@@ -1251,12 +1358,13 @@ test("the Home signer only signs this build, and publication needs a working Acc
     });
   assert.equal(release(), true);
   assert.equal(release({}, true), false);
-  for (const job of ["account", "home-images", "sign"])
+  for (const job of ["home-images", "sign"])
     for (const result of ["skipped", "failure", "cancelled"])
       assert.equal(release({ [job]: { result } }), false, job + " " + result);
   assert.equal(release({ preflight: { outputs: {} } }), false);
   assert.equal(publish.permissions["id-token"], undefined);
   assert.match(publish.steps.at(-1).run, /publish-home.sh/);
+  assert.equal(publish.steps[0].with["fetch-depth"], 0);
   assert.ok(!workflow.jobs["publish-insider"].needs.includes("sign"));
 });
 
@@ -2150,18 +2258,30 @@ test("the draft holds both platforms, or the Mac alone for a Mac-only Stable", (
     rmSync(dir, { recursive: true, force: true });
   }
 });
-test("green main builds Homes in parallel with desktop and serializes retries of the same source", () => {
+test("one Home builds while CI runs, only the newest waits and neither can move Account", () => {
   const wrapper = parseDocument(
     readFileSync(new URL("../workflows/home-release.yml", import.meta.url), "utf8"),
   ).toJS();
   assert.deepEqual(wrapper.on, {
-    workflow_run: { ...workflow.on.workflow_run, types: ["requested", "completed"] },
+    workflow_run: {
+      ...workflow.on.workflow_run,
+      workflows: ["CI", "Desktop release"],
+      types: ["requested", "completed"],
+    },
   });
   assert.equal(wrapper.jobs.home.uses, "./.github/workflows/release.yml");
   assert.deepEqual(wrapper.jobs.home.with, { home: true });
   const context = (id, sha) => ({ ...auto(id, { head_sha: sha }), inputs: { home: true } });
   const group = (id, sha) => render(workflow.concurrency.group, context(id, sha));
-  assert.notEqual(group(1, "a"), group(2, "b"));
+  assert.equal(group(1, "a"), group(2, "b"));
+  const queue = concurrency();
+  const releases = Array.from({ length: 34 }, (_, id) =>
+    queue.release(id + 1, context(id, String(id))),
+  );
+  for (const release of releases) release.start();
+  assert.equal(queue.cancelled.length, 32);
+  releases[0].finish();
+  assert.equal(releases[33].running(), true);
   assert.equal(group(1, "a"), group(2, "a"));
   assert.notEqual(group(1, "a"), render(workflow.concurrency.group, auto(1)));
   const { "home-images": build, draft } = workflow.jobs;
@@ -2177,17 +2297,25 @@ test("green main builds Homes in parallel with desktop and serializes retries of
   assert.equal(build.steps[trial].env, undefined);
   assert.ok(ci > build.steps.findIndex((step) => step.run?.includes("home-images.sh build")));
   assert.ok(ci < build.steps.findIndex((step) => step.run?.includes("home-images.sh stage")));
-  assert.ok(gate(workflow.jobs.discover) >= 0);
-  assert.equal(
-    workflow.jobs.discover.steps[gate(workflow.jobs.discover)].if,
-    "needs.preflight.outputs.home == 'true'",
-  );
-  for (const job of [workflow.jobs.discover, build]) {
-    assert.equal(job.permissions.actions, "read");
-    assert.equal(job.steps[gate(job)].env.SOURCE_SHA, "${{ needs.preflight.outputs.sha }}");
+  assert.equal(gate(workflow.jobs.discover), -1);
+  assert.equal(build.permissions.actions, "read");
+  assert.equal(build.steps[ci].env.SOURCE_SHA, "${{ needs.preflight.outputs.sha }}");
+  const homeContext = context(1, "a");
+  homeContext.needs.preflight.outputs.home = "true";
+  for (const job of [workflow.jobs.discover, workflow.jobs["account-image"]])
+    assert.equal(runInNewContext(unwrap(job.if), homeContext), false);
+  const desktop = context(2, "b");
+  desktop.github.event.workflow_run.name = "Desktop release";
+  desktop.github.event.workflow_run.event = "workflow_run";
+  for (const job of [wrapper.jobs.home, workflow.jobs.preflight]) {
+    assert.equal(runInNewContext(job.if, desktop), true);
+    const failed = structuredClone(desktop.github);
+    failed.event.workflow_run.conclusion = "failure";
+    assert.equal(runInNewContext(job.if, { ...desktop, github: failed }), false);
   }
   const early = context(1, "a");
   early.github.event.action = "requested";
+  early.github.event.workflow_run.name = "CI";
   early.github.event.workflow_run.conclusion = null;
   for (const job of [wrapper.jobs.home, workflow.jobs.preflight]) {
     assert.equal(runInNewContext(job.if, early), true);
@@ -2203,7 +2331,7 @@ test("green main builds Homes in parallel with desktop and serializes retries of
     runInNewContext(unwrap(build.if), { needs: { preflight: { outputs: { home } } } });
   assert.equal(enabled("true"), true);
   assert.equal(enabled(""), false);
-  assert.deepEqual(discover({ windows: "true", home: "true" }), { skip: true, reuse: false });
+
   assert.equal(build.steps[0].with.ref, "${{ needs.preflight.outputs.sha }}");
   assert.equal(
     build.steps.find((step) => step.run?.includes("home-images.sh stage")).env.GH_TOKEN,

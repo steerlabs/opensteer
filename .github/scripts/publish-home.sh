@@ -39,6 +39,7 @@ draft >/dev/null
 gh release upload "$TAG" --repo "$repo" --clobber "${files[@]}"
 draft | jq -e --argjson expected "$expected" '
   (.assets | map({key:.name,value:.digest}) | from_entries) == ($expected | map_values("sha256:" + .))' >/dev/null
+node .github/scripts/home-account.mjs
 gh api "$api" --method PATCH -F draft=false -f make_latest=false |
   jq -e --arg sha "$SHA" --arg tag "$TAG" '
     .immutable and .draft == false and .prerelease and .tag_name == $tag and .target_commitish == $sha'

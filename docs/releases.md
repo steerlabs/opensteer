@@ -8,11 +8,20 @@ guides cover local builds and App Store preparation.
 
 ## Cloud Home releases
 
-[Cloud Home release](../.github/workflows/home-release.yml) calls the same release workflow on
-each main push CI request. It starts building the Home and Account images while CI runs. Both
-the Account rollout and the public image push wait for the newest main push CI run and its
-`Check` job to pass for that exact source. A green completion can recover a cancelled build.
-Builds for different commits can overlap. The live Account switches one at a time.
+[Cloud Home release](../.github/workflows/home-release.yml) starts a Home build as main CI starts.
+Only one runs at a time. GitHub keeps one waiting run. On completion of CI the workflow
+selects the newest green first-parent commit, so a late result cannot move the Home list
+backwards. The build checks the exact commit's push CI and its `Check` job before it pushes
+any images. A completion can recover a cancelled build.
+
+Only Desktop release deploys Account. For an early Home, ten uncached `/healthz` responses
+must agree on the public Account commit in `Opensteer-Source-Revision`. The workflow compares
+the [Home clients](../.github/scripts/home-account-clients.json), protocol schemas, signed
+documents and installer calls with that commit. It checks again before publication. These
+samples can detect a mixed rollout but cannot prove that every replica answered.
+A changed interface or inconclusive sample sends the Home through the ordinary path.
+Desktop release completing wakes this workflow to build from the latest immutable,
+launch-checked Insider, after Account rollout. A confirmed older Account blocks even this path.
 
 A Home uses the same first-parent number as its source would have on desktop. Its prerelease
 tag is `home-vX.Y.Z`. A desktop Beta has `vX.Y.Z-insider`. Desktop may batch commits while a Mac
@@ -30,7 +39,8 @@ Only the isolated `sign` job in `release.yml` on main signs the SHA-256 of the H
 publisher verifies `release.json.sigstore.json` with Account's own verifier and checks every
 draft asset against the files from this run. A cancellation can leave staged images or a
 private draft. A rerun for the same commit can finish the draft. It cannot replace a published
-release. To stop both automatic paths, disable both release workflows.
+release. To freeze automatic releases, disable both **Desktop release** and **Cloud Home release**
+and check for runs already in progress.
 
 **How a release reaches Cloud Computers.** Account looks for a newer Home release on startup and every 30 seconds.
 Each managed Home checks once a minute at its own fixed offset and catches up after downtime. Older Homes
@@ -125,8 +135,8 @@ The supported surfaces are `cloud-home`, `desktop-stable`, `desktop-beta`, `ios-
 
 ## Account service
 
-The `account` job requires the selected Home or Insider commit, or a newer one,
-to be serving before publication. A manual Insider run also deploys Account when
+The `account` job runs after the Insider draft and requires that commit or a newer one
+to be serving before Insider publication. A manual Insider run also deploys Account when
 `publish` is false. Use an isolated environment for a rehearsal. A customer
 running a local Home never needs this release configuration.
 

@@ -1,19 +1,22 @@
 name: Cloud Home release
 on:
   workflow_run:
-    workflows: [CI]
-    # A retry has no requested event. Its green completion can recover a cancelled build.
+    workflows: [CI, Desktop release]
+    # A desktop completion wakes a Home that needed the ordinary Account rollout.
     types: [requested, completed]
     branches: [main]
 permissions: {}
 jobs:
   home:
-    # Reuse the same preflight, Account rollout and isolated signer on main. Each job in
+    # Reuse the same preflight and isolated signer on main. Each job in
     # release.yml narrows these permissions. No release or Account secrets are forwarded.
     if: >-
-      github.repository == 'steerlabs/opensteer' && (github.event.action == 'requested' || github.event.workflow_run.conclusion == 'success') &&
-      github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      github.repository == 'steerlabs/opensteer' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      ((github.event.workflow_run.name == 'CI' && github.event.workflow_run.event == 'push') ||
+      (github.event.workflow_run.name == 'Desktop release' && github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.event == 'workflow_run' || github.event.workflow_run.event == 'workflow_dispatch')))
     uses: ./.github/workflows/release.yml
     permissions:
       actions: read

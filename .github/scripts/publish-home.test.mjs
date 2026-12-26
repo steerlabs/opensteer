@@ -20,6 +20,8 @@ function publish(
     proof = true,
     installer = "installer",
     runner = false,
+    ordinary = false,
+    live = true,
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "publish-home-"));
@@ -36,6 +38,7 @@ function publish(
   if (runner) files["opensteer-runner-linux-amd64.tar.gz"] = "archive";
   for (const [name, data] of Object.entries(files)) write(name, data);
   write("calls", "");
+  write("node", `#!/bin/bash\necho "$*" >> "$DIR/calls"\nexit ${live ? 0 : 1}\n`);
   write("pnpm", `#!/bin/bash\necho "$*" >> "$DIR/calls"\nexit ${proof ? 0 : 1}\n`);
   write(
     "gh",
@@ -57,6 +60,7 @@ esac
     env: {
       PATH: dir + ":" + process.env.PATH,
       DIR: dir,
+      ORDINARY: String(ordinary),
       LIST: digest(list),
       VERSION: version,
       SHA: source,
@@ -87,5 +91,14 @@ test("a changed file, bad proof, wrong target or published tag never reaches the
     assert.notEqual(status, 0);
     assert.doesNotMatch(calls, /PATCH/);
     if (!change.corrupt) assert.doesNotMatch(calls, /release upload/);
+  }
+});
+
+test("a rollback after build holds either draft, even after an ordinary release", (t) => {
+  for (const ordinary of [true, false]) {
+    const held = publish(t, { ordinary, live: false });
+    assert.notEqual(held.status, 0);
+    assert.match(held.calls, /release upload[\s\S]*home-account.mjs/);
+    assert.doesNotMatch(held.calls, /PATCH/);
   }
 });

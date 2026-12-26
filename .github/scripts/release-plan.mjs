@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { ordinaryAccountReady, sameAccountWire, servingSource } from "./home-account.mjs";
 import { checkCandidate } from "./ci-released-api.mjs";
 import { releaseGateStep, releaseGating } from "./ci-release-gate.mjs";
 const scripts = createRequire(import.meta.url);
@@ -129,6 +130,7 @@ export function preflight(
     publish = false,
     home = false,
     prepare = false,
+    live,
   },
   run = execute,
 ) {
@@ -152,16 +154,52 @@ export function preflight(
   // stays a Mac-only Stable.
   let windows = true;
   let preview = false;
+  let ordinary = false;
   if (home && event !== "workflow_run") throw Error("A cloud Home requires a main CI run");
   if (event === "workflow_run") {
     channel = "beta";
     if (!exactSha.test(sourceSha))
       throw Error("Expected the exact SHA of the CI run that succeeded");
-    // Home builds have no shared desktop queue. Never replace one CI completion with another.
     if (home) {
-      if (!git("rev-list", "--first-parent", toolingSha).split("\n").includes(sourceSha))
+      // A request may displace a waiting completion. Even a later red completion wakes
+      // the queue to pick up the newest green push left behind it.
+      sha = prepare ? sourceSha : newestGreen(undefined, toolingSha, github);
+      if (!sha) return { superseded: true, supersededBy: "no green main push" };
+      if (!git("rev-list", "--first-parent", toolingSha).split("\n").includes(sha))
         throw Error("Home source must be on first-parent main");
-      sha = sourceSha;
+      if (!live || !sameAccountWire(root, live, sha)) {
+        // Only a published, immutable Insider proves the ordinary rollout has finished.
+        // It may be older than the latest green push when desktop batched several merges.
+        const tag = git("tag", "--list", "v*-insider", "--sort=-version:refname")
+          .split("\n")
+          .find((t) => insiderPattern.test(t));
+        const version = tag && insiderPattern.exec(tag)[1];
+        if (!tag || homeCovered(version, github))
+          return { superseded: true, supersededBy: "waiting for desktop Account" };
+        const release = findRelease(tag);
+        sha = git("rev-parse", "--verify", `refs/tags/${tag}^{commit}`);
+        if (
+          !release?.immutable ||
+          release.draft !== false ||
+          release.prerelease !== true ||
+          release.target_commitish !== sha ||
+          !git("rev-list", "--first-parent", toolingSha).split("\n").includes(sha) ||
+          deriveReleaseVersion({ repositoryRoot: root, revision: sha }) !== version
+        )
+          throw Error("Expected an immutable Insider for this Home");
+        const list = manifest(tag);
+        sameManifest(list, { sha, tag, channel, version });
+        if (list.launchCheck !== "passed") throw Error("Expected a launch-checked Insider");
+        if (!ordinaryAccountReady(root, toolingSha, live, sha))
+          return { superseded: true, supersededBy: "waiting for the serving Account" };
+        // No Home should be built with tooling from before the split.
+        if (!git("ls-tree", "--name-only", sha, "--", ".github/workflows/home-release.yml"))
+          return {
+            superseded: true,
+            supersededBy: "waiting for the first desktop with Home trials",
+          };
+        ordinary = true;
+      }
     } else sha = newestGreen(sourceSha, toolingSha, github);
     version = deriveReleaseVersion({ repositoryRoot: root, revision: sha });
   } else if (channel === "insider") {
@@ -221,11 +259,11 @@ export function preflight(
     tag,
     windows: String(windows),
     ...(home ? { home: "true" } : {}),
+    ...(ordinary ? { ordinary: "true" } : {}),
     ...(preview ? { preview: "true" } : {}),
   };
-  // The requested event starts only builds. Both jobs that can make anything live
-  // require wait-home for this exact SHA before going on.
-  if (home && prepare) return homePlan(source, github);
+  // The requested event starts only a build. The builder requires the exact green SHA.
+  if (home) return homePlan(source, github);
   return qualify(source, github, event);
 }
 /**
@@ -249,26 +287,33 @@ function requireWindowsKept(channel, { publishedVersions, manifest }) {
 function qualify(source, github, event) {
   const skipped = requireSourceChecks(source, github);
   if (skipped) return skipped;
-  if (source.home === "true") return homePlan(source, github);
   return (event === "workflow_run" ? coveredElsewhere(source, github) : undefined) ?? source;
+}
+function homeCovered(version, { git }) {
+  return git("tag", "--list", "home-v*")
+    .split("\n")
+    .some((tag) => {
+      const published = /^home-v(\d+\.\d+\.\d+)$/u.exec(tag)?.[1];
+      return published && !isNewer(version, published);
+    });
 }
 function homePlan(source, github) {
   // A draft has no tag. A retry rebuilds it, but never replaces a published Home.
-  return github.git("tag", "--list", source.tag)
+  return homeCovered(source.version, github)
     ? { ...source, superseded: true, supersededBy: source.tag }
     : source;
 }
 export async function waitForHomeChecks(sha, run = execute, root = process.cwd(), sleep = delay) {
   if (!exactSha.test(sha)) throw Error("Expected an exact Home SHA");
   const github = client(root, run);
-  for (let attempt = 0; attempt < 240; attempt++) {
+  for (let attempt = 0; attempt < 120; attempt++) {
     try {
       if (requireSourceChecks({ sha, channel: "beta" }, github))
         throw Error("A superseded CI run cannot qualify a Home");
       return;
     } catch (error) {
       if (!(error instanceof SourceChecksPending)) throw error;
-      await sleep(15_000);
+      await sleep(30_000);
     }
   }
   throw Error("Main CI did not qualify this Home in time");
@@ -285,7 +330,7 @@ function newestGreen(sourceSha, mainSha, { git, newest }) {
   const main = git("rev-list", "--first-parent", "refs/remotes/origin/main").split("\n");
   const start = main.indexOf(mainSha);
   if (start < 0) throw Error("Release tooling must be on first-parent main");
-  const index = main.indexOf(sourceSha, start);
+  const index = sourceSha ? main.indexOf(sourceSha, start) : main.length - 1;
   if (index < 0) throw Error("Release source must be on first-parent main");
   const newestRun = new Map();
   for (const item of newest(
@@ -443,7 +488,6 @@ export async function qualifiedPreflight(
 export function discover(source, run = execute, root = process.cwd()) {
   if (!["true", "false"].includes(source.windows))
     throw Error("Discovery needs preflight's windows output");
-  if (source.home === "true") return { skip: true, reuse: false }; // Nothing to draft for desktop.
   if (source.preview === "true") return { skip: false, reuse: false };
   const { findRelease, publishedVersions, manifest } = client(root, run);
   const platforms = source.windows === "true" ? COMBINED_PLATFORMS : LEGACY_PLATFORMS;
@@ -500,6 +544,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
         ? await qualifiedPreflight({
             channel: process.env.CHANNEL,
             home: process.env.HOME_RELEASE === "true",
+            live: process.env.HOME_RELEASE === "true" ? await servingSource() : undefined,
             prepare: process.env.PREPARE_HOME === "true",
             event: process.env.EVENT,
             insiderTag: process.env.INSIDER_TAG,
@@ -515,7 +560,6 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
               tag: process.env.TAG,
               windows: process.env.WINDOWS,
               preview: process.env.PREVIEW,
-              home: process.env.HOME_RELEASE,
             })
           : (() => {
               throw Error("Expected preflight, wait-home or discover");
@@ -528,7 +572,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
         result.sha,
       );
     if (result.superseded)
-      console.log(`::notice::Release source ${result.sha} superseded by ${result.supersededBy}`);
+      console.log(`::notice::Skipping ${result.sha ?? "Home release"} (${result.supersededBy})`);
     appendFileSync(
       process.env.GITHUB_OUTPUT,
       Object.entries(result)

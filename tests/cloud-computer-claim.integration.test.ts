@@ -1,3 +1,4 @@
+import accountClients from "../.github/scripts/home-account-clients.json" with { type: "json" };
 import { testBackupVault } from "../apps/control-plane/src/cloud-computers/backup-erasure.test-support.js";
 /**
  * A paid Cloud Computer, end to end through the real Account and a real Home:
@@ -470,6 +471,20 @@ async function report(
   expect(response.status, await response.text()).toBe(200);
 }
 
+// Keep the Home release gate honest about the clients this real claim exercises.
+// Record the originating module only, never URLs, headers or request bytes.
+const accountCallers = new Set<string>();
+function accountFetch(options: Parameters<typeof createPublicHttpsFetch>[0]) {
+  const send = createPublicHttpsFetch(options);
+  return ((...args) => {
+    const modules = new Error().stack
+      ?.replaceAll("\\", "/")
+      .match(/apps\/host\/src\/[^():\s]+\.ts/gu);
+    accountCallers.add(modules?.find((name) => !name.endsWith("/fetch-until.ts")) ?? "unknown");
+    return send(...args);
+  }) satisfies typeof send;
+}
+
 async function startManagedHome(booted: CloudComputerBootResponse) {
   const managed = booted.managedHome;
   if (!managed) throw new Error("Expected managed Home bootstrap data");
@@ -505,14 +520,14 @@ async function startManagedHome(booted: CloudComputerBootResponse) {
   const { host, close } = await ownTestDatabaseProducer(homeDatabase.url, async () => {
     const runtime = await createHostRuntime(homeConfig, {
       managedClaimRetryMs: 50,
-      accountControlFetch: createPublicHttpsFetch({
+      accountControlFetch: accountFetch({
         ca: cert,
         maxRequestBytes: 64 * 1_024,
         maxResponseBytes: 64 * 1_024,
         resolve: loopback,
         timeoutMs: 10_000,
       }),
-      personalAccountGrantFetch: createPublicHttpsFetch({
+      personalAccountGrantFetch: accountFetch({
         ca: cert,
         maxRequestBytes: 1,
         maxResponseBytes: 64 * 1_024,
@@ -771,6 +786,7 @@ afterAll(async () => {
   (tls as { connect: typeof tls.connect }).connect = connect;
   await Promise.all([database.destroy(), other.destroy()]);
   await rm(scratch, { recursive: true, force: true });
+  expect([...accountCallers].filter((file) => !accountClients.includes(file))).toEqual([]);
 });
 
 it.skipIf(!controlPlaneUrl || !hostUrl)(
@@ -856,6 +872,7 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
       ...json({}),
       headers: { "content-type": "application/json", ...apiVersionHeaders() },
     });
+    expect(accountCallers).toContain("apps/host/src/identity/managed-home-claim.ts");
     expect(pushed.status, await pushed.text()).toBe(404);
     expect(await host.store.database.selectFrom("users").select("id").execute()).toEqual([owner]);
   },
@@ -997,7 +1014,7 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
           OPENSTEER_PERSONAL_ACCOUNT_ISSUER: publicOrigin.origin,
         }),
         {
-          personalAccountGrantFetch: createPublicHttpsFetch({
+          personalAccountGrantFetch: accountFetch({
             ca: cert,
             maxRequestBytes: 1,
             maxResponseBytes: 64 * 1_024,
