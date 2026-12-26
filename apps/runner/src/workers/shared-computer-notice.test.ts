@@ -72,7 +72,7 @@ describe("sharedComputerNotice", () => {
     (takesFolder) => {
       const notice = sharedComputerNotice(true, takesFolder);
       for (const fact of [
-        "systemd-run --user --unit=<name> <command>`",
+        'systemd-run --user --unit=<name> --setenv=PATH="$PATH" <command>`',
         "`ttyd -W -O -i 127.0.0.1 ",
         "systemctl --user show <name> -p Result",
         "oom-kill",
