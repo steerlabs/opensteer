@@ -2884,6 +2884,70 @@ describe("MobileClient sign-in", () => {
     client.dispose();
   });
 
+  it.each([true, false])(
+    "checks a changed Connect identity against the Account before signing in (move confirmed: %s)",
+    async (confirmed) => {
+      const original = testDeploymentConnection({
+        deploymentId: serverId,
+        route: { kind: "connect" },
+        source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+      });
+      const moved = testDeploymentConnection({
+        deploymentId: serverId,
+        route: { kind: "connect" },
+        source: original.source,
+        authorityKeys: testHostAuthorityKeys(),
+      });
+      const port = testPort({ held: false, realCredentials: true });
+      const { client, opened } = open(
+        (options) => ({
+          ...port.factory(options),
+          verifyEpoch: async (_resolved, connection) =>
+            connection.authority.publicKey.spki === moved.authority.publicKey.spki
+              ? { status: "compatible", capabilities: [] }
+              : "identity-mismatch",
+        }),
+        undefined,
+        { accountOrigin, fetch: accountFetch() },
+      );
+      const establish = vi
+        .spyOn(client.sessionExchange, "establish")
+        .mockResolvedValue(sessionExchangeResponse());
+      const directory = vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+        ownedDeploymentIds: [],
+        mainComputers: [],
+        syncedDeploymentIds: [],
+        unavailable: [],
+        destination: { kind: "where" },
+      });
+      try {
+        await client.initialize();
+        await signInTestAccount(client, opened);
+        await settle();
+        await client.catalog.upsert(asInput(original));
+        directory.mockImplementation(async () => {
+          await client.catalog.upsert(asInput(confirmed ? moved : original));
+          return {
+            ownedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+            mainComputers: [],
+            syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+            unavailable: [],
+            destination: { kind: "where" },
+          };
+        });
+        await client.signIn(serverId);
+        await vi.waitFor(() =>
+          expect(client.getSnapshot().selection.row?.status).toBe(
+            confirmed ? "connected" : "unverified",
+          ),
+        );
+        expect(establish).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+      } finally {
+        client.dispose();
+      }
+    },
+  );
+
   it("does not open Host OAuth when opening discovers an identity mismatch", async () => {
     const port = testPort({ held: false, verification: "identity-mismatch" });
     const { client, opened } = open(port.factory);

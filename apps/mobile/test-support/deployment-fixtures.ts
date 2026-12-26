@@ -69,6 +69,7 @@ export function asInput(
 
 export function testDeploymentConnection(input: {
   readonly deploymentId?: string;
+  readonly authorityKeys?: ReturnType<typeof testHostAuthorityKeys>;
   /** A Home on its own server: personal, listed by its own HTTPS canonical origin. */
   readonly home?: boolean;
   readonly kind?: DeploymentDisplayKind;
@@ -88,7 +89,8 @@ export function testDeploymentConnection(input: {
     canonicalOrigin: input.home === true ? homeCanonicalOrigin : personalCanonicalOrigin,
     deploymentId: input.deploymentId ?? "dep_0192f4a1-1111-4000-8000-000000000001",
   });
-  const authority = signTestDiscoveryEnvelope(document, keys);
+  const authorityKeys = input.authorityKeys ?? keys;
+  const authority = signTestDiscoveryEnvelope(document, authorityKeys);
   const timestamps = { createdAt: verifiedAt, lastUsedAt: null, updatedAt: verifiedAt };
   const common = {
     ...timestamps,
@@ -135,7 +137,7 @@ export function testDeploymentConnection(input: {
         origin: personalRouteOrigin,
       },
     },
-    keys,
+    authorityKeys,
   );
   return DeploymentConnectionSchema.parse({
     ...common,

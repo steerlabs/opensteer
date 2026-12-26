@@ -3058,6 +3058,15 @@ export class MobileClient {
       selected.connection,
       verifyOptions,
     );
+    // Connect keeps the same address through a move. Only the signed-in Account can
+    // name its new Host. A changed catalog retires this attempt and verifies the new one.
+    if (
+      agreement === "identity-mismatch" &&
+      selected.resolved.access === "connect" &&
+      selected.connection.source.kind === "account"
+    ) {
+      await this.directoryRefresh.refreshNow("host-moved").catch(noop);
+    }
     if (
       verifyOptions?.signal?.aborted ||
       current?.() === false ||
