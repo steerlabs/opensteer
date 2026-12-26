@@ -2099,6 +2099,13 @@ async function runDesktop(
     },
     opened: (deploymentId) => {
       access.movedHere(deploymentId);
+      // Brought up as the Home became ready, which can be before the Account has confirmed that it
+      // runs here: only now is its address sure to be this computer's.
+      void personalRemote
+        .initialize()
+        .catch((error: unknown) =>
+          reportNonFatal("desktop.personal.remote-access.initialize-failed", error),
+        );
       void accountDirectoryRefresh.request("app-focus").catch(() => undefined);
       void settleDeviceBecameMain().catch((error: unknown) =>
         reportNonFatal("desktop.main-computer-move.device-settle-failed", error),
