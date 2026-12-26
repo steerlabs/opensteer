@@ -623,7 +623,13 @@ export interface HostRuntimeOptions {
   /** Where the plugin engine fetches packages; tests point it at a fixture. */
   readonly pluginEngine?: Pick<
     import("../plugins/plugin-service.js").PluginServiceOptions,
-    "npmRegistry" | "selfOrigin" | "limits" | "processEntry" | "bridge" | "idleMs"
+    | "npmRegistry"
+    | "selfOrigin"
+    | "limits"
+    | "processEntry"
+    | "processSupervisorPath"
+    | "bridge"
+    | "idleMs"
   >;
   readonly defaultBrowserProfileName?: string;
   /**
