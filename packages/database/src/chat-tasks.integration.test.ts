@@ -681,7 +681,7 @@ describeStore("chat tasks", (it) => {
   );
 
   it.for(["Stop", "a usage limit", "an engine that retired"] as const)(
-    "goes on with its next wake after %s, where an ordinary task holds it",
+    "shows what goes on after %s in a chat and an ordinary task",
     async (what, { storeFixture: f }) => {
       const chat = await openChat(f);
       const ends = async (key: string) => {
@@ -714,15 +714,17 @@ describeStore("chat tasks", (it) => {
       await chat.finish(await startPersonalQueuedRunFixture(f.store, last.id, "next"), "next");
 
       await f.database.updateTable("threads").set({ chat: false }).execute();
+      const heldInTask = what !== "an engine that retired";
+      const latestRunStatus =
+        what === "a usage limit" ? "failed" : what === "Stop" ? "interrupted" : null;
       expect(await ends("task")).toMatchObject({
-        held: true,
-        last: { status: what === "a usage limit" ? "failed" : "interrupted" },
+        held: heldInTask,
+        last: { status: latestRunStatus ?? "queued" },
       });
       const { tasks } = await readPersonalTaskPage(f.database, {
         viewerId: chat.task.userId,
-        window: "recent",
+        window: heldInTask ? "recent" : "active",
       });
-      const latestRunStatus = what === "a usage limit" ? "failed" : "interrupted";
       expect(tasks.find(({ id }) => id === chat.task.threadId)).toMatchObject({ latestRunStatus });
       const change = await f.database
         .selectFrom("clientChanges")

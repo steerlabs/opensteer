@@ -300,6 +300,8 @@ export interface EnqueueThreadInputRequest {
   }) => void;
 }
 export interface EnqueuedThreadInput {
+  /** A new message can itself release a hold. Report the queue as it was at commit. */
+  readonly inputQueuePaused?: boolean;
   /** The conversation gained the browser pages its sender included; absent when none. */
   readonly browserUsage?: readonly BrowserUsageCredit[];
   readonly command: CommandRow | null;

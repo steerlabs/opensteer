@@ -960,25 +960,25 @@ async function finalizeRunOutcome(
   }
 
   if (!offline) {
-    // When a shared engine had to retire under an innocent neighbour, or when a Run hit its
-    // usage limit while follow-up messages are already queued, pause queued follow-ups rather
-    // than silently continuing over partial work or hammering an exhausted account. A chat goes on
-    // with its next wake: held, it would be dead without anyone hearing of it.
-    const pauseForEngineRetired = interruptedCause === "engine-retired";
+    // Losing an engine ends its Run, never the task's queue. Only Stop pauses
+    // it for the person. A usage limit holds the backlog to spare an empty account.
     const pauseForUsageLimit =
-      input.status === "failed" &&
-      input.failure?.code === harnessUsageLimitFailureCode &&
+      normalizedFailure?.code === harnessUsageLimitFailureCode &&
       !run.maintenance &&
-      (await transaction
-        .selectFrom("threadInputs")
-        .select("messageId")
-        .where("threadId", "=", run.threadId)
-        .where("state", "=", "pending")
-        .where("policy", "in", ["queue", "steer"])
-        .limit(1)
-        .executeTakeFirst()) !== undefined;
+      // A wake that comes before the reset must wait even if the queue was empty.
+      ((!run.assignmentId &&
+        normalizedFailure.usageLimitResetAt &&
+        Date.parse(normalizedFailure.usageLimitResetAt) > Date.now()) ||
+        (await transaction
+          .selectFrom("threadInputs")
+          .select("messageId")
+          .where("threadId", "=", run.threadId)
+          .where("state", "=", "pending")
+          .where("policy", "in", ["queue", "steer"])
+          .limit(1)
+          .executeTakeFirst()) !== undefined);
     if (
-      (pauseForEngineRetired || pauseForUsageLimit) &&
+      pauseForUsageLimit &&
       thread.purpose !== "voice" &&
       !thread.chat &&
       !thread.doneAt &&
