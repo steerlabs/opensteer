@@ -62,10 +62,11 @@ export function runHarness(
 
 // An agent only hears that the browser refused. A test that fails on it also says why.
 const { toProtocolError } = BrowserRuntimeError.prototype;
-let lastRefusal: unknown;
+const refusalReasons = new WeakMap<object, unknown>();
 BrowserRuntimeError.prototype.toProtocolError = function (this: BrowserRuntimeError) {
-  lastRefusal = this.cause;
-  return toProtocolError.call(this);
+  const refusal = toProtocolError.call(this);
+  refusalReasons.set(refusal, this.cause);
+  return refusal;
 };
 
 /** Speaks to a session as the Host's broker does for Browser Harness. */
@@ -93,11 +94,13 @@ export async function sendAsAgent(
       (message.type === "cdp.result" || message.type === "cdp.error") &&
       message.requestId === requestId,
   );
-  if (reply?.type === "cdp.error")
-    throw Object.assign(new Error(reply.error.message, { cause: lastRefusal }), {
+  if (reply?.type === "cdp.error") {
+    const cause = refusalReasons.get(reply.error);
+    throw Object.assign(new Error(reply.error.message, { cause }), {
       code: reply.error.code,
       reason: reply.error.reason,
     });
+  }
   if (reply?.type !== "cdp.result") throw new Error(`${method} was not answered.`);
   return reply.result;
 }

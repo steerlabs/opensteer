@@ -1928,7 +1928,10 @@ export class BrowserController {
           !this.forwarded.has(message) ||
           normalized.reason === "browser-cdp-protocol-error";
         await this.send({
-          error: { ...normalized.toProtocolError(), ...(unsent ? { unsent: true as const } : {}) },
+          error: Object.assign(
+            normalized.toProtocolError(),
+            unsent ? { unsent: true as const } : {},
+          ),
           requestId: message.requestId,
           type: "cdp.error",
         });
