@@ -531,6 +531,8 @@ export const MainComputerStatusSchema = z.object({
     .object({
       reason: z.enum(["disk-full", "write-failed", "archive-refused"]),
       at: z.iso.datetime(),
+      /** The Cloud Computer said that its Opensteer is older than this one's data. */
+      cloudComputerIsOlder: z.literal(true).optional(),
     })
     .optional(),
 });

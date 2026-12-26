@@ -145,6 +145,8 @@ interface StoredChange {
   readonly dismissed?: true;
   /** Ended because this computer could not write the archive, or the Account would not take it. */
   readonly failure?: "disk-full" | "write-failed" | "archive-refused";
+  /** With it: the Cloud Computer said that its Opensteer is older than this one's data. */
+  readonly cloudComputerIsOlder?: true;
 }
 
 /** The step a move is at, and as such the one of files that go ahead. */
@@ -794,7 +796,11 @@ export class MainComputerChange {
                 : "Your Cloud Computer never fetched Opensteer's files",
             ),
           );
-          await this.#endAfterFailure(change, "write-failed");
+          await this.#endAfterFailure(
+            change,
+            "write-failed",
+            copied === "too-old" && change.target.kind === "cloud-computer",
+          );
           return;
         }
         if (change.ahead) {
@@ -1009,11 +1015,17 @@ export class MainComputerChange {
   async #endAfterFailure(
     from: StoredChange,
     failure: NonNullable<StoredChange["failure"]>,
+    cloudComputerIsOlder = false,
   ): Promise<void> {
     await this.#exclusive(async () => {
       const current = await this.#read();
       if (!current || current.step !== from.step || current.transferId !== from.transferId) return;
-      await this.#ports.state.writeChange({ ...current, step: "cancelling", failure });
+      await this.#ports.state.writeChange({
+        ...current,
+        step: "cancelling",
+        failure,
+        ...(cloudComputerIsOlder ? { cloudComputerIsOlder } : {}),
+      });
     });
   }
 
@@ -1061,7 +1073,11 @@ export class MainComputerChange {
         null,
         // Of files that only went ahead nobody waits for an answer.
         current.failure && !current.ahead
-          ? { reason: current.failure, at: new Date(this.#now()).toISOString() }
+          ? {
+              reason: current.failure,
+              at: new Date(this.#now()).toISOString(),
+              ...(current.cloudComputerIsOlder ? { cloudComputerIsOlder: true } : {}),
+            }
           : undefined,
       );
       for (const id of new Set([transferId, change.transferId]))
