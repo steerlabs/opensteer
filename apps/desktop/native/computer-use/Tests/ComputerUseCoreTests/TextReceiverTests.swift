@@ -432,11 +432,15 @@ final class TextReceiverTests: XCTestCase {
     let fake = app(focus: "Message")
     fake.bundleId = "com.google.Chrome"
     fake.carets = ["Search": 0]
-    let start = Date()
+    var looks: [Int] = []
+    fake.afterKey = { app, _ in looks.append(app.questions) }
     _ = try await type("abcdefghijklmnopqrstuvwxyz", into: "Search", of: fake).get()
     XCTAssertEqual(fake.keys.count, 26)
-    // It is asked before each key, and not waited for as long as one that shows them.
-    XCTAssertLessThan(Date().timeIntervalSince(start), 26 * TextReceiver.showing * 0.75)
+    // Its caret is watched after the first two keys, which never show. From then on it is looked at
+    // once before each key and not waited for.
+    let before = zip(looks.dropFirst(), looks).map { $0 - $1 }
+    XCTAssertTrue(before.prefix(2).allSatisfy { $0 > 1 }, "\(before)")
+    XCTAssertEqual(Array(before.dropFirst(2)), Array(repeating: 1, count: 23))
   }
 
   // MARK: - c. A single key
