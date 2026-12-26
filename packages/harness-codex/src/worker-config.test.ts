@@ -11,11 +11,14 @@ afterEach(async () => {
   }
 });
 
-async function workerConfig(lines: readonly string[] | undefined): Promise<string | undefined> {
+async function workerConfig(
+  lines: readonly string[] | undefined,
+  signIn: "api-key" | "chatgpt" = "chatgpt",
+): Promise<string | undefined> {
   const home = await mkdtemp(join(tmpdir(), "opensteer-codex-worker-config-"));
   temporaryDirectories.push(home);
   if (lines) await writeFile(join(home, "config.toml"), lines.join("\n"));
-  return codexWorkerConfigToml(home);
+  return codexWorkerConfigToml(home, signIn);
 }
 
 it("carries only reach-the-model settings, leaving out rules, hooks, agents and trusted folders", async () => {
@@ -162,7 +165,10 @@ it("drops an inactive AWS provider completely", async () => {
 
 it.each([
   ["a provider of the person's own", 'model_provider = "mine"', "http://127.0.0.1:11434/v1"],
+  ["a provider at the wildcard address", 'model_provider = "mine"', "http://0.0.0.0:11434/v1"],
+  ["a provider at the IPv6 wildcard address", 'model_provider = "mine"', "http://[::]:11434/v1"],
   ["OpenAI's address", 'openai_base_url = "http://localhost:8080/v1"', undefined],
+  ["the account's address", 'chatgpt_base_url = "http://localhost:8080/backend-api"', undefined],
   ["Codex's own local provider", 'model_provider = "ollama"', undefined],
 ])("keeps a Run here when %s is on this computer", async (_name, setting, base) => {
   const config = await workerConfig([
@@ -178,4 +184,19 @@ it("starts a worker beside a local provider the person does not use", async () =
     'base_url = "http://127.0.0.1:11434/v1"',
   ]);
   expect(config).toBeDefined();
+});
+
+it("minds the account's address only for a Run that signs in with that account", async () => {
+  const account = 'chatgpt_base_url = "http://localhost:8080/backend-api"';
+  const remote = (openAiSignIn: boolean) => [
+    'model_provider = "corp"',
+    account,
+    "[model_providers.corp]",
+    'base_url = "https://corp.invalid/v1"',
+    `requires_openai_auth = ${openAiSignIn}`,
+  ];
+  expect(await workerConfig([account], "api-key")).toBeDefined();
+  expect(await workerConfig(remote(false))).toBeDefined();
+  expect(await workerConfig(remote(true), "api-key")).toBeDefined();
+  expect(await workerConfig(remote(true))).toBeUndefined();
 });

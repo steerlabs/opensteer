@@ -15,14 +15,17 @@ import { nodeErrorCode } from "@opensteer/shared/nodeError";
  * `config.toml` cannot be read, keeps the sign-in outside a file, or reaches
  * the active provider on this computer or through a local credential program.
  */
-export async function codexWorkerConfigToml(codexHome: string): Promise<string | undefined> {
+export async function codexWorkerConfigToml(
+  codexHome: string,
+  signIn: "api-key" | "chatgpt",
+): Promise<string | undefined> {
   let parsed: Record<string, unknown> = {};
   try {
     parsed = parseToml(await readFile(join(codexHome, "config.toml"), "utf8"));
   } catch (error) {
     if (nodeErrorCode(error) !== "ENOENT") return undefined;
   }
-  const config = codexModelConfig(parsed);
+  const config = codexModelConfig(parsed, signIn);
   return config && serializeCodexModelConfig(config);
 }
 
@@ -70,9 +73,14 @@ const amazonBedrockProviderNames = new Set(["Amazon Bedrock", "Amazon Bedrock Ru
 /** Codex's own names for the model servers it looks for on the computer it runs on. */
 const localProviderIds = new Set(["lmstudio", "ollama"]);
 
-/** Whether an address is this computer's own, where a worker finds nothing. */
+/**
+ * Whether an address is this computer's own, where a worker finds nothing. Connecting to the
+ * wildcard address reaches this computer too, which the shared rule leaves out for listeners.
+ */
 export function onlyOnThisComputer(url: unknown): boolean {
-  return typeof url === "string" && URL.canParse(url) && isLoopbackHostname(new URL(url).hostname);
+  if (typeof url !== "string" || !URL.canParse(url)) return false;
+  const { hostname } = new URL(url);
+  return hostname === "0.0.0.0" || hostname === "[::]" || isLoopbackHostname(hostname);
 }
 
 /**
@@ -123,7 +131,10 @@ function sanitizeStringMap(value: unknown): Record<string, string> | undefined {
 }
 
 /** The reach-the-model settings of a parsed `config.toml`, or undefined when a worker cannot use them. */
-function codexModelConfig(parsed: Record<string, unknown>): CodexModelConfig | undefined {
+function codexModelConfig(
+  parsed: Record<string, unknown>,
+  signIn: "api-key" | "chatgpt",
+): CodexModelConfig | undefined {
   const store = parsed.cli_auth_credentials_store;
   if (store !== undefined && store !== "file" && store !== "auto") return undefined;
 
@@ -158,8 +169,16 @@ function codexModelConfig(parsed: Record<string, unknown>): CodexModelConfig | u
   const activeProviderId = model_provider ?? "openai";
   if (runsCredentialProgram(activeProviderId) || localProviderIds.has(activeProviderId))
     return undefined;
-  if (onlyOnThisComputer(chatgpt_base_url)) return undefined;
+  const activeProvider = isRecord(parsed.model_providers)
+    ? parsed.model_providers[activeProviderId]
+    : undefined;
+  const usesOpenAi =
+    activeProviderId === "openai" ||
+    (isRecord(activeProvider) && activeProvider.requires_openai_auth === true);
+  // The account's own address matters only to a Run that signs in with that account.
+  if (signIn === "chatgpt" && usesOpenAi && onlyOnThisComputer(chatgpt_base_url)) return undefined;
   if (activeProviderId === "openai" && onlyOnThisComputer(openai_base_url)) return undefined;
+  if (isRecord(activeProvider) && onlyOnThisComputer(activeProvider.base_url)) return undefined;
   const model_providers: Record<string, Record<string, TomlValue>> = {};
   if (isRecord(parsed.model_providers)) {
     for (const [providerId, rawProvider] of Object.entries(parsed.model_providers)) {
@@ -168,8 +187,6 @@ function codexModelConfig(parsed: Record<string, unknown>): CodexModelConfig | u
         if (providerId === activeProviderId) return undefined;
         continue;
       }
-      if (providerId === activeProviderId && onlyOnThisComputer(rawProvider.base_url))
-        return undefined;
       const clean: Record<string, TomlValue> = {};
       for (const key of safeProviderStringKeys) {
         if (typeof rawProvider[key] === "string") clean[key] = rawProvider[key];

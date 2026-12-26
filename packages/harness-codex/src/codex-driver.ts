@@ -6734,7 +6734,9 @@ export async function codexWorkerLaunch(
   let config = "";
   if (context.providerState.kind === "ambient") {
     const home = codexAmbientHome(context.environment);
-    const ambient = home === undefined ? undefined : await codexWorkerConfigToml(home);
+    // Only a ChatGPT sign-in can be refused on a worker; an API key goes there as it is.
+    const kind = signIn.signInRefused ? "chatgpt" : "api-key";
+    const ambient = home === undefined ? undefined : await codexWorkerConfigToml(home, kind);
     if (ambient === undefined) return undefined;
     config = ambient;
   } else if (source.sourceId === codexCompatibleSourceId && source.baseUrl) {

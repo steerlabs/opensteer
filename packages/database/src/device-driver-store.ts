@@ -335,7 +335,7 @@ async function iphoneScreenJoin(
   const sameScreens = rows
     .filter(
       (row) =>
-        !apps.includes(row) &&
+        !(row.hasSelf && row.selfDetachedAt === null) &&
         row.id !== phoneId &&
         (row.id === named ||
           (identityHash !== undefined && row.screenIdentityHash === identityHash)),
