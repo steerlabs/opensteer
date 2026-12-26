@@ -1050,7 +1050,6 @@ export class HttpHostClient {
       this.#resources,
       options.cacheDeploymentId,
       () => this.#sweepSoon(),
-      () => this.#capabilities?.includes("transcript-deferred-work-v1") === true,
       undefined,
       options.savedStart,
       options.savedTabs && {
@@ -3209,8 +3208,7 @@ export class HttpHostClient {
   }
 
   #ensureAutomations(threadId: string): void {
-    if (this.#disposed || this.#snapshot.session !== "authenticated" || !this.#flags.taskFamily)
-      return;
+    if (this.#disposed || this.#snapshot.session !== "authenticated") return;
     const signal = this.#detailReadSignal(threadId);
     if (!signal) return;
     const pending = this.#automationReads.get(threadId);
@@ -3269,7 +3267,7 @@ export class HttpHostClient {
   /**
    * The newest page, which is all the history a family shows, and, when that page is not the
    * whole family, every open Assignment however far back it was handed out, so work under way is
-   * never missing. A Host without `task-family-v1` gives the newest page alone.
+   * never missing.
    */
   /**
    * Reads a task's assignments: its newest page and, when that left some out, every open one. The
@@ -3307,7 +3305,7 @@ export class HttpHostClient {
     const newest = await list(false, null);
     const found = [...newest.assignments];
     let complete = !newest.window.hasMore;
-    if (newest.window.hasMore && this.#flags.taskFamily) {
+    if (newest.window.hasMore) {
       let before: string | null = null;
       do {
         const page = await list(true, before);
@@ -6353,8 +6351,6 @@ export class HttpHostClient {
       } else if (key && finishedAiSetup.has(key))
         snapshot = { ...snapshot, personalSettings: { ...personalSettings, aiSetup: "done" } };
     }
-    if (!this.#flags.taskFamily && Object.keys(snapshot.threadAutomations).length > 0)
-      snapshot = { ...snapshot, threadAutomations: {} };
     const tabRows = this.#tabs.rows;
     const tabsChanged = tabRows !== this.#tabRows;
     const inventoryCompleted = this.#tabs.complete && !this.#tabInventoryComplete;
@@ -6542,7 +6538,6 @@ const sendsMessages: ReadonlySet<HostApiCommand["type"]> = new Set([
 function capabilityFlags(capabilities: readonly HostCapability[] | null) {
   const available = new Set(capabilities);
   return {
-    taskFamily: available.has("task-family-v1"),
     snapshot: {
       threadRenameAvailable: available.has("thread-titles-v1"),
       workFollowsMainComputerAvailable: available.has("work-follows-main-computer-v1"),

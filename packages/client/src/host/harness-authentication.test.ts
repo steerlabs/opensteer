@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { HarnessAuthenticationEnvelope } from "@opensteer/client/host";
+import { controlledClientSession } from "../test-support/client-connection.js";
 import {
   harnessAuthenticationEnsureDue,
   harnessAuthenticationEnsureIntervalMs,
@@ -154,13 +155,13 @@ describe("startHarnessAuthentication", () => {
     expect(harness.get).toHaveBeenCalledTimes(1);
   });
 
-  it("reports a transport failure instead of polling into it forever", async () => {
+  it("reports a failure of its own instead of polling into it forever", async () => {
     const starting = envelope("connected", { status: "not-started" });
-    const harness = runHarness([starting, starting], { getError: new Error("Host unreachable") });
+    const harness = runHarness([starting, starting], { getError: new Error("Not a function") });
 
     await harness.settle();
 
-    // A transport failure's own text is never shown: the app says it in its words.
+    // The failure's own text is never shown: the app says it in its words.
     expect(harness.error).toHaveBeenCalledWith("Opensteer couldn’t complete that action.");
   });
 
@@ -272,6 +273,7 @@ function deferredEnsure({ sleep }: { readonly sleep: (ms: number) => Promise<voi
     return envelope("connected", { status: "not-started" });
   });
   const client: HarnessAuthenticationClient = {
+    connection: controlledClientSession().connection,
     dispatch: async (command) => {
       if (command.type === "harness.authentication.begin") {
         return { ...(await begin()), type: command.type };
@@ -344,6 +346,7 @@ function runHarness(
 
   const run = startHarnessAuthentication({
     client: {
+      connection: controlledClientSession().connection,
       dispatch: async (command) => {
         if (command.type === "harness.authentication.begin") {
           return { ...(await begin()), type: command.type };
@@ -449,6 +452,7 @@ describe("startAccountSignIn loopback relay and location-aware selection", () =>
     };
     return {
       client: {
+        connection: controlledClientSession().connection,
         dispatch: vi.fn(async (command: { type: string; [key: string]: unknown }) => {
           dispatched.push(command);
           if (command.type === "harness.authentication.begin") {

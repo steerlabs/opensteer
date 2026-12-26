@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Tab, TabId, TabLayout } from "@opensteer/core";
 import type { InstalledPluginView, PluginsInstalledFilter } from "@opensteer/protocol";
+import { onReached } from "../connections/connection-controller.js";
 import { clientIssue, type ClientIssue } from "../feedback/client-issue.js";
 import { normalizePluginsFilter, PluginsList, type PluginsListState } from "../host/apps.js";
 import type { HostClient, HostSnapshot } from "../host/client.js";
@@ -142,7 +143,9 @@ export function pluginsList(hostClient: HostClient, filter?: PluginsInstalledFil
       subscribe: (listener) => {
         const stopSnapshot = store.subscribe(listener);
         const stopPlugins = hostClient.subscribePluginsChanged?.(() => undefined);
-        const stopReached = onReached(hostClient, () => {
+        // These reads are sent whether the Home is reached or not, and only a later reconnect moves
+        // their revisions, so one that failed or still hangs is asked again then.
+        const stopReached = onReached(hostClient.connection, () => {
           if (list?.state.plugins && !list.state.error) return;
           unanswered += 1;
           listener();
@@ -158,22 +161,6 @@ export function pluginsList(hostClient: HostClient, filter?: PluginsInstalledFil
     byFilter.set(key, list);
   }
   return list;
-}
-
-/**
- * Calls `listener` each time the Home is reached, the first time too. The plugin reads here are
- * sent whether it is or not, and only a later reconnect moves their revisions, so one asked of a
- * Home that was off, which failed or still hangs, is asked again then.
- */
-function onReached(hostClient: HostClient, listener: () => void): () => void {
-  const { connection } = hostClient;
-  let reached = connection.getSnapshot().readyRevision;
-  return connection.subscribe(() => {
-    const now = connection.getSnapshot().readyRevision;
-    if (now === reached) return;
-    reached = now;
-    listener();
-  });
 }
 
 export interface UsePluginsListOptions extends PluginsInstalledFilter {
@@ -336,7 +323,7 @@ export function usePlugin(
   const result = read?.client === hostClient && read?.pluginId === pluginId ? read : null;
   const unanswered = pluginId !== null && (!result || !!result.error);
   useEffect(
-    () => (hostClient && unanswered ? onReached(hostClient, retry) : undefined),
+    () => (hostClient && unanswered ? onReached(hostClient.connection, retry) : undefined),
     [hostClient, retry, unanswered],
   );
   return { plugin: result?.plugin ?? null, error: result?.error ?? null, retry };

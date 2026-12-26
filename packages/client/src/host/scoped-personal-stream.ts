@@ -66,8 +66,6 @@ export interface ObservedDetail {
    * (the Host's history moved to a new epoch). Nothing while it is not subscribed.
    */
   recut(): void;
-  /** Whether the connected Host advertises `transcript-deferred-work-v1`. */
-  acceptDeferredWork(): boolean;
   /** Current confirmed deployment/viewer/epoch identity, if attached and synchronized. */
   identity(): ScopedPersonalIdentity | undefined;
   controller?: AbortController | undefined;
@@ -210,7 +208,6 @@ export class ScopedPersonalStream {
     resources?: PersonalResourcePort,
     cacheDeploymentId?: string,
     released?: () => void,
-    acceptDeferredWork?: () => boolean,
     whenQuiet?: CheckpointQuietGate,
     savedStart: SavedStartPolicy = "after-confirmation",
     tabs?: PersonalTabsPort,
@@ -221,7 +218,6 @@ export class ScopedPersonalStream {
     this.#resources = resources;
     this.#cacheDeploymentId = cacheDeploymentId;
     this.#released = released;
-    this.#acceptDeferredWork = acceptDeferredWork ?? (() => false);
     if (savedStart === "immediate") {
       const authority = this.#authority;
       this.#startup = this.#restore()
@@ -235,7 +231,6 @@ export class ScopedPersonalStream {
 
   /** Told after the stream lets go of an inactive scope, so what was built on it can go too. */
   readonly #released: (() => void) | undefined;
-  readonly #acceptDeferredWork: () => boolean;
 
   peekDetail(scope: DetailScope) {
     return this.#details.get(scopeKey(scope));
@@ -257,7 +252,6 @@ export class ScopedPersonalStream {
       recut: () => {
         if (detail.slot) this.#subscribe(detail, false, true);
       },
-      acceptDeferredWork: () => this.#acceptDeferredWork(),
       identity: () => this.#identity,
     };
     this.#details.set(key, detail);
@@ -1263,7 +1257,7 @@ export class ScopedPersonalStream {
       scope: detail.scope,
       generation,
       ...(cursor ? { cursor } : {}),
-      ...(this.#acceptDeferredWork() ? { acceptDeferredWork: true as const } : {}),
+      acceptDeferredWork: true,
     } satisfies Omit<Subscribe, "type">;
     if (!attaching) this.#send?.({ type: "client.subscribe", ...subscription });
     return subscription;
@@ -1435,6 +1429,7 @@ export class ScopedPersonalStream {
         scope: key,
         cursor,
         kind: "detail",
+        folded: true,
         state: {
           ...snapshot,
           items: snapshot.items.map(strip),
@@ -1541,7 +1536,17 @@ function validDetailCheckpoint(
     frame.data.snapshot.nextAfter != null
   )
     return;
-  return { cursor: cursor.data, state: frame.data.snapshot };
+  const state = frame.data.snapshot;
+  // Saved by an app that did not always ask for folded work: steps may be missing from it, and no
+  // later change brings them.
+  if (
+    scope.kind === "thread" &&
+    !held.folded &&
+    state.nextBefore &&
+    !state.items.some((item) => "deferredWork" in item && item.deferredWork)
+  )
+    return;
+  return { cursor: cursor.data, state };
 }
 
 function sameIdentity(
