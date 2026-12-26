@@ -458,14 +458,18 @@ describe("worker native messaging auto-connect", () => {
     expect(openedSockets).toEqual([]);
   });
 
-  it.each([true, false])(
-    "follows a move only when the desktop can replace this profile (confirmed: %s)",
-    async (confirmed) => {
+  it.each([
+    { confirmed: true, reconnect: false },
+    { confirmed: false, reconnect: false },
+    { confirmed: false, reconnect: true },
+  ])(
+    "follows a move with a confirmed replacement ($confirmed) or explicit reconnect of an ended profile ($reconnect)",
+    async ({ confirmed, reconnect }) => {
       const before = await makeSignedInvitation(origin, deploymentId);
       const after = await makeSignedInvitation(origin, deploymentId);
       const previous = {
         ...savedEnd(2, before.spki),
-        held: undefined,
+        held: reconnect ? { state: "ended", endReason: "disconnected" } : undefined,
         connectedAt: Date.now() - 7 * 24 * 60 * 60 * 1000,
         stoppedSites: ["https://stopped.test"],
       };
@@ -494,14 +498,16 @@ describe("worker native messaging auto-connect", () => {
       });
       await import("./worker.js");
       await vi.advanceTimersByTimeAsync(5_000);
+      if (reconnect) expect(sendNativeMessage).not.toHaveBeenCalled();
+      const requested = reconnect ? ask({ type: "ui.connect.local" }) : undefined;
       await vi.waitFor(async () => {
         expect(sendNativeMessage).toHaveBeenCalledOnce();
         expect(await ask({ type: "ui.status" })).toMatchObject({
-          value: { nativeState: confirmed ? "idle" : "needs-desktop" },
+          value: { nativeState: confirmed || reconnect ? "idle" : "needs-desktop" },
         });
       });
-      if (confirmed) {
-        expect(await ask({ type: "ui.status" })).toMatchObject({
+      if (confirmed || reconnect) {
+        expect(await (requested ?? ask({ type: "ui.status" }))).toMatchObject({
           value: { connections: [{ state: "connected", sourceId: nextId }] },
         });
         expect(stored.connections).toMatchObject([
@@ -520,7 +526,7 @@ describe("worker native messaging auto-connect", () => {
       expect(sendNativeMessage).toHaveBeenLastCalledWith(opensteerChromeNativeHostName, {
         type: "connect",
         version: 1,
-        profiles: [{ deploymentId, sourceId }],
+        ...(reconnect ? {} : { profiles: [{ deploymentId, sourceId }] }),
       });
     },
   );
