@@ -5,7 +5,7 @@ import { darwinTask, nativeMacMatrix } from "../.github/scripts/ci-changes.mjs";
 import { jobTimeouts, timedOutLanes, validateResults } from "../.github/scripts/ci-check.mjs";
 import { checkInventories } from "../.github/scripts/ci-inventories.mjs";
 import { notReleaseGating } from "../.github/scripts/ci-release-gate.mjs";
-import { verifyReuse } from "../.github/scripts/ci-reuse.mjs";
+import { verifyFullRun, verifyReuse } from "../.github/scripts/ci-reuse.mjs";
 import {
   darwinOnlyTests,
   realBrowserTests,
@@ -42,13 +42,19 @@ validateResults(plan, needs, process.env.CI_EVENT, process.env.GITHUB_SHA, {
     ? await timeouts()
     : new Map(),
 });
+const commit = {
+  sha: process.env.GITHUB_SHA,
+  repository: process.env.GITHUB_REPOSITORY,
+  token: process.env.GITHUB_TOKEN,
+};
+// A full run this push rests on must still be green and have tested this exact tree.
+if (plan.fullRun !== undefined) {
+  await verifyFullRun(plan.fullRun, commit);
+  console.log(`Every lane passed in the full run ${plan.fullRun.run} on this tree`);
+}
 // A reused pull request run must still be green and have tested this exact tree and parent.
-if (plan.reused) {
-  await verifyReuse(plan.reused, {
-    sha: process.env.GITHUB_SHA,
-    repository: process.env.GITHUB_REPOSITORY,
-    token: process.env.GITHUB_TOKEN,
-  });
+if (plan.reused !== undefined) {
+  await verifyReuse(plan.reused, commit);
   console.log(
     `${plan.reused.lanes.join(", ")} passed in pull request #${plan.reused.pullRequest} run ${plan.reused.run} on this tree`,
   );

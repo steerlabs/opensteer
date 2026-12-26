@@ -61,6 +61,58 @@ async function problem({ run, merge }, { sha, repository, get }) {
   return undefined;
 }
 
+/**
+ * Why full run `run` of `head` cannot vouch for commit `sha`, or undefined when it can. A manual
+ * run is always whole (`validateResults`), so nothing depends on the diff or on the parent: the
+ * same tree is enough, and holds the same workflow.
+ */
+async function fullRunProblem({ run, head }, { sha, repository, get }) {
+  if (!Number.isSafeInteger(run) || !exactSha.test(head ?? "")) return "malformed full run record";
+  const [commit, tested, details] = await Promise.all([
+    get(`git/commits/${sha}`),
+    get(`git/commits/${head}`),
+    get(`actions/runs/${run}`),
+  ]);
+  if (
+    details.path !== ".github/workflows/ci.yml" ||
+    details.event !== "workflow_dispatch" ||
+    details.head_sha !== head ||
+    details.head_repository?.full_name !== repository ||
+    details.status !== "completed" ||
+    details.conclusion !== "success"
+  )
+    return `run ${run} is not a green full CI run of ${head} from ${repository}`;
+  if (!exactSha.test(commit.tree?.sha ?? "") || tested.tree?.sha !== commit.tree.sha)
+    return `${head} has another tree than ${sha}`;
+  return undefined;
+}
+
+/** Throws unless the recorded full run still vouches for this commit (its latest attempt). */
+export async function verifyFullRun(fullRun, { sha, repository, token, request = fetch }) {
+  const get = client({ repository, token, request });
+  const found = await fullRunProblem(fullRun, { sha, repository, get });
+  if (found) throw new Error(`Full run result does not hold: ${found}`);
+}
+
+/**
+ * The newest full run of exactly this commit's tree, wherever it ran, if it is green: an older
+ * green one does not outvote a newer that failed or still runs. Merges that go in together are
+ * tested once, on a branch that holds them all.
+ */
+export async function findFullRun({ sha, repository, token, request = fetch }) {
+  const get = client({ repository, token, request });
+  const { tree } = await get(`git/commits/${sha}`);
+  const { workflow_runs: runs } = await get(
+    "actions/workflows/ci.yml/runs?event=workflow_dispatch&per_page=50",
+  );
+  const newest = runs
+    .toSorted((a, b) => b.run_number - a.run_number)
+    .find((run) => run.head_commit?.tree_id === tree.sha);
+  if (!newest) return undefined;
+  const fullRun = { run: newest.id, head: newest.head_sha };
+  return (await fullRunProblem(fullRun, { sha, repository, get })) ? undefined : fullRun;
+}
+
 /** Throws unless the recorded run still vouches for this commit (its latest attempt). */
 export async function verifyReuse(reused, { sha, repository, token, request = fetch }) {
   const found = await problem(reused, {
