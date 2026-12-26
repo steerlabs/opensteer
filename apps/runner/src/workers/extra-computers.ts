@@ -106,7 +106,11 @@ const shutOffAlready = z.object({ error: shutOff });
  */
 export async function shutOffLeftExtraComputers(
   privateRoot: string,
-  { socketPath = pccSocket, withinMs = 30_000 }: { socketPath?: string; withinMs?: number } = {},
+  {
+    socketPath = pccSocket,
+    withinMs = 30_000,
+    signal,
+  }: { socketPath?: string; withinMs?: number; signal?: AbortSignal } = {},
 ): Promise<boolean> {
   const folder = join(privateRoot, "opensteer", "workers");
   const records = await readdir(folder, { recursive: true, withFileTypes: true }).catch(
@@ -139,7 +143,7 @@ export async function shutOffLeftExtraComputers(
     if (left.size === 0) break;
     // The service can come up after the Runner.
     if (Date.now() + 2000 > until) return false;
-    await delay(2000);
+    await delay(2000, signal);
   }
   return true;
 }

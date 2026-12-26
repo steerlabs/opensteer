@@ -116,6 +116,13 @@ it.skipIf(process.platform === "win32")(
       expect((await readdir(folder)).filter((name) => name.includes(gone!))).toEqual([]);
       expect(await readdir(folder)).toHaveLength(3);
 
+      // Being told to stop ends the wait.
+      const stop = new AbortController();
+      const waiting = shutOffLeftExtraComputers(directory, { socketPath, signal: stop.signal });
+      stop.abort();
+      await expect(waiting).rejects.toThrow();
+      expect(await readdir(folder)).toHaveLength(3);
+
       // It asks again until it is so.
       setTimeout(() => {
         for (const id of [open!, unclear!])
