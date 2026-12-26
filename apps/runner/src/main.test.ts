@@ -3,7 +3,7 @@ import { trackSignInRenewal } from "@opensteer/harness";
 import { inspectRunnerIdentity } from "@opensteer/runner-client";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, openSync, statSync } from "node:fs";
 import { chmod, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +26,7 @@ import {
 } from "./main.js";
 import { ReconnectingHostConnection } from "./host/host-connection.js";
 import { RunnerRuntime } from "./runtime/runtime.js";
+import { ExecutionContainment } from "./runtime/execution-containment.js";
 import { PluginSyncManager } from "./skills/plugin-sync.js";
 import { harnessLaunchValidationHook } from "./shell/machine-access-setup.js";
 
@@ -43,7 +44,9 @@ it.each([
     const marker = join(directory, "removed");
     const hooks = runnerReceiptHandlers(receipt, marker);
     const ready = { port: 1, token: randomUUID(), earlierBootsContained };
+    expect(hooks.started).toBe(false);
     await hooks.onStarted(ready);
+    expect(hooks.started).toBe(true);
     expect(JSON.parse(await readFile(receipt, "utf8"))).toEqual(ready);
     if (revoked) hooks.onRevoked();
     const proof = {
@@ -165,6 +168,50 @@ it("contains the Runner, reports shutdown proof, and releases the lock when plug
   // Released: the next Runner, of this version or an earlier one, takes it for long abandoned.
   expect((await stat(join(directory, ".runner.lock"))).mtimeMs).toBe(0);
 });
+
+it.runIf(process.platform === "linux")(
+  "hands the supervisor an update only after the Runner releases its folder",
+  async () => {
+    const directory = await temporaryDirectory();
+    const receipt = join(directory, "control.json");
+    const updated = vi.fn(() => {
+      expect(statSync(join(directory, ".runner.lock")).mtimeMs).toBe(0);
+    });
+    const idle = vi
+      .spyOn(ExecutionContainment.prototype, "serviceCgroupOnlyContains")
+      .mockReturnValue(false);
+    vi.spyOn(ReconnectingHostConnection.prototype, "run").mockImplementationOnce(async (signal) => {
+      const { port, token } = JSON.parse(await readFile(receipt, "utf8"));
+      const update = () =>
+        fetch(`http://127.0.0.1:${port}/update`, {
+          method: "POST",
+          headers: { authorization: "Bearer " + token },
+        });
+      expect((await update()).status).toBe(409);
+      expect(signal.aborted).toBe(false);
+      idle.mockReturnValue(true);
+      expect((await update()).status).toBe(204);
+      await vi.waitFor(() => expect(signal.aborted).toBe(true));
+      expect(updated).not.toHaveBeenCalled();
+    });
+    await runRunnerDaemon(
+      {
+        ...configEnvironment(),
+        OPENSTEER_COMPUTER_USE_BRIDGE_URL: undefined,
+        OPENSTEER_NODE_EXECUTABLE: process.execPath,
+        OPENSTEER_RUNNER_DATA_DIR: directory,
+        OPENSTEER_RUNNER_ENROLLMENT_TOKEN: "s".repeat(32),
+        OPENSTEER_RUNNER_MODULES: "agents",
+        OPENSTEER_RUNNER_WORKSPACE_MODE: "pcc",
+      },
+      undefined,
+      { ...runnerReceiptHandlers(receipt), onUpdate: updated },
+    );
+    expect(updated).toHaveBeenCalledOnce();
+    expect(JSON.parse(await readFile(receipt, "utf8")).termination).toBe("proven");
+  },
+  15_000,
+);
 
 it("writes down a failure nobody waited for and goes on with its work", async () => {
   const directory = await temporaryDirectory();

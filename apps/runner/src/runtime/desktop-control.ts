@@ -39,7 +39,12 @@ export async function startDesktopRunnerControl(
   cgroupIdle?: () => boolean,
   onlyLooked?: () => boolean,
   /** Leaves the Home for a sleep of the whole computer, with this Runner in its memory, and returns. */
-  power?: { readonly sleep: () => Promise<void>; readonly wake: () => void },
+  power?: {
+    readonly sleep: () => Promise<void>;
+    readonly wake: () => void;
+    readonly canUpdate?: () => boolean;
+    readonly update?: () => void;
+  },
 ) {
   const token = randomUUID();
   let until = 0;
@@ -59,6 +64,30 @@ export async function startDesktopRunnerControl(
   const server = createServer((request, response) => {
     if (request.headers.authorization !== `Bearer ${token}` || request.method !== "POST") {
       response.writeHead(403).end();
+      return;
+    }
+    // A replacement loses this process's memory. Check the work and service tree,
+    // close admission and begin the planned stop in one turn. There is no lease
+    // to expire and no delayed signal that could reach the next Runner.
+    if (until === Infinity) {
+      response.writeHead(409).end();
+      return;
+    }
+    if (request.url === "/update") {
+      if (
+        !held() &&
+        !sleeping &&
+        earlierBootsContained &&
+        power?.update &&
+        power.canUpdate?.() &&
+        cgroupIdle?.()
+      ) {
+        until = Infinity;
+        response.writeHead(204).end();
+        power.update();
+      } else {
+        response.writeHead(409).end();
+      }
       return;
     }
     // An idle observation must never block work. A workspace must still

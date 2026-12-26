@@ -785,11 +785,11 @@ export class ReconnectingHostConnection {
    * counts a loss only once the Runner disconnects. Never rejects, and gives up
    * after `stoppingRecordTimeoutMs`.
    *
-   * A Cloud Computer going to sleep holds its Runner and only then stops it, so a stop under the
-   * hold says that first. An update or the person's shutdown holds nothing: it reads as offline.
+   * A Cloud Computer going to sleep holds its Runner and only then stops it. A Runner
+   * exchanging versions also holds admission, but the computer itself stays awake.
    */
-  async notifyStopping(): Promise<void> {
-    if (this.#sleepsWhenIdle && this.#updateHeld()) void this.notifySleeping();
+  async notifyStopping(updating = false): Promise<void> {
+    if (!updating && this.#sleepsWhenIdle && this.#updateHeld()) void this.notifySleeping();
     const active = this.#activeSink;
     if (!active?.acceptsPlannedStop || active.socket !== this.#socket) return;
     if (active.socket.readyState !== WebSocket.OPEN || active.stoppingSent) return;
@@ -2300,6 +2300,7 @@ export class AgentsWorkSession implements RunnerWorkSession {
   >();
   readonly #homeFiles: HomeFilesHandler | undefined;
   readonly #outputImageTransfers: HomeFilesTransferClient;
+  #pendingAppSync = 0;
   readonly #appRequests = new Map<string, { appId: string; controller: AbortController }>();
   readonly #options: AgentsWorkSessionOptions;
   readonly #lifetime = new AbortController();
@@ -2579,10 +2580,8 @@ export class AgentsWorkSession implements RunnerWorkSession {
         return;
       case "host.output-image.upload": {
         const waiter = this.#outputImagePublishes.get(message.requestId);
-        if (waiter) {
-          this.#outputImagePublishes.delete(message.requestId);
-          waiter.resolve(message);
-        }
+        // The upload remains in flight until the transfer itself finishes.
+        waiter?.resolve(message);
         return;
       }
       case "host.app.start":
@@ -2592,7 +2591,12 @@ export class AgentsWorkSession implements RunnerWorkSession {
         void this.#answerAppRequest(message).catch(() => this.#options.fail("App response failed"));
         return;
       case "host.apps.sync":
-        void this.#answerAppsSync(message).catch(() => this.#options.fail("App response failed"));
+        this.#pendingAppSync++;
+        void this.#answerAppsSync(message)
+          .finally(() => {
+            this.#pendingAppSync--;
+          })
+          .catch(() => this.#options.fail("App response failed"));
         return;
     }
   }
@@ -2635,6 +2639,11 @@ export class AgentsWorkSession implements RunnerWorkSession {
       this.#fileRequests.size === 0 &&
       this.#homeFileRequests.size === 0 &&
       this.#appRequests.size === 0 &&
+      this.#pendingAppSync === 0 &&
+      this.#outputImagePublishes.size === 0 &&
+      this.#catalogResponses.size === 0 &&
+      this.#modelServerResponses.size === 0 &&
+      this.#mcpServerResponses.size === 0 &&
       this.#authenticationResponses.size === 0 &&
       this.#voiceResponses.size === 0
     );
