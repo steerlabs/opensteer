@@ -30,7 +30,7 @@ import {
   type PluginSource,
 } from "@opensteer/protocol";
 import { commandReviewFields } from "@opensteer/protocol/command-review";
-import { commandTable, type CommandType } from "@opensteer/protocol/command-table";
+import { commandTable, type CommandRow, type CommandType } from "@opensteer/protocol/command-table";
 import { sql } from "kysely";
 import { expect } from "vitest";
 import { AccessAsk } from "../access/access-ask.js";
@@ -41,6 +41,7 @@ import {
   installOnAnotherMac,
 } from "../plugins/parts/mac-app.test-support.js";
 import { personActor, type PersonActor } from "./actor.js";
+import { runCommandEffect } from "./command-effect.js";
 import { CardWords, Sent } from "./card-words.js";
 import { changedValues } from "./changed-values.test-support.js";
 import {
@@ -733,6 +734,28 @@ describeStore("a card hides nothing of what is stored", (it) => {
       ).toEqual(expected.sort());
     }
   }, 120_000);
+
+  it("reports a Files refusal on the main computer as a known failure", async ({
+    storeFixture,
+  }) => {
+    const { f, homeDeviceId, setRule } = await setup(storeFixture);
+    const result = await runCommandEffect({
+      row: commandTable["access.set"] as CommandRow,
+      attempts: undefined,
+      attempt: {
+        type: "access.set",
+        requestedBy: f.userId,
+        callerKey: "files",
+        idempotencyKey: randomUUID(),
+        connectionId: null,
+      },
+      act: () => setRule({ kind: "files", deviceId: homeDeviceId, rule: "allow" }),
+    });
+    expect(result).toMatchObject({
+      status: "failed",
+      error: { code: "bad_request", message: "Files cannot be changed on this device." },
+    });
+  });
 
   it("keeps the question where allowing one thing changes another, and says each thing once", async ({
     storeFixture,
