@@ -57,14 +57,15 @@ const recoveryLimit = 10;
 const recoveryWindowMs = 30 * 60_000;
 
 /**
- * Whether `attempt` was lost because its Runner was asked to stop (an update, a
- * quit, a restart) rather than to a crash: the Runner records its boot as
- * stopping before it stops any work.
+ * Whether `attempt`, which the Run is still bound to, was lost because it was asked to stop rather
+ * than to a crash: Opensteer switches computers, or its Runner was to stop (an update, a quit, a
+ * restart), which records its boot as stopping before it stops any work.
  */
 async function lostToPlannedStop(
   transaction: Transaction<DatabaseSchema>,
-  attempt: Pick<RunAttemptRow, "runnerBootId" | "runnerId">,
+  attempt: Pick<RunAttemptRow, "runId" | "runnerBootId" | "runnerId">,
 ): Promise<boolean> {
+  if (await runMakesWayForMove(transaction, attempt.runId)) return true;
   if (attempt.runnerId === null || attempt.runnerBootId === null) return false;
   const runner = await transaction
     .selectFrom("runners")
@@ -365,7 +366,7 @@ export async function recoverLostRunTransaction(
   if (!current || !lost) return fail("failed");
   // Restarts someone asked for (an update, a quit) do not count as crashes, but
   // every recovery counts toward the overall limit.
-  const plannedStop = input.forMove || (await lostToPlannedStop(transaction, lost));
+  const plannedStop = await lostToPlannedStop(transaction, lost);
   const recentRecoveries = await transaction
     .selectFrom("runAttempts")
     .select(["afterPlannedStop", "startedAt"])
@@ -770,10 +771,8 @@ export async function completeRunReplacement(
   now: Date,
 ) {
   const { mode, replaced, current, successorId } = replacement;
-  // Check the move's stop while this attempt still has its binding.
-  const afterPlannedStop =
-    mode === "recovery" &&
-    ((await lostToPlannedStop(tx, replaced)) || (await runMakesWayForMove(tx, run.id)));
+  // Asked while the Run is still bound to the attempt.
+  const afterPlannedStop = mode === "recovery" && (await lostToPlannedStop(tx, replaced));
   await tx
     .updateTable("providerSessions")
     .set((eb) => ({
