@@ -9,6 +9,7 @@ import {
   listHomeReleases,
   newerVersion,
   type HomeRelease,
+  type HomeUpdateFailure,
 } from "./home-releases.js";
 import { givenBilling, givenSubscription, isGiven } from "./given.js";
 import { CloudComputerInvitations } from "./invitations.js";
@@ -2880,7 +2881,12 @@ export class CloudComputerStore {
   async reportHealthForHome(
     id: CloudComputerId,
     authorization: string | undefined,
-    report: HomeHealthReport | { lastUpdate: NonNullable<HomeHealthReport["lastUpdate"]> },
+    report:
+      | HomeHealthReport
+      | {
+          lastUpdate: NonNullable<HomeHealthReport["lastUpdate"]>;
+          updateFailure?: HomeUpdateFailure | undefined;
+        },
     supportsWorkspace = false,
   ) {
     // Reject bad credentials without a transaction. Recheck under the row
@@ -2901,7 +2907,7 @@ export class CloudComputerStore {
           .execute();
       }
       return {
-        held: await this.#holdFailedUpdate(tx, report.lastUpdate, receivedAt),
+        held: fullReport ? undefined : await this.#holdFailedUpdate(tx, id, report, receivedAt),
         setup:
           fullReport &&
           supportsWorkspace &&
@@ -2920,15 +2926,27 @@ export class CloudComputerStore {
     return { codes: [...codes], held };
   }
 
-  // One authenticated Home can stop the release it was offered. It cannot name a release,
-  // change a manual hold, block a future version or make an old failure follow a new offer.
-  async #holdFailedUpdate(tx: TransactionDb, update: HomeHealthReport["lastUpdate"], now: Date) {
+  // One authenticated Home can stop the release it was offered, when it shows that this version
+  // was at fault. If it only went back, a second one has to as well: the fault may be the
+  // computer's own. A Home cannot name a release, change a manual hold, block a future version or
+  // make an old failure follow a new offer.
+  async #holdFailedUpdate(
+    tx: TransactionDb,
+    id: CloudComputerId,
+    report: {
+      readonly lastUpdate: NonNullable<HomeHealthReport["lastUpdate"]>;
+      readonly updateFailure?: HomeUpdateFailure | undefined;
+    },
+    now: Date,
+  ) {
     const { config } = this.#options;
+    const { lastUpdate: update, updateFailure: failure } = report;
     if (
       !config.restoreRead ||
-      !update?.fromVersion ||
-      !update.toVersion ||
-      !["rolled-back", "failed", "not-retried"].includes(update.result)
+      !failure ||
+      failure === "local" ||
+      !update.fromVersion ||
+      !update.toVersion
     )
       return;
     const { fromVersion: from, toVersion: version } = update;
@@ -2943,23 +2961,32 @@ export class CloudComputerStore {
     // A Home only updates to its own number when the build behind it is another one. Which build
     // failed is told by when: `namedAt` begins with the one given out now.
     const what = from === version ? `to another build of ${version}` : `from ${from} to ${version}`;
-    const changed = await tx
-      .updateTable("homeReleases")
-      .set({
-        state: "held",
-        why: `A Home reported ${update.result} updating ${what}.`,
-        lookedAt: now,
-      })
+    const given = await tx
+      .selectFrom("homeReleases")
+      .select(sql<string | null>`release->>'wentBack'`.as("wentBack"))
       .where("version", "=", version)
       .where("state", "!=", "held")
       // The reporter truncates to a minute.
       .where("namedAt", "<", new Date(at + 60_000))
-      .returning("why")
+      .forNoKeyUpdate()
       .executeTakeFirst();
-    if (!changed) return;
+    if (!given) return;
+    const change = tx.updateTable("homeReleases").where("version", "=", version);
+    if (failure === "unconfirmed" && (!given.wentBack || given.wentBack === id)) {
+      if (!given.wentBack)
+        await change
+          .set({ release: sql<string>`jsonb_set(release, '{wentBack}', to_jsonb(${id}::text))` })
+          .execute();
+      return;
+    }
+    const why =
+      failure === "release"
+        ? `A Home showed that the release itself failed, updating ${what}.`
+        : `Two Homes went back from it, the last one updating ${what}.`;
+    await change.set({ state: "held", why, lookedAt: now }).execute();
     const next = await findHomeRelease(tx, config);
     const message = [
-      changed.why,
+      why,
       version === config.release.version
         ? "This release, the one named in the settings, is held."
         : "This release is held.",

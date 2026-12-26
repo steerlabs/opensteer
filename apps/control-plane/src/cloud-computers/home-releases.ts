@@ -68,7 +68,17 @@ export const FollowedReleaseSchema = HomeReleaseSchema.extend({
   restore: RestoreReadSchema,
   /** Absent in a release that brings no Runner. */
   runner: ReleasedRunnerSchema.optional(),
+  /** The first Cloud Computer that went back from it without showing why. A second one holds it. */
+  wentBack: z.string().optional(),
 });
+
+/**
+ * What a Home can show of an update that failed. `release`: that version itself was at fault.
+ * `local`: this computer was, by its disk, its network or an old leftover. `unconfirmed`: that
+ * version did not pass its check, and the one before runs again.
+ */
+export const HomeUpdateFailureSchema = z.enum(["release", "local", "unconfirmed"]);
+export type HomeUpdateFailure = z.infer<typeof HomeUpdateFailureSchema>;
 
 /** Whether `left` is a later version than `right`. Both are plain `x.y.z`. */
 export function newerVersion(left: string, right: string): boolean {
@@ -109,7 +119,7 @@ async function newestFollowed(db: Db, read: RestoreRead): Promise<HomeRelease | 
   for (const row of rows) {
     const found = FollowedReleaseSchema.safeParse(row.release);
     if (!found.success || beyondRestore(found.data.restore, read)) continue;
-    const { restore: _restore, runner: _runner, ...release } = found.data;
+    const { restore: _restore, runner: _runner, wentBack: _wentBack, ...release } = found.data;
     return release;
   }
   return undefined;
@@ -198,6 +208,7 @@ export async function listHomeReleases(db: Db) {
   const rows = await db
     .selectFrom("homeReleases")
     .select(["version", "sourceSha", "state", "why", "lookedAt", "namedAt"])
+    .select(sql<string | null>`release->>'wentBack'`.as("wentBack"))
     .orderBy(sql`string_to_array(version, '.')::integer[]`, "desc")
     .limit(20)
     .execute();

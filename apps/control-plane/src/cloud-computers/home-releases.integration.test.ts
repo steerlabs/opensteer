@@ -97,11 +97,8 @@ integration("the release a Cloud Computer is given", () => {
           url: cloudComputerHealthPath(id),
           headers: { authorization: auth },
           payload: {
-            schema: 1,
-            home: "cloud-computer",
-            version: "1.2.3",
-            problems: [],
             lastUpdate: { result, at, fromVersion: "1.2.3", toVersion },
+            updateFailure: "release",
           },
         });
       await name("1.2.8");
@@ -116,7 +113,10 @@ integration("the release a Cloud Computer is given", () => {
         1,
       );
       expect(await operator("home-releases")).toMatchObject({
-        releases: [{ state: "held", why: expect.stringContaining(result) }, { state: "named" }],
+        releases: [
+          { state: "held", why: expect.stringContaining("itself failed") },
+          { state: "named" },
+        ],
       });
     },
   );
@@ -149,7 +149,9 @@ integration("the release a Cloud Computer is given", () => {
       (await post({ lastUpdate: { ...update, result: "failed", note: "private" } })).statusCode,
     ).toBe(400);
     expect(await given()).toBe("1.2.10");
-    const failed = { lastUpdate: { ...update, result: "failed" } };
+    const failed = { lastUpdate: { ...update, result: "failed" }, updateFailure: "release" };
+    expect((await post({ ...failed, updateFailure: "anything else" })).statusCode).toBe(400);
+    expect((await post({ ...health, updateFailure: "release" })).statusCode).toBe(400);
     expect((await post(failed)).statusCode).toBe(204);
     expect(await given()).toBe("1.2.3");
     expect(await database.selectFrom("cloudComputerHealth").select("report").execute()).toEqual([
@@ -171,12 +173,20 @@ integration("the release a Cloud Computer is given", () => {
     const { clientId, clientSecret } = (await f.bootable(made)).managedHome!.oidc;
     expect((await f.complete(made)).statusCode).toBe(200);
     const authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
-    return async (fromVersion: string, at: Date, toVersion = "1.2.3") => {
+    return async (
+      fromVersion: string,
+      at: Date,
+      toVersion = "1.2.3",
+      updateFailure: string | null = "release",
+    ) => {
       const answer = await f.http({
         method: "POST",
         url: cloudComputerHealthPath(id),
         headers: { authorization },
-        payload: { lastUpdate: { result: "failed", at: reportTime(at), fromVersion, toVersion } },
+        payload: {
+          lastUpdate: { result: "rolled-back", at: reportTime(at), fromVersion, toVersion },
+          ...(updateFailure ? { updateFailure } : {}),
+        },
       });
       expect(answer.statusCode).toBe(204);
       return f.logs.splice(0).filter((line) => line.includes("account.home_release.refused"));
@@ -223,6 +233,45 @@ integration("the release a Cloud Computer is given", () => {
     expect(await operator("home-releases")).toMatchObject({
       releases: [{ version: "1.2.4", state: "held", why: "reported by a person" }, {}, {}],
     });
+  });
+
+  it("holds one that two Homes went back from, and none for what one computer had of its own", async () => {
+    const [first, second] = [await reporter(), await reporter()];
+    const wentBack = (home: typeof first, at: Date, version = "1.2.9") =>
+      home("1.2.2", at, version, "unconfirmed");
+    await noteConfiguredRelease(database, config.release, f.now);
+    await name("1.2.9");
+    const failure = minutes(5);
+    // An older Home says nothing of the reason.
+    for (const own of ["local", null])
+      for (const home of [first, second])
+        expect(await home("1.2.2", failure, "1.2.9", own)).toEqual([]);
+    for (let time = 0; time < 2; time++) expect(await wentBack(first, failure)).toEqual([]);
+    expect(await given()).toBe("1.2.9");
+    expect(await operator("home-releases")).toMatchObject({
+      releases: [{ state: "named", wentBack: expect.stringMatching(/^cc_/u) }, { wentBack: null }],
+    });
+
+    const [told, ...more] = await wentBack(second, failure);
+    expect(told).toContain("Two Homes went back from it");
+    expect(more).toEqual([]);
+    // The third Home is never given it.
+    expect(await given()).toBe("1.2.3");
+
+    // Given out anew, it starts without a vote, and what both said before does not count.
+    minutes(5);
+    await operator("home-release-unhold", "1.2.9");
+    await name("1.2.9");
+    for (const home of [first, second]) expect(await wentBack(home, failure)).toEqual([]);
+    expect(await wentBack(second, f.now)).toEqual([]);
+    expect(await given()).toBe("1.2.9");
+
+    // The same for the one in the settings.
+    await operator("home-release-hold", "1.2.9", "seen by a person");
+    expect(await wentBack(first, f.now, "1.2.3")).toEqual([]);
+    expect(await given()).toBe("1.2.3");
+    expect(await wentBack(second, f.now, "1.2.3")).toHaveLength(1);
+    expect(await given()).toBeNull();
   });
 
   it("tells two builds of the same number apart", async () => {

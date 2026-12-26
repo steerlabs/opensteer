@@ -70,6 +70,7 @@ import { ControlPlaneError } from "../server/errors.js";
 import type { CloudComputerClaims } from "./claim.js";
 import { releaseFeedTag, type CloudComputerStore } from "./store.js";
 import { decodeStripeEvent, verifyStripeSignature } from "./stripe.js";
+import { HomeUpdateFailureSchema } from "./home-releases.js";
 import type { DeploymentTransferService } from "../main-computer/transfers.js";
 
 export interface CloudComputerRouteOptions {
@@ -403,6 +404,8 @@ export function registerCloudComputerRoutes(
       lastUpdate: HomeHealthReportSchema.shape.lastUpdate.unwrap().extend({
         result: z.enum(["rolled-back", "failed", "not-retried"]),
       }),
+      // Without it, as from an older Home, the failure holds nothing.
+      updateFailure: HomeUpdateFailureSchema.optional(),
     }),
   );
   app.post(`${provisionerPath}/health`, { bodyLimit: 16_384 }, async (request, reply) => {

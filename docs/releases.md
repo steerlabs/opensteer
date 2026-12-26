@@ -71,9 +71,12 @@ the settings. The last good release is given out instead, or none, and then a ne
 as with any paid order, one that has never started is cancelled and refunded; one that is to take over an Opensteer, or
 was given, tells its owner to contact support. Nothing ever goes back by itself.
 
-A Home whose update fails holds the release it was given in the same way, also the one in the settings, and the operator
-is told. `home-release-unhold <x.y.z>` gives it out again, and that Home's old report does not hold it a second time.
-Another build of the same number in the settings is another release.
+A Home whose update fails can hold the release it was given in the same way, also the one in the settings, and the
+operator is told. One Home is enough when it shows that the release itself was at fault. When the new version only did
+not pass its check there and the old one runs again, a second Home has to say the same; `home-releases` shows the first
+one as `wentBack`. What was one computer's own trouble, such as a full disk, holds nothing: that Home reports
+`update.failed`, as an older one does without a reason. `home-release-unhold <x.y.z>` gives the release out again, and
+no old report counts against it. Another build of the same number in the settings is another release.
 
 ## Keeping devices in sync
 
