@@ -2959,29 +2959,43 @@ describe("LocalRunnerService", () => {
     });
   });
 
-  it("carries this computer's browser as a module of the same machine", async () => {
-    const directory = await temporaryDirectory();
-    const targets = mutableTargetAuthority();
-    const target = targets.add("https://browser.opensteer.test");
-    const stop = vi.fn(async () => undefined);
-    const running = fixture(await configuration(directory), targets, undefined, async (input) => ({
-      bridgeToken: "t".repeat(43),
-      signIn: false,
-      personFill: false,
-      runtimeId: input.runtimeId,
-      stop,
-      url: new URL("http://127.0.0.1:7777/"),
-    }));
+  it.each([
+    { signIn: false, personFill: false },
+    { signIn: true, personFill: false },
+    { signIn: true, personFill: true },
+  ])(
+    "carries this computer's browser and its own fill capabilities %o",
+    async ({ signIn, personFill }) => {
+      const directory = await temporaryDirectory();
+      const targets = mutableTargetAuthority();
+      const target = targets.add("https://browser.opensteer.test");
+      const stop = vi.fn(async () => undefined);
+      const running = fixture(
+        await configuration(directory),
+        targets,
+        undefined,
+        async (input) => ({
+          bridgeToken: "t".repeat(43),
+          signIn,
+          personFill,
+          runtimeId: input.runtimeId,
+          stop,
+          url: new URL("http://127.0.0.1:7777/"),
+        }),
+      );
 
-    const start = running.service.start(startInput(target.deploymentId));
-    await eventually(() => running.children.length === 1);
-    const child = childAt(running.children, 0);
-    connect(child);
-    await start;
+      const start = running.service.start(startInput(target.deploymentId));
+      await eventually(() => running.children.length === 1);
+      const child = childAt(running.children, 0);
+      connect(child);
+      await start;
 
-    expect(child.environment.OPENSTEER_RUNNER_MODULES).toBe("agents,browser,integrations,shell");
-    expect(child.environment.OPENSTEER_BROWSER_BRIDGE_URL).toBe("http://127.0.0.1:7777/");
-  });
+      expect(child.environment.OPENSTEER_RUNNER_MODULES).toBe("agents,browser,integrations,shell");
+      expect(child.environment.OPENSTEER_BROWSER_BRIDGE_URL).toBe("http://127.0.0.1:7777/");
+      expect(child.environment.OPENSTEER_BROWSER_SIGN_IN).toBe(signIn ? "1" : undefined);
+      expect(child.environment.OPENSTEER_BROWSER_PERSON_FILL).toBe(personFill ? "1" : undefined);
+    },
+  );
 
   it("gives each lent browser its own log inside the slot it belongs to", async () => {
     const directory = await temporaryDirectory();

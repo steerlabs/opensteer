@@ -3471,6 +3471,8 @@ function runnerEnvironment(input: {
         ? {
             OPENSTEER_BROWSER_BRIDGE_URL: input.browser.url.toString(),
             OPENSTEER_BROWSER_RUNTIME_ID: input.browser.runtimeId,
+            ...(input.browser.signIn ? { OPENSTEER_BROWSER_SIGN_IN: "1" } : {}),
+            ...(input.browser.personFill ? { OPENSTEER_BROWSER_PERSON_FILL: "1" } : {}),
           }
         : {}),
       // Stated rather than implied: without the URL and its token the Runner's
