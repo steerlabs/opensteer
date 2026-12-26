@@ -268,20 +268,25 @@ export function readMachineResourceKeys(
     .execute();
 }
 
+/** Active self bindings, shared by single-device checks and agent listings. */
+export function activeSelfDevices(database: Kysely<DatabaseSchema>) {
+  return database
+    .selectFrom("deviceDrivers")
+    .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
+    .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+    .where("deviceDrivers.role", "=", "self")
+    .where("deviceDrivers.detachedAt", "is", null)
+    .where("devices.removedAt", "is", null)
+    .where("runners.revokedAt", "is", null);
+}
+
 export async function getSelfDeviceId(
   database: Kysely<DatabaseSchema>,
   runnerId: RunnerId,
 ): Promise<DeviceId | null> {
-  const row = await database
-    .selectFrom("deviceDrivers")
-    .innerJoin("devices", "devices.id", "deviceDrivers.deviceId")
-    .innerJoin("runners", "runners.id", "deviceDrivers.runnerId")
+  const row = await activeSelfDevices(database)
     .select("devices.id")
     .where("deviceDrivers.runnerId", "=", runnerId)
-    .where("deviceDrivers.role", "=", "self")
-    .where("deviceDrivers.detachedAt", "is", null)
-    .where("devices.removedAt", "is", null)
-    .where("runners.revokedAt", "is", null)
     .executeTakeFirst();
   return row?.id ?? null;
 }

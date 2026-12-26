@@ -2,6 +2,7 @@ import { ownerProfileView } from "../../administration/owner-profile.js";
 import { DefaultsReadOutputSchema } from "@opensteer/agent-tools/outputs";
 import { projectDeviceDrivers, projectMachines } from "../../runtime/machines.js";
 import {
+  activeSelfDevices,
   allowedLevel,
   readDeviceRulebook,
   readPersonalSettings,
@@ -352,21 +353,28 @@ export class AdministrationToolHandlers {
           agentGrantAllows(selected, { kind: "browser-profile", profileId: profile.id }, "read"),
         )
       : allProfiles;
+    // A browser may be online for the person and switched off for agents. Read the
+    // computers behind the granted profiles together, including their current switches.
+    const runnerIds = profiles.flatMap(({ home }) => (home ? [home.runnerId] : []));
+    const devices = runnerIds.length
+      ? await activeSelfDevices(store.database)
+          .select(["deviceDrivers.runnerId", "devices.id", "devices.accessPolicy"])
+          .where("deviceDrivers.runnerId", "in", runnerIds)
+          .execute()
+      : [];
+    const byRunner = new Map(devices.map((device) => [device.runnerId, device]));
     return {
-      profiles: await Promise.all(
-        profiles.map(async ({ home, ...profile }) => {
-          // The device ID every other tool takes as computerId, never the Runner's own ID.
-          const deviceId = home ? await store.getSelfDeviceId(home.runnerId) : null;
-          const visible = deviceId !== null && (!grantedDevices || grantedDevices.has(deviceId));
-          return {
-            ...profile,
-            home: home && {
-              reachable: home.reachable,
-              ...(visible ? { computerId: deviceId, name: home.name } : {}),
-            },
-          };
-        }),
-      ),
+      profiles: profiles.map(({ home, ...profile }) => {
+        const device = home && byRunner.get(home.runnerId);
+        const visible = device && (!grantedDevices || grantedDevices.has(device.id));
+        return {
+          ...profile,
+          home: home && {
+            reachable: home.reachable && deviceSwitchAdmits(device?.accessPolicy, "browser"),
+            ...(visible ? { computerId: device.id, name: home.name } : {}),
+          },
+        };
+      }),
       sites: sources?.sites ?? [],
     };
   }
