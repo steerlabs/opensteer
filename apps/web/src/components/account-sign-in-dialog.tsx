@@ -513,7 +513,7 @@ export function AccountSignInDialog({
             ? openPage(pending.verificationUrl, "Open again", false)
             : openPage(pending.verificationUrl, "Open sign-in page", true)
           : null}
-        {opened || here || !pending.verificationUrl ? (
+        {opened || here || value.length > 0 || !pending.verificationUrl ? (
           <button
             className={opened || !pending.verificationUrl ? "btn btn--primary" : "btn"}
             disabled={value.length === 0 || submitting}

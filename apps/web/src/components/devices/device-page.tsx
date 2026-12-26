@@ -577,6 +577,9 @@ function DeviceDetail({
                   onKeyDown={(event) => {
                     if (event.key === "Enter") void saveName();
                     if (event.key === "Escape") {
+                      // Only the name is given up, not Settings around it; nor a name being saved.
+                      event.stopPropagation();
+                      if (savingName) return;
                       setName(machine.name);
                       setRenaming(false);
                     }

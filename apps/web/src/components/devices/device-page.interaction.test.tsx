@@ -92,20 +92,21 @@ it("says beside the name that it was refused, and saves one at a time", async ()
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Den");
     name.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  const enter = () =>
-    act(
-      async () =>
-        void name.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" })),
-    );
-  await enter();
-  await enter();
+  const press = (key: string) =>
+    act(async () => void name.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key })));
+  await press("Enter");
+  await press("Enter");
   expect(dispatch).toHaveBeenCalledOnce();
+  // Neither the name nor Settings around it is left before the answer.
+  await press("Escape");
   await act(async () => saving.reject(refused()));
   // The page is long: at its foot, nobody at the name would see it.
   expect(document.querySelector(".computer-header + [role=alert]")?.textContent).toContain(
     "Not renamed.",
   );
-  await act(async () => button("Cancel")!.click());
+  await press("Escape");
+  expect(document.querySelector('[aria-label="Device name"]')).toBeNull();
+  expect(document.querySelector(".device-page")).not.toBeNull();
   expect(document.body.textContent).not.toContain("Not renamed.");
 });
 
