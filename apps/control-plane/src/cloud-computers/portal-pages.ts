@@ -498,6 +498,16 @@ export function setupProgress(computer: Setting): string {
     .join("")}</ol>`;
 }
 
+/** The browser can return before the Account hears the result of this checkout. */
+export function cloudComputerPaymentBody(account: CloudComputerPageAccount): string {
+  return page({
+    account,
+    title: "Checking your payment",
+    description: "Waiting for confirmation from Stripe.",
+    content: note(cloudWords("cloud.web.preparing.refresh")),
+  });
+}
+
 /** `{portal}/cloud-computer/checkout`: the price once more and one button that buys it. */
 export function cloudComputerCheckoutBody(input: {
   readonly account: CloudComputerPageAccount;

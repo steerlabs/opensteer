@@ -23,6 +23,7 @@ import {
   cloudComputerCheckoutPortalPath,
   cloudComputerLandingBody,
   cloudComputerPortalPath,
+  cloudComputerPaymentBody,
   cloudComputerRefusal,
   cloudComputerUnavailableBody,
   cloudComputerWorkspaceAnchor,
@@ -94,14 +95,23 @@ export function registerCloudComputerPortal(
     if (!cloudComputers) return unavailable(reply);
     const session = await readSession(request, reply);
     const checkout = CheckoutQuerySchema.safeParse(request.query ?? {});
-    const completed =
-      session &&
-      checkout.success &&
-      checkout.data.checkout &&
-      (await cloudComputers.checkoutCompleted(accountOf(session), checkout.data.checkout));
+    const purchase =
+      session && checkout.success && checkout.data.checkout
+        ? await cloudComputers.checkoutStatus(accountOf(session), checkout.data.checkout)
+        : undefined;
+    if (session && purchase?.status === "open") {
+      // Follow the same checkout until the Account has a result. Reloading this GET
+      // neither starts another purchase nor treats a return from Stripe as proof.
+      void reply.header("refresh", String(cloudComputerPreparingRefreshSeconds));
+      return sendBrowserPage(reply, {
+        body: cloudComputerPaymentBody(pageAccount(session)),
+        fonts,
+        title: titles,
+      });
+    }
     return renderLanding(reply, cloudComputers, session, {
       refusal: null,
-      notice: completed ? cloudWords("cloud.web.checkout.paid") : null,
+      notice: purchase?.status === "completed" ? cloudWords("cloud.web.checkout.paid") : null,
     });
   });
 

@@ -309,10 +309,10 @@ for (const snapshotCapacity of [3, undefined])
       stripe.cancel.mockRejectedValueOnce(new Error("Stripe is down"));
       const renewal = await pay(person);
       expect((await row(id)).stripeSubscriptionId).toBe(order.subscription);
-      expect(await cloud.checkoutCompleted(person.id, renewal.requestId)).toBe(false);
+      expect((await cloud.checkoutStatus(person.id, renewal.requestId))?.status).toBe("open");
 
       await cloud.reconcileBilling(vi.fn());
-      expect(await cloud.checkoutCompleted(person.id, renewal.requestId)).toBe(true);
+      expect((await cloud.checkoutStatus(person.id, renewal.requestId))?.status).toBe("completed");
       expect((await row(id)).stripeSubscriptionId).toBe(renewal.subscription);
       expect(f.subscriptions.get(order.subscription)?.status).toBe("canceled");
       expect(f.subscriptions.get(renewal.subscription)?.status).toBe("active");

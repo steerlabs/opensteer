@@ -274,6 +274,34 @@ integration("Cloud Computer website pages", () => {
     );
   });
 
+  it("follows a return ahead of the webhook only for the person who checked out", async () => {
+    const person = await signIn();
+    const requestId = randomUUID();
+    await cloud.checkout(person.id, requestId);
+    const path = `/cloud-computer?checkout=${requestId}`;
+    const pending = await page(path, person);
+    // Back to the same form and Pay again must reach only that checkout.
+    const again = await post("/cloud-computer/checkout", person, { requestId });
+    expect(again.headers.get("location")).toBe(checkoutUrl);
+    expect(stripe.checkout).toHaveBeenCalledTimes(1);
+    expect(pending.headers.get("refresh")).toBe(String(cloudComputerPreparingRefreshSeconds));
+    expect(pending.body).toContain("Checking your payment");
+    expect(pending.body).not.toContain(cloudWords("cloud.web.checkout.paid"));
+    expect(pending.body).not.toContain('href="/cloud-computer/checkout"');
+    const foreign = await page(path, await signIn());
+    expect(foreign.headers.get("refresh")).toBeNull();
+    expect(foreign.body).not.toContain("Checking your payment");
+    const cancelled = await page("/cloud-computer", person);
+    expect(cancelled.headers.get("refresh")).toBeNull();
+    expect(cancelled.body).toContain('href="/cloud-computer/checkout"');
+    await database
+      .updateTable("cloudComputerCheckouts")
+      .set({ status: "expired" })
+      .where("requestId", "=", requestId)
+      .execute();
+    expect((await page(path, person)).headers.get("refresh")).toBeNull();
+  });
+
   it("returns a stale checkout to the offer page when new placements close", async () => {
     const person = await signIn();
     const path = "/cloud-computer/checkout";

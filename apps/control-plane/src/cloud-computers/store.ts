@@ -371,15 +371,13 @@ export class CloudComputerStore {
     }
   }
 
-  async checkoutCompleted(accountId: ControlPlaneAccountId, requestId: string): Promise<boolean> {
-    const completed = await this.#db
+  async checkoutStatus(accountId: ControlPlaneAccountId, requestId: string) {
+    return this.#db
       .selectFrom("cloudComputerCheckouts")
-      .select("requestId")
+      .select("status")
       .where("accountId", "=", accountId)
       .where("requestId", "=", requestId)
-      .where("status", "=", "completed")
       .executeTakeFirst();
-    return Boolean(completed);
   }
 
   async checkout(
