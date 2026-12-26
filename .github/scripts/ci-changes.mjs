@@ -900,6 +900,7 @@ export function detect({
     if (event === "schedule" && unchangedSince) return unchangedPlan(unchangedSince);
     return decide([], graph, graph, { event: "full", repo });
   } catch (error) {
+    const wholeBrowser = { chromium: true, extension: true, web: true };
     return {
       version: 2,
       full: true,
@@ -910,8 +911,8 @@ export function detect({
       nativeMac: allNativeMacTasks,
       ...idle(),
       whole: { tests: true, integration: true },
-      shards: { ...shardLimits, "browser-journeys": 4 },
-      browser: { chromium: true, extension: true, web: true },
+      shards: { ...shardLimits, "browser-journeys": browserShards(wholeBrowser) },
+      browser: wholeBrowser,
       typecheck: "all",
       build: "all",
       lanes: Object.fromEntries(lanes.map((k) => [k, true])),
