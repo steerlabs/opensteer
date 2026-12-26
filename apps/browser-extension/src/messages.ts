@@ -20,6 +20,7 @@ export const ConnectionStateSchema = z.enum([
   "waiting-for-desktop",
   "offline",
   "different-opensteer",
+  "move-unconfirmed",
   /** This extension is older than the Opensteer it connects to. */
   "update-required",
   /** The Opensteer is older than this extension. */
