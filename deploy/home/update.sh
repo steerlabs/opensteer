@@ -25,18 +25,19 @@ release_waiting() {
 # release_identity SELECTOR RECIPE_SHA: a release named by its images and its installer.
 release_identity() { { cat "$1"; printf '%s\n' "$2"; } | digest; }
 
-# failed_line RELEASE IDENTITY [went-back]: the line the next update reads.
+# failed_line RELEASE IDENTITY [REASON]: the line the next update reads.
 failed_line() { printf '%s %s %s%s\n' "${1##*/}" "$2" "$(date -u +'%Y-%m-%dT%H:%M:00Z')" "${3:+ $3}"; }
 
-# remember_failed RELEASE: a release that failed its gate here, or that the operator
+# remember_failed RELEASE [REASON]: a release that failed its gate here, or that the operator
 # rolled back from (went-back), is not tried again by itself, until another release commits. One
-# line each ("ID IDENTITY SINCE [went-back]"): the directory of its first failure stays, with the
+# line each ("ID IDENTITY SINCE [REASON]"): the directory of its first failure stays, with the
 # dump taken before it.
 remember_failed() {
   local memory="$home_dir/update.failed" identity
   identity=$(release_identity "$(release_named "$1")" "$(cat "$1/recipe.sha256" 2>/dev/null)")
   [[ -z $(failed_release "$identity") ]] || return 0
-  { cat "$memory" 2>/dev/null; failed_line "$1" "$identity"; } > "$memory.new" &&
+  { [[ ! -f $memory ]] || cat "$memory"; } > "$memory.new" &&
+    failed_line "$1" "$identity" "${2:-}" >> "$memory.new" &&
     publish_file "$memory.new" "$memory" ||
     echo 'The failed release could not be remembered: the next check tries it again.' >&2
 }
@@ -150,7 +151,7 @@ update_home() (
     else
       echo "Release $new_version did not start here: waiting for the next one (sudo opensteer-home update --retry tries it again)."
     fi
-    record_update_result not-retried "$old_version" "$new_version" "$since"
+    record_update_result not-retried "$old_version" "$new_version" "$since" "${why:-local}"
     return 0
   fi
   pod=$(pod_state) || fail 'Docker could not say whether this Home runs. Nothing was changed.'
@@ -180,7 +181,13 @@ update_home() (
   # The way back is on this machine before anything stops: every image the running release runs.
   images_present || fail "The running release's images are not all on this machine for a rollback. Nothing was changed."
   # The release readies itself with its own code: its images, sandbox policies and units.
-  run_release "$to" release-prepare || fail 'The release could not be prepared. Nothing was changed.'
+  run_release "$to" release-prepare || {
+    if [[ $? == 78 && $pinned == true ]]; then
+      remember_failed "$to" release
+      record_update_result failed "$old_version" "$new_version" '' release
+    fi
+    fail 'The release could not be prepared. Nothing was changed.'
+  }
   if [[ $pod == running ]] && same_migrations "$to"; then
     snapshot_for_update "$to" || fail 'The database could not be dumped before the update. Nothing was changed.'
     offline=0
@@ -230,10 +237,12 @@ update_home() (
       refresh_units || echo "The new release's units could not be written yet: the next start writes them." >&2
       record_update_result updated "$old_version" "$new_version"
       ;;
-    1 | 5)
-      if ((status == 1)); then
+    1 | 5 | 6)
+      why=''
+      if ((status != 5)); then
         printf '%s\n' "Home $new_version did not pass its check. Restoring $old_version." >&2
-        remember_failed "$to"
+        if ((status == 6)) && [[ $unit == active ]]; then why=unconfirmed; fi
+        remember_failed "$to" "$why"
       else
         printf '%s\n' "The switch to $new_version failed before it was made. Restoring $old_version." >&2
       fi
@@ -242,8 +251,8 @@ update_home() (
           record_update_result failed "$old_version" "$new_version"
           fail "The update failed and was undone; the next check tries it again."
         fi
-        record_update_result rolled-back "$old_version" "$new_version"
-        read -r first _ < <(failed_release "$identity")
+        read -r first _ since _ < <(failed_release "$identity") || since=''
+        record_update_result rolled-back "$old_version" "$new_version" "$since" "${why:-local}"
         if [[ -s "$home_dir/releases/${first:-${to##*/}}/database.dump" ]]; then
           fail "The update was rolled back. This release is not tried again by itself; the database dump taken before its first attempt is kept in $home_dir/releases/${first:-${to##*/}}/database.dump until another release updates this Home."
         fi

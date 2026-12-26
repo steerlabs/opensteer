@@ -658,7 +658,12 @@ check_release_stamps() {
     image=$(jq -er --arg service "$service" '.services[$service].image' <<< "$config") || return
     actual=$(docker run --rm --network none --user 0:0 --entrypoint cat "$image" /usr/local/share/opensteer/release.json |
       jq -er '.version') || fail "Could not read the $service release stamp."
-    [[ $actual == "$version" ]] || fail "The $service image does not match release $version."
+    if [[ $actual != "$version" ]]; then
+      # A successful read of another version is a release fault. A failed
+      # read, including an image that could not run here, proves nothing.
+      echo "The $service image does not match release $version." >&2
+      exit 78
+    fi
   done
 }
 
@@ -862,7 +867,9 @@ start_pod() {
     return 0
   fi
   compose logs --no-color --tail 20 >&2 || true
-  compose down
+  # A failed gate inspects the candidate first. stop_switch then stops the
+  # whole project under the same lock, also on recovery after a power cut.
+  [[ ${1:-} == gate ]] || compose down
   return 1
 }
 
@@ -1327,6 +1334,25 @@ snapshot_for_update() {
   return 1
 }
 
+# A Host that started and exited by itself is evidence to compare with another
+# Home. A failed create, a different image, a signal or an OOM kill is not.
+candidate_host_exited() {
+  local host image id root disk free answer
+  host=$(host_container) && image=$(sed -n 's/^OPENSTEER_HOME_HOST_IMAGE=//p' "$release_dir/images.env") &&
+    id=$(docker image inspect --format '{{.Id}}' "$image") && [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] &&
+    docker inspect --format '{"Image":{{json .Image}},"State":{{json .State}}}' "$host" |
+      jq -e --arg id "$id" '.Image == $id and (.State |
+        .Status == "exited" and .OOMKilled == false and .Error == "" and
+        (.StartedAt | test("^[1-9]")) and .ExitCode >= 0 and .ExitCode < 125)' >/dev/null || return 1
+  # Check the dependencies here, while the candidate's containers still exist.
+  root=$(docker info --format '{{.DockerRootDir}}') || return 1
+  for disk in "$home_dir" "$root"; do
+    free=$(df -Pm -- "$disk" | awk 'NR == 2 { print $4 }') &&
+      [[ $free =~ ^[0-9]+$ ]] && ((free >= 256)) || return 1
+  done
+  answer=$(postgres_tool psql -XAtc 'select 1') && [[ $answer == 1 ]]
+}
+
 # A migration runs with no network and no Host. The marker means a migration could have
 # committed but no work could have started. If it changed the database, finish switching
 # before the first live start. Otherwise keep the usual live check, preserving any writes.
@@ -1343,7 +1369,13 @@ gate_release() {
       *) fail 'The new release did not report its database check.' ;;
     esac
   fi
-  start_pod || fail 'The new release did not start.'
+  if ! start_pod gate; then
+    if [[ -n ${OPENSTEER_HOME_UPDATING:-} && -f "$home_dir/managed" ]] && candidate_host_exited; then
+      echo 'The new Host started and exited.' >&2
+      exit 6
+    fi
+    fail 'The new release did not start.'
+  fi
   pid=$(host_pid) || fail 'The new release has no running Host.'
   check_firewall "$pid" || fail "The new release's firewall check failed."
   pod_healthy "$(pod_snapshot)" || fail "The new release's services are not all healthy."
@@ -1410,7 +1442,7 @@ stop_for_switch() {
 # rejected it and FROM is current, TO stopped (the caller starts FROM); 5 when the switch itself
 # failed otherwise (stopping FROM, a sync, the rename), FROM current and TO stopped; 2 when nothing
 # changed; 3 when the next start must finish going back; 4 when TO is current but what follows the
-# switch is not finished.
+# switch is not finished. 6 is like 1 with evidence that the candidate Host exited.
 cutover() {
   local from=$1 to=$2 pending="$home_dir/update.pending"
   # What a record or the link names is on disk before it is named.
@@ -1420,14 +1452,15 @@ cutover() {
     [[ -e $pending ]] && return 3
     return 2
   fi
-  local rejected=false
+  local rejected=0
   if ! { release_dir=$from stop_for_switch "$to" &&
     { [[ ${OPENSTEER_HOME_UPDATING:-} != 1 ]] || release_dir=$from snapshot_for_update "$to"; } &&
-    { run_release "$to" release-gate || { rejected=true && false; }; } &&
+    { run_release "$to" release-gate || { rejected=$?; false; }; } &&
     sync -f -- "$to" && { [[ -z ${3:-} ]] || prepare_rollback "$from" "$3"; } &&
     switch_link "releases/${to##*/}" "$home_dir/current"; } && [[ $(current_release) != "$to" ]]; then
     release_dir=$from stop_switch || return 3
-    $rejected && return 1
+    ((rejected == 6)) && [[ -n ${OPENSTEER_HOME_UPDATING:-} ]] && return 6
+    ((rejected)) && return 1
     return 5
   fi
   # TO is current (the words follow the link, also when its sync failed); until what follows the

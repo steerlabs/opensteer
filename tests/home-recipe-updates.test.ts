@@ -201,6 +201,7 @@ compose() {
 }
 ${dockerStub(work, log)}
 df() { printf 'Filesystem 1M-blocks Used Available Capacity Mounted\\nstand-in 100000 1 %s 1%% /\\n' "$(cat "${join(work, "free")}")"; }
+eval "real_$(declare -f start_pod)"
 start_pod() { printf 'start_pod (%s)\\n' "\${release_dir##*/}" >> "${log}"; }
 run_release() {
   if grep -q '^gate_release()' "$1/common.sh"; then
@@ -389,6 +390,7 @@ it.each([
   expect(lastUpdate()).toMatchObject({ result: "rolled-back" });
   expect(JSON.parse(readFileSync(join(work, "reported.json"), "utf8"))).toEqual({
     lastUpdate: lastUpdate(),
+    updateFailure: "local",
   });
   // It is remembered, by the directory of its first failure, before A starts again.
   expect(readFileSync(join(home, "update.failed"), "utf8")).toMatch(
@@ -1425,6 +1427,7 @@ it("says a person went back from a release, not that it did not start, when the 
   failedBefore(pinned(release("B")).sha256, "went-back");
   const again = update(newer);
   expect(again.status, again.stderr).toBe(0);
+  expect(existsSync(join(work, "reported.json"))).toBe(false);
   expect(again.stdout).toContain(
     "You went back from 1.2.4 on 2026-11-25: waiting for the next one (sudo opensteer-home update --retry installs it again).",
   );
@@ -2160,3 +2163,113 @@ it.each(["failed", "interrupted", "interrupted online"])(
     expect(said()).not.toContain("release B release-gate");
   },
 );
+
+const compactReport = () => JSON.parse(readFileSync(join(work, "reported.json"), "utf8"));
+
+it("reports a local failure when the stopped copy runs out of room before the gate", () => {
+  pinned(release("B"));
+  const result = update(
+    newer,
+    "scheduled-update",
+    undefined,
+    "snapshot_for_update() { return 1; }",
+  );
+  expect(result.status).not.toBe(0);
+  expect(said()).not.toContain("release B release-gate");
+  expect(said()).toContain(`start_pod (${running})`);
+  expect(current()).toBe(`releases/${running}`);
+  expect(lastUpdate()).toMatchObject({ result: "failed" });
+  expect(compactReport()).toEqual({ lastUpdate: lastUpdate(), updateFailure: "local" });
+  expect(existsSync(join(home, "update.failed"))).toBe(false);
+});
+
+it("reports a different version read from the pulled image, even on the next check", () => {
+  pinned(sourceFiles());
+  const mismatch = `
+    compose_project() { pod_project; }
+    plan_inventory() { :; }
+    fetch_release_images() { :; }
+    eval "normal_$(declare -f docker)"
+    docker() {
+      if [[ $1 == run && \${!#} == */release.json ]]; then echo '{"version":"1.2.0"}'
+      else normal_docker "$@"; fi
+    }
+  `;
+  const result = update(newer, "scheduled-update", undefined, mismatch);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("does not match release 1.2.4");
+  expect(current()).toBe(`releases/${running}`);
+  expect(said()).not.toContain("compose down");
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "failed", toVersion: "1.2.4" },
+    updateFailure: "release",
+  });
+  const at = lastUpdate()?.at;
+  rmSync(join(work, "reported.json"));
+  const again = update(newer);
+  expect(again.status, again.stderr).toBe(0);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "not-retried", at },
+    updateFailure: "release",
+  });
+});
+
+it.each([
+  ["exited on its own", "exit", "unconfirmed"],
+  ["exited on a full disk", "disk", "local"],
+  ["exited with a different image", "image", "local"],
+  ["exited when PostgreSQL was unavailable", "postgres", "local"],
+  ["was never started", "created", "local"],
+  ["was killed for lack of memory", "oom", "local"],
+] as const)("reports a rollback after the candidate Host %s", (_case, problem, failure) => {
+  writeFileSync(join(home, "personal-linux"), "");
+  pinned(sourceFiles());
+  const image = `sha256:${"2".repeat(64)}`;
+  const inspection = {
+    Image: problem === "image" ? `sha256:${"1".repeat(64)}` : image,
+    State: {
+      Status: problem === "created" ? "created" : "exited",
+      StartedAt: problem === "created" ? "0001-01-01T00:00:00Z" : "2026-01-01T00:00:00Z",
+      Error: "",
+      OOMKilled: problem === "oom",
+      ExitCode: 1,
+    },
+  };
+  const fault = `
+    prepare_release() { :; }
+    same_migrations() { :; }
+    write_caddyfile() { :; }
+    prepare_runner_apparmor() { :; }
+    host_container() { echo candidate-host; }
+    postgres_tool() { ${problem === "postgres" ? "return 1" : "echo 1"}; }
+    host_pid() { return 1; }
+    eval "normal_$(declare -f docker)"
+    docker() {
+      if [[ $1 == inspect && \${!#} == candidate-host ]]; then
+        ${problem === "disk" ? `echo 0 > "${work}/free"` : ""}
+        echo '${JSON.stringify(inspection)}'
+      elif [[ $1 == image && $2 == inspect && $3 == --format ]]; then echo '${image}'
+      else normal_docker "$@"; fi
+    }
+    if [[ $release_dir != */${running} ]]; then
+      start_pod() { real_start_pod "$@"; }
+    fi
+  `;
+  const result = update(newer, "scheduled-update", undefined, fault);
+  expect(result.status).not.toBe(0);
+  expect(current()).toBe(`releases/${running}`);
+  expect(said()).toContain(`start_pod (${running})`);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "rolled-back" },
+    updateFailure: failure,
+  });
+  const at = lastUpdate()?.at;
+  rmSync(join(work, "reported.json"));
+  const again = update(newer);
+  expect(again.status, again.stderr).toBe(0);
+  expect(compactReport()).toMatchObject({
+    lastUpdate: { result: "not-retried", at },
+    updateFailure: failure,
+  });
+  expect(said().match(/start_pod/gu)).toHaveLength(1);
+});

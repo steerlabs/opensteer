@@ -35,7 +35,7 @@ record_backup_result() {
     > "$home_dir/last-backup.json.new" && mv -f -- "$home_dir/last-backup.json.new" "$home_dir/last-backup.json"
 }
 
-# record_update_result updated|rolled-back|feed-older|waiting|not-retried|failed [FROM_VERSION] [TO_VERSION] [SINCE]
+# record_update_result updated|rolled-back|feed-older|waiting|not-retried|failed [FROM_VERSION] [TO_VERSION] [SINCE] [CAUSE]
 # SINCE, a time to the minute, is when the result began (an update waiting since then).
 record_update_result() {
   local version='^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$' from=${2:-} to=${3:-} at=${4:-}
@@ -48,9 +48,16 @@ record_update_result() {
     + (if $to == "" then {} else {toVersion: $to} end)' \
     > "$home_dir/last-update.json.new" && mv -f -- "$home_dir/last-update.json.new" "$home_dir/last-update.json" &&
     touch "$home_dir/update.recorded" || { echo "The update's result could not be recorded." >&2; return 0; }
-  # Do not wait for the Host's next health report. It might not start at all.
+  # Only the compact report carries the cause. Existing Hosts read the saved
+  # status strictly. An operator's rollback says nothing about a release.
   if [[ -f "$home_dir/managed" && -n $from && -n $to && $1 =~ ^(rolled-back|failed|not-retried)$ ]]; then
-    ask_account health /dev/null "$(jq -c '{lastUpdate: .}' "$home_dir/last-update.json")" ||
+    local cause=${5:-local}
+    case $cause in
+      went-back) return 0 ;;
+      release | unconfirmed) ;;
+      *) cause=local ;;
+    esac
+    ask_account health /dev/null "$(jq -c --arg cause "$cause" '{lastUpdate: ., updateFailure: $cause}' "$home_dir/last-update.json")" ||
       echo 'The Account did not acknowledge the failed update.' >&2
   fi
 }
