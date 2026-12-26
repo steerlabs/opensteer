@@ -152,14 +152,8 @@ export function useHostedDocument(client: HostClient, tabId: string | null) {
 }
 const quiet = () => () => undefined;
 
-/** Browser-provided icons are display data only. Never fetch a page-supplied location. */
-export function hostedIcon(value: string | undefined) {
-  return value &&
-    value.length <= 262144 &&
-    /^data:image\/(?:png|jpeg|gif|webp|x-icon);base64,[a-z0-9+/]+=*$/iu.test(value)
-    ? value
-    : null;
-}
+export { hostedFavicon as hostedIcon } from "@opensteer/protocol";
+
 export function useHostedMark(client: HostClient, tabId: string) {
   const browser = useHostedPage(client, tabId);
   const id = browser?.guest(tabId);
@@ -174,5 +168,5 @@ export function useHostedMark(client: HostClient, tabId: string) {
   const row = useSyncExternalStore(browser?.subscribe ?? quiet, readRow, readRow);
   const attention = useSyncExternalStore(browser?.subscribe ?? quiet, readAttention, readAttention);
   if (!row) return null;
-  return { icon: hostedIcon(row.icon), audible: row.audible, attention };
+  return { audible: row.audible, attention };
 }

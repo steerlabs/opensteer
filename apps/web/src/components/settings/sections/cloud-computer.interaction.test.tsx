@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { rpcSuccess } from "@opensteer/protocol";
 import type { DesktopCloudComputerReadResult } from "@opensteer/protocol/desktop";
 import { CloudComputerIdSchema, type LinuxWorkspace } from "@opensteer/control-plane-protocol";
 import {
@@ -17,7 +18,7 @@ import {
   mockCloudComputerId,
   type MockCloudComputerScene,
 } from "@opensteer/client/mock";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DesktopPlacesProvider, type DesktopPlaces } from "../../../desktop/places-context.js";
 import {
   CloudHomeSelectionProvider,
@@ -129,6 +130,7 @@ async function mount(
     readonly portalOrigin?: string | null;
     readonly deploymentId?: string;
     readonly withSearch?: boolean;
+    readonly cloud?: MockHostClient;
     readonly accountDeployments?: readonly {
       id: string;
       source: "account" | "manual" | "this-device";
@@ -142,7 +144,7 @@ async function mount(
   root = createRoot(container);
   const context = {
     desktopBridge: bridge,
-    hostClient: host,
+    hostClient: options.cloud ?? host,
     deploymentAccess: {
       mainComputer: { elsewhere: options.elsewhere ?? null },
       get account() {
@@ -184,9 +186,19 @@ async function mount(
     },
     snapshot: {
       ...(options.deploymentId ? { deploymentId: options.deploymentId } : {}),
+      browserProfiles: ["Local", "Personal", "Work", "Travel", "Shopping", "News"].map(
+        (name, id) => ({ id: String(id), name }),
+      ),
+      browserPlacements: [
+        {
+          hosted: { profileId: "1" },
+          hostedOthers: ["2", "3", "4", "5"].map((profileId) => ({ profileId })),
+        },
+      ],
       environments: [],
       machines: [],
       identityConfig: {
+        homeKind: options.cloud ? "cloud-computer" : "mac",
         portalOrigin:
           options.portalOrigin === undefined
             ? "https://app.opensteer.example"
@@ -415,6 +427,197 @@ describe("Opensteer Cloud Computer on desktop", () => {
     ]);
   });
 
+  async function currentCloud(
+    options: {
+      given?: boolean;
+      silent?: boolean;
+      disk?: string;
+      other?: boolean;
+      noUbuntu?: boolean;
+      ubuntuLow?: boolean;
+    } = {},
+  ) {
+    const account = scene("ready");
+    const result = await account.read();
+    if (!result.ok) throw new Error("Expected ready computer");
+    const computer = result.data.computers[0]!;
+    let reported = true;
+    const workspace: LinuxWorkspace = {
+      revision: 1,
+      state: "running",
+      device: "online",
+      alwaysOn: false,
+      keys: [],
+      activeWorkers: 3,
+      workers: ["a", "b", "c"].map((id) => ({
+        id,
+        state: "running",
+        startedAt: "2026-12-22T10:00:00Z",
+      })),
+      workerAccess: { limit: 4, revision: 1 },
+      workerLimit: 4,
+      workersTodayUsd: 0.418,
+    };
+    vi.spyOn(account, "read").mockImplementation(async () => ({
+      ok: true,
+      data: {
+        ...result.data,
+        computers: [
+          {
+            ...computer,
+            ...(options.given && { given: true as const }),
+            ...(options.silent && { silent: true as const }),
+            ...(!options.noUbuntu && {
+              personalLinux: true as const,
+              workspace: reported ? workspace : undefined,
+            }),
+          },
+        ],
+      },
+    }));
+    const body = JSON.stringify({
+      schema: 1,
+      home: "cloud-computer",
+      version: "0.2.287",
+      disk: options.disk ?? "under-70",
+      lastUpdate: {
+        result: "waiting",
+        at: "2026-12-22T10:00:00Z",
+        fromVersion: "0.2.287",
+        toVersion: "0.2.290",
+      },
+    });
+    const cloud = new MockHostClient({ latencyMs: 0 });
+    const read = vi.fn(async () =>
+      rpcSuccess({
+        reporting: { destination: "operator" },
+        problems: [],
+        body,
+        ...(options.ubuntuLow
+          ? { workspaceDisk: { freeBytes: 1, folders: [{ name: "private folder", bytes: 300 }] } }
+          : {}),
+      }),
+    );
+    Object.assign(cloud, { rpc: { "problems.get": read } });
+    onTestFinished(() => cloud.dispose());
+    const page = await mount(bridgeFor(account), {
+      cloud,
+      deploymentId: options.other ? "elsewhere" : cloudDeployment,
+    });
+    const update = async (patch: Partial<LinuxWorkspace> | null) => {
+      reported = patch !== null;
+      if (patch) Object.assign(workspace, patch);
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+    };
+    return { page, update, read };
+  }
+
+  it("shows this Home once with only its hosted profiles and no guessed update", async () => {
+    const { page, read, update } = await currentCloud();
+    expect(page.querySelector("h1")?.textContent).toBe("Cloud Computer · 0.2.287");
+    expect(read).toHaveBeenCalledOnce();
+    expect(page.textContent).not.toMatch(
+      /0.2.290|Open Opensteer|Set up AI|Manage devices|Cloud Computer is ready/,
+    );
+    expect(page.textContent?.match(/Running/g)).toHaveLength(1);
+    expect(page.textContent).toContain("Personal, Work, Travel and 2 more");
+    expect(page.querySelector('a[href="/settings/sign-ins/browsers"]')).not.toBeNull();
+    expect(page.textContent).not.toMatch(/Local|Shopping|News/);
+    expect(page.querySelector("#cloud-details-body[hidden]")?.textContent).toContain(
+      "Under 70% full",
+    );
+    expect(page.textContent).toContain("3 at work now · $0.42 today");
+    expect(page.textContent).toContain("Manage billing");
+    await act(async () => page.querySelector<HTMLButtonElement>("#cloud-details button")!.click());
+    expect(page.querySelector("#cloud-details-body:not([hidden])")?.textContent).toContain(
+      mockCloudComputerAddress,
+    );
+    await update({ alwaysOn: true });
+    expect(page.textContent).not.toContain("Sleeps when");
+    await update({ alwaysOn: false, activeWorkers: 0, workerAccess: { limit: 0, revision: 2 } });
+    expect(page.textContent).toContain("Tests and builds");
+    expect(page.textContent).not.toContain("$0.42");
+    await update({ idleBlocker: "ssh" });
+    expect(page.textContent).toContain("SSH connection");
+    await update({ state: "stopped", autoWake: true, device: "offline" });
+    expect(page.textContent?.match(/Sleeping/g)).toHaveLength(1);
+    expect(button(page, "Wake computer")).toBeDefined();
+    await update({ state: "starting", startsAnew: true });
+    expect(page.textContent).toContain("starts anew");
+    await update({ state: "available" });
+    expect(page.textContent).toContain("Setting up Ubuntu");
+  });
+
+  it("keeps billing off a given computer and keeps space warnings in view", async () => {
+    const { page, update } = await currentCloud({ given: true, disk: "85-95" });
+    expect(page.textContent).not.toMatch(/billing|Renews|\$/);
+    expect(page.textContent).toContain("3 at work now");
+    expect(page.querySelector(".settings-section__header")?.textContent).toContain("Agent home");
+    await update({ state: "stopped", autoWake: true, device: "offline", activeWorkers: 0 });
+    expect(page.textContent).not.toMatch(/charg|billing|\$/);
+    await act(async () => button(page, "Delete Cloud Computer").click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).not.toMatch(
+      /Stripe|subscription|workers/,
+    );
+  });
+
+  it("keeps the Ubuntu warning separate from the Home and leaves folders in Diagnostics", async () => {
+    const { page } = await currentCloud({ ubuntuLow: true });
+    expect(page.textContent).toContain("Ubuntu is almost full");
+    expect(page.textContent).not.toMatch(/private folder|Agent home/);
+  });
+
+  it("keeps a silent Home distinct from its running Ubuntu", async () => {
+    const { page, update } = await currentCloud({ silent: true });
+    expect(page.textContent).toContain("Not responding");
+    expect(button(page, "Check status")).toBeDefined();
+    expect(page.textContent).toContain("Running");
+    expect(page.textContent).toContain("3 at work now · $0.42 today");
+    const activity = () => page.querySelector("#linux-workers-detail")?.textContent;
+    const workers = (...states: ("running" | "starting" | "unavailable")[]) =>
+      update({
+        activeWorkers: states.length,
+        workers: states.map((state, i) => ({
+          id: String(i),
+          state,
+          startedAt: "2026-12-22T10:00:00Z",
+        })),
+      });
+    await workers("running", "starting", "unavailable");
+    expect(activity()).toBe("1 at work now · $0.42 today");
+    await workers("starting", "unavailable");
+    expect(activity()).toBe("1 starting");
+    await workers("unavailable");
+    expect(activity()).toBe("$0.42 today");
+    await update({ workers: undefined });
+    expect(activity()).toBe("$0.42 today");
+    await workers();
+    expect(activity()).toBe("$0.42 today");
+    await update(null);
+    expect(page.textContent).not.toMatch(
+      /Your agents’ computer|Running|Shut down|at work now|0\.42/,
+    );
+    expect(page.querySelector('[role="switch"]')).toBeNull();
+    await update({ state: "stopped", device: "offline", activeWorkers: 0, autoWake: true });
+    expect(page.textContent).toContain("Sleeping");
+    expect(button(page, "Wake computer").disabled).toBe(false);
+  });
+
+  it("does not invent a sleeping computer when Ubuntu is absent", async () => {
+    const { page } = await currentCloud({ noUbuntu: true });
+    expect(page.textContent).toContain("Cloud Computer · 0.2.287");
+    expect(page.textContent).not.toMatch(/Keep it running|Shut down/);
+  });
+
+  it("never reports this window’s version or profiles on another computer", async () => {
+    const { page, read } = await currentCloud({ other: true });
+    expect(read).not.toHaveBeenCalled();
+    expect(page.textContent).toContain("Open Opensteer");
+    expect(page.textContent).not.toMatch(/0.2.287|Travel/);
+  });
+
   it("waits for personal Linux without a second setup, then opens AI on that computer", async () => {
     const { page, bridge, acted, update } = await openWorkspace(
       { state: "available", device: "available" },
@@ -426,7 +629,7 @@ describe("Opensteer Cloud Computer on desktop", () => {
     expect(page.textContent).not.toContain("Set up and connect");
     expect(page.textContent).not.toContain("Add SSH key");
     await update({ state: "running", device: "connecting", revision: 9 });
-    expect(page.textContent).toContain("Power and access");
+    expect(page.textContent).toContain("Your agents’ computer");
     expect(page.textContent).not.toContain("Open AI settings");
     await update({ device: "online" });
     expect(page.textContent).toContain("Cloud Computer is ready");

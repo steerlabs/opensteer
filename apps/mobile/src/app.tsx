@@ -9,6 +9,7 @@ import {
   type HostSnapshot,
 } from "@opensteer/client/host";
 import { HostedLaunch } from "./browser/hosted-browser.js";
+import { clearHostedDownloadCache } from "./browser/hosted-downloads.js";
 import { visibleDeviceConnectedNotices } from "@opensteer/client/computers";
 import type { FailureWords } from "@opensteer/client/feedback";
 import {
@@ -219,6 +220,7 @@ let singleton: MobileRoot | null = null;
 
 function mobileClient(): MobileRoot {
   if (singleton !== null) return singleton;
+  clearHostedDownloadCache();
   const root = Paths.document.uri.endsWith("/") ? Paths.document.uri : `${Paths.document.uri}/`;
   const privateFiles = createDocumentPrivateFilesystem({
     root,
@@ -364,7 +366,11 @@ function mobileClient(): MobileRoot {
       )
     : null;
   const client: MobileClient = new MobileClient({
-    clearPhoneBrowser,
+    clearPhoneBrowser(id) {
+      clearPhoneBrowser(id);
+      const active = client.getSnapshot().selection.deploymentId;
+      if (active === null || active === id) clearHostedDownloadCache();
+    },
     afterMessageSent: () => {
       void notifications.registration.sync();
     },
@@ -713,6 +719,7 @@ export function App(): ReactNode {
     const detachClient = client.subscribe(() => {
       const next = client.getSnapshot().account.account.identity?.subject ?? null;
       if (next === subject) return;
+      if (subject !== null) clearHostedDownloadCache();
       subject = next;
       void registration.sync();
     });

@@ -13,6 +13,7 @@ import { useAct } from "../use-action.js";
 import { BrandMark } from "../brand.js";
 import { accountInitial, SetupFooter, SetupFrame } from "../first-run/setup-frame.js";
 import { Icon, type IconName } from "../icon.js";
+import { InlineFailure } from "../notice.js";
 import { ErrorNotice } from "../onboarding-card.js";
 import { desktopFirstScreenWords } from "./desktop-first-screen-words.js";
 import { AppUpdateAction } from "../app-update.js";
@@ -313,11 +314,14 @@ function DesktopWhere({
   const offer = screen.kind === "offer" ? screen : null;
   const openCheckout = () => openWebsite("checkout");
 
-  if (offer?.waiting)
+  const lostCheckout = screen.kind === "failed" && cloud.checkoutFollowed;
+  if (offer?.waiting || lostCheckout)
     return (
       <SetupFrame
         art={<Icon className="setup-art-icon" name="cloud" />}
-        description={cloudWords("cloud.checkoutWaiting.detail")}
+        description={
+          lostCheckout ? screen.failure.message : cloudWords("cloud.checkoutWaiting.detail")
+        }
         footer={
           <>
             {/* A person can always turn back: the watch stops and the choice returns. */}
@@ -325,20 +329,29 @@ function DesktopWhere({
               className="btn btn--ghost"
               onClick={() => {
                 setOpenFailure(null);
+                setChoice(onSetUpHere ? "here" : null);
                 cloud.stopFollowingCheckout?.();
               }}
               type="button"
             >
               Choose something else
             </button>
-            <button className="btn" onClick={openCheckout} type="button">
-              {cloudWords("cloud.checkoutAgain")}
-            </button>
+            {lostCheckout ? (
+              <button className="btn" onClick={() => void refresh?.()} type="button">
+                Try again
+              </button>
+            ) : (
+              <button className="btn" onClick={openCheckout} type="button">
+                {cloudWords("cloud.checkoutAgain")}
+              </button>
+            )}
           </>
         }
         progress={{ journey: "start", step: 1 }}
         stepKey="checkout"
-        title={cloudWords("cloud.checkoutWaiting.title")}
+        title={
+          lostCheckout ? "Checking your Cloud Computer" : cloudWords("cloud.checkoutWaiting.title")
+        }
       >
         <span className="visually-hidden" role="status">
           Waiting for checkout
@@ -348,6 +361,12 @@ function DesktopWhere({
     );
 
   const cloudOnSale = Boolean(offer?.plan && portalOrigin);
+  const checkFailure =
+    screen.kind === "failed" ? (
+      <InlineFailure action={{ label: "Try again", run: () => void refresh?.() }}>
+        {screen.failure.message}
+      </InlineFailure>
+    ) : null;
 
   if (taken)
     return (
@@ -401,6 +420,7 @@ function DesktopWhere({
             </button>
           </section>
         </div>
+        {checkFailure}
         {cloudOnSale ? (
           <p className="setup-frame__note">
             Want to keep both?{" "}
@@ -471,6 +491,8 @@ function DesktopWhere({
               "Cost",
               screen.kind === "loading" ? (
                 "Checking…"
+              ) : screen.kind === "failed" ? (
+                "Couldn’t check"
               ) : price ? (
                 <span className="where-choice__price">
                   {price.amount}
@@ -491,6 +513,7 @@ function DesktopWhere({
           title="Cloud Computer"
         />
       </fieldset>
+      {checkFailure}
     </SetupFrame>
   );
 }

@@ -92,3 +92,28 @@ it("draws an icon whose marks are seen on dark surfaces as it is", () => {
     width: 20,
   });
 });
+
+vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../computers/app-mark.js", () => ({ AppMark: () => null, MacAppIcon: () => null }));
+vi.mock("../browser/agent-surface.js", () => ({ opensteerAppGlyph: "app" }));
+
+it("reads a sleeping cloud tab's saved icon on a phone without a viewer", async () => {
+  const { PlaceMark } = await import("../thread/shelf/place-mark.js");
+  const read = vi.fn(async () => blueLetter);
+  const client = {
+    getSnapshot: () => ({ connection: "connected" }),
+    subscribe: () => () => {},
+    readBrowserTabIcon: read,
+  } as unknown as import("@opensteer/client/host").HostClient;
+  const container = document.createElement("div");
+  root = createRoot(container);
+  const icon = {
+    kind: "site" as const,
+    tabId: "hbt:cloud:one",
+    ref: "saved",
+    url: "https://example.test/",
+  };
+  await act(async () => root!.render(<PlaceMark hostClient={client} icon={icon} size={20} />));
+  expect(read).toHaveBeenCalledExactlyOnceWith(icon.tabId, icon.ref);
+  expect(container.querySelector("img")?.getAttribute("src")).toBe(blueLetter);
+});

@@ -832,6 +832,7 @@ export interface BrowserPlacementSummary {
     | undefined;
   /** How many more it has room for. */
   hostedRoom?: number | undefined;
+  hostedIcons?: true | undefined;
   available: boolean;
   environmentIds: string[];
   kind: "runner";

@@ -70,6 +70,8 @@ export interface CloudComputerBrowserIpView {
 
 /** One Cloud Computer as its status page shows it. */
 export interface CloudComputerDetail {
+  readonly given?: true;
+  readonly silent?: true;
   readonly personalLinux?: true;
   readonly canResubscribe?: true;
   readonly workspace?: LinuxWorkspace;
@@ -186,6 +188,8 @@ export function cloudComputerDetail(view: CloudComputerView, locale?: string): C
   const address = view.status === "ready" ? view.address : null;
   return {
     id: view.id,
+    ...(view.given ? { given: true as const } : {}),
+    ...(view.status === "ready" && view.silent ? { silent: true as const } : {}),
     ...(view.personalLinux ? { personalLinux: true } : {}),
     ...(view.canResubscribe ? { canResubscribe: true } : {}),
     ...(view.status === "ready" && view.workspace ? { workspace: view.workspace } : {}),
@@ -530,6 +534,14 @@ export class CloudComputerClient {
   };
 
   #pollDelay(): number | null {
+    // One lost status read must not end the checkout watch. Only re-read the Account,
+    // within the same watch and only on a connection failure. Never repeat checkout.
+    if (
+      this.#read.kind === "failed" &&
+      this.#read.failure.kind === "unreachable" &&
+      this.#following()
+    )
+      return cloudComputerPollMs;
     if (this.#read.kind !== "ready") return null;
     const current = currentCloudComputer(this.#read.data.computers);
     // The owner may start the move from another device, or leave it waiting indefinitely.

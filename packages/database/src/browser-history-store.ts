@@ -216,11 +216,14 @@ export class BrowserHistoryStore {
     favicon: string;
   }): Promise<boolean> {
     const origin = new URL(BrowserHistoryUrlSchema.parse(input.origin)).origin;
-    return withDatabaseTransaction(this.#database, async (tx) => {
+    const retain = async (tx: Transaction<DatabaseSchema>) => {
       if (!(await this.#profile(tx, input.profileId))) return false;
       await lockBrowserHistory(tx, input.profileId);
       return this.#icon(tx, input.profileId, origin, input.favicon);
-    });
+    };
+    return this.#database.isTransaction
+      ? retain(this.#database as Transaction<DatabaseSchema>)
+      : withDatabaseTransaction(this.#database, retain);
   }
 
   async prune(now = new Date()): Promise<{ ownerId: UserId; profileId: BrowserProfileId }[]> {

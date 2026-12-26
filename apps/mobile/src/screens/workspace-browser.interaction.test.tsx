@@ -178,6 +178,9 @@ const state = vi.hoisted(() => ({
   screenReader: false,
 }));
 
+vi.mock("expo-crypto", () => ({}));
+vi.mock("expo-file-system", () => ({}));
+vi.mock("expo-sharing", () => ({}));
 vi.mock("@react-navigation/native", async () => {
   const { useSyncExternalStore } = await vi.importActual<typeof import("react")>("react");
   const subscribe = (listener: () => void) => {
@@ -5448,7 +5451,9 @@ it("only reports a cloud download on the phone page that started it", async () =
     download: { ...download, tabId: "one" },
   });
   await render();
-  expect(container.textContent).toContain("Cloud download finished · guide.pdf");
+  expect(container.textContent).toContain(
+    "guide.pdf finished in the cloud browser. This phone didn’t save a copy.",
+  );
 });
 
 it("opens a cloud page on the phone in the selected local profile", async () => {

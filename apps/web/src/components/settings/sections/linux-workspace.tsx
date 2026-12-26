@@ -8,6 +8,7 @@ import {
 } from "@opensteer/client/computers";
 import { useEffect, useRef, useState } from "react";
 import {
+  linuxIdleBlockerDetail,
   LinuxPublicKeySchema,
   type CloudComputerId,
   type LinuxWorkspaceChangeRequest,
@@ -38,12 +39,14 @@ export function LinuxWorkspaceSettings({
   computerId,
   workspace,
   personalLinux = false,
+  given = false,
   pending,
   submit,
 }: {
   readonly computerId: CloudComputerId;
   readonly workspace: LinuxWorkspace;
   readonly personalLinux?: boolean;
+  readonly given?: boolean;
   readonly pending: boolean;
   readonly submit: (request: LinuxWorkspaceChangeRequest) => void;
 }) {
@@ -91,6 +94,24 @@ export function LinuxWorkspaceSettings({
   const setup = state === "available";
   const failed = state === "failed";
   const sleeping = state === "stopped" && workspace.autoWake;
+  const actionClass = power ? "" : "linux-workspace-action";
+  const keepRunning = power ? "Keep it running" : "Keep Linux running";
+  const availability =
+    power && (power.tone === "good" || sleeping || given || waiting)
+      ? sleeping && !alwaysOn
+        ? "Turning this on wakes it and keeps it running."
+        : "Keeps it awake even when nobody uses it."
+      : linuxAvailabilityDetail(workspace, personalLinux);
+  const powerDetail =
+    power?.tone === "good"
+      ? alwaysOn
+        ? null
+        : (linuxIdleBlockerDetail(workspace, true) ?? "Sleeps when nobody needs it.")
+      : sleeping && given
+        ? workspace.sshWake?.grants.length
+          ? "Tasks, automations and approved SSH shortcuts can wake it."
+          : "Tasks and automations can wake it."
+        : power?.detail;
   const canLink =
     !workspace.connectionPendingUpdate &&
     ((setup && device === "available") ||
@@ -118,27 +139,28 @@ export function LinuxWorkspaceSettings({
   );
   return (
     <SettingsGroup
-      heading={personalLinux ? cloudWords("cloud.personal.power") : "Linux workspace"}
+      heading={personalLinux ? "Your agents’ computer" : "Linux workspace"}
       headingId="linux-workspace"
     >
       <SettingsRow
-        className="linux-workspace-action"
+        className={actionClass}
         title={
           <span role="status">
             {power?.label ?? (sleeping ? "Linux is sleeping" : linuxWorkspaceTitles[state])}
           </span>
         }
         detail={
-          power?.detail ??
-          (failed
-            ? "We couldn’t confirm the state of Linux. It may still be running."
-            : sleeping
-              ? linuxWakeDetail(workspace)
-              : state === "stopped"
-                ? "Your apps and files are saved. Start Linux to run tasks or connect again."
-                : setup
-                  ? "Install Linux apps, keep projects here and run agents after you close your laptop."
-                  : "Opensteer stays online when Linux stops.")
+          power
+            ? powerDetail
+            : failed
+              ? "We couldn’t confirm the state of Linux. It may still be running."
+              : sleeping
+                ? linuxWakeDetail(workspace)
+                : state === "stopped"
+                  ? "Your apps and files are saved. Start Linux to run tasks or connect again."
+                  : setup
+                    ? "Install Linux apps, keep projects here and run agents after you close your laptop."
+                    : "Opensteer stays online when Linux stops."
         }
         action={
           running ? (
@@ -157,7 +179,7 @@ export function LinuxWorkspaceSettings({
       />
       {sleeping ? (
         <SettingsRow
-          className="linux-workspace-action"
+          className={actionClass}
           title="Automatic wake"
           detail={power ? cloudWords("cloud.personal.noWake") : linuxKeepStoppedDetail}
           action={
@@ -175,7 +197,7 @@ export function LinuxWorkspaceSettings({
       ) : null}
       {failed ? (
         <SettingsRow
-          className="linux-workspace-action"
+          className={actionClass}
           title={power ? "Shut down if it’s running" : "Stop Linux if it’s running"}
           detail="Stops programs and SSH sessions. Your saved files stay on disk."
           action={stop}
@@ -184,7 +206,7 @@ export function LinuxWorkspaceSettings({
       {personalLinux ? (
         canLink ? (
           <SettingsRow
-            className="linux-workspace-action"
+            className={actionClass}
             title={cloudWords("cloud.personal.retry")}
             detail={cloudWords("cloud.personal.retryDetail")}
             action={
@@ -259,13 +281,11 @@ export function LinuxWorkspaceSettings({
       ) : null}
       {state !== "available" ? (
         <SettingsRow
-          title={power?.keepRunning ?? "Keep Linux running"}
-          detail={
-            <span id="linux-availability">{linuxAvailabilityDetail(workspace, personalLinux)}</span>
-          }
+          title={keepRunning}
+          detail={<span id="linux-availability">{availability}</span>}
           action={
             <SettingsSwitch
-              label={power?.keepRunning ?? "Keep Linux running"}
+              label={keepRunning}
               checked={alwaysOn}
               describedBy="linux-availability"
               disabled={waiting || failed}
@@ -284,6 +304,7 @@ export function LinuxWorkspaceSettings({
           activeWorkers,
         ])}
         workspace={workspace}
+        summary={given ? "given" : personalLinux ? "personal" : "linux"}
         pending={pending}
         change={change}
       />
@@ -504,7 +525,13 @@ export function LinuxWorkspaceSettings({
             {power?.warning ??
               "Save your work first. This closes programs and SSH sessions. Files on disk stay available after the next start. Opensteer tasks will wait for you to start Linux."}
           </p>
-          {activeWorkers > 0 ? <p role="status">{cloudWords("cloud.linux.stopWorkers")}</p> : null}
+          {activeWorkers > 0 ? (
+            <p role="status">
+              {personalLinux
+                ? "Shutting down stops the extra computers and discards their unfinished work."
+                : cloudWords("cloud.linux.stopWorkers")}
+            </p>
+          ) : null}
         </Dialog>
       ) : null}
       {remove && keys.includes(remove) ? (

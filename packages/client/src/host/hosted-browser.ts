@@ -1,3 +1,4 @@
+import { browserPageSite, hostedFavicon } from "@opensteer/protocol";
 import type {
   BrowserHistoryItem,
   BrowserTabHistory,
@@ -150,6 +151,8 @@ export class HostedBrowser {
   readonly #reloads = new Set<() => void>();
   #state = empty();
   #listed = false;
+  // Older viewers repeat the last tab icon in every list until the next icon event.
+  readonly #carried = new Map<string, string>();
   readonly #moved = new Set<string>();
   readonly #watches = new Set<HostedBrowser>();
   #parent: HostedBrowser | undefined;
@@ -203,6 +206,7 @@ export class HostedBrowser {
         }
         this.patch({
           caps: {},
+          download: undefined,
           switching: undefined,
           history: undefined,
           find: undefined,
@@ -435,7 +439,23 @@ export class HostedBrowser {
           pending?.sent && operation?.t === "new-tab" && event.tabId && ids.has(event.tabId)
             ? event.tabId
             : undefined;
+        const previous = new Map(state.tabs.map((tab) => [tab.id, tab]));
+        for (const id of closed) this.#carried.delete(id);
         const tabs = event.tabs.map((tab) => {
+          const old = previous.get(tab.id);
+          if (
+            old?.icon &&
+            old.icon === tab.icon &&
+            browserPageSite(old.committedUrl || old.url) !==
+              browserPageSite(tab.committedUrl || tab.url)
+          )
+            this.#carried.set(tab.id, tab.icon);
+          if (this.#carried.get(tab.id) !== tab.icon) this.#carried.delete(tab.id);
+          const icon = this.#carried.has(tab.id)
+            ? ""
+            : old?.icon === tab.icon
+              ? old.icon
+              : (hostedFavicon(tab.icon) ?? "");
           const {
             loading,
             audible,
@@ -448,6 +468,7 @@ export class HostedBrowser {
           } = tab;
           return {
             ...base,
+            icon,
             ...(state.caps.loading ? { loading } : {}),
             ...(state.caps.audible ? { audible } : {}),
             ...(state.caps.pendingUrl ? { pendingUrl } : {}),
@@ -519,11 +540,14 @@ export class HostedBrowser {
         }
         break;
       }
-      case "tab-icon":
-        this.patch({
-          tabs: state.tabs.map((tab) => (tab.id === event.id ? { ...tab, icon: event.icon } : tab)),
-        });
+      case "tab-icon": {
+        this.#carried.delete(event.id);
+        const icon = hostedFavicon(event.icon) ?? "";
+        const tabs = state.tabs.map((tab) => (tab.id === event.id ? { ...tab, icon } : tab));
+        this.#catalog?.project(tabs, []);
+        this.patch({ tabs });
         break;
+      }
       case "history":
       case "zoom": {
         const pending = this.#pending.get(event.requestId);
