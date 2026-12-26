@@ -458,7 +458,7 @@ async function assertOperationTargets(
       throw new OpensteerError({ code: "forbidden", message: "Task is unavailable" });
     const targetMode = own
       ? minThreadAccessMode(target.accessMode, connection.accessMode)
-      : target.accessMode;
+      : minThreadAccessMode(target.accessMode, execution.ceiling);
     if (
       !threadAccessModeAtMost(targetMode, callerMode) ||
       !threadAccessModeAtMost(targetMode, input.accessMode)

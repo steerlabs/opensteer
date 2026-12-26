@@ -3,6 +3,7 @@ import type { AccessWriter } from "@opensteer/database";
 import {
   type AccessSetCommand,
   type AccessSetResult,
+  type CompanyCommand,
   type HostApiCommand,
   type HostApiCommandOutput,
   type HostApiServerContext,
@@ -11,6 +12,7 @@ import {
 import { commandTable, type Command, type CommandType } from "@opensteer/protocol/command-table";
 import type { ChannelService } from "../channels/channel-service.js";
 import { handleChannelCommand, type ChannelCommand } from "../channels/channel-handlers.js";
+import type { CompanyService } from "../company/company-service.js";
 import type { ComputerViewService } from "../computer-use/computer-view-service.js";
 import { handlePluginOAuthCommand, isPluginOAuthCommand } from "../plugins/plugin-oauth-routes.js";
 import type { PluginOAuthService } from "../plugins/plugin-oauth-service.js";
@@ -81,6 +83,7 @@ export type CoreCommand = Exclude<
   | BrowserSourceCommand
   | PluginCommand
   | UiCommand
+  | CompanyCommand
 >;
 
 /** `access.set`, the one write to what agents may use, as the Host wires it. */
@@ -110,6 +113,7 @@ export interface CommandFamilies {
   readonly plugins?: PluginOwnerApi | undefined;
   readonly pluginOAuth?: PluginOAuthService | undefined;
   readonly secretDigestKey: Buffer;
+  readonly company?: Pick<CompanyService, "command"> | undefined;
   readonly ui?: Pick<UiBuildService, "command"> | undefined;
 }
 
@@ -239,6 +243,12 @@ function familyHandler(
         actor,
         families.secretDigestKey,
       );
+  if (type.startsWith("company."))
+    return (actor, command, context) => {
+      if (!families.company)
+        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+      return families.company.command(actor, command as CompanyCommand, context.surface);
+    };
   if (type.startsWith("channel."))
     return (_actor, command, context) =>
       handleChannelCommand(families.channels, command as ChannelCommand, context);

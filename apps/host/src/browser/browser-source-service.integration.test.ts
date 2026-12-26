@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { RequestDeadlines } from "../agents/request-deadlines.js";
 import { DeviceIdSchema } from "@opensteer/core";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
@@ -411,11 +412,13 @@ async function waitFor(condition: () => boolean | Promise<boolean>, timeoutMs = 
 }
 
 integration.sequential("browser sign-ins over a Chrome connection", () => {
-  const database = createDatabase({
-    connectionString: databaseUrl ?? "postgres://unconfigured",
-    applicationName: "opensteer-browser-source-host-test",
-    maxConnections: 4,
-  });
+  const database = ofNoCompany(
+    createDatabase({
+      connectionString: databaseUrl ?? "postgres://unconfigured",
+      applicationName: "opensteer-browser-source-host-test",
+      maxConnections: 4,
+    }),
+  );
   const store = new OpensteerStore(database);
   const sourceStore = new BrowserSourceStore(database);
   let personal: Awaited<ReturnType<typeof seedPersonalFixture>>;

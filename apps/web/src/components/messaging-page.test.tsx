@@ -17,7 +17,10 @@ afterEach(() => {
 });
 
 const shell = vi.hoisted(() => ({ value: null as unknown }));
-vi.mock("./app-shell.js", () => ({ useShell: () => shell.value }));
+vi.mock("./app-shell.js", () => ({
+  useOptionalShell: () => shell.value,
+  useShell: () => shell.value,
+}));
 
 async function mount(client: MockHostClient, at = "/settings/messaging") {
   shell.value = { hostClient: client, snapshot: client.getSnapshot() };
@@ -111,6 +114,24 @@ describe("Messaging", () => {
         "/settings/external-agents/mcn_00000000-0000-4000-8000-0000000000c2",
       );
       expect(page.textContent).not.toMatch(/bridge|lineage|ingress|route|binding|waiting/iu);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("adds no account and no chat while the company lets no agents connect, and says why", async () => {
+    const client = chats();
+    client.mockCompany("limited");
+    try {
+      const page = await mount(client);
+      await vi.waitFor(() => expect(page.textContent).toContain("Workshop"));
+      const adds = [...page.querySelectorAll<HTMLElement>(".add-button")];
+      expect(new Set(adds.map(({ textContent }) => textContent))).toEqual(
+        new Set(["Add an accountNot allowed by Acme.", "Add a chatNot allowed by Acme."]),
+      );
+      expect(adds.every((add) => add.querySelector("button")!.disabled)).toBe(true);
+      // What takes nothing in stays.
+      expect(button(page, "Fix setup").disabled).toBe(false);
     } finally {
       client.dispose();
     }

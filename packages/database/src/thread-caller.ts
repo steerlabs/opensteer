@@ -10,6 +10,7 @@ import {
   type RunId,
 } from "@opensteer/core";
 import type { Kysely, Transaction } from "kysely";
+import { accessCeiling } from "./access-ceiling.js";
 import {
   bindingAgentConnectionId,
   connectionIsWaiting,
@@ -81,6 +82,11 @@ export async function threadCallerLineageId(
     case "watch":
       return bindingAgentConnectionId(tx, `watch:${caller.scope.activationId}`);
   }
+}
+/** The task a caller works in; undefined for a connected agent, which works in none. */
+export function callerThreadId(caller: ThreadCallerAuthority): ThreadId | undefined {
+  if (caller.kind === "connection") return undefined;
+  return caller.kind === "watch" ? caller.scope.anchorThreadId : caller.scope.threadId;
 }
 /**
  * Every admission in a connection's lineage holds that connection's row `FOR SHARE` before any
@@ -245,9 +251,10 @@ export async function assertThreadCaller(
         .executeTakeFirstOrThrow()
     : null;
   // The person's own work keeps its task's mode; lineaged work takes every mode in its lineage.
+  const ceiling = accessCeiling(tx);
   const accessMode = lineage
     ? minThreadAccessMode(lineage.accessMode, source?.accessMode, runMode)
-    : (source?.accessMode ?? caller.accessMode);
+    : minThreadAccessMode(source?.accessMode ?? caller.accessMode, ceiling);
   if (!threadAccessModeAtMost(caller.accessMode, accessMode))
     throw forbidden("Caller access mode was reduced");
   const thread = target?.threadId
@@ -269,7 +276,7 @@ export async function assertThreadCaller(
       ? minThreadAccessMode(thread.accessMode, accessMode)
       : thread && lineage && thread.originConnectionId === lineage.agentConnectionId
         ? minThreadAccessMode(thread.accessMode, lineage.accessMode)
-        : (thread?.accessMode ?? target?.accessMode ?? accessMode);
+        : minThreadAccessMode(thread?.accessMode ?? target?.accessMode ?? accessMode, ceiling);
   if (!target?.readOnly && !threadAccessModeAtMost(targetMode, accessMode))
     throw forbidden("Target task has a stronger access mode than this caller");
 }

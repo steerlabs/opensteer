@@ -3,6 +3,7 @@ import { createDatabase } from "./connection.js";
 import { settleRestoredWork } from "./deployment-adoption.js";
 import { expect } from "vitest";
 import { startPersonalQueuedRunFixture } from "./personal-run-fixture.test-support.js";
+import { ofNoCompany } from "./company.test-support.js";
 import {
   describeStore,
   pendingEvent,
@@ -152,7 +153,9 @@ describeStore("an automation's own task", (it) => {
           });
         }
       }
-      const db = createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 });
+      const db = ofNoCompany(
+        createDatabase({ connectionString: f.databaseUrl, maxConnections: 2 }),
+      );
       try {
         await settleRestoredWork(db, new Date());
       } finally {

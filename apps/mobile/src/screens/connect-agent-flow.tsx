@@ -10,6 +10,7 @@ import {
   arrivedExpectedSignIn,
   arrivedSignIn,
   attemptAgentName,
+  companyRefuses,
   connectAddress,
   connectAgent,
   createAccessToken,
@@ -154,8 +155,13 @@ export function useConnectAgentFlow(input: {
     setConnecting(false);
     setBaseline(null);
   }, [readFailed, revealing]);
+  const refused = companyRefuses(snapshot?.company, "agents");
   const connectDisabled =
-    connections === null || readFailed || reach.kind === "loading" || reach.kind === "unavailable";
+    refused !== null ||
+    connections === null ||
+    readFailed ||
+    reach.kind === "loading" ||
+    reach.kind === "unavailable";
   // Signed in on Opensteer's computer (its account entry exists): it connects by itself, so
   // there is nothing to press. Otherwise Sign in is on Account.
   const openAccount =
@@ -330,6 +336,7 @@ export function useConnectAgentFlow(input: {
         picked={picked}
         quiet={quiet ? { name: attemptAgentName(quiet) } : null}
         reach={reach}
+        refused={refused}
         tab={tab}
         waiting={asked}
       />
@@ -346,6 +353,8 @@ export function useConnectAgentFlow(input: {
     openSignIn,
     readFailed,
     reach,
+    /** Why the company lets none connect: `connectDisabled` with a reason to say. */
+    refused,
     remote,
     signIns,
     snapshot,

@@ -198,6 +198,7 @@ describe("Welcome and root states", () => {
       expect(buttons().map((item) => item.textContent)).toEqual([
         "Continue with Apple",
         "Continue with Google",
+        "Use your company sign-in",
         "Other ways to sign in",
       ]);
       // Each provider's own mark, and the other way in stays quiet.
@@ -207,6 +208,7 @@ describe("Welcome and root states", () => {
         ),
       ).toEqual(["apple", "google"]);
       expect(button("Other ways to sign in")?.hasAttribute("data-quiet")).toBe(true);
+      expect(button("Use your company sign-in")?.hasAttribute("data-quiet")).toBe(true);
       expect(container.textContent).not.toMatch(
         /scan|pair|address|home|server|host|deployment|main computer/iu,
       );
@@ -216,9 +218,11 @@ describe("Welcome and root states", () => {
       expect(signIn).toHaveBeenLastCalledWith("apple");
       await click("Continue with Google");
       expect(signIn).toHaveBeenLastCalledWith("google");
+      await click("Use your company sign-in");
+      expect(signIn).toHaveBeenLastCalledWith("company");
       await click("Other ways to sign in");
       expect(signIn).toHaveBeenLastCalledWith();
-      expect(signIn).toHaveBeenCalledTimes(3);
+      expect(signIn).toHaveBeenCalledTimes(4);
 
       // Sign-in cancelled returns here with one line saying why.
       await act(async () =>
@@ -246,6 +250,7 @@ describe("Welcome and root states", () => {
       expect(buttons().map((item) => item.textContent)).toEqual([
         "Continue with Google",
         "Continue with Apple",
+        "Use your company sign-in",
         "Other ways to sign in",
       ]);
     } finally {

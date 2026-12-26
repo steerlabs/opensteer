@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import {
   beforePluginCutover,
   historicalPluginSchema,
@@ -105,7 +106,7 @@ async function useSnapshot(snapshot: TestDatabase): Promise<void> {
   if (activeClone) throw new Error("Snapshot already active for this test");
   const clone = await cloneTestDatabase("host", { fromSnapshotOf: snapshot });
   activeClone = clone;
-  database = createDatabase({ connectionString: clone.url });
+  database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   activeDatabase = database;
   home = snapshotHome;
 }
@@ -115,7 +116,9 @@ const useBeforeRegistry = () => useSnapshot(beforeRegistry);
 beforeAll(async () => {
   beforeRegistry = await cloneTestDatabase("host");
   const preRegistryPool = templateDatabasePool(beforeRegistry.url);
-  database = createDatabase({ connectionString: beforeRegistry.url }, preRegistryPool.pool);
+  database = ofNoCompany(
+    createDatabase({ connectionString: beforeRegistry.url }, preRegistryPool.pool),
+  );
   try {
     await sql.raw(emptyPublicSchema()).execute(database);
     await migrateToLatest(database, {
@@ -135,7 +138,7 @@ beforeAll(async () => {
 
   atFinalCutover = await cloneTestDatabase("host", { fromSnapshotOf: beforeRegistry });
   const stage4Pool = templateDatabasePool(atFinalCutover.url);
-  database = createDatabase({ connectionString: atFinalCutover.url }, stage4Pool.pool);
+  database = ofNoCompany(createDatabase({ connectionString: atFinalCutover.url }, stage4Pool.pool));
   home = snapshotHome;
   try {
     stage4Fixture = await seedFinalCutoverFixture();

@@ -15,6 +15,8 @@ export const desktopFirstScreenWords = Object.freeze({
   /** The signed-out welcome's two ways to sign in. */
   continueWithApple: "Continue with Apple",
   continueWithGoogle: "Continue with Google",
+  /** The quiet third way, for a person whose company has a sign-in of its own. */
+  companySignIn: "Use your company sign-in",
   /** Under them, for a person who already has Opensteer elsewhere. */
   sameAccount: "Already use Opensteer? Sign in with the same account.",
   /** The title when this Mac's keychain refuses Opensteer. */
@@ -40,3 +42,6 @@ export const desktopFirstScreenWords = Object.freeze({
 });
 
 export type DesktopFirstScreenWords = typeof desktopFirstScreenWords;
+
+/** On a computer IT tied to a company, for an Opensteer that isn't in it. */
+export const notUsedHereTitle = "This Opensteer can’t be used here";

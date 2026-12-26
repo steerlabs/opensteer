@@ -15,6 +15,7 @@ import {
   PluginStore,
 } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { pluginPartsTestMigrationProvider } from "@opensteer/database/test-support/migrations";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
@@ -153,7 +154,7 @@ function fakeCloud(appId: string) {
 /** A Home with one plugin of stored pages, driven by the person's own commands. */
 async function fixture(test: TestContext) {
   const clone = await cloneTestDatabase("host");
-  const database = createDatabase({ connectionString: clone.url });
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   test.onTestFinished(async () => {
     await database.destroy();
     await clone.drop();
@@ -208,6 +209,7 @@ async function fixture(test: TestContext) {
   });
   test.onTestFinished(() => hosting.close());
   const api = new PluginOwnerApi({
+    plugins,
     hosting,
     publisher: {
       remove: () => Promise.reject(new Error("A workflow of this plugin is still running.")),

@@ -1,4 +1,10 @@
-import { rememberExecutionChoice } from "./harness-store.js";
+import { assertRaisedWithinCeiling } from "./access-ceiling.js";
+import { companyOf } from "./company.js";
+import {
+  assertAccountOwnerStays,
+  rememberExecutionChoice,
+  type HarnessInstanceRecord,
+} from "./harness-store.js";
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
   commitPersonalMutation,
@@ -22,6 +28,7 @@ import { getThreadNamingInput } from "./execution-store.js";
 import { environmentIsAvailableToUser } from "./environment-store.js";
 import {
   assertThreadCaller,
+  callerThreadId,
   lockLineageConnection,
   lockThreadCaller,
   threadCallerLineageId,
@@ -262,11 +269,13 @@ export type ThreadInputSource =
     };
 export interface EnqueueThreadInputRequest {
   readonly execution?: MessageExecution;
+  /** Nobody picked the account and model, so they are not what the person chose last. */
+  readonly notPicked?: boolean;
   /** The first message of a new task, which carries its AI whether or not the person picked it. */
   readonly startsTask?: true;
   readonly validateExecution?: (
     environmentId: EnvironmentId,
-    driver: HarnessId,
+    account: Pick<HarnessInstanceRecord, "driverKind" | "providedBy">,
     mode: ThreadAccessMode,
     catalog: import("@opensteer/protocol").HarnessInstanceCatalog | null,
   ) => { modelSelection: ModelSelection; accessModes: readonly ThreadAccessMode[] };
@@ -1406,7 +1415,8 @@ export async function startThread(
       if (
         !sent.wasDuplicate &&
         request.message.source.kind === "human" &&
-        !request.message.execution
+        !request.message.execution &&
+        !request.message.notPicked
       )
         await rememberExecutionChoice(transaction, request.createdBy, {
           selection: {
@@ -1480,6 +1490,18 @@ export async function createThreadInTransaction(
         .where("id", "=", input.parentThreadId)
         .executeTakeFirstOrThrow()
     : null;
+  if (input.authority && companyOf(transaction).current) {
+    // Work starts it for its own chat, and a connected agent under the task it names.
+    const itsOwn = callerThreadId(input.authority);
+    const chat = itsOwn
+      ? await transaction
+          .selectFrom("threads")
+          .select("harnessInstanceId")
+          .where("id", "=", itsOwn)
+          .executeTakeFirst()
+      : parent;
+    if (chat) await assertAccountOwnerStays(transaction, chat, input.harnessInstanceId);
+  }
   const actorPrincipalId = await principalIdForUser(transaction, input.createdBy);
   const purpose = input.purpose ?? "task";
   if (input.chat && (purpose !== "task" || input.parentThreadId)) throw notAListedTask();
@@ -1873,6 +1895,8 @@ export async function updateThreadExecutionSelection(
         input.requestedBy,
         "Only the execution owner can change this task's AI account",
       );
+      if (input.authority)
+        await assertAccountOwnerStays(transaction, thread, input.harnessInstanceId);
       if (requestedHarness.environmentId !== thread.environmentId) {
         throw new OpensteerError({
           code: "bad_request",
@@ -2068,23 +2092,59 @@ export async function wakeChatQueues(
   database: Kysely<DatabaseSchema>,
   channelConnectionId: string,
 ): Promise<void> {
-  const tasks = await database
-    .selectFrom("threads")
-    .innerJoin("agentConnections", "agentConnections.id", "threads.originConnectionId")
-    .innerJoin("channelAccounts", "channelAccounts.id", "agentConnections.bridgeAccountId")
-    .select("threads.id")
-    .where("channelAccounts.connectionId", "=", channelConnectionId as never)
-    .where(({ exists, selectFrom }) =>
-      exists(
-        selectFrom("threadInputs")
-          .select("threadInputs.messageId")
-          .whereRef("threadInputs.threadId", "=", "threads.id")
-          .where("threadInputs.state", "=", "pending")
-          .where("threadInputs.policy", "=", "queue"),
-      ),
-    )
-    .orderBy("threads.id")
-    .execute();
+  await wakeQueues(
+    database,
+    database
+      .selectFrom("threads")
+      .innerJoin("agentConnections", "agentConnections.id", "threads.originConnectionId")
+      .innerJoin("channelAccounts", "channelAccounts.id", "agentConnections.bridgeAccountId")
+      .select("threads.id")
+      .where("channelAccounts.connectionId", "=", channelConnectionId as never)
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom("threadInputs")
+            .select("threadInputs.messageId")
+            .whereRef("threadInputs.threadId", "=", "threads.id")
+            .where("threadInputs.state", "=", "pending")
+            .where("threadInputs.policy", "=", "queue"),
+        ),
+      )
+      .orderBy("threads.id"),
+  );
+}
+
+/**
+ * The same for every agent and chat as the company's limit on them comes or goes (`agentsHeld`):
+ * what waited starts, or its queue says why it waits.
+ */
+export async function refreshAgentQueues(database: Kysely<DatabaseSchema>): Promise<void> {
+  await wakeQueues(
+    database,
+    database
+      .selectFrom("threadInputs")
+      .innerJoin("threads", "threads.id", "threadInputs.threadId")
+      .select("threads.id")
+      .distinct()
+      .where("threadInputs.state", "=", "pending")
+      .where("threadInputs.policy", "=", "queue")
+      .where((eb) =>
+        eb.or([
+          eb("threads.originConnectionId", "is not", null),
+          eb("threadInputs.connectionId", "is not", null),
+        ]),
+      )
+      .orderBy("threads.id"),
+    true,
+  );
+}
+
+async function wakeQueues(
+  database: Kysely<DatabaseSchema>,
+  waiting: { execute(): Promise<readonly { readonly id: ThreadId }[]> },
+  /** Whether a queue is told again too, where nothing in it started. */
+  tell = false,
+): Promise<void> {
+  const tasks = await waiting.execute();
   for (const task of tasks)
     await commitPersonalMutation(database, async (transaction) => {
       await lockThreadRow(transaction, task.id);
@@ -2093,7 +2153,9 @@ export async function wakeChatQueues(
         .selectAll()
         .where("id", "=", task.id)
         .executeTakeFirst();
-      if (thread) await ensureQueuedRun(transaction, thread);
+      if (!thread) return;
+      await ensureQueuedRun(transaction, thread);
+      if (tell) await refreshInputQueue(transaction, task.id);
     });
   // Its held Runs are listed again, and its automations' schedules, which did not fire while it
   // waited, are due again: both loops are woken by this commit.
@@ -2653,6 +2715,7 @@ export async function updateThreadAccessMode(
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
     assertCompared(input.compared, thread.accessMode);
+    assertRaisedWithinCeiling(transaction, thread.accessMode, accessMode);
     if (input.person)
       await rememberExecutionChoice(transaction, input.requestedBy, {
         accessMode,

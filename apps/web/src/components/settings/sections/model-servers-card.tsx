@@ -53,12 +53,15 @@ export function useModelServers(
   environment: EnvironmentSummary | null | undefined,
   /** The accounts on that computer that already talk to one. */
   accounts: readonly HarnessSummary[],
+  /** `companyRefuses`: why the Home would add none. */
+  refused: string | null,
 ): ModelServers {
   const [discovery, setDiscovery] = useState<Discovery>({ kind: "looking" });
   const generation = useRef(0);
   const environmentId = environment?.id ?? null;
   // Only a computer that runs engines uses these servers.
   const manageable =
+    refused === null &&
     environment != null &&
     environment.harnessDrivers.length > 0 &&
     environment.connected &&

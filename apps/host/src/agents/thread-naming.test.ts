@@ -1,3 +1,4 @@
+import { standInModelAccess } from "@opensteer/database/test-support/model-access";
 import type { AgentHomeSettingsState } from "@opensteer/database";
 import {
   createId,
@@ -52,8 +53,14 @@ function fixture() {
   };
   const identity = {};
   const store = {
+    ...standInModelAccess(),
     getThreadNamingInput: vi.fn(async () => input),
-    getHarnessInstance: vi.fn(async () => ({ enabled: true, removedAt: null, runtimeRevision: 1 })),
+    getHarnessInstance: vi.fn(async () => ({
+      enabled: true,
+      providedBy: null,
+      removedAt: null,
+      runtimeRevision: 1,
+    })),
     getAgentHomeSettings: vi.fn(async (): Promise<AgentHomeSettingsState> => ({
       settings: {},
       file: { status: "missing" },

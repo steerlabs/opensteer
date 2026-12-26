@@ -48,7 +48,9 @@ export interface DesktopBridgeOptions {
     readonly setup: import("../iphone/iphone-setup.js").IphoneSetup;
   };
   readonly mcpAuthorizationLinks?: Pick<
-    import("../app/mcp-authorization-links.js").McpAuthorizationLinks,
+    import("../app/held-link.js").HeldLink<
+      import("@opensteer/protocol").AgentConnectionAuthorizationTarget
+    >,
     "clear"
   >;
   readonly accountLinkCourier?: Pick<

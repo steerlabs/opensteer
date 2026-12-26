@@ -62,6 +62,7 @@ const expectedFamily = (type: CommandType): string => {
   if (type === "access.set") return "access";
   if (type.startsWith("integration.")) return "devices";
   if (type.startsWith("channel.")) return "channels";
+  if (type.startsWith("company.")) return "company";
   return "core";
 };
 
@@ -98,6 +99,12 @@ describe("the command registry", () => {
           return { type: command.type };
         },
       } as never,
+      company: {
+        command: async (_actor, command) => {
+          routed.family.push("company");
+          return { type: command.type } as never;
+        },
+      },
       ui: {
         command: async (_actor, command) => {
           routed.family.push("ui");

@@ -1,5 +1,5 @@
 import { harnessMinimumVersion, harnessRuntimeVersion } from "@opensteer/core";
-import { withoutRetiredConfigKeys } from "@opensteer/harness";
+import { AnswerTimeoutSchema, withoutRetiredConfigKeys } from "@opensteer/harness";
 import { z } from "zod";
 
 /**
@@ -47,6 +47,7 @@ export const CodexHarnessConfigSchema = z.preprocess(
     "startupTimeoutMs",
   ]),
   z.strictObject({
+    answerTimeoutMs: AnswerTimeoutSchema,
     /** The `baseUrl` field of the `openai-compatible` source; unset for OpenAI. */
     baseUrl: z
       .string()

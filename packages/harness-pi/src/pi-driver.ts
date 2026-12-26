@@ -1287,7 +1287,7 @@ class PiHarnessSession implements HarnessSession {
             ? { fetchModels: this.#dependencies.fetchModels }
             : {}),
           signal: context.signal,
-          timeoutMs: piCompatibleModelsTimeoutMs,
+          timeoutMs: this.#config.answerTimeoutMs ?? piCompatibleModelsTimeoutMs,
         },
       );
       const model = models.find(
@@ -3768,7 +3768,7 @@ async function inspectPiCompatibleEndpoint(
       {
         ...(dependencies.fetchModels ? { fetchModels: dependencies.fetchModels } : {}),
         signal: context.signal,
-        timeoutMs: piCompatibleModelsTimeoutMs,
+        timeoutMs: config.answerTimeoutMs ?? piCompatibleModelsTimeoutMs,
       },
     );
   } catch (error) {

@@ -59,6 +59,11 @@ export interface IntegrationAuthAttemptLifecycle {
     readonly id: IntegrationAuthAttemptId;
     readonly ownerUserId: UserId;
   }): Promise<boolean>;
+  /** Ends all of one kind that no browser came back from: a page still open earns nothing then. */
+  cancelAll(input: {
+    readonly flow: IntegrationAuthAttemptFlow;
+    readonly ownerUserId: UserId;
+  }): Promise<void>;
   claimHosted?(input: {
     readonly id: IntegrationAuthAttemptId;
     readonly flow?: IntegrationAuthAttemptFlow;
@@ -81,6 +86,8 @@ export interface IntegrationAuthAttemptLifecycle {
     readonly payload: Readonly<Record<string, string>>;
     readonly surface: IntegrationAuthAttemptSurface;
   } | null>;
+  /** A claimed attempt came to its end, and nothing of it is kept. */
+  complete(id: IntegrationAuthAttemptId): Promise<void>;
   fail(
     id: IntegrationAuthAttemptId,
     reason: Exclude<IntegrationAuthAttemptFailureReason, "cancelled">,
@@ -167,6 +174,10 @@ export class DefaultIntegrationAuthAttemptLifecycle implements IntegrationAuthAt
     return this.#store.cancelAuthAttempt(input);
   }
 
+  cancelAll(input: { readonly flow: IntegrationAuthAttemptFlow; readonly ownerUserId: UserId }) {
+    return this.#store.cancelAuthAttempts(input);
+  }
+
   async claimHosted(input: {
     readonly id: IntegrationAuthAttemptId;
     readonly flow?: IntegrationAuthAttemptFlow;
@@ -233,6 +244,10 @@ export class DefaultIntegrationAuthAttemptLifecycle implements IntegrationAuthAt
       payload: parsePayload(opened),
       surface: attempt.surface,
     };
+  }
+
+  complete(id: IntegrationAuthAttemptId): Promise<void> {
+    return this.#store.completeAuthAttempt({ id, now: this.#now() });
   }
 
   fail(

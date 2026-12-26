@@ -1,6 +1,8 @@
 import {
   catalogDefaultModelSelection,
   excludedBackgroundAccounts,
+  givenAccount,
+  needsEndpointChoice,
   newWorkChoice,
   OpensteerError,
   selectionForModel,
@@ -30,16 +32,12 @@ type SelectionStore = Pick<
  * out of automatic choices.
  */
 export function automaticallyEligible(
-  harness: {
-    readonly id: HarnessInstanceId;
-    readonly sourceId: string;
-    readonly reportedSignedOut?: boolean;
-  },
+  harness: Pick<HarnessInstanceRecord, "id" | "providedBy" | "reportedSignedOut" | "sourceId">,
   excluded: readonly HarnessInstanceId[],
 ): boolean {
   return (
     !harness.reportedSignedOut &&
-    harness.sourceId !== "openai-compatible" &&
+    !needsEndpointChoice({ ...harness, ...givenAccount(harness) }) &&
     !excluded.includes(harness.id)
   );
 }

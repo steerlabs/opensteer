@@ -145,6 +145,17 @@ describe("agent consent on the phone", () => {
     });
   });
 
+  it("lets an agent only be denied while the company takes none, and says so", async () => {
+    const client = consentHost();
+    client.mockCompany("limited");
+    await open(client);
+    expect(ready()).toMatchObject({
+      busy: null,
+      error: "Not allowed by Acme.",
+      selectionInvalid: true,
+    });
+  });
+
   it.each([390, 1440])("renders both verified origins at %d px", async (width) => {
     vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
     const { identity, identityAtConsent } = mockConnectedAgents("seeded").connections.find(

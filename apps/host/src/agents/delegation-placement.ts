@@ -1,15 +1,20 @@
 import {
   OpensteerError,
   HarnessInstanceIdSchema,
-  type AllowedModels,
+  sameAccountOwner,
   type DelegationModelChoice,
   type EnvironmentId,
   type HarnessId,
   type HarnessInstanceId,
+  type ModelAccess,
   type ModelSelection,
   type Thread,
 } from "@opensteer/core";
-import type { HarnessInstanceRecord, OpensteerStore } from "@opensteer/database";
+import type {
+  AccountModelAccess,
+  HarnessInstanceRecord,
+  OpensteerStore,
+} from "@opensteer/database";
 import { isRetryableHarnessCatalogStatus } from "@opensteer/harness";
 import type { AiAccountModel, AiAccountStatus } from "@opensteer/agent-tools/outputs";
 import type { AiAccountListInput } from "@opensteer/agent-tools/tools";
@@ -49,7 +54,12 @@ export interface DelegationPlacementRequest {
 
 type PlacementStore = Pick<
   OpensteerStore,
-  "getAllowedModels" | "getHarnessCatalog" | "getHarnessInstance" | "listHarnessInstances"
+  | "accountOwnerRefusal"
+  | "companyModelRefusal"
+  | "getModelAccess"
+  | "getHarnessCatalog"
+  | "getHarnessInstance"
+  | "listHarnessInstances"
 >;
 
 /** Enough of a catalog to choose from, without handing an agent thousands of names. */
@@ -73,6 +83,9 @@ const offeredModelsShown = 40;
  * Only a tie neither settles asks the caller to choose one by id, so creation
  * order never becomes hidden product policy.
  *
+ * Whatever is named, the account has the owner of the delegating Thread's own: work of a chat on
+ * the person's account never goes to the company's unasked, nor the other way round.
+ *
  * Agents, Triggers and watches share this rule: the answer does not depend on
  * which caller asked.
  */
@@ -81,12 +94,20 @@ export async function delegationPlacement(
   request: DelegationPlacementRequest,
 ): Promise<DelegationPlacement> {
   const { environment, existingThread, parent } = request;
-  if (existingThread) {
-    return {
-      harnessInstanceId: existingThread.harnessInstanceId,
-      modelSelection: existingThread.modelSelection,
-    };
-  }
+  // Work that goes on with what a task already has reads nothing without a company.
+  const carriedOn = async ({
+    harnessInstanceId,
+    modelSelection,
+  }: Pick<Thread, "harnessInstanceId" | "modelSelection">) => {
+    const refusal = await store.companyModelRefusal(harnessInstanceId, modelSelection);
+    if (refusal) throw badRequest(refusal);
+    return { harnessInstanceId, modelSelection };
+  };
+  const named = existingThread?.harnessInstanceId ?? request.harnessInstanceId;
+  const refusal =
+    parent && named && (await store.accountOwnerRefusal(parent.harnessInstanceId, named));
+  if (refusal) throw badRequest(refusal);
+  if (existingThread) return carriedOn(existingThread);
   if (!parent) {
     if (!request.harnessInstanceId || !request.model)
       throw badRequest("Choose an engine and model for independent work");
@@ -94,34 +115,33 @@ export async function delegationPlacement(
     if (!harness?.enabled || harness.environmentId !== environment.id)
       throw badRequest("Selected AI account is disabled or unavailable");
     const wanted: Wanted = {
-      allowed: await store.getAllowedModels(),
+      access: await store.getModelAccess(),
       choice: "new",
       selection: request.model,
     };
     const catalog = await store.getHarnessCatalog(environment.id, harness.id);
-    const match = runnableMatch(catalog, wanted);
-    if (!match) throw placementFailure(environment, wanted, harness.name, catalog);
+    const match = runnableMatch(catalog, wanted, harness);
+    if (!match) throw placementFailure(environment, wanted, harness, catalog);
     return placement(harness, match);
   }
   if (
     request.harnessInstanceId === undefined &&
     request.model === undefined &&
     environment.id === parent.environmentId
-  ) {
-    return { harnessInstanceId: parent.harnessInstanceId, modelSelection: parent.modelSelection };
-  }
+  )
+    return carriedOn(parent);
   const parentHarness = await store.getHarnessInstance(parent.harnessInstanceId);
   if (!parentHarness) throw badRequest("This task's AI account no longer exists");
   // A named model is admitted as the caller wrote it. The delegating Thread's
   // own selection may carry options its engine has since stopped listing.
   const wanted: Wanted = {
-    allowed: await store.getAllowedModels(),
+    access: await store.getModelAccess(),
     ...(request.model
       ? { choice: "new", selection: { ...request.model } }
       : { choice: "saved", selection: parent.modelSelection }),
   };
   const enabled = (await store.listHarnessInstances({ environmentIds: [environment.id] })).filter(
-    (candidate) => candidate.enabled,
+    (candidate) => candidate.enabled && sameAccountOwner(candidate, parentHarness),
   );
   const candidates = request.harnessInstanceId
     ? enabled.filter((candidate) => candidate.id === request.harnessInstanceId)
@@ -144,13 +164,13 @@ export async function delegationPlacement(
     })),
   );
   const matching = inspected.flatMap(({ catalog, harness }) => {
-    const match = runnableMatch(catalog, wanted);
+    const match = runnableMatch(catalog, wanted, harness);
     return match ? [{ catalog, harness, match }] : [];
   });
   if (request.harnessInstanceId) {
     const named = inspected[0]!;
     const admitted = matching[0];
-    if (!admitted) throw placementFailure(environment, wanted, named.harness.name, named.catalog);
+    if (!admitted) throw placementFailure(environment, wanted, named.harness, named.catalog);
     return placement(admitted.harness, admitted.match);
   }
   // A person can explicitly retry a refused account. An automatic choice
@@ -190,10 +210,12 @@ export async function delegationPlacement(
   }
   if (inspected.length === 1) {
     const candidate = inspected[0]!;
-    throw placementFailure(environment, wanted, candidate.harness.name, candidate.catalog);
+    throw placementFailure(environment, wanted, candidate.harness, candidate.catalog);
   }
   const offered = inspected
-    .map(({ catalog, harness }) => `${harness.name}: ${catalogDescription(catalog, wanted)}`)
+    .map(
+      ({ catalog, harness }) => `${harness.name}: ${catalogDescription(catalog, wanted, harness)}`,
+    )
     .join("; ");
   throw badRequest(
     `${environment.name} has no ready ${parentHarness.driverKind} AI account that offers ${modelName(wanted)}; it offers ${offered}`,
@@ -320,7 +342,13 @@ export async function delegationEngines(
     }
     remaining -= shown.length;
     const next = start + shown.length;
-    const limitDetail = status === "ready" ? catalogAccountUsageLimitDetail(catalog) : null;
+    // An account none of whose models may run says why, as a person's own does under a company's.
+    const refusal =
+      status === "ready" && catalog!.models.every((model) => model.unavailableReason)
+        ? catalog!.models[0]!.unavailableReason
+        : undefined;
+    const limitDetail =
+      refusal ?? (status === "ready" ? catalogAccountUsageLimitDetail(catalog) : null);
     const detail =
       catalog?.detail && status === catalog.status && status !== "ready"
         ? catalog.detail
@@ -382,7 +410,7 @@ function modelPageStart(
 }
 
 interface Wanted {
-  readonly allowed: AllowedModels | undefined;
+  readonly access: AccountModelAccess;
   readonly choice: "new" | "saved";
   readonly selection: ModelSelection;
 }
@@ -391,26 +419,34 @@ type RunnableMatch = Extract<
   { readonly kind: "offered" | "unlisted" }
 >;
 
+type Account = Pick<HarnessInstanceRecord, "name" | "providedBy">;
+
+function matchOn(
+  catalog: Pick<HarnessInstanceCatalog, "models">,
+  { access, choice, selection }: Wanted,
+  account: Account,
+) {
+  const limits: ModelAccess = access(account);
+  return matchModelSelection(catalog.models, selection, choice, limits);
+}
+
 function runnableMatch(
   catalog: HarnessInstanceCatalog | null,
   wanted: Wanted,
+  account: Account,
 ): RunnableMatch | undefined {
   if (catalog?.status !== "ready") return undefined;
-  const match = matchModelSelection(
-    catalog.models,
-    wanted.selection,
-    wanted.choice,
-    wanted.allowed,
-  );
+  const match = matchOn(catalog, wanted, account);
   return match.kind === "offered" || match.kind === "unlisted" ? match : undefined;
 }
 
 function placementFailure(
   environment: { readonly name: string },
   wanted: Wanted,
-  harnessName: string,
+  account: Account,
   catalog: HarnessInstanceCatalog | null,
 ): OpensteerError {
+  const harnessName = account.name;
   if (!catalog) {
     return conflict(
       `${harnessName} on ${environment.name} has not reported the models it can run`,
@@ -423,12 +459,7 @@ function placementFailure(
       isRetryableHarnessCatalogStatus(catalog.status),
     );
   }
-  const match = matchModelSelection(
-    catalog.models,
-    wanted.selection,
-    wanted.choice,
-    wanted.allowed,
-  );
+  const match = matchOn(catalog, wanted, account);
   if (match.kind === "option-unavailable") {
     return badRequest(
       `${harnessName} on ${environment.name}: ${modelOptionUnavailableMessage(match)}`,
@@ -459,7 +490,8 @@ function modelName(wanted: Wanted): string {
   return `${wanted.selection.providerId}/${wanted.selection.modelId}`;
 }
 
-function offeredModels(models: readonly HarnessModelDescriptor[]): string {
+function offeredModels(listed: readonly HarnessModelDescriptor[]): string {
+  const models = listed.filter((model) => !model.unavailableReason);
   if (models.length === 0) return "no models";
   const shown = models
     .slice(0, offeredModelsShown)
@@ -470,15 +502,14 @@ function offeredModels(models: readonly HarnessModelDescriptor[]): string {
     : shown;
 }
 
-function catalogDescription(catalog: HarnessInstanceCatalog | null, wanted: Wanted): string {
+function catalogDescription(
+  catalog: HarnessInstanceCatalog | null,
+  wanted: Wanted,
+  account: Account,
+): string {
   if (!catalog) return "models not reported";
   if (catalog.status !== "ready") return `${catalog.status} (${catalog.detail})`;
-  const match = matchModelSelection(
-    catalog.models,
-    wanted.selection,
-    wanted.choice,
-    wanted.allowed,
-  );
+  const match = matchOn(catalog, wanted, account);
   if (match.kind === "option-unavailable") return modelOptionUnavailableMessage(match);
   return offeredModels(catalog.models);
 }

@@ -2,6 +2,7 @@ import { integrationMark } from "../integrations/bundled-icons.js";
 import {
   allTools,
   AppHostedDeploymentIdSchema,
+  companyNotAllowedReason,
   limitedTools,
   RunnerIdSchema,
   type AccessDecision,
@@ -50,6 +51,7 @@ import {
   type PluginWebhookSetupView,
   type PluginWorkflowRunView,
   type PluginsInstalledFilter,
+  type GivenByCompany,
 } from "@opensteer/protocol";
 import type { ChannelComputer } from "@opensteer/channel-core";
 import { IntegrationAuthorizationAttemptIdSchema } from "@opensteer/integration-core";
@@ -1029,11 +1031,15 @@ export function mockPluginAccountConsent(): PluginConsentView {
 const noPublicAddress =
   "No public callback address is currently available. Webhooks cannot be received; enable Connect or use a public Host address.";
 
-function refusal(code: "not_found" | "conflict" | "bad_request", message: string, reason?: string) {
+function refusal(
+  code: "not_found" | "conflict" | "bad_request" | "forbidden",
+  message: string,
+  reason?: string,
+) {
   return new HostClientRequestError({
     code,
     message,
-    status: code === "not_found" ? 404 : code === "conflict" ? 409 : 400,
+    status: { not_found: 404, conflict: 409, bad_request: 400, forbidden: 403 }[code],
     ...(reason ? { reason } : {}),
   });
 }
@@ -1160,6 +1166,13 @@ function strictestRule(plugin: MockPlugin, on: readonly DeviceId[]) {
 }
 const wholeRule = ({ rule }: MockPlugin): AccessRule =>
   rule ?? { decision: "allow", tools: allTools };
+
+/** What a company says of the plugins here. */
+interface MockPluginCompany {
+  readonly gives: ReadonlyMap<string, GivenByCompany>;
+  /** Why no other one runs. */
+  readonly refuses: string | null;
+}
 
 export class MockPlugins {
   readonly #removingWebhooks = new Set<string>();
@@ -1474,6 +1487,16 @@ export class MockPlugins {
   }
 
   /** Every plugin summary currently in the catalogue, for tab state projection. */
+  #company: MockPluginCompany = { gives: new Map(), refuses: null };
+  companyRules(company: MockPluginCompany): void {
+    this.#company = company;
+    this.#changed();
+  }
+  /** Why nothing of it runs, as the Home says it. */
+  #refused({ id }: MockPlugin): string | null {
+    return this.#company.gives.has(id) ? null : this.#company.refuses;
+  }
+
   allSummaries(): PluginSummaryView[] {
     return this.plugins.map((plugin) => this.summary(plugin));
   }
@@ -1770,6 +1793,8 @@ export class MockPlugins {
 
   summary(plugin: MockPlugin): PluginSummaryView {
     const active = this.versions(plugin).find((version) => version.active);
+    const company = this.#company.gives.get(plugin.id);
+    const refused = this.#refused(plugin);
     return {
       id: plugin.id,
       name: plugin.name,
@@ -1778,6 +1803,8 @@ export class MockPlugins {
       iconRef: iconRefOf(plugin),
       origin: plugin.origin,
       author: active?.author ?? plugin.versions.at(-1)?.author ?? "agent",
+      ...(company ? { company } : {}),
+      ...(refused === null ? {} : { refused }),
       version: active?.version ?? null,
       chosenVersion: chosenVersionOf(plugin) || null,
       decision: this.#decision(plugin),
@@ -1836,18 +1863,21 @@ export class MockPlugins {
       workflows: ready ? plugin.workflows : null,
       webhooks: plugin.webhooks,
       // The Host's own sentences for background work that can't run.
-      backgroundUnavailable: off
-        ? "This plugin is off. Its schedules, webhooks and workflows cannot run."
-        : plugin.links.some((link) => isStale(plugin, link))
-          ? "Until you allow its account again, its schedules, webhooks and workflows cannot run."
-          : null,
+      backgroundUnavailable:
+        this.#refused(plugin) ??
+        (off
+          ? "This plugin is off. Its schedules, webhooks and workflows cannot run."
+          : plugin.links.some((link) => isStale(plugin, link))
+            ? "Until you allow its account again, its schedules, webhooks and workflows cannot run."
+            : null),
       webhookUnavailable:
         this.scenario === "local-only" && plugin.webhooks.length ? noPublicAddress : null,
       page: plugin.hasPage
         ? {
             reference: { kind: "plugin", pluginId: plugin.id },
             // As on the Host: only turning the plugin off closes its page.
-            unavailable: off ? "Set this plugin to Allow to open its page." : null,
+            unavailable:
+              this.#refused(plugin) ?? (off ? "Set this plugin to Allow to open its page." : null),
           }
         : null,
       share: plugin.hasPage ? (plugin.share ?? { available: true, entries: [] }) : null,
@@ -2405,7 +2435,11 @@ export class MockPlugins {
       },
       "plugins.catalog.list": async ({ search, cursor, limit }) => {
         const text = search?.trim().toLocaleLowerCase() ?? "";
-        const catalog = this.catalog.map((entry) => this.#catalogEntry(entry));
+        // Where only the company's own may be here, the Home lists no other.
+        const { gives, refuses } = this.#company;
+        const catalog = this.catalog
+          .map((entry) => this.#catalogEntry(entry))
+          .filter(({ pluginId }) => refuses === null || (pluginId !== null && gives.has(pluginId)));
         const matched = text
           ? catalog.filter((entry) =>
               `${entry.id} ${entry.name}`.toLocaleLowerCase().includes(text),
@@ -2793,6 +2827,8 @@ export class MockPlugins {
         return { type: command.type };
       }
       case "plugins.install": {
+        const { refuses } = this.#company;
+        if (refuses !== null) throw refusal("forbidden", refuses, companyNotAllowedReason);
         const source = command.source;
         const entry =
           source.kind === "catalog"

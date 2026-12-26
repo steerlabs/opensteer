@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { createId, DeviceIdSchema, tabLayoutIds } from "@opensteer/core";
 import { createDatabase, OpensteerStore } from "@opensteer/database";
 import {
@@ -13,7 +14,7 @@ export function page(id: string) {
 export async function hostedFixture() {
   const clone = await cloneTestDatabase("host");
   const { db } = await ownTestDatabaseProducer(clone.url, async () => {
-    const db = createDatabase({ connectionString: clone.url, maxConnections: 4 });
+    const db = ofNoCompany(createDatabase({ connectionString: clone.url, maxConnections: 4 }));
     return { db, close: () => db.destroy() };
   });
   const { userId, runnerId, environmentId } = await personalFixtureOwner(db, clone.url);

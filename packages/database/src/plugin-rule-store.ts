@@ -35,6 +35,7 @@ import type { CommandIdentity } from "./administration-command.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { lockPlugin } from "./plugin-store.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
+import { assertPluginSourceAllowed, companyPluginStanding } from "./plugin-company.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 
@@ -577,7 +578,8 @@ export async function setPluginRule(
   return commitPersonalMutation(database, async (tx, mutation) => {
     await requirePersonalOwner(tx, owner);
     await lockAccessAskTasks(tx, owner, { pluginId });
-    await lockPlugin(tx, owner, pluginId);
+    const { source: from } = await lockPlugin(tx, owner, pluginId);
+    if (edit.rule === "refuse") assertPluginSourceAllowed(tx, from, "turned off");
     // Lock all installations before asks and settings, also when enabling just one, and also those
     // that wait for a version with a server.
     await tx
@@ -647,7 +649,8 @@ export async function setPluginRule(
     return {
       type: "access.set",
       outcome: "saved",
-      decision,
+      // What is saved counts again once the company allows it: until then nothing of it runs.
+      decision: companyPluginStanding(tx, from).refused === null ? decision : "refuse",
       revision: String(revision + Number(changed)),
     };
   });

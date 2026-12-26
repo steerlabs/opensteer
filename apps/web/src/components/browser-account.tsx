@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { unwrapRpcResult, type HostClient, type HostSnapshot } from "@opensteer/client/host";
-import { useHostSelector } from "@opensteer/client/react";
+import { useCompanyGated, useHostSelector } from "@opensteer/client/react";
 import type { DeploymentAccessSnapshot } from "@opensteer/protocol/desktop";
 import { shellPerson } from "../account/shell-person.js";
 import { rememberSignedOutHere } from "../account/signed-out-here.js";
@@ -144,7 +144,9 @@ export function BrowserAccount({
   const person = useAppPerson(hostClient, null, false);
   const email = person?.email ?? null;
   const [phase, setPhase] = useState<"idle" | "asking" | "failed" | "leaving">("idle");
-  const signedIn = session === "authenticated";
+  // A Home that waits for its company says who is signed in to nobody, and still signs out.
+  const gated = useCompanyGated(hostClient.connection);
+  const signedIn = session === "authenticated" || gated;
   const request = useCallback(() => setPhase("asking"), []);
   useEffect(() => {
     if (email) remember(accountEmailKey, email);
@@ -186,7 +188,7 @@ export function BrowserAccount({
             failed={phase === "failed"}
             onClose={() => setPhase("idle")}
             onConfirm={signOut}
-            where={where}
+            where={gated ? null : where}
           />
         ) : null}
       </SignOutRequestProvider>

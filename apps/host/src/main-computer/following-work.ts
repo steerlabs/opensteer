@@ -20,6 +20,7 @@ import {
   type FollowedAccount,
   type AccountOrigin,
   type FollowingAccount,
+  type FollowingAccounts,
   type HarnessInstanceRecord,
   type KnownAccount,
   type OpensteerStore,
@@ -37,6 +38,11 @@ interface FollowingWorkOptions {
   readonly accountsKnown: (environmentId: EnvironmentId) => boolean;
   /** The computer has an account its Runner doesn't know yet. */
   readonly onAccountAdded: (environmentId: EnvironmentId) => void;
+  /**
+   * Ends once the company's AI accounts are on this main computer, as far as they can be. It asks
+   * the company nothing and gives each of them a minute at most.
+   */
+  readonly companyAccounts: () => Promise<unknown>;
   readonly onError: (error: unknown) => void;
 }
 
@@ -62,7 +68,8 @@ export class FollowingWork {
           await this.#place();
           return null;
         } catch (error) {
-          options.onError(error);
+          // A message came, or an account went, while they were placed: they are matched again.
+          if (!(error instanceof OpensteerError && error.retryable)) options.onError(error);
           return retryWithBackoff;
         }
       },
@@ -107,7 +114,7 @@ export class FollowingWork {
       environmentId &&
       !starting &&
       (await this.#accounts(environmentId, await followedAccounts(store.database, threadId)));
-    if (!environmentId || !accounts || !accounts.has(task.harnessInstanceId))
+    if (!environmentId || !accounts || !accounts.get(task.harnessInstanceId))
       throw new OpensteerError({
         code: "conflict",
         message: "Your main computer has no AI account that can run this task yet.",
@@ -125,14 +132,16 @@ export class FollowingWork {
 
   async #place(): Promise<void> {
     const { store } = this.#options;
-    const followed = await followedAccounts(store.database);
-    if (followed.length === 0) {
+    if ((await followedAccounts(store.database)).length === 0) {
       this.#settled = true;
       return;
     }
     const environmentId = await this.#mainEnvironment();
     // What engines it has is part of the answer to which account takes whose place.
     if (!environmentId || !this.#options.accountsKnown(environmentId)) return;
+    await this.#options.companyAccounts();
+    // Read after that wait: the person may have written in it.
+    const followed = await followedAccounts(store.database);
     const accounts = await this.#accounts(environmentId, followed, true);
     await placeChoices(store.database, { environmentId, accounts });
     let after: ThreadId | null = null;
@@ -164,13 +173,15 @@ export class FollowingWork {
 
   /**
    * For each account its counterpart on the main computer (`counterpartAccounts`), added if need
-   * be. After a move (`moved`) both remember each other.
+   * be. After a move (`moved`) both remember each other. An account of the company's goes on as
+   * the one it gave this computer under the same name: nobody adds that but the company, and it
+   * takes no place of the person's own.
    */
   #accounts(
     environmentId: EnvironmentId,
     followed: readonly FollowedAccount[],
     moved = false,
-  ): Promise<ReadonlyMap<HarnessInstanceId, FollowingAccount>> {
+  ): Promise<FollowingAccounts> {
     return this.#matching.run(() => this.#counterparts(environmentId, followed, moved));
   }
 
@@ -178,7 +189,7 @@ export class FollowingWork {
     environmentId: EnvironmentId,
     followed: readonly FollowedAccount[],
     moved: boolean,
-  ): Promise<ReadonlyMap<HarnessInstanceId, FollowingAccount>> {
+  ): Promise<FollowingAccounts> {
     const { accountsKnown, onAccountAdded, store } = this.#options;
     const computers = new Set([environmentId, ...followed.map((account) => account.environmentId)]);
     const [known, there, catalogs] = await Promise.all([
@@ -190,11 +201,31 @@ export class FollowingWork {
       catalogs
         .find(({ harnessInstanceId }) => harnessInstanceId === id)
         ?.catalog.connections.find(({ status }) => status === "connected");
-    const counterparts = counterpartAccounts({ environmentId, followed, known, signedInAs, there });
-    const accounts = new Map<HarnessInstanceId, FollowingAccount>();
+    const isOwn = (account: { readonly providedBy?: string | null }) => !account.providedBy;
+    const own = followed.filter(isOwn);
+    const counterparts = counterpartAccounts({
+      environmentId,
+      followed: own,
+      known,
+      signedInAs,
+      there: there.filter(isOwn),
+    });
+    const accounts = new Map(
+      followed.map(({ harnessInstanceId }) => [harnessInstanceId, null as FollowingAccount | null]),
+    );
+    for (const former of followed) {
+      const given = there.find(
+        (account) =>
+          !isOwn(former) &&
+          account.providedBy === former.providedBy &&
+          account.driverKind === former.driverKind &&
+          account.removedAt === null,
+      );
+      if (given) accounts.set(former.harnessInstanceId, { harnessInstanceId: given.id });
+    }
     const origins = new Map<HarnessInstanceId, AccountOrigin>();
     const names = there.filter(({ removedAt }) => removedAt === null).map(({ name }) => name);
-    for (const former of followed) {
+    for (const former of own) {
       const { harnessInstanceId, stateKind } = former;
       const found = counterparts.get(harnessInstanceId);
       if (found === undefined) continue;

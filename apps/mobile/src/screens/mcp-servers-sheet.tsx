@@ -51,6 +51,7 @@ export function McpServersSheet(props: {
               <McpServerRow
                 checking={view.reading}
                 key={server.name}
+                mayAdd={view.refused === null}
                 onRetry={() => void view.list.read()}
                 onSignIn={() => props.onSignIn(server, () => view.list.signedIn(server.name))}
                 onSwitch={(enabled) => {
@@ -64,7 +65,7 @@ export function McpServersSheet(props: {
               />
             ))}
             <AppText role="caption" tone="muted">
-              {mcpServersNote(props.engineName, view.servers)}
+              {mcpServersNote(props.engineName, view.servers, view.refused)}
             </AppText>
           </>
         )}
@@ -75,6 +76,8 @@ export function McpServersSheet(props: {
 
 function McpServerRow(props: {
   readonly checking: boolean;
+  /** Whether it may be signed in to and turned on. */
+  readonly mayAdd: boolean;
   readonly onRetry: () => void;
   readonly onSignIn: () => void;
   readonly onSwitch: (enabled: boolean) => void;
@@ -105,12 +108,18 @@ function McpServerRow(props: {
           onPress={props.onRetry}
         />
       ) : status === "sign-in" ? (
-        <SecondaryButton
-          accessibilityLabel={`Sign in to ${title}`}
-          compact
-          label="Sign in"
-          onPress={props.onSignIn}
-        />
+        props.mayAdd ? (
+          <SecondaryButton
+            accessibilityLabel={`Sign in to ${title}`}
+            compact
+            label="Sign in"
+            onPress={props.onSignIn}
+          />
+        ) : (
+          <AppText role="caption" tone="muted">
+            Not signed in
+          </AppText>
+        )
       ) : fixed ? (
         <AppText role="caption" tone="muted">
           Always on
@@ -118,7 +127,7 @@ function McpServerRow(props: {
       ) : (
         <Toggle
           accessibilityLabel={`Use ${title}`}
-          disabled={props.saving}
+          disabled={props.saving || (status === "off" && !props.mayAdd)}
           onChange={props.onSwitch}
           value={status === "on"}
         />

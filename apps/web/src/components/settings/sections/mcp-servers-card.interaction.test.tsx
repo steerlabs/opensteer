@@ -23,9 +23,14 @@ async function mount(
     readonly driver?: { readonly mcpServers?: string[] };
     readonly enabled?: boolean;
     readonly onSignIn?: SignIn | null;
+    readonly onlyCompanyPlugins?: boolean;
   } = {},
 ) {
   const mock = new MockHostClient();
+  if (options.onlyCompanyPlugins)
+    mock.mockCompany("joined", {
+      limits: { says: [], refused: { plugins: "Not allowed by Acme." } },
+    });
   const list = vi.fn(mock.rpc["harness.mcpServers.list"]);
   const dispatch = vi.fn(mock.dispatch.bind(mock));
   const client = new Proxy(mock, {
@@ -100,6 +105,15 @@ describe("an account's MCP servers in Settings", () => {
     await open();
     await open();
     expect(list).toHaveBeenCalledOnce();
+  });
+
+  it("turns no more on where the company allows only its own plugins, and still turns off", async () => {
+    const { container, open, row } = await mount({ onlyCompanyPlugins: true });
+    await open();
+    expect(row("github").querySelector("input")!.disabled).toBe(false);
+    expect(row("vercel").querySelector("input")!).toMatchObject({ checked: false, disabled: true });
+    expect(row("posthog").querySelector("button")).toBeNull();
+    expect(container.textContent).toContain("No more can be turned on here. Not allowed by Acme.");
   });
 
   it("gives each server one control: a switch, a sign-in, or another try", async () => {

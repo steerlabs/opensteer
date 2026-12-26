@@ -194,6 +194,17 @@ export function AccountSignInDialog({
       Cancel
     </button>
   );
+  // A refusal that would be the same again leaves nothing to try, only to read.
+  const close = (
+    <button className="btn" onClick={onCancel} type="button">
+      Close
+    </button>
+  );
+  const tryAgain = signingIn?.stands ? null : (
+    <button className="btn btn--primary" onClick={() => flow.retry()} type="button">
+      Try again
+    </button>
+  );
   const methods = signingIn?.methods ?? [];
   const otherProvider = onOtherSources ? (
     <button
@@ -233,23 +244,23 @@ export function AccountSignInDialog({
       </Notice>
     );
   } else if (state.kind === "failed") {
-    footer = (
+    footer = state.stands ? (
+      close
+    ) : (
       <>
         {cancel}
-        <button className="btn btn--primary" onClick={() => flow.retry()} type="button">
-          Try again
-        </button>
+        {tryAgain}
       </>
     );
     body = <InlineFailure>{state.message}</InlineFailure>;
   } else if (failure !== null && !pending) {
-    footer = (
+    footer = signingIn?.stands ? (
+      close
+    ) : (
       <>
         {otherProvider}
         {cancel}
-        <button className="btn btn--primary" onClick={() => flow.retry()} type="button">
-          Try again
-        </button>
+        {tryAgain}
       </>
     );
     body = <InlineFailure>{failure}</InlineFailure>;
@@ -339,19 +350,15 @@ export function AccountSignInDialog({
       <>
         {otherProvider}
         {cancel}
-        {failure !== null ? (
-          <button className="btn btn--primary" onClick={() => flow.retry()} type="button">
-            Try again
-          </button>
-        ) : pending.verificationUrl ? (
-          opened ? (
-            openPage(pending.verificationUrl, "Open browser again", false)
-          ) : (
-            openPage(pending.verificationUrl, "Copy code and open browser", true, () =>
-              copyCode(code),
-            )
-          )
-        ) : null}
+        {failure !== null
+          ? tryAgain
+          : pending.verificationUrl
+            ? opened
+              ? openPage(pending.verificationUrl, "Open browser again", false)
+              : openPage(pending.verificationUrl, "Copy code and open browser", true, () =>
+                  copyCode(code),
+                )
+            : null}
       </>
     );
   } else if (pending && signingIn?.loopbackRelay && !here && !useHomeBrowser) {
@@ -465,7 +472,7 @@ export function AccountSignInDialog({
       <>
         {otherProvider}
         {cancel}
-        {failure !== null ? (
+        {failure !== null && !signingIn?.stands ? (
           <button className="btn" onClick={() => flow.retry()} type="button">
             Try again
           </button>
@@ -503,7 +510,7 @@ export function AccountSignInDialog({
       <>
         {otherProvider}
         {cancel}
-        {failure !== null ? (
+        {failure !== null && !signingIn?.stands ? (
           <button className="btn" onClick={() => flow.retry()} type="button">
             Try again
           </button>

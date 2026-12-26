@@ -12,6 +12,8 @@ export const opencodeCompatibleSourceId = "openai-compatible";
  */
 export const opencodeCompatibleProviderId = "opensteer";
 
+export const opencodeApiKeySetupMethodId = "opencode-api-key";
+
 /**
  * Every source this engine can be pointed at, as one table.
  *
@@ -20,7 +22,7 @@ export const opencodeCompatibleProviderId = "opensteer";
 const keySourceDetail = "Opensteer signs OpenCode in with an API key.";
 
 export const opencodeLocalSourceId = "local";
-export const opencodeSources: readonly HarnessSourceDescriptor[] = [
+const sourceTable = [
   {
     sourceId: opencodeLocalSourceId,
     label: "OpenCode on this computer",
@@ -189,7 +191,11 @@ export const opencodeSources: readonly HarnessSourceDescriptor[] = [
   },
 ] as const satisfies readonly HarnessSourceDescriptor[];
 
-export const opencodeApiKeySetupMethodId = "opencode-api-key";
+export const opencodeSources: readonly HarnessSourceDescriptor[] = sourceTable.map((source) =>
+  source.sourceId === opencodeLocalSourceId
+    ? source
+    : { ...source, unattended: { methodId: opencodeApiKeySetupMethodId } },
+);
 
 export function opencodeSetupMethods(sourceId: string): readonly HarnessSetupMethod[] {
   if (sourceId === opencodeLocalSourceId) return [];

@@ -185,7 +185,10 @@ function useAccountSignInView(props: AccountSignInProps): {
       .finally(() => setSubmitting(false));
   };
 
-  const retry = flow ? <PrimaryButton label="Try again" onPress={() => flow.retry()} /> : null;
+  // A refusal that would be the same again leaves nothing to try, only to read and close.
+  const stands = (state?.kind === "failed" || state?.kind === "signing-in") && state.stands;
+  const retry =
+    flow && !stands ? <PrimaryButton label="Try again" onPress={() => flow.retry()} /> : null;
   /** For a browser this phone can't open: another profile, or another device. */
   const copyLink = (url: string) => (
     <>

@@ -95,7 +95,13 @@ export const antigravitySourceTable: readonly AntigravitySourceRow[] = [
   },
 ];
 
-export const antigravitySources: readonly HarnessSourceDescriptor[] = antigravitySourceTable;
+export const antigravitySources: readonly HarnessSourceDescriptor[] = antigravitySourceTable.map(
+  (source) =>
+    source.authMethod === "gemini-api-key" || source.authMethod === "agent-platform"
+      ? // Project and location configure machine credentials only.
+        { ...source, unattended: { methodId: source.authMethod, needsNoFields: true } }
+      : source,
+);
 
 export function antigravitySource(sourceId: string): AntigravitySourceRow {
   const source = antigravitySourceTable.find((candidate) => candidate.sourceId === sourceId);

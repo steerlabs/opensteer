@@ -28,6 +28,9 @@ export function handleGetDeploymentAccessSnapshot(
   };
 }
 
+const refusedAnswer = ({ stands, words }: DeploymentAccessRefusal) =>
+  DesktopAccessRefusedSchema.parse({ refused: words, ...(stands ? { stands } : {}) });
+
 function accessOperation(
   context: DesktopBridgeContext,
   operation: (input: unknown) => Promise<void>,
@@ -39,8 +42,7 @@ function accessOperation(
       await operation(envelope.input);
     } catch (error) {
       // A refusal made on purpose crosses as its sentence; anything else stays a fault.
-      if (error instanceof DeploymentAccessRefusal)
-        return DesktopAccessRefusedSchema.parse({ refused: error.words });
+      if (error instanceof DeploymentAccessRefusal) return refusedAnswer(error);
       throw error;
     }
     return undefined;
@@ -60,8 +62,7 @@ export const handleAddThisMac =
         ),
       );
     } catch (error) {
-      if (error instanceof DeploymentAccessRefusal)
-        return DesktopAccessRefusedSchema.parse({ refused: error.words });
+      if (error instanceof DeploymentAccessRefusal) return refusedAnswer(error);
       throw error;
     }
   };

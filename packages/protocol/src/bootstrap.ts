@@ -25,6 +25,7 @@ import {
   ThreadIdSchema,
 } from "@opensteer/core";
 import { z } from "zod";
+import { GivenByCompanySchema } from "./company.js";
 import { ThreadPlaceReferenceSchema } from "./places.js";
 
 import {
@@ -89,6 +90,9 @@ export const HostBootstrapHarnessSchema = z.object({
   reportedSignedOut: z.boolean().optional(),
   /** The address it was signed in with on the computer it came from. For the person alone. */
   wasSignedInAs: z.string().optional(),
+  company: GivenByCompanySchema.optional(),
+  /** Why the Home lets nothing run on it now, whatever its state. Absent is no reason. */
+  refused: z.string().optional(),
 });
 export type HostBootstrapHarness = z.infer<typeof HostBootstrapHarnessSchema>;
 

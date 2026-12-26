@@ -50,6 +50,9 @@ const ExternalAgentsSection = lazy(() =>
   })),
 );
 
+// Nobody without a company loads it, but for a link that names one.
+const CompanySection = lazy(() => import("../company/company-page.js"));
+
 interface SettingsContext extends ShellContext {
   settingsView: SettingsView;
 }
@@ -179,6 +182,13 @@ export function SettingsSectionRoute({ section }: { readonly section: SettingsRo
       break;
     case "account":
       content = <AccountSection />;
+      break;
+    case "company":
+      content = (
+        <Suspense fallback={null}>
+          <CompanySection />
+        </Suspense>
+      );
       break;
     case "external-agents":
       content = (

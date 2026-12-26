@@ -155,10 +155,12 @@ function PendingDeviceDetail({
             {temporaryDetail ? <p className="settings-footnote">{temporaryDetail}</p> : null}
           </div>
         </header>
-        <p className="settings-footnote">
-          It joins once its setup finishes there. You can rename it and choose what your agent can
-          use after that.
-        </p>
+        {machine.refused ? null : (
+          <p className="settings-footnote">
+            It joins once its setup finishes there. You can rename it and choose what your agent can
+            use after that.
+          </p>
+        )}
         {machine.ownership === "mine" ? (
           <section aria-label="Cancel setup" className="device-remove">
             <button
@@ -342,18 +344,19 @@ function DeviceDetail({
         : confirming?.kind === "remove"
           ? removal
           : null;
-  const asleepDetail = deviceAsleepDetail(machine);
+  const asleepDetail = machine.refused ? null : deviceAsleepDetail(machine);
   const temporaryDetail = deviceTemporaryDetail(machine);
   // As its status line: a phone with the Opensteer app is as the phone is, whatever its screen.
-  const statusTone =
-    (phoneHasApp(machine) ? null : screen?.tone) ??
-    (asleepDetail !== null
-      ? "waiting"
-      : machine.status === "online"
-        ? "online"
-        : machine.status === "offline"
-          ? "offline"
-          : "waiting");
+  const statusTone = machine.refused
+    ? "offline"
+    : ((phoneHasApp(machine) ? null : screen?.tone) ??
+      (asleepDetail !== null
+        ? "waiting"
+        : machine.status === "online"
+          ? "online"
+          : machine.status === "offline"
+            ? "offline"
+            : "waiting"));
   const maxDriverGeneration = phoneScreenMaxGeneration(machine);
   const driverGeneration =
     maxDriverGeneration > 0 ? maxDriverGeneration : machine.phoneDisplay?.driver?.generation;

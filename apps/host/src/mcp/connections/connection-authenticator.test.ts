@@ -1,4 +1,5 @@
-import { createId, type DeploymentId } from "@opensteer/core";
+import { withoutCompany } from "@opensteer/database/test-support/company";
+import { createId, parseCompanyRules, type DeploymentId } from "@opensteer/core";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { HostAuthenticator } from "../../identity/auth.js";
@@ -9,7 +10,7 @@ import { WatchCapabilityTokenService } from "../../triggers/watch-capability.js"
 import { RunnerAuthenticator } from "../../agents/runner-authenticator.js";
 import { ConnectionAuthenticator } from "./connection-authenticator.js";
 import { ConnectionOAuth, redirectMatches, mcpResourcePath } from "./connection-oauth.js";
-import type { AgentConnectionStore } from "@opensteer/database";
+import { companyInForce, type AgentConnectionStore } from "@opensteer/database";
 
 const credential = `ost_mcp_${"c".repeat(43)}`;
 const pair = generateKeyPairSync("ed25519");
@@ -18,7 +19,10 @@ const origin = "http://127.0.0.1:4310";
 describe("MCP connection audience", () => {
   it("refuses all other credential families before accessing the connection store", async () => {
     const authenticate = vi.fn();
-    const connections = new ConnectionAuthenticator({ authenticate });
+    const connections = new ConnectionAuthenticator(
+      { authenticate },
+      { company: withoutCompany() },
+    );
     const tokens = new SignedTokenService(pair, {
       deploymentId: createId("deployment"),
       hostInstanceId: createId("hostInstance"),
@@ -52,15 +56,35 @@ describe("MCP connection audience", () => {
     };
     for (const missing of ["heldGrant", "grantRevision", "consentVersion"] as const) {
       const { [missing]: _gone, ...read } = row;
-      const connections = new ConnectionAuthenticator({
-        authenticate: vi.fn(async () => read),
-      } as never);
+      const connections = new ConnectionAuthenticator(
+        { authenticate: vi.fn(async () => read) } as never,
+        { company: withoutCompany() },
+      );
       await expect(connections.authenticate(credential)).rejects.toMatchObject({
         code: "unauthorized",
       });
     }
-    const whole = new ConnectionAuthenticator({ authenticate: vi.fn(async () => row) } as never);
+    const whole = new ConnectionAuthenticator({ authenticate: vi.fn(async () => row) } as never, {
+      company: withoutCompany(),
+    });
     await expect(whole.authenticate(credential)).resolves.toMatchObject({ consentVersion: 2 });
+    // The company lets no agent work here: said to a connected one, and gone with the limit.
+    const company = withoutCompany();
+    const limited = new ConnectionAuthenticator({ authenticate: vi.fn(async () => row) } as never, {
+      company,
+    });
+    const parsed = parseCompanyRules({
+      revision: "r1",
+      files: { "settings.json": '{ "name": "Acme", "limits": { "companyOnly": ["agents"] } }' },
+    });
+    if (!parsed.ok) throw new Error(parsed.problem);
+    company.set(companyInForce({ rules: parsed.rules }));
+    await expect(limited.authenticate(credential)).rejects.toMatchObject({
+      code: "forbidden",
+      message: "Not allowed by Acme.",
+    });
+    company.set(null);
+    await expect(limited.authenticate(credential)).resolves.toMatchObject({ consentVersion: 2 });
   });
   it("never converts an MCP credential to a native Host session or falls through to cookies", async () => {
     const native = vi.fn(),
@@ -132,7 +156,10 @@ describe("MCP connection audience", () => {
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
     };
     const authenticate = vi.fn().mockResolvedValueOnce(record).mockResolvedValueOnce(null);
-    const connections = new ConnectionAuthenticator({ authenticate });
+    const connections = new ConnectionAuthenticator(
+      { authenticate },
+      { company: withoutCompany() },
+    );
     await expect(
       connections.authenticate(credential, origin + mcpResourcePath),
     ).resolves.toMatchObject({
@@ -167,7 +194,10 @@ describe("MCP connection audience", () => {
       .mockResolvedValueOnce({ ...base, firstUse: true })
       .mockResolvedValueOnce(base);
     const onFirstUse = vi.fn();
-    const connections = new ConnectionAuthenticator({ authenticate }, { onFirstUse });
+    const connections = new ConnectionAuthenticator(
+      { authenticate },
+      { company: withoutCompany(), onFirstUse },
+    );
     await connections.authenticate(credential, origin + mcpResourcePath);
     await connections.authenticate(credential, origin + mcpResourcePath);
     expect(onFirstUse).toHaveBeenCalledTimes(1);
@@ -183,6 +213,7 @@ describe("stateless MCP registration", () => {
   const deploymentId = createId("deployment");
   function oauth(options: { deploymentId?: DeploymentId; formerOrigins?: string[] } = {}) {
     return new ConnectionOAuth({
+      company: withoutCompany(),
       deploymentId: options.deploymentId ?? deploymentId,
       ...(options.formerOrigins ? { formerOrigins: options.formerOrigins } : {}),
       store,

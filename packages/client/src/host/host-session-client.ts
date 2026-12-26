@@ -7,7 +7,11 @@ import { presenceSubject, sendWithPresence, type PresenceProver } from "./presen
 import { sameFields, transcriptWork } from "./thread-scope.js";
 import { homeFailureText } from "./failure-text.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
-import { unsupportedVersionCloseCode } from "@opensteer/protocol";
+import {
+  companyCapability,
+  companyGateReason,
+  unsupportedVersionCloseCode,
+} from "@opensteer/protocol";
 import type {
   PluginChange,
   PluginResourceCategory,
@@ -1439,7 +1443,9 @@ export class HttpHostClient {
     // home; it waits a bounded time for them. Every other command goes straight out.
     if (createsBrowserProfile(command))
       await this.#resources.current("browser-home", commandResourceBoundMs);
-    const baseCommand = browserProfileHomeCommand(command, this.#snapshot.browserProfileHomes);
+    const baseCommand = this.#withoutPickedForNobody(
+      browserProfileHomeCommand(command, this.#snapshot.browserProfileHomes),
+    );
     const parsedCommand = clientCommandSchema.parse(
       options?.preserveOrigin ? baseCommand : this.#withOrigin(baseCommand),
     );
@@ -1496,6 +1502,13 @@ export class HttpHostClient {
       return command;
     const origin = this.messageOrigin();
     return origin ? { ...command, origin } : command;
+  }
+
+  /** Only a Home with a company asks who picked the AI, and an older one refuses a task that says. */
+  #withoutPickedForNobody(command: HostApiCommandInput): HostApiCommandInput {
+    if (command.type !== "thread.start" || this.#snapshot.company) return command;
+    const { picked: _picked, ...rest } = command;
+    return rest;
   }
 
   #dispatchCommand(command: HostApiCommand, expectedSessionId?: AuthSessionId) {
@@ -2974,6 +2987,7 @@ export class HttpHostClient {
           taskGroups,
           executionPreferences: data.executionPreferences,
           voiceThreadId: data.settings?.voiceThreadId ?? null,
+          company: data.company ?? null,
         };
       }
       case "identity":
@@ -5783,6 +5797,15 @@ export class HttpHostClient {
         ["unsupported-version", "api-version-mismatch"].includes(error.data.reason ?? "")
       )
         return await deadline.wait(this.#diagnoseVersionRefusal());
+      // The Home waits for its company and closed this connection: it says so, not "unreachable".
+      if (error.success && error.data.reason === companyGateReason)
+        return new HostClientRequestError({
+          code: error.data.code,
+          message: error.data.message,
+          reason: companyGateReason,
+          retryable: false,
+          status: response.status,
+        });
     } catch (error) {
       // A replaced attachment should be diagnosed promptly on the next attempt;
       // an ordinary unreachable error on the same attachment keeps its cooldown.
@@ -6495,6 +6518,7 @@ function capabilityFlags(capabilities: readonly HostCapability[] | null) {
       agentImagesAvailable: capabilities ? available.has("agent-images-v1") : undefined,
       transcriptMediaAvailable: available.has("transcript-media-v1"),
       browserSignInCopyAvailable: available.has("browser-sign-in-copy-v1"),
+      companyAvailable: available.has(companyCapability),
     },
   };
 }
@@ -6588,6 +6612,7 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     doneTasks: {},
     quietTaskDays: null,
     taskGroups: null,
+    company: null,
     identityConfig: null,
     machines: [],
     deviceConnectedNotices: [],

@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { commitPersonalMutation, installPersonalMutationHooks } from "./personal-mutation.js";
@@ -18,8 +19,8 @@ async function withStore(
   }) => Promise<void>,
 ) {
   const clone = await cloneTestDatabase("host");
-  const seed = createDatabase<DatabaseSchema>({ connectionString: clone.url });
-  const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
+  const seed = ofNoCompany(createDatabase({ connectionString: clone.url }));
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   installPersonalMutationHooks(database, {
     wake() {},
     onFailure(error) {

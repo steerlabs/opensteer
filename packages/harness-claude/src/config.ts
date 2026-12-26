@@ -1,5 +1,5 @@
 import { harnessMinimumVersion } from "@opensteer/core";
-import { withoutRetiredConfigKeys } from "@opensteer/harness";
+import { AnswerTimeoutSchema, withoutRetiredConfigKeys } from "@opensteer/harness";
 import { z } from "zod";
 
 /** The oldest Claude Code the driver runs, the person's own CLI included. */
@@ -23,6 +23,7 @@ export const ClaudeHarnessConfigSchema = z.preprocess(
     "startupTimeoutMs",
   ]),
   z.strictObject({
+    answerTimeoutMs: AnswerTimeoutSchema,
     /** Optional AWS profile name for Amazon Bedrock accounts. */
     awsProfile: z.string().trim().min(1).max(128).optional(),
     /** Optional AWS region for Amazon Bedrock accounts (e.g. us-east-1). */

@@ -73,3 +73,31 @@ export const mockPluginScenarios = [
   "update-failed",
   "connect",
 ] as const satisfies readonly MockPluginScenario[];
+
+/** Every standing of a Home with a company (`?mock-company=` on web). */
+export const mockCompanyScenes = [
+  "none",
+  "joined",
+  /** Every limit the rules can set. */
+  "limited",
+  /** Instructions only, and no limit. */
+  "plain",
+  "problems",
+  /** IT took the key of its AI account away, and no other may be used. */
+  "no-key",
+  "waiting",
+  "no-rules",
+  "join-again",
+  /** A company joined by choice ended access: said once. */
+  "ended",
+  /** The System folder can't be used. */
+  "untrusted",
+  /** Rules IT put on the computer, without a server. */
+  "folder",
+  /** A locked computer that has not joined: the gate. */
+  "locked",
+  "locked-failed",
+  "locked-ended",
+  "locked-joined",
+] as const;
+export type MockCompanyScene = (typeof mockCompanyScenes)[number];

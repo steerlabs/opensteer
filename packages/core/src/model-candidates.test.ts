@@ -1,4 +1,5 @@
-import { applyModelAccess, AllowedModelsSchema } from "./execution-preferences.js";
+import { AllowedModelsSchema } from "./execution-preferences.js";
+import { applyModelAccess } from "./model-selection.js";
 import { describe, expect, it } from "vitest";
 import {
   AgentHomeSettingsSchema,
@@ -92,7 +93,11 @@ describe("automatic model resolver", () => {
   it("skips restricted explicit, light and original models and chooses an allowed fallback", () => {
     const denied = account();
     const allowed = account("claude");
-    const rules = AllowedModelsSchema.parse([{ providerId: "anthropic" }]);
+    const rules = {
+      account: { providedBy: null, models: null },
+      allowed: AllowedModelsSchema.parse([{ providerId: "anthropic" }]),
+      policy: null,
+    };
     const first = {
       ...denied,
       catalog: applyModelAccess({ ...denied.catalog!, lightModel: selection() }, rules),

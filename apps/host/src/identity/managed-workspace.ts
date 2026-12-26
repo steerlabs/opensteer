@@ -270,6 +270,8 @@ export function managedWorkspaceComputer(
       "isAttached" | "areAgentsStopped" | "isRunnerConnected" | "agentsStoppedSince"
     >;
     readonly reread: () => void;
+    /** Whether the computer may come in once it is awake; nobody starts it to be turned away. */
+    readonly mayWake?: () => boolean;
     /** The computer is off, not asleep, until it connects again. */
     readonly refused: () => void;
     /** It slept, and comes back without what was open. */
@@ -282,7 +284,7 @@ export function managedWorkspaceComputer(
     if (status !== undefined && refusesWake(status)) options.refused();
     return status;
   };
-  const { runners } = options;
+  const { runners, mayWake = () => true } = options;
 
   // Read the latest consumed enrollment before checking its access. Removing it
   // or turning Agents off must never make an older connection eligible again.
@@ -333,7 +335,7 @@ export function managedWorkspaceComputer(
     );
     if (row.requestFingerprint !== requestFingerprint) return;
     const enabled = !row.agentsOff && !runners.agentsStoppedSince(row.runnerId);
-    const canWake = enabled && !runners.isRunnerConnected(row.runnerId);
+    const canWake = enabled && mayWake() && !runners.isRunnerConnected(row.runnerId);
     if (purpose === "wake" && !canWake) return;
     return {
       environmentId: row.environmentId,
@@ -415,7 +417,7 @@ export function managedWorkspaceComputer(
     onPending: managedWorkspaceWake(
       {
         ...options,
-        disconnected: (id) => !runners.isAttached(id) && !runners.areAgentsStopped(id),
+        disconnected: (id) => mayWake() && !runners.isAttached(id) && !runners.areAgentsStopped(id),
         enrollment: async (environments) => {
           const row = await workspaceEnrollments(options.database, options.mainEnvironment)
             .where("executionEnvironments.id", "in", environments)

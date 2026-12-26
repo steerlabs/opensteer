@@ -24,6 +24,10 @@ import {
   CommandIdSchema,
   OpensteerError,
   agentGrantAccess,
+  accountAnswer,
+  accountRefusal,
+  enforceableAccessMode,
+  notAllowedBy,
   type ContentPart,
   placeInputFailure,
   runnerAgentToolsFailure,
@@ -76,6 +80,7 @@ import {
   type RunnerCommand,
   type RunWorkspace,
   type RunAttachmentPlan,
+  companySkillsPackageId,
   runAttachmentInventoryMaxEntries,
   codeSkillCapability,
   managerSkillCapability,
@@ -84,6 +89,7 @@ import {
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { BrowserService } from "../browser/browser-service.js";
+import { accountGone } from "../company/company-limits.js";
 import {
   openRequestResponse,
   type RequestResponseVault,
@@ -183,6 +189,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
   readonly #executionLeaseMs: number;
   readonly #executionNow: () => number;
   readonly #store: OpensteerStore;
+  readonly #companyAccountSettled: (id: HarnessInstanceId) => boolean;
   readonly #catalogs: HarnessCatalogRecorder;
   readonly #automationSecrets: Pick<AutomationSecrets, "values"> | undefined;
   readonly #triggerControlTokens: TriggerControlTokenService;
@@ -241,6 +248,8 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       capabilities: RunToolCapabilities,
     ) => void;
     readonly store: OpensteerStore;
+    /** `CompanyAccounts.isSettled`. */
+    readonly companyAccountSettled?: (id: HarnessInstanceId) => boolean;
     readonly catalogs?: HarnessCatalogRecorder;
     readonly automationSecrets?: Pick<AutomationSecrets, "values">;
     readonly triggerControlTokens: TriggerControlTokenService;
@@ -268,6 +277,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     this.#executionLeaseMs = options.executionLeaseMs;
     this.#executionNow = options.executionClock?.now ?? (() => Date.now());
     this.#store = options.store;
+    this.#companyAccountSettled = options.companyAccountSettled ?? (() => true);
     this.#catalogs = options.catalogs ?? options.store;
     this.#triggerControlTokens = options.triggerControlTokens;
     this.#triggers = options.triggers;
@@ -384,6 +394,10 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       return;
     }
     if (!command.runId) throw new CommandDispatchError("Run command is missing its run", "failed");
+    // Everything below is planned under these rules, and the send checks that they still hold.
+    const company = this.#store.company.current;
+    // Claimed just before: like all new work it waits, and is not refused for its account.
+    if (company?.suspended) throw homeWorkWaitingHeld();
     const context = await this.#store.loadRunDispatchContext(command.id);
     this.#onRunAdmitted(context.thread.id);
     const assignment = context.run.assignmentId
@@ -393,6 +407,16 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       throw new CommandDispatchError("This task assignment is no longer open.", "failed");
     }
     const harness = await this.#store.getHarnessInstance(context.run.harnessInstanceId);
+    if (harness?.providedBy && harness.removedAt)
+      throw new CommandDispatchError(
+        accountGone({ ...harness, providedBy: harness.providedBy }, company, "waiting"),
+        "failed",
+      );
+    // The rules answer before its engine, which would only say that nobody is signed in.
+    const refusal =
+      harness &&
+      accountRefusal(this.#store.company.account(harness.providedBy), company?.policy ?? null);
+    if (refusal) throw new CommandDispatchError(refusal, "failed");
     if (!harness?.enabled || harness.environmentId !== command.environmentId) {
       throw new CommandDispatchError("The selected AI engine is no longer available.", "failed");
     }
@@ -436,24 +460,33 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
         );
       }
     };
+    // A company's account may be between two sign-ins just now, and nobody here could help that.
+    const provided = harness.providedBy !== null;
+    const settled = () => !provided || this.#companyAccountSettled(harness.id);
+    const unready = (catalog: Exclude<HarnessInstanceCatalog, { status: "ready" }>) => {
+      const answer = accountAnswer(harness, catalog);
+      return settled()
+        ? accountNotReady(!provided && !context.voiceCall && !context.run.maintenance, answer)
+        : new CommandDispatchError(answer.detail, "retry");
+    };
     // Both cached and live Runner catalogs are independent of the Home's current limits.
-    const allowed = await this.#store.getAllowedModels();
+    const access = (await this.#store.getModelAccess())(harness);
     const cachedCatalog = this.#runners.cachedHarnessCatalog?.(environmentId, inspection);
     let catalog: HarnessInstanceCatalog | undefined =
       cachedCatalog?.status === "ready" ? cachedCatalog : await inspectCatalog();
     // Inspection answers with nothing only once the Runner has gone.
     if (!catalog) throw new CommandDispatchError("Runner is offline", "retry");
-    if (catalog.status !== "ready") throw accountNotReady(context, catalog);
+    if (catalog.status !== "ready") throw unready(catalog);
     // The selection was admitted against the catalog of whichever engine
     // release answered then; the one that runs it now fills in its defaults. A
     // cached catalog that says no is read again once.
     const { modelSelection: chosen } = context.run;
-    let admitted = matchModelSelection(catalog.models, chosen, "saved", allowed);
+    let admitted = matchModelSelection(catalog.models, chosen, "saved", access);
     if (admitted.kind === "model-unavailable" && catalog === cachedCatalog) {
       catalog = await inspectCatalog(true);
       if (!catalog) throw new CommandDispatchError("Runner is offline", "retry");
-      if (catalog.status !== "ready") throw accountNotReady(context, catalog);
-      admitted = matchModelSelection(catalog.models, chosen, "saved", allowed);
+      if (catalog.status !== "ready") throw unready(catalog);
+      admitted = matchModelSelection(catalog.models, chosen, "saved", access);
     }
     if (admitted.kind === "model-unavailable")
       throw new CommandDispatchError(admitted.reason, "failed");
@@ -568,7 +601,16 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     });
     const lineageGrant = authority.agentConnection?.grant;
     const selectedGrant = lineageGrant?.scope === "selected" ? lineageGrant : undefined;
-    const runAccessMode = authority.agentConnection ? authority.mode : context.run.accessMode;
+    const ceiling = company?.policy?.access ?? null;
+    const runAccessMode =
+      ceiling === null
+        ? authority.mode
+        : enforceableAccessMode(
+            this.#runners.harnessAccessModes(environmentId, harness.driverKind),
+            authority.mode,
+            ceiling,
+          );
+    if (!runAccessMode) throw new CommandDispatchError(notAllowedBy(company!.policy!), "failed");
     // A selected lineage reads only the places its grant reaches, in every message it is sent.
     const filterPart = selectedGrant
       ? await grantedContent(this.#store.database, command.requestedBy, selectedGrant, parts)
@@ -649,6 +691,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
     const pinnedPlugins = (await this.#pluginVersions(command.requestedBy)).filter(
       (plugin) =>
         !selectedGrant ||
+        plugin.pluginId === companySkillsPackageId ||
         agentGrantAccess(selectedGrant, {
           kind: "plugin",
           target: { kind: "installed", pluginId: plugin.pluginId },
@@ -670,6 +713,7 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
       chat: context.thread.chat,
       personalContext: context.personalContext,
       accessMode: runAccessMode,
+      company,
       withoutCodeSkill: !identity.capabilities.includes(codeSkillCapability),
       managerSkill: identity.capabilities.includes(managerSkillCapability),
       ...(toolExposure ? { toolExposure } : {}),
@@ -891,6 +935,12 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
             throw error;
           }
         }
+        // Dispatched again, it is planned under the rules in force then, or refused by them.
+        if (this.#store.company.current !== company || !settled())
+          throw new CommandDispatchError(
+            "What your company gives or allows changed while the Run was being prepared.",
+            "retry",
+          );
         // The Runner can report placement before the engine emits run.started.
         // Subscribe before sending, keeping the grant check last.
         await this.#onRunBound?.(context.run.id, binding.bindingGeneration);
@@ -1280,6 +1330,13 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
           runnerCommand,
           signal,
           async () => {
+            // A Run goes on under the rules it started with. It is given nothing more to do on an
+            // account or model the company does not allow any more.
+            const refusal = await this.#store.companyModelRefusal(
+              steer.run.harnessInstanceId,
+              steer.run.modelSelection,
+            );
+            if (refusal) throw new CommandDispatchError(refusal, "failed");
             if (!steer.message.content.some((part) => part.type !== "text")) return;
             const harness = await this.#store.getHarnessInstance(steer.run.harnessInstanceId);
             if (!harness?.enabled || harness.environmentId !== steer.run.environmentId) {
@@ -1354,10 +1411,10 @@ export class HostCommandDispatcher implements DurableCommandDispatcher {
  * `isAvailable` holds it. A call can't wait, and a compaction nobody wrote is not worth it.
  */
 function accountNotReady(
-  { run, voiceCall }: Awaited<ReturnType<OpensteerStore["loadRunDispatchContext"]>>,
+  canWait: boolean,
   { detail, status }: Exclude<HarnessInstanceCatalog, { status: "ready" }>,
 ): CommandDispatchError {
-  if (status === "authentication-required" && !voiceCall && !run.maintenance)
+  if (status === "authentication-required" && canWait)
     return new CommandDispatchError(detail, "held", { provenNotStarted: true });
   return new CommandDispatchError(
     detail,

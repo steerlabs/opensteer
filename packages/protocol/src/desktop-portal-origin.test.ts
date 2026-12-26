@@ -33,6 +33,19 @@ describe("the Opensteer website the Mac opens for checkout", () => {
       );
   });
 
+  it("opens a company's join on loopback where a Home starts it, with its ticket alone", () => {
+    const launch = "http://127.0.0.1:4310/v1/integration-authorizations/iat_1/launch?ticket=t";
+    expect(desktopExternalUrlAllowed(launch)).toBe(true);
+    for (const value of [
+      launch.replace("127.0.0.1", "private.example"),
+      launch.replace("launch", "callback"),
+      launch.replace("?ticket=t", ""),
+      launch + "&url=https://evil.example",
+      launch + "#extra",
+    ])
+      expect(desktopExternalUrlAllowed(value), value).toBe(false);
+  });
+
   it("opens a development website's checkout on loopback, and nothing else there", () => {
     expect(desktopExternalUrlAllowed("http://127.0.0.1:4310/cloud-computer/checkout")).toBe(true);
     expect(desktopExternalUrlAllowed("http://127.0.0.1:4310/cloud-computer/checkout?x=1")).toBe(

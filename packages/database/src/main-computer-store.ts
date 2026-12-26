@@ -21,6 +21,8 @@ import { jsonValue } from "./store-primitives.js";
  * - `moved`: the Account moved Opensteer to another computer. Final.
  */
 export type MainComputerStanding = "ok" | "waiting-to-confirm" | "moving" | "moved";
+/** The same for everything that may hold work: `company` waits for the person's company. */
+type HomeStanding = MainComputerStanding | "company";
 
 export type MainComputerRow = Selectable<MainComputerTable>;
 
@@ -128,12 +130,15 @@ export const homeWaitingReason = "home-waiting";
  * stays queued and goes on by itself once the Home may start work again.
  */
 export class HomeWorkWaiting extends OpensteerError {
-  readonly standing: Exclude<MainComputerStanding, "ok">;
-  constructor(standing: Exclude<MainComputerStanding, "ok">, message?: string) {
+  readonly standing: Exclude<HomeStanding, "ok">;
+  constructor(standing: Exclude<MainComputerStanding, "ok">, message?: string);
+  /** The company's hold says why itself (`companyHold`). */
+  constructor(standing: "company", message: string);
+  constructor(standing: Exclude<HomeStanding, "ok">, message?: string) {
     super({
       code: "conflict",
       reason: homeWaitingReason,
-      message: message ?? standingMessages[standing],
+      message: message ?? standingMessages[standing as Exclude<MainComputerStanding, "ok">],
       retryable: standing !== "moved",
     });
     this.name = "HomeWorkWaiting";

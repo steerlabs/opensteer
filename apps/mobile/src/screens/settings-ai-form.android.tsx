@@ -78,7 +78,9 @@ export function AiSettingsForm(
     <>
       <Section>
         <LinkRow onPress={() => props.onChooseModel?.()} title="Choose account and model" />
-        {props.onSetUpAi ? <LinkRow onPress={() => props.onSetUpAi?.()} title="Add an AI" /> : null}
+        {props.onSetUpAi && !props.aiAccounts?.addRefused ? (
+          <LinkRow onPress={() => props.onSetUpAi?.()} title="Add an AI" />
+        ) : null}
       </Section>
       {props.aiAccounts ? (
         <Accounts
@@ -139,6 +141,11 @@ function Accounts({
         <Footer link={form.line.link ?? null} text={form.line.text} tone={form.line.tone} />
       )}
       <Computer form={form} />
+      {form.addRefused === null ? null : (
+        <Section>
+          <LinkRow detail={form.addRefused} title="Add account" />
+        </Section>
+      )}
       {form.groups.map((group) => (
         <Section key={group.driverKind} title={group.name}>
           <EngineStatusRows driverKind={group.driverKind} form={form} status={group.status} />
@@ -216,7 +223,9 @@ function Computer({ form }: { readonly form: AiSettingsAccounts }): ReactNode {
           title="Refresh all"
         />
       )}
-      {form.onAddComputer === undefined ? null : (
+      {form.onAddComputer === undefined ? null : form.addComputerRefused ? (
+        <LinkRow detail={form.addComputerRefused} title="Add a computer" />
+      ) : (
         <LinkRow onPress={() => form.onAddComputer?.()} title="Add a computer" />
       )}
     </Section>

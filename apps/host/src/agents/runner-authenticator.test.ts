@@ -1,3 +1,4 @@
+import { withoutCompany } from "@opensteer/database/test-support/company";
 import { createId, DeviceIdSchema, OpensteerError } from "@opensteer/core";
 import { RunnerBootIdSchema } from "@opensteer/protocol";
 import {
@@ -356,6 +357,7 @@ describe("RunnerAuthenticator enrollment issuance", () => {
     const authenticator = new RunnerAuthenticator({
       issuancePrivateKey: pair.privateKey,
       store: {
+        company: withoutCompany(),
         runnerForAuthentication: async () => ({
           allowedModules: ["browser"],
           connectionGeneration: 3,
@@ -420,7 +422,7 @@ describe("RunnerAuthenticator identity refusals", () => {
   function authenticatorFor(runner: Record<string, unknown> | null) {
     return new RunnerAuthenticator({
       issuancePrivateKey: generateKeyPairSync("ed25519").privateKey,
-      store: { runnerForAuthentication: async () => runner } as never,
+      store: { company: withoutCompany(), runnerForAuthentication: async () => runner } as never,
     });
   }
 
@@ -493,6 +495,7 @@ describe("RunnerAuthenticator identity refusals", () => {
     const authenticator = new RunnerAuthenticator({
       issuancePrivateKey: generateKeyPairSync("ed25519").privateKey,
       store: {
+        company: withoutCompany(),
         authenticateRunnerConnection,
         runnerForAuthentication: async () => ({
           ...enrolled,
@@ -533,6 +536,7 @@ describe("RunnerAuthenticator identity refusals", () => {
         issuancePrivateKey: generateKeyPairSync("ed25519").privateKey,
         temporaryRunnerAdmitted: admitted,
         store: {
+          company: withoutCompany(),
           authenticateRunnerConnection: async () => ({
             ...enrolled,
             ephemeral,

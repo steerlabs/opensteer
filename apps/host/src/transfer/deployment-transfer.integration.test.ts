@@ -1,3 +1,5 @@
+import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import {
@@ -75,6 +77,9 @@ import {
   type ArchiveManifest,
 } from "@opensteer/deployment-archive";
 import { personalCredentialKeySource } from "@opensteer/shared/processSecrets";
+import { testHome } from "../company/company-home.test-support.js";
+import { copiedCompanyServer } from "../company/company-server.test-support.js";
+import { CompanyService } from "../company/company-service.js";
 import { CredentialService, loadOrCreateCredentialKey } from "../identity/credential-service.js";
 import { loadOrCreateHostKeys } from "../identity/host-keys.js";
 import { PluginHosting } from "../plugins/plugin-hosting.js";
@@ -110,11 +115,13 @@ const wholeLoopMs = 180_000;
 async function emptyDatabase(): Promise<{ url: string; database: Kysely<DatabaseSchema> }> {
   const clone = await cloneTestDatabase("host");
   const { database } = await ownTestDatabaseProducer(clone.url, async () => {
-    const database = createDatabase({
-      connectionString: clone.url,
-      applicationName: "opensteer-transfer-test",
-      maxConnections: 2,
-    });
+    const database = ofNoCompany(
+      createDatabase({
+        connectionString: clone.url,
+        applicationName: "opensteer-transfer-test",
+        maxConnections: 2,
+      }),
+    );
     return { database, close: () => database.destroy() };
   });
   await sql`drop schema public cascade; create schema public`.execute(database);
@@ -1548,11 +1555,13 @@ it(
       };
 
       // Seed an active Account link so the runtime's lease keeper runs and a move can begin.
-      const setupDb = createDatabase({
-        connectionString: clone.url,
-        applicationName: "opensteer-mac-key-export-setup",
-        maxConnections: 1,
-      });
+      const setupDb = ofNoCompany(
+        createDatabase({
+          connectionString: clone.url,
+          applicationName: "opensteer-mac-key-export-setup",
+          maxConnections: 1,
+        }),
+      );
       try {
         const now = new Date();
         await setupDb
@@ -1928,7 +1937,7 @@ it.each(["connect", "off"] as const)(
 );
 
 it(
-  "waits for the owner before starting plugins, their updates and removals, hosted jobs, usage-limit recovery, following tasks and interface updates",
+  "waits for the owner before asking the company and starting plugins, their updates and removals, hosted jobs, usage-limit recovery, following tasks and interface updates",
   async () => {
     const directory = await mkdtemp(join(tmpdir(), "restore-background-"));
     const clone = await cloneTestDatabase("host");
@@ -1943,6 +1952,7 @@ it(
       }
       await prepareRestoredDeployment(config);
       const starts = [
+        vi.spyOn(CompanyService.prototype, "start"),
         vi.spyOn(PluginService.prototype, "start"),
         vi.spyOn(PluginHosting.prototype, "resume"),
         vi.spyOn(PluginPublisher.prototype, "finishRemovals"),
@@ -1994,6 +2004,94 @@ it(
         for (const spy of [...starts, ...updates, ...wakes]) spy.mockRestore();
       }
     } finally {
+      await clone.drop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  wholeLoopMs,
+);
+
+it(
+  "restores a company's Home that asks the company nothing before Resume, and once after it",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "restore-company-"));
+    const clone = await cloneTestDatabase("host");
+    const company = await copiedCompanyServer();
+    const config = privateMachineHostConfig(await freePort(), directory, clone.url);
+    try {
+      await mkdir(config.personal!.agentHome, { recursive: true });
+      const original = await createHostRuntime(config, { logger: false });
+      try {
+        await claimPrivateMachineOwner(original, config);
+        const { database } = original.store;
+        const owner = await database.selectFrom("users").select("id").executeTakeFirstOrThrow();
+        const deployment = await database
+          .selectFrom("deployments")
+          .select("activeHostInstanceId")
+          .executeTakeFirstOrThrow();
+        const key = await loadOrCreateCredentialKey({ dataDirectory: directory });
+        const home = testHome({
+          database,
+          owner: owner.id,
+          vault: new AesGcmSecretVault(new StaticEncryptionKeyProvider(new Map([[1, key]]), 1)),
+        });
+        home.instance = deployment.activeHostInstanceId;
+        home.clock.pass(Date.now() - home.clock.wall());
+        await company.rules({ name: "Acme" });
+        await home.start();
+        try {
+          expect(await home.join(company)).toMatchObject({ joined: true });
+        } finally {
+          await home.service.close();
+        }
+      } finally {
+        await original.close();
+      }
+      await prepareRestoredDeployment(config);
+      const before = company.seen.length;
+      const asked = () => company.seen.slice(before).map(({ path }) => path);
+      const load = vi.spyOn(CompanyService.prototype, "load");
+      const accounts = vi.spyOn(CompanyService.prototype, "reportAccounts");
+      try {
+        const runtime = await createHostRuntime(config, {
+          logger: false,
+          company: { folder: { read: async () => ({ kind: "none" }) } },
+        });
+        try {
+          const headers = await claimPrivateMachineOwner(runtime, config);
+          const restoreId = (await readMainComputer(runtime.store.database))?.restoreId;
+          expect(restoreId).toBeTruthy();
+          const service = load.mock.instances[0] as CompanyService;
+          await service.settled();
+          expect(service.state()).toMatchObject({ name: "Acme" });
+          expect(asked()).toEqual([]);
+          // Nor does a pass over the company's AI accounts run.
+          expect(accounts).not.toHaveBeenCalled();
+          const response = await runtime.app.inject({
+            method: "POST",
+            url: "/v1/rpc/commands.dispatch",
+            headers,
+            payload: {
+              type: "mainComputer.restore.resume",
+              restoreId,
+              idempotencyKey: randomUUID(),
+            },
+          });
+          expect(response.statusCode, response.body).toBe(200);
+          await vi.waitFor(() => expect(asked()).toEqual(["POST /check-in"]), { timeout: 10_000 });
+          await vi.waitFor(() => expect(accounts).toHaveBeenCalled(), { timeout: 10_000 });
+          await service.settled();
+          expect(asked()).toEqual(["POST /check-in"]);
+          expect(service.state()).toMatchObject({ status: "active", problem: null });
+        } finally {
+          await runtime.close();
+        }
+      } finally {
+        load.mockRestore();
+        accounts.mockRestore();
+      }
+    } finally {
+      await company.close();
       await clone.drop();
       await rm(directory, { recursive: true, force: true });
     }

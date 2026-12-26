@@ -7363,6 +7363,41 @@ test("a group is made, moved and deleted in place, with nothing ever drawn out o
   }
 });
 
+test("only a Home with a company is told whether the person picked the AI, and nobody waits for it", async () => {
+  const mock = new MockHostClient({ latencyMs: 0 });
+  const host = new MockPersonalHost(mock);
+  try {
+    for (const scene of ["plain", "none"] as const) {
+      mock.mockCompany(scene);
+      const starts: string[] = [];
+      const client = new HttpHostClient({
+        baseUrl: "http://scoped-host",
+        // What the Home can do is not known yet.
+        capabilities: () => new Promise(() => {}),
+        fetch: async (input, init) => {
+          if (typeof init?.body === "string" && init.body.includes('"thread.start"'))
+            starts.push(init.body);
+          return host.fetch(input, init);
+        },
+        webSocketFactory: host.connect,
+      });
+      void client.load();
+      await vi.waitFor(() => expect(client.getSnapshot().personalSettings).not.toBeNull());
+      await client.dispatch({
+        type: "thread.start",
+        content: [{ type: "text", text: "Compile the app" }],
+        idempotencyKey: `company-${scene}`,
+        picked: false,
+      });
+      expect(starts).toHaveLength(1);
+      expect(starts[0]!.includes('"picked":false')).toBe(scene === "plain");
+      client.dispose();
+    }
+  } finally {
+    host.dispose();
+  }
+});
+
 test("a shell past the saved row limit can resume in memory without saving a partial list", () => {
   const f = fixture();
   const start = f.shellSnapshot();

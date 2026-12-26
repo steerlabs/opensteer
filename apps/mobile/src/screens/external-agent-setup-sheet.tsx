@@ -45,6 +45,8 @@ export function ConnectAgentSheet(props: {
   readonly address: string | null;
   /** The connection this sheet was waiting for, once it exists. */
   readonly connected: { readonly label: string } | null;
+  /** The company takes no agents from outside: said in place of how to connect one. */
+  readonly refused: string | null;
   /** Something was copied or opened: the sheet waits for the agent to ask. */
   readonly waiting: boolean;
   /** A sign-in that arrived while it was open without being expected, to review. */
@@ -84,6 +86,8 @@ export function ConnectAgentSheet(props: {
             </>
           ) : props.connected !== null ? (
             <Connected label={props.connected.label} />
+          ) : props.refused !== null ? (
+            <AppText role="body">{props.refused}</AppText>
           ) : reach.kind === "off" && reach.thisComputer === null ? (
             <SignIn onSignIn={props.onSignIn} />
           ) : (

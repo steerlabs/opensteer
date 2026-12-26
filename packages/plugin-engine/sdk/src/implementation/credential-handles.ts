@@ -725,6 +725,7 @@ export const credentialFetch = (request: Request, outbound: CredentialOutbound) 
     .then((response) => hostApiDocument(request, response, outbound.hostApi))
     .catch((error: unknown) => {
       if (Schema.is(NetworkUnreachable)(error)) return networkUnreachableResponse(error);
+      if (Schema.is(NetworkRefused)(error)) return networkRefusalResponse(error);
       throw error;
     });
 
@@ -765,10 +766,10 @@ const hostApiDocument = async (
 
 /**
  * The host's network failed to send. The app's own cancellation keeps its error, so the app's
- * `fetch` rejects with the abort it asked for.
+ * `fetch` rejects with the abort it asked for; so does an address the network refused by itself.
  */
 const sendFailed = (signal: AbortSignal) => (error: unknown) => {
-  throw signal.aborted ? error : new NetworkUnreachable();
+  throw signal.aborted || Schema.is(NetworkRefused)(error) ? error : new NetworkUnreachable();
 };
 
 /**

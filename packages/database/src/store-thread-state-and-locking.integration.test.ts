@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { lockRunProjectionRows, lockThreadProviderSession } from "./run-projection-locks.js";
 import { pauseAfterLock } from "./lock-race.test-support.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
@@ -25,7 +26,7 @@ describeStore("PostgreSQL store", (it) => {
     storeFixture,
   }) => {
     const { database, startRunFixture } = storeFixture;
-    await using other = createDatabase({ connectionString: storeFixture.databaseUrl });
+    await using other = ofNoCompany(createDatabase({ connectionString: storeFixture.databaseUrl }));
     const run = await startRunFixture("many-retired-projection-rows");
     const { providerSessionId } = await database
       .selectFrom("runs")
@@ -1097,7 +1098,7 @@ describeStore("PostgreSQL store", (it) => {
           }
         },
       });
-      const racingStore = new OpensteerStore(racingDatabase);
+      const racingStore = new OpensteerStore(ofNoCompany(racingDatabase));
       const racingTriggers = new TriggerStore(racingDatabase);
       const release = Promise.withResolvers<void>();
       const held = Promise.withResolvers<void>();

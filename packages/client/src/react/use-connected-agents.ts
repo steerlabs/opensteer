@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { HostClient, HostSnapshot } from "../host/client.js";
-import { useHostSelector } from "./use-host-snapshot.js";
+import type { HeldConnection } from "../host/connected-agent-view.js";
+import { companyRefuses } from "../host/from-company.js";
+import { useHostSelector, useHostSelectorWhen } from "./use-host-snapshot.js";
 import { connectedAgentsClient, type ConnectedAgentsSnapshot } from "../host/connected-agents.js";
 import { agentSignInsRead } from "../host/agent-sign-in.js";
-import type { AgentConnectionPendingSignIn } from "@opensteer/protocol";
+import type { AgentConnectionListing, AgentConnectionPendingSignIn } from "@opensteer/protocol";
 import { useClientRead } from "./use-client-read.js";
 const empty: ConnectedAgentsSnapshot = {
   connections: null,
@@ -17,6 +19,7 @@ const empty: ConnectedAgentsSnapshot = {
 };
 const detachedSubscribe = () => () => {};
 const detachedSnapshot = () => empty;
+const selectRefused = ({ company }: HostSnapshot) => companyRefuses(company, "agents");
 
 /** Mounted by Settings and the Agents door while open; construction and Host attachment read nothing. */
 export function useConnectedAgents(client: HostClient | null) {
@@ -27,8 +30,17 @@ export function useConnectedAgents(client: HostClient | null) {
     resource?.getSnapshot ?? detachedSnapshot,
     resource?.getSnapshot ?? detachedSnapshot,
   );
+  const refused = useHostSelectorWhen(client, client !== null, selectRefused, null);
+  const connections = useMemo(
+    (): readonly HeldConnection<AgentConnectionListing>[] | null =>
+      refused && state.connections
+        ? state.connections.map((connection) => ({ ...connection, refused }))
+        : state.connections,
+    [refused, state.connections],
+  );
   return {
     ...state,
+    connections,
     refresh: resource?.refresh,
     revoke: resource?.revoke,
     update: resource?.update,

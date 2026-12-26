@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import {
   createId,
   ReplyTargetSchema,
@@ -41,7 +42,7 @@ const ended = threadInputDelivery({
 
 beforeEach(async () => {
   clone = await cloneTestDatabase("host");
-  database = createDatabase({ connectionString: clone.url });
+  database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   await sql.raw(emptyPublicSchema()).execute(database);
 });
 
@@ -644,7 +645,7 @@ describe("the resource revisions 0038 created", () => {
     const upgraded = await revisionCatalog(database);
 
     const fresh = await cloneTestDatabase("host");
-    const freshDatabase = createDatabase({ connectionString: fresh.url });
+    const freshDatabase = ofNoCompany(createDatabase({ connectionString: fresh.url }));
     try {
       await sql.raw(emptyPublicSchema()).execute(freshDatabase);
       await migrateToLatest(freshDatabase);

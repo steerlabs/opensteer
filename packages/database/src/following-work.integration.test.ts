@@ -153,7 +153,18 @@ describeStore("work that follows the main computer", (test) => {
         accounts,
         after: null,
       });
-    expect(await place(new Map())).toMatchObject({ placed: 0 });
+    // Its account has no counterpart there yet, or was not even looked for: the next round is due.
+    expect(await place(new Map([[task.harnessInstance.id, null]]))).toMatchObject({ placed: 0 });
+    const matchedAgain = { code: "conflict", retryable: true };
+    await expect(place(new Map())).rejects.toMatchObject(matchedAgain);
+    // So it is when the counterpart was removed since.
+    const gone = await account(f, there.environmentId, task.harnessInstance.id);
+    await f.database
+      .updateTable("harnessInstances")
+      .set({ removedAt: new Date() })
+      .where("id", "=", gone.get(task.harnessInstance.id)!.harnessInstanceId)
+      .execute();
+    await expect(place(gone)).rejects.toMatchObject(matchedAgain);
     const accounts = await account(f, there.environmentId, task.harnessInstance.id);
     expect(await place(accounts)).toMatchObject({ placed: 1 });
     expect(await place(accounts)).toEqual({ last: null, placed: 0 });

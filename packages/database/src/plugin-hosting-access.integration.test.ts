@@ -5,6 +5,8 @@ import { PluginStore } from "./plugin-store.js";
 import { PluginHostingStore } from "./plugin-hosting-store.js";
 import { publishTestPlugin } from "./plugin-publication.test-support.js";
 import { appUnifiedHostedPublishingMigrationName } from "./app-unified-hosted-migration.js";
+import { companyOf } from "./company.js";
+import { ofNoCompany, putCompanyInForce } from "./company.test-support.js";
 import { createDatabase } from "./connection.js";
 import { migrateToLatest, migrationProvider } from "./migrations.js";
 import { installPersonalMutationHooks } from "./personal-mutation.js";
@@ -15,8 +17,8 @@ import { cloneTestDatabase } from "./test-database.test-support.js";
 /** A Home with one publisher and the store's unified cloud sharing, for one test; dropped after. */
 async function sharing(test: (fixture: Awaited<ReturnType<typeof setUp>>) => Promise<void>) {
   const clone = await cloneTestDatabase("host");
-  const seed = createDatabase<DatabaseSchema>({ connectionString: clone.url });
-  const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
+  const seed = ofNoCompany(createDatabase({ connectionString: clone.url }));
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   installPersonalMutationHooks(database, {
     wake() {},
     onFailure(error) {
@@ -95,7 +97,7 @@ async function setUp(seed: Kysely<DatabaseSchema>, database: Kysely<DatabaseSche
 
 it("keeps hosted releases and cloud links when retiring local Home links at upgrade", async () => {
   const clone = await cloneTestDatabase("host");
-  const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   try {
     await sql`drop schema public cascade; create schema public`.execute(database);
     await migrateToLatest(database, {
@@ -221,6 +223,29 @@ it("requires cloud publication before granting share links, respects expiry, and
     expect(await listed()).toEqual({ [appId]: true, [other]: false });
   }));
 
+it("grants no link to a plugin of the company's, also one that became its in the meantime", () =>
+  sharing(async ({ store, p, page, markHosted, grant, database }) => {
+    const appId = await page("first");
+    await markHosted(appId, "static");
+    const source = (value: object) =>
+      database
+        .updateTable("plugins")
+        .set({ source: JSON.stringify(value) as never })
+        .where("id", "=", appId)
+        .execute();
+    const mine = { origin: "catalog", id: "notes", installed: { version: 1, digest: "one" } };
+    await source(mine);
+    putCompanyInForce(database, { name: "Acme", plugins: { notes: { catalog: "notes" } } });
+    const own = await grant(appId, "grant-own");
+    await source({ ...mine, company: { key: "notes", own: true } });
+    await expect(grant(appId, "grant-given")).rejects.toMatchObject({
+      reason: "company-managed",
+      message: "Acme manages this plugin, so it can't be shared here.",
+    });
+    expect((await store.access(p.userId, [appId])).map(({ id }) => id)).toEqual([own.accessId]);
+    companyOf(database).set(null);
+  }));
+
 it("ends entries one by one or all at once, preserves cloud links across local republish, and removes with the app", () =>
   sharing(async ({ p, store, scope, page, markHosted, grant, database }) => {
     const appId = await page("first");
@@ -296,8 +321,8 @@ it("ends entries one by one or all at once, preserves cloud links across local r
 
 it("records who granted an entry as the command ledger records a sender, and shows the owner the live ones", async () => {
   const clone = await cloneTestDatabase("host");
-  const seed = createDatabase<DatabaseSchema>({ connectionString: clone.url });
-  const database = createDatabase<DatabaseSchema>({ connectionString: clone.url });
+  const seed = ofNoCompany(createDatabase({ connectionString: clone.url }));
+  const database = ofNoCompany(createDatabase({ connectionString: clone.url }));
   try {
     const p = await seedPrivatePublisher(seed);
     const store = new PluginHostingStore(database);

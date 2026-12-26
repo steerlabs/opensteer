@@ -57,6 +57,7 @@ const account = (
     harnessInstanceId: id,
     id,
     name,
+    providedBy: null,
     removedAt: null,
     sourceId: "openai",
     stateKind,
@@ -99,6 +100,7 @@ const home = (
   const withdrawn = vi.fn(async () => undefined);
   const work = new FollowingWork({
     accountsKnown: () => now.connected && now.known,
+    companyAccounts: async () => undefined,
     connectedBoot: () => (now.connected ? "boot" : null),
     onAccountAdded: () => undefined,
     onError: (error) => expect.unreachable(String(error)),
@@ -143,10 +145,16 @@ const move = async (followed: readonly Account[], to = cloud) => {
   expect(withdrawn).toHaveBeenCalledOnce();
   const { accounts } = vi.mocked(placeChoices).mock.lastCall![1];
   return new Map(
-    [...accounts].map(([former, { harnessInstanceId }]) => [
-      known.find(({ id }) => id === former)!,
-      known.find(({ id }) => id === harnessInstanceId)!,
-    ]),
+    [...accounts].flatMap(([former, counterpart]) =>
+      counterpart
+        ? [
+            [
+              known.find(({ id }) => id === former)!,
+              known.find(({ id }) => id === counterpart.harnessInstanceId)!,
+            ] as const,
+          ]
+        : [],
+    ),
   );
 };
 
@@ -316,6 +324,8 @@ it("adds nothing for a task the person continues before that computer said which
   const go = () => work.continueTask(createId("user"), createId("thread"));
   const notYet = { code: "conflict", retryable: true };
   await expect(go()).rejects.toMatchObject(notYet);
+  // It is refused without a look at the task's accounts.
+  expect(followedAccounts).not.toHaveBeenCalled();
   // Away, it can't say either.
   now.connected = false;
   await expect(go()).rejects.toMatchObject(notYet);

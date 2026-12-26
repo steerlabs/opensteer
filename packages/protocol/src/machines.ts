@@ -209,6 +209,11 @@ export const MachineSummarySchema = z.object({
    * is connected.
    */
   signInRequired: z.literal(true).optional(),
+  /**
+   * Why the Home lets this device in no more, as a finished sentence: its own connection, the app
+   * on a phone, or the computer a phone's screen comes through. Absent while it may come.
+   */
+  refused: z.string().min(1).max(500).optional(),
 });
 export type MachineSummary = z.infer<typeof MachineSummarySchema>;
 

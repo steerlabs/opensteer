@@ -16,6 +16,7 @@ import {
   useUsageLimitRecovery,
   useTaskExecution,
 } from "@opensteer/client/react";
+import { CompanyHeldNotice } from "./company/company-lazy.js";
 import { ContinueOnMainNotice } from "./continue-on-main-notice.js";
 import { MainComputerHeldNotice } from "./devices/main-computer-card.js";
 import { useClientConnection, useOutboxTranscript, useTaskStart } from "@opensteer/client/react";
@@ -2022,6 +2023,7 @@ const ThreadView = memo(function ThreadView({
 
               <div className="composer-dock">
                 <MainComputerHeldNotice />
+                <CompanyHeldNotice />
                 {/* Only while there is still something to stop. */}
                 {stopFailure && stoppable ? (
                   <ComposerNotice

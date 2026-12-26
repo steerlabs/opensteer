@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { readToolRecords } from "../mcp/product-tools.test-support.js";
 import { TriggerToolsTestClient } from "../mcp/product-tools.test-support.js";
 import { personalTestExecution } from "../mcp/personal-execution.test-support.js";
@@ -59,10 +60,12 @@ const continuationIdentity = {
   driverKind: HarnessIdSchema.parse("native"),
 };
 integration.sequential("Thread title lifecycle", () => {
-  const database = createDatabase({
-    connectionString: databaseUrl ?? "postgres://unconfigured",
-    maxConnections: 6,
-  });
+  const database = ofNoCompany(
+    createDatabase({
+      connectionString: databaseUrl ?? "postgres://unconfigured",
+      maxConnections: 6,
+    }),
+  );
   const store = new OpensteerStore(database);
   const commands = new CommandService({
     admission: new KeyedAdmissionQueue({

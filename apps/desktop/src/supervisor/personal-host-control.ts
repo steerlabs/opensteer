@@ -15,6 +15,7 @@ import {
   RequestPersonalHostReachRequestSchema,
   ResumePersonalHostAccountLinkRequestSchema,
   PublishPersonalConnectProjectionRequestSchema,
+  companyGateReason,
   type HostApiClient,
   type ConfigurePersonalRemoteAccessRequest,
   type PublishPersonalConnectProjectionRequest,
@@ -376,7 +377,8 @@ export class NativePersonalHostControl implements PersonalHostControlPort {
           {},
           { signal: deadline },
         );
-        if (result.ok) return;
+        // A Home that waits for its company shows nothing yet, but runs: the window says how to join.
+        if (result.ok || result.error.reason === companyGateReason) return;
         if (result.error.retryable) throw new PersonalHostUnansweredError(result.error);
         throw bootstrapRefusal(result.error);
       },
@@ -943,12 +945,14 @@ function accountLinkFailure(
 
 /** The Host's own refusal: an OpensteerError message, already a sentence a person can read. */
 export class PersonalHostRefusalError extends Error {
+  readonly reason: string | undefined;
   readonly status: number;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, reason?: string) {
     super(message);
     this.name = "PersonalHostRefusalError";
     this.status = status;
+    this.reason = reason;
   }
 }
 
@@ -969,7 +973,11 @@ function hostRefusal(body: unknown, status: number): PersonalHostRefusalError | 
   if (!parsed.success) return null;
   const words = homeRefusalText({ ...parsed.data.error, status }, "");
   if (words === "") return null;
-  return new PersonalHostRefusalError(words.replace(/\s+/gu, " ").slice(0, 300), status);
+  return new PersonalHostRefusalError(
+    words.replace(/\s+/gu, " ").slice(0, 300),
+    status,
+    parsed.data.error.reason,
+  );
 }
 
 async function personalHostRefusal(response: Response): Promise<Error> {

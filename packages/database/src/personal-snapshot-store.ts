@@ -190,7 +190,7 @@ export async function detailThreadValue(
     .select(threadPersonWaiting.as("personWaiting"))
     .select(threadLatestRunStatus.as("latestRunStatus"))
     .select(threadProviderRetry.as("retry"))
-    .select(queuedExecutions.as("queuedExecutions"))
+    .select(queuedExecutions(tx).as("queuedExecutions"))
     .select((eb) =>
       eb
         .selectFrom("providerSessions")
@@ -208,7 +208,7 @@ export async function detailThreadValue(
     row && view ? await endedOriginForThread(tx, viewerId, row.originConnectionId) : null;
   if (!row || !view) return undefined;
   const currentWork = work ?? (await readTaskWork(tx, [threadId])).get(threadId);
-  const next = nextExecution(row, row.queuedExecutions);
+  const next = await nextExecution(tx, row, row.queuedExecutions);
   return {
     ...taskView(row, currentWork),
     thread: view,

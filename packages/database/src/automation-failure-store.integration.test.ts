@@ -1,3 +1,4 @@
+import { ofNoCompany } from "./company.test-support.js";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
 import { commitPersonalMutation, installPersonalMutationHooks } from "./personal-mutation.js";
 
@@ -56,11 +57,13 @@ integration.sequential("automation failure notices", () => {
     const clone = await cloneTestDatabase("host");
     const databaseUrl = clone.url;
     const { database } = await ownTestDatabaseProducer(databaseUrl, async () => {
-      const database = createDatabase({
-        applicationName: "opensteer-automation-failure-integration-test",
-        connectionString: databaseUrl,
-        maxConnections: 4,
-      });
+      const database = ofNoCompany(
+        createDatabase({
+          applicationName: "opensteer-automation-failure-integration-test",
+          connectionString: databaseUrl,
+          maxConnections: 4,
+        }),
+      );
       return {
         database,
         close: () => database.destroy(),

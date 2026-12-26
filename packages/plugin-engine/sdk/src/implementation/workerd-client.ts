@@ -43,6 +43,8 @@ import { loadWorkerBuild, retainWorkerBuild, workerBuildAsset } from "./worker-b
 import { ownsDatabase } from "../contracts/apps.ts";
 import type { EvaluatedCommand } from "@opensteer/plugin-engine-app-data/evaluated";
 import { evaluatedDeclarations } from "./evaluated-declarations.ts";
+import { isWorkflowHeld } from "../contracts/workflow-errors.ts";
+import type { PrivateOrigins } from "./private-fetch.ts";
 
 const engineFailure = () => new WorkflowFailure({ reason: "engine", retryable: true });
 
@@ -150,6 +152,7 @@ export const workerdHostHandler = (options: {
   readonly pluginEngine: Effect.Effect<PluginEngine>;
   readonly blobs: BlobStorage;
   readonly stepHome?: WorkflowStepHome;
+  readonly privateOrigins?: PrivateOrigins;
 }) =>
   Effect.gen(function* () {
     const services = yield* Effect.context<never>();
@@ -168,6 +171,7 @@ export const workerdHostHandler = (options: {
               state: "execute",
               seed,
               accounts: Redacted.value(context.accounts),
+              ...privateOriginsOf(options.privateOrigins, seed.app),
             });
           }
           case "load": {
@@ -177,6 +181,7 @@ export const workerdHostHandler = (options: {
               app: seed.app,
               build: seed.build,
               ...(seed.hostApi === undefined ? {} : { hostApi: seed.hostApi }),
+              ...privateOriginsOf(options.privateOrigins, seed.app),
               database: false,
               command: { operation: "workflow-run", name: seed.name, input: seed.input },
               accounts: Redacted.value(context.accounts),
@@ -202,6 +207,16 @@ export const workerdHostHandler = (options: {
             const context = yield* host.context(command.run);
             return Redacted.value(context.accounts);
           }
+          case "held":
+            // What else is wrong with the run is its next step's to say.
+            return yield* host.context(command.run).pipe(
+              Effect.as(false),
+              Effect.catch((error) =>
+                isWorkflowHeld(error)
+                  ? Effect.as(Effect.sleep("5 seconds"), true)
+                  : Effect.succeed(false),
+              ),
+            );
           case "invoke":
             return yield* host.invoke(command.run, command).pipe(Effect.timeout(command.timeout));
           case "finish": {
@@ -261,8 +276,14 @@ export const workerdHostHandler = (options: {
     );
   });
 
+const privateOriginsOf = (origins: PrivateOrigins | undefined, app: string) => {
+  const given = origins?.(app);
+  return given?.length ? { privateOrigins: given } : {};
+};
+
 /** Transport lifetime belongs to the host; each RPC scope owns its cancellation. */
 export interface WorkerdTransport {
+  readonly privateOrigins?: PrivateOrigins;
   /**
    * `signal` aborts when the session breaks, with `TransportClosed` as its reason when its socket
    * had closed, and when its scope closes after `work`.
@@ -303,6 +324,7 @@ export const connectedWorkerdApps = (blobs: BlobStorage, transport: WorkerdTrans
           if (capabilities.workflow !== undefined) return yield* protocolFailure();
           const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(WorkerInvocation))({
             ...invocation,
+            ...privateOriginsOf(transport.privateOrigins, invocation.app),
             elicitation: capabilities.elicit !== null,
             workflowControls: capabilities.controls !== null,
           }).pipe(Effect.mapError(protocolFailure));

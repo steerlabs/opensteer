@@ -2,9 +2,13 @@ import {
   backgroundModelWants,
   catalogDefaultModelSelection,
   excludedBackgroundAccounts,
+  ExecutionPreferencesSchema,
   isPersonsChoice,
   modelEffortLabel,
+  givenAccount,
+  ownAccount,
   resolveModelCandidates,
+  sameAccountOwner,
   type AgentHomeSettings,
   type AuthorizedModelAccountSnapshot,
   type EnvironmentId,
@@ -32,6 +36,7 @@ import {
 export interface AutomaticModelDependencies {
   readonly store: Pick<
     OpensteerStore,
+    | "company"
     | "getAgentHomeSettings"
     | "listEnvironmentsForUser"
     | "listHarnessInstances"
@@ -114,9 +119,10 @@ function usageFacts(catalog: HarnessInstanceCatalog | null): ModelUsageFact[] {
       }),
   );
 }
-export type HostModelAccount = AuthorizedModelAccountSnapshot & {
-  readonly catalog: HarnessInstanceCatalog | null;
-};
+type HostModelAccount = AuthorizedModelAccountSnapshot &
+  Pick<HarnessInstanceRecord, "providedBy"> & {
+    readonly catalog: HarnessInstanceCatalog | null;
+  };
 export interface AuthorizedModelAccounts {
   readonly accounts: readonly HostModelAccount[];
   readonly harnesses: readonly HarnessInstanceRecord[];
@@ -153,6 +159,8 @@ export async function readAuthorizedModelAccounts(
       harnessRevision: harness.runtimeRevision,
       driverKind: harness.driverKind,
       sourceId: harness.sourceId,
+      providedBy: harness.providedBy,
+      ...givenAccount(harness),
       isDefault: harness.isDefault,
       enabled: harness.enabled,
       reportedSignedOut: harness.reportedSignedOut === true,
@@ -170,6 +178,11 @@ export async function readAuthorizedModelAccounts(
 }
 export interface AutomaticModelRequest {
   readonly userId: UserId;
+  /**
+   * The AI account of the chat the work is about, or `ownAccount` for work on the person's own
+   * things: it runs on accounts of the same owner only, whatever else would be the better model.
+   */
+  readonly about: Pick<HarnessInstanceRecord, "providedBy">;
   readonly wants: (settings: AgentHomeSettings) => readonly ModelWant[];
   readonly original?: OriginalModelSelection | undefined;
   readonly canRun: ModelRunPredicate;
@@ -203,7 +216,7 @@ export async function resolveAutomaticModels(
   const resolved = resolveModelCandidates({
     wants: request.wants(settings),
     ...(original ? { original } : {}),
-    accounts: snapshot.accounts,
+    accounts: snapshot.accounts.filter((account) => sameAccountOwner(request.about, account)),
     excludedAccounts: excludedBackgroundAccounts(settings),
     canRun: request.canRun,
     now: Date.now(),
@@ -222,7 +235,7 @@ export async function resolveAutomaticModels(
  */
 export async function readAutomaticModelPreview(
   dependencies: AutomaticModelDependencies & {
-    readonly store: Pick<OpensteerStore, "database">;
+    readonly store: Pick<OpensteerStore, "database" | "getHarnessInstance">;
     readonly runners: Runners;
   },
   userId: UserId,
@@ -230,16 +243,26 @@ export async function readAutomaticModelPreview(
   const { store, runners } = dependencies;
   const personal = await store.database
     .selectFrom("personalSettings")
-    .select("ownerId")
+    .select(["ownerId", "executionPreferences"])
     .where("ownerId", "=", userId)
     .executeTakeFirst();
   if (!personal) {
     await requirePersonalOwner(store.database, userId);
     throw hostingComputerNotReady();
   }
+  // A chat is named on an account of its own owner: here, of the one new tasks start on.
+  const startsOn =
+    store.company.current &&
+    ExecutionPreferencesSchema.parse(personal.executionPreferences).history[0];
+  const about = startsOn ? await store.getHarnessInstance(startsOn.harnessInstanceId) : null;
   const { file, settings, candidates, harnesses, environments } = await resolveAutomaticModels(
     dependencies,
-    { userId, wants: backgroundModelWants, canRun: backgroundTextSupport(runners) },
+    {
+      userId,
+      about: about ?? ownAccount,
+      wants: backgroundModelWants,
+      canRun: backgroundTextSupport(runners),
+    },
   );
   const chosen = candidates[0];
   const model = chosen?.account.catalog?.models.find(

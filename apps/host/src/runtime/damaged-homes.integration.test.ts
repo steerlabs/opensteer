@@ -1,3 +1,4 @@
+import { ofNoCompany } from "@opensteer/database/test-support/company";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -301,7 +302,7 @@ let released: TestDatabase | undefined;
 beforeAll(async () => {
   released = await cloneTestDatabase("host");
   await loadReleasedHome(released.url, "0.1.808");
-  const db = createDatabase({ connectionString: released.url });
+  const db = ofNoCompany(createDatabase({ connectionString: released.url }));
   try {
     await migrateToLatest(db, beforePluginCutover);
   } finally {
@@ -313,7 +314,7 @@ afterAll(() => released?.drop());
 /** What an old Home may hold and no Home makes now. None of it keeps the person from their Home. */
 it.each(Object.keys(damages))("starts an old Home with %s, and loosens nothing", async (damage) => {
   const clone = await cloneTestDatabase("host", { fromSnapshotOf: released! });
-  const db = createDatabase({ connectionString: clone.url });
+  const db = ofNoCompany(createDatabase({ connectionString: clone.url }));
   let host: Awaited<ReturnType<typeof start>> | undefined;
   try {
     // The released fixture holds no rows but its ledger; every real Home has this one.

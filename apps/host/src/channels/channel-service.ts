@@ -22,8 +22,7 @@ import {
   decideBridgeIngress,
   recordBridgeIngress,
   isChatWaiting,
-  mainComputerStanding,
-  readMainComputer,
+  homeWorkWaiting,
   startBridgeOwnerLink,
   wakeChatQueues,
   type OpensteerStore,
@@ -828,8 +827,7 @@ export class ChannelService {
     const now = new Date();
     // A message that arrives while this Home may not start work waits in its queue, unclaimed;
     // the drain is woken when the Home may start work again.
-    if (mainComputerStanding(await readMainComputer(this.#store.database), now) !== "ok")
-      return null;
+    if (await homeWorkWaiting(this.#store.database, now)) return null;
     if (now.getTime() >= this.#nextPruneAt) {
       this.#nextPruneAt = now.getTime() + 60 * 60 * 1_000;
       await this.#channels.pruneHistory(now).catch(() => undefined);
@@ -877,8 +875,7 @@ export class ChannelService {
    */
   async #announceDeliveries(): Promise<Date | null> {
     // Nothing leaves a Home that may not start work: the drain is woken when it may again.
-    if (mainComputerStanding(await readMainComputer(this.#store.database), new Date()) !== "ok")
-      return null;
+    if (await homeWorkWaiting(this.#store.database, new Date())) return null;
     this.#replyOpen = await this.#channels.hasOpenDeliveries();
     if (!this.#replyOpen) return null;
     const leases = await this.#channels.settleDeliveryLeases(new Date());

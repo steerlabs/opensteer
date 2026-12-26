@@ -29,6 +29,10 @@ export * from "./bridge-admission.js";
 export * from "./command-delivery.js";
 export * from "./node-control.js";
 export * from "./connection.js";
+export * from "./company.js";
+export * from "./company-connection-store.js";
+export * from "./provided-accounts.js";
+export * from "./access-ceiling.js";
 export * from "./deployment-authority.js";
 export * from "./integration-auth-attempt-store.js";
 export * from "./migrations.js";
@@ -74,6 +78,7 @@ export {
   placeFollowingTasks,
   type FollowedAccount,
   type FollowingAccount,
+  type FollowingAccounts,
 } from "./following-work.js";
 
 export * from "./agent-connection-store.js";
@@ -125,7 +130,12 @@ export {
   listEligibleBrowserRunners,
   readBrowserHomeResourcePage,
 } from "./browser-home-store.js";
-export { readHarnessCatalogModelPage } from "./harness-store.js";
+export {
+  assertPersonsOwnAccount,
+  hasWorkUnderWay,
+  readHarnessCatalogModelPage,
+  type AccountModelAccess,
+} from "./harness-store.js";
 export * from "./request-agent-response.js";
 export {
   earlierBootProvenContained,
@@ -169,6 +179,7 @@ export * from "./device-store.js";
 export type { DatabaseSchema, PersonalTabTable, TabLayoutTable } from "./schema.js";
 export * from "./plugin-agent-store.js";
 export * from "./plugin-rule-store.js";
+export * from "./plugin-company.js";
 export * from "./plugin-schedule-store.js";
 export * from "./plugin-workflow-authority-store.js";
 
@@ -196,7 +207,12 @@ export {
 export type { RequestResponseSendFence } from "./command-store.js";
 export { createRunFinishDrain, drainRunFinish } from "./run-finalization.js";
 export { transcriptIdentity, toolCallId } from "./transcript-store.js";
-export { followEngineModel, getThreadForOwner, wakeChatQueues } from "./thread-store.js";
+export {
+  followEngineModel,
+  getThreadForOwner,
+  refreshAgentQueues,
+  wakeChatQueues,
+} from "./thread-store.js";
 export { assertRequestRevision, requestFromRow } from "./request-persistence.js";
 export { connectionRequests } from "./request-agent-response.js";
 export { executionNodeFromRow } from "./thread-row-mappers.js";
@@ -223,9 +239,11 @@ export {
 export * from "./command-request-store.js";
 export * from "./command-proposal-reach.js";
 export * from "./home-problems.js";
-export { installedUpstream, PluginStore, pluginListLimit } from "./plugin-store.js";
+export { installedUpstream, pluginName, PluginStore, pluginListLimit } from "./plugin-store.js";
 export type {
   CatalogSource,
+  CompanyPluginRow,
+  InstalledSource,
   PluginActivateInput,
   PluginAdmission,
   PluginCommitInput,

@@ -204,6 +204,7 @@ import { useListScrolling } from "../lib/use-list-scrolling.js";
 import { bubble } from "./bubble.js";
 import type { ThreadMutationOwner } from "./thread-mutation-gate.js";
 import { useThreadMutation } from "./thread-mutation-registry.js";
+import { CompanyHeldNotice } from "../company/company-lazy.js";
 import { UsageNotice } from "./usage-notice.js";
 import { ComposerNotice, ComposerOutcome, MainComputerHoldNotice } from "./composer-notice.js";
 
@@ -2149,6 +2150,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           ) : (
             <>
               {hold?.held ? <MainComputerHoldNotice hold={hold} /> : null}
+              <CompanyHeldNotice deploymentId={props.deploymentId} hostClient={hostClient} />
               {continueOffer ? (
                 <ComposerNotice
                   action={{

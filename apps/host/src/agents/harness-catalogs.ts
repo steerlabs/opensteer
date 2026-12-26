@@ -1530,7 +1530,7 @@ export async function reconcileHarnessCatalogs(options: {
  * setup while removed accounts stay removed.
  */
 export async function ensureDefaultHarnesses(
-  store: Pick<OpensteerStore, "createHarnessInstance" | "listHarnessInstances">,
+  store: Pick<OpensteerStore, "company" | "createHarnessInstance" | "listHarnessInstances">,
   environmentId: EnvironmentId,
   runner: {
     readonly harnessDrivers: readonly {
@@ -1547,6 +1547,8 @@ export async function ensureDefaultHarnesses(
     }[];
   },
 ): Promise<void> {
+  // Nothing of the person's could run here now; the next computer to connect asks again.
+  if (store.company.policy?.only.has("accounts")) return;
   const everExisted = await store.listHarnessInstances({
     environmentIds: [environmentId],
     includeRemoved: true,

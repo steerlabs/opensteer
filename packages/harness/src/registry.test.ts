@@ -7,7 +7,7 @@ import {
 } from "@opensteer/core";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { z } from "zod";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { isEngineQuestion } from "./process-supervisor.js";
 import { HarnessRegistry } from "./registry.js";
 import {
@@ -15,6 +15,7 @@ import {
   type HarnessCapabilities,
   type HarnessDriver,
   type HarnessInspectionContext,
+  type HarnessInspectionResult,
   type HarnessInstanceDefinition,
   type HarnessPreparationContext,
   type HarnessProviderState,
@@ -513,6 +514,111 @@ describe("HarnessRegistry inspection contract", () => {
     expect(registry.machineAccessRequiresFullAccess(HarnessIdSchema.parse("unknown-driver"))).toBe(
       false,
     );
+  });
+});
+
+describe("HarnessRegistry and an account whose address may take its time", () => {
+  const patient = { ...definition, config: { answerTimeoutMs: 60_000 }, name: "Acme AI" };
+  const slow = { detail: "Acme AI takes long to answer. Work on it waits.", status: "preparing" };
+  const ready = { models: [model], status: "ready" } as const;
+  const silent = { detail: "It didn't answer", status: "unavailable" } as const;
+
+  async function patientRegistry() {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const registry = new HarnessRegistry();
+    onTestFinished(() => registry.close());
+    const asked: (PromiseWithResolvers<HarnessInspectionResult> & { signal: AbortSignal })[] = [];
+    registry.registerDriver(
+      driver({
+        configSchema: z.strictObject({ answerTimeoutMs: z.number().optional() }),
+        inspect: ({ signal }) => {
+          const answer = Object.assign(Promise.withResolvers<HarnessInspectionResult>(), {
+            signal,
+          });
+          asked.push(answer);
+          return answer.promise;
+        },
+      }),
+    );
+    registry.configureInstance(patient);
+    const told = vi.fn();
+    registry.subscribePreparations(told);
+    /** What is said after the few seconds anybody waits. */
+    const says = async (target: HarnessInstanceDefinition = patient) => {
+      const said = inspect(registry, target);
+      await vi.advanceTimersByTimeAsync(5_000);
+      return said;
+    };
+    return { asked, registry, says, told };
+  }
+
+  it("is getting ready until it answers, and says once that it did", async () => {
+    const { asked, registry, says, told } = await patientRegistry();
+    expect(await says()).toEqual(slow);
+    expect(await says()).toEqual(slow);
+    expect(asked).toHaveLength(1);
+    expect(told).not.toHaveBeenCalled();
+    asked[0]!.resolve(ready);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(told.mock.calls).toEqual([[patient.id]]);
+    // Its answer is for whoever asks next; after that it is asked anew.
+    expect(await inspect(registry, patient)).toEqual(ready);
+    expect(asked).toHaveLength(1);
+    const again = inspect(registry, patient);
+    await vi.advanceTimersByTimeAsync(1_000);
+    asked[1]!.resolve(ready);
+    expect(await again).toEqual(ready);
+    expect(told).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts for what it said last while it is asked again", async () => {
+    const { asked, registry, says } = await patientRegistry();
+    for (const last of [silent, ready]) {
+      expect(await says()).not.toEqual(last);
+      asked.at(-1)!.resolve(last);
+      expect(await inspect(registry, patient)).toEqual(last);
+      expect(await says()).toEqual(last);
+      asked.at(-1)!.resolve(last);
+      expect(await inspect(registry, patient)).toEqual(last);
+    }
+  });
+
+  it("does not hand out an answer nobody fetched in time", async () => {
+    const { asked, registry, says } = await patientRegistry();
+    expect(await says()).toEqual(slow);
+    asked[0]!.resolve(ready);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    void inspect(registry, patient);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked).toHaveLength(2);
+  });
+
+  it("forgets what it said with its key, its settings and the account", async () => {
+    const { asked, registry, says } = await patientRegistry();
+    for (const change of [
+      () => registry.recycle(patient.id),
+      () => registry.closeInstance(patient.id),
+    ]) {
+      expect(await says()).toEqual(slow);
+      const before = asked.at(-1)!;
+      await change();
+      expect(before.signal.aborted).toBe(true);
+      before.reject(before.signal.reason);
+    }
+    expect(await says()).toEqual(slow);
+    const other = { ...patient, config: { answerTimeoutMs: 30_000 }, id: patient.id };
+    expect(await says(other)).toEqual(slow);
+    expect(asked.map(({ signal }) => signal.aborted)).toEqual([true, true, true, false]);
+  });
+
+  it("waits for every other account as long as its engine does", async () => {
+    const { asked, registry } = await patientRegistry();
+    const own = { ...definition, id: createId("harnessInstance") };
+    const said = inspect(registry, own);
+    await vi.advanceTimersByTimeAsync(30_000);
+    asked[0]!.resolve(silent);
+    expect(await said).toEqual(silent);
   });
 });
 

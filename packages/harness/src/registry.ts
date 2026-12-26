@@ -1,4 +1,5 @@
 import {
+  companyAccountSays,
   OpensteerError,
   type HarnessId,
   type HarnessInstanceId,
@@ -54,6 +55,23 @@ interface RegisteredDriver {
   choice?: InstalledChoice;
 }
 
+/** How long anybody waits for an account whose own address may take longer (`answerTimeoutMs`). */
+const patienceMs = 5_000;
+/** How long an answer that came after that is kept for whoever asks next. */
+const lateAnswerMs = 60_000;
+
+/** An account that may take its time, and what it said. */
+interface PatientInspection {
+  readonly abort: AbortController;
+  /** The definition it is asked under. */
+  readonly key: string;
+  /** Goes on when whoever asked has stopped waiting. */
+  pending?: Promise<HarnessInspectionResult>;
+  last?: HarnessInspectionResult;
+  /** Its answer came late, and is for whoever asks next until then. */
+  lateUntil?: number;
+}
+
 interface InstalledChoice {
   /** The copies and what each file is on disk, so a change is noticed. */
   readonly key: string | undefined;
@@ -92,6 +110,7 @@ export class HarnessRegistry {
   readonly #preparations = new Map<string, PreparationEntry>();
   readonly #retiringPreparations = new Set<Promise<void>>();
   readonly #preparationListeners = new Set<(instanceId: HarnessInstanceId) => void>();
+  readonly #patient = new Map<HarnessInstanceId, PatientInspection>();
   readonly #installationResolver: EngineInstallationResolver;
   readonly #log: HarnessLog | undefined;
   #closed = false;
@@ -578,7 +597,11 @@ export class HarnessRegistry {
     // A completed repair schedules another inspection for each affected account.
     // Surface a persistent failure there instead of starting a reinstall loop.
     const checkingRepair = preparation?.repairChecks?.has(definition.id);
-    let result = await driver.inspect(question);
+    const inspect = driver.inspect.bind(driver);
+    const { answerTimeoutMs } = parsed.data as { readonly answerTimeoutMs?: number };
+    let result = await (answerTimeoutMs === undefined
+      ? inspect(question)
+      : this.#inspectPatiently(definition, (own) => inspect({ ...question, signal: own })));
     if (checkingRepair) preparation?.repairChecks?.delete(definition.id);
     if (
       preparation &&
@@ -605,6 +628,64 @@ export class HarnessRegistry {
       };
     }
     return result;
+  }
+
+  /**
+   * Asks an account for as long as its address may take, but nobody waits for that: until it
+   * answers it counts for what it said last, or as getting ready. Whoever stopped waiting is told
+   * (`subscribePreparations`), and asks again for the answer.
+   */
+  async #inspectPatiently(
+    definition: HarnessInstanceDefinition,
+    inspect: (signal: AbortSignal) => Promise<HarnessInspectionResult>,
+  ): Promise<HarnessInspectionResult> {
+    const key = runtimeDefinitionFingerprint(definition);
+    let account = this.#patient.get(definition.id);
+    if (account?.key !== key) {
+      this.#forgetPatient(definition.id);
+      account = { abort: new AbortController(), key };
+      this.#patient.set(definition.id, account);
+    }
+    const asked = account;
+    const settle = () => {
+      delete asked.pending;
+      delete asked.lateUntil;
+    };
+    if (asked.lateUntil !== undefined && asked.lateUntil < Date.now()) settle();
+    const pending = (asked.pending ??= inspect(asked.abort.signal));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), patienceMs);
+    });
+    try {
+      const answer = await Promise.race([pending, late]);
+      if (answer) {
+        asked.last = answer;
+        if (asked.pending === pending) settle();
+        return answer;
+      }
+    } catch (error) {
+      if (asked.pending === pending) settle();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (asked.lateUntil === undefined) {
+      asked.lateUntil = Infinity;
+      const answered = () => {
+        if (this.#patient.get(definition.id) !== asked) return;
+        asked.lateUntil = Date.now() + lateAnswerMs;
+        this.#notifyPreparationSettled(definition.id);
+      };
+      void pending.then(answered, answered);
+    }
+    return asked.last ?? { detail: companyAccountSays.slow(definition.name), status: "preparing" };
+  }
+
+  /** What an account said does not outlive its sign-in or its settings. */
+  #forgetPatient(instanceId: HarnessInstanceId): void {
+    this.#patient.get(instanceId)?.abort.abort(new Error("The account changed"));
+    this.#patient.delete(instanceId);
   }
 
   async authenticateDefinition(
@@ -784,6 +865,7 @@ export class HarnessRegistry {
   async #closeInstance(instanceId: HarnessInstanceId): Promise<void> {
     const entry = this.#instances.get(instanceId);
     this.#instances.delete(instanceId);
+    this.#forgetPatient(instanceId);
     await this.#cancelPreparations(instanceId);
     if (entry) await closeRegistryEntry(entry);
   }
@@ -897,6 +979,7 @@ export class HarnessRegistry {
     const existing = this.#instances.get(instanceId);
     if (!existing) return false;
     this.#instances.delete(instanceId);
+    this.#forgetPatient(instanceId);
     await this.#cancelPreparations(instanceId);
     await closeRegistryEntry(existing);
     return true;
@@ -960,6 +1043,7 @@ export class HarnessRegistry {
    * started before now may serve a new session. It never creates an adapter.
    */
   recycle(instanceId: HarnessInstanceId): void {
+    this.#forgetPatient(instanceId);
     void this.#instances
       .get(instanceId)
       ?.adapterPromise?.then((adapter) => adapter.recycle?.())
@@ -1234,6 +1318,7 @@ export class HarnessRegistry {
     if (this.#closed) return;
     this.#closed = true;
     this.#preparationListeners.clear();
+    for (const instanceId of this.#patient.keys()) this.#forgetPatient(instanceId);
     const preparations = [...this.#preparations.values()];
     this.#preparations.clear();
     for (const preparation of preparations) {

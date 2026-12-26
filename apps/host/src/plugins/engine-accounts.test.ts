@@ -1,6 +1,13 @@
 import { expect, test } from "vitest";
 import { Effect, Option } from "effect";
-import type { App, PluginEngine, BlobStorage, OwnerId } from "@opensteer/plugin-engine-sdk/core";
+import {
+  StorageHost,
+  type App,
+  type AppId,
+  type BlobStorage,
+  type OwnerId,
+  type PluginEngine,
+} from "@opensteer/plugin-engine-sdk/core";
 import type { SqlClient } from "effect/sql";
 import { engineAccounts, freeAppName } from "./engine-accounts.js";
 
@@ -56,6 +63,7 @@ test.each(["raw", "plain", "number", "boolean"] as const)(
       blobs: {
         get: () => Effect.succeed(Option.some(new TextEncoder().encode('{"protocol":14}'))),
       } as unknown as BlobStorage,
+      company: () => false,
       authorizeBackground: () => Effect.void,
       scheduleAccess: () => Effect.succeed(undefined),
     });
@@ -72,3 +80,74 @@ test.each(["raw", "plain", "number", "boolean"] as const)(
     expect(exposed.digest).not.toBe(sealed.digest);
   },
 );
+
+test("looks for the accounts a company provides only with a company", async () => {
+  const app = {
+    id: "app_test",
+    activeVersion: "dpl_test",
+    requirements: {
+      accounts: {
+        service: {
+          scope: "user",
+          provider: "prv_test",
+          cardinality: "many",
+          definition: { name: "Service", hosts: ["api.example.com"], auth: {} },
+        },
+      },
+    },
+  } as unknown as App;
+  const asked: string[] = [];
+  // Every statement of the adapter's own, none of which finds anything.
+  const sql = Object.assign(
+    (text: TemplateStringsArray) =>
+      Effect.sync(() => {
+        asked.push(text.join("?").trim().split(/\s+/u).slice(0, 4).join(" "));
+        return [];
+      }),
+    { literal: (text: string) => text },
+  ) as unknown as SqlClient.SqlClient;
+  const same = (_table: unknown, work: unknown) => work;
+  let company = false;
+  const adapter = engineAccounts({
+    sql,
+    engine: Effect.succeed({
+      apps: { get: () => Effect.succeed(app), version: () => Effect.succeed({ build: "build" }) },
+      accounts: { get: () => Effect.succeed({ provider: "prv_test" }) },
+      webhooks: { unlink: () => Effect.void },
+      [StorageHost]: { read: same, write: same, transaction: (work: unknown) => work },
+    } as unknown as PluginEngine),
+    owner: "owner" as OwnerId,
+    blobs: {
+      get: () => Effect.succeed(Option.some(new TextEncoder().encode('{"protocol":14}'))),
+    } as unknown as BlobStorage,
+    company: () => company,
+    authorizeBackground: () => Effect.void,
+    scheduleAccess: () => Effect.succeed(undefined),
+  });
+  const target = { plugin: app.id, requirement: "service", scope: "user" as const };
+  const consent = await Effect.runPromise(adapter.review(target));
+  const linked = { ...target, account: "acc_test" };
+  const statements = async (work: Effect.Effect<unknown, unknown>) => {
+    await Effect.runPromise(work);
+    return asked.splice(0);
+  };
+  const lock = "select id from plugin_engine_apps";
+  const links = "select requirement, scope, account,";
+  // As it is without companies at all: only a slot for one account is read before it changes.
+  const acts: [Effect.Effect<unknown, unknown>, string[]][] = [
+    [adapter.provided(), []],
+    [adapter.notProvided("acc_test"), []],
+    [
+      adapter.link({ ...linked, consent }),
+      [lock, "insert into opensteer_account_links (app,", links],
+    ],
+    [adapter.unlink(linked), [lock, "delete from opensteer_account_links where", links]],
+    [
+      adapter.hooks.appRemoving!(app.id as AppId) as Effect.Effect<unknown, unknown>,
+      ["select owner_id from public.personal_settings"],
+    ],
+  ];
+  for (const [work, expected] of acts) expect(await statements(work)).toEqual(expected);
+  company = true;
+  for (const [work] of acts) expect(await statements(work)).toContain("select account, app from");
+});

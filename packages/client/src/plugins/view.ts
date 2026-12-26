@@ -157,6 +157,8 @@ export function pluginVersionView(
     (place) => place.version !== version && place.refusal?.version === version,
   );
   const note = refused.length ? `Couldn’t be installed on ${names(refused)}` : null;
+  // The Home lets nothing of it run, so no version of it can be chosen.
+  if (plugin.refused) return { note, choice: null };
   if (version !== plugin.chosenVersion)
     return {
       note,
@@ -194,6 +196,8 @@ function pluginState(
   needs: readonly PluginNeed[],
   off: ReadonlySet<string>,
 ): PluginView["state"] {
+  // The Home lets nothing of it run, whatever else is so of it.
+  if (plugin.refused) return { label: plugin.refused, tone: "muted" };
   if (plugin.version === null) return { label: "Not working", tone: "error" };
   const { server } = plugin;
   if (
@@ -234,6 +238,8 @@ function pluginNeeds(
   off: ReadonlySet<string>,
 ): readonly PluginNeed[] {
   const { id: pluginId, server } = plugin;
+  // Nothing the person does would make it run, and the Home refuses what would start it.
+  if (plugin.refused) return [];
   if (plugin.version === null)
     return [
       {
@@ -422,8 +428,8 @@ export function macAppsNote(
   plugins: readonly PluginSummaryView[],
   { hereId = null, off = new Set(), deviceId }: PluginViewer = {},
 ): MacAppsNote | null {
-  const waiting = plugins.flatMap(({ decision, name, server }) =>
-    decision === "refuse" || !server?.app
+  const waiting = plugins.flatMap(({ decision, name, refused, server }) =>
+    refused || decision === "refuse" || !server?.app
       ? []
       : server.installations.flatMap((place) => {
           const permissions = pluginPermissionsOff(place);

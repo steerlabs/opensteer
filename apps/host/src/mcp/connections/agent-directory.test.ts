@@ -1,3 +1,4 @@
+import { withoutCompany } from "@opensteer/database/test-support/company";
 import {
   AgentDirectoryOriginSchema,
   agentDirectoryJwtTyp,
@@ -105,6 +106,7 @@ function authorize(cache: AgentDirectoryCache) {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const origin = "http://127.0.0.1:4310";
   const oauth = new ConnectionOAuth({
+    company: withoutCompany(),
     directory: cache,
     deploymentId: createId("deployment"),
     // The owner reads the consent: the one check of who reads it is the store's.

@@ -30,6 +30,8 @@ export const WorkerInvocation = Schema.Struct({
   build: Schema.NonEmptyString,
   /** The host API revision the app's cache belongs to, for an app that reads it; see `HostApiCheck`. */
   hostApi: Schema.optionalKey(HostApiCheck),
+  /** Origins on a private network this app may reach, by the host's decision; see `AppInvocation`. */
+  privateOrigins: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   database: Schema.Boolean,
   command: HostRequest,
   accounts: HostAccounts,
@@ -99,6 +101,8 @@ export const WorkflowHostCommand = Schema.Union([
   /** The run's build, read only when the runner cold-starts the run's Worker. */
   Schema.Struct({ operation: Schema.Literal("load"), run: WorkflowRunId }),
   Schema.Struct({ operation: Schema.Literal("context"), run: WorkflowRunId }),
+  /** Whether the run's next step is held still. While it is, the answer takes some seconds. */
+  Schema.Struct({ operation: Schema.Literal("held"), run: WorkflowRunId }),
   Schema.Struct({
     operation: Schema.Literal("invoke"),
     run: WorkflowRunId,
@@ -141,5 +145,6 @@ export const PreparedWorkflow = Schema.Union([
     state: Schema.Literal("execute"),
     seed: WorkflowSeed,
     accounts: HostAccounts,
+    privateOrigins: WorkerInvocation.fields.privateOrigins,
   }),
 ]);

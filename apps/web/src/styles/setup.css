@@ -395,6 +395,22 @@ html.electron-shell .setup-frame__bar {
   flex: none;
 }
 
+/* A company's own sign-in: a quiet link under the two buttons, as tall to press as they are. */
+.sign-in-providers > .settings-link {
+  align-self: flex-start;
+  min-height: 32px;
+  /* Its words stand flush with the note below; its focus ring stands clear of them. */
+  margin-inline-start: calc(-1 * var(--space-10));
+  padding-inline: var(--space-10);
+  font-size: var(--text-lg);
+}
+
+@media (pointer: coarse) {
+  .sign-in-providers > .settings-link {
+    min-height: var(--touch-target);
+  }
+}
+
 /* The app, the browser, and dots between them that say which one has the turn. */
 .browser-wait {
   display: flex;

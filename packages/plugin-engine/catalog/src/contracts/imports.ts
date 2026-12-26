@@ -20,5 +20,10 @@ export const CustomAppInput = Schema.Struct({
   kind: Schema.Literal("mcp"),
   name: AppName,
   url: ImportUrl,
+  /**
+   * The server takes one bearer token, which one shared account of the app holds. It is not asked
+   * how to connect: a server that wants a token answers nothing without it.
+   */
+  bearer: Schema.optionalKey(Schema.Literal(true)),
 });
 export type CustomAppInput = typeof CustomAppInput.Type;

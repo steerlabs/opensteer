@@ -2,12 +2,10 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import {
   HomeAccountLinkClient,
   homeAccountLinkView,
-  linkPersonalHostAccount,
-  type HomeAccountLinkCourier,
   type HomeAccountLinkSnapshot,
 } from "@opensteer/client/host";
 import { useShell } from "../../app-shell.js";
-import { linkAccountThroughPortal } from "../link-personal-account.js";
+import { homeAccountCourier } from "../link-personal-account.js";
 import { SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
 
 /**
@@ -29,30 +27,12 @@ export function HomeAccountLinkCard() {
   );
   if (!client || !hostClient) return null;
   const name = snapshot.identityConfig?.deployment.name ?? "Opensteer";
-  const issue = desktopBridge?.issuePersonalAccountLinkChallenge;
-  const complete = desktopBridge?.completePersonalAccountLink;
-  // The app signs in to the Account itself; a browser links in the Account's own page.
-  const courier: HomeAccountLinkCourier =
-    desktopBridge && issue && complete
-      ? (authorityEnvelope) =>
-          linkPersonalHostAccount(
-            hostClient,
-            {
-              issuePersonalHostAccountLinkChallenge: (request) =>
-                issue.call(desktopBridge, request),
-              completePersonalHostAccountLink: (_challengeId, request) =>
-                complete.call(desktopBridge, request),
-            },
-            authorityEnvelope,
-            name,
-          )
-      : (authorityEnvelope) =>
-          linkAccountThroughPortal({
-            authorityEnvelope,
-            hostClient,
-            name,
-            portalOrigin: snapshot.identityConfig?.portalOrigin ?? null,
-          });
+  const courier = homeAccountCourier({
+    bridge: desktopBridge,
+    hostClient,
+    name,
+    portalOrigin: snapshot.identityConfig?.portalOrigin ?? null,
+  });
   return (
     <HomeAccountLinkCardView
       onLink={() => void client.link(courier)}

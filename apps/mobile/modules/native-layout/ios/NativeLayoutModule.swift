@@ -17,6 +17,10 @@ public final class NativeLayoutModule: Module {
       }
     }
 
+    View(OnlyWindowView.self) {
+      ViewName("OnlyWindow")
+    }
+
     View(ScrollEdgeView.self) {
       ViewName("ScrollEdge")
       Prop("topEffect") { (view: ScrollEdgeView, effect: String?) in

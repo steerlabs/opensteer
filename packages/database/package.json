@@ -6,6 +6,10 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./company": "./src/company.ts",
+    "./test-support/company": "./src/company.test-support.ts",
+    "./test-support/quiet-database": "./src/quiet-database.test-support.ts",
+    "./test-support/model-access": "./src/model-access.test-support.ts",
     "./test-support/lock-order": "./src/lock-order-checker.test-support.ts",
     "./test-support/database": "./src/test-database.test-support.ts",
     "./test-support/migrations": "./src/migration-replay.test-support.ts",

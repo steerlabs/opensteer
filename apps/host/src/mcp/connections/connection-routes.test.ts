@@ -1,3 +1,4 @@
+import { withoutCompany } from "@opensteer/database/test-support/company";
 import { createId, OpensteerError } from "@opensteer/core";
 import Fastify from "fastify";
 import { generateKeyPairSync } from "node:crypto";
@@ -18,6 +19,7 @@ describe("public MCP discovery boundaries", () => {
     const app = Fastify();
     const keys = generateKeyPairSync("ed25519");
     const oauth = new ConnectionOAuth({
+      company: withoutCompany(),
       deploymentId: createId("deployment"),
       store: {} as AgentConnectionStore,
       signingKey: keys.privateKey,
@@ -85,6 +87,7 @@ describe("public MCP discovery boundaries", () => {
     const app = Fastify();
     const keys = generateKeyPairSync("ed25519");
     const oauth = new ConnectionOAuth({
+      company: withoutCompany(),
       deploymentId: createId("deployment"),
       store: {} as AgentConnectionStore,
       signingKey: keys.privateKey,
@@ -121,6 +124,7 @@ describe("public MCP discovery boundaries", () => {
     const app = Fastify();
     const keys = generateKeyPairSync("ed25519");
     const oauth = new ConnectionOAuth({
+      company: withoutCompany(),
       deploymentId: createId("deployment"),
       store: {} as AgentConnectionStore,
       signingKey: keys.privateKey,
@@ -197,6 +201,7 @@ describe("public MCP discovery boundaries", () => {
     const app = Fastify();
     const keys = generateKeyPairSync("ed25519");
     const oauth = new ConnectionOAuth({
+      company: withoutCompany(),
       deploymentId: createId("deployment"),
       store: {} as AgentConnectionStore,
       signingKey: keys.privateKey,

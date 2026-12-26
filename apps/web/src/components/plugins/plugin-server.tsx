@@ -48,12 +48,7 @@ export function PluginServer({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [target, setTarget] = useState("");
-  const { placement, rows, secrets } = pluginServerView(
-    server,
-    snapshot.machines,
-    hereId,
-    plugin.chosenVersion,
-  );
+  const { placement, rows, secrets } = pluginServerView(server, snapshot.machines, hereId, plugin);
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const run = (label: string, work: () => Promise<unknown>, onSuccess?: () => void) => {

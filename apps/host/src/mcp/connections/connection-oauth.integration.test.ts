@@ -1,3 +1,4 @@
+import { withoutCompany } from "@opensteer/database/test-support/company";
 import { digestSecret } from "@opensteer/shared/secretDigest";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -135,6 +136,7 @@ async function fixture(
   let notices = 0;
   const startOAuth = () =>
     new ConnectionOAuth({
+      company: withoutCompany(),
       deploymentId: deployment.id,
       store: connections,
       signingKey: keys.privateKey,
@@ -727,6 +729,7 @@ integration("external MCP OAuth over HTTP", () => {
     const f = await fixture({ predecessorVerificationKeys: [previous.publicKey] });
     const registeredBefore = (key: KeyObject) =>
       new ConnectionOAuth({
+        company: withoutCompany(),
         deploymentId: f.deploymentId,
         store: f.connections,
         signingKey: key,
@@ -878,6 +881,7 @@ integration("external MCP OAuth over HTTP", () => {
     const adoptedKeys = generateKeyPairSync("ed25519");
     const revoked: string[] = [];
     const adopted = new ConnectionOAuth({
+      company: withoutCompany(),
       deploymentId: f.deploymentId,
       store: f.connections,
       signingKey: adoptedKeys.privateKey,

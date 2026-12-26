@@ -165,6 +165,11 @@ function AgentsList(props: {
               {agentWords("agents.connect.action")}
             </AppText>
           </Pressable>
+          {flow.refused === null ? null : (
+            <AppText role="secondary" tone="muted">
+              {flow.refused}
+            </AppText>
+          )}
           <Pressable
             accessibilityHint="Opens Connected agents in Settings"
             accessibilityLabel="Manage agents"

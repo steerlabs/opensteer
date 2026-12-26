@@ -82,6 +82,8 @@ export interface MachinePendingRunnerInput {
   readonly name: string;
   readonly ownerKind: "deployment" | "user";
   readonly allowedModules: readonly RunnerModuleName[];
+  /** Why this Home would not let it in (`runnerRefused`). */
+  readonly refused?: string | null;
 }
 
 export interface MachineProjectionInput {
@@ -574,6 +576,7 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
       revocable: false,
       runtimeVersion: null,
       status: "pending",
+      ...(enrollment.refused ? { refused: enrollment.refused } : {}),
       // A computer that has not connected yet has reported nothing to compare.
     });
   }
@@ -682,6 +685,28 @@ export interface MachineDeviceInput {
    * by the phone's id. `screenConnected` says whether that helper's stream is attached.
    */
   readonly screenApps?: readonly MachineAppStatus[] | null;
+  /** Why this Home lets the device in no more (`deviceRefused`). */
+  readonly refused?: string | null;
+}
+
+/**
+ * Why this Home lets a device in no more: a phone signed in to the Opensteer app by whether that
+ * may sign in, everything else by the Runners that speak for it. While one of those may come, so
+ * may the device.
+ */
+export function deviceRefused(
+  kind: import("@opensteer/core").DeviceKind,
+  drivers: MachineDeviceInput["drivers"],
+  refused: { readonly login: string | null; readonly runner: (id: RunnerId) => string | null },
+): string | null {
+  const attached = drivers.filter((driver) => driver.attached);
+  const screens = attached.filter(({ role }) => role === "screen");
+  const app = attached.find(
+    ({ role, runnerId }) => role === "self" && !screens.some((own) => own.runnerId === runnerId),
+  );
+  if (kind === "phone" && app) return refused.login;
+  const reasons = attached.map(({ runnerId }) => refused.runner(runnerId));
+  return reasons.includes(null) ? null : (reasons[0] ?? null);
 }
 
 function projectDeviceMachines(input: MachineProjectionInput): readonly MachineListSummary[] {
@@ -701,6 +726,7 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
     screenStopped,
     phoneAccess,
     screenApps,
+    refused,
   } of input.devices ?? []) {
     if (device.removedAt) continue;
     const self = legacy.find((machine) => machine.id === selfRunnerId);
@@ -872,6 +898,7 @@ function projectDeviceMachines(input: MachineProjectionInput): readonly MachineL
       // Its screen helper's update is the phone's to show.
       detail:
         (androidRunner && runnerUpdateDetail(androidRunner, device.name)) ?? self?.detail ?? null,
+      ...(refused ? { refused } : {}),
       status: deviceStatus([
         self?.status,
         androidRow?.status,

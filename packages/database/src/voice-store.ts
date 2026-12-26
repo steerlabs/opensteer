@@ -1,8 +1,10 @@
-import { getAllowedModels, getHarnessCatalog } from "./harness-store.js";
+import { getHarnessCatalog, getModelAccess, type HarnessInstanceRecord } from "./harness-store.js";
+import { companyOf } from "./company.js";
 import { personalSettings } from "./personal-settings-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import {
   DEFAULT_THREAD_ACCESS_MODE,
+  enforceableAccessMode,
   matchModelSelection,
   nonTerminalRunStatuses,
   OpensteerError,
@@ -90,6 +92,7 @@ async function ensureVoiceThread(
     readonly accessMode?: ThreadAccessMode;
     /** Live driver and account facts from admission. Never supplied by a client. */
     readonly execution?: {
+      readonly account: Pick<HarnessInstanceRecord, "providedBy">;
       readonly accessModes: readonly ThreadAccessMode[];
       readonly models: SelectionCatalog["models"];
     };
@@ -121,7 +124,8 @@ async function ensureVoiceThread(
       message: agentsOffMessage,
     });
   const checkMode = (mode: ThreadAccessMode) => {
-    if (execution && !execution.accessModes.includes(mode))
+    const ceiling = companyOf(tx).policy?.access ?? null;
+    if (execution && !enforceableAccessMode(execution.accessModes, mode, ceiling))
       throw new OpensteerError({
         code: "conflict",
         reason: "voice-configuration-unavailable",
@@ -151,9 +155,9 @@ async function ensureVoiceThread(
       .executeTakeFirstOrThrow();
     if (execution && thread.harnessInstanceId === input.harnessInstanceId) {
       checkMode(thread.accessMode);
-      const allowed = await getAllowedModels(tx);
+      const access = (await getModelAccess(tx))(execution.account);
       if (
-        matchModelSelection(execution.models, thread.modelSelection, "saved", allowed).kind ===
+        matchModelSelection(execution.models, thread.modelSelection, "saved", access).kind ===
         "model-unavailable"
       )
         throw new OpensteerError({

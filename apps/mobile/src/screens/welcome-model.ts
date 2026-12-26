@@ -4,7 +4,7 @@ import type {
   AccountOpensteer,
 } from "@opensteer/client/connections";
 import { accountSignInProviderLabel, type AccountSignInProvider } from "@opensteer/core";
-import type { DesktopAccountAuthState } from "@opensteer/protocol/desktop";
+import type { AccountSignInChoice, DesktopAccountAuthState } from "@opensteer/protocol/desktop";
 import { Platform, Share } from "react-native";
 import { thisPhoneNoun } from "../computers/phone-noun.js";
 import { cantWakeLabel } from "../computers/asleep-words.js";
@@ -20,10 +20,10 @@ export interface WelcomeProps {
   readonly failure: string | null;
   readonly mode: WelcomeScreenMode;
   /**
-   * Starts signing in. With the provider the person chose, the account's page goes straight on to
-   * it; without one (Other ways to sign in) the page shows every choice.
+   * Starts signing in. With what the person chose, the account's page goes straight on to it;
+   * without a choice (Other ways to sign in) the page shows every choice.
    */
-  readonly onAccount: (provider?: AccountSignInProvider) => void;
+  readonly onAccount: (choice?: AccountSignInChoice) => void;
   /** Closes the sign-in's browser: only where the platform lets the app close it. */
   readonly onCancelSignIn?: () => void;
   /** "Can't wake it?": what to try when the computer the agents run on is asleep. */
@@ -44,8 +44,8 @@ export interface WelcomeProps {
   readonly signInHint?: AccountSignInProvider | null;
   readonly signedInAs?: string | null;
   readonly signingIn: boolean;
-  /** The provider the person chose for the sign-in under way, when they chose one. */
-  readonly signingInWith?: AccountSignInProvider | null;
+  /** What the person chose for the sign-in under way, when they chose. */
+  readonly signingInWith?: AccountSignInChoice | null;
   readonly signingOut?: boolean;
   readonly unavailable?: readonly AccountDeploymentDirectoryUnavailable[];
   /**
@@ -64,6 +64,8 @@ export const welcomeCopy = {
   cancel: "Cancel",
   cantWake: cantWakeLabel,
   cloudComputer: "Get a Cloud Computer",
+  /** The quiet third way, for a person whose company has a sign-in of its own. */
+  companySignIn: "Use your company sign-in",
   cloudPreparing: "Usually a few minutes. Opensteer opens here once it's ready.",
   continueInBrowser: "Continue in your browser",
   emptyDetail: "It needs a computer.",
@@ -154,7 +156,8 @@ export function signInProviderOrder(
 }
 
 /** What the browser asks of the person while it is open. */
-export function signInWaitingDetail(provider: AccountSignInProvider | null | undefined): string {
+export function signInWaitingDetail(provider: AccountSignInChoice | null | undefined): string {
+  if (provider === "company") return "Enter your work email there.";
   return provider
     ? `Sign in with ${accountSignInProviderLabel(provider)} there.`
     : welcomeCopy.signInThere;

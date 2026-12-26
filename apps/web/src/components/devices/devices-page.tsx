@@ -25,6 +25,7 @@ import {
 import { useSettingsRead } from "../settings/use-settings-read.js";
 import { usePopUps } from "../pop-up.js";
 import { mutationIdempotencyKey } from "@opensteer/client/host";
+import { AddButton } from "../add-button.js";
 import { AddDeviceDialog } from "./add-device-dialog.js";
 import {
   MainComputerCard,
@@ -127,10 +128,15 @@ export function DevicesSection() {
       <SectionHeader
         action={
           <span className="devices__add">
-            <button className="btn btn--primary" onClick={() => setAdding(true)} type="button">
+            <AddButton
+              className="btn btn--primary"
+              // A Home that takes no computer may still take a phone, and the dialog says which.
+              kind="phones"
+              onClick={() => setAdding(true)}
+            >
               <Icon name="plus" />
               {deviceWords("devices.add")}
-            </button>
+            </AddButton>
           </span>
         }
         lead={accessCopy.devicesNote}

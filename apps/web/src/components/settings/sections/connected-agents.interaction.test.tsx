@@ -186,6 +186,24 @@ describe("Connected agents list", () => {
     expect(page.querySelectorAll(".agent-mark .provider-logo")).toHaveLength(2);
   });
 
+  it("says that the company refuses an agent, on its row and its page, and still disconnects it", async () => {
+    host = seeded();
+    host.mockCompany("limited");
+    const list = await mount(host);
+    await vi.waitFor(() =>
+      expect(list.querySelector(`[data-connection-id="${grok}"]`)).not.toBeNull(),
+    );
+    expect(buttonNamed(list, "Connect an agent").disabled).toBe(true);
+    const said = [...list.querySelectorAll(".connected-agents__row .agent-row__line")];
+    expect(new Set(said.map(({ textContent }) => textContent))).toEqual(
+      new Set(["Not allowed by Acme."]),
+    );
+    act(() => root?.unmount());
+    const page = await mount(host, `${base}/${grok}`);
+    await vi.waitFor(() => expect(status(page)).toContain("Not allowed by Acme."));
+    expect(buttonNamed(page, "Disconnect “Grok”").getAttribute("aria-disabled")).toBe("false");
+  });
+
   it("marks each active connection by what it does now and clears the mark when work ends", async () => {
     host = seeded();
     const page = await mount(host);

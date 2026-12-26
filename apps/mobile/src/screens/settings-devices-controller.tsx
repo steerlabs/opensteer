@@ -2,7 +2,9 @@ import { useUnreadableResources } from "@opensteer/client/react";
 import { Sheet } from "../ui/sheet.js";
 import { HostSettingsPage } from "./host-settings-page.js";
 import { AddDeviceGuide, addDeviceGuideSections } from "./add-device-guide.js";
+import { addSection } from "./add-section.js";
 import {
+  companyRefuses,
   mutationIdempotencyKey,
   unwrapRpcResult,
   type HostClient,
@@ -121,13 +123,17 @@ export function DevicesSettingsController(): ReactNode {
   });
   const deploymentName = rows.find((row) => row.deploymentId === deploymentId)?.name ?? "";
 
+  // A Home that takes no computer may still take a phone, and the guide says which.
+  const refused = companyRefuses(snapshot?.company, "phones");
   useLayoutEffect(() => {
     navigation.setOptions(
-      headerActions({
-        right: { icon: "plus", label: "Add a device", onPress: () => setAdding(true) },
-      }),
+      refused === null
+        ? headerActions({
+            right: { icon: "plus", label: "Add a device", onPress: () => setAdding(true) },
+          })
+        : { headerRight: undefined, unstable_headerRightItems: undefined },
     );
-  }, [navigation]);
+  }, [navigation, refused]);
 
   const here = useMemo(
     (): PhoneHere =>
@@ -257,6 +263,19 @@ export function DevicesSettingsController(): ReactNode {
     : [];
   const nativeSections: NativeSettingsSection[] = [
     ...(answer === undefined ? [] : [{ key: "failure", title: "", rows: [], footer: answer }]),
+    // The bar's plus has no room for a reason, so a row stands for it.
+    ...(refused === null
+      ? []
+      : [
+          addSection(
+            {
+              key: "add",
+              title: "",
+              rows: [{ key: "add", kind: "button", label: "Add a device", onPress: () => {} }],
+            },
+            refused,
+          ),
+        ]),
     ...unreadableDevices,
     // Held devices stay with their controls, under the error.
     ...(machinesRead.unreadable && !machinesRead.held ? [] : sections).map((section) => ({
@@ -357,7 +376,9 @@ export function DevicesSettingsController(): ReactNode {
       <Sheet open={adding} title="Add a device" onClose={() => setAdding(false)}>
         <AddDeviceGuide
           sections={addDeviceGuideSections({
+            refused,
             mac: {
+              refused: companyRefuses(snapshot?.company, "computers"),
               portalOrigin:
                 selection.hostClient?.getSnapshot().identityConfig?.portalOrigin ?? null,
               publicOrigin:

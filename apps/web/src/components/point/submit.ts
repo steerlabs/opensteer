@@ -13,18 +13,14 @@ import {
   stageAttachment,
   startedTask,
   taskList,
-  type ExecutionSelection,
   type HostClient,
 } from "@opensteer/client/host";
-import {
-  messageTextPartMaxLength,
-  type ArtifactContentPart,
-  type ThreadAccessMode,
-} from "@opensteer/core";
+import { messageTextPartMaxLength, type ArtifactContentPart } from "@opensteer/core";
 import {
   sendMessageCommand,
   startTaskCommand,
   storageUnavailable,
+  type TaskStartChoice,
 } from "../../host/message-outbox.js";
 import { artifactPart } from "../attachments/attachment-parts.js";
 
@@ -32,8 +28,7 @@ import { artifactPart } from "../attachments/attachment-parts.js";
 export type Picked = PointSelection<Blob>;
 type ImagePick = Picked & { readonly image: Blob };
 export const hasImage = (pick: Picked): pick is ImagePick => pick.image !== undefined;
-export type Destination =
-  { threadId: string } | { selection: ExecutionSelection; accessMode: ThreadAccessMode };
+export type Destination = { threadId: string } | TaskStartChoice;
 
 /** One local draft, including the reservation keys for a retry. A pick itself
  * opens no task, changes no regular draft, and makes no attachment request. */

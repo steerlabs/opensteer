@@ -107,7 +107,8 @@ export class OpencodeApi {
     if (method !== "GET") {
       this.limits?.protocolLogger?.logOutgoing(`${method} ${route}`, {
         ...(query ? { query } : {}),
-        ...(body !== undefined ? { body } : {}),
+        // The credential body contains the provider key, which the logger may not know.
+        ...(body !== undefined && route !== "/credential" ? { body } : {}),
       });
     }
     return requestJson(this.connection, method, url.href, {

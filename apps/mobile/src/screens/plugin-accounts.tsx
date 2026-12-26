@@ -7,6 +7,7 @@ import {
   ownAppInstallFailure,
   pluginAccountRemoval,
   pluginAccountRowDetail,
+  pluginCatalogIssue,
   pluginCatalogReader,
   pluginOwnAppRemoval,
   readPluginAccounts,
@@ -295,7 +296,7 @@ function ChooseService({
     !found.length &&
     !catalog.length &&
     !list.loading &&
-    !list.error;
+    !pluginCatalogIssue(list);
   return (
     <NativeSettingsPage
       sheet={{ title: "Which service?", onClose, onGone }}
