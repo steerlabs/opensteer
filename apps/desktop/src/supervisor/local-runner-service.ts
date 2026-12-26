@@ -1238,7 +1238,7 @@ export class LocalRunnerService {
    */
   async #bindDeviceSession(
     deploymentId: DeploymentId,
-    options: { readonly submit: boolean },
+    options: { readonly submit: boolean; readonly again?: true },
   ): Promise<DesktopDeviceSessionBinding | "unbound"> {
     const slot = this.#slot(deploymentId);
     const generation = slot.intentGeneration;
@@ -1288,10 +1288,12 @@ export class LocalRunnerService {
           }),
         },
       });
-      if (!reply.ok && reply.error.code === "forbidden") {
-        // The proof names the sign-in read above. Another may have taken its place since.
+      if (!reply.ok && reply.error.code === "forbidden" && !options.again) {
+        assertCurrent();
+        // The proof names the sign-in read above. Another may have taken its place since: once more.
         const now = await currentSession().catch(() => undefined);
-        if (now && now.id !== session.id) return this.#bindDeviceSession(deploymentId, options);
+        if (now && now.id !== session.id)
+          return this.#bindDeviceSession(deploymentId, { ...options, again: true });
       }
       const result = hostApiData(reply);
       if (result.type !== "machine.session.bind")
