@@ -147,6 +147,26 @@ it("starts a Home from nothing: each service joins the Host that runs, after the
   ]);
 });
 
+it("starts the cloud gateway behind the firewall while the new Host warms up", () => {
+  writeFileSync(join(home, "personal-linux"), "");
+  const result = run(`
+    eval "original_$(declare -f compose)"
+    compose() {
+      [[ $* != *--wait* ]] || return 1
+      original_compose "$@"
+    }
+    await_pod() { echo checked >> "$events"; }
+    OPENSTEER_HOME_SWITCHING=new start_pod && reachable
+  `);
+  expect(result.stdout, result.stderr).toBe("reachable\n");
+  const steps = events();
+  expect(steps.indexOf(`firewall on ${host()}`)).toBeGreaterThan(steps.indexOf("creates host"));
+  expect(steps.indexOf(`creates gateway on ${host()}`)).toBeGreaterThan(
+    steps.indexOf(`firewall on ${host()}`),
+  );
+  expect(steps.at(-1)).toBe("checked");
+});
+
 it("starts a running Home with nothing changed: no container is created anew", () => {
   expect(start().stdout).toBe("reachable\n");
   const again = start();

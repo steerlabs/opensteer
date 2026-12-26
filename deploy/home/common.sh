@@ -861,10 +861,14 @@ await_pod() {
 # joins its network namespace and still joins the old one is created anew in the same start, after
 # the firewall; a Host that stayed leaves every other container as it is.
 start_pod() {
-  local pid namespace host stranded line joined=()
+  local pid namespace host stranded line joined=() wait=(--wait --wait-timeout 240)
+  # During a Cloud Computer switch only the gateway and messaging join the Host.
+  # They can start after the firewall while the Host loads. await_pod checks all
+  # three together. Keep the startup order for local Runners and first installs.
+  if [[ -n ${OPENSTEER_HOME_SWITCHING:-} && -f $home_dir/personal-linux ]]; then wait=(); fi
   write_caddyfile || return
   prepare_runner_apparmor || return
-  if compose up -d --wait --wait-timeout 240 --pull never postgres host &&
+  if compose up -d "${wait[@]}" --pull never postgres host &&
     pid=$(host_pid) && namespace=$(readlink "/proc/$pid/ns/net") &&
     apply_firewall "$pid" && check_firewall "$pid" &&
     [[ $(host_pid) == "$pid" && $(readlink "/proc/$pid/ns/net") == "$namespace" ]] &&
