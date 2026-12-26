@@ -20,6 +20,7 @@ import {
 } from "@opensteer/core";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "@opensteer/access/host";
 import {
+  admitCommand,
   AgentConnectionStore,
   connectionGrantsAsHeld,
   coveredPluginServers,
@@ -1247,6 +1248,68 @@ it("takes a server's source from the new Agent home only when asked to install i
     }),
   );
   expect((await f.store.get(owner, pluginId))?.computerId).toBe(otherRunnerId);
+});
+
+it("checks Agent home files before asking to move a live server or reserving its version", async (test) => {
+  const f = await fixture(test);
+  const owner = f.home.userId;
+  const pluginId = await versioned(f, [
+    { kind: "start", spec: { folder: "apps/notes", command: "start" } },
+  ]);
+  const { otherRunnerId, otherDeviceId: deviceId } = await otherComputer(f, f.deviceId);
+  f.home.agentHome = { computerId: otherRunnerId, path: "/workspace" };
+  await f.database.updateTable("personalSettings").set({ agentHomeRebind: true }).execute();
+  await commitPersonalMutation(f.database, (tx) => rebindPersonalAgentHome(tx, f.home.agentHome));
+  const command = {
+    type: "plugins.server.install",
+    pluginId,
+    deviceId,
+    idempotencyKey: "move",
+  } as const;
+  const connectionId = createId("agentConnection");
+  await new AgentConnectionStore(f.database).createToken({
+    userId: owner,
+    label: "Server installer",
+    connectionId,
+    tokenHash: randomBytes(32).toString("hex"),
+    accessMode: "approval-required",
+    grant: { scope: "everything" },
+  });
+  const admission = () =>
+    admitCommand(f.database, {
+      ownerUserId: owner,
+      subject: { kind: "connection", agentConnectionId: connectionId },
+      command,
+    });
+  expect((await admission()).answer).toBe("ask");
+  const { accessPolicy } = await f.database
+    .selectFrom("devices")
+    .select("accessPolicy")
+    .where("id", "=", deviceId)
+    .executeTakeFirstOrThrow();
+  const closed = withDeviceCapability(accessPolicy as MachineAccessPolicy, "files", false);
+  await f.database
+    .updateTable("devices")
+    .where("id", "=", deviceId)
+    .set({ accessPolicy: sql`${JSON.stringify(closed)}::jsonb` })
+    .execute();
+  expect((await admission()).answer).toBe("not_found");
+  await f.database
+    .updateTable("agentConnections")
+    .set({ accessMode: "full-access" })
+    .where("id", "=", connectionId)
+    .execute();
+  expect((await admission()).answer).toBe("not_found");
+  // A direct installation also has to check the source before reserving.
+  const reserve = vi.spyOn(PluginStore.prototype, "reserve");
+  try {
+    await expect(f.part.install({ owner, pluginId, deviceId, command })).rejects.toMatchObject({
+      code: "not_found",
+    });
+    expect(reserve).not.toHaveBeenCalled();
+  } finally {
+    reserve.mockRestore();
+  }
 });
 
 it("carries a legacy Agent home source but leaves a computer's own program and unrelated paths alone", async (test) => {

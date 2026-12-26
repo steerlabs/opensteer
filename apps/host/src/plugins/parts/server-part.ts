@@ -455,24 +455,33 @@ export class ServerPart {
       (reinstall ? plugin.installations.length > 0 : before?.version !== input.version)
     )
       throw raisedBeforeEffect(notFound());
+    const sameVersion = Boolean(plugin.version.sandbox);
+    let descriptor = plugin.version.server;
+    let root: ComputerFolder | undefined;
     try {
       await this.#admit(store.database, input, input.runnerId);
       // Kept for 0.1.808: refuse before reserving a version or snapshotting Agent home.
-      await this.assertServerSupported(
-        input.runnerId,
-        plugin.version.server.kind,
-        plugin.version.server.platforms,
-      );
+      await this.assertServerSupported(input.runnerId, descriptor.kind, descriptor.platforms);
+      if (!reinstall && before?.computerId === input.runnerId) return { version: input.version };
+      if (descriptor.kind === "start" && !descriptor.spec.snapshotDigest) {
+        if (descriptor.spec.sourceOnTarget || sameVersion)
+          throw refused(
+            "conflict",
+            descriptor.spec.sourceOnTarget
+              ? "This server uses a program on its original computer, so publish a snapshot from Agent home to move it."
+              : "Publish a snapshot from Agent home to move this server.",
+          );
+        root = await agentHome();
+        await this.#admit(store.database, input, root.computerId, undefined, "files");
+      }
     } catch (error) {
       throw raisedBeforeEffect(asFailure(error));
     }
-    if (!reinstall && before?.computerId === input.runnerId) return { version: input.version };
     const callerKey = input.authority?.caller.key ?? `person:${input.owner}`;
     const publishKey = JSON.stringify([
       "server.install",
       "idempotencyKey" in input.command ? input.command.idempotencyKey : "",
     ]);
-    const sameVersion = Boolean(plugin.version.sandbox);
     const reservation = sameVersion
       ? undefined
       : await this.#plugins.reserve({
@@ -487,18 +496,7 @@ export class ServerPart {
         });
     if (reservation?.kind === "replay") return { version: reservation.receipt.version };
     await this.#admit(store.database, input, input.runnerId);
-    let descriptor = plugin.version.server;
-    if (descriptor.kind === "start" && !descriptor.spec.snapshotDigest) {
-      if (descriptor.spec.sourceOnTarget || sameVersion)
-        throw raisedBeforeEffect(
-          refused(
-            "conflict",
-            descriptor.spec.sourceOnTarget
-              ? "This server uses a program on its original computer, so publish a snapshot from Agent home to move it."
-              : "Publish a snapshot from Agent home to move this server.",
-          ),
-        );
-      const root = await agentHome();
+    if (root && descriptor.kind === "start") {
       await this.#admit(store.database, input, root.computerId, undefined, "files");
       const digest = await sources.snapshot({
         files: await files(),

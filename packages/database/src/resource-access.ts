@@ -3433,10 +3433,13 @@ async function commandReach(
         source?.kind === "start" &&
         !source.spec.sourceOnTarget &&
         !source.spec.snapshotDigest &&
+        // Moving a placement snapshots the live source even when the destination is
+        // Agent home itself. A reinstall without a placement can still run in place.
         target !==
-          (typeof source.spec.folder === "string"
-            ? await pluginHomeComputer(database, execution.ownerUserId)
-            : source.spec.folder.computerId) &&
+          (placement?.computerId ??
+            (typeof source.spec.folder === "string"
+              ? await pluginHomeComputer(database, execution.ownerUserId)
+              : source.spec.folder.computerId)) &&
         (await admitPluginHomeSource(database, execution)).answer === "not_found"
       )
         return outOfReach;
