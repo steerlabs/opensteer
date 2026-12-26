@@ -272,6 +272,26 @@ describe("Machines projection", () => {
     expect(MachineListSummarySchema.parse(refused)).toEqual(refused);
   });
 
+  it("doesn't claim to know how a device is that had no time to come back since the Home started", () => {
+    const [soon, back, long] = projectMachines({
+      apps: new Map(),
+      access: new Map(),
+      deploymentOwnsMainComputer: false,
+      pendingRunners: [],
+      threadsByEnvironment: new Map(),
+      runners: [
+        runner({ connected: false, unconfirmed: true }),
+        runner({ connected: true, unconfirmed: true }),
+        runner({ connected: false }),
+      ],
+    });
+    // Apps from before this read it as they did.
+    expect(soon).toMatchObject({ status: "offline", unconfirmed: true });
+    expect(back).not.toHaveProperty("unconfirmed");
+    expect(long).not.toHaveProperty("unconfirmed");
+    expect(MachineListSummarySchema.parse(soon)).toEqual(soon);
+  });
+
   it("says that Opensteer left a Cloud Computer behind, unless it is there after all", () => {
     const [left, back, other] = projectMachines({
       apps: new Map(),

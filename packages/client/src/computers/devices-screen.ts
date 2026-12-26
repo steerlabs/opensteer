@@ -240,7 +240,11 @@ function deviceRowStatus(
   return {
     status: status.label,
     tone:
-      machine.status === "online" ? "online" : machine.status === "offline" ? "offline" : "waiting",
+      machine.status === "online"
+        ? "online"
+        : machine.status === "offline" && !machine.unconfirmed
+          ? "offline"
+          : "waiting",
   };
 }
 
@@ -297,7 +301,7 @@ function mainMachineTone(machine: MachineSummary | null, now: Date): DeviceRowTo
   if (machine.signInRequired) return "attention";
   if (deviceStoppedLabel(machine, now)) return "waiting";
   if (isDeviceAsleep(machine)) return "asleep";
-  if (machine.status === "offline") return "offline";
+  if (machine.status === "offline" && !machine.unconfirmed) return "offline";
   if (machine.status === "online") return "online";
   return "waiting";
 }

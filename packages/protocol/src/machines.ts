@@ -210,6 +210,11 @@ export const MachineSummarySchema = z.object({
    */
   signInRequired: z.literal(true).optional(),
   /**
+   * The Home started a moment ago and this device had no time to come back, so whether it is awake
+   * isn't known: nothing may be said of it. Absent once it connects, or the moment has passed.
+   */
+  unconfirmed: z.literal(true).optional(),
+  /**
    * The Linux computer of a Cloud Computer that Opensteer left: turned off, and deleted with it
    * unless Opensteer moves back. Settings, Cloud Computer says until when. Absent while connected.
    */

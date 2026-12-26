@@ -477,6 +477,8 @@ const HarnessAuthenticationParamsSchema = z.strictObject({
  * computers than one page holds is not a shape this surface serves, so it asks
  * each registry for its maximum in one go rather than inventing a cursor.
  */
+/** Devices of a Home that starts are back within seconds: a switch of the main computer took them ten. */
+const deviceReturnMs = 30_000;
 const machinePageLimit = 100;
 
 export type HomeReads = Omit<import("./mcp/handlers/commands.js").OwnerStateReads, "machines"> & {
@@ -1005,6 +1007,14 @@ export async function createHostServer(
     changed: () => dependencies.resourceRevisions.bump("machine"),
   });
   app.addHook("onClose", async () => phoneUpdates.close());
+  // Until each had time to connect again, a device that hasn't may be asleep or on its way.
+  let devicesComeBack = true;
+  const cameBack = setTimeout(() => {
+    devicesComeBack = false;
+    dependencies.resourceRevisions.bump("machine");
+  }, deviceReturnMs);
+  cameBack.unref();
+  app.addHook("onClose", async () => clearTimeout(cameBack));
   const auxiliaryChallenges = new PendingConnections();
   const browserSocketSessions = new WeakMap<
     object,
@@ -1715,6 +1725,7 @@ export async function createHostServer(
         return {
           updateRequired: runner.updateRequired,
           signInRequired: runner.signInRequiredAt !== null,
+          unconfirmed: devicesComeBack,
           leftBehind: left.has(runner.id),
           phoneUpdate: phoneUpdates.projection(runner.id, runner.connectionGeneration, !!live),
           allowedModules: runner.allowedModules,

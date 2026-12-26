@@ -45,6 +45,8 @@ export interface MachineRunnerInput {
   readonly updateRequired?: "agent-phone-outdated" | "runner-outdated" | null;
   /** A restore asked its owner to sign in on it again before it is let back in. */
   readonly signInRequired?: boolean;
+  /** The Home has just started, and it had no time to connect again. */
+  readonly unconfirmed?: boolean;
   /** A Cloud Computer's own, which Opensteer left (`leftCloudComputers`). */
   readonly leftBehind?: boolean;
   /** The enrollment's grant: what this computer may ever advertise. */
@@ -550,6 +552,7 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
       revocable: !personalMain,
       ...(runner.ephemeral ? { lifecycle: "temporary" as const } : {}),
       ...(runner.signInRequired && !runner.connected ? { signInRequired: true as const } : {}),
+      ...(runner.unconfirmed && !runner.connected ? { unconfirmed: true as const } : {}),
       ...(runner.leftBehind && !runner.connected ? { leftBehind: true as const } : {}),
       runtimeVersion: runner.runtimeVersion,
       status: runnerStatus(runner),
