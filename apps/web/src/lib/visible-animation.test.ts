@@ -138,6 +138,31 @@ describe("observeVisibleAnimation and page visibility GPU gating", () => {
     el.remove();
   });
 
+  it("rests only what would go on for ever, and lets a fade out of view come to its end", () => {
+    const moving = (endTime: number) => {
+      const animation = {
+        effect: { getComputedTiming: () => ({ endTime }) },
+        playState: "running",
+        pause: () => void (animation.playState = "paused"),
+        play: () => void (animation.playState = "running"),
+      };
+      return animation;
+    };
+    const light = moving(Infinity);
+    const fade = moving(220);
+    const words = document.body.appendChild(document.createElement("span"));
+    words.getAnimations = () => [light, fade] as unknown as Animation[];
+    const stop = observeOffscreenCssAnimation(words);
+    activeObserver!.callback(
+      [{ target: words, isIntersecting: false } as unknown as IntersectionObserverEntry],
+      activeObserver!.instance,
+    );
+    const outOfView = [light.playState, fade.playState];
+    stop?.();
+    words.remove();
+    expect(outOfView).toEqual(["paused", "running"]);
+  });
+
   describe("when React lets go of the element", () => {
     const see = (target: Element, isIntersecting: boolean) =>
       activeObserver!.callback(
