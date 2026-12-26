@@ -37,6 +37,8 @@ export type EntryGate =
     }
   /** Opensteer is moving onto this computer: a Change aimed here. */
   | { readonly kind: "moving" }
+  /** This computer is already joining as a device after a move away. */
+  | { readonly kind: "handoff"; readonly failed: boolean }
   /** Signed in, and the account's list isn't read yet: nothing to choose from yet. */
   | { readonly kind: "checking" };
 
@@ -49,6 +51,7 @@ export function entryGate(snapshot: DeploymentAccessSnapshot): EntryGate | null 
   if (account.status === "signed-in") {
     // A move onto this computer stands in front of everything, whatever was open before it began.
     if (main.move) return { kind: "moving" };
+    if (main.handoff) return { kind: "handoff", failed: main.handoff === "failed" };
     // An account from before one Opensteer each that lists several: the person chooses which in
     // the list first, and this computer joins none of them before that.
     if (main.choose === true) return null;
