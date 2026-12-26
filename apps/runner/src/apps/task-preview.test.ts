@@ -1,9 +1,9 @@
-import { spawn } from "node:child_process";
+import { spawnSupervised } from "@opensteer/harness";
+import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { expect, it } from "vitest";
 import { connectTaskPreview } from "./task-preview.js";
-
 import { ExecutionContainment, executionScopeVariable } from "../runtime/execution-containment.js";
 
 it("requires this task's live containment proof, even for same-user processes", async () => {
@@ -69,22 +69,28 @@ it("requires this task's live containment proof, even for same-user processes", 
 });
 
 it.runIf(process.platform === "darwin" || process.platform === "linux")(
-  "connects to a real child listener but refuses the Runner and the Home",
+  "attaches through a real supervised task and gives another task the closed-port answer",
   async () => {
-    const child = spawn(
-      process.execPath,
-      [
+    const containment = new ExecutionContainment({ bootId: "preview", dataDirectory: tmpdir() });
+    const launch = containment.wrap(
+      "mine",
+      (input) => input,
+    )({
+      executable: process.execPath,
+      cwd: tmpdir(),
+      environment: { PATH: process.env.PATH ?? "" },
+      args: [
         "-e",
         `
-    const server=require("node:net").createServer(socket=>socket.on("data",data=>socket.end(data)));
-    server.listen(0,"127.0.0.1",()=>console.log(server.address().port))
-  `,
+        const server=require("node:net").createServer(socket=>socket.on("data",data=>socket.end(data)));
+        server.listen(0,"127.0.0.1",()=>console.log(server.address().port))
+      `,
       ],
-      { stdio: ["ignore", "pipe", "ignore"] },
-    );
+    });
+    const child = spawnSupervised(launch);
     const runner = createServer((s) => s.on("error", () => {}).resume());
     try {
-      const port = Number((await once(child.stdout, "data"))[0]);
+      const port = Number((await child.stdout[Symbol.asyncIterator]().next()).value);
       runner.listen(0, "127.0.0.1");
       await once(runner, "listening");
       const address = runner.address();
@@ -92,7 +98,7 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
       const connect = (port: number, owned = true) =>
         connectTaskPreview(
           port,
-          async (pid) => owned && pid === child.pid,
+          (pid) => containment.ownsListener(owned ? "mine" : "theirs", pid, new Set()),
           AbortSignal.timeout(5000),
         );
       await expect(connect(port, false)).rejects.toMatchObject({ name: "PreviewOffline" });
@@ -109,7 +115,7 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
       }
     } finally {
       runner.close();
-      child.kill();
+      await child.terminate();
     }
   },
 );
