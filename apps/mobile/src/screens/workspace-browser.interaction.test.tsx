@@ -5369,7 +5369,7 @@ it("shows the profile on a cloud page even before the frame answers", async () =
   expect(state.dispatch).toHaveBeenCalledWith(expect.objectContaining({ name: "BrowserProfiles" }));
 });
 
-it("hands the hosted browser the exact address and index from the phone history sheet", async () => {
+async function hostedPhonePage() {
   const browserId = "cloud";
   const computerId = createId("runner");
   const profileId = createId("browserProfile");
@@ -5406,7 +5406,7 @@ it("hands the hosted browser the exact address and index from the phone history 
   vi.spyOn(browser, "getSnapshot").mockReturnValue({
     phase: "live",
     active: "one",
-    caps: { history: true },
+    caps: { history: true, files: true },
     history: { ...pageHistory, tabId: "one" },
     tabs: [
       {
@@ -5423,6 +5423,36 @@ it("hands the hosted browser the exact address and index from the phone history 
     ],
   });
   await render();
+  return { container, render, browser, history, open, work, surface };
+}
+
+it("only reports a cloud download on the phone page that started it", async () => {
+  const { container, render, browser } = await hostedPhonePage();
+  const state = browser.getSnapshot();
+  const download = {
+    t: "download",
+    id: "one",
+    state: "done",
+    name: "guide.pdf",
+    received: 1024,
+    total: 1024,
+  } as const;
+  vi.mocked(browser.getSnapshot).mockReturnValue({
+    ...state,
+    download: { ...download, tabId: "other" },
+  });
+  await render();
+  expect(container.textContent).not.toContain("guide.pdf");
+  vi.mocked(browser.getSnapshot).mockReturnValue({
+    ...state,
+    download: { ...download, tabId: "one" },
+  });
+  await render();
+  expect(container.textContent).toContain("Cloud download finished · guide.pdf");
+});
+
+it("opens a cloud page on the phone in the selected local profile", async () => {
+  const { container, open, work, surface } = await hostedPhonePage();
   const chip = container.querySelector<HTMLElement>(
     '[aria-label="Using Personal. Profile options"]',
   );
@@ -5432,6 +5462,9 @@ it("hands the hosted browser the exact address and index from the phone history 
   expect(open).toHaveBeenCalledWith(
     expect.objectContaining({ kind: "page", profileId: work, url: surface.url }),
   );
+});
+it("hands the hosted browser the exact address and index from the phone history sheet", async () => {
+  const { container, history } = await hostedPhonePage();
   hold(container, "Forward");
   press(container, "Later");
   expect(history).toHaveBeenLastCalledWith("one", { index: 9, url: "https://later.test/" });
