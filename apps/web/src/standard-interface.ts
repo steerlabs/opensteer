@@ -15,6 +15,6 @@ export function customInterface(): boolean {
  * before anything is rendered, so no mark is ever drawn the other way first.
  */
 export function markStandardInterface(): void {
-  if (/^[0-9a-f]{40}$/u.test(import.meta.env.OPENSTEER_SOURCE_REVISION) && !customInterface())
+  if (import.meta.env.OPENSTEER_STANDARD_INTERFACE === "1" && !customInterface())
     document.documentElement.dataset.standardInterface = "";
 }

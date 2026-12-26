@@ -79,10 +79,13 @@ export default defineConfig(({ mode }) => {
       "import.meta.env.OPENSTEER_RUNNER_SOURCE_REVISION": JSON.stringify(
         process.env.OPENSTEER_RUNNER_SOURCE_REVISION ?? process.env.OPENSTEER_SOURCE_REVISION ?? "",
       ),
-      // The release this is. A build that names what it is based on is a person's own, whatever
-      // else its environment says.
-      "import.meta.env.OPENSTEER_SOURCE_REVISION": JSON.stringify(
-        process.env.OPENSTEER_INTERFACE_BASE ? "" : (process.env.OPENSTEER_SOURCE_REVISION ?? ""),
+      // Only the distinction belongs in the scripts. The revision itself would invalidate
+      // the shared chunk and all of its importers every time a release is cut.
+      "import.meta.env.OPENSTEER_STANDARD_INTERFACE": JSON.stringify(
+        !process.env.OPENSTEER_INTERFACE_BASE &&
+          /^[0-9a-f]{40}$/u.test(process.env.OPENSTEER_SOURCE_REVISION ?? "")
+          ? "1"
+          : "",
       ),
     },
     plugins: [
