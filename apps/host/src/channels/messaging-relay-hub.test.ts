@@ -42,6 +42,20 @@ describe("MessagingRelayHub", () => {
     hub.detach(peer, "transport-disconnected");
     expect(changed).toEqual([runnerId, runnerId]);
   });
+
+  it("ends a request whose computer goes away while it is still being sent", async () => {
+    const hub = new MessagingRelayHub();
+    const sent = Promise.withResolvers<void>();
+    const peer = { close: () => undefined, id: "messaging-peer", send: () => sent.promise };
+    const attached = stream(new Date(Date.now() + 30_000).toISOString());
+    hub.attach(peer, attached);
+    const answer = hub.request(attached.identity.runnerId, "connections.sync", {});
+    hub.detach(peer, "transport-disconnected");
+    // The caller has nothing to listen to yet: an unheard failure would end the Home here.
+    await new Promise((resolve) => setImmediate(resolve));
+    sent.resolve();
+    await expect(answer).rejects.toMatchObject({ code: "conflict", retryable: true });
+  });
 });
 
 function stream(streamLeaseExpiresAt: string): RunnerAuxiliaryStream {

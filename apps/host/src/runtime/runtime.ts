@@ -1517,7 +1517,7 @@ export async function createHostRuntime(
         nativeTabs?.forgetComputer(computerApps.selfTarget(runnerId));
         tabs?.changed();
         announceResources("tab");
-        serverPart?.connected(runnerId);
+        void serverPart?.connected(runnerId);
       },
     });
     const builtins = new BuiltinMcp(computerApps);
@@ -4019,7 +4019,7 @@ export async function createHostRuntime(
               reportMutationFailure,
             );
             tabs?.changed();
-            servers.connected(identity.runnerId);
+            void servers.connected(identity.runnerId);
             notices.notify({ runnerId: identity.runnerId });
             void deviceAskReconciler
               ?.reconcileRunner(identity.runnerId)

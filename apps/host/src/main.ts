@@ -75,6 +75,11 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
   const address = await runtime.listen();
   runtime.app.log.info({ address }, "Opensteer Host listening");
 
+  // Every task and app of the person depends on this process: a failure nobody waited for is
+  // written down and ends nothing else.
+  process.on("unhandledRejection", (error) =>
+    runtime.app.log.error({ err: error }, "A failure nobody waited for"),
+  );
   const stopper = hostStopper(runtime);
   for (const signal of shutdownSignals) process.once(signal, () => stopper.signal(signal));
   // Only a Host that fences its database with the lifetime lock can lose it.

@@ -115,6 +115,7 @@ async function fixture(test: TestContext) {
   const dispatches: { type: string; generation: number }[] = [];
   let loseStop = false;
   let failStarts = false;
+  let failSyncs = 0;
   let failRemoval = false;
   let dataOnline = false;
   const removals: string[] = [];
@@ -122,12 +123,18 @@ async function fixture(test: TestContext) {
   const tunnel = new PluginTunnel({
     // A copy, as the registry gives one: a reconnect is a new connection.
     appConnection: () => (connection.signal.aborted ? undefined : { ...connection }),
-    syncApps: async (_runnerId, _connectionId, request) => ({
-      type: "runner.apps.sync.result",
-      requestId: request.requestId,
-      ok: true,
-      fence: wireFence,
-    }),
+    syncApps: async (_runnerId, _connectionId, request) => {
+      if (failSyncs > 0) {
+        failSyncs -= 1;
+        throw new Error("The computer did not answer in time");
+      }
+      return {
+        type: "runner.apps.sync.result",
+        requestId: request.requestId,
+        ok: true,
+        fence: wireFence,
+      };
+    },
     requestApp: async (_runnerId, _connectionId, request) => {
       if (request.type !== "host.app.start" && request.type !== "host.app.stop")
         throw new Error(`Unexpected frame ${request.type}`);
@@ -328,6 +335,9 @@ async function fixture(test: TestContext) {
     },
     failStarts: (fails = true) => {
       failStarts = fails;
+    },
+    failNextSync: () => {
+      failSyncs = 1;
     },
   };
 }
@@ -819,6 +829,21 @@ it("tries a server that failed once more each time its computer comes back", asy
     desiredState: "running",
     lastError: null,
   });
+});
+
+it("starts a server on the connection it has, though the first word to the computer was lost", async (test) => {
+  const f = await fixture(test);
+  await f.first();
+  const starts = () => f.dispatches.filter(({ type }) => type === "host.app.start").length;
+  const before = starts();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  test.onTestFinished(() => void vi.useRealTimers());
+  f.failNextSync();
+  f.reconnectRunner();
+  await f.part.connected(f.home.runnerId);
+  expect(starts()).toBe(before);
+  vi.advanceTimersByTime(5_000);
+  await vi.waitFor(() => expect(starts()).toBe(before + 1));
 });
 
 it("records why reconcile cannot run a server on a 0.1.808 Runner, writing and sending nothing, and runs it once the computer updates (kept for 0.1.808)", async (test) => {

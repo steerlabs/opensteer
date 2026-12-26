@@ -98,7 +98,7 @@ describe("ChannelService", () => {
       } as never,
       credentials: {} as never,
       bridgeTools: () => ({ callTool: async () => ({}) }),
-      relay: { isConnected: () => true, request } as never,
+      relay: { connectedRunnerIds: () => [], isConnected: () => true, request } as never,
       store: {} as never,
     });
     const actual = [];
@@ -140,9 +140,17 @@ describe("ChannelService", () => {
     let restorePending = true;
     const service = new ChannelService({
       bridgeTools: () => ({ callTool: async () => ({}) }),
-      channels: { assignedRuntimeConnections: async () => [slack, iMessage] } as never,
+      channels: {
+        assignedRuntimeConnections: async () => [slack, iMessage],
+        reassignDisconnectedRuntimeConnections: async () => undefined,
+      } as never,
       credentials: {} as never,
-      relay: { connectedRunnerIds: () => [runnerId], request } as never,
+      relay: {
+        assignableRunnerIds: () => [runnerId],
+        capabilities: () => [],
+        connectedRunnerIds: () => [runnerId],
+        request,
+      } as never,
       restorePending: () => restorePending,
       store: {} as never,
     });
@@ -158,6 +166,42 @@ describe("ChannelService", () => {
       });
     } finally {
       await service.close();
+    }
+  });
+
+  it("tells a computer its chat accounts again when it did not hear, on the same connection", async () => {
+    vi.useFakeTimers();
+    const runnerId = createId("runner");
+    const failure = new Error("Messaging service did not answer in time");
+    const request = vi.fn(async () => ({})).mockRejectedValueOnce(failure);
+    const onError = vi.fn();
+    const service = new ChannelService({
+      bridgeTools: () => ({ callTool: async () => ({}) }),
+      channels: {
+        assignedRuntimeConnections: async () => [{ provider: "slack" }],
+        reassignDisconnectedRuntimeConnections: async () => undefined,
+      } as never,
+      credentials: {} as never,
+      onError,
+      relay: {
+        assignableRunnerIds: () => [runnerId],
+        capabilities: () => [],
+        connectedRunnerIds: () => [runnerId],
+        request,
+      } as never,
+      store: {} as never,
+    });
+    try {
+      await service.syncRuntimes();
+      expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(request).toHaveBeenCalledTimes(2);
+      // It heard, so it is left alone.
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      await service.close();
+      vi.useRealTimers();
     }
   });
 

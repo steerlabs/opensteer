@@ -114,12 +114,14 @@ export class RunnerModuleConnection {
   async run(signal: AbortSignal): Promise<void> {
     let failures = 0;
     while (!signal.aborted) {
+      const startedAt = performance.now();
       try {
         await this.#connectOnce(signal);
         failures = 0;
       } catch (error) {
         if (signal.aborted) break;
-        failures += 1;
+        // One that lasted longer than the longest wait was no failed attempt in a row.
+        failures = performance.now() - startedAt > maximumReconnectDelayMs ? 1 : failures + 1;
         this.#options.logger.error("Runner module connection closed", {
           module: this.#options.module,
           reason: error instanceof Error ? error.message : String(error),

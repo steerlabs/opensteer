@@ -194,6 +194,29 @@ export const toolRuntime = (
         executions.delete(record.view.id);
       return record.view;
     };
+    /**
+     * An execution whose driver broke off, at its start or its resume, is over: the question it
+     * waited with is used up, so nobody could answer or resume it again.
+     */
+    const endsWithItsDriver =
+      (record: Parameters<typeof update>[0] & { controller: AbortController }) =>
+      <A, E, R>(driver: Effect.Effect<A, E, R>) =>
+        driver.pipe(
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              record.controller.abort();
+              update(record, { state: "cancelled", interaction: null });
+            }),
+          ),
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              update(record, {
+                state: record.controller.signal.aborted ? "cancelled" : "failed",
+                interaction: null,
+              });
+            }),
+          ),
+        );
     /** The person's setting that refuses a path no tool answered at; undefined when none does. */
     const refusedAt = (context: PluginCaller, path: string) =>
       authorize({ ...context, operation: "refusedTool", path }).pipe(
@@ -439,22 +462,7 @@ export const toolRuntime = (
                   ),
                 catch: (error) =>
                   error instanceof Error ? error : new Error("Plugin execution failed"),
-              }).pipe(
-                Effect.onInterrupt(() =>
-                  Effect.sync(() => {
-                    controller.abort();
-                    update(record, { state: "cancelled", interaction: null });
-                  }),
-                ),
-                Effect.tapError(() =>
-                  Effect.sync(() => {
-                    update(record, {
-                      state: controller.signal.aborted ? "cancelled" : "failed",
-                      interaction: null,
-                    });
-                  }),
-                ),
-              );
+              }).pipe(endsWithItsDriver(record));
               return yield* completed(record, result, catalog);
             }).pipe(
               Effect.ensuring(
@@ -682,7 +690,7 @@ export const toolRuntime = (
                     ),
                   catch: (error) =>
                     error instanceof Error ? error : new Error("Plugin resume failed"),
-                }),
+                }).pipe(endsWithItsDriver(record)),
                 catalog,
               );
             }).pipe(

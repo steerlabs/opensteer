@@ -8,6 +8,9 @@ async function main(): Promise<void> {
     config,
     workspaceDependencies(config, process.env.OPENSTEER_ACCOUNT_WORKSPACE_API),
   );
+  // Everybody's sign-in and Cloud Computer depends on this process: a failure nobody waited for
+  // is written down and ends nothing else.
+  process.on("unhandledRejection", (error) => console.error("A failure nobody waited for", error));
   let closing = false;
   const close = () => {
     if (closing) return;

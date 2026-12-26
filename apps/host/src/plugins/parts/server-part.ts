@@ -968,13 +968,17 @@ export class ServerPart {
   /** What waited while a restored Home did, on the computers that connected meanwhile. */
   async resume(): Promise<void> {
     const computers = new Set((await this.#options.store.list()).map((row) => row.computerId));
-    for (const id of computers) if (this.online(id)) this.connected(id);
-    await Promise.all([...this.#keepers.values()].map((keeper) => keeper.settled()));
+    await Promise.all(
+      [...computers].filter((id) => this.online(id)).map((id) => this.connected(id)),
+    );
     await this.deliverDataRemovals();
   }
 
-  /** A computer connected: its plugins are brought to what the Home wants, as often as it takes. */
-  connected(runnerId: RunnerId): void {
+  /**
+   * A computer connected: its plugins are brought to what the Home wants, as often as it takes.
+   * Resolves once the passes under way have ended.
+   */
+  async connected(runnerId: RunnerId): Promise<void> {
     let keeper = this.#keepers.get(runnerId);
     if (!keeper) {
       keeper = new DeadlineDrain({
@@ -987,6 +991,7 @@ export class ServerPart {
       this.#keepers.set(runnerId, keeper);
     }
     keeper.wake();
+    await keeper.settled();
   }
 
   /** Brings a computer's plugins to what the Home wants of them, or the one that is named. */

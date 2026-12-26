@@ -4,7 +4,11 @@ import type { CommandService } from "@opensteer/orchestration";
 import { expect, it, vi } from "vitest";
 import { AutomationFailureService } from "./automation-failure-service.js";
 
-it("drains on startup and commit, and retries at the durable deadline", async () => {
+it.each([
+  new Error("Connection refused"),
+  // The task's next Run makes room, so the notice is not lost.
+  new OpensteerError({ code: "resource_exhausted", message: "A task can hold at most 100 inputs" }),
+])("drains on startup and commit, and retries at the durable deadline: %s", async (temporary) => {
   vi.useFakeTimers();
   const threadId = createId("thread");
   const notice: PendingAutomationFailure = {
@@ -20,7 +24,6 @@ it("drains on startup and commit, and retries at the durable deadline", async ()
     triggerName: "Check for updates",
   };
   let due: Date | null = new Date();
-  const temporary = new Error("Connection refused");
   const permanent = new OpensteerError({ code: "not_found", message: "The task has been removed" });
   const enqueueThreadInput = vi
     .fn<CommandService["enqueueThreadInput"]>()

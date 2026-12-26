@@ -216,6 +216,13 @@ export async function runRunnerDaemon(
   // else, including the wait for its lease to go stale.
   await readiness?.initialize();
   const logger = new JsonRunnerLogger();
+  // Every agent on this computer depends on this process: a failure nobody waited for is written
+  // down and ends nothing else.
+  const onUnheard = (error: unknown) =>
+    logger.error("A failure nobody waited for", {
+      reason: error instanceof Error ? (error.stack ?? error.message) : String(error),
+    });
+  process.on("unhandledRejection", onUnheard);
   const lock = await RunnerDataDirectoryLock.acquire(config.dataDirectory);
   const shutdown = new AbortController();
   let started: StartedRunner | undefined;
@@ -490,6 +497,7 @@ export async function runRunnerDaemon(
         await cleanup(() => readiness?.settle());
       } finally {
         await cleanup(() => lock.release());
+        process.off("unhandledRejection", onUnheard);
       }
     }
   }

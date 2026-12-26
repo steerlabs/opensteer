@@ -436,3 +436,52 @@ it("starts the engine with the old space its Home sized for it, or its own 1,024
   expect(await started(711)).toEqual(["--max-old-space-size=711", "--max-semi-space-size=16"]);
   expect(await started()).toEqual(["--max-old-space-size=1024", "--max-semi-space-size=16"]);
 });
+
+it("ends a page's reply when the engine stopped between two of its reads", async () => {
+  const child = Object.assign(new EventEmitter(), {
+    connected: true,
+    exitCode: null,
+    signalCode: null,
+    send(raw: unknown) {
+      const message = HostMessageSchema.parse(raw);
+      if (message.type === "init") child.emit("message", { type: "ready", pid: 1, startupMs: 0 });
+      if (message.type === "stop") child.emit("exit");
+      if (message.type === "streamPull")
+        child.emit("message", {
+          type: "streamChunk",
+          id: message.id,
+          done: false,
+          chunk: Buffer.from("first").toString("base64"),
+        });
+      if (message.type === "request" && message.operation === "health")
+        child.emit("message", {
+          type: "result",
+          id: message.id,
+          operation: message.operation,
+          result: { pid: 1, rss: 1, startupMs: 0 },
+        });
+    },
+  });
+  vi.mocked(fork).mockReturnValue(child as unknown as ChildProcess);
+  const directory = await mkdtemp(join(tmpdir(), "opensteer-plugin-stream-test-"));
+  const service = new PluginService({
+    processEntry: new URL("file:///unused.js"),
+    databaseUrl: "postgres://unused.invalid/unused",
+    dataDirectory: directory,
+    owner: "owner",
+    credentialKey: new Uint8Array(32),
+    origin: "https://fixture.invalid",
+  });
+  try {
+    await service.health({}, { caller: "owner", mode: "automatic" });
+    const reply = service.readStream("page")[Symbol.asyncIterator]();
+    expect(Buffer.from((await reply.next()).value as Uint8Array).toString()).toBe("first");
+    // A slow reader: the engine goes while nothing is asked of it.
+    child.connected = false;
+    child.emit("exit", 1, null);
+    await expect(reply.next()).rejects.toMatchObject({ code: "interrupted" });
+  } finally {
+    await service.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

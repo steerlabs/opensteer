@@ -1,5 +1,9 @@
 import { OpensteerError } from "@opensteer/core";
-import type { AutomationFailureStore, PendingAutomationFailure } from "@opensteer/database";
+import {
+  isTaskInboxFull,
+  type AutomationFailureStore,
+  type PendingAutomationFailure,
+} from "@opensteer/database";
 import type { CommandService } from "@opensteer/orchestration";
 import { DeadlineDrain, retryWithBackoff } from "../runtime/deadline-drain.js";
 
@@ -80,7 +84,7 @@ export class AutomationFailureService {
           delivered.disposition === "cancelled" ? "The anchor Thread refused the message" : null,
       });
     } catch (error) {
-      if (error instanceof OpensteerError && !error.retryable) {
+      if (error instanceof OpensteerError && !error.retryable && !isTaskInboxFull(error)) {
         await this.#store.settle({ id: notice.id, reason: failureReason(error) });
         return;
       }

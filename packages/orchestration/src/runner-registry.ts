@@ -4734,6 +4734,8 @@ function deferred<T>(): {
     resolve = resolvePromise;
     reject = rejectPromise;
   });
+  // It can fail before anybody waits for it, such as when the computer goes away during the send.
+  promise.catch(() => undefined);
   return {
     promise,
     reject,

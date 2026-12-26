@@ -205,6 +205,8 @@ export class MessagingRelayHub {
       timer.unref();
       this.#pending.set(requestId, { reject, resolve, runnerId, timer });
     });
+    // It can fail while the send below is still under way, before the caller has it.
+    result.catch(() => undefined);
     try {
       await entry.peer.send({
         ...entry.stream.fence,

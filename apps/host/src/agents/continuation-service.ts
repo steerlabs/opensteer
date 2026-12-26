@@ -14,7 +14,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@opensteer/core";
-import type { OpensteerStore } from "@opensteer/database";
+import { isTaskInboxFull, type OpensteerStore } from "@opensteer/database";
 import type { CommandService } from "@opensteer/orchestration";
 import {
   PasswordSignInRequestResponseSchema,
@@ -426,7 +426,7 @@ export function continuationMessage(request: Request, loginRef?: string): string
   }
 }
 function isPermanentContinuationFailure(error: unknown): boolean {
-  return error instanceof OpensteerError && !error.retryable;
+  return error instanceof OpensteerError && !error.retryable && !isTaskInboxFull(error);
 }
 function continuationFailureReason(error: unknown): string {
   const message = error instanceof Error ? error.message : "Continuation delivery failed";
