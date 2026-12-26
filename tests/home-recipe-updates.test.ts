@@ -2176,7 +2176,7 @@ const compactReport = () => JSON.parse(readFileSync(join(work, "reported.json"),
 
 // The incoming recipe runs its own preflight, including when the current
 // updater predates it. Stand in for the containers, keep the real journal.
-const trial = (outcome: "exit" | "room" | "ok") => `
+const trial = (outcome: "exit" | "room" | "slow" | "ok") => `
   same_migrations() { return 1; }
   gate_release() { echo gate >> "${log}"; }
   prepare_release() {
@@ -2185,7 +2185,7 @@ const trial = (outcome: "exit" | "room" | "ok") => `
     run_update_trial() {
       [[ -s "$home_dir/update.trial" && $1 == "$(cat "$home_dir/update.trial")" ]] || return 1
       echo trial >> "${log}"
-      return ${outcome === "exit" ? 78 : 0}
+      return ${outcome === "exit" ? 78 : outcome === "slow" ? 1 : 0}
     }
     eval "stub_$(declare -f docker)"
     docker() {
@@ -2226,6 +2226,37 @@ it("tries again after a local shortage and takes a fresh stopped dump after the 
   expect(said()).toMatch(/\ntrial\n[\s\S]*compose down[\s\S]*pg_dump[\s\S]*\ngate\n/u);
   expect(existsSync(join(home, "update.trial"))).toBe(false);
 });
+
+it.each(["an hour", "another build", "an operator"] as const)(
+  "pauses a costly local failure until %s",
+  (next) => {
+    pinned(sourceFiles());
+    expect(update(newer, "scheduled-update", undefined, trial("slow")).status).not.toBe(0);
+    expect(compactReport()).toMatchObject({ updateFailure: "local" });
+    const first = lastUpdate();
+    const again = update(newer, "scheduled-update", undefined, trial("ok"));
+    expect(again.stdout).toContain("Waiting before trying");
+    expect(lastUpdate()).toEqual(first);
+    expect(said().match(/^trial$/gmu)).toHaveLength(1);
+    expect(said()).not.toContain("compose down");
+    if (next === "an hour") {
+      const wait = join(home, "update.trial.wait");
+      const stamp = Math.floor(Date.now() / 1000) - 3601;
+      writeFileSync(wait, readFileSync(wait, "utf8").replace(/^\d+ /u, `${stamp} `));
+    }
+    const candidate = next === "another build" ? { ...newer, images: images("c") } : newer;
+    const go = update(
+      candidate,
+      next === "an operator" ? "update" : "scheduled-update",
+      undefined,
+      trial("ok") + (next === "an operator" ? "\nretry_failed=true" : ""),
+    );
+    expect(go.status, go.stderr).toBe(0);
+    expect(lastUpdate()?.result).toBe("updated");
+    expect(said().match(/^trial$/gmu)).toHaveLength(2);
+    expect(existsSync(join(home, "update.trial.wait"))).toBe(false);
+  },
+);
 
 it("removes only the journalled trial on recovery, before starting the Home", () => {
   const name = `opensteer-trial-${"a".repeat(32)}`;

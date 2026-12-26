@@ -164,6 +164,14 @@ update_home() (
   source "$release_dir/backup.sh"
   # A release that failed its gate here waits for the next one, or the operator's `update --retry`.
   identity=$(release_identity "$manifest.env" "$(if [[ -s "$manifest.recipe" ]]; then jq -r .sha256 "$manifest.recipe"; else cat "$from/recipe.sha256" 2>/dev/null; fi)")
+  if $pinned && [[ ${retry_failed:-false} != true && -s $home_dir/update.trial.wait ]]; then
+    # shellcheck source=deploy/home/update-trial.sh
+    source "$release_dir/update-trial.sh"
+    if trial_paused "$identity"; then
+      echo "Waiting before trying this database copy again. Another release can still be installed."
+      return 0
+    fi
+  fi
   remembered=$(failed_release "$identity")
   if [[ ${retry_failed:-false} != true && -n $remembered ]]; then
     read -r _ _ since why <<< "$remembered"
@@ -202,7 +210,7 @@ update_home() (
   # The way back is on this machine before anything stops: every image the running release runs.
   images_present || fail "The running release's images are not all on this machine for a rollback. Nothing was changed."
   # The release readies itself with its own code: its images, sandbox policies and units.
-  run_release "$to" release-prepare || {
+  OPENSTEER_HOME_RETRY=${retry_failed:-false} run_release "$to" release-prepare || {
     local preparation=$?
     if [[ $preparation == 78 && $pinned == true ]]; then
       remember_failed "$to" release

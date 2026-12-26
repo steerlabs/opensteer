@@ -1041,6 +1041,7 @@ compose_down_home() {
 
 # Everything an install, its operations and its interrupted ones leave in the Home directory.
 remove_home_files() {
+  rm -f -- "$home_dir/"{update.trial.new,update.trial.wait,update.trial.wait.new}
   rm -rf -- "${home_dir:?}/"{secrets,boot,identity,releases,restore.pending,restore.pending.retired}
   rm -rf -- "$home_dir/"{install,backup,egress,images.placeholder,feed,config.env,Caddyfile}.??????
   rm -f -- "$home_dir/"{current,current.new,previous,previous.new,update.pending,update.pending.new,update.waiting,update.failed,update.failed.new,units.enabled,database.size,config.env,volumes.env,tls.caddy,Caddyfile,setup-link.pending,operation.lock,host.pid,managed,superseded,personal-linux,ipv6.enabled,backup-ca.pem,local-images,backup.resume,runner-apparmor.name,unit-prefix}
@@ -1555,7 +1556,7 @@ finish_switch() {
   else
     read -r from to < "$pending" && [[ -d "$home_dir/releases/$from" ]] &&
       switch_link "releases/$from" "$home_dir/previous" || return
-    rm -f -- "$home_dir/update.failed" || return
+    rm -f -- "$home_dir/update.failed" "$home_dir/update.trial.wait" || return
   fi
   # The link is durable. Nothing may put a pre-update dump over work on this release.
   if [[ -e "$home_dir/current/database.undo" ]]; then

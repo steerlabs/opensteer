@@ -119,10 +119,20 @@ run_update_trial() {
   trial_host
 }
 
+# A failed or interrupted copy is expensive. Check the feed every minute as
+# usual, but give this exact build an hour before spending that time again.
+trial_paused() {
+  local stamp build now
+  [[ -s $home_dir/update.trial.wait ]] &&
+    read -r stamp build < "$home_dir/update.trial.wait" &&
+    [[ $build == "$1" && $stamp =~ ^[1-9][0-9]{0,10}$ ]] &&
+    now=$(date +%s) && ((now >= stamp && now - stamp < 3600))
+}
+
 # The candidate's own preparation also runs when the installed updater is older.
 # An already stopped Home can still take a repaired release by the offline route.
 try_migration() (
-  local to=$release_dir trial state image postgres status=0
+  local to=$release_dir trial state image postgres status=0 build waitfile="$home_dir/update.trial.wait"
   ulimit -c 0 || exit 75
   remove_update_trial || exit 75
   state=$(pod_state) || exit 75
@@ -131,6 +141,11 @@ try_migration() (
     return 0
   fi
   same_migrations "$to" && return 0
+  build=$(release_identity "$(release_named "$to")" "$(cat "$to/recipe.sha256")") || exit 75
+  if [[ ${OPENSTEER_HOME_RETRY:-false} != true ]] && trial_paused "$build"; then
+    echo 'Waiting before trying this database copy again.' >&2
+    exit 75
+  fi
   room_for_trial || exit 75
   image=$(sed -n 's/^OPENSTEER_HOME_HOST_IMAGE=//p' "$to/images.env") && [[ -n $image ]] &&
     postgres=$(compose config --format json | jq -er '.services.postgres.image') &&
@@ -138,7 +153,9 @@ try_migration() (
     publish_file "$home_dir/update.trial.new" "$home_dir/update.trial" || exit 75
   echo 'Checking the new Home on a temporary copy of this database.'
   trap 'remove_update_trial || exit 75' EXIT
+  printf '%s %s\n' "$(date +%s)" "$build" > "$waitfile.new" && publish_file "$waitfile.new" "$waitfile" || exit 75
   run_update_trial "$trial" "$image" "$postgres" || status=$?
+  if ((status == 0 || status == 78)); then rm -f -- "$waitfile" || exit 75; fi
   case $status in
     0) return 0 ;;
     78) echo 'The new Host failed on a copy of this database. The running Home was left alone.' >&2; exit 78 ;;
