@@ -18,10 +18,10 @@ import {
 } from "./cloud-browser.js";
 import { billingLapseKeptMilliseconds, CloudComputerStore } from "./store.js";
 
-/** The fleet's own record of an exit that waits for nothing, every empty field said as null. */
-const exitRecord = fixture.examples.find(
-  (e) => e.path === "/exit/read" && e.answer.waiting === null,
-)!.answer;
+/** The fleet's own records of an exit: every empty field is null, and one can wait for something. */
+const exitRecords = fixture.examples
+  .filter((e) => e.path === "/exit/read" && !e.answer.exit)
+  .map((e) => e.answer);
 
 function bodyOf<P extends ControllerRequest["path"]>(
   path: P,
@@ -774,6 +774,19 @@ integration("Cloud browser lifetime", () => {
       expect(start.login).toMatchObject({ username: "example", password: "dummy" });
     }
   });
+  it.each(exitRecords)(
+    "opens a browser that brings its exit record from another Account (waiting: $waiting)",
+    async (record) => {
+      const { open } = await prepare();
+      controller.mockClear();
+      controller.mockResolvedValueOnce({ exitVersionChanged: true }).mockResolvedValueOnce(record);
+      expect(await open()).toEqual({ waiting: "opening" });
+      expect(await open()).toHaveProperty("url");
+      const [first, , second] = controller.mock.calls.map(([call]) => call);
+      expect(bodyOf("/exit", first).ifVersion).toBe(0);
+      expect(bodyOf("/exit", second).ifVersion).toBe(record.version);
+    },
+  );
   it("keeps local version zero distinct from fleet version one and refreshes only on a version conflict", async () => {
     const { open, browserId } = await prepare();
     const binding = () =>
@@ -806,7 +819,7 @@ integration("Cloud browser lifetime", () => {
     expect(bodyOf("/exit", controller.mock.calls[0]?.[0]).ifVersion).toBe(1);
     controller
       .mockResolvedValueOnce({ exitVersionChanged: true })
-      .mockResolvedValueOnce({ ...exitRecord, version: 6, exit: null });
+      .mockResolvedValueOnce({ ...exitRecords[0], version: 6 });
     expect(await open()).toEqual({ waiting: "opening" });
     expect(controller.mock.calls.map(([call]) => call.path)).toEqual([
       "/exit",

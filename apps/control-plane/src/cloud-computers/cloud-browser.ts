@@ -883,11 +883,8 @@ export class CloudBrowsers {
                 return noExit;
               const answer = decode(reply);
               if (answer.stopped) return wait;
-              if (answer.waiting) {
-                if (answer.reason === "full" || answer.reason === "kept") return full;
-                return answer.waiting.startsWith("no exit:") ? noExit : wait;
-              }
               if (answer.closed || answer.terminal) return closed;
+              // Its version counts also while the exit it names waits for something.
               if (request.path === "/exit/read") {
                 if (answer.version !== undefined)
                   await tx
@@ -896,6 +893,10 @@ export class CloudBrowsers {
                     .set({ fleetAcknowledgedVersion: answer.version })
                     .execute();
                 return wait;
+              }
+              if (answer.waiting) {
+                if (answer.reason === "full" || answer.reason === "kept") return full;
+                return answer.waiting.startsWith("no exit:") ? noExit : wait;
               }
               if (request.path === "/exit") {
                 if (answer.exitVersionChanged) {
