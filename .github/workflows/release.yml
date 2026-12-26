@@ -51,7 +51,7 @@ jobs:
     if: >-
       github.repository == 'steerlabs/opensteer' &&
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+      (github.event_name == 'workflow_run' && (github.event.workflow_run.conclusion == 'success' || (github.event.action == 'requested' && inputs.home)) && github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
@@ -82,6 +82,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HOME_RELEASE: ${{ inputs.home }}
+          PREPARE_HOME: ${{ inputs.home && github.event.action == 'requested' }}
           CHANNEL: ${{ inputs.channel }}
           INSIDER_TAG: ${{ inputs.insider_tag }}
           EVENT: ${{ github.event_name }}
@@ -96,6 +97,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     outputs:
       reuse: ${{ steps.discover.outputs.reuse }}
       skip: ${{ steps.discover.outputs.skip }}
@@ -109,6 +111,11 @@ jobs:
           node-version: "24.24.0"
       - name: Check the plugins and catalog keys every Host carries
         run: node .github/scripts/release-plugins.mjs
+      - if: needs.preflight.outputs.home == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.preflight.outputs.sha }}
+        run: node .github/scripts/release-plan.mjs wait-home
       - id: discover
         env:
           GH_TOKEN: ${{ github.token }}
@@ -889,12 +896,13 @@ jobs:
         run: bash .github/scripts/deploy-account.sh --release "$SHA"
   # The only job that can push packages. No image archive travels between jobs.
   home-images:
-    needs: [preflight, discover]
-    if: needs.preflight.outputs.home == 'true'
+    needs: preflight
+    if: needs.preflight.outputs.home == 'true' && needs.preflight.outputs.superseded != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 75
     permissions:
       contents: read
+      actions: read
       packages: write
     env:
       SHA: ${{ needs.preflight.outputs.sha }}
@@ -913,6 +921,11 @@ jobs:
           node-version: "24.24.0"
       - run: node -e 'require("./scripts/release-version.cjs").stampReleaseVersion(process.cwd(), process.env.SHA, process.env.VERSION)'
       - run: bash .github/scripts/home-images.sh build "$RUNNER_TEMP/home-images"
+      - name: Wait for the same main checks as the Account before pushing any image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.preflight.outputs.sha }}
+        run: node .github/scripts/release-plan.mjs wait-home
       - env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/home-images.sh stage "$RUNNER_TEMP/home-images"

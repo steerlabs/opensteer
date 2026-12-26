@@ -128,6 +128,7 @@ export function preflight(
     mainSha = "",
     publish = false,
     home = false,
+    prepare = false,
   },
   run = execute,
 ) {
@@ -151,7 +152,7 @@ export function preflight(
   // stays a Mac-only Stable.
   let windows = true;
   let preview = false;
-  if (home && event !== "workflow_run") throw Error("A cloud Home requires a main CI completion");
+  if (home && event !== "workflow_run") throw Error("A cloud Home requires a main CI run");
   if (event === "workflow_run") {
     channel = "beta";
     if (!exactSha.test(sourceSha))
@@ -222,6 +223,9 @@ export function preflight(
     ...(home ? { home: "true" } : {}),
     ...(preview ? { preview: "true" } : {}),
   };
+  // The requested event starts only builds. Both jobs that can make anything live
+  // require wait-home for this exact SHA before going on.
+  if (home && prepare) return homePlan(source, github);
   return qualify(source, github, event);
 }
 /**
@@ -245,13 +249,29 @@ function requireWindowsKept(channel, { publishedVersions, manifest }) {
 function qualify(source, github, event) {
   const skipped = requireSourceChecks(source, github);
   if (skipped) return skipped;
-  if (source.home === "true") {
-    // A draft has no tag. A retry rebuilds it, but never replaces a published Home.
-    return github.git("tag", "--list", source.tag)
-      ? { ...source, superseded: true, supersededBy: source.tag }
-      : source;
-  }
+  if (source.home === "true") return homePlan(source, github);
   return (event === "workflow_run" ? coveredElsewhere(source, github) : undefined) ?? source;
+}
+function homePlan(source, github) {
+  // A draft has no tag. A retry rebuilds it, but never replaces a published Home.
+  return github.git("tag", "--list", source.tag)
+    ? { ...source, superseded: true, supersededBy: source.tag }
+    : source;
+}
+export async function waitForHomeChecks(sha, run = execute, root = process.cwd(), sleep = delay) {
+  if (!exactSha.test(sha)) throw Error("Expected an exact Home SHA");
+  const github = client(root, run);
+  for (let attempt = 0; attempt < 240; attempt++) {
+    try {
+      if (requireSourceChecks({ sha, channel: "beta" }, github))
+        throw Error("A superseded CI run cannot qualify a Home");
+      return;
+    } catch (error) {
+      if (!(error instanceof SourceChecksPending)) throw error;
+      await sleep(15_000);
+    }
+  }
+  throw Error("Main CI did not qualify this Home in time");
 }
 /**
  * Automatic releases run one at a time, and GitHub keeps only the newest of the runs waiting
@@ -466,16 +486,21 @@ export function discover(source, run = execute, root = process.cwd()) {
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   if (process.argv.includes("--help") || process.argv.includes("-h")) {
     console.log(
-      "Usage: node .github/scripts/release-plan.mjs <preflight or discover>\nResolves and validates a release source from the workflow environment and writes GitHub Actions outputs.",
+      "Usage: node .github/scripts/release-plan.mjs <preflight, wait-home or discover>\nResolves and validates a release source from the workflow environment and writes GitHub Actions outputs.",
     );
     process.exit(0);
   }
   try {
+    if (process.argv[2] === "wait-home") {
+      await waitForHomeChecks(process.env.SOURCE_SHA);
+      process.exit(0);
+    }
     const result =
       process.argv[2] === "preflight"
         ? await qualifiedPreflight({
             channel: process.env.CHANNEL,
             home: process.env.HOME_RELEASE === "true",
+            prepare: process.env.PREPARE_HOME === "true",
             event: process.env.EVENT,
             insiderTag: process.env.INSIDER_TAG,
             sourceSha: process.env.SOURCE_SHA,
@@ -493,7 +518,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
               home: process.env.HOME_RELEASE,
             })
           : (() => {
-              throw Error("Expected preflight or discover");
+              throw Error("Expected preflight, wait-home or discover");
             })();
     // Catch a blocked promotion before building. The publisher checks the manifest SHA
     // again before making a draft public, including reused drafts.

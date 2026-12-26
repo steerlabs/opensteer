@@ -10,6 +10,7 @@ import { parseDocument } from "yaml";
 import {
   execute,
   preflight,
+  waitForHomeChecks,
   qualifiedPreflight,
   discover,
   unreleasedPaths,
@@ -137,6 +138,7 @@ test("only green main push CI and explicit dispatch can release", () => {
   const starts = (event_name, workflow_run, repository = "steerlabs/opensteer") =>
     Boolean(
       runInNewContext(preflight.if, {
+        inputs: {},
         github: { repository, event_name, ref: "refs/heads/main", event: { workflow_run } },
       }),
     );
@@ -308,7 +310,7 @@ test("read-only preflight, secret-free discovery and only stable publication app
       )
         ? "write"
         : "read",
-      ...(name === "preflight" ? { actions: "read" } : {}),
+      ...(["preflight", "discover", "home-images"].includes(name) ? { actions: "read" } : {}),
       // Account and Windows signing federate the run's identity; neither holds a secret.
       ...(["account", "account-image", "build-windows"].includes(name)
         ? { "id-token": "write" }
@@ -747,6 +749,29 @@ test("CI completing red, rerun green, or out of order releases main's newest gre
     f.close();
   }
 });
+test("builds can start with main CI but neither Account nor Home can proceed without its exact green Check", async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const run = f.state.runs[0];
+  run.status = "in_progress";
+  run.conclusion = null;
+  const build = preflight({ ...f.automatic(), home: true, prepare: true }, f.run);
+  assert.equal(build.sha, f.source.sha);
+  const gate = () =>
+    waitForHomeChecks(build.sha, f.run, f.root, async () => {
+      run.status = "completed";
+      run.conclusion = "success";
+    });
+  await gate();
+  run.conclusion = "cancelled";
+  await assert.rejects(gate(), /must succeed/);
+  run.conclusion = "failure";
+  await assert.rejects(gate(), /must succeed/);
+  run.conclusion = "success";
+  f.state.jobs[0].conclusion = "failure";
+  await assert.rejects(gate(), /Check must succeed/);
+});
+
 test("each green Home gets its own source even when the desktop or next Home is already out", (t) => {
   const f = fixture();
   t.after(f.close);
@@ -2129,7 +2154,9 @@ test("green main builds Homes in parallel with desktop and serializes retries of
   const wrapper = parseDocument(
     readFileSync(new URL("../workflows/home-release.yml", import.meta.url), "utf8"),
   ).toJS();
-  assert.deepEqual(wrapper.on, { workflow_run: workflow.on.workflow_run });
+  assert.deepEqual(wrapper.on, {
+    workflow_run: { ...workflow.on.workflow_run, types: ["requested", "completed"] },
+  });
   assert.equal(wrapper.jobs.home.uses, "./.github/workflows/release.yml");
   assert.deepEqual(wrapper.jobs.home.with, { home: true });
   const context = (id, sha) => ({ ...auto(id, { head_sha: sha }), inputs: { home: true } });
@@ -2138,7 +2165,36 @@ test("green main builds Homes in parallel with desktop and serializes retries of
   assert.equal(group(1, "a"), group(2, "a"));
   assert.notEqual(group(1, "a"), render(workflow.concurrency.group, auto(1)));
   const { "home-images": build, draft } = workflow.jobs;
-  assert.deepEqual(build.needs, ["preflight", "discover"]);
+  assert.equal(build.needs, "preflight");
+  assert.equal(workflow.jobs["account-image"].needs, "preflight");
+  assert.ok(workflow.jobs.account.needs.includes("discover"));
+  const gate = (job) =>
+    job.steps.findIndex((step) => step.run === "node .github/scripts/release-plan.mjs wait-home");
+  const ci = gate(build);
+  assert.ok(ci > build.steps.findIndex((step) => step.run?.includes("home-images.sh build")));
+  assert.ok(ci < build.steps.findIndex((step) => step.run?.includes("home-images.sh stage")));
+  assert.ok(gate(workflow.jobs.discover) >= 0);
+  assert.equal(
+    workflow.jobs.discover.steps[gate(workflow.jobs.discover)].if,
+    "needs.preflight.outputs.home == 'true'",
+  );
+  for (const job of [workflow.jobs.discover, build]) {
+    assert.equal(job.permissions.actions, "read");
+    assert.equal(job.steps[gate(job)].env.SOURCE_SHA, "${{ needs.preflight.outputs.sha }}");
+  }
+  const early = context(1, "a");
+  early.github.event.action = "requested";
+  early.github.event.workflow_run.conclusion = null;
+  for (const job of [wrapper.jobs.home, workflow.jobs.preflight]) {
+    assert.equal(runInNewContext(job.if, early), true);
+    const refused = structuredClone(early.github);
+    refused.event.workflow_run.head_repository.full_name = "someone/fork";
+    assert.equal(runInNewContext(job.if, { ...early, github: refused }), false);
+  }
+  assert.equal(
+    Boolean(runInNewContext(workflow.jobs.preflight.if, { ...early, inputs: {} })),
+    false,
+  );
   const enabled = (home) =>
     runInNewContext(unwrap(build.if), { needs: { preflight: { outputs: { home } } } });
   assert.equal(enabled("true"), true);
@@ -2150,7 +2206,7 @@ test("green main builds Homes in parallel with desktop and serializes retries of
     "${{ github.token }}",
   );
   for (const step of build.steps)
-    if (!step.run?.includes("home-images.sh stage"))
+    if (!step.run?.includes("home-images.sh stage") && !step.run?.includes("wait-home"))
       assert.doesNotMatch(JSON.stringify(step), /github.token/);
   assert.doesNotMatch(JSON.stringify(build), /home-images-\$|home-images\/images\//);
   assert.equal(draft.needs.includes("home-images"), false);
