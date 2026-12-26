@@ -4498,7 +4498,10 @@ describe("MobileClient and this iPhone's apps", () => {
       });
       const phone = boundOwner(serverId);
       /** What the computer at the address says of the sign-in this phone holds; null: nothing. */
-      const answering: { stands: boolean | null; readonly asked: (string | null)[] } = {
+      const answering: {
+        stands: boolean | null | Promise<boolean>;
+        readonly asked: (string | null)[];
+      } = {
         stands: true,
         asked: [],
       };
@@ -4514,7 +4517,7 @@ describe("MobileClient and this iPhone's apps", () => {
             if (!String(input).endsWith(sessionExchangePath)) return account(input, init);
             answering.asked.push(new Headers(init?.headers).get("authorization"));
             if (answering.stands === null) throw new HostTransportError("unreachable");
-            return Response.json({ stands: answering.stands });
+            return Response.json({ stands: await answering.stands });
           },
           records,
           ...(enrolled ? { iphoneApps: phone.owner } : {}),
@@ -4651,6 +4654,66 @@ describe("MobileClient and this iPhone's apps", () => {
       }
     });
 
+    it.each(["signIn", "openDeployment"] as const)(
+      "ignores a refused login's late answer while %s is committing the new choice",
+      async (action) => {
+        const { client, answering, establish, files, status } = await signedIn(true);
+        const answer = deferred<boolean>();
+        answering.stands = answer.promise;
+        await client.catalog.upsert(switched());
+        await vi.waitFor(() => expect(answering.asked).toHaveLength(1));
+
+        // The tap reads the row, then commits it in selection order. The previous
+        // attempt still exists while that second catalog read is outstanding.
+        const load = client.catalog.load.bind(client.catalog);
+        const selecting = deferred<void>();
+        const release = deferred<void>();
+        vi.spyOn(client.catalog, "load")
+          .mockImplementationOnce(load)
+          .mockImplementationOnce(async () => {
+            selecting.resolve();
+            await release.promise;
+            return load();
+          });
+        const signingIn = client[action](serverId);
+        await selecting.promise;
+        answer.resolve(false);
+        await settle();
+        release.resolve();
+        await signingIn;
+        await settle();
+        expect(establish).toHaveBeenCalledOnce();
+        expect(status()).toBe("connected");
+        expect(files.text("/private/signed-out.json") ?? "").not.toContain(serverId);
+        expect(await client.sessions.load(personalSession().deploymentId)).not.toBeNull();
+        client.dispose();
+      },
+    );
+
+    it("finishes clearing the refused login before saving the person's new one", async () => {
+      const { client, answering, establish, status } = await signedIn(true);
+      const clear = client.sessions.clear;
+      const clearing = deferred<void>();
+      const release = deferred<void>();
+      vi.spyOn(client.sessions, "clear").mockImplementationOnce(async (id) => {
+        clearing.resolve();
+        await release.promise;
+        await clear(id);
+      });
+      answering.stands = false;
+      await client.catalog.upsert(switched());
+      await clearing.promise;
+      const signingIn = client.signIn(serverId);
+      await settle();
+      release.resolve();
+      await signingIn;
+      await settle();
+      expect(establish).toHaveBeenCalledOnce();
+      expect(await client.sessions.load(personalSession().deploymentId)).not.toBeNull();
+      expect(status()).toBe("connected");
+      client.dispose();
+    });
+
     it("keeps the new sign-in when the old refusal's directory refresh finishes", async () => {
       const { client, refuse, establish, status } = await signedIn(true);
       const refresh = deferred<void>();
@@ -4663,6 +4726,58 @@ describe("MobileClient and this iPhone's apps", () => {
       await settle();
       expect(establish).toHaveBeenCalledOnce();
       expect(client.getSnapshot().selection.hostClient).toBe(signedInClient);
+      client.dispose();
+    });
+
+    it("asks for sign-in without spending a refused login while automatic sign-in is off", async () => {
+      const { client, answering, establish, files, phone, status } = await signedIn(true);
+      phone.owner.automaticSignInAllowed = () => false;
+      await client.catalog.upsert(switched());
+      await settle();
+      await client.retrySelection();
+      await settle();
+      expect(answering.asked).toEqual([]);
+      expect(establish).not.toHaveBeenCalled();
+      expect(status()).toBe("needs-sign-in");
+      expect(client.getSnapshot().selection.hostClient).toBeNull();
+      expect(files.text("/private/signed-out.json")).toBeNull();
+      phone.owner.automaticSignInAllowed = () => true;
+      await client.signIn(serverId);
+      await vi.waitFor(() => expect(status()).toBe("connected"));
+      expect(establish).toHaveBeenCalledOnce();
+      client.dispose();
+    });
+
+    it("discards the exchange if automatic sign-in switches off before it finishes", async () => {
+      const { client, establish, phone, status } = await signedIn(true);
+      const exchange = deferred<ReturnType<typeof sessionExchangeResponse>>();
+      establish.mockReturnValueOnce(exchange.promise);
+      const id = personalSession().deploymentId;
+      const before = await client.sessions.load(id);
+      await client.catalog.upsert(switched());
+      await vi.waitFor(() => expect(establish).toHaveBeenCalledOnce());
+      phone.owner.automaticSignInAllowed = () => false;
+      exchange.resolve(sessionExchangeResponse());
+      await settle();
+      expect(await client.sessions.load(id)).toEqual(before);
+      expect(status()).toBe("needs-sign-in");
+      expect(client.getSnapshot().selection.hostClient).toBeNull();
+      client.dispose();
+    });
+
+    it("leaves a removed phone signed out when the person opens its row before Set up again", async () => {
+      const { client, establish, files, phone, status } = await signedIn(true);
+      phone.owner.removedDeploymentId = () => serverId;
+      phone.removedByHost();
+      await settle();
+      await client.openDeployment(serverId);
+      await settle();
+      expect(establish).not.toHaveBeenCalled();
+      expect(status()).toBe("needs-sign-in");
+      expect(files.text("/private/signed-out.json")).toContain(serverId);
+      phone.owner.removedDeploymentId = () => null;
+      await client.signIn(serverId);
+      await vi.waitFor(() => expect(status()).toBe("connected"));
       client.dispose();
     });
 
