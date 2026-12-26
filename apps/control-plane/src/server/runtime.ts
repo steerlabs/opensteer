@@ -455,7 +455,7 @@ export async function startControlPlane(
           const { state, version, why } = news;
           logAccountEvent(
             server.log,
-            `account.home_release.${state}`,
+            state === "named" ? "account.home_release.named" : "account.home_release.refused",
             { version, ...(why ? { message: why } : {}) },
             why ?? `Every Cloud Computer is given ${version} now`,
           );

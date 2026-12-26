@@ -28,11 +28,24 @@ const releaseListSchema = z.object({
       "channel-runtime": z.string(),
     }),
     restore: RestoreReadSchema,
+    guard: z.unknown().optional(),
   }),
 });
 
 /** Why a release is given to nobody. The operator reads it. */
 class Refusal extends Error {}
+class FailedTrial extends Refusal {}
+
+// Only fixed reasons from the signed list reach the operator's alarm.
+const trialFailure = z.enum([
+  "images",
+  "setup",
+  "migration",
+  "startup",
+  "data",
+  "gateway",
+  "timeout",
+]);
 
 export interface FollowerOptions {
   readonly database: Kysely<ControlPlaneDatabaseSchema>;
@@ -46,7 +59,7 @@ export interface FollowerOptions {
 /**
  * Looks for a newer Beta on the public list and, when everything about it holds, names it as the
  * one every Cloud Computer is given. Returns what is news, or undefined.
- * Whatever fails leaves the last good release named and says why; the next look tries again.
+ * A signed failed trial holds that version. Other refusals are checked again on the next look.
  */
 export async function followHomeReleases(options: FollowerOptions) {
   const { database, configured, restoreRead } = options;
@@ -77,7 +90,7 @@ export async function followHomeReleases(options: FollowerOptions) {
     (error: unknown) => ({
       release: null,
       sourceSha: null,
-      state: "refused" as const,
+      state: error instanceof FailedTrial ? ("held" as const) : ("refused" as const),
       why:
         error instanceof Refusal
           ? error.message
@@ -130,6 +143,14 @@ async function check(options: FollowerOptions, version: string) {
     JSON.parse(new TextDecoder().decode(list)),
   );
   if (named.version !== version) throw new Refusal("Its list names another version.");
+  if (home.guard !== "passed") {
+    const reason = trialFailure.safeParse(home.guard);
+    throw new FailedTrial(
+      reason.success
+        ? `The Home trial failed at ${reason.data}. This release is held.`
+        : "No successful Home trial was signed. This release is held.",
+    );
+  }
   const beyond = beyondRestore(home.restore, options.restoreRead);
   if (beyond) throw new Refusal(beyond);
   for (const [name, image] of Object.entries(home.images))

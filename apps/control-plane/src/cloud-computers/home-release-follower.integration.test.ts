@@ -19,6 +19,7 @@ integration("following the public list of releases", () => {
     sourceSha: "c".repeat(40),
     assets: { "opensteer-home.sh": "d".repeat(64), "Opensteer-mac-arm64.zip": "f".repeat(64) },
     home: {
+      guard: "passed",
       images: {
         host: image("host", version),
         gateway: image("gateway", version),
@@ -246,6 +247,31 @@ integration("following the public list of releases", () => {
     await holdHomeRelease(database, "1.2.3", "tasks stop", f.now);
     expect(await look()).toMatchObject({ version: "1.2.2", state: "named" });
     expect(await given()).toBe("1.2.2");
+  });
+
+  it.each(["startup", "migration", "timeout", undefined, "unknown"])(
+    "holds a signed release without a successful Home trial (%s), once across replicas",
+    async (guard) => {
+      const list = listOf("1.2.9");
+      publish(list.version, { ...list, home: { ...list.home, guard } });
+      const news = (await Promise.all([look(), look()])).filter(Boolean);
+      expect(news).toEqual([
+        { version: list.version, state: "held", why: expect.stringContaining("trial") },
+      ]);
+      expect(await given()).toBe("1.2.3");
+      expect(await look()).toBeUndefined();
+      publish("1.2.10");
+      expect(await look()).toMatchObject({ state: "named" });
+    },
+  );
+
+  it("does not turn an unproven failure into a hold", async () => {
+    const list = listOf("1.2.9");
+    publish(list.version, { ...list, home: { ...list.home, guard: "migration" } });
+    requireProof.mockImplementation(() => {
+      throw new Error("untrusted");
+    });
+    expect(await look()).toMatchObject({ state: "refused" });
   });
 
   it("keeps a release another replica named while this one could not read it", async () => {
