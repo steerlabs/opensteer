@@ -17,6 +17,7 @@ import {
   signTestPersonalAccessRoute,
   testHostAuthorityKeys,
 } from "@opensteer/client/test-support";
+import { FileRunnerIdentityStore } from "@opensteer/runner-client";
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import {
@@ -1440,6 +1441,114 @@ describe("LocalRunnerService", () => {
       running.service.dispose();
     }
   });
+
+  it("retries a former main copy without publishing an unfinished identity or old scratch files", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const { deploymentId } = targets.add("https://moved.opensteer.test");
+    const source = path.join(directory, "moved", "runner");
+    const live = path.join(config.localExecution.dataDirectory, "deployments", deploymentId);
+    const state = path.join("private", "harness-state");
+    const scratch = ["agent-home-copy", "agent-home-pack", "protocol-logs"];
+    for (const folder of [state, ...scratch]) {
+      await mkdir(path.join(source, folder), { recursive: true });
+      await writeFile(path.join(source, folder, "work"), "whole");
+    }
+    writeTestIdentity(source, true);
+    // A quit after copying the identity but before finishing the rest of the Runner.
+    const partial = `${live}.copying`;
+    await mkdir(path.join(partial, state), { recursive: true });
+    await cp(identityPath(source), identityPath(partial));
+    await writeFile(path.join(partial, state, "work"), "half");
+    // Older apps could also leave files in place without an identity.
+    await mkdir(path.join(live, state), { recursive: true });
+    await writeFile(path.join(live, state, "work"), "old fragment");
+    const running = fixture(config, targets);
+    try {
+      await running.service.continueAsDevice({
+        deploymentId,
+        identityDirectory: source,
+        runnerName: "Mac",
+      });
+      expect(existsSync(partial)).toBe(false);
+      expect(readTestIdentity(live)).toEqual(readTestIdentity(source));
+      expect(await readFile(path.join(live, state, "work"), "utf8")).toBe("whole");
+      await writeFile(path.join(live, state, "work"), "changed");
+      expect(await readFile(path.join(source, state, "work"), "utf8")).toBe("whole");
+      for (const folder of scratch) {
+        expect(existsSync(path.join(live, folder))).toBe(false);
+        expect(await readFile(path.join(source, folder, "work"), "utf8")).toBe("whole");
+      }
+    } finally {
+      const stopped = running.service.shutdown();
+      running.children.forEach((child) => child.kill());
+      await stopped;
+      running.service.dispose();
+    }
+  });
+
+  it.each(["prepare", "start"])(
+    "keeps one identity when %s overlaps the former main copy",
+    async (operation) => {
+      const directory = await temporaryDirectory();
+      const config = await configuration(directory);
+      const targets = mutableTargetAuthority();
+      const { deploymentId } = targets.add("https://moved.opensteer.test");
+      const source = path.join(directory, "moved", "runner");
+      const live = path.join(config.localExecution.dataDirectory, "deployments", deploymentId);
+      await mkdir(source, { recursive: true });
+      writeTestIdentity(source, true);
+      const former = readTestIdentity(source)!;
+      const copying = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const running = fixture(config, targets, undefined, undefined, {
+        inspectIdentity: async (location) => {
+          const found = readTestIdentity(location);
+          if (location === live && !found) {
+            copying.resolve();
+            await resume.promise;
+          }
+          return found;
+        },
+      });
+      const input = { deploymentId, runnerName: "Studio Mac" };
+      const handoff = running.service.continueAsDevice({ ...input, identityDirectory: source });
+      try {
+        await copying.promise;
+        const resolve = vi.spyOn(targets, "resolve");
+        const identity = vi.spyOn(FileRunnerIdentityStore.prototype, "loadOrCreate");
+        const adding =
+          operation === "prepare"
+            ? running.service.prepareDeviceSetup(input)
+            : running.service.start(input);
+        try {
+          await eventually(() => resolve.mock.calls.length > 0);
+          expect(identity).not.toHaveBeenCalled();
+        } finally {
+          identity.mockRestore();
+          resume.resolve();
+          await handoff;
+          await eventually(() => running.children.length > 0);
+          connect(childAt(running.children, 0));
+          const result = await adding;
+          expect("runner" in result ? result.runner.runnerId : result.runnerId).toBe(
+            former.runnerId,
+          );
+        }
+        await running.service.reconcile();
+        expect([...(await running.service.joinedDeploymentIds())]).toEqual([deploymentId]);
+        expect(running.children).toHaveLength(1);
+        expect(readTestIdentity(live)).toEqual(former);
+      } finally {
+        resume.resolve();
+        const stopped = running.service.shutdown();
+        running.children.forEach((child) => child.kill());
+        await stopped;
+        running.service.dispose();
+      }
+    },
+  );
 
   it("carries on as the same device of an Opensteer that moved away from this Mac", async () => {
     const directory = await temporaryDirectory();
@@ -4409,6 +4518,7 @@ function fixture(
   restartDelayMs?: (attempt: number) => number,
   browser?: LocalRunnerServiceDependencies["browser"],
   options: {
+    readonly inspectIdentity?: LocalRunnerServiceDependencies["inspectIdentity"];
     readonly assertAccountSource?: LocalRunnerServiceDependencies["assertAccountSource"];
     readonly revokeLegacyRunner?: FakeHostHandlers["revokeLegacyRunner"];
     readonly retireEnrollment?: FakeHostHandlers["retireEnrollment"];
@@ -4473,7 +4583,8 @@ function fixture(
     ...(options.computerUse ? { computerUse: options.computerUse } : {}),
     ...(options.browserExit ? { browserExit: options.browserExit } : {}),
     fork,
-    inspectIdentity: async (dataDirectory: string) => readTestIdentity(dataDirectory),
+    inspectIdentity:
+      options.inspectIdentity ?? (async (dataDirectory: string) => readTestIdentity(dataDirectory)),
     homeDirectory: config.dataDirectory,
     ...(restartDelayMs ? { restartDelayMs } : {}),
     ...(options.bindRetryDelaysMs ? { bindRetryDelaysMs: options.bindRetryDelaysMs } : {}),
