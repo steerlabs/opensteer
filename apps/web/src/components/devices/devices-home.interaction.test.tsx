@@ -53,6 +53,8 @@ async function render(
     readonly inviting?: boolean;
     /** What the Home says about its main computer: a move, a pause. */
     readonly main?: MockMainComputerScene;
+    /** This is the computer it switches to, and it needs a new sign-in: what its button does. */
+    readonly signInHere?: () => Promise<void>;
   } = {},
 ) {
   host = new MockHostClient({ latencyMs: 0 });
@@ -99,6 +101,15 @@ async function render(
       : { deployments: [] },
   } as unknown as React.ContextType<typeof ShellContext>;
   if (options.inviting && !cloud) (context as { desktopBridge: unknown }).desktopBridge = {};
+  if (options.signInHere)
+    Object.assign(context as object, {
+      desktopBridge: { reauthorize: options.signInHere },
+      deploymentAccess: {
+        account: { available: true, status: "signed-in" },
+        deployments: [],
+        mainComputer: { move: { problem: "sign-in" } },
+      },
+    });
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -348,6 +359,18 @@ describe("Devices: the main computer card", () => {
       });
     },
   );
+
+  it("on the computer it switches to, says what that waits for and signs in from the row", async () => {
+    const signIn = vi.fn(async () => undefined);
+    const { container } = await render(<DevicesSection />, { main: "moving", signInHere: signIn });
+    await vi.waitFor(() =>
+      expect(switchRow(container)?.textContent).toBe(
+        "Alex's MacBook ProSign in to Opensteer to finish switchingStop switchSign in",
+      ),
+    );
+    await act(async () => button("Sign in")!.click());
+    expect(signIn).toHaveBeenCalledOnce();
+  });
 
   it("offers no Stop once it is stopping", async () => {
     const { container } = await render(<DevicesSection />, {
