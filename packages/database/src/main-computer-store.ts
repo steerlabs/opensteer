@@ -126,7 +126,7 @@ export function mainComputerStatus(
                   copied: Math.min(Math.max(ahead.fraction ?? 0, 0), 1),
                   ...(ahead.waitingFor ? { waitingFor: ahead.waitingFor } : {}),
                 }
-              : { preparation: ahead ? ("stopping" as const) : ("available" as const) }),
+              : {}),
           },
         }
       : {}),

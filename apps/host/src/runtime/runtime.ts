@@ -5837,10 +5837,8 @@ export async function createHostRuntime(
         ...(config.mainComputer
           ? {
               mainComputer: {
-                startChange: (target, press, ifReady) =>
-                  mainComputerReady(mainComputerChange).start(target, press, ifReady),
-                prepare: (computerId, press) =>
-                  mainComputerReady(mainComputerChange).copyAhead(computerId, press),
+                startChange: (target, press) =>
+                  mainComputerReady(mainComputerChange).start(target, press),
                 cancelChange: (copyTo) => mainComputerReady(mainComputerChange).cancel(copyTo),
                 notNow: (computerId) => mainComputerReady(mainComputerChange).notNow(computerId),
                 releaseLease: () => mainComputerReady(leaseKeeper).release(),

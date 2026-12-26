@@ -140,8 +140,7 @@ it("has the files at the Cloud Computer before anybody moves, and sends only wha
     sleep: () => new Promise((resolve) => setImmediate(resolve)),
   });
 
-  await state.recordWaitingCloudComputer("cc_1");
-  await change.copyAhead("cc_1", "prepare");
+  await change.offer({ computerId: "cc_1", name: "Cloud Computer", copyAhead: true });
   await change.idle();
   expect(mainComputerStatus(state.row)!.waitingCloudComputer).toMatchObject({ copied: 1 });
   // Both machines end without having heard that it is over: nobody asks here any more.
