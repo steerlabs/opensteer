@@ -71,7 +71,7 @@ settled() {
       record_update_result failed "$previous" "$1" "$at" "$cause"
       fail "Home $1 is current but has not started cleanly. Its database has been kept."
     fi
-    rm -f -- "$failure" || return 1
+    rm -f -- "$from/database.dump" "$failure" || return 1
   fi
   [[ $(jq -r '"\(.result) \(.toVersion)"' "$home_dir/last-update.json" 2>/dev/null) == "updated $1" ]] ||
     record_update_result updated '' "$1"
@@ -242,14 +242,21 @@ update_home() (
       # A rename can succeed but fail to sync. Make the decision durable before serving.
       local start_status=0
       if sync "$home_dir"; then own_home "$unit" || start_status=$?; else start_status=1; fi
-      if ((start_status)); then
+      if ((start_status)) || [[ $unit == failed ]]; then
         why=local
-        if [[ $unit == active ]]; then
-          if ((start_status == 6)) && $pinned; then why=unconfirmed; fi
+        if [[ $unit != inactive ]]; then
+          if [[ $unit == active && $start_status == 6 ]] && $pinned; then why=unconfirmed; fi
           since=${offered_at:-$(date -u +'%Y-%m-%dT%H:%M:00Z')}
           printf '%s %s %s\n' "$old_version" "$since" "$why" > "$to/start.failed.new" &&
             publish_file "$to/start.failed.new" "$to/start.failed" ||
             echo 'The failed start could not be noted for the next check.' >&2
+        fi
+        # systemctl --no-block queues the start behind our lock. Leave the
+        # result for maintenance after startup, or the next scheduled check.
+        if ((start_status == 0 && status == 0)); then
+          refresh_units || echo 'The next start will refresh the units.' >&2
+          echo "Home $new_version is current. Waiting for its service to start."
+          return 0
         fi
         record_update_result failed "$old_version" "$new_version" "${since:-}" "$why"
         fail "Home $new_version is current but did not start cleanly. It may have taken work. Keep its database and fix this release or install a newer one."

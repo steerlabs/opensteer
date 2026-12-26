@@ -1912,6 +1912,13 @@ it("starts a Home whose start had failed through its main unit after the switch"
   expect(said()).toContain("systemctl start --no-block opensteer-home.service");
   expect(said()).not.toContain("start_pod");
   expect(inCurrent("database.dump")).toBe("dump of the database\n");
+  expect(lastUpdate()?.result).not.toBe("updated");
+  expect(update(newer).status).not.toBe(0);
+  expect(lastUpdate()).toMatchObject({ result: "failed", toVersion: "1.2.4" });
+  const healthy = update(newer, "scheduled-update", undefined, "pod_healthy() { :; }");
+  expect(healthy.status, healthy.stderr).toBe(0);
+  expect(lastUpdate()?.result).toBe("updated");
+  expect(existsSync(join(home, "current", "database.dump"))).toBe(false);
 });
 
 it.each([
@@ -2197,6 +2204,7 @@ it.each([
   const healthy = update(newer, "scheduled-update", undefined, "pod_healthy() { :; }");
   expect(healthy.status, healthy.stderr).toBe(0);
   expect(lastUpdate()).toMatchObject({ result: "updated", toVersion: "1.2.4" });
+  expect(existsSync(join(home, "current", "database.dump"))).toBe(false);
 });
 
 it("does not turn an old updater's failed start into success on a 304", () => {
