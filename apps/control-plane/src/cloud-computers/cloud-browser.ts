@@ -232,6 +232,7 @@ interface Options {
     id: CloudComputerId,
     checkOnly?: boolean,
   ) => Promise<{ country: string; login: Login } | undefined>;
+  hasWayOut: (tx: Tx, id: CloudComputerId) => Promise<boolean>;
   controller: BrowserControllerPort | undefined;
 }
 export class CloudBrowsers {
@@ -305,9 +306,10 @@ export class CloudBrowsers {
       );
   }
   /**
-   * Gives a suspended computer a browser that exists already, in place of its main one that nobody
-   * has opened: one whose disk another browser service hands over, under the id written on that
-   * disk. It keeps the allocation of the one it replaces, which no browser service has seen. In two
+   * Gives a computer a browser that exists already, in place of its main one that nobody has
+   * opened: one whose disk another browser service hands over, under the id written on that disk.
+   * The computer is suspended meanwhile, or it runs and its browsers have no way out: either way
+   * nobody can open one. Suspending turns its Opensteer off. It keeps the allocation of the one it replaces, which no browser service has seen. In two
    * steps, because the browser service takes that disk only while nothing has asked it for the id.
    * Without `key` it checks, writes nothing and answers the one the disk is restored under. With
    * it, once the disk is there, the browser becomes the computer's, known as open, so nothing ever
@@ -325,9 +327,6 @@ export class CloudBrowsers {
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!computer) throw new ControlPlaneError("not_found", "Cloud Computer not found");
-      // Nobody opens a browser of it, or changes where one goes out, until the last step is done.
-      if (computer.state !== "suspended" || computer.operatorSuspension === null)
-        throw new ControlPlaneError("conflict", "Suspend this Cloud Computer first");
       // The sign-ins before the browser, in key order, as a sign-out takes them.
       await tx
         .selectFrom("cloudBrowserSignIns as s")
@@ -366,6 +365,19 @@ export class CloudBrowsers {
         allocationKey(known.allocation) === key
       )
         return { browser, key, taken: true };
+      // Nobody opens a browser of it, or changes where one goes out, until the last step is done.
+      // A person can choose a device of theirs as the way out, so where there are any it must wait.
+      const waits = computer.state === "suspended" && computer.operatorSuspension !== null;
+      if (
+        !waits &&
+        (computer.state !== "active" ||
+          this.devices ||
+          (await this.options.hasWayOut(tx, computerId)))
+      )
+        throw new ControlPlaneError(
+          "conflict",
+          "Suspend this Cloud Computer first, or give it an exit only after the last step",
+        );
       if (known) throw new ControlPlaneError("conflict", "This Account already knows that browser");
       const [own] = rows;
       if (!own) throw new ControlPlaneError("conflict", "This computer has no browser yet");
