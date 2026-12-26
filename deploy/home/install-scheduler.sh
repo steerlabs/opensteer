@@ -53,10 +53,13 @@ if [[ ! -f "$home_dir/managed" ]]; then tasks=(update backup maintain); fi
 for task in "${tasks[@]}"; do
   timers+=("$unit-$task.timer")
   case $task in
-    update) calendar=hourly ;;
+    update) calendar=hourly spread=15min ;;
     backup) calendar=daily ;;
     maintain) calendar='' ;;
   esac
+  # A Cloud Computer asks only its account, whose answer is small, and takes a release minutes after
+  # the account names it.
+  if [[ $task == update && -f "$home_dir/managed" ]]; then calendar='*:0/5' spread=5min; fi
   subcommand=scheduled-$task
   if [[ $task == maintain ]]; then subcommand=maintain; fi
   # Backups and maintenance need the Home started; an update does not: a Home that is down can still
@@ -77,9 +80,9 @@ ExecStart=$command $subcommand
 UNIT
   timer="OnCalendar=$calendar
 Persistent=true"
-  # A fleet on one feed takes a release over a quarter of an hour, not all at :00; each Home keeps
-  # its own fixed offset, so it still checks once an hour.
-  if [[ $task == update ]]; then timer+=$'\nRandomizedDelaySec=15min\nFixedRandomDelay=true'; fi
+  # The Homes on one feed spread over the time between two checks, not all at :00; each keeps its
+  # own fixed offset, so the rhythm stays.
+  if [[ $task == update ]]; then timer+=$'\nRandomizedDelaySec='$spread$'\nFixedRandomDelay=true'; fi
   if [[ $task == maintain ]]; then
     # Each pass rests by itself, and ends its rest when a container dies.
     timer='OnBootSec=30s
