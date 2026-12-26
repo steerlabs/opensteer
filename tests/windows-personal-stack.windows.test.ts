@@ -392,16 +392,17 @@ describe.runIf(windows)("a process the stack test started", () => {
     const later = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
       stdio: "ignore",
     });
+    await once(later, "spawn");
+    const running = seen(later.pid!);
     try {
-      await once(later, "spawn");
-      expect(alive(seen(later.pid!))).toBe(true);
-      expect(alive({ pid: later.pid!, at: before - 1 })).toBe(false);
+      expect(alive(running)).toBe(true);
+      expect(alive({ ...running, at: before - 1 })).toBe(false);
     } finally {
       const exit = once(later, "exit");
       later.kill();
       await exit;
     }
-    expect(alive(seen(later.pid!))).toBe(false);
+    expect(alive(running)).toBe(false);
   });
 });
 
