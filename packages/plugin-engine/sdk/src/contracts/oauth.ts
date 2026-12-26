@@ -568,6 +568,8 @@ export type OAuthBrokerFailed = typeof OAuthBrokerFailed.Type;
 
 /** Host-only: provider codes and confidential client secrets never cross this port. */
 export interface OAuthBrokerPort {
+  /** Load the operator's clients if the engine started before they were available. */
+  readonly loadClients?: () => Effect.Effect<void>;
   readonly start: (input: {
     readonly connection: AccountConnectionId;
     readonly owner: OwnerId;
@@ -603,7 +605,7 @@ export interface OAuthBrokerPort {
       readonly tokens: Redacted.Redacted<BrokeredOAuthTokens>;
     },
   ) => Effect.Effect<void, OAuthBrokerFailed>;
-  /** Local authority check in the engine SQL transaction; no external I/O. Lock the Account link through commit. */
+  /** Check local authority without external I/O. In a transaction, lock the Account link through commit. */
   readonly validate: (input: BrokeredOAuthBinding) => Effect.Effect<void, OAuthBrokerFailed>;
 }
 

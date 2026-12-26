@@ -104,6 +104,7 @@ let rejectClient = false;
 let metadataUnavailable = false;
 let brokerStatusPolls = 0;
 let beforeStartResult: (() => Promise<void>) | undefined;
+let beforeRefresh: (() => Promise<void>) | undefined;
 let beforePullResult: (() => Promise<void>) | undefined;
 const refreshIds: string[] = [];
 const tokenRedirects: string[] = [];
@@ -201,7 +202,7 @@ async function install(kind: Kind, sources = files(kind), requirement = "service
   await recordPluginAuthor(database, personal.userId, result.plugin.id, result.version.id, "agent");
   return { plugin: result.plugin.id, requirement, scope: "user" as const };
 }
-async function link(generation = "g".repeat(43)) {
+async function link(generation = "g".repeat(43), subject = accountId) {
   await database
     .insertInto("personalRemoteAccountLink")
     .values({
@@ -212,9 +213,11 @@ async function link(generation = "g".repeat(43)) {
       issuer,
       linkGeneration: generation,
       state: "active",
-      subject: accountId,
+      subject,
     })
-    .onConflict((c) => c.column("singletonKey").doUpdateSet({ linkGeneration: generation }))
+    .onConflict((c) =>
+      c.column("singletonKey").doUpdateSet({ linkGeneration: generation, subject }),
+    )
     .execute();
 }
 async function start(
@@ -637,6 +640,7 @@ beforeAll(async () => {
     authorize: (input, signal) => authority.authorize(input, signal),
     oauthConfiguration: (linked) => oauth.configuration(linked),
     oauthBroker: async (operation, input) => {
+      if (operation === "oauthRefresh") await beforeRefresh?.();
       const result = await oauth.broker(operation, input);
       if (operation === "oauthStart" && beforeStartResult) await beforeStartResult();
       if (operation === "oauthPull" && beforePullResult) {
@@ -1104,12 +1108,15 @@ async function linkExpired() {
   });
   const slug = (await service.detail({ plugin: target.plugin }, ownerContext)).plugin.slug;
   const calls = { path: `${slug}.probe`, input: {} };
-  return async () => (await service.call({ calls }, ownerContext)).result?.execution?.value;
+  return {
+    account,
+    use: async () => (await service.call({ calls }, ownerContext)).result?.execution?.value,
+  };
 }
 
 test("a refresh the provider could not answer is asked for anew once it can", async () => {
   refreshAnswer = () => new Response(null, { status: 503 });
-  const use = await linkExpired();
+  const { use } = await linkExpired();
   expect(await use()).toMatchObject({ ok: false });
   const failed = [...refreshIds];
   const asked = providerRefreshes;
@@ -1123,7 +1130,7 @@ test("a refresh whose answer was lost for longer than Account keeps it does not 
   loseRefresh = true;
   onTestFinished(() => void vi.useRealTimers());
   vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 121_000 });
-  const use = await linkExpired();
+  const { use } = await linkExpired();
   expect(await use()).toMatchObject({ ok: false });
   const asked = providerRefreshes;
   const lost = [...refreshIds];
@@ -1134,9 +1141,118 @@ test("a refresh whose answer was lost for longer than Account keeps it does not 
   expect(lost).not.toContain(refreshIds.at(-1));
 });
 
+test("an unexpired token works offline but never for a different linked Account", async () => {
+  const { use } = await linkExpired();
+  metadataUnavailable = true;
+  try {
+    expect(await use()).toMatchObject({ ok: true });
+    const calls = apiTokens.length;
+    await link("z".repeat(43), ControlPlaneAccountIdSchema.parse(`acct_${randomUUID()}`));
+    expect(await use()).toMatchObject({ ok: false });
+    expect(apiTokens).toHaveLength(calls);
+  } finally {
+    metadataUnavailable = false;
+    await link();
+  }
+  expect(await use()).toMatchObject({ ok: true });
+});
+
+test("both callers refuse an unexpired token when the link changes during an early renewal", async () => {
+  renewedFor = 20;
+  const { use } = await linkExpired();
+  expect(await use()).toMatchObject({ ok: true });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  beforeRefresh = async () => {
+    entered.resolve();
+    await deadline(release.promise, "Renewal was never released");
+  };
+  const calls = apiTokens.length;
+  const first = use();
+  try {
+    await deadline(entered.promise, "Renewal did not reach the broker");
+    await link("s".repeat(43));
+    // Hold the first renewal until the second resolver has read the claimed grant.
+    const reads = async () =>
+      (
+        await sql<{ count: number }>`
+      select (seq_scan + coalesce(idx_scan, 0))::int as count from pg_stat_user_tables
+      where schemaname = 'plugin_engine' and relname = 'plugin_engine_oauth_grants'
+    `.execute(database)
+      ).rows[0]!.count;
+    const before = await reads();
+    const second = use();
+    await vi.waitFor(async () => expect(await reads()).toBeGreaterThan(before + 1), {
+      timeout: 5000,
+    });
+    release.resolve();
+    expect(await Promise.all([first, second])).toMatchObject([{ ok: false }, { ok: false }]);
+    expect(apiTokens).toHaveLength(calls);
+  } finally {
+    beforeRefresh = undefined;
+    release.resolve();
+    await first.catch(() => {});
+    renewedFor = 3600;
+    await link();
+  }
+  expect(await use()).toMatchObject({ ok: true });
+});
+
+test.each(["activating", "relinked", "starting", "early"] as const)(
+  "a renewal while the Account link is interrupted keeps the service signed in (%s)",
+  async (during) => {
+    renewedFor = during === "early" ? 20 : 0;
+    const { account, use } = await linkExpired();
+    expect(await use()).toMatchObject({ ok: true });
+    const asked = providerRefreshes;
+    const saved = async () =>
+      (
+        await sql<{ encrypted: Buffer; credentials: Buffer; ready: boolean }>`
+        select g.encrypted, a.encrypted_credentials as credentials, g.status like 'ready_%' as ready
+        from plugin_engine.plugin_engine_oauth_grants g join plugin_engine.plugin_engine_accounts a on a.id = g.id
+        where g.id = ${account}`.execute(database)
+      ).rows[0]!;
+    const before = await saved();
+    const setState = (state: "activating" | "active") =>
+      database.updateTable("personalRemoteAccountLink").set({ state }).execute();
+    if (during === "relinked") await link("r".repeat(43));
+    else await setState("activating");
+    try {
+      if (during === "starting") {
+        // Restart even with work scheduled. It must read its configuration while the link is down.
+        const storage = await import("../apps/host/src/plugins/engine-storage.js");
+        const demand = vi
+          .spyOn(storage, "engineDemand")
+          .mockResolvedValue({ busy: false, dueInMs: null });
+        try {
+          await vi.waitFor(async () => expect(await service.stopIfIdle()).toBe(true), {
+            timeout: 5000,
+          });
+        } finally {
+          demand.mockRestore();
+        }
+        await service.health({}, ownerContext);
+      } else {
+        expect(await use()).toMatchObject({ ok: false });
+        expect(providerRefreshes).toBe(asked);
+        const after = await saved();
+        expect(after.ready).toBe(true);
+        expect(after.encrypted.equals(before.encrypted)).toBe(true);
+        expect(after.credentials.equals(before.credentials)).toBe(true);
+      }
+    } finally {
+      renewedFor = 3600;
+      if (during === "relinked") await link();
+      else await setState("active");
+    }
+    expect(await use()).toMatchObject({ ok: true });
+    expect(providerRefreshes).toBe(asked + 1);
+  },
+);
+
 test("a refresh the provider refuses asks the person to sign in again", async () => {
   refreshAnswer = () => Response.json({ error: "invalid_grant" }, { status: 400 });
-  const use = await linkExpired();
+  const { use } = await linkExpired();
   const signIn = { ok: false, error: { response: { code: "OAuthReconnectRequired" } } };
   expect(await use()).toMatchObject(signIn);
   const asked = providerRefreshes;
@@ -1145,7 +1261,7 @@ test("a refresh the provider refuses asks the person to sign in again", async ()
   expect(providerRefreshes).toBe(asked);
 });
 
-test("a service linked before a move renews on the computer that has the Opensteer now, and only there", async () => {
+async function computers() {
   const { deploymentId } = personal;
   const before = await control
     .selectFrom("deployments")
@@ -1175,9 +1291,53 @@ test("a service linked before a move renews on the computer that has the Openste
     await isAt(before);
     runsAt(before);
   });
+  return { isAt, runsAt, another, before };
+}
+
+test("a move recovers a lost refresh reply without spending the same token twice", async () => {
+  const { isAt, runsAt, another } = await computers();
+  const asked = providerRefreshes;
+  refreshAnswer = () =>
+    providerRefreshes === asked + 1
+      ? Response.json({
+          access_token: "rotated-access",
+          refresh_token: "rotated-refresh",
+          token_type: "Bearer",
+          scope: "read",
+          expires_in: 3600,
+        })
+      : Response.json({ error: "invalid_grant" }, { status: 400 });
+  loseRefresh = true;
+  const { use } = await linkExpired();
+  expect(await use()).toMatchObject({ ok: false });
+  expect(providerRefreshes).toBe(asked + 1);
+  loseRefresh = false;
+  const cloud = another("cloud");
+  await isAt(cloud);
+  runsAt(cloud);
+
+  // Neither an unfinished refresh nor a refusal to answer says the result is missing.
+  const pull = vi.spyOn(broker, "pullRefresh");
+  try {
+    for (const code of ["unavailable", "forbidden"] as const) {
+      pull.mockRejectedValue(new ControlPlaneError(code, "Cannot answer now"));
+      expect(await use()).toMatchObject({ ok: false });
+      expect(providerRefreshes).toBe(asked + 1);
+    }
+  } finally {
+    pull.mockRestore();
+  }
+  expect(await use()).toMatchObject({ ok: true });
+  expect(apiTokens.at(-1)).toBe("Bearer rotated-access");
+  expect(providerRefreshes).toBe(asked + 1);
+  expect(new Set(refreshIds).size).toBe(1);
+});
+
+test("a service linked before a move renews on the computer that has the Opensteer now, and only there", async () => {
+  const { isAt, runsAt, another, before } = await computers();
   // Every token has run out when it arrives, so each use renews.
   renewedFor = 0;
-  const use = await linkExpired();
+  const { use } = await linkExpired();
   expect(await use()).toMatchObject({ ok: true });
 
   const [cloud, third] = [another("cloud"), another("third")];
@@ -1185,10 +1345,18 @@ test("a service linked before a move renews on the computer that has the Openste
   for (const home of [cloud, before, third]) {
     await isAt(home);
     const asked = providerRefreshes;
-    // The computer that was left asks once more, before anything of it has ended.
-    expect(await use()).toMatchObject({ ok: false });
-    expect(providerRefreshes).toBe(asked);
-    runsAt(home);
+    // The computer that was left asks once more. Account refuses it and has no result.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 121_000 });
+    try {
+      expect(await use()).toMatchObject({ ok: false });
+      runsAt(home);
+      // A 403 on the pull cannot tell the new Home whether the provider has answered.
+      expect(await use()).toMatchObject({ ok: false });
+      expect(providerRefreshes).toBe(asked);
+    } finally {
+      vi.useRealTimers();
+    }
+    // Once the unanswered request expires, the new computer can ask with its own proof.
     expect(await use()).toMatchObject({ ok: true });
     expect(providerRefreshes).toBe(asked + 1);
   }
