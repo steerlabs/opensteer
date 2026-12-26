@@ -6206,6 +6206,7 @@ export async function createHostRuntime(
             type: "run.interrupt",
             idempotencyKey,
             keepQueueRunning: true,
+            forMove: true,
             requestedBy: run.requestedBy,
             runId: run.runId,
             threadId: run.threadId,

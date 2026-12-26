@@ -25,7 +25,13 @@ import { commitPersonalMutation, repairPersonalStateInMigration } from "./person
 import { writeAgentHomeSettings } from "./personal-fixture.test-support.js";
 import { personalComputerGrant } from "./runner-store.js";
 import { testRunnerDescriptor } from "./runner-fixture.test-support.js";
-import { describeStore, type StoreFixture } from "./store.integration.test-support.js";
+import {
+  describeStore,
+  pendingEvent,
+  testContinuationIdentity,
+  type StoreFixture,
+} from "./store.integration.test-support.js";
+import { jsonValue } from "./store-primitives.js";
 import { TriggerStore } from "./trigger-store.js";
 
 const agentHome = "/Users/sam/Opensteer";
@@ -193,6 +199,84 @@ describeStore("work that follows the main computer", (test) => {
       expect((await f.store.claimCommand(id, "there"))?.command.environmentId).toBe(
         there.environmentId,
       );
+  });
+
+  test("goes on in the middle of a Run that was cut off for the change, in a conversation of its own there", async ({
+    storeFixture: f,
+  }) => {
+    const task = await f.startRunFixture("follow-cut-off");
+    // It has a conversation with its engine on the former computer.
+    await f.database
+      .updateTable("providerSessions")
+      .set({ providerSessionReference: "native-there" })
+      .where("threadId", "=", task.threadId)
+      .execute();
+    await f.store.enqueueRunnerControl({
+      type: "run.interrupt",
+      idempotencyKey: "follow-cut-off-stop",
+      keepQueueRunning: true,
+      forMove: true,
+      requestedBy: task.userId,
+      runId: task.run.id,
+      threadId: task.threadId,
+    });
+    await f.store.commitRunnerEvent({
+      environmentId: task.environmentId,
+      runnerBootId: task.runnerBootId,
+      runnerId: task.runnerId,
+      event: pendingEvent({
+        environmentId: task.environmentId,
+        bindingGeneration: task.bindingGeneration,
+        runId: task.run.id,
+        threadId: task.threadId,
+        ordinal: 1,
+        type: "run.interrupted",
+        data: { status: "interrupted" },
+      }),
+    });
+    await mark(f, task.environmentId);
+    const there = await newComputer(f, task.userId);
+    const accounts = await account(f, there.environmentId, task.harnessInstance.id);
+    expect(
+      await placeFollowingTasks(f.database, {
+        environmentId: there.environmentId,
+        accounts,
+        after: null,
+      }),
+    ).toMatchObject({ placed: 1 });
+
+    await f.database
+      .updateTable("runners")
+      .set({ capabilities: jsonValue(["earlier-boots-contained-v1"]) })
+      .where("id", "=", there.runnerId)
+      .execute();
+    const execute = (await f.store.listPendingCommands()).find(
+      ({ runId, type }) => runId === task.run.id && type === "run.execute",
+    )!;
+    expect(execute.environmentId).toBe(there.environmentId);
+    expect(await f.store.claimCommand(execute.id, "follow-dispatcher")).not.toBeNull();
+    const bound = await f.store.acquireExecutionBinding({
+      bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
+      continuationIdentity: testContinuationIdentity,
+      harnessInstanceId: accounts.get(task.harnessInstance.id)!.harnessInstanceId,
+      leaseTokenHash: "follow-cut-off-lease",
+      runnerBootId: "boot-there",
+      runnerId: there.runnerId,
+      runId: task.run.id,
+      threadId: task.threadId,
+    });
+    expect(bound.bindingGeneration).toBeGreaterThan(task.bindingGeneration);
+    const sessions = await f.database
+      .selectFrom("providerSessions")
+      .select(["active", "providerSessionReference"])
+      .where("threadId", "=", task.threadId)
+      .orderBy("createdAt")
+      .execute();
+    // The former computer keeps its own, for the day the task comes back.
+    expect(sessions).toEqual([
+      { active: false, providerSessionReference: "native-there" },
+      { active: true, providerSessionReference: null },
+    ]);
   });
 
   test("has the person's choices name the accounts of the new main computer, once", async ({
