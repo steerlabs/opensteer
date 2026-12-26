@@ -13,6 +13,7 @@ import { useAct } from "../use-action.js";
 import { BrandMark } from "../brand.js";
 import { accountInitial, SetupFooter, SetupFrame } from "../first-run/setup-frame.js";
 import { Icon, type IconName } from "../icon.js";
+import { InlineFailure } from "../notice.js";
 import { ErrorNotice } from "../onboarding-card.js";
 import { desktopFirstScreenWords } from "./desktop-first-screen-words.js";
 import { AppUpdateAction } from "../app-update.js";
@@ -348,6 +349,12 @@ function DesktopWhere({
     );
 
   const cloudOnSale = Boolean(offer?.plan && portalOrigin);
+  const checkFailure =
+    screen.kind === "failed" ? (
+      <InlineFailure action={{ label: "Try again", run: () => void refresh?.() }}>
+        {screen.failure.message}
+      </InlineFailure>
+    ) : null;
 
   if (taken)
     return (
@@ -401,6 +408,7 @@ function DesktopWhere({
             </button>
           </section>
         </div>
+        {checkFailure}
         {cloudOnSale ? (
           <p className="setup-frame__note">
             Want to keep both?{" "}
@@ -471,6 +479,8 @@ function DesktopWhere({
               "Cost",
               screen.kind === "loading" ? (
                 "Checking…"
+              ) : screen.kind === "failed" ? (
+                "Couldn’t check"
               ) : price ? (
                 <span className="where-choice__price">
                   {price.amount}
@@ -491,6 +501,7 @@ function DesktopWhere({
           title="Cloud Computer"
         />
       </fieldset>
+      {checkFailure}
     </SetupFrame>
   );
 }

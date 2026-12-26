@@ -991,6 +991,26 @@ describe("the front door", () => {
     expect(app.container.textContent).not.toContain("$20.00");
     await app.close();
   });
+
+  it("lets the person check the cloud offer again when the Account could not be reached", async () => {
+    const app = await door({ account: checkoutOwner("acct_a"), cloud: "unreachable" });
+    try {
+      expect(app.container.textContent).toContain("We couldn’t reach Opensteer");
+      expect(app.container.textContent).not.toContain("Not available yet");
+      expect(app.choice("This computer").checked).toBe(true);
+      expect(app.choice("Cloud Computer").disabled).toBe(true);
+      app.bridge.cloudComputerRead.mockResolvedValue(
+        await new MockCloudComputerAccount("none").read(),
+      );
+      await act(async () => app.button("Try again").click());
+      expect(app.choice("Cloud Computer").disabled).toBe(false);
+      expect(app.choice("Cloud Computer").checked).toBe(false);
+      expect(app.container.textContent).toContain("$20.00 a month");
+      expect(app.bridge.openExternalUrl).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
 });
 
 it("opens this computer's Host only once main has attached it", async () => {
