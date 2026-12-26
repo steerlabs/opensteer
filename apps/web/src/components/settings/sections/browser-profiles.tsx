@@ -173,8 +173,9 @@ function BrowserProfileRow({
     row,
     menuOpen && canCopy,
     mode === "copy" && canCopy,
+    copied,
   );
-  const receipt = signIns.result ?? (mode === "copy" ? null : copied);
+  const receipt = signIns.result;
   const [draft, setDraft] = useState(profile.name);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -392,7 +393,14 @@ function BrowserProfileRow({
         <div className="browser-profile-settings__copy">
           <CopyResult result={receipt} />
           {mode === "copy" && (
-            <button className="btn btn--small" onClick={close} type="button">
+            <button
+              className="btn btn--small"
+              onClick={() => {
+                signIns.dismiss();
+                close();
+              }}
+              type="button"
+            >
               Done
             </button>
           )}

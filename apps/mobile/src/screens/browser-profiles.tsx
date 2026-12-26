@@ -335,8 +335,9 @@ function ProfileRow({
     row,
     !!canCopy && expanded,
     !!canCopy && copying,
+    copied,
   );
-  const receipt = signIns.result ?? (copying ? null : copied);
+  const receipt = signIns.result;
   const stacked = useWindowDimensions().fontScale > accessibilityTextScale;
   const [draft, setDraft] = useState<string | null>(null);
   const profileId = row.profile.id;
@@ -474,7 +475,14 @@ function ProfileRow({
       {!expanded ? null : (
         <>
           {signIns.pending ? null : copying && signIns.result ? (
-            <SecondaryButton compact label="Done" onPress={() => setCopying(false)} />
+            <SecondaryButton
+              compact
+              label="Done"
+              onPress={() => {
+                signIns.dismiss();
+                setCopying(false);
+              }}
+            />
           ) : copying && canCopy ? (
             <CopyToProfile signIns={signIns} onClose={() => setCopying(false)} />
           ) : (

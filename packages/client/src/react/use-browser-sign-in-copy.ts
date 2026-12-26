@@ -145,6 +145,7 @@ export function useProfileSignIns(
   target: BrowserProfileSettingsRow,
   menuOpen: boolean,
   editing: boolean,
+  created?: ReturnType<typeof useBrowserSignInCopy>["result"],
 ) {
   // With a single profile only Chrome could supply another choice.
   const check = editing || (menuOpen && rows.length === 1);
@@ -154,7 +155,9 @@ export function useProfileSignIns(
     check,
   );
   const { copy, clear, pending, result } = useBrowserSignInCopy(client);
-  const [from, setFrom] = useState("");
+  // Opening another copy supersedes the receipt from creation, even once Done is pressed.
+  const [source, setFrom] = useState<string | null>(null);
+  const from = source ?? "";
   const selected = available.find((option) => option.id === from);
   const ready = !pending && !result && !!selected;
   const hint =
@@ -167,7 +170,8 @@ export function useProfileSignIns(
     from,
     hint,
     pending,
-    result,
+    result: source === null ? created : result,
+    dismiss: clear,
     ready,
     notice,
     offered: rows.length > 1 || available.length > 0,

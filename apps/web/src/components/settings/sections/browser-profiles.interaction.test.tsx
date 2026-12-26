@@ -531,6 +531,8 @@ describe("Settings → Browser profiles", () => {
     expect(button(page, "Done")).toBeDefined();
     expect(page.textContent).toContain("Skipped 127.0.0.1 (not allowed).");
     expect(page.textContent).toContain("Sign in on skipped sites if needed.");
+    await click(button(page, "Done"));
+    expect(page.textContent).not.toContain("Copied sign-ins for 4 sites");
   });
 
   it("shows storage details (unknown, open in target, may-ask-again, and copied=0 with storage), renames Cancel to Close while copying, refuses missing receipts, and never silently redirects selections", async () => {
