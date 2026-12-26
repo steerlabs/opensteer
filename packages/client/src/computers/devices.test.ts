@@ -138,6 +138,14 @@ it("groups bound sessions without losing legacy sessions", () => {
     ["gone", "Signed in"],
   ]);
 });
+it("lists no Cloud Computer that Opensteer left, which rests until it is deleted", () => {
+  const view = devicesView({
+    machines: [machine("here", "computer"), { ...machine("left", "computer"), leftBehind: true }],
+    sessions: [],
+    hereId: "here",
+  });
+  expect(view.devices.map(({ machine: { id } }) => id)).toEqual(["here"]);
+});
 it("reads legacy switches without widening files access", () => {
   expect(deviceAccess({ reach: "nobody" })).toEqual({
     use: true,

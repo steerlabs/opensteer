@@ -99985,6 +99985,10 @@
            "signInRequired": {
             "type": "boolean",
             "const": true
+           },
+           "leftBehind": {
+            "type": "boolean",
+            "const": true
            }
           },
           "required": [
@@ -106790,6 +106794,10 @@
         "const": "temporary"
        },
        "signInRequired": {
+        "type": "boolean",
+        "const": true
+       },
+       "leftBehind": {
         "type": "boolean",
         "const": true
        },
