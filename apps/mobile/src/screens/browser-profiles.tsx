@@ -17,8 +17,7 @@ import {
 } from "@opensteer/client/host";
 import {
   useBrowserExit,
-  useBrowserSignInCopy,
-  useSignInSources,
+  useProfileSignIns,
   useHostSelector,
   useNewProfileSignIns,
   useOtherCloudBrowsers,
@@ -327,6 +326,13 @@ function ProfileRow({
   const [copying, setCopying] = useState(false);
   const canCopy = copyRows && !row.missing && snapshot.browserSignInCopyAvailable === true;
   const [expanded, setExpanded] = useState(false);
+  const signIns = useProfileSignIns(
+    hostClient,
+    copyRows ?? [],
+    row,
+    !!canCopy && expanded,
+    !!canCopy && copying,
+  );
   const stacked = useWindowDimensions().fontScale > accessibilityTextScale;
   const [draft, setDraft] = useState<string | null>(null);
   const profileId = row.profile.id;
@@ -460,12 +466,7 @@ function ProfileRow({
       {!expanded ? null : (
         <>
           {copying && canCopy ? (
-            <CopyToProfile
-              rows={copyRows}
-              row={row}
-              hostClient={hostClient}
-              onClose={() => setCopying(false)}
-            />
+            <CopyToProfile signIns={signIns} onClose={() => setCopying(false)} />
           ) : (
             draft === null && (
               <View style={styles.actions}>
@@ -489,15 +490,22 @@ function ProfileRow({
                     }}
                   />
                 )}
-                {canCopy && (
+                {canCopy && signIns.offered ? (
                   <SecondaryButton
-                    label="Copy sign-ins…"
+                    label="Copy sign-ins here…"
                     accessibilityLabel={`Copy sign-ins to ${name}`}
                     compact
                     disabled={busy}
-                    onPress={() => setCopying(true)}
+                    onPress={() => {
+                      signIns.choose("");
+                      setCopying(true);
+                    }}
                   />
-                )}
+                ) : canCopy && signIns.notice ? (
+                  <AppText role="caption" tone="muted">
+                    {signIns.notice}
+                  </AppText>
+                ) : null}
                 {!row.main && (
                   <SecondaryButton
                     label={engineSignIn ? "Erase sign-in" : "Delete"}
@@ -552,44 +560,25 @@ function ProfileRow({
 
 /** Opening this action on a row fixes the destination. Never guess the source. */
 function CopyToProfile({
-  rows,
-  row,
-  hostClient,
+  signIns,
   onClose,
 }: {
-  readonly rows: readonly BrowserProfileSettingsRow[];
-  readonly row: BrowserProfileSettingsRow;
-  readonly hostClient: HostClient;
+  readonly signIns: ReturnType<typeof useProfileSignIns>;
   readonly onClose: () => void;
 }) {
-  const { available } = useSignInSources(hostClient, rows, true);
-  const choices = available.filter((option) => option.id !== row.profile.id);
-  const [from, setFrom] = useState("");
-  const { copy, clear, pending, result } = useBrowserSignInCopy(hostClient);
-  const ready = !pending && choices.some((option) => option.id === from);
+  const { pending, result } = signIns;
   return (
     <>
-      {choices.length ? (
-        <>
-          <SignInSource
-            label="Copy sign-ins from"
-            choices={choices}
-            disabled={pending}
-            value={from}
-            onChoose={(id) => {
-              clear();
-              setFrom(id);
-            }}
-          />
-          <AppText role="caption" tone="muted">
-            This replaces sign-ins in {row.profile.name} for the sites you copy.
-          </AppText>
-        </>
-      ) : (
-        <AppText role="secondary">
-          Connect Chrome or create another browser profile to copy sign-ins.
-        </AppText>
-      )}
+      <SignInSource
+        label="Copy sign-ins from"
+        choices={signIns.available}
+        disabled={pending}
+        value={signIns.from}
+        onChoose={signIns.choose}
+      />
+      <AppText role="caption" tone="muted">
+        {signIns.hint}
+      </AppText>
       {result && <CopyResult result={result} retry={false} />}
       <View style={styles.actions}>
         <SecondaryButton
@@ -598,15 +587,13 @@ function CopyToProfile({
           disabled={pending}
           onPress={onClose}
         />
-        {choices.length > 0 && !result?.outcome && (
+        {!result?.outcome && (
           <SecondaryButton
             compact
             label={result ? "Retry copy" : "Copy"}
-            disabled={!ready}
+            disabled={!signIns.ready}
             busy={pending}
-            onPress={() => {
-              if (ready) void copy(from, row.profile);
-            }}
+            onPress={signIns.submit}
           />
         )}
       </View>

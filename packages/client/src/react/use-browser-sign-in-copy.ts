@@ -17,23 +17,33 @@ function chromeLabel(name: string) {
   return /\bChrome\b/i.test(name) ? name : `Chrome, ${name}`;
 }
 
+function profileLabel({ profile, device }: BrowserProfileSettingsRow) {
+  return device ? `${profile.name} (${device.name})` : profile.name;
+}
+
+function copyScope(source: ReturnType<typeof useSignInSources>["available"][number]) {
+  return "chrome" in source
+    ? "Copies cookies for all sites Chrome can share."
+    : "Copies sign-ins and site data for all available sites.";
+}
+
 export function useSignInSources(
   client: HostClient,
   rows: readonly BrowserProfileSettingsRow[],
   enabled: boolean,
 ) {
-  const chrome =
-    useHostRead(
-      enabled
-        ? async () => unwrapRpcResult(await client.rpc["browser.sources.get"]({})).sources
-        : null,
-      "browser-sign-in-sources",
-      client,
-    ).data ?? [];
-  const profiles = rows.map(({ profile, device, identity }) => ({
-    identity,
-    id: profile.id,
-    label: device ? `${profile.name} (${device.name})` : profile.name,
+  const read = useHostRead(
+    enabled
+      ? async () => unwrapRpcResult(await client.rpc["browser.sources.get"]({})).sources
+      : null,
+    "browser-sign-in-sources",
+    client,
+  );
+  const chrome = read.error ? [] : (read.data ?? []);
+  const profiles = rows.map((row) => ({
+    identity: row.identity,
+    id: row.profile.id,
+    label: profileLabel(row),
   }));
   const options = [
     ...profiles,
@@ -45,7 +55,16 @@ export function useSignInSources(
     })),
   ];
   const available = options.filter((option) => !("disabled" in option && option.disabled));
-  return { available, profiles, options };
+  const notice = !enabled
+    ? null
+    : read.error
+      ? "Couldn’t load Chrome profiles."
+      : read.loading
+        ? "Checking Chrome…"
+        : chrome.length && !chrome.some((source) => source.connected)
+          ? "Chrome is offline."
+          : null;
+  return { available, options, profiles, notice };
 }
 
 type Target = Pick<BrowserProfileSummary, "id" | "name">;
@@ -100,6 +119,49 @@ export function useBrowserSignInCopy(client: HostClient) {
   return { clear, copy, pending, result };
 }
 
+/** Only the row the person opened can be replaced. Never infer a source. */
+export function useProfileSignIns(
+  client: HostClient,
+  rows: readonly BrowserProfileSettingsRow[],
+  target: BrowserProfileSettingsRow,
+  menuOpen: boolean,
+  editing: boolean,
+) {
+  // With a single profile only Chrome could supply another choice.
+  const check = editing || (menuOpen && rows.length === 1);
+  const { available, options, notice } = useSignInSources(
+    client,
+    check ? rows.filter((row) => row.profile.id !== target.profile.id) : [],
+    check,
+  );
+  const { copy, clear, pending, result } = useBrowserSignInCopy(client);
+  const [from, setFrom] = useState("");
+  const selected = available.find((option) => option.id === from);
+  const ready = !pending && !!selected;
+  const hint =
+    from && !selected
+      ? "Choose another source."
+      : `${selected ? copyScope(selected) + " " : ""}Replaces matching sign-ins in ${profileLabel(target)}.`;
+  return {
+    available,
+    options,
+    from,
+    hint,
+    pending,
+    result,
+    ready,
+    notice,
+    offered: rows.length > 1 || available.length > 0,
+    choose: (id: string) => {
+      clear();
+      setFrom(id);
+    },
+    submit: () => {
+      if (ready) void copy(from, target.profile);
+    },
+  };
+}
+
 /** Only an explicit choice and a confirmed create receipt can start a copy. */
 export function useNewProfileSignIns(
   client: HostClient,
@@ -113,11 +175,7 @@ export function useNewProfileSignIns(
   const selected = sources.find((o) => o.id === from);
   const unavailable = enabled && !!from && !selected;
   const choices = [{ id: "", label: "None" }, ...sources];
-  const hint = unavailable
-    ? "Choose another source."
-    : selected
-      ? "Some sites may ask you to sign in again."
-      : null;
+  const hint = unavailable ? "Choose another source." : selected ? copyScope(selected) : null;
 
   const create = async (name: string, home: string | null, signal: AbortSignal) => {
     const id = await createDedicatedProfile(client, {

@@ -1086,16 +1086,7 @@ form.browser-profile-settings__copy {
 }
 
 .browser-profile-settings__replace {
-  flex: 1 1 12rem;
   overflow-wrap: anywhere;
-}
-
-.browser-profile-settings__copy-fields {
-  display: flex;
-  flex: 1 1 100%;
-  flex-wrap: wrap;
-  gap: var(--space-10);
-  min-width: 0;
 }
 
 .browser-profile-settings__copy-field {

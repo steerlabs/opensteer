@@ -3,7 +3,7 @@ import { BrowserExitChoice } from "../browser-exit.js";
 import {
   useBrowserSignInCopy,
   useNewProfileSignIns,
-  useSignInSources,
+  useProfileSignIns,
   useUnreadableResources,
 } from "@opensteer/client/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -164,6 +164,13 @@ function BrowserProfileRow({
   const canCopy = !engineSignIn && !row.missing && snapshot.browserSignInCopyAvailable === true;
   const [mode, setMode] = useState<"view" | "rename" | "delete" | "copy">("view");
   const [menuOpen, setMenuOpen] = useState(false);
+  const signIns = useProfileSignIns(
+    hostClient,
+    allRows,
+    row,
+    menuOpen && canCopy,
+    mode === "copy" && canCopy,
+  );
   const [draft, setDraft] = useState(profile.name);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -196,6 +203,7 @@ function BrowserProfileRow({
   const choose = (next: typeof mode) => {
     setMenuOpen(false);
     setError(null);
+    if (next === "copy") signIns.choose("");
     setDraft(profile.name);
     setMode(next);
   };
@@ -331,7 +339,7 @@ function BrowserProfileRow({
               </span>
               <span className="picker__label">Rename</span>
             </button>
-            {canCopy ? (
+            {canCopy && signIns.offered ? (
               <button
                 className="picker__row"
                 onClick={() => choose("copy")}
@@ -341,8 +349,12 @@ function BrowserProfileRow({
                 <span className="picker__check picker__check--icon">
                   <Icon name="copy" />
                 </span>
-                <span className="picker__label">Copy sign-ins…</span>
+                <span className="picker__label">Copy sign-ins here…</span>
               </button>
+            ) : canCopy && signIns.notice ? (
+              <span className="picker__heading" role="status">
+                {signIns.notice}
+              </span>
             ) : null}
           </div>
           {!row.main && (
@@ -372,7 +384,7 @@ function BrowserProfileRow({
           ) : null}
         </div>
       ) : null}
-      {mode === "copy" && canCopy ? <CopySignInsForm allRows={allRows} onClose={close} /> : null}
+      {mode === "copy" && canCopy ? <CopySignInsForm signIns={signIns} onClose={close} /> : null}
       {mode === "delete" && !row.main ? (
         <div
           aria-label={engineSignIn ? `Erase ${subject}` : `Delete ${profile.name}`}
@@ -402,43 +414,15 @@ function BrowserProfileRow({
 }
 
 function CopySignInsForm({
-  allRows,
+  signIns,
   onClose,
 }: {
-  readonly allRows: readonly BrowserProfileSettingsRow[];
+  readonly signIns: ReturnType<typeof useProfileSignIns>;
   readonly onClose: () => void;
 }) {
-  const { hostClient } = useShell();
-  const { available, profiles, options } = useSignInSources(hostClient, allRows, true);
-  const { copy, clear, pending, result } = useBrowserSignInCopy(hostClient);
-  // The list cannot tell us which profile is signed in. Never guess either end.
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+  const { pending, result } = signIns;
   const fromRef = useRef<HTMLButtonElement>(null);
   useEffect(() => fromRef.current?.focus(), []);
-
-  const target = allRows.find((entry) => entry.profile.id === to)?.profile;
-  const canSubmit = !pending && !!target && from !== to && available.some(({ id }) => id === from);
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (canSubmit && target) void copy(from, target);
-  };
-
-  if (available.length < 2 && !from && !to) {
-    return (
-      <div aria-label="Copy sign-ins" className="browser-profile-settings__copy" role="group">
-        <p className="card__row-detail">
-          Connect Chrome or create another browser profile to copy sign-ins.
-        </p>
-        <div className="settings-item__confirm-actions">
-          <button className="btn btn--small" onClick={onClose} type="button">
-            Close
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <form
       aria-label="Copy sign-ins"
@@ -449,48 +433,30 @@ function CopySignInsForm({
           onClose();
         }
       }}
-      onSubmit={submit}
+      onSubmit={(event) => {
+        event.preventDefault();
+        signIns.submit();
+      }}
     >
-      <div className="browser-profile-settings__copy-fields">
-        <div className="browser-profile-settings__copy-field">
-          <span>From</span>
-          <ProfileSelect
-            ariaLabel="Copy sign-ins from"
-            buttonRef={fromRef}
-            disabled={pending}
-            onChoose={(nextFrom) => {
-              setFrom(nextFrom);
-              if (nextFrom === to) setTo("");
-              clear();
-            }}
-            options={options}
-            value={from}
-          />
-        </div>
-        <div className="browser-profile-settings__copy-field">
-          <span>To</span>
-          <ProfileSelect
-            ariaLabel="Copy sign-ins to"
-            disabled={pending}
-            onChoose={(nextTo) => {
-              setTo(nextTo);
-              clear();
-            }}
-            options={profiles.map((option) => ({ ...option, disabled: option.id === from }))}
-            value={to}
-          />
-        </div>
-      </div>
-      {target ? (
+      <div className="browser-profile-settings__copy-field">
+        <span>Copy sign-ins from</span>
+        <ProfileSelect
+          ariaLabel="Copy sign-ins from"
+          buttonRef={fromRef}
+          disabled={pending}
+          onChoose={signIns.choose}
+          options={signIns.options}
+          value={signIns.from}
+        />
         <span className="browser-profile-settings__replace card__row-detail" role="status">
-          This replaces sign-ins in {target.name} for the sites you copy.
+          {signIns.hint}
         </span>
-      ) : null}
+      </div>
       <div className="settings-item__confirm-actions">
         <button className="btn btn--small" onClick={onClose} type="button">
           {result?.outcome ? "Done" : pending ? "Close" : "Cancel"}
         </button>
-        <button className="btn btn--small btn--primary" disabled={!canSubmit} type="submit">
+        <button className="btn btn--small btn--primary" disabled={!signIns.ready} type="submit">
           {pending ? "Copying…" : "Copy"}
         </button>
       </div>

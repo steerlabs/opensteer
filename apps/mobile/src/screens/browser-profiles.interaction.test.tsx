@@ -485,15 +485,26 @@ describe("mobile browser profiles", () => {
     expect(button("Choose Chrome (Mac)")).toBeDefined();
   });
 
+  it("offers no copy when only the destination exists", async () => {
+    const { snapshot } = host();
+    snapshot.browserProfiles.pop();
+    Object.assign(snapshot, { browserSignInCopyAvailable: true });
+    await render();
+    await press("Work");
+    expect(document.querySelector('[aria-label="Copy sign-ins to Work"]')).toBeNull();
+  });
+
   it("copies into the chosen profile only after warning about replacement and choosing a source", async () => {
     const { dispatch, snapshot } = host();
     Object.assign(snapshot, { browserSignInCopyAvailable: true });
     await render();
     await press("Work");
     await press("Copy sign-ins to Work");
-    expect(text()).toContain("This replaces sign-ins in Work for the sites you copy.");
+    expect(text()).toContain("Replaces matching sign-ins in Work.");
     expect(button("Copy").disabled).toBe(true);
+    expect(document.querySelector('[aria-label="Choose Work"]')).toBeNull();
     await press("Choose Personal");
+    expect(text()).toContain("Copies sign-ins and site data for all available sites.");
     expect(dispatch).not.toHaveBeenCalled();
     dispatch.mockResolvedValueOnce({
       type: "browser.sign-in.copy",

@@ -97,8 +97,9 @@ describe("Settings → Browser profiles", () => {
     });
     expect(page.textContent?.match(/Desk Mac/g)).toHaveLength(1);
     await click(button(page, "Manage Work"));
-    await click(menuItem("Copy sign-ins…"));
-    await click(button(page, "Copy sign-ins to"));
+    await click(menuItem("Copy sign-ins here…"));
+    expect(page.textContent).toContain("Replaces matching sign-ins in Work (Desk Mac).");
+    await click(button(page, "Copy sign-ins from"));
     expect(radioMenuItem("Shopping (Desk Mac)")).toBeDefined();
   });
 
@@ -192,12 +193,10 @@ describe("Settings → Browser profiles", () => {
     expect(menuItems()).toEqual(["Rename", "Delete…"]);
     await click(old);
     await click(button(page, "Manage Work"));
-    await click(menuItem("Copy sign-ins…"));
-    for (const side of ["from", "to"]) {
-      await click(button(page, "Copy sign-ins " + side));
-      expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Earlier");
-      await click(button(page, "Copy sign-ins " + side));
-    }
+    await click(menuItem("Copy sign-ins here…"));
+    await click(button(page, "Copy sign-ins from"));
+    expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Earlier");
+    await click(button(page, "Copy sign-ins from"));
     await click(button(page, "New profile"));
     expect(page.textContent).toContain("Create on Studio Mac");
     expect(page.querySelector('button[aria-label="Create on"]')).toBeNull();
@@ -287,7 +286,7 @@ describe("Settings → Browser profiles", () => {
     await click(radioMenuItem("Work"));
     expect(
       page.querySelector('.browser-profile-settings__create [role="status"]')?.textContent,
-    ).toBe("Some sites may ask you to sign in again.");
+    ).toBe("Copies sign-ins and site data for all available sites.");
     dispatch
       .mockResolvedValueOnce({ type: "browser.profile.create", profile } as never)
       .mockResolvedValueOnce({
@@ -354,7 +353,7 @@ describe("Settings → Browser profiles", () => {
     await click(radioMenuItem("Chrome, Desk"));
     expect(
       page.querySelector('.browser-profile-settings__create [role="status"]')?.textContent,
-    ).toBe("Some sites may ask you to sign in again.");
+    ).toBe("Copies cookies for all sites Chrome can share.");
     dispatch
       .mockResolvedValueOnce({ type: "browser.profile.create", profile } as never)
       .mockRejectedValueOnce(
@@ -387,7 +386,17 @@ describe("Settings → Browser profiles", () => {
     expect(row.textContent).toContain("Copied sign-ins for 1 site.");
   });
 
-  it("requires both choices even for one Mac and one cloud profile and warns before replacing sign-ins", async () => {
+  it("offers no copy with only the current profile and an offline Chrome", async () => {
+    const { page } = await mount({
+      profiles: [{ homeRunnerId: null, id: "bpr_work", name: "Work" }],
+      chromeSources: [{ id: createId("browserSource"), name: "Chrome", connected: false }],
+    });
+    await click(button(page, "Manage Work"));
+    expect(menuItems()).toEqual(["Rename", "Delete…"]);
+    expect(document.querySelector('[role="menu"]')?.textContent).toContain("Chrome is offline.");
+  });
+
+  it("fixes the destination to the chosen row and warns about every site before replacing sign-ins", async () => {
     const cloudRunnerId = RunnerIdSchema.parse("rnr_77777777-7777-4777-8777-777777777777");
     const macRunnerId = RunnerIdSchema.parse("rnr_99999999-9999-4999-8999-999999999999");
     const { dispatch, page } = await mount({
@@ -414,24 +423,21 @@ describe("Settings → Browser profiles", () => {
     } as never);
 
     await click(button(page, "Manage Cloud"));
-    await click(menuItem("Copy sign-ins…"));
+    await click(menuItem("Copy sign-ins here…"));
 
     // Uses the app's own menu controls, never bare browser <select> elements.
     expect(page.querySelectorAll(".browser-profile-settings__copy select")).toHaveLength(0);
     const fromTrigger = button(page, "Copy sign-ins from");
-    const toTrigger = button(page, "Copy sign-ins to");
     expect(fromTrigger.getAttribute("aria-haspopup")).toBe("menu");
-    expect(toTrigger.getAttribute("aria-haspopup")).toBe("menu");
     expect(fromTrigger.textContent).toBe("Choose…");
-    expect(toTrigger.textContent).toBe("Choose…");
+    expect(page.querySelector('[aria-label="Copy sign-ins to"]')).toBeNull();
     expect(button(page, "Copy").disabled).toBe(true);
     await click(fromTrigger);
+    expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("Cloud");
     await click(radioMenuItem("Mac (Desk Mac)"));
-    expect(button(page, "Copy").disabled).toBe(true);
-    await click(toTrigger);
-    expect(radioMenuItem("Mac (Desk Mac)").disabled).toBe(true);
-    await click(radioMenuItem("Cloud"));
-    expect(page.textContent).toContain("This replaces sign-ins in Cloud for the sites you copy.");
+    expect(page.textContent).toContain(
+      "Copies sign-ins and site data for all available sites. Replaces matching sign-ins in Cloud.",
+    );
     expect(dispatch).not.toHaveBeenCalled();
     // No per-site picker or checkboxes.
     expect(page.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
@@ -473,32 +479,30 @@ describe("Settings → Browser profiles", () => {
       ],
     });
 
-    // The clicked row says nothing about whether it is signed in.
     await click(button(page, "Manage Studio"));
-    await click(menuItem("Copy sign-ins…"));
+    await click(menuItem("Copy sign-ins here…"));
     const from = button(page, "Copy sign-ins from");
-    const to = button(page, "Copy sign-ins to");
     expect(from.textContent).toBe("Choose…");
-    expect(to.textContent).toBe("Choose…");
-    await click(to);
-    await click(radioMenuItem("Studio (Studio Mac)"));
-    expect(button(page, "Copy").disabled).toBe(true);
     await click(from);
-    await click(radioMenuItem("Studio (Studio Mac)"));
-    expect(to.textContent).toBe("Choose…");
+    expect(document.querySelector('[role="menu"]')?.textContent).not.toContain(
+      "Studio (Studio Mac)",
+    );
+    await click(radioMenuItem("Cloud"));
+    const before = [...snapshot.browserProfiles];
+    await setProfiles(before.filter((p) => p.id !== "bpr_cloud"));
     expect(button(page, "Copy").disabled).toBe(true);
+    expect(page.textContent).toContain("Choose another source.");
     expect(dispatch).not.toHaveBeenCalled();
     await click(button(page, "Cancel"));
+    await setProfiles(before);
 
     // Select Mac → Cloud; pending state labels the secondary button "Close".
     const deferred = Promise.withResolvers<unknown>();
     dispatch.mockReturnValueOnce(deferred.promise as never);
     await click(button(page, "Manage Cloud"));
-    await click(menuItem("Copy sign-ins…"));
+    await click(menuItem("Copy sign-ins here…"));
     await click(button(page, "Copy sign-ins from"));
     await click(radioMenuItem("Mac (Desk Mac)"));
-    await click(button(page, "Copy sign-ins to"));
-    await click(radioMenuItem("Cloud"));
     await click(button(page, "Copy"));
     expect(button(page, "Close")).not.toBeNull();
 
@@ -569,15 +573,12 @@ describe("Settings → Browser profiles", () => {
     expect(page.textContent).toContain("Couldn’t confirm the sign-ins were copied.");
     expect(page.textContent).not.toContain("Sign-ins copied.");
 
-    // Explicit target choice is not silently redirected if that profile disappears from the snapshot.
-    await click(button(page, "Copy sign-ins to"));
-    await click(radioMenuItem("Studio (Studio Mac)"));
-    await setProfiles(snapshot.browserProfiles.filter((p) => p.id !== "bpr_studio"));
-    const copyButton = page.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-    expect(copyButton.disabled).toBe(true);
+    // Removing the destination closes its form. No other profile inherits it.
+    await setProfiles(snapshot.browserProfiles.filter((p) => p.id !== "bpr_cloud"));
+    expect(page.querySelector('form[aria-label="Copy sign-ins"]')).toBeNull();
   });
 
-  it("lists connected Chromes in From, copies into the target profile, maps refusals and limited access plainly, and hides Copy sign-ins… when unsupported", async () => {
+  it("lists connected Chromes in From, copies into the target profile, maps refusals and limited access plainly, and hides Copy sign-ins here… when unsupported", async () => {
     const chromeId = createId("browserSource");
     const offlineChromeId = createId("browserSource");
     const longChromeName = "Everyday Chrome on Very Long Studio Mac Profile Name";
@@ -596,13 +597,13 @@ describe("Settings → Browser profiles", () => {
     } as never);
 
     await click(button(page, "Manage Work"));
-    await click(menuItem("Copy sign-ins…"));
+    await click(menuItem("Copy sign-ins here…"));
     await act(async () => {
       await Promise.resolve();
     });
 
     await click(button(page, "Copy sign-ins from"));
-    expect(button(page, "Copy sign-ins to").textContent).toBe("Choose…");
+    expect(page.querySelector('[aria-label="Copy sign-ins to"]')).toBeNull();
     expect(button(page, "Copy").disabled).toBe(true);
     const offlineOption = radioMenuItem("Laptop Chrome (offline)");
     expect(offlineOption.disabled).toBe(true);
@@ -616,8 +617,9 @@ describe("Settings → Browser profiles", () => {
     await click(button(page, "Copy sign-ins from"));
     await click(radioMenuItem(longChromeName));
     expect(button(page, "Copy sign-ins from").title).toBe(longChromeName);
-    await click(button(page, "Copy sign-ins to"));
-    await click(radioMenuItem("Work"));
+    expect(page.textContent).toContain(
+      "Copies cookies for all sites Chrome can share. Replaces matching sign-ins in Work.",
+    );
     await click(button(page, "Copy"));
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
@@ -660,7 +662,7 @@ describe("Settings → Browser profiles", () => {
     );
     expect(page.textContent).not.toContain("RAW_CLOUD_TEXT_SHOULD_NOT_APPEAR");
 
-    // A Host without browser-sign-in-copy-v1 omits "Copy sign-ins…" from the menu.
+    // A Host without browser-sign-in-copy-v1 omits "Copy sign-ins here…" from the menu.
     const { page: older } = await mount({ canCopy: false });
     await click(button(older, "Manage Work"));
     expect(menuItems()).toEqual(["Rename", "Delete…"]);
@@ -779,7 +781,7 @@ it("says what the other cloud browsers use, and why one of them cannot open", as
   expect(row("Shopping")?.textContent).toContain("This cloud browser isn’t available right now.");
   expect(row("Work")?.textContent).not.toContain("available right now");
   await click(button(page, "Manage Work"));
-  expect(menuItems()).toEqual(["Rename", "Copy sign-ins…"]);
+  expect(menuItems()).toEqual(["Rename"]);
   // With the managed connection for all of them there is nothing to say.
   const { page: managed } = await mount({
     browserExit: browserExit({ kind: "proxy", source: "managed" }),
