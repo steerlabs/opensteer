@@ -3109,6 +3109,7 @@ it("wires mainComputerAsleep into the remote Host connection (true vs false)", a
   });
   const remoteRow = (asleep: boolean): DeploymentAccessDeployment => ({
     ...accessDeployment("connected"),
+    computer: "Studio Mac",
     ...remoteSummary,
     ...(asleep ? { mainComputerAsleep: true } : {}),
     source: "account",

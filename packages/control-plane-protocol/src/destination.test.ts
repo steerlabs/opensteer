@@ -99,7 +99,9 @@ describe("the Opensteers an app can open", () => {
     expect(one).toMatchObject({ computer: "Cloud Computer", kind: "cloud" });
     expect(one!.computer).not.toBe(one!.entry.name);
     // From before any computer told the Account: nothing is made up.
-    expect(openableOpensteers([{ ...moved, mainComputer: null }], null, now)[0]?.computer).toBeNull();
+    expect(
+      openableOpensteers([{ ...moved, mainComputer: null }], null, now)[0]?.computer,
+    ).toBeNull();
     expect(runsOnName("cloud", "Cloud Computer").within).toBe("your Cloud Computer");
     expect(runsOnName("computer", "Mac mini").start).toBe("Mac mini");
     expect(runsOnName("computer", null)).toEqual({

@@ -405,14 +405,14 @@ describe("personal connection admission", () => {
     },
   );
 
-  it("admits a scoped connection before a ready-gated action and names the Host", async () => {
+  it("admits a scoped connection before a ready-gated action and names its computer", async () => {
     const host = new MockPersonalHost();
     const client = new HttpHostClient({
       baseUrl: "http://scoped-host",
       fetch: host.fetch,
       webSocketFactory: host.connect,
     });
-    const releaseIdentity = client.watchPersonalResource("identity", () => {});
+    const releaseMachines = client.watchPersonalResource("machine", () => {});
     const execute = vi.fn(async () => "confirmed");
     const action = createClientAction(client, {
       key: "open:test",
@@ -434,7 +434,7 @@ describe("personal connection admission", () => {
       });
       await vi.waitFor(() =>
         expect(client.connection.getSnapshot().name).toBe(
-          host.client.getSnapshot().identityConfig?.deployment.name,
+          host.client.getSnapshot().machines.find(({ kind }) => kind === "home")?.name,
         ),
       );
       await expect(action.run(undefined)).resolves.toMatchObject({
@@ -443,7 +443,7 @@ describe("personal connection admission", () => {
       });
       expect(execute).toHaveBeenCalledOnce();
     } finally {
-      releaseIdentity();
+      releaseMachines();
       action.dispose();
       client.dispose();
       host.dispose();

@@ -481,7 +481,12 @@ describe("how an Opensteer is", () => {
     expect(label(opensteer({ cant: "unreachable" }, "server"))).toBe("Not responding");
     expect(label(opensteer({ cant: "asleep" }))).toBe("Asleep");
     const asleep = (observedAt: string) =>
-      label({ computer: null, entry: seen(observedAt), kind: "computer", reach: { cant: "asleep" } });
+      label({
+        computer: null,
+        entry: seen(observedAt),
+        kind: "computer",
+        reach: { cant: "asleep" },
+      });
     expect(asleep("2026-12-17T11:55:00.000Z")).toBe("Asleep · seen 5m");
     expect(asleep("2026-12-17T09:00:00.000Z")).toBe("Asleep · seen 3h");
     expect(asleep("2026-09-13T09:00:00.000Z")).toBe("Asleep · seen Sep 13");

@@ -905,6 +905,20 @@ function accountDestination(
   }
 }
 
+/** The computer one of the account's Opensteers runs on, as its list says; null until it does. */
+export function destinationComputer(
+  destination: AccountDestination | undefined,
+  deploymentId: string,
+): string | null {
+  const listed =
+    destination?.kind === "choose"
+      ? destination.opensteers
+      : destination?.kind === "open" || destination?.kind === "cant-open"
+        ? [destination.opensteer]
+        : [];
+  return listed.find((one) => one.deploymentId === deploymentId)?.computer ?? null;
+}
+
 /** What a stopped Cloud Computer's own page says of it, the website's words; else null. */
 function stoppedReason(computer: CloudComputerView | undefined): string | null {
   if (computer?.status !== "suspended" && computer?.status !== "needs_attention") return null;

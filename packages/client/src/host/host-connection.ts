@@ -3,6 +3,7 @@ import {
   connectedLabel,
   presentConnectionStarting,
 } from "../feedback/client-issue.js";
+import { hostsDeployment } from "../computers/computers.js";
 import type { ConnectionController } from "../connections/connection-controller.js";
 import type { HostSnapshot } from "./client.js";
 
@@ -78,18 +79,19 @@ export function canRespondToRequests(snapshot: ConnectionState | null): boolean 
 }
 
 /**
- * Gives an unnamed connection the name its Host verified, so the shell says
- * "Can't reach Mac mini" like the sidebar. A name the app already chose stays.
+ * Names the connection by the computer the agents run on, as its Host says, so the shell says
+ * "Can't reach Mac mini" like the sidebar. An Opensteer's own name is no substitute: it keeps the
+ * one of its first computer after a move.
  */
 export function nameConnectionFromHost(
   connection: Pick<ConnectionController, "getSnapshot" | "setPresentation">,
-  snapshot: Pick<HostSnapshot, "identityConfig">,
+  snapshot: Pick<HostSnapshot, "machines">,
 ): void {
-  const verified = snapshot.identityConfig?.deployment.name;
+  const name = snapshot.machines.find(hostsDeployment)?.name;
   const state = connection.getSnapshot();
-  if (!verified || state.name !== null || state.target !== "computer") return;
+  if (!name || state.name === name || state.target !== "computer") return;
   connection.setPresentation({
-    name: verified,
+    name,
     target: state.target,
     route: state.route,
     ...(state.asleep !== undefined ? { asleep: state.asleep } : {}),

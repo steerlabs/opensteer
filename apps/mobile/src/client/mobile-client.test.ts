@@ -1888,6 +1888,7 @@ describe("MobileClient Account directory state", () => {
     const unavailable = [
       {
         deploymentId: DeploymentIdSchema.parse(serverId),
+        computer: "Mac mini",
         name: "Unavailable Host",
         reason: "host-unavailable" as const,
         kind: "computer" as const,
@@ -1925,6 +1926,7 @@ describe("MobileClient Account directory state", () => {
       readonly syncedDeploymentIds: readonly never[];
       readonly unavailable: readonly {
         readonly deploymentId: ReturnType<typeof DeploymentIdSchema.parse>;
+        readonly computer: string;
         readonly name: string;
         readonly reason: "host-unavailable";
         readonly kind: "computer";
@@ -5901,7 +5903,7 @@ it("does not re-apply stale mainComputerAsleep after wake and a network drop unt
       asInput({
         ...testDeploymentConnection({
           kind: "personal",
-          name: "Studio Mac",
+          name: "Its first computer",
           source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
         }),
         ...(directoryReportsAsleep ? { mainComputerAsleep: true } : {}),
@@ -5912,7 +5914,16 @@ it("does not re-apply stale mainComputerAsleep after wake and a network drop unt
       mainComputers: [],
       syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
       unavailable: [],
-      destination: { kind: "where" },
+      destination: {
+        kind: "open",
+        opensteer: {
+          cantOpen: null,
+          computer: "Studio Mac",
+          deploymentId: DeploymentIdSchema.parse(serverId),
+          kind: "computer",
+          name: "Its first computer",
+        },
+      },
     };
   });
   try {
